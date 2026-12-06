@@ -335,7 +335,3 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
-    ignore:
-      # Revisit when @typescript-eslint/parser supports TypeScript 7.
-      - dependency-name: "typescript"
-        versions: ["7.x"]

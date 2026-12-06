@@ -174,7 +174,6 @@ class TrustedPRRunnerTests(unittest.TestCase):
             " && vars.CI_BLACKSMITH_2VCPU"
         )
         latest = guard + " || 'ubuntu-latest'"
-        pinned = guard + " || 'ubuntu-24.04'"
         pr_arm = f"{self.non_pr} || {guard} || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm')"
         expected = {
             "ci": dict.fromkeys((
@@ -186,16 +185,9 @@ class TrustedPRRunnerTests(unittest.TestCase):
             ), f"{self.non_pr} || {latest}") | {
                 "ci-commits": pr_arm + " || 'ubuntu-24.04'",
                 "ci-ok": pr_arm + " || 'ubuntu-latest'",
-                "worker-wasm-budget": (
-                    f"{self.non_pr} || github.event_name == 'pull_request'"
-                    " && github.event.pull_request.head.repo.full_name == github.repository"
-                    " && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest'"
-                ),
             },
             "gitleaks": {"gitleaks": latest},
             "migrations-staging": {"migrations-staging": latest},
-            "pr-lint": {"pr-lint": pinned},
-            "pr-size": {"pr-size-gate": f"toJSON({latest})"},
         }
         for workflow, jobs in expected.items():
             doc = yaml.load((ACTIONS / f"{workflow}.yml").read_text(), Loader=WorkflowLoader)
@@ -318,66 +310,17 @@ class SharedGuardTests(unittest.TestCase):
             self.assertNotIn("continue-on-error", finalizer)
 
 
-class RequiredLintTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.text = (ACTIONS / "pr-lint.yml").read_text()
-        cls.doc = yaml.load(cls.text, Loader=WorkflowLoader)
-        cls.job = cls.doc["jobs"]["pr-lint"]
-        cls.title_command = cls.job["steps"][0]["run"]
-
-    def test_guard_runs_on_pinned_tree_in_existing_required_job(self):
-        title, checkout, guard = self.job["steps"]
-        self.assertEqual("Check PR title convention", title["name"])
-        self.assertIn("github.event_name == 'workflow_dispatch'", title["env"]["GH_TOKEN"])
-        self.assertEqual("pr-lint", self.job["name"])
-        self.assertEqual({"contents": "read", "pull-requests": "read"}, self.doc["permissions"])
-        self.assertEqual("${{ github.sha }}", checkout["with"]["ref"])
-        self.assertEqual("false", checkout["with"]["persist-credentials"])
-        self.assertNotIn("if", guard)
-        self.assertNotIn("continue-on-error", guard)
-        self.assertIn("-I ci/ci_workflow_guard.py .", guard["run"])
-        self.assertIn("--require-hashes", guard["run"])
-
+class RequiredEventTests(unittest.TestCase):
     def test_supported_events_preserve_reopen_sync_main_and_merge_group(self):
-        for name in ("migrations-staging", "pr-lint"):
-            events = workflows((ACTIONS / f"{name}.yml").read_text())
-            self.assertEqual({"types": ["opened", "synchronize", "reopened"], "branches": ["main"]},
-                             events["pull_request"])
-            self.assertIn("merge_group", events)
-        events = workflows(self.text)
-        self.assertEqual(["main"], events["push"]["branches"])
-        self.assertEqual("true", events["workflow_dispatch"]["inputs"]["pr_number"]["required"])
+        events = workflows((ACTIONS / "migrations-staging.yml").read_text())
+        self.assertEqual({"types": ["opened", "synchronize", "reopened"], "branches": ["main"]},
+                         events["pull_request"])
+        self.assertIn("merge_group", events)
         codeql = workflows((ACTIONS / "codeql.yml").read_text())
         self.assertEqual({"pull_request", "merge_group", "schedule", "workflow_dispatch"}, set(codeql))
         self.assertNotIn("paths", codeql["pull_request"])
         coverage = workflows((ACTIONS / "coverage.yml").read_text())
         self.assertEqual({"schedule", "workflow_dispatch"}, set(coverage))
-
-    def test_title_event_dispatch_input_push_and_merge_group(self):
-        cases = (
-            ("pull_request", {"EVENT_TITLE": "ci: refresh after metadata correction"}, 0),
-            ("pull_request", {"EVENT_TITLE": "Bad title."}, 1),
-            ("workflow_dispatch", {"INPUT_PR": "42"}, 0),
-            ("workflow_dispatch", {"INPUT_PR": "43"}, 71),
-            ("push", {"EVENT_COMMITS": '[{"message":"ci: validate release squash"}]'}, 0),
-            ("push", {"EVENT_COMMITS": '[{"message":"Bad squash."}]'}, 1),
-            ("merge_group", {"EVENT_COMMITS": "null"}, 0),
-        )
-        gh = '''gh() {
-          [ "$*" = "api repos/synthetic/repo/pulls/42 --jq .title" ] || return 71
-          echo "ci: validate selected PR"
-        }
-        '''
-        for event, payload, code in cases:
-            with self.subTest(event=event, payload=payload):
-                result = subprocess.run(
-                    ["bash", "-euo", "pipefail", "-c", gh + self.title_command],
-                    env={"PATH": os.environ["PATH"], "REPO": "synthetic/repo",
-                         "EVENT_NAME": event, **payload},
-                    capture_output=True, text=True, timeout=10,
-                )
-                self.assertEqual(code, result.returncode, result.stdout + result.stderr)
 
 
 class MigrationMatrixTests(unittest.TestCase):

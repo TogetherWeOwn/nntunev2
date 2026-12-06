@@ -30909,7 +30909,7 @@ pub(crate) mod tests {
         let entry = include_str!("worker_entry.rs");
         let code = strip_line_comments(entry);
         let claim_pos = code
-            .find("async fn claim_rate_limit_slot")
+            .find("async fn claim_open_rate_limit_slot")
             .expect("Pg claim fn exists");
         let claim_end = code[claim_pos..]
             .find("\n}\n")

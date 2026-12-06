@@ -4,8 +4,8 @@
 Each backend Worker ships as a WebAssembly module subject to the hosting
 platform's compressed script-size ceiling. This script builds every Worker
 crate for ``wasm32-unknown-unknown --release``, gzip-compresses the
-resulting cdylib ``.wasm`` (level 9, fixed mtime for determinism), and
-fails (exit 1) when any Worker is missing, unbuildable, unreadable, or
+resulting cdylib ``.wasm`` (level 9, fixed mtime for determinism), or
+measures named prebuilt modules with ``--measure``, and fails (exit 1) when any Worker is missing, unbuildable, unreadable, or
 over budget. The budget table also serves as the CI size report, with raw
 and compressed byte counts from these same measurements.
 
@@ -20,18 +20,21 @@ Fail-closed by construction:
 
 * a failed build, a missing/unreadable artifact, or an over-budget module
   is a table row AND a nonzero exit -- never a warning-only row;
-* the CI job running this script carries no ``continue-on-error`` and is a
-  required member of the ``ci-ok`` aggregate, so a red, cancelled, or
-  skipped budget job fails the build.
+* CI runs ``--measure`` steps inside the ``worker-release-builds`` legs that
+  already build each module (no ``continue-on-error``; that job is a
+  required member of ``ci-ok``), so a red, cancelled, or skipped budget
+  step fails the build.
 
 Usage:
   python3 .github/scripts/check_worker_wasm_budget.py [--root DIR]
-      [--skip-build] [--budget BYTES]
+      [--skip-build | --measure WORKER=PATH ...] [--budget BYTES]
 
   --root DIR     repo root (default: current directory). All manifest and
                  target paths resolve under it.
   --skip-build   measure whatever ``.wasm`` artifacts already exist without
                  invoking cargo (local iteration; missing artifacts fail).
+  --measure W=P  measure only the named Worker's prebuilt module at P (no
+                 cargo; repeatable; each W must be a distinct known Worker).
   --budget BYTES override the budget (tests and experiments only; CI uses
                  the compiled-in BUDGET_BYTES).
 """
@@ -189,7 +192,11 @@ def build_worker(root: Path, spec: dict) -> tuple[bool, str]:
 
 def measure_worker(root: Path, spec: dict) -> tuple[int | None, int | None, str]:
     """Measure raw + gzip bytes for one worker's ``.wasm`` artifact."""
-    path = wasm_path(root, spec)
+    return measure_path(root, wasm_path(root, spec))
+
+
+def measure_path(root: Path, path: Path) -> tuple[int | None, int | None, str]:
+    """Measure raw + gzip bytes for one ``.wasm`` file under ``root``."""
     try:
         if not path.resolve().is_relative_to(root.resolve()):
             return None, None, "artifact resolves outside the repository root"
@@ -231,6 +238,32 @@ def collect_rows(root: Path, skip_build: bool) -> list[dict]:
     return rows
 
 
+def parse_measure(entries: list[str]) -> list[tuple[str, str]]:
+    """Validate ``WORKER=PATH`` entries: known, distinct Workers only."""
+    known = {spec["worker"] for spec in WORKERS}
+    pairs: list[tuple[str, str]] = []
+    for entry in entries:
+        worker, sep, path = entry.partition("=")
+        if not sep or not path:
+            raise ValueError(f"--measure needs WORKER=PATH, got {entry!r}")
+        if worker not in known:
+            raise ValueError(f"--measure names unknown Worker {worker!r}")
+        if any(worker == seen for seen, _ in pairs):
+            raise ValueError(f"--measure names Worker {worker!r} twice")
+        pairs.append((worker, path))
+    return pairs
+
+
+def measure_rows(root: Path, pairs: list[tuple[str, str]]) -> list[dict]:
+    """Measure prebuilt modules for the named Workers. Never raises."""
+    rows = []
+    for worker, path in pairs:
+        raw, compressed, detail = measure_path(root, root / path)
+        status = "ok" if detail == "ok" else f"error: {detail}"
+        rows.append({"worker": worker, "raw": raw, "compressed": compressed, "status": status})
+    return rows
+
+
 def evaluate(rows: list[dict], budget: int) -> list[str]:
     """Fail-closed verdict over measured rows. Returns failure lines."""
     failures = []
@@ -255,7 +288,7 @@ def render_table(rows: list[dict], budget: int, failures: list[str]) -> str:
     lines = [
         f"## Worker Wasm budget (enforcing, gzip-9, ceiling {budget} B): {verdict}",
         "",
-        "Release ``wasm32`` cdylib bytes per Worker with gzip level-9"
+        "Release ``wasm32`` module bytes per Worker with gzip level-9"
         f" compression. Every module must compress to at most {budget} bytes;",
         "a missing, unbuildable, or over-budget module fails the build.",
         "",
@@ -309,6 +342,13 @@ def main(argv: list[str] | None = None) -> int:
         help="measure existing artifacts without invoking cargo",
     )
     parser.add_argument(
+        "--measure",
+        action="append",
+        default=[],
+        metavar="WORKER=PATH",
+        help="measure one prebuilt module without invoking cargo (repeatable)",
+    )
+    parser.add_argument(
         "--budget",
         type=int,
         default=BUDGET_BYTES,
@@ -316,7 +356,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
-    rows = collect_rows(root, skip_build=args.skip_build)
+    if args.measure:
+        if args.skip_build:
+            parser.error("--measure already skips the build")
+        try:
+            pairs = parse_measure(args.measure)
+        except ValueError as exc:
+            parser.error(str(exc))
+        rows = measure_rows(root, pairs)
+    else:
+        rows = collect_rows(root, skip_build=args.skip_build)
     failures = evaluate(rows, args.budget)
     publish(render_table(rows, args.budget, failures))
     # Fail-closed: any missing, failed, or over-budget Worker is exit 1.

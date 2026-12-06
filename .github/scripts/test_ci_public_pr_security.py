@@ -104,8 +104,6 @@ class PublicPrSecurityTests(unittest.TestCase):
             "codeql": "opened, synchronize, reopened",
             "gitleaks": "opened, synchronize, reopened",
             "migrations-staging": "opened, synchronize, reopened",
-            "pr-lint": "opened, synchronize, reopened",
-            "pr-size": "opened, synchronize, reopened, labeled, unlabeled",
         }.items():
             with self.subTest(workflow=workflow):
                 text = WORKFLOW.with_name(f"{workflow}.yml").read_text(encoding="utf-8")
@@ -125,27 +123,53 @@ class PublicPrSecurityTests(unittest.TestCase):
         self.assertEqual(set(self.needs), set(self.jobs) - {"ci-ok"})
         self.assertEqual(len(self.needs), len(set(self.needs)))
 
-    def test_worker_wasm_report_uses_the_enforcing_build(self):
-        budget = "worker-wasm-budget"
-        command = "python3 .github/scripts/check_worker_wasm_budget.py"
-        self.assertNotIn("worker-wasm-sizes", self.jobs.keys())
+    def test_wasm_budget_measures_each_worker_once_inside_the_release_legs(self):
+        from check_worker_wasm_budget import WORKERS
+
+        command = "python3 -I .github/scripts/check_worker_wasm_budget.py --measure "
+        self.assertNotIn("worker-wasm-budget", self.jobs)
+        self.assertNotIn("worker-wasm-sizes", self.jobs)
         self.assertEqual(self.text.count("report_worker_wasm_sizes.py"), 0)
-        self.assertIn(budget, self.needs)
-        job = self.jobs[budget]
-        self.assertEqual(job_level_field(job, "name"), "worker wasm budget (enforcing)")
-        self.assertEqual(non_plain_key_lines(job), [])
-        builds = [
-            step
-            for step in split_steps(job)
-            if command in (step_level_field(step, "run") or "")
-        ]
-        self.assertEqual(len(builds), 1)
-        self.assertEqual(self.text.count(command), 1)
-        self.assertEqual(step_level_field(builds[0], "run"), command)
-        self.assertIn("'worker-wasm-budget'", job_level_field(job, "if"))
+        job = self.jobs["worker-release-builds"]
+        self.assertIn("worker-release-builds", self.needs)
         self.assertIsNone(job_level_field(job, "continue-on-error"))
-        for field in ("if", "continue-on-error"):
-            self.assertIsNone(step_level_field(builds[0], field))
+        self.assertEqual(non_plain_key_lines(job), [])
+        legs = re.search(r"^        leg: \[(.*)\]$", job, re.MULTILINE).group(1).split(", ")
+        steps = [step for step in split_steps(job) if command in step]
+        self.assertEqual(self.text.count("scripts/check_worker_wasm_budget.py"), len(steps))
+        def deployed(*workers):
+            return command + " --measure ".join(f"{w}=workers/{w}/build/index_bg.wasm" for w in workers)
+
+        youtube = ("set -euo pipefail cargo build --release --target wasm32-unknown-unknown --locked "
+                   "-p nntune-youtube " + command
+                   + "youtube=target/wasm32-unknown-unknown/release/nntune_youtube.wasm")
+        # Each budget step's whole run line is pinned: the right module path per
+        # Worker, and nothing that could mask the exit code (`|| true`, `;`).
+        expected = {
+            "Enforce the API, MusicBrainz and Ingest Wasm budget": ("bundles", deployed("api", "mb", "ingest")),
+            "Enforce the Stream Wasm budget": ("bundles", deployed("stream")),
+            "Enforce the Repair Wasm budget": ("s3", deployed("repair")),
+            "Enforce the Transcode Wasm budget": ("ledger", deployed("transcode")),
+            "Build YouTube and enforce its Wasm budget": ("boundary", youtube),
+        }
+        measured, seen = {}, {}
+        for step in steps:
+            self.assertIsNone(step_level_field(step, "continue-on-error"))
+            leg = re.fullmatch(r"matrix\.leg == '(\w+)'", step_level_field(step, "if")).group(1)
+            self.assertIn(leg, legs)
+            # Only YAML comments after the step (indented at most 8) are dropped;
+            # a `#` line inside the run scalar stays and breaks the pin.
+            body = [line for line in step.split("run:", 1)[1].splitlines()
+                    if not re.match(r" {0,8}#", line)]
+            # Exactly name, if and run: no shell, env or working-directory override.
+            self.assertEqual(re.findall(r"^        ([\w-]+):", step, re.MULTILINE), ["if", "run"])
+            run = " ".join(" ".join(body).split()).removeprefix("| ").removeprefix(">- ")
+            seen[step_level_field(step, "name")] = (leg, run)
+            for worker in re.findall(r"--measure (\w+)=\S+", step):
+                self.assertNotIn(worker, measured)
+                measured[worker] = leg
+        self.assertEqual(seen, expected)
+        self.assertEqual(set(measured), {spec["worker"] for spec in WORKERS})
 
     def test_successful_public_pr(self):
         result = self.verdict("pull_request")

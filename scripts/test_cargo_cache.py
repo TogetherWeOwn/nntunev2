@@ -120,6 +120,178 @@ class CacheTests(unittest.TestCase):
         os.close(fd)
         self.assertEqual(slot.name, 'slot-0')
 
+    def start_cli(self, *extra, cargo_dir=None):
+        # `cargo_cache.py run` exactly as scripts/prepush invokes it. PATH
+        # carries a fake `cargo` that exits 0, so it only needs a slot.
+        bindir = cargo_dir or self.root / 'cli-bin'
+        bindir.mkdir(exist_ok=True)
+        (bindir / 'cargo').write_text('#!/bin/sh\nexit 0\n')
+        (bindir / 'cargo').chmod(0o700)
+        env = os.environ.copy()
+        env['PATH'] = os.pathsep.join((str(bindir), env['PATH']))
+        child = subprocess.Popen([sys.executable, str(SCRIPT), 'run', '--pool', str(self.pool),
+                                  *extra, '--', 'check'], env=env, cwd=self.root,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        return child
+
+    def release_fakes(self):
+        for parent in self.pool.glob('slot-*/target/*'):
+            if parent.is_dir():
+                (parent / 'debug').mkdir(exist_ok=True)
+                (parent / 'debug' / 'release').touch()
+
+    def test_wait_queues_behind_busy_slots_then_succeeds(self):
+        for name in ('wait-a', 'wait-b'):
+            (self.root / name).mkdir()
+        first = self.start_fake(self.root / 'wait-a')
+        second = self.start_fake(self.root / 'wait-b')
+        self.wait_ready(2)
+        # Without --wait the legacy contract holds: immediate exit 75.
+        refused = self.start_cli()
+        _, error = refused.communicate(timeout=10)
+        self.assertEqual(refused.returncode, 75, error.decode())
+        self.assertIn('no idle', error.decode())
+        waiter = self.start_cli('--wait', '30')
+        # Wait for the announcement, which proves the waiter reached acquire()
+        # and found both slots busy (no sleep-based timing).
+        self.assertIn('every pool slot is busy; waiting', waiter.stderr.readline().decode())
+        self.assertIsNone(waiter.poll(), 'waiter must queue, not refuse, while both slots are busy')
+        self.release_fakes()
+        for child in (first, second):
+            _, error = child.communicate(timeout=10)
+            self.assertEqual(child.returncode, 0, error.decode())
+        _, error = waiter.communicate(timeout=20)
+        self.assertEqual(waiter.returncode, 0, error.decode())
+        self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
+
+    def test_wait_timeout_is_loud_exit_75(self):
+        for name in ('hold-a', 'hold-b'):
+            (self.root / name).mkdir()
+        self.start_fake(self.root / 'hold-a')
+        self.start_fake(self.root / 'hold-b')
+        self.wait_ready(2)
+        waiter = self.start_cli('--wait', '1')
+        _, error = waiter.communicate(timeout=10)
+        self.assertEqual(waiter.returncode, 75)
+        self.assertIn('waited', error.decode())
+        self.assertIn('--wait limit', error.decode())
+
+    def test_acquire_waiting_retries_only_busy_and_is_bounded(self):
+        busy = cache.PoolBusy('no idle, below-budget slot; no per-worktree fallback')
+        clock = [0.0]
+        slept = []
+        logs = []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            clock[0] += seconds
+
+        with patch.object(cache, 'acquire', side_effect=[busy, busy, ('slot', 'target', 3)]):
+            got = cache.acquire_waiting(self.pool, self.policy, self.root, wait=60, poll=2,
+                                        sleep=sleep, monotonic=lambda: clock[0], log=logs.append)
+        self.assertEqual(got, ('slot', 'target', 3))
+        self.assertEqual(slept, [2, 2])
+        self.assertEqual(len(logs), 1)
+        # wait=0 never sleeps and re-raises the busy refusal untouched.
+        with patch.object(cache, 'acquire', side_effect=busy):
+            with self.assertRaises(cache.PoolBusy):
+                cache.acquire_waiting(self.pool, self.policy, self.root, wait=0,
+                                      sleep=lambda s: self.fail('must not wait'))
+        # Expiry raises a timeout naming the wait.
+        clock[0] = 0.0
+        with patch.object(cache, 'acquire', side_effect=busy):
+            with self.assertRaisesRegex(cache.PoolWaitTimeout, 'waited 10s of the 10s'):
+                cache.acquire_waiting(self.pool, self.policy, self.root, wait=10, poll=4,
+                                      sleep=sleep, monotonic=lambda: clock[0], log=logs.append)
+        # A non-busy refusal (Operator-owned condition) is never waited out.
+        with patch.object(cache, 'acquire', side_effect=cache.Refusal('quota receipt')):
+            with self.assertRaisesRegex(cache.Refusal, 'quota receipt'):
+                cache.acquire_waiting(self.pool, self.policy, self.root, wait=60,
+                                      sleep=lambda s: self.fail('must not wait'))
+
+    def test_only_lock_contention_is_busy(self):
+        # An over-budget slot needs the Operator: plain Refusal, not PoolBusy.
+        for number in range(2):
+            (self.pool / f'slot-{number}' / 'target' / 'blob').write_bytes(
+                b'x' * self.policy['slot_budget_bytes'])
+        with self.assertRaises(cache.Refusal) as caught:
+            cache.acquire(self.pool, self.policy, self.root)
+        self.assertNotIsInstance(caught.exception, cache.PoolBusy)
+
+    def hold_slot(self, number):
+        fd = os.open(self.pool / f'slot-{number}' / 'lock', os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+
+    def test_operator_blocked_slot_alone_is_never_busy(self):
+        # Stale/live lease and unmeasurable/oversize slots all `continue`
+        # without flock contention: none may be classified as waitable.
+        for number in range(2):
+            (self.pool / f'slot-{number}' / 'lease.json').write_text('{"cargo_pgid": 1}')
+        with self.assertRaises(cache.Refusal) as caught:
+            cache.acquire(self.pool, self.policy, self.root)
+        self.assertNotIsInstance(caught.exception, cache.PoolBusy)
+
+    def test_mixed_busy_and_blocked_waits_and_reprobes_only_busy_slot(self):
+        # slot-0 is held by a live run, slot-1 needs the Operator (live
+        # lease). Waiting is right: the held slot will free. The blocked slot
+        # is probed once, not on every poll.
+        self.hold_slot(0)
+        (self.pool / 'slot-1' / 'lease.json').write_text('{"cargo_pgid": 1}')
+        with self.assertRaises(cache.PoolBusy) as caught:
+            cache.acquire(self.pool, self.policy, self.root)
+        self.assertEqual(caught.exception.slots, frozenset({0}))
+        calls = []
+        real = cache.acquire
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs.get('only'))
+            return real(*args, **kwargs)
+
+        clock = [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with patch.object(cache, 'acquire', spy):
+            with self.assertRaises(cache.PoolWaitTimeout):
+                cache.acquire_waiting(self.pool, self.policy, self.root, wait=6, poll=2,
+                                      sleep=sleep, monotonic=lambda: clock[0],
+                                      log=lambda text: None)
+        self.assertEqual(calls[0], None)
+        self.assertTrue(len(calls) > 2 and all(c == frozenset({0}) for c in calls[1:]), calls)
+
+    def test_headroom_is_rechecked_after_the_wait(self):
+        # Admission passed, the pool was busy for a while, headroom then fell
+        # below the floor: the waiter must refuse (closing the slot fd)
+        # before any lease is written. Without a wait there is no extra check.
+        busy = cache.PoolBusy('no idle, below-budget slot; no per-worktree fallback')
+        fd = os.open(self.pool / 'slot-0' / 'lock', os.O_RDWR)
+        got = (self.pool / 'slot-0', self.root, fd)
+        policy = {**self.policy, 'min_available_bytes': 100}
+        with patch.object(cache, 'acquire', side_effect=[busy, got]), \
+                patch.object(cache, 'available', return_value=0):
+            with self.assertRaisesRegex(cache.Refusal, 'insufficient user-available'):
+                cache.acquire_waiting(self.pool, policy, self.root, wait=30, poll=0,
+                                      sleep=lambda s: None, log=lambda t: None)
+        with self.assertRaises(OSError):
+            os.fstat(fd)  # closed by the refusal
+        self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
+        fd = os.open(self.pool / 'slot-0' / 'lock', os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        with patch.object(cache, 'acquire', return_value=(self.pool / 'slot-0', self.root, fd)), \
+                patch.object(cache, 'available', side_effect=AssertionError('no recheck when not queued')):
+            self.assertEqual(cache.acquire_waiting(self.pool, policy, self.root, wait=30)[2], fd)
+
+    def test_negative_or_nonfinite_wait_refused(self):
+        for value in ('-1', 'nan', 'inf'):
+            with self.subTest(value=value):
+                child = self.start_cli('--wait', value)
+                _, error = child.communicate(timeout=10)
+                self.assertEqual(child.returncode, 75)
+                self.assertIn('--wait', error.decode())
+
     def test_different_workspaces_get_isolated_target_subdirs(self):
         # A shared slot target/ once allowed cross-worktree artifact
         # reuse (relative dep-info + mtime-only freshness). Each worktree

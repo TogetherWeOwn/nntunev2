@@ -163,6 +163,54 @@ describe('billing loader with a lapsed subscription', () => {
 		}
 	);
 
+	it('offers plans to a member whose subscription has ended (no live row)', async () => {
+		// The API reports an ended subscription as lapsed with no stored
+		// status or plan: the live slot is free, so the purchase route is safe.
+		const subscription = {
+			state: 'lapsed',
+			planId: null,
+			status: null,
+			currentPeriodEnd: null,
+			graceUntil: null,
+			cancelAtPeriodEnd: false
+		};
+		const calls: RecordedCall[] = [];
+		const data = await loadPage(loaderFetch(subscription, calls));
+
+		expect(data.canResubscribe).toBe(true);
+		expect(data.planUnknown).toBe(true);
+		expect(data.usageStatus).toBeNull();
+		expect(data.loadError).toMatch(/subscription has ended/i);
+		expect(data.loadError).toMatch(/see plans to subscribe again/i);
+		expectReadOnlyBillingCalls(calls);
+
+		const body = await renderPage(data);
+		expect(body).toContain('See plans');
+		expect(body).toContain('Manage billing');
+		expect(body).not.toContain('Manage billing to resolve');
+		expect(body).not.toContain('Upgrade to');
+	});
+
+	it.each(['past_due', 'unpaid', 'paused', 'incomplete'] as const)(
+		'keeps a %s subscription portal-only with no resubscribe path',
+		async (status) => {
+			const subscription = {
+				state: 'lapsed',
+				planId: 'pro',
+				status,
+				currentPeriodEnd: null,
+				graceUntil: null,
+				cancelAtPeriodEnd: false
+			};
+			const data = await loadPage(loaderFetch(subscription, []));
+
+			expect(data.canResubscribe).toBe(false);
+			const body = await renderPage(data);
+			expect(body).not.toContain('See plans');
+			expect(body).toContain('Manage billing to resolve');
+		}
+	);
+
 	it('does not confirm active free as a forever tier', async () => {
 		const subscription = {
 			state: 'lapsed',

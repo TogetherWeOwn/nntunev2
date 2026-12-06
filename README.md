@@ -75,7 +75,7 @@ and CI gates do not run locally.
 ### Setup
 
 ```sh
-# Install the pre-push checks once per clone. Linked T3 worktrees inherit them.
+# Install the pre-push checks. Rerun after scripts/prepush-tools/package-lock.json changes.
 scripts/setup
 # Web frontend
 cd apps/web && pnpm install --frozen-lockfile && cd ../..
@@ -92,6 +92,11 @@ dev dependencies the harness needs — install it with
 
 Run `scripts/prepush` or push from a clean checkout to check changes since the
 merge base with `origin/main`. Restore your prior `core.hooksPath` to roll back.
+The hook's Rust clippy and unit-test steps queue for a free slot in the bounded
+local Cargo pool (up to 30 minutes per Cargo step, announced on stderr) instead of failing
+while both slots are busy. Set `NNTUNE_PREPUSH_POOL_WAIT_SECONDS` (1–86400) to
+change the limit. If the wait expires the push fails with the reason; it is
+never silently skipped.
 
 ### Test
 
@@ -104,7 +109,7 @@ suite or CI mirror. Mark the PR ready once the work is complete.
 
 Local test execution is limited to focused reproduction of **one failing
 test or crate** from Actions. Small Rust reproductions use the
-[bounded pool](AGENTS.md#local-rust-builds-the-bounded-cargo-pool);
+bounded pool (`scripts/cargo_cache.py`);
 missing/refused pools never permit bare compiling Cargo or a per-worktree
 `target/`. Heavy focused work uses the guarded `boat` PATH wrapper with
 `--no-env`, source-only export and verified cleanup. Boat fallback does not
@@ -218,26 +223,10 @@ review for personal data or the policy keeping the full account ID private.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for required checks and the
-review/merge policy. `ci-ok`, `gitleaks`, `pr-lint`, `migrations-staging`
-and `Devin Review` must pass, and review findings must be fixed or answered.
-CodeRabbit is advisory. Answer its findings without waiting for it. The task
-owner merges the pinned head after the review and CI gates pass. A change
-that could deploy to production follows the separate
+See [CONTRIBUTING.md](CONTRIBUTING.md). `ci-ok`, `gitleaks`,
+`migrations-staging` and `changed-lines-mutation` must pass. A change that
+could deploy to production follows the separate
 [production release process](CONTRIBUTING.md#production-releases).
-
-Before pushing a review candidate, check its size against the current PR base.
-
-```sh
-git diff --shortstat --find-renames --no-ext-diff --no-textconv origin/main...HEAD
-```
-
-Use the actual base ref for a stacked PR. Add the insertions and deletions.
-If the raw diff exceeds 400 lines or 20 files, apply the
-[size exclusions](CONTRIBUTING.md#pull-request-size). If the counted size is
-unclear, open a draft PR and check `pr-size-gate / gate` on that head. Split
-diffs that exceed the counted limits before requesting independent review.
-Repeat the size check when the head changes.
 
 ## Security
 
