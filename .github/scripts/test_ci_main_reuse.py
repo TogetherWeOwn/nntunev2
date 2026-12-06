@@ -115,6 +115,32 @@ class MainReuseTests(unittest.TestCase):
             self.assertEqual(plan("push", self.before, self.main, self.root, evidence=evidence)[2:],
                              ([], "full"))
 
+    def test_pr_base_newer_than_last_tested_main_requires_full_ci(self):
+        # The shared main slot skipped CI for the PR's base: its tree was never
+        # tested on main, so PR evidence cannot stand in for this push.
+        untested = self.git("commit-tree", self.tree, "-m", "Unrelated last tested main")
+        repo = {"full_name": REPO}
+        tested = self.git("commit-tree", self.tree, "-p", self.before, "-p", self.head, "-m", "Merge ref")
+        answers = {
+            f"commits/{self.main}/pulls?per_page=100": [
+                dict(number=7, merged_at="2026-01-01T00:00:00Z", merge_commit_sha=self.main,
+                     base=dict(ref="main", repo=repo), head=dict(sha=self.head, repo=repo))],
+            f"git/commits/{tested}": dict(sha=tested, tree=dict(sha=self.tree),
+                                         parents=[dict(sha=self.before), dict(sha=self.head)]),
+            ATTEMPT: dict(id=19, head_sha=self.head, event="pull_request", path=WORKFLOW,
+                          status="completed", conclusion="success", run_attempt=1),
+        }
+        cert = dict(sourceRepositoryDigest=tested, buildSignerDigest=tested,
+                    runInvocationURI=f"https://github.com/{REPO}/{ATTEMPT}")
+
+        def verify(*_):
+            return [{"verificationResult": {"signature": {"certificate": cert}}}]
+
+        found = lambda last: lookup(REPO, self.main, self.before, answers.__getitem__, verify, self.git,
+                                    lambda sha: self.git("cat-file", "-e", sha), last)
+        self.assertEqual(found(self.before)["mode"], "reuse")
+        self.assertIsNone(found(untested))
+
     def test_api_error_reports_reason_and_returns_no_receipt(self):
         def read(_):
             raise subprocess.TimeoutExpired("synthetic API request", 12)

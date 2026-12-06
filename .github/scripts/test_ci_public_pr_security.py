@@ -87,9 +87,10 @@ class PublicPrSecurityTests(unittest.TestCase):
         settings = [line.strip() for line in concurrency.splitlines() if not line.strip().startswith("#")]
         self.assertEqual(
             settings,
-            ["group: ${{ github.workflow }}-${{ github.event_name }}-"
-             "${{ github.event.pull_request.number || github.run_id }}-"
-             "${{ github.sha }}",
+            ["group: ${{ github.workflow }}-${{ github.event_name }}-${{ "
+             "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+             "github.run_attempt == 1 && vars.CI_MAIN_PUSH_SHARING != 'off' && 'main-shared' || "
+             "format('{0}-{1}', github.event.pull_request.number || github.run_id, github.sha) }}",
              "cancel-in-progress: false"],
         )
         codeql = WORKFLOW.with_name("codeql.yml").read_text(encoding="utf-8")

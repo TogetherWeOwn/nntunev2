@@ -15,7 +15,9 @@ WORKFLOW = ".github/workflows/ci.yml"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
-def passing_run(repo, head, tree, number, before, read, verify, git_read):
+def passing_run(repo, head, tree, number, last_tested, read, verify, git_read):
+    # `last_tested` is the last green-tested main commit: the PR's base must not
+    # include main commits whose own CI the shared main slot skipped.
     # Only GitHub-signed certificate fields bind the deployed workflow and run.
     for proof in verify(number, head, tree):
         cert = proof["verificationResult"]["signature"]["certificate"]
@@ -31,7 +33,7 @@ def passing_run(repo, head, tree, number, before, read, verify, git_read):
             continue
         base = event_sha(parents[0]["sha"], "PR checkout base")
         try:
-            git_read("merge-base", "--is-ancestor", base, before)
+            git_read("merge-base", "--is-ancestor", base, last_tested)
         except BaseError:
             continue
         run_id = int(invocation[1])
@@ -43,10 +45,11 @@ def passing_run(repo, head, tree, number, before, read, verify, git_read):
     return None
 
 
-def find_evidence(repo, main, before, read, verify, git_read, fetch):
+def find_evidence(repo, main, before, read, verify, git_read, fetch, last_tested=None):
     """Return a receipt, or None when the push needs full CI."""
     main = event_sha(main, "main SHA")
     before = event_sha(before, "push before")
+    last_tested = event_sha(last_tested or before, "last tested main")
     if not REPO.fullmatch(repo) or git_read("show", "-s", "--format=%P", main) != before:
         return None
 
@@ -64,7 +67,7 @@ def find_evidence(repo, main, before, read, verify, git_read, fetch):
     head = event_sha(pull["head"]["sha"], "merged PR head")
     fetch(head)
     source_tree = event_sha(git_read("rev-parse", f"{head}^{{tree}}"), "PR head tree")
-    run_id = passing_run(repo, head, source_tree, number, before, read, verify, git_read)
+    run_id = passing_run(repo, head, source_tree, number, last_tested, read, verify, git_read)
     if run_id is None:
         return None
 
@@ -74,9 +77,9 @@ def find_evidence(repo, main, before, read, verify, git_read, fetch):
     return dict(mode=mode, source_sha=head, source_tree=source_tree, main_tree=main_tree, run_id=run_id)
 
 
-def lookup(repo, main, before, read, verify, git_read, fetch):
+def lookup(repo, main, before, read, verify, git_read, fetch, last_tested=None):
     try:
-        return find_evidence(repo, main, before, read, verify, git_read, fetch)
+        return find_evidence(repo, main, before, read, verify, git_read, fetch, last_tested)
     except (BaseError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"main CI evidence lookup failed ({type(exc).__name__}); running full CI.", file=sys.stderr)
     return None
@@ -107,7 +110,7 @@ def main():
             git(".", "fetch", "--no-tags", "--no-recurse-submodules", "origin", sha)
 
     receipt = lookup(repo, os.environ["GITHUB_SHA"], os.environ["CI_PUSH_BEFORE"], read, verify,
-                     lambda *args: git(".", *args), fetch)
+                     lambda *args: git(".", *args), fetch, os.environ.get("CI_MAIN_TESTED_BASE") or None)
     print(f"receipt={json.dumps(receipt, separators=(',', ':'))}")
 
 
