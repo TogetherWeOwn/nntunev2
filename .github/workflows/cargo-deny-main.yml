@@ -1,0 +1,114 @@
+name: cargo-deny-main
+
+# A yanked crate or a new advisory can break every branch while main's own push
+# CI stays green, because push CI only runs when main changes. Run the reviewed
+# deny.toml policy on main every day so the break shows up as a failed run and
+# one open issue, not as 20 branches failing cargo-deny. Keep the pinned
+# cargo-deny version, digest and manifest list in step with ci.yml's
+# cargo-deny job (.github/scripts/test_cargo_deny_main_workflow.py checks it).
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cargo-deny-main
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Audit main with cargo-deny
+    if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # Check out main to read its lockfiles.
+    outputs:
+      failed: ${{ steps.deny.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enforce advisory expiry
+        run: python3 .github/scripts/check_advisory_expiry.py
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Install pinned cargo-deny 0.20.2
+        run: |
+          set -euo pipefail
+          deny_version="0.20.2"
+          asset="cargo-deny-${deny_version}-x86_64-unknown-linux-musl.tar.gz"
+          base="https://github.com/EmbarkStudios/cargo-deny/releases/download/${deny_version}"
+          expected_sha256="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+          curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 \
+            -o "/tmp/${asset}" "${base}/${asset}"
+          echo "${expected_sha256}  /tmp/${asset}" | (cd /tmp && sha256sum -c -)
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf "/tmp/${asset}" -C /tmp
+          install -m 755 "/tmp/cargo-deny-${deny_version}-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo-deny --version
+      # Check every lockfile, then fail once, so the issue names all of them.
+      - name: Audit advisories, bans, licenses, sources
+        id: deny
+        run: |
+          set -uo pipefail
+          failed=()
+          for manifest in Cargo.toml workers/api/Cargo.toml workers/ingest/Cargo.toml workers/mb/Cargo.toml workers/repair/Cargo.toml; do
+            cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null || failed+=("$manifest (stale lockfile)")
+            cargo-deny --manifest-path "$manifest" check || failed+=("$manifest")
+          done
+          if ((${#failed[@]})); then
+            joined="$(IFS=,; printf '%s' "${failed[*]}")"
+            echo "failed=${joined}" >> "$GITHUB_OUTPUT"
+            echo "::error title=cargo-deny failed on main::${joined}"
+            exit 1
+          fi
+
+  report:
+    name: Open, update or close the cargo-deny issue
+    needs: audit
+    if: always() && (needs.audit.result == 'failure' || needs.audit.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # Open, update and close the single cargo-deny issue.
+    steps:
+      - name: Sync the cargo-deny issue with the audit result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
+          FAILED: ${{ needs.audit.outputs.failed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          title="cargo-deny failing on main"
+          # Only issues this workflow wrote count; anyone can open an issue with the same title.
+          number="$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [[ "$AUDIT_RESULT" == success ]]; then
+            if [[ -n "$number" ]]; then
+              gh issue close "$number" --comment "cargo-deny passes on main again at ${HEAD_SHA}: ${RUN_URL}"
+            fi
+            exit 0
+          fi
+          if [[ -n "$FAILED" ]]; then
+            detail="cargo-deny failed at ${HEAD_SHA} for: ${FAILED}.
+          Branches opened before main's fix fail cargo-deny until they rebase on main.
+          Update the dependency; never weaken deny.toml."
+          else
+            detail="The audit job failed at ${HEAD_SHA} before or outside the per-manifest check (advisory expiry, toolchain or download). Read the run log."
+          fi
+          body="The daily cargo-deny run on main failed. ${detail} Run: ${RUN_URL}"
+          body="$(printf '%s\n' "$body" | sed 's/^ *//')"
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
