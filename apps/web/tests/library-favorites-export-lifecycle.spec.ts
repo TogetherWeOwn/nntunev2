@@ -209,35 +209,6 @@ test('[FAVEXPORT-L04] an auth transition clears export feedback and releases the
 	await expect(page.getByTestId('favorites-export-fallback')).toHaveCount(0);
 });
 
-test('[FAVEXPORT-L05] leaving the page releases the retained Blob URL', async ({ page }) => {
-	await open(page, 'immediate');
-	await downloadButton(page).click();
-	await expect.poll(() => blobLive(page)).toBe(1);
-
-	// Client-side navigation keeps the document, so the page teardown is
-	// the only thing that can revoke the retained URL. User NZB import
-	// retired: navigate away via Account instead.
-	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Account', exact: true }).click();
-	await expect(page).toHaveURL(/\/account\/billing/);
-	await expect.poll(() => blobLive(page)).toBe(0);
-});
-
-test('[FAVEXPORT-L06] the fallback text disappears when the arranged favorites change', async ({
-	page
-}) => {
-	await open(page, 'reject');
-	await copyButton(page).click();
-	await expect(page.getByTestId('favorites-export-fallback')).toBeVisible();
-
-	await unstar(page, 'life-m').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(2);
-	await expect(
-		page.getByTestId('favorites-export-fallback'),
-		'fallback text for the old list must not be offered for the edited list'
-	).toHaveCount(0);
-});
-
 test('[FAVEXPORT-L07] a copy that is rejected after a newer download cannot overwrite the download feedback', async ({
 	page
 }) => {

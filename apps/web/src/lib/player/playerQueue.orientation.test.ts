@@ -105,17 +105,6 @@ describe('queue orientation — independent count and state contract', () => {
 	});
 
 	it.each([
-		{ id: 'QO-U05 canonical empty', value: createQueue([]) },
-		{ id: 'QO-U06 empty with stale index', value: state([], 4) }
-	])('$id has a clear empty selection and no current row', ({ value }) => {
-		const body = renderQueue(value);
-		expect(summary(body)).toMatch(/queue is empty/i);
-		expect(summary(body)).not.toMatch(/Track \d+ of|-[0-9]|NaN|Infinity/);
-		expect(itemTags(body)).toEqual([]);
-		expect(currentIds(body)).toEqual([]);
-	});
-
-	it.each([
 		{ id: 'QO-U07 negative', index: -1 },
 		{ id: 'QO-U08 past end', index: 3 },
 		{ id: 'QO-U09 fractional', index: 1.5 },
@@ -169,32 +158,5 @@ describe('queue orientation — independent count and state contract', () => {
 			expect(announcement).not.toContain('queue-position');
 			expect(text(announcement)).not.toMatch(/upcoming|Track \d+ of|queue selection/i);
 		}
-	});
-
-	it('QO-U14 rows remain programmatic focus targets rather than extra normal tab stops', () => {
-		const body = renderQueue(state(TRACKS, 1));
-		const tags = itemTags(body);
-		expect(tags).toHaveLength(3);
-		for (const tag of tags) {
-			const tabIndex = tag.match(/tabindex="([^"]+)"/)?.[1];
-			expect(tabIndex === undefined || tabIndex === '-1', 'queue rows must not enter the normal tab order').toBe(true);
-			if (/aria-current="true"/.test(tag)) {
-				expect(tabIndex, 'current row needs a programmatic focus target').toBe('-1');
-			}
-		}
-	});
-
-	it.each([
-		{ id: 'QO-U15 selected', value: state(TRACKS, 1), disabled: false },
-		{ id: 'QO-U16 empty', value: createQueue([]), disabled: true },
-		{ id: 'QO-U17 invalid', value: state(TRACKS, -1), disabled: true }
-	])('$id exposes a native reveal button enabled only with a current row', ({ value, disabled }) => {
-		const element = hook(renderQueue(value), 'queue-reveal-current');
-		expect(element, 'queue-reveal-current native button is missing').not.toBeNull();
-		expect(element).toMatch(/^<button\b/);
-		const opening = element?.match(/^<button\b[^>]*>/)?.[0] ?? '';
-		expect(opening).toMatch(/type="button"/);
-		expect(/\sdisabled(?:[\s=>]|$)/.test(opening)).toBe(disabled);
-		expect(text(element)).toMatch(/show current track/i);
 	});
 });

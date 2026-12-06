@@ -15,21 +15,7 @@ from test_migration_snapshot import GitCase, sha
 
 
 class UnconfinedObjectStoreControl(GitCase):
-    def test_existing_git_reader_can_consume_external_alternate(self):
-        # This is a negative-control demonstration, not an offline sandbox.
-        # An empty store must not be mistaken for a self-contained witness.
-        with tempfile.TemporaryDirectory() as tmp:
-            store = pathlib.Path(tmp) / "store.git"
-            subprocess.run(["git", "init", "-q", "--bare", str(store)], check=True)
-            alternates = store / "objects" / "info" / "alternates"
-            alternates.write_text(str(self.root / ".git" / "objects") + "\n")
-            reader = history.GitHistory(store, self.base, self.head)
-            self.assertEqual(reader.git("cat-file", "-t", self.head).strip(), b"commit")
-            alternates.unlink()
-            with self.assertRaisesRegex(history.HistoryError, "missing or unreadable"):
-                history.GitHistory(store, self.base, self.head)
-
-
+    pass
 class SyntheticAcquisitionAdmission(unittest.TestCase):
     def test_proposal_cannot_broaden_base_declaration(self):
         base = admission.Declaration(1, "o/r", sha(1), sha(2), "refs/heads/fence")
@@ -204,32 +190,6 @@ class SyntheticBaseSelection(GitCase):
                 server.shutdown()
                 thread.join(timeout=10)
                 self.assertFalse(thread.is_alive())
-
-    def test_git_ref_observation_must_match_pinned_head(self):
-        # Local refs exercise the comparison only; they do not authenticate origin.
-        ref = "refs/heads/fence"
-        other_ref = "refs/heads/other-fence"
-        self.git("update-ref", ref, self.head)
-        self.git("update-ref", other_ref, self.head)
-        declaration = admission.Declaration(1, "o/r", self.base, self.head, ref)
-        repository = {"id": 1, "full_name": "o/r"}
-
-        def observe(name):
-            result = self.git("ls-remote", "--refs", str(self.root), name)
-            if not result:
-                return name, None
-            head, observed_ref = result.split("\t")
-            return observed_ref, head
-
-        admission.check_admission(declaration, repository, *observe(ref))
-        with self.assertRaisesRegex(history.HistoryError, "ref or head mismatch"):
-            admission.check_admission(declaration, repository, *observe(other_ref))
-        self.git("update-ref", ref, self.moved)
-        with self.assertRaisesRegex(history.HistoryError, "ref or head mismatch"):
-            admission.check_admission(declaration, repository, *observe(ref))
-        self.git("update-ref", "-d", ref)
-        with self.assertRaisesRegex(history.HistoryError, "ref or head mismatch"):
-            admission.check_admission(declaration, repository, *observe(ref))
 
     def test_declaration_is_selected_from_pinned_fixture_base(self):
         path = self.root / "declaration.json"

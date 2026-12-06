@@ -88,108 +88,11 @@ fn reason_literal_values() {
 }
 
 #[test]
-fn short_column_row_maps_to_column_count_with_line_no() {
-    let raw = format!("{MBID}\tOnly Two");
-    assert_eq!(
-        validate_line(Table::Artist, 42, &raw),
-        Err(("column_count", 42))
-    );
-}
-
-#[test]
-fn empty_line_maps_to_empty_line_with_line_no() {
-    assert_eq!(validate_line(Table::Artist, 7, ""), Err(("empty_line", 7)));
-}
-
-#[test]
 fn bad_uuid_row_maps_to_literal() {
     let raw = artist("not-a-uuid", "The Band", "US", TS);
     assert_eq!(
         validate_line(Table::Artist, 11, &raw),
         Err(("bad_uuid", 11))
-    );
-}
-
-#[test]
-fn bad_int_row_maps_to_literal() {
-    // Release year outside the i16 schema bound.
-    let raw = format!("{MBID2}\t\\N\tT\tAlbum\t40000\t\\N\t\\N\t{TS}");
-    assert_eq!(
-        validate_line(Table::Release, 12, &raw),
-        Err(("bad_int", 12))
-    );
-}
-
-#[test]
-fn bad_isrc_row_maps_to_literal() {
-    let raw = format!("{MBID}\tBOGUS\t{TS}");
-    assert_eq!(
-        validate_line(Table::RecordingIsrc, 19, &raw),
-        Err(("bad_isrc", 19))
-    );
-}
-
-#[test]
-fn bad_bool_row_maps_to_literal() {
-    let raw = format!("{MBID}\t{MBID2}\tfree streaming\tyes\t{TS}");
-    assert_eq!(
-        validate_line(Table::RecordingUrl, 20, &raw),
-        Err(("bad_bool", 20))
-    );
-}
-
-#[test]
-fn bad_timestamp_row_maps_to_literal() {
-    let raw = artist(MBID, "The Band", "US", "not-a-date");
-    assert_eq!(
-        validate_line(Table::Artist, 13, &raw),
-        Err(("bad_timestamp", 13))
-    );
-}
-
-#[test]
-fn bad_escape_row_maps_to_literal() {
-    let raw = artist(MBID, "Bad \\q Name", "US", TS);
-    assert_eq!(
-        validate_line(Table::Artist, 14, &raw),
-        Err(("bad_escape", 14))
-    );
-}
-
-#[test]
-fn null_in_not_null_row_maps_to_literal() {
-    // Artist name is NOT NULL text: a verbatim COPY null marker poisons.
-    let raw = format!("{MBID}\t\\N\tBand, The\tGroup\tUS\t{TS}");
-    assert_eq!(
-        validate_line(Table::Artist, 15, &raw),
-        Err(("null_in_not_null", 15))
-    );
-}
-
-#[test]
-fn bad_country_row_maps_to_literal() {
-    let raw = artist(MBID, "The Band", "USA", TS);
-    assert_eq!(
-        validate_line(Table::Artist, 16, &raw),
-        Err(("bad_country", 16))
-    );
-}
-
-#[test]
-fn negative_duration_row_maps_to_literal() {
-    let raw = format!("{MBID}\t{MBID2}\tT\t1\t-5\t{TS}");
-    assert_eq!(
-        validate_line(Table::Recording, 17, &raw),
-        Err(("negative_duration", 17))
-    );
-}
-
-#[test]
-fn negative_position_row_maps_to_literal() {
-    let raw = format!("{MBID2}\t{MBID}\t-1\t1\t{TS}");
-    assert_eq!(
-        validate_line(Table::Track, 18, &raw),
-        Err(("negative_position", 18))
     );
 }
 

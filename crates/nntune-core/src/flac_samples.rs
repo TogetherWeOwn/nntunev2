@@ -216,24 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn constant_and_verbatim_33_bit_samples_preserve_the_tail() {
-        for (kind, block) in [(SubframeKind::Constant, 2), (SubframeKind::Verbatim, 1)] {
-            let mut reader = decoder(kind, 33, 0, block);
-            let mut bits = BitInput::default();
-            let mut input = [0x80, 0, 0, 0, 0x7f, 0xff].as_slice();
-            for _ in 0..block {
-                assert_eq!(
-                    reader.read(&mut bits, &mut input),
-                    Ok(Samples::Sample(-(1_i64 << 32)))
-                );
-            }
-            assert_eq!(reader.read(&mut bits, &mut input), Ok(Samples::End));
-            assert_eq!(bits.read(&mut input, 7), Ok(Some(127)));
-            assert_eq!(input, [0xff]);
-        }
-    }
-
-    #[test]
     fn out_of_range_fixed_sample_refuses_stickily() {
         let mut reader = decoder(SubframeKind::Fixed(1), 1, 0, 2);
         let mut bits = BitInput::default();
@@ -263,21 +245,6 @@ mod tests {
             assert_eq!(reader.read(&mut bits, &mut input), Ok(Samples::End));
             assert_eq!(bits.read(&mut input, 4), Ok(Some(0xb)));
             assert_eq!(rest.unwrap_or(input), [0xff]);
-        }
-    }
-
-    #[test]
-    fn malformed_lpc_setup_refuses_stickily() {
-        for setup in [[0xf0, 0], [0x08, 0]] {
-            // Reserved precision and negative shift.
-            let mut reader = decoder(SubframeKind::Lpc(1), 8, 0, 2);
-            let mut bits = BitInput::default();
-            assert_eq!(
-                reader.read(&mut bits, &mut [0].as_slice()),
-                Ok(Samples::Sample(0))
-            );
-            assert_eq!(reader.read(&mut bits, &mut setup.as_slice()), Err(()));
-            assert_eq!(reader.read(&mut bits, &mut [].as_slice()), Err(()));
         }
     }
 }

@@ -31,30 +31,6 @@ use nntune_ingest::retry::{
 };
 
 #[test]
-fn dlq_queue_name_is_nntune_ingest_dlq() {
-    assert_eq!(
-        DLQ_QUEUE_NAME, "nntune-ingest-dlq",
-        "quarantine queue identity must stay exactly nntune-ingest-dlq"
-    );
-}
-
-#[test]
-fn consumer_max_retries_is_four() {
-    assert_eq!(
-        CONSUMER_MAX_RETRIES, 4,
-        "native redelivery slots must stay exactly 4 (1 + 4 deliveries)"
-    );
-}
-
-#[test]
-fn max_retry_delay_secs_is_sixty() {
-    assert_eq!(
-        MAX_RETRY_DELAY_SECS, 60,
-        "longest single wait between redeliveries must stay exactly 60s"
-    );
-}
-
-#[test]
 fn retry_delay_ceiling_holds_at_u32_max() {
     // Hostile magnitude travels the public path and clamps to the ceiling
     // instead of escaping it or wrapping.

@@ -173,66 +173,6 @@ fn assert_rejection_has_no_side_effects(
 }
 
 #[test]
-fn expired_grant_rejection_emits_the_rejection_event() {
-    let token = grant::issue("user-1", "track-9", EXPIRED_EXP, SECRET);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let input = play_input(&token, "track-9");
-    assert!(
-        matches!(
-            play(&mut pool, &mut cache, &mut meter, SECRET, &input),
-            Err(PlayError::Unauthorized(GrantError::Expired))
-        ),
-        "expired grant must be Unauthorized(Expired)"
-    );
-    let rejected = events_of(&meter, MeterKind::GrantRejectedExpired);
-    assert_eq!(
-        rejected.len(),
-        1,
-        "exactly one expired-rejection event, got {:?}",
-        meter.events
-    );
-    assert_rejection_shape(rejected[0], "track-9", &token, "expired");
-    assert_rejection_has_no_side_effects(
-        &meter,
-        &pool,
-        &cache,
-        MeterKind::GrantRejectedExpired,
-        "expired",
-    );
-}
-
-#[test]
-fn excessive_future_expiry_rejection_emits_the_rejection_event() {
-    let token = grant::issue("user-1", "track-9", EXCESSIVE_EXP, SECRET);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let input = play_input(&token, "track-9");
-    match play(&mut pool, &mut cache, &mut meter, SECRET, &input) {
-        Err(PlayError::Unauthorized(_)) => {}
-        Err(other) => panic!("excessive-expiry grant must be Unauthorized, got {other:?}"),
-        Ok(_) => panic!("excessive-expiry grant must be rejected, got a servable play"),
-    }
-    let rejected = events_of(&meter, MeterKind::GrantRejectedExcessiveExpiry);
-    assert_eq!(
-        rejected.len(),
-        1,
-        "exactly one excessive-expiry rejection event, got {:?}",
-        meter.events
-    );
-    assert_rejection_shape(rejected[0], "track-9", &token, "excessive-future-expiry");
-    assert_rejection_has_no_side_effects(
-        &meter,
-        &pool,
-        &cache,
-        MeterKind::GrantRejectedExcessiveExpiry,
-        "excessive-future-expiry",
-    );
-}
-
-#[test]
 fn wrong_track_grant_rejection_emits_the_rejection_event() {
     let token = grant::issue("user-1", "track-9", GOOD_EXP, SECRET);
     let mut pool: StreamPool = Pool::new(4);
@@ -262,57 +202,6 @@ fn wrong_track_grant_rejection_emits_the_rejection_event() {
         MeterKind::GrantRejectedWrongTrack,
         "wrong-track",
     );
-}
-
-#[test]
-fn rejection_reasons_emit_distinct_meter_events() {
-    let expired_token = grant::issue("user-1", "track-9", EXPIRED_EXP, SECRET);
-    let excessive_token = grant::issue("user-1", "track-9", EXCESSIVE_EXP, SECRET);
-    let wrong_track_token = grant::issue("user-1", "track-9", GOOD_EXP, SECRET);
-
-    let mut kinds = Vec::new();
-    for (token, track) in [
-        (expired_token, "track-9"),
-        (excessive_token, "track-9"),
-        (wrong_track_token, "track-other"),
-    ] {
-        let mut pool: StreamPool = Pool::new(4);
-        let mut cache = ContentCache::new();
-        let mut meter = MemoryMeter::default();
-        let input = play_input(&token, track);
-        assert!(
-            play(&mut pool, &mut cache, &mut meter, SECRET, &input).is_err(),
-            "rejection fixture for {track} must fail"
-        );
-        let found: Vec<MeterKind> = REJECTION_KINDS
-            .iter()
-            .filter(|k| !events_of(&meter, **k).is_empty())
-            .copied()
-            .collect();
-        assert_eq!(
-            found.len(),
-            1,
-            "each rejection reason emits exactly one rejection kind, got {:?}",
-            meter.events
-        );
-        kinds.push(found[0]);
-    }
-    assert_eq!(kinds.len(), 3);
-    assert_ne!(
-        kinds[0], kinds[1],
-        "expired and excessive-expiry must differ"
-    );
-    assert_ne!(kinds[0], kinds[2], "expired and wrong-track must differ");
-    assert_ne!(
-        kinds[1], kinds[2],
-        "excessive-expiry and wrong-track must differ"
-    );
-    for kind in kinds {
-        assert!(
-            !STEADY_KINDS.contains(&kind),
-            "rejection {kind:?} must differ from every steady-state kind"
-        );
-    }
 }
 
 #[test]

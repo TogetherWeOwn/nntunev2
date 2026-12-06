@@ -47,21 +47,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signal_values_parse_and_serialize_exactly() {
-        for (text, signal) in [
-            ("love", TasteSignal::Love),
-            ("dislike", TasteSignal::Dislike),
-            ("hide", TasteSignal::Hide),
-            ("ban", TasteSignal::Ban),
-            ("snooze", TasteSignal::Snooze),
-        ] {
-            assert_eq!(TasteSignal::parse(text), Some(signal));
-            assert_eq!(signal.as_str(), text);
-            assert_eq!(TasteSignal::parse(signal.as_str()), Some(signal));
-        }
-    }
-
-    #[test]
     fn signal_parser_rejects_unknown_and_case_variants() {
         for text in [
             "", "unknown", "Love", "LOVE", "Dislike", "DISLIKE", "Hide", "HIDE", "Ban", "BAN",

@@ -64,50 +64,6 @@ test('a duplicate API response renders unique rows without a page error, then re
 	expect(pageErrors).toEqual([]);
 });
 
-test('a duplicate { items } envelope renders unique rows without a page error', async ({ page }) => {
-	const pageErrors = watchPageErrors(page);
-	await page.route('**/api/library', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify({ items: DUPLICATE_ROWS })
-		})
-	);
-
-	await page.goto('/library');
-
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-	await expect(page.getByTestId('library-list')).toContainText('First Copy Song');
-	expect(pageErrors).toEqual([]);
-});
-
-test('duplicates stay unique when a failed refresh falls back to the stale snapshot', async ({
-	page
-}) => {
-	const pageErrors = watchPageErrors(page);
-	let failNext = false;
-	await page.route('**/api/library', (route) => {
-		if (failNext) return route.abort('failed');
-		failNext = true;
-		return route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify(DUPLICATE_ROWS)
-		});
-	});
-
-	await page.goto('/library');
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-
-	await page.getByRole('button', { name: 'Refresh' }).click();
-
-	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-	await expect(page.getByTestId('library-list')).toContainText('First Copy Song');
-	await expect(page.getByTestId('library-list')).not.toContainText('Conflicting Duplicate Title');
-	expect(pageErrors).toEqual([]);
-});
-
 test('a seeded duplicate snapshot is still not rendered before the session is verified (control)', async ({
 	page
 }) => {

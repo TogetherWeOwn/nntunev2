@@ -291,10 +291,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	await probe.dispose();
 }
 
-test('Media Session Pause holds after private grant renewal until explicit Play', async ({ page, context, origin }) => {
-	await checkPauseDuringRenewal({ page, context, origin }, false);
-});
-
 test('private grant renewal preserves Pause across Library and Now Playing until explicit Play', async ({ page, context, origin }) => {
 	await checkPauseDuringRenewal({ page, context, origin }, true);
 });

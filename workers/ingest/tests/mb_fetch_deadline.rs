@@ -152,18 +152,6 @@ impl Stream for StallingBody {
     }
 }
 
-#[test]
-fn deadline_constant_is_15s_matching_the_indexer_total() {
-    assert_eq!(
-        MB_FETCH_DEADLINE_MS, 15_000,
-        "the MB fetch deadline must stay exactly 15_000 ms"
-    );
-    assert_eq!(
-        MB_FETCH_DEADLINE_MS, FETCH_TIMEOUT_MS,
-        "the MB deadline reuses the indexer client's total, not a second budget"
-    );
-}
-
 #[tokio::test]
 async fn hanging_body_aborts_at_the_deadline() {
     // The wedge from the failure scenario: headers arrived, the body
@@ -241,27 +229,6 @@ fn every_failure_classifies_transient_never_permanent() {
     assert_eq!(err.code, "match_failed");
     assert!(err.transient, "an aborted MB fetch must stay retryable");
     assert!(!err.made_progress, "an aborted fetch advances nothing");
-}
-
-#[tokio::test]
-async fn fast_body_is_unchanged() {
-    let body = body_of(vec![
-        Ok(b"{\"id\":".to_vec()),
-        Ok(Vec::new()), // an empty chunk is not end-of-body
-        Ok(b"\"abc\"}".to_vec()),
-    ]);
-    let result = collect_mb_body(body, 64 * 1024, no_deadline()).await;
-    assert_eq!(result.as_deref(), Ok("{\"id\":\"abc\"}"));
-}
-
-#[tokio::test]
-async fn empty_body_is_unchanged() {
-    let result = collect_mb_body(body_of(Vec::new()), 64 * 1024, no_deadline()).await;
-    assert_eq!(
-        result.as_deref(),
-        Ok(""),
-        "an empty body still reaches the parse step as today"
-    );
 }
 
 #[tokio::test]

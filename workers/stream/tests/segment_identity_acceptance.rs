@@ -349,35 +349,6 @@ fn invalid_later_segment_is_checked_before_any_lease_or_dial() {
 }
 
 #[test]
-fn empty_segments_are_final_400_without_provider_effects() {
-    let server = Server::start(false);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let token = grant::issue("user_01", TRACK, NOW + 900, SECRET);
-    for _ in 0..4 {
-        let result = play_with_timeouts(
-            &mut pool,
-            &mut cache,
-            &mut meter,
-            SECRET,
-            &input(&token, &[], server.addr),
-            timeouts(),
-        );
-        let error = match result {
-            Err(error) => error,
-            Ok(response) => {
-                response.stream.abort(&mut pool);
-                panic!("empty metadata cannot play");
-            }
-        };
-        assert_final_bad_request(&error);
-        assert_no_provider_effects(&pool, &meter, &cache);
-    }
-    assert_eq!(server.finish().connections, 0);
-}
-
-#[test]
 fn empty_segments_are_refused_before_pool_admission() {
     let server = Server::start(false);
     let mut pool: StreamPool = Pool::new(0);

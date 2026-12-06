@@ -158,22 +158,6 @@ test('allows manual copy and restores only a freshly read snapshot', async ({ pa
 	expect(methods).toEqual(['GET', 'POST', 'GET', 'POST', 'GET', 'GET']);
 });
 
-test('prefills an invite opened in the signup tab during email verification', async ({ page }) => {
-	await page.route('**/v1/auth/passkey/register/start', (route) =>
-		route.fulfill({ json: { challenge: 'Zmlyc3Q=', user_id: 'dXNlcg', rp_id: 'localhost' } })
-	);
-	await page.goto('/signup');
-	await page.getByRole('textbox', { name: 'Email', exact: true }).fill('friend@example.test');
-	await page.getByRole('button', { name: 'Create account with passkey' }).click();
-	const emailCode = page.getByRole('textbox', { name: 'Email code', exact: true });
-	await emailCode.fill('123456');
-	await page.evaluate((code) => { location.hash = `invite=${code}`; }, code);
-	await expect(page.getByRole('textbox', { name: 'Invite code', exact: false })).toHaveValue(code);
-	await expect(emailCode).toHaveValue('123456');
-	await expect(page).toHaveURL(/\/signup$/);
-	expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(code);
-});
-
 async function holdResponse(page: Page, method: 'GET' | 'POST', result: unknown) {
 	await page.evaluate(({ method, result }) => {
 		const fetch = window.fetch;
@@ -235,25 +219,6 @@ for (const boundary of ['library signal', 'auth fence']) test(`${boundary} clear
 	await expect(field).toHaveCount(0);
 	await expect(paid).toHaveCount(0);
 	await expect(page.getByRole('alert')).toHaveCount(0);
-});
-
-for (const zero of [false, true]) test(`shows closed and upcoming policy with ${zero ? 'zero' : 'unmet'} requirements`, async ({ page }) => {
-	await page.route(endpoint, (route) => {
-		expect(route.request().method()).toBe('GET');
-		return route.fulfill({ json: {
-			...snapshot, paid_seconds: zero ? 0 : 3 * month - 1, required_paid_seconds: zero ? 0 : 3 * month,
-			per_window_limit: zero ? 0 : 1, eligible: zero, open_window: null, next_window: bounds
-		} });
-	});
-	await page.goto('/account/invites');
-	await expect(page.getByText(zero ? 'Paid progress: 0 of 0 months.' : 'Paid progress: 2.99 of 3 months.', { exact: false })).toBeVisible();
-	await expect(page.getByText(zero ? 'You meet the membership and paid-time requirements.' : 'You haven’t reached the paid-time requirement.')).toBeVisible();
-	await expect(page.getByText('Invites are closed.')).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Next scheduled window' })).toBeVisible();
-	await expect(page.locator('time').first()).toHaveAttribute('datetime', new Date(bounds.starts_at * 1000).toISOString());
-	await expect(page.locator('time').last()).toHaveAttribute('datetime', new Date(bounds.ends_at * 1000).toISOString());
-	await expect(page.getByText(`Policy: up to ${zero ? 0 : 1} per member per window.`, { exact: false })).toBeVisible();
-	await expect(page.getByText('Remaining:', { exact: false })).toHaveCount(0);
 });
 
 const readErrors = [

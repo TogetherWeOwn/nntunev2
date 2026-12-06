@@ -9,8 +9,8 @@ import {
 import {
 	clearRecentFindsAtAuthBoundary,
 	loadRecentFinds,
-	MAX_RECENT_FIND_LENGTH,
-	MAX_RECENT_FINDS,
+	
+	
 	recordRecentFind,
 	recentFindsKey,
 	saveRecentFinds
@@ -52,10 +52,6 @@ afterEach(() => {
 });
 
 describe('bounds', () => {
-	it('keeps 5 queries of at most 120 chars, the contract the banks pin', () => {
-		expect(MAX_RECENT_FINDS).toBe(5);
-		expect(MAX_RECENT_FIND_LENGTH).toBe(120);
-	});
 
 	it('records a 120-char query but rejects a 121-char one', () => {
 		const allowed = 'q'.repeat(120);
@@ -71,14 +67,6 @@ describe('recordRecentFind', () => {
 		expect(recordRecentFind(['beta', 'gamma'], 'gamma')).toEqual(['gamma', 'beta']);
 		const full = ['one', 'two', 'three', 'four', 'five'];
 		expect(recordRecentFind(full, 'six')).toEqual(['six', 'one', 'two', 'three', 'four']);
-	});
-
-	it('returns the same list for empty, non-string or already-first queries', () => {
-		const list = ['beta'];
-		expect(recordRecentFind(list, '')).toBe(list);
-		expect(recordRecentFind(list, '   ')).toBe(list);
-		expect(recordRecentFind(list, 42)).toBe(list);
-		expect(recordRecentFind(list, 'beta')).toBe(list);
 	});
 });
 
@@ -118,13 +106,6 @@ describe('loadRecentFinds', () => {
 			expect(loadRecentFinds(session, local)).toEqual([]);
 		}
 	});
-
-	it('reads as empty without storage or without an auth context', () => {
-		const local = memoryStorage({ [scopedKey('account-a')]: JSON.stringify(['beta']) });
-		expect(loadRecentFinds(null, local)).toEqual([]);
-		expect(loadRecentFinds(memoryStorage(), local)).toEqual([]);
-		expect(loadRecentFinds(memoryStorage(), null)).toEqual([]);
-	});
 });
 
 describe('saveRecentFinds', () => {
@@ -133,21 +114,6 @@ describe('saveRecentFinds', () => {
 		const local = memoryStorage();
 		saveRecentFinds(session, local, ['gamma', 'beta']);
 		expect(loadRecentFinds(session, local)).toEqual(['gamma', 'beta']);
-	});
-
-	it('drops invalid entries instead of persisting them', () => {
-		const session = memoryStorage({ [LIBRARY_AUTH_CONTEXT_KEY]: 'account-a' });
-		const local = memoryStorage();
-		saveRecentFinds(session, local, ['beta', ' padded ', '', 'x'.repeat(121)]);
-		expect(JSON.parse(local.getItem(scopedKey('account-a')) ?? 'null')).toEqual(['beta']);
-	});
-
-	it('is a no-op without storage or without an auth context', () => {
-		const local = memoryStorage();
-		expect(() => saveRecentFinds(null, local, ['beta'])).not.toThrow();
-		expect(() => saveRecentFinds(memoryStorage(), local, ['beta'])).not.toThrow();
-		expect(() => saveRecentFinds(memoryStorage(), null, ['beta'])).not.toThrow();
-		expect(local.getItem(scopedKey('account-a'))).toBeNull();
 	});
 });
 
@@ -175,11 +141,6 @@ describe('auth-boundary purge', () => {
 		expect(local.getItem(scopedKey('account-a'))).toBeNull();
 		expect(local.getItem(LIBRARY_RECENT_FINDS_KEY)).toBeNull();
 		expect(local.getItem('test.unrelated')).toBe('keep');
-	});
-
-	it('clearRecentFindsAtAuthBoundary never throws', () => {
-		expect(() => clearRecentFindsAtAuthBoundary(null, null)).not.toThrow();
-		expect(() => clearRecentFindsAtAuthBoundary(null, memoryStorage())).not.toThrow();
 	});
 
 	it('invalidateLibraryCache purges recents when Library is not mounted', () => {

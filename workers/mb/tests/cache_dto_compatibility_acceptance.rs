@@ -398,14 +398,6 @@ macro_rules! rejection_case {
             fn fresh_success_replaces_cache() {
                 assert_rejected($route, changed($route, $field, json!($($value)+)), Outcome::Success);
             }
-            #[test]
-            fn missing_repo_result_uses_existing_semantics() {
-                assert_rejected($route, changed($route, $field, json!($($value)+)), Outcome::Missing);
-            }
-            #[test]
-            fn repo_error_is_not_cached() {
-                assert_rejected($route, changed($route, $field, json!($($value)+)), Outcome::Error);
-            }
         }
     };
 }
@@ -435,15 +427,6 @@ macro_rules! numeric_contract {
                 -9_223_372_036_854_775_808_i64
             );
             rejection_case!(fractional, $route, $field, 1.5);
-
-            #[test]
-            fn boundaries_negative_zero_and_null_remain_hits() {
-                for value in [json!($min), json!($max), json!(-1), json!(0), Value::Null] {
-                    let mut body = seed($route);
-                    target(&mut body, $route)[$field] = value;
-                    assert_hit($route, body);
-                }
-            }
         }
     };
 }

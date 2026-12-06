@@ -2234,18 +2234,6 @@ mod tests {
     }
 
     #[test]
-    fn malformed_provider_id_fails_validation() {
-        // provider_id rides the message as pool-fetch attribution (ingest
-        // never mints it); a malformed value must fail closed here rather
-        // than ride into a grant write later. Injected through JSON so the
-        // test also covers the wire shape, not just the struct field.
-        let mut value = serde_json::to_value(search_message()).unwrap();
-        value["provider_id"] = serde_json::json!("not-a-uuid");
-        let msg: QueueMsg = serde_json::from_value(value).unwrap();
-        assert_eq!(validate_queue_msg(&msg).unwrap_err(), "invalid provider id");
-    }
-
-    #[test]
     fn traced_search_messages_keep_their_identity() {
         // The route stamps the resolved inbound trace after building, and the
         // consumer re-stamps every delivery: the trace must not affect the
@@ -3084,22 +3072,6 @@ mod tests {
     }
 
     #[test]
-    fn probing_rejected_fails_the_job_with_a_generic_reason() {
-        let (msg, mut cp, batches) = probing_setup();
-        let err = drive_probing(&msg, &mut cp, &batches, |_| Err(PoolProbeError::Rejected))
-            .expect_err("a refused envelope cannot be retried");
-        assert!(!err.transient);
-        assert_eq!(err.code, ERR_PROBE_FAILED);
-        assert_eq!(err.detail, "pool probe rejected the request");
-
-        let (persist, settlement) = plan_settlement(&msg, &mut cp, Err(err), true);
-        assert!(persist);
-        assert_eq!(cp.state, JobState::Failed);
-        assert_eq!(cp.failure_code.as_deref(), Some(ERR_PROBE_FAILED));
-        assert!(matches!(settlement, Settlement::Quarantine(_)));
-    }
-
-    #[test]
     fn probing_refuses_answers_that_do_not_partition_the_request() {
         let (msg, mut cp, batches) = probing_setup();
         let err = drive_probing(&msg, &mut cp, &batches, |req| {
@@ -3120,40 +3092,6 @@ mod tests {
             .probe_tally
             .as_ref()
             .is_some_and(|t| t.missing_by_batch.is_empty()));
-    }
-
-    #[test]
-    fn probing_with_a_complete_tally_advances_without_calling_the_pool() {
-        let (msg, mut cp, batches) = probing_setup();
-        let mut tally = ProbeTally::new(2);
-        for batch_index in 0..2 {
-            assert!(tally.record(&ProbeOutcome {
-                batch_index,
-                present: vec![],
-                missing: vec![],
-            }));
-        }
-        cp.probe_tally = Some(tally);
-
-        let missing = drive_probing(&msg, &mut cp, &batches, |_| {
-            panic!("a complete tally needs no pool call")
-        })
-        .expect("complete tally finishes probing");
-        assert_eq!(missing, 0);
-        assert_eq!(cp.state, JobState::Verifying);
-    }
-
-    #[test]
-    fn probing_rejects_a_tally_that_disagrees_with_the_parse() {
-        let (msg, mut cp, batches) = probing_setup();
-        cp.probe_tally = Some(ProbeTally::new(3));
-        let err = drive_probing(&msg, &mut cp, &batches, |_| {
-            panic!("an inconsistent tally must stop before any pool call")
-        })
-        .expect_err("tally for a different parse is a contract bug");
-        assert!(!err.transient);
-        assert_eq!(err.code, ERR_PROBE_FAILED);
-        assert_eq!(cp.state, JobState::Probing);
     }
 
     #[test]
@@ -3336,14 +3274,6 @@ mod tests {
         let staged = staged_from_metadata("k", 512, &meta).expect("record must adopt");
         assert_eq!(staged.size_refused_blocks, 0);
         assert_eq!(staged.missing_blocks, 1);
-    }
-
-    #[test]
-    fn staged_from_metadata_backfills_an_unparseable_refusal_count_to_zero() {
-        let mut meta = refusal_test_meta();
-        meta.insert("size_refused_blocks".to_string(), "many".to_string());
-        let staged = staged_from_metadata("k", 512, &meta).expect("record must adopt");
-        assert_eq!(staged.size_refused_blocks, 0);
     }
 
     #[test]

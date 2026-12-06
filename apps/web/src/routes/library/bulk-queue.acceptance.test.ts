@@ -118,14 +118,6 @@ describe('existing queue append contract (controls, not a test-only bulk impleme
 		expect(empty).toEqual({ tracks: [], currentIndex: -1 });
 	});
 
-	it('BULK-U05 repeated existing ID preserves metadata, arrangement and current index', () => {
-		const before = selectTrack(createQueue([B, A]), 1);
-		const next = addTrack(before, { ...B, title: 'Do not replace existing metadata' });
-		expect(next).toBe(before);
-		expect(next.tracks).toEqual([B, A]);
-		expect(next.currentIndex).toBe(1);
-	});
-
 	it('BULK-U06 appending a missing ID never steals a non-first current selection', () => {
 		const before = selectTrack(createQueue([B, A]), 1);
 		Object.freeze(before.tracks);

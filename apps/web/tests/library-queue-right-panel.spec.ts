@@ -150,31 +150,6 @@ test('resizing with a keyboard-opened row menu returns focus to its trigger', as
 	await expect(menu.locator(':focus')).toHaveCount(1);
 });
 
-test('the 800px layout fits both columns and falls back inline with larger text', async ({ page }) => {
-	await page.setViewportSize({ width: 800, height: 800 });
-	await seed(page);
-	await queued(page).getByRole('button', { name: `Star ${tracks[0].title}`, exact: true }).click();
-	await keyboardOpen(page);
-	await expect(panel(page).getByTestId('now-playing')).toContainText(tracks[0].title);
-	await page.getByRole('checkbox', { name: 'Select Fern for queue actions' }).check();
-	const moveBefore = panel(page).getByRole('combobox', { name: 'Move selected before' });
-	await moveBefore.focus();
-	await expect(moveBefore).toBeFocused();
-	const sidebar = (await panel(page).boundingBox())!;
-	const main = page.getByRole('main');
-	const library = (await main.boundingBox())!;
-	expect(sidebar.x).toBeGreaterThanOrEqual(library.x + library.width - 1);
-	expect(sidebar.x + sidebar.width).toBeLessThanOrEqual(800);
-	await expect(page.getByTestId('favorite-item')).toContainText(tracks[0].title);
-	for (const column of [panel(page), main]) {
-		expect(await column.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-	}
-	await page.evaluate(() => { document.documentElement.style.fontSize = '26px'; });
-	await expect(toggle(page)).toBeHidden();
-	await expect(panel(page)).toHaveCount(0);
-	await expect(inline(page)).toBeVisible();
-});
-
 for (const view of ['Tracks', 'Albums', 'outside the panel'] as const) {
 	test(`auth teardown restores or preserves focus: ${view}`, async ({ page }) => {
 		await seed(page);

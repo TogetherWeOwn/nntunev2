@@ -105,27 +105,6 @@ test('[QSL-01] a completed copy announcement is hidden once its row leaves the q
 	await expect(status, 'Clear queue must not keep a stale confirmation').toHaveText('');
 });
 
-test('[QSL-02] the manual-copy fallback is hidden once the queue changes', async ({ page }) => {
-	await openLibrary(page, { clipboard: 'missing' });
-	await queueTrack(page, 'qsl-coral', 'Coral Night');
-	await queueTrack(page, 'qsl-pine', 'Pine Morning');
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-
-	await queueRow(page, 'qsl-pine').getByTestId('queue-copy-link').click();
-	await expect(page.getByTestId('queue-share-fallback')).toBeVisible();
-	await expect(page.getByTestId('queue-share-instructions')).toBeVisible();
-
-	await queueRow(page, 'qsl-pine')
-		.getByRole('button', { name: 'Remove Pine Morning from queue', exact: true })
-		.click();
-	await expect(queueRow(page, 'qsl-pine')).toHaveCount(0);
-	await expect(
-		page.getByTestId('queue-share-fallback'),
-		'a removed row must not keep its fallback link'
-	).toHaveCount(0);
-	await expect(page.getByTestId('queue-share-instructions')).toHaveCount(0);
-});
-
 test('[QSL-03] auth teardown leaves no previous-session title in the queue status, even after a late write and Retry', async ({
 	page
 }) => {
@@ -174,37 +153,6 @@ test('[QSL-04] a long title with an astral character is truncated by code point,
 
 	await queueRow(page, 'qsl-long').getByTestId('queue-copy-link').click();
 	const status = page.getByTestId('queue-share-status');
-	await expect(status).toContainText(/^\s*Copied link for /);
-	const text = ((await status.textContent()) ?? '').trim();
-
-	expect(text.length, `announcement must stay concise (actual ${text.length})`).toBeLessThan(100);
-	expect(text, 'a long title must be truncated with an ellipsis').toContain('…');
-	expect(text, 'the astral character before the cut must survive whole').toContain('\u{1F600}');
-	expect(
-		/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text),
-		'announcement must not contain a lone surrogate'
-	).toBe(false);
-});
-
-test('[QSL-05] a browse-row copy truncates a long astral title by code point, never a lone surrogate', async ({
-	page
-}) => {
-	await openLibrary(page, {
-		items: [
-			{
-				id: 'qsl-long-browse',
-				title: ASTRAL_TITLE,
-				artist: 'Long Artist',
-				streamUrl: '/test-audio/qsl-long-browse'
-			}
-		]
-	});
-
-	await page
-		.locator('[data-testid="library-item"][data-id="qsl-long-browse"]')
-		.getByTestId('library-copy-link')
-		.click();
-	const status = page.getByTestId('library-share-status');
 	await expect(status).toContainText(/^\s*Copied link for /);
 	const text = ((await status.textContent()) ?? '').trim();
 

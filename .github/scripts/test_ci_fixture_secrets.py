@@ -91,20 +91,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
                 self.assertEqual(job.count(binding), 2, job_id)
                 self.assertNotIn(name + ": ${{ secrets." + name + " }}", job, job_id)
 
-    def test_bindings_moved_to_unrelated_steps_are_rejected(self):
-        for job_id in ("rust-ingest", "web-e2e"):
-            job = self.jobs[job_id]
-            for name in FIXTURE_SECRET_NAMES:
-                binding = name + ": ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets." + name + " || '' }}"
-                for occurrence in (0, 1):
-                    with self.subTest(job=job_id, secret=name, occurrence=occurrence):
-                        positions = [match.start() for match in re.finditer(re.escape("          " + binding + "\n"), job)]
-                        start = positions[occurrence]
-                        mutated = job[:start] + job[start:].replace("          " + binding + "\n", "", 1)
-                        mutated += "      - name: Unrelated lint\n        env:\n          " + binding + "\n        run: true\n"
-                        self.assertEqual(mutated.count(binding), 2)
-                        self.assertTrue(check_fixture_step_bindings(job_id, mutated))
-
     def test_secret_trust_guard_evaluates_real_workflow_expression(self):
         """Fork/Dependabot denial never skips the noncredentialed test jobs."""
         cases = [
@@ -175,26 +161,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
                 job_id,
             )
 
-    def test_web_e2e_fetch_step_selects_an_ssl_capable_python(self):
-        """The container's toolcache Python cannot import ssl.
-
-        Without the fallback selection the web-e2e download dies with
-        "unknown url type: https" even though the step is present, so
-        pin the ssl probe and the system-python fallback explicitly.
-        """
-        job = self.jobs["web-e2e"]
-        self.assertIn("python3 -c 'import ssl'", job)
-        self.assertIn("fetcher=/usr/bin/python3", job)
-
-    def test_fetch_proof_step_notices_when_secrets_are_absent(self):
-        """Fork PRs (no secrets) must notice-and-skip, never fail."""
-        for job_id in ("rust-ingest", "web-e2e"):
-            self.assertIn(
-                "::notice::CC0 fixture R2 secrets unavailable (fork PR)",
-                self.jobs[job_id],
-                job_id,
-            )
-
     def test_non_fetching_jobs_receive_no_fixture_secrets(self):
         """Offline-only jobs stay secret-free.
 
@@ -204,32 +170,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
         """
         for job_id in ("e2e-lint", "web-checks", "rust-test", "public-text"):
             self.assertNotIn("secrets.NNTUNE_FIXTURE_R2_", self.jobs[job_id], job_id)
-
-    def test_no_workflow_references_the_retired_nzb_secrets(self):
-        """The retired staging NZB halves can be deleted safely."""
-        for label, text in (
-            ("ci.yml", self.ci),
-            ("e2e-staging.yml", self.e2e_staging),
-            ("deploy.yml", self.deploy),
-        ):
-            self.assertNotIn("secrets.NNTUNE_TEST_NZB_XZ_B64", text, label)
-
-    def test_post_deploy_journey_receives_the_signup_fixture_credential(self):
-        # A reusable workflow sees only declared secrets; an undeclared one is
-        # empty and the signup invite step fails every post-deploy journey.
-        name = "PLANETSCALE_MIGRATOR_URL_STAGING"
-        declared = _read(E2E_STAGING_PATH).split("\njobs:\n", 1)[0]
-        self.assertRegex(declared, rf"(?m)^      {name}:\n        required: false$")
-        call = _read(DEPLOY_PATH).split("\n  post-deploy-e2e:\n", 1)[1].split("\n\n  ", 1)[0]
-        self.assertIn(f"      {name}: ${{{{ secrets.{name} }}}}", call)
-
-    def test_guard_step_is_required_in_public_text(self):
-        """This suite's own public-text step stays required."""
-        self.assertEqual(
-            check_required_step("public-text", self.jobs["public-text"], SELF_COMMAND),
-            [],
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

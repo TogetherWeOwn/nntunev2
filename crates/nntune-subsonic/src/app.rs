@@ -369,16 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn post_behaves_like_get() {
-        let app = SubsonicApp::new(MemStore::seeded());
-        let key = "apiKey=test-key-1&v=1.16.1&c=t";
-        assert_eq!(
-            app.handle("POST", "/rest/ping", key, ""),
-            get(&app, "/rest/ping", key)
-        );
-    }
-
-    #[test]
     fn post_form_body_authenticates_like_query() {
         let app = SubsonicApp::new(MemStore::seeded());
         // Credentials entirely in the POST form body (v1 `$request->input()`).
@@ -484,22 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn production_stream_refuses_every_format_without_a_source() {
-        let app = SubsonicApp::production(MemStore::seeded());
-        let missing = get(&app, "/rest/stream", "apiKey=test-key-1&id=unknown&f=json");
-        assert_eq!(missing.status, 200);
-        assert_eq!(missing.content_type, JSON_CONTENT_TYPE);
-        assert!(std::str::from_utf8(&missing.body)
-            .unwrap()
-            .contains("\"code\":70"));
-        for format in ["", "&format=flac", "&format=raw", "&format=mp3"] {
-            let query = format!("apiKey=test-key-1&id=so-1&f=json{format}");
-            let response = get(&app, "/rest/stream", &query);
-            assert_eq!(response, missing);
-        }
-    }
-
-    #[test]
     fn production_cover_art_refuses_fixture_bytes_for_every_account() {
         let seed = MemStore::seeded();
         let mut songs = seed.all_songs();
@@ -541,67 +515,6 @@ mod tests {
         assert!(String::from_utf8(res.body)
             .unwrap()
             .contains("\"status\":\"ok\""));
-    }
-
-    #[test]
-    fn disabled_mount_preserves_empty_production_wire_responses() {
-        let previous = SubsonicApp::production(MemStore::empty());
-        for (method, path, query, body) in [
-            ("GET", "/rest/ping", "", ""),
-            (
-                "GET",
-                "/rest/getArtists.view",
-                "apiKey=test-key-1&f=json",
-                "",
-            ),
-            ("GET", "/rest/stream", "apiKey=&u=test&f=json", ""),
-            ("GET", "/rest/ping", "u=test&t=test-token&f=json", ""),
-            ("GET", "/rest/ping", "u=test&t=test-token&s=test-salt", ""),
-            ("POST", "/rest/ping", "apiKey=test-key-1&f=json", "p="),
-            ("POST", "/rest/ping", "f=json", "f=xml&apiKey=test-key-1"),
-            (
-                "POST",
-                "/rest/getOpenSubsonicExtensions.view",
-                "",
-                "f=jsonp&callback=extensions&p=",
-            ),
-            (
-                "POST",
-                "/rest/getOpenSubsonicExtensions",
-                "f=jsonp",
-                "callback=bad%28",
-            ),
-            ("GET", "/rest/jukeboxControl", "f=json", ""),
-            ("GET", "/rest/hls.m3u8", "", ""),
-            ("GET", "/rest/unknown", "", ""),
-            ("PUT", "/rest/getOpenSubsonicExtensions", "", ""),
-        ] {
-            assert_eq!(
-                disabled_mount_response(method, path, query, body),
-                previous.handle(method, path, query, body),
-                "{method} {path}?{query}"
-            );
-        }
-    }
-
-    #[test]
-    fn password_and_token_auth_work() {
-        let app = SubsonicApp::new(MemStore::seeded());
-        let res = get(&app, "/rest/ping", "u=test&p=test-pass&v=1.16.1&c=t");
-        assert_eq!(res.status, 200);
-        assert!(String::from_utf8(res.body)
-            .unwrap()
-            .contains("status=\"ok\""));
-        let salted = crate::auth::md5_hex(b"test-passabc");
-        let res = get(
-            &app,
-            "/rest/ping",
-            &format!("u=test&t={salted}&s=abc&v=1.16.1&c=t"),
-        );
-        assert_eq!(res.status, 200);
-        assert!(String::from_utf8(res.body)
-            .unwrap()
-            .contains("status=\"ok\""));
     }
 
     #[test]

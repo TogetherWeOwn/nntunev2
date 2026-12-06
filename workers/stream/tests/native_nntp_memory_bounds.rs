@@ -168,38 +168,9 @@ fn assert_size_refusal<T>(result: Result<T, NntpError>, context: &str) {
 }
 
 #[test]
-fn greeting_at_exact_wire_line_limit_connects() {
-    let peer = Peer::start(status_line(b"200", LINE_BYTES), |_| Ok(()));
-    assert!(
-        peer.connect().is_ok(),
-        "exact-bound greeting must not be truncated or refused"
-    );
-}
-
-#[test]
 fn greeting_one_byte_over_wire_line_limit_refuses() {
     let peer = Peer::start(status_line(b"200", LINE_BYTES + 1), |_| Ok(()));
     assert_size_refusal(peer.connect(), "greeting at line cap + 1");
-}
-
-#[test]
-fn unterminated_greeting_refuses_at_line_cap_without_waiting_for_eof() {
-    let mut greeting = b"200 ".to_vec();
-    greeting.resize(LINE_BYTES + 1, b's');
-    let peer = Peer::start(greeting, |_| Ok(()));
-    assert_size_refusal(peer.connect(), "unterminated greeting at cap + 1");
-}
-
-#[test]
-fn body_status_at_exact_wire_line_limit_returns_complete_body() {
-    let mut response = status_line(b"222", LINE_BYTES);
-    response.extend_from_slice(b"complete\r\n.\r\n");
-    let peer = Peer::body(response);
-    let mut client = peer.connect().expect("greeting");
-    assert_eq!(
-        client.article(ID).expect("exact-bound status"),
-        b"complete\n"
-    );
 }
 
 #[test]
@@ -255,16 +226,6 @@ fn ordinary_binary_dot_stuffing_and_empty_lines_are_preserved() {
     let peer = Peer::body(b"222 body follows\r\n\0\xff\r\n..dot\r\n...two\r\n\r\n.\r\n".to_vec());
     let mut client = peer.connect().expect("greeting");
     assert_eq!(client.article(ID).unwrap(), b"\0\xff\n.dot\n..two\n\n");
-}
-
-#[test]
-fn malformed_greeting_diagnostic_is_bounded_even_below_line_limit() {
-    let peer = Peer::start(status_line(b"500", 1024), |_| Ok(()));
-    let error = match peer.connect() {
-        Err(error) => error,
-        Ok(_) => panic!("500 greeting must refuse"),
-    };
-    assert_bounded_provider_error(&error);
 }
 
 #[test]

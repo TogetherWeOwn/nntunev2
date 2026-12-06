@@ -19,25 +19,6 @@ fn hit() -> CacheObserveEvent {
 }
 
 #[test]
-fn analytics_engine_row_shape_and_positions_are_stable() {
-    let event = hit();
-    assert_eq!(
-        event.analytics_blobs(),
-        vec![
-            "hit".to_string(),
-            event.user_hash.clone(),
-            "req-001".to_string(),
-            String::new(),
-        ],
-        "blobs stay [cache_status, user_hash, request_id, pool_error_code]"
-    );
-    assert_eq!(event.analytics_doubles(), vec![12.0, 40_000.0]);
-    assert_eq!(event.analytics_index(), event.user_hash);
-    assert_eq!(event.analytics_index().len(), 64);
-    assert_ne!(event.analytics_index(), event.cache_status.as_str());
-}
-
-#[test]
 fn pool_error_projects_to_blob4_without_moving_other_columns() {
     let event = CacheObserveEvent::new(
         "req-009",

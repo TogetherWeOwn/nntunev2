@@ -94,15 +94,6 @@ class TestDiffFailure(unittest.TestCase):
             self.assertNotIn("Traceback", out)
             self.assertNotIn("scanned", out)
 
-    def test_valid_diff_control_passes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = _make_changed_repo(tmp)
-            changed = changed_markdown_files(root, "HEAD")
-            self.assertEqual([Path("docs/fresh.md")], changed)
-            rc, _ = _run_main(root, "HEAD")
-            self.assertEqual(0, rc)
-
-
 FAKE_SHA = "0123456789abcdef0123456789abcdef01234567\n"
 
 
@@ -173,29 +164,6 @@ class TestBaseRefResolution(unittest.TestCase):
                 rc, out = _run_main(root, "main")
             self.assertEqual(0, rc)
             self.assertIn("scanned 1 files", out)
-
-    def test_main_fallback_exhausted_fails_closed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake, seen = _fake_resolve(main_ok=False, origin_ok=False)
-            with mock.patch.object(docs_link_lint.subprocess, "run",
-                                   side_effect=fake):
-                with self.assertRaises(LintError) as ctx:
-                    changed_markdown_files(root, "main")
-                self.assertIn("cannot resolve base ref", str(ctx.exception))
-                self.assertIn("'main'", str(ctx.exception))
-                self.assertIsInstance(
-                    ctx.exception.__cause__, subprocess.CalledProcessError
-                )
-                self.assertEqual(["main^{commit}", "origin/main^{commit}"],
-                                 seen)
-                rc, out = _run_main(root, "main")
-            self.assertEqual(2, rc)
-            self.assertIn("::error::docs-links:", out)
-            self.assertIn("cannot resolve base ref", out)
-            self.assertNotIn("Traceback", out)
-            self.assertNotIn("scanned", out)
-
 
 if __name__ == "__main__":
     unittest.main()

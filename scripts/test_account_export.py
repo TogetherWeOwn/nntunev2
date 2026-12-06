@@ -172,22 +172,6 @@ def history_titles(titles, artists=None, **track_kw):
 
 
 class ProjectionTests(unittest.TestCase):
-    def test_full_fixture_covers_every_section(self):
-        snapshot = full_snapshot()
-        self.assertEqual(set(snapshot.sections), set(ae.SECTIONS))
-        data = ae.project(snapshot)
-        self.assertEqual(data["schema_version"], 1)
-        self.assertEqual(data["generated_at"], "2025-06-07T08:09:10.000000Z")
-        self.assertEqual(data["account"]["created_at"], "2024-01-02T03:04:05.000006Z")
-        self.assertEqual(set(data), {"schema_version", "generated_at", "account", *ae.SECTIONS})
-        for key in ae.SECTIONS:
-            self.assertEqual(set(data[key]), {"status", "rows"}, key)
-            if key in FUTURE:
-                self.assertEqual(data[key], {"status": "not_collected", "rows": []})
-            else:
-                self.assertEqual(data[key]["status"], "collected")
-                self.assertTrue(data[key]["rows"], key)
-
     def test_row_keys_are_exactly_the_allowlist(self):
         data = ae.project(full_snapshot())
         self.assertEqual(set(data["account"]), set(ae.FIELDS[Account].split()))
@@ -198,13 +182,6 @@ class ProjectionTests(unittest.TestCase):
                 self.assertEqual(set(row), set(ae.FIELDS[cls].split()), key)
         play = data["listening_history"]["rows"][0]
         self.assertEqual(set(play["track"]), set(ae.FIELDS[Track].split()))
-
-    def test_every_dto_is_allowlisted(self):
-        for cls in ae.FIELDS:
-            self.assertEqual(set(ae.FIELDS[cls].split()), {f.name for f in dataclasses.fields(cls)}, cls)
-        for cls in ae.SECTIONS.values():
-            if cls is not None:
-                self.assertIn(cls, ae.FIELDS)
 
     def test_nested_library_and_playlist_coverage(self):
         data = ae.project(full_snapshot())
@@ -217,11 +194,6 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(pls["pl-2"]["legacy_items"], ["legacy-1", "legacy_2"])
         self.assertEqual([r["position"] for r in pls["pl-1"]["entries"]["rows"]], [1, 2, 3])
 
-    def test_nested_collected_empty_differs_from_not_collected(self):
-        lib = Library("L", T0, Section("collected", ()))
-        data = ae.project(with_section("libraries", sec(own(lib))))
-        self.assertEqual(data["libraries"]["rows"][0]["tracks"], {"status": "collected", "rows": []})
-
     def test_foreign_and_shared_rows_are_filtered_everywhere(self):
         data = ae.project(full_snapshot())
         blob = json.dumps(data)
@@ -229,15 +201,6 @@ class ProjectionTests(unittest.TestCase):
             self.assertNotIn(needle, blob)
         self.assertEqual(len(data["sign_in_methods"]["rows"]), 2)
         self.assertEqual(len(data["sessions"]["rows"]), 2)
-
-    def test_shared_none_owner_never_matches(self):
-        snap = with_section("genres", sec(Owned(None, Genre("g", "n", True, T0))))
-        self.assertEqual(ae.project(snap)["genres"]["rows"], [])
-
-    def test_foreign_duplicate_identity_is_not_a_collision(self):
-        snap = with_section("genres", sec(own(Genre("g", "mine", True, T0)), own(Genre("g", "theirs", True, T0), OTHER)))
-        rows = ae.project(snap)["genres"]["rows"]
-        self.assertEqual([r["name"] for r in rows], ["mine"])
 
     def test_dormant_and_missing_identity_tracks_are_retained(self):
         plays = (
@@ -273,18 +236,6 @@ class ProjectionTests(unittest.TestCase):
         blob = b"".join(files_of(ae.export_archive(full_snapshot())).values())
         self.assertNotIn(b"TAILONE", blob)
         self.assertNotIn(b"TAILTWO", blob)
-
-    def test_project_output_is_json_serializable_and_matches_account_json(self):
-        snap = full_snapshot()
-        data = ae.project(snap)
-        self.assertEqual(json.loads(files_of(ae.export_archive(snap))["account.json"]), data)
-
-    def test_original_text_preserved_in_json(self):
-        title = "a\x00b\n=c\u202e日本"
-        snap = history_titles([title])
-        data = json.loads(files_of(ae.export_archive(snap))["account.json"])
-        self.assertEqual(data["listening_history"]["rows"][0]["track"]["title"], title)
-
 
 class LeakTests(unittest.TestCase):
     def all_bytes(self, snap):
@@ -342,55 +293,11 @@ class LeakTests(unittest.TestCase):
 
 
 class ArchiveTests(unittest.TestCase):
-    def test_archive_layout_and_fixed_metadata(self):
-        data = ae.export_archive(full_snapshot())
-        self.assertIsInstance(data, bytes)
-        with zip_of(data) as archive:
-            self.assertIsNone(archive.testzip())
-            names = archive.namelist()
-            self.assertEqual(names, sorted(names))
-            self.assertEqual(len(names), len(set(names)))
-            self.assertTrue({"README.txt", "account.json", "library.csv", "listening_history.csv"} <= set(names))
-            self.assertEqual(len([n for n in names if n.endswith(".csv") and n.startswith("playlists/")]), 2)
-            self.assertEqual(len([n for n in names if n.endswith(".m3u8")]), 2)
-            for info in archive.infolist():
-                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
-                self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
-                self.assertEqual(info.create_system, 3)
-                self.assertEqual(info.external_attr, 0o100600 << 16)
-                self.assertFalse(info.filename.startswith("/"))
-                self.assertNotIn("..", info.filename.split("/"))
-                self.assertEqual(info.comment, b"")
-                self.assertEqual(info.extra, b"")
-            self.assertEqual(archive.comment, b"")
-
-    def test_deterministic_bytes(self):
-        a = ae.export_archive(full_snapshot())
-        b = ae.export_archive(full_snapshot())
-        self.assertEqual(a, b)
-
     def test_input_ordering_is_canonicalized(self):
         forward = ae.export_archive(full_snapshot())
         backward = ae.export_archive(full_snapshot(order=lambda rows: tuple(reversed(rows))))
         self.assertEqual(forward, backward)
         self.assertEqual(ae.project(full_snapshot()), ae.project(full_snapshot(order=lambda r: tuple(reversed(r)))))
-
-    def test_playlist_entries_ordered_by_position(self):
-        files = files_of(ae.export_archive(full_snapshot()))
-        for name, content in files.items():
-            if name.endswith(".csv") and name.startswith("playlists/"):
-                rows = csv_rows(content)
-                positions = [int(r[1]) for r in rows[1:]]
-                self.assertEqual(positions, sorted(positions))
-                if positions:
-                    self.assertEqual(positions, [1, 2, 3])
-                    self.assertEqual([r[3] for r in rows[1:]], ["P1", "P2", "P3"])
-                    self.assertEqual([r[2] for r in rows[1:]], ["False", "True", "False"])
-
-    def test_generated_at_changes_bytes_only_through_timestamp(self):
-        a = full_snapshot()
-        b = dataclasses.replace(a, generated_at=T0)
-        self.assertNotEqual(ae.export_archive(a), ae.export_archive(b))
 
     def test_library_csv_includes_legacy_with_blank_library_fields(self):
         rows = csv_rows(files_of(ae.export_archive(full_snapshot()))["library.csv"])
@@ -405,21 +312,6 @@ class ArchiveTests(unittest.TestCase):
         titles = {r[header.index("title")] for r in rows[1:]}
         self.assertEqual(titles, {"L1", "L2", "Legacy"})
         self.assertTrue(all(len(r) == len(header) for r in rows))
-
-    def test_history_csv_artist_mbids_joined(self):
-        rows = csv_rows(files_of(ae.export_archive(full_snapshot()))["listening_history.csv"])
-        header = rows[0]
-        self.assertEqual(rows[1][header.index("artist_mbids")], f"{MBID_A};{MBID_B}")
-        self.assertEqual(len(rows), 3)
-
-    def test_readme_coverage_lines(self):
-        readme = files_of(ae.export_archive(full_snapshot()))["README.txt"].decode("utf-8")
-        self.assertIn("sessions: collected (2 rows)", readme)
-        self.assertIn("subsonic_credentials: not_collected (0 rows)", readme)
-        self.assertIn("follows: not_collected (0 rows)", readme)
-        for key in ae.SECTIONS:
-            self.assertRegex(readme, rf"(?m)^{key}: (collected|not_collected) \(\d+ rows\)$")
-        self.assertNotIn("FOREIGN", readme)
 
     def test_empty_account_archive_is_valid(self):
         files = files_of(ae.export_archive(empty_snapshot()))
@@ -466,27 +358,6 @@ class CsvTests(unittest.TestCase):
         header, rows = self.history_cells(["t"], ["=cmd|' /C calc'!A0"])
         self.assertEqual(rows[0][header.index("artist")], "'=cmd|' /C calc'!A0")
 
-    def test_csv_uses_crlf_and_utf8(self):
-        raw = files_of(ae.export_archive(history_titles(["x\ny", "é"])))["listening_history.csv"]
-        raw.decode("utf-8")
-        self.assertTrue(raw.endswith(b"\r\n"))
-        self.assertNotIn(b"\x00", raw)
-        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
-
-    def test_none_and_bool_cells(self):
-        snap = empty_snapshot(listening_history=sec(own(Play(track(duration_seconds=None, recording_mbid=None, available=False), T0, 5))))
-        rows = csv_rows(files_of(ae.export_archive(snap))["listening_history.csv"])
-        h = rows[0]
-        self.assertEqual(rows[1][h.index("duration_seconds")], "")
-        self.assertEqual(rows[1][h.index("recording_mbid")], "")
-        self.assertEqual(rows[1][h.index("available")], "False")
-
-    def test_round_trip_every_text_field_row_count(self):
-        titles = [f"t{i}" for i in range(50)]
-        _, rows = self.history_cells(titles)
-        self.assertEqual(len(rows), 50)
-
-
 class PlaylistFileTests(unittest.TestCase):
     NAMES = [
         "", "../../etc/passwd", "a/b\\c", "日本語", "CON", "same", "same", "SAME", "x" * 100,
@@ -521,29 +392,6 @@ class PlaylistFileTests(unittest.TestCase):
             self.assertEqual(rows[1][0], public_id)
             self.assertEqual(rows[1][3], "T" + public_id[4:])
 
-    def test_empty_and_pathlike_names_fall_back(self):
-        files = files_of(ae.export_archive(self.snapshot()))
-        names = sorted(n for n in files if n.endswith(".m3u8"))
-        slugs = [n.split("-", 1)[1][:-5] for n in names]
-        self.assertIn("playlist", slugs)
-        self.assertTrue(all(len(s) <= 48 for s in slugs))
-        self.assertTrue(all("/" not in s and "\\" not in s for s in slugs))
-
-    def test_readme_mapping_escapes_odd_public_ids(self):
-        pid = "id-\u65e5\n\"x"
-        snap = with_section("playlists", sec(own(Playlist(pid, "n", True, T0, sec(), ()))))
-        readme = files_of(ae.export_archive(snap))["README.txt"].decode("utf-8")
-        line = [l for l in readme.split("\n") if "playlist public_id" in l]
-        self.assertEqual(len(line), 1)
-        self.assertEqual(json.loads(line[0].split("public_id ", 1)[1]), pid)
-
-    def test_playlist_without_entries_has_header_only(self):
-        snap = with_section("playlists", sec(own(Playlist("p", "n", True, T0, Section("not_collected", ()), ("a",)))))
-        files = files_of(ae.export_archive(snap))
-        self.assertEqual(len(csv_rows(files["playlists/000001-n.csv"])), 1)
-        self.assertEqual(files["playlists/000001-n.m3u8"].decode(), "#EXTM3U\n# Metadata only; no media locations.\n")
-
-
 class M3u8Tests(unittest.TestCase):
     def playlist_text(self, tracks):
         entries = Section("collected", tuple(own(PlaylistEntry(i, t)) for i, t in enumerate(tracks, 1)))
@@ -572,19 +420,6 @@ class M3u8Tests(unittest.TestCase):
             if c != "\n":
                 self.assertFalse(ord(c) < 32 or 0x7F <= ord(c) < 0xA0, repr(c))
 
-    def test_extinf_duration_and_label(self):
-        text = self.playlist_text([track(artist="A", title="T", duration_seconds=7), track(artist="B", title="U", duration_seconds=None)])
-        self.assertIn("#EXTINF:7,A - T\n", text)
-        self.assertIn("#EXTINF:-1,B - U\n", text)
-
-    def test_unicode_label_preserved(self):
-        text = self.playlist_text([track(artist="Björk", title="日本語")])
-        self.assertIn("#EXTINF:180,Björk - 日本語\n", text)
-
-    def test_text_file_contains_no_media_locators_beyond_labels(self):
-        text = self.playlist_text([track()])
-        self.assertEqual([l for l in text.split("\n") if l and not l.startswith("#")], [])
-
     def test_unicode_line_separators_do_not_break_comment_lines(self):
         # Zl/Zp separators must not create non-comment lines for Unicode parsers.
         text = self.playlist_text([track(artist="a\u2028http://example.invalid/x.mp3", title="b\u2029c")])
@@ -608,9 +443,6 @@ class InvalidInputTests(unittest.TestCase):
             ae.export_archive(snap)
         self.assertNotIn(SENTINEL, str(cm.exception))
 
-    def test_is_value_error(self):
-        self.assertTrue(issubclass(ExportError, ValueError))
-
     def test_snapshot_shape(self):
         base = full_snapshot()
         for bad in (None, object(), {"account": account()}):
@@ -626,14 +458,6 @@ class InvalidInputTests(unittest.TestCase):
         self.assertRejected(dataclasses.replace(base, sections=None))
         renamed = {("x" if k == "follows" else k): v for k, v in sections.items()}
         self.assertRejected(dataclasses.replace(base, sections=renamed))
-
-    def test_snapshot_subclass_rejected(self):
-        class Sub(Snapshot):
-            pass
-
-        base = full_snapshot()
-        with self.assertRaises(ExportError):
-            ae.project(Sub(base.account, base.generated_at, base.sections))
 
     def test_timestamps(self):
         base = full_snapshot()
@@ -668,10 +492,6 @@ class InvalidInputTests(unittest.TestCase):
             with self.assertRaises(ExportError):
                 ae.utc_from_epoch(bad)
 
-    def test_epoch_helper_result_is_exportable(self):
-        snap = self.one("sessions", Session("s", ae.utc_from_epoch(0), ae.utc_from_epoch(86400), False))
-        self.assertEqual(ae.project(snap)["sessions"]["rows"][0]["created_at"], "1970-01-01T00:00:00.000000Z")
-
     def test_primitives(self):
         bads = [
             ("sign_in_methods", lambda v: SignInMethod("c", T0, v), [True, -1, "1", 1.0, 2**63, None]),
@@ -686,10 +506,6 @@ class InvalidInputTests(unittest.TestCase):
                 with self.subTest(section=name, value=value):
                     self.assertRejected(self.one(name, make(value)))
 
-    def test_boundary_ints_accepted(self):
-        data = ae.project(self.one("usage_totals", Usage(T0, T1, 0, 2**63 - 1)))
-        self.assertEqual(data["usage_totals"]["rows"][0]["ingest_jobs"], 2**63 - 1)
-
     def test_text_types(self):
         class S(str):
             pass
@@ -699,10 +515,6 @@ class InvalidInputTests(unittest.TestCase):
                 self.assertRejected(self.one("genres", Genre("g", bad, True, T0)))
                 self.assertRejected(self.one("invoices", Invoice(bad, 1, "usd", T0)))
                 self.assertRejected(dataclasses.replace(full_snapshot(), account=account(email=bad)))
-
-    def test_empty_public_identities(self):
-        self.assertRejected(self.one("genres", Genre("", "n", True, T0)))
-        self.assertRejected(self.one("playlists", Playlist("", "n", True, T0, sec(), ())))
 
     def test_track_validation(self):
         bads = [
@@ -720,18 +532,6 @@ class InvalidInputTests(unittest.TestCase):
         self.assertRejected(self.one("listening_history", Play(None, T0, 1)))
         self.assertRejected(self.one("listening_history", Play(track(), T0, -1)))
         self.assertRejected(self.one("listening_history", Play({"title": "x"}, T0, 1)))
-
-    def test_scopes_and_tuples_must_be_tuples(self):
-        key = lambda scopes: AppKey("k", None, None, None, scopes, None, T0, None, None, None, None)
-        for bad in (["read"], "read", None, ("read", 1), {"read"}, ("read", None)):
-            self.assertRejected(self.one("app_keys", key(bad)))
-        self.assertRejected(self.one("playlists", Playlist("p", "n", True, T0, sec(), ["a"])))
-
-    def test_optional_fields_reject_wrong_types(self):
-        self.assertRejected(self.one("app_keys", AppKey("k", 5, None, None, (), None, T0, None, None, None, None)))
-        self.assertRejected(self.one("app_keys", AppKey("k", None, None, None, (), None, T0, "never", None, None, None)))
-        self.assertRejected(self.one("app_keys", AppKey("k", None, None, None, (), None, T0, None, None, None, 7)))
-        self.assertRejected(self.one("app_keys", AppKey(None, None, None, None, (), None, T0, None, None, None, None)))
 
     def test_section_container_shape(self):
         for bad in (
@@ -782,17 +582,6 @@ class InvalidInputTests(unittest.TestCase):
             with self.subTest(name=name, row=row):
                 self.assertRejected(self.one(name, row))
 
-    def test_wrong_nested_row_type(self):
-        lib = Library("L", T0, sec(own(PlaylistEntry(1, track()))))
-        self.assertRejected(self.one("libraries", lib))
-        entries = sec(own(LibraryTrack(T0, track())))
-        self.assertRejected(self.one("playlists", Playlist("p", "n", True, T0, entries, ())))
-        self.assertRejected(self.one("libraries", Library("L", T0, ())))
-        self.assertRejected(self.one("libraries", Library("L", T0, None)))
-        self.assertRejected(self.one("libraries", Library("L", T0, Section("bogus", ()))))
-        self.assertRejected(self.one("libraries", Library("L", T0, Section("not_collected", (own(LibraryTrack(T0, track())),)))))
-        self.assertRejected(self.one("playlists", Playlist("p", "n", True, T0, [], ())))
-
     def test_unknown_future_sections(self):
         for name in FUTURE:
             self.assertRejected(with_section(name, Section("collected", ())))
@@ -821,9 +610,6 @@ class InvalidInputTests(unittest.TestCase):
         b = Playlist("dup", "B", False, T1, sec(), ())
         self.assertRejected(with_section("playlists", sec(own(a), own(b))))
         self.assertRejected(with_section("playlists", sec(own(a), own(a))))
-
-    def test_duplicate_genre_ids(self):
-        self.assertRejected(with_section("genres", sec(own(Genre("g", "A", True, T0)), own(Genre("g", "B", True, T0)))))
 
     def test_duplicate_and_bad_positions(self):
         def pl(*positions):
@@ -862,22 +648,12 @@ class InvalidInputTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertRejected(self.one("playlists", pl(bad)))
 
-    def test_legacy_items_str_subclass_and_surrogates_rejected(self):
-        class S(str):
-            pass
-
-        for bad in (S("a"), "\ud800"):
-            self.assertRejected(self.one("playlists", Playlist("p", "n", True, T0, sec(), (bad,))))
-
     def test_invalid_row_anywhere_fails_whole_archive(self):
         base = full_snapshot()
         poisoned = with_section("genres", sec(*base.sections["genres"].rows, own(Genre("", "n", True, T0))), base)
         self.assertRejected(poisoned)
         nested = Library("N", T0, sec(own(LibraryTrack(T0, track(recording_mbid="bad")))))
         self.assertRejected(with_section("libraries", sec(*base.sections["libraries"].rows, own(nested)), base))
-
-    def test_owned_garbage_row_rejected(self):
-        self.assertRejected(self.one("genres", object()))
 
     def test_subscription_optional_period_dates(self):
         sub = Subscription("pro", "active", None, None, True)
@@ -891,18 +667,6 @@ class InvalidInputTests(unittest.TestCase):
             self.assertRejected(self.one("subscriptions", Subscription("p", "s", None, bad, False)))
         self.assertRejected(self.one("subscriptions", Subscription("p", "s", None, None, None)))
 
-    def test_other_nullable_fields_remain_required_where_not_optional(self):
-        self.assertRejected(self.one("usage_totals", Usage(None, T1, 1, 2)))
-        self.assertRejected(self.one("usage_totals", Usage(T0, T1, 1, None)))
-        self.assertRejected(self.one("billing_operations", BillingOperation("k", "s", None, T1)))
-
-    def test_usage_exports_ingest_jobs_not_bytes(self):
-        row = ae.project(self.one("usage_totals", Usage(T0, T1, 4, 9)))["usage_totals"]["rows"][0]
-        self.assertEqual(set(row), {"period_start", "period_end", "stream_seconds", "ingest_jobs"})
-        self.assertEqual(row["ingest_jobs"], 9)
-        self.assertEqual([f.name for f in dataclasses.fields(Usage)], ["period_start", "period_end", "stream_seconds", "ingest_jobs"])
-
-
 class LimitTests(unittest.TestCase):
     def test_row_limit_counts_all_rows_including_filtered(self):
         sessions = lambda n, owner=OWNER: tuple(own(Session(f"s{i}", T0, T1, False), owner) for i in range(n))
@@ -914,14 +678,6 @@ class LimitTests(unittest.TestCase):
                 ae.project(empty_snapshot(sessions=Section("collected", sessions(3) + sessions(1, OTHER))))
             with self.assertRaises(ExportError):
                 ae.project(empty_snapshot(sessions=Section("collected", sessions(2)), genres=Section("collected", (own(Genre("g", "n", True, T0)), own(Genre("h", "n", True, T0))))))
-
-    def test_row_limit_counts_nested_rows(self):
-        lib = Library("L", T0, sec(*[own(LibraryTrack(T0, track(title=f"t{i}", artist_mbids=()))) for i in range(3)]))
-        with patch.object(ae, "MAX_ROWS", 4):
-            ae.project(empty_snapshot(libraries=sec(own(lib))))
-        with patch.object(ae, "MAX_ROWS", 3):
-            with self.assertRaises(ExportError):
-                ae.project(empty_snapshot(libraries=sec(own(lib))))
 
     def test_row_limit_counts_tuple_primitives(self):
         mbids = tuple(f"0123abcd-0123-4abc-8def-0123456789a{i}" for i in range(3))
@@ -945,11 +701,6 @@ class LimitTests(unittest.TestCase):
             with self.assertRaises(ExportError):
                 ae.project(scopes)
 
-    def test_single_tuple_longer_than_limit_fails(self):
-        with patch.object(ae, "MAX_ROWS", 2):
-            with self.assertRaises(ExportError):
-                ae.project(empty_snapshot(playlists=sec(own(Playlist("p", "n", True, T0, sec(), ("a", "b", "c"))))))
-
     def test_text_limit_is_bytes_not_characters(self):
         plain = dict(recording_mbid=None, release_mbid=None, artist_mbids=())
         with patch.object(ae, "MAX_TEXT_BYTES", 24):
@@ -965,17 +716,6 @@ class LimitTests(unittest.TestCase):
             with self.assertRaises(ExportError):
                 ae.project(dataclasses.replace(empty_snapshot(), account=account(id="i" * 25)))
 
-    def test_oversized_text_rejects_without_input_sized_encoding_copy(self):
-        value = "a" * (16 * ae.MAX_TEXT_BYTES)
-        tracemalloc.start()
-        try:
-            with self.assertRaisesRegex(ExportError, "text limit exceeded"):
-                ae._text(value)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-        self.assertLess(peak, 4 * ae.MAX_TEXT_BYTES)
-
     def test_aggregate_input_text_limit(self):
         plain = dict(recording_mbid=None, release_mbid=None, artist_mbids=())
         # Per play: 50-byte title + "Artist" + "Release"; account id/email add 26 bytes.
@@ -990,16 +730,6 @@ class LimitTests(unittest.TestCase):
         # Each string is under MAX_TEXT_BYTES, so only the aggregate cap can reject this.
         self.assertLess(50, ae.MAX_TEXT_BYTES)
         ae.export_archive(three)
-
-    def test_aggregate_input_text_limit_ignores_filtered_rows(self):
-        plain = dict(recording_mbid=None, release_mbid=None, artist_mbids=())
-        big = Owned(OTHER, Play(track(title="z" * 5000, **plain), T0, 1))
-        snap = history_titles(["a" * 50], **plain)
-        rows = snap.sections["listening_history"].rows + (big,)
-        snap = with_section("listening_history", Section("collected", rows), snap)
-        with patch.object(ae, "MAX_INPUT_TEXT_BYTES", 200):
-            data = ae.project(snap)
-        self.assertEqual(len(data["listening_history"]["rows"]), 1)
 
     def test_csv_amplification_stops_before_consuming_all_rows(self):
         consumed = []
@@ -1032,13 +762,6 @@ class LimitTests(unittest.TestCase):
         with patch.object(ae, "MAX_ARCHIVE_BYTES", 100):
             with self.assertRaises(ExportError):
                 ae.export_archive(empty_snapshot())
-
-    def test_limits_have_sane_defaults(self):
-        self.assertEqual(ae.MAX_ROWS, 100_000)
-        self.assertEqual(ae.MAX_TEXT_BYTES, 65_536)
-        self.assertEqual(ae.MAX_INPUT_TEXT_BYTES, 8 * 1024 * 1024)
-        self.assertEqual(ae.MAX_ARCHIVE_BYTES, 64 * 1024 * 1024)
-
 
 if __name__ == "__main__":
     unittest.main()

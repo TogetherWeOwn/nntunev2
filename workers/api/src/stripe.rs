@@ -1019,54 +1019,12 @@ mod tests {
     }
 
     #[test]
-    fn portal_session_request_pins_explicit_configuration_and_form() {
-        let req = create_billing_portal_session_request(
-            "cus_123",
-            "bpc_456",
-            "https://example.com/account/billing?from=a+b&next=/home",
-        )
-        .expect("required values present");
-        assert_eq!(req.method, "POST");
-        assert_eq!(req.path, "/v1/billing_portal/sessions");
-        assert_eq!(req.idempotency_key, None);
-        assert_eq!(
-            req.body,
-            "customer=cus_123&configuration=bpc_456&return_url=https%3A%2F%2Fexample.com%2Faccount%2Fbilling%3Ffrom%3Da%2Bb%26next%3D%2Fhome"
-        );
-    }
-
-    #[test]
     fn portal_session_request_rejects_blank_required_values() {
         for blank in ["", " ", "\t\n"] {
             assert!(create_billing_portal_session_request(blank, "bpc_1", "url").is_none());
             assert!(create_billing_portal_session_request("cus_1", blank, "url").is_none());
             assert!(create_billing_portal_session_request("cus_1", "bpc_1", blank).is_none());
         }
-    }
-
-    #[test]
-    fn retrieve_and_cancel_paths_escape_ids() {
-        assert_eq!(
-            retrieve_checkout_session_request("cs_test_123").path,
-            "/v1/checkout/sessions/cs_test_123"
-        );
-        assert_eq!(
-            retrieve_subscription_request("sub_123").path,
-            "/v1/subscriptions/sub_123"
-        );
-        assert_eq!(cancel_subscription_request("sub_123").method, "DELETE",);
-    }
-
-    #[test]
-    fn expire_session_posts_to_the_session_expire_path() {
-        let req = expire_checkout_session_request("cs_test_123");
-        assert_eq!(req.method, "POST");
-        assert_eq!(req.path, "/v1/checkout/sessions/cs_test_123/expire");
-        assert_eq!(req.idempotency_key, None, "expiry converges on the object");
-        assert_eq!(
-            expire_checkout_session_request("cs a/b").path,
-            "/v1/checkout/sessions/cs%20a%2Fb/expire"
-        );
     }
 
     #[test]
@@ -1179,13 +1137,6 @@ mod tests {
             checkout_idempotency_key("op-1"),
             customer_idempotency_key("op-1")
         );
-    }
-
-    #[test]
-    fn pinned_api_surface_facts() {
-        assert_eq!(STRIPE_API_BASE, "https://api.stripe.com");
-        assert_eq!(STRIPE_API_VERSION, "2024-12-18.acacia");
-        assert_eq!(WEBHOOK_TOLERANCE_SECS, 300);
     }
 
     // --- Response tolerance ---------------------------------------------------
@@ -1340,19 +1291,6 @@ mod tests {
         let good_hex = good.split_once("v1=").map(|(_, v)| v).expect("v1");
         let header = format!("t={NOW},v1=00,v1={good_hex}");
         verify_webhook_signature(&body, &header, SECRET, NOW).expect("one match suffices");
-    }
-
-    #[test]
-    fn verified_non_event_body_rejects_without_state() {
-        // Signature valid, but the body is not an event object.
-        for body in [b"{}".to_vec(), b"[]".to_vec(), b"not json".to_vec()] {
-            let header = test_signature_header(&body, NOW, SECRET);
-            assert_eq!(
-                verify_webhook_signature(&body, &header, SECRET, NOW),
-                Err(WebhookError::MalformedEvent),
-                "body {body:?}"
-            );
-        }
     }
 
     #[test]

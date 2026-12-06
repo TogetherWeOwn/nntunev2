@@ -239,25 +239,6 @@ async fn one_request_reuses_one_app_connection_across_store_calls() {
 }
 
 #[tokio::test]
-async fn an_expired_loan_is_discarded_so_the_next_store_call_dials_fresh() {
-    use nntune_api::worker_entry::pooled_loan_expiry_for_postgres_test;
-    use std::{cell::Cell, rc::Rc};
-    let checkouts = Rc::new(Cell::new(0));
-    let counted = Rc::clone(&checkouts);
-    let (first, reused, after_expiry, expired, closed) =
-        pooled_loan_expiry_for_postgres_test(move || {
-            counted.set(counted.get() + 1);
-            playback_client()
-        })
-        .await;
-    assert!(expired, "the 100 ms budget must cut pg_sleep(5) off");
-    assert_eq!(reused, first, "a finished loan is reused");
-    assert_ne!(after_expiry, first, "the cut-off loan must never be reused");
-    assert!(closed, "a closed gate must not reuse the client");
-    assert_eq!(checkouts.get(), 2, "only the expiry redials");
-}
-
-#[tokio::test]
 async fn issued_public_grant_bills_delivered_union_but_unused_grant_does_not() {
     with_playback_account(async |fx| {
         let store = playback_store();

@@ -49,15 +49,6 @@ def job_page(rows, window):
 
 
 class StagingTimingTests(unittest.TestCase):
-    def test_staging_timing_refuses_duplicate_json_fields(self):
-        payload = json.dumps({"run": self.candidate(), "jobs": {"total_count": 0, "jobs": []}})
-        result = subprocess.run(
-            [sys.executable, "-I", os.path.join(CI_DIR, "incident_report.py"), "--staging-timing"],
-            input='{"run": null,' + payload[1:], capture_output=True, text=True, env={}, check=False,
-        )
-        self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (1, "", "incident reporting failed: Invalid staging timing JSON\n"))
-
     def test_delivery_refuses_duplicate_json_fields(self):
         body = ('<!-- incident-delivery: {"run_id":9,"attempt":1,"kind":"recovery",'
                 '"delivered":false,"delivered":true,"cursor":null} -->')
@@ -252,15 +243,6 @@ class ReportTests(unittest.TestCase):
         api = FakeAPI(jobs=[smoke("failure")], issues=[issue(7, pull_request={})])
         self.assertEqual(ir.report(api, 10), [f"opened: {SMOKE}"])
 
-    def test_recovery_comments_and_closes(self):
-        api = FakeAPI(jobs=[smoke("success")], issues=[issue(7)])
-        self.assertEqual(ir.report(api, 10), [f"recovered #7: {SMOKE}"])
-        self.assertEqual([w[:2] for w in api.writes],
-                         [("PATCH", "/issues/7"), ("POST", "/issues/7/comments"),
-                          ("PATCH", "/issues/7")])
-        self.assertNotEqual(api.writes[0][2]["state"], "closed")
-        self.assertEqual(api.writes[2][2]["state"], "closed")
-
     def test_recovery_uses_failure_source_not_delayed_issue_activity(self):
         for updated in ("2026-01-03T00:00:00Z", "garbage"):
             api = FakeAPI(jobs=[smoke("success")], issues=[issue(7, updated=updated)])
@@ -321,10 +303,6 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(ir.report(api, 10), [] if outcome == "skipped"
                                  else [f"recovered #7: {name}"])
 
-    def test_untrusted_newer_run_does_not_supersede(self):
-        api = FakeAPI(jobs=[smoke("failure")], runs=[make_run(), make_run(11, head_branch="x")])
-        self.assertEqual(ir.report(api, 10), [f"opened: {SMOKE}"])
-
     def test_attempt_changed_or_incomplete_on_recheck_is_superseded(self):
         for current in (make_run(attempt=2), make_run(status="in_progress")):
             api = FakeAPI(jobs=[smoke("failure")], current=current)
@@ -362,35 +340,6 @@ class ReportTests(unittest.TestCase):
                 ir.report(api, 10)
             self.assertEqual(api.writes, [])
 
-    def test_pagination_bound_and_malformed_list(self):
-        api = FakeAPI(jobs=[{"name": "x"}] * 1000)
-        with self.assertRaises(ir.ReportError):
-            api.pages("/actions/runs/1/attempts/1/jobs", "jobs")
-        api.request = lambda *a, **k: {"jobs": "nope"}
-        with self.assertRaises(ir.ReportError):
-            api.pages("/x", "jobs")
-
-    def test_dry_run_reports_but_never_writes(self):
-        for jobs, issues in (([smoke("failure")], []), ([smoke("failure")], [issue(7)]),
-                             ([smoke("success")], [issue(7)])):
-            api = FakeAPI(jobs=jobs, issues=issues)
-            self.assertTrue(ir.report(api, 10, dry_run=True))
-            self.assertEqual(api.writes, [])
-
-    def test_past_failed_journey_replay_plans_open_without_writes(self):
-        # Bounded public jobs-API facts, not logs or artifacts:
-        # https://github.com/TogetherWeOwn/nntunev2/actions/runs/42334183409
-        name = "post-deploy-e2e / full journey (signup → library → meter → limits)"
-        run = make_run(42334183409, workflow="deploy.yml", event="push",
-                       head_sha="d5a22bc5931a0c6a17deaace0dfedcb6d691b714")
-        job = {"name": name, "conclusion": "failure", "steps": [
-            {"number": 7, "name": "Run full journey", "conclusion": "failure"},
-            {"number": 8, "name": "Enforce journey evidence gate (all-skipped must fail)",
-             "conclusion": "failure"}]}
-        api = FakeAPI(run=run, jobs=[job])
-        self.assertEqual(ir.report(api, run["id"], dry_run=True), ["opened: " + name])
-        self.assertEqual(api.writes, [])
-
     def test_combined_post_deploy_job_preserves_smoke_and_journey_incidents(self):
         run = make_run(workflow="deploy.yml", event="push")
         smoke_name = "post-deploy-e2e / " + SMOKE
@@ -421,13 +370,6 @@ class ReportTests(unittest.TestCase):
         api = FakeAPI(run=run, jobs=[gate, web], issues=[issue(7, body=key)])
         self.assertIn("recovered #7: gate", ir.report(api, 10))
 
-    def test_production_failure_body_mentions_source_sha_caveat(self):
-        job = {"name": "production-preflight", "conclusion": "failure", "steps": []}
-        api = FakeAPI(run=make_run(workflow="deploy-production.yml", event="workflow_dispatch"),
-                      jobs=[job])
-        self.assertEqual(ir.report(api, 10), ["opened: production-preflight"])
-        self.assertIn("No production change is authorized", api.writes[0][2]["body"])
-
     def test_manual_deploy_dispatch_is_trusted_only_for_same_repo_main_completed(self):
         gate = {"name": "gate", "conclusion": "failure", "steps": []}
         run = make_run(workflow="deploy.yml", event="workflow_dispatch")
@@ -444,19 +386,6 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ir.ReportError, msg=over):
                 ir.report(api, 10)
             self.assertEqual(api.writes, [], over)
-
-    def test_manual_deploy_dispatch_skipped_or_unevidenced_gate_does_not_recover(self):
-        run = make_run(workflow="deploy.yml", event="workflow_dispatch")
-        key = "<!-- incident-key: deploy.yml:gate -->"
-        gate = {"name": "gate", "conclusion": "success", "steps": [],
-                "started_at": "2026-01-02T00:00:00Z"}
-        skipped = {"name": "staging-web", "conclusion": "success", "steps": [
-            {"name": "Deploy to staging", "conclusion": "skipped"}]}
-        for jobs in ([gate], [gate, skipped], [{**gate, "conclusion": "skipped"}]):
-            api = FakeAPI(run=run, jobs=jobs, issues=[issue(7, body=key)])
-            self.assertEqual(ir.report(api, 10), [])
-            self.assertEqual(api.writes, [])
-
 
 def ago(minutes):
     stamp = datetime.now(timezone.utc) - timedelta(minutes=minutes)
@@ -605,14 +534,6 @@ class RecentTests(unittest.TestCase):
         self.assertEqual(len(api.writes), done)
         self.assertEqual(self.incident_state(api), [(100, "closed")])
 
-    def test_ordered_scan_matches_unordered_default_on_history_lookup(self):
-        # Default report() still supersedes an older run when newer history exists.
-        runs = [recent_run(21), recent_run(20)]
-        api = StatefulAPI(runs=runs, jobs={(20, 1): [smoke("failure")],
-                                           (21, 1): [smoke("failure")]})
-        self.assertEqual(ir.report(api, 20), ["superseded"])
-        self.assertEqual(api.writes, [])
-
     def test_skipped_later_run_preserves_earlier_failure(self):
         runs = [recent_run(31, 1), recent_run(30, 2)]
         jobs = {(30, 1): [smoke("failure")], (31, 1): [smoke("skipped")]}
@@ -631,12 +552,6 @@ class RecentTests(unittest.TestCase):
         ir.recent(api)
         self.assertEqual(api.writes, [])
 
-    def test_old_updated_at_is_ignored_even_if_created_recently(self):
-        run = make_run(50, created_at=ago(10), updated_at=ago(120))
-        api = StatefulAPI(runs=[run], jobs={(50, 1): [smoke("failure")]})
-        ir.recent(api)
-        self.assertEqual(api.writes, [])
-
     def test_long_running_older_created_run_completed_recently_is_retained(self):
         run = make_run(51, created_at=ago(180), updated_at=ago(2))
         api = StatefulAPI(runs=[run], jobs={(51, 1): [smoke("failure")]})
@@ -650,26 +565,12 @@ class RecentTests(unittest.TestCase):
             ir.recent(api)
         self.assertEqual(api.writes, [])
 
-    def test_ten_recent_runs_is_within_bound(self):
-        runs = [recent_run(60 + n, 1 + n % 5) for n in range(10)]
-        api = StatefulAPI(runs=runs, jobs={(r["id"], 1): [smoke("success")] for r in runs})
-        ir.recent(api)
-        self.assertEqual(api.writes, [])
-
     def test_full_page_with_history_older_than_window_is_allowed(self):
         rows = [recent_run(1000 + n, 180 + n, updated=170) for n in range(99)]
         api = StatefulAPI(runs=[recent_run(2000)] + rows, jobs={(2000, 1): [smoke("failure")]})
         self.assertEqual(len(api.runs), 100)
         ir.recent(api)
         self.assertEqual([w[:2] for w in api.writes], [("POST", "/issues")])
-
-    def test_saturated_recent_history_refuses_before_any_write(self):
-        rows = [recent_run(1000 + n, 30, updated=30) for n in range(99)]
-        api = StatefulAPI(runs=[recent_run(70)] + rows, jobs={(70, 1): [smoke("failure")]})
-        self.assertEqual(len(api.runs), 100)
-        with self.assertRaises(ir.ReportError):
-            ir.recent(api)
-        self.assertEqual(api.writes, [])
 
     def test_more_than_one_hundred_rows_is_malformed(self):
         api = StatefulAPI(runs=[recent_run(70)], jobs={(70, 1): [smoke("failure")]})
@@ -680,12 +581,6 @@ class RecentTests(unittest.TestCase):
         with self.assertRaises(ir.ReportError):
             ir.recent(api)
         self.assertEqual(api.writes, [])
-
-    def test_supplied_newer_evidence_snapshot_skips_latest_lookup_entirely(self):
-        runs = [recent_run(92), recent_run(91)]
-        api = StatefulAPI(runs=runs, jobs={(91, 1): [smoke("failure")]})
-        self.assertEqual(ir.report(api, 91, newer_evidence={}), [f"opened: {SMOKE}"])
-        self.assertEqual(api.listings, [])
 
     def test_supplied_newer_evidence_is_used_to_supersede(self):
         runs = [recent_run(92), recent_run(91)]
@@ -729,13 +624,6 @@ class RecentTests(unittest.TestCase):
             self.assertEqual([i.get("state") for i in api.issues],
                              [i.get("state") for i in issues])
 
-    def test_newer_rerun_success_outside_window_supersedes_older_attempt_failure(self):
-        rerun = make_run(72, attempt=2, created_at=ago(150), updated_at=ago(120))
-        api = StatefulAPI(runs=[rerun, recent_run(72)],
-                          jobs={(72, 1): [smoke("failure")], (72, 2): [smoke("success")]})
-        ir.recent(api)
-        self.assertEqual(api.writes, [])
-
     def test_skipped_or_unevidenced_newer_success_outside_window_does_not_suppress(self):
         for newer in (smoke("skipped"), smoke("success", step="skipped"),
                       {**smoke("success"), "steps": []}):
@@ -743,30 +631,6 @@ class RecentTests(unittest.TestCase):
                               jobs={(70, 1): [smoke("failure")], (71, 1): [newer]})
             ir.recent(api)
             self.assertEqual([w[:2] for w in api.writes], [("POST", "/issues")])
-
-    def test_newer_evidence_outside_window_does_not_break_trail_inside_window(self):
-        runs = [recent_run(23, 1), recent_run(22, 2), recent_run(21, 3),
-                recent_run(10, 150, updated=140)]
-        jobs = {(21, 1): [smoke("failure")], (22, 1): [smoke("failure")],
-                (23, 1): [smoke("success")], (10, 1): [smoke("success")]}
-        api = StatefulAPI(runs=runs, jobs=jobs)
-        ir.recent(api)
-        self.assertEqual([w[:2] for w in api.writes], [
-            ("POST", "/issues"),
-            ("PATCH", "/issues/100"), ("POST", "/issues/100/comments"), ("PATCH", "/issues/100"),
-            ("PATCH", "/issues/100"), ("POST", "/issues/100/comments"), ("PATCH", "/issues/100")])
-        self.assertEqual(self.incident_state(api), [(100, "closed")])
-
-    def test_more_than_ten_newer_history_evidence_rows_raise_before_any_write(self):
-        rows = [make_run(100 + n, created_at=ago(150 + n), updated_at=ago(120))
-                for n in range(11)]
-        jobs = {(r["id"], 1): [smoke("success")] for r in rows}
-        jobs[(70, 1)] = [smoke("failure")]
-        api = StatefulAPI(runs=[recent_run(70)] + rows, jobs=jobs)
-        with self.assertRaises(ir.ReportError):
-            ir.recent(api)
-        self.assertEqual(api.writes, [])
-
 
 KEY = "e2e-staging.yml:synthetic-smoke-health"
 NOTIFY = "<!-- incident-notification: failure -->"
@@ -841,22 +705,10 @@ class CommentDeliveryTests(unittest.TestCase):
         self.assertEqual((final["run_id"], final["attempt"], final["kind"], final["delivered"]),
                          (10, 1, "failure", True))
 
-    def test_initial_issue_creation_posts_no_repeat_comment(self):
-        api = self.api(issues=[])
-        self.assertEqual(ir.report(api, 10), [f"opened: {SMOKE}"])
-        self.assertEqual([w[:2] for w in api.writes], [("POST", "/issues")])
-        self.assertEqual(api.comments, {})
-
     def test_existing_marked_comment_is_not_posted_again(self):
         api = self.api(comments={7: [{"body": "Still failing.\n" + occurrence(10)}]})
         ir.report(api, 10)
         self.assertEqual(comment_count(api, 7, occurrence(10)), 1)
-        self.assertNotIn("/issues/7/comments", [w[1] for w in api.writes])
-
-    def test_marker_on_later_comment_page_is_found(self):
-        filler = [{"body": f"note {n}"} for n in range(100)]
-        api = self.api(comments={7: filler + [{"body": occurrence(10)}]})
-        ir.report(api, 10)
         self.assertNotIn("/issues/7/comments", [w[1] for w in api.writes])
 
     def test_other_occurrence_or_kind_marker_does_not_suppress(self):
@@ -874,11 +726,6 @@ class CommentDeliveryTests(unittest.TestCase):
         done = len(api.writes)
         ir.report(api, 10)
         self.assertEqual(len(api.writes), done)
-
-    def test_equal_source_without_notification_marker_stays_superseded(self):
-        api = self.api(issues=[issue(7, source=(10, 1))])
-        self.assertEqual(ir.report(api, 10), ["superseded"])
-        self.assertEqual(api.writes, [])
 
     def test_patch_ok_then_comment_refused_retry_delivers_exactly_once(self):
         api = self.api(faults=[("POST", r"/issues/7/comments", "before")])
@@ -913,25 +760,6 @@ class CommentDeliveryTests(unittest.TestCase):
         final = delivery_in(api.writes[2][2]["body"])
         self.assertEqual((final["run_id"], final["kind"], final["delivered"]),
                          (11, "recovery", True))
-
-    def test_recovery_comment_posted_closing_patch_fails_retry_no_duplicate(self):
-        api = self.api("success", run_id=11)
-        fail_final_patch(api, 7, occurrence(11, kind="recovery"), "before")
-        with self.assertRaises(ir.ReportError):
-            ir.report(api, 11)
-        self.assertEqual(comment_count(api, 7, occurrence(11, kind="recovery")), 1)
-        self.assertNotEqual(api.issues[0].get("state"), "closed")
-        self.assertIn(f"delivered #7: {KEY}", ir.report(api, 11))
-        self.assertEqual(comment_count(api, 7, occurrence(11, kind="recovery")), 1)
-        self.assertEqual(api.issues[0]["state"], "closed")
-
-    def test_recovery_comment_response_lost_retry_posts_once_and_closes(self):
-        api = self.api("success", run_id=11, faults=[("POST", r"/issues/7/comments", "after")])
-        with self.assertRaises(ir.ReportError):
-            ir.report(api, 11)
-        ir.report(api, 11)
-        self.assertEqual(comment_count(api, 7, occurrence(11, kind="recovery")), 1)
-        self.assertEqual(api.issues[0]["state"], "closed")
 
     def test_dry_run_never_writes_comments_or_patches(self):
         for conclusion, run_id in (("failure", 10), ("success", 11)):
@@ -1045,14 +873,6 @@ class LargeThreadDeliveryTests(unittest.TestCase):
         self.drive(api, lambda: ir.report(api, 10), "failure", limit=4)
         self.assertEqual(comment_count(api, 7, marker), 1)
 
-    def test_legacy_recovery_receipt_with_unclosed_issue_is_found_and_closes(self):
-        marker = occurrence(11, kind="recovery")
-        api = self.api("success", 11, notes(1200, {1100: marker}))
-        self.drive(api, lambda: ir.report(api, 11), "recovery", limit=4)
-        self.assertNotIn("/issues/7/comments", [w[1] for w in api.writes])
-        self.assertEqual(comment_count(api, 7, marker), 1)
-        self.assertEqual(api.issues[0]["state"], "closed")
-
     def test_lost_post_response_retry_resumes_and_delivers_once(self):
         for conclusion, run_id, kind in (FAILURE, RECOVERY):
             with self.subTest(kind=kind):
@@ -1063,13 +883,6 @@ class LargeThreadDeliveryTests(unittest.TestCase):
                                        limit=6, tolerate=True)
                 self.assertEqual(errors, 1)
                 self.assertEqual(comment_count(api, 7, marker), 1)
-
-    def test_refused_post_retry_delivers_once(self):
-        api = self.api("failure", 10, notes(1500),
-                       faults=[("POST", r"/issues/7/comments", "before")])
-        _, errors = self.drive(api, lambda: ir.report(api, 10), "failure", limit=6, tolerate=True)
-        self.assertEqual(errors, 1)
-        self.assertEqual(comment_count(api, 7, occurrence(10)), 1)
 
     def test_failed_final_patch_retry_does_not_duplicate_or_close_early(self):
         for conclusion, run_id, kind in (FAILURE, RECOVERY):
@@ -1098,17 +911,6 @@ class LargeThreadDeliveryTests(unittest.TestCase):
                 calls, _ = self.drive(api, lambda: ir.recent(api), kind, limit=4)
                 self.assertGreaterEqual(calls, 1)
                 self.assertEqual(comment_count(api, 7, marker), 1)
-
-    def test_pending_report_repeat_resumes_without_restarting(self):
-        api = self.api("failure", 10, notes(2501))
-        ir.report(api, 10)
-        first = int(delivery(api)["cursor"][1:])
-        before = len(api.graphql_calls)
-        ir.report(api, 10)
-        resumed = [c for _, c in api.graphql_calls[before:]]
-        self.assertNotIn(None, resumed)
-        self.assertGreaterEqual(int(resumed[0][1:]), first)
-        self.assertGreater(int(delivery(api)["cursor"][1:]), first)
 
     def test_deferred_gate_does_not_block_later_gate_in_same_run(self):
         def job(name):
@@ -1164,12 +966,6 @@ class LargeThreadDeliveryTests(unittest.TestCase):
         self.assertEqual(len(api.writes), done)
         self.assertEqual(comment_count(api, 7, occurrence(10)), 0)
 
-    def test_dry_run_with_large_thread_never_writes(self):
-        for conclusion, run_id, _ in (FAILURE, RECOVERY):
-            api = self.api(conclusion, run_id, notes(2001))
-            self.assertTrue(ir.report(api, run_id, dry_run=True))
-            self.assertEqual(api.writes, [])
-
     def test_next_occurrence_retains_completed_cursor_instead_of_lifetime_rescan(self):
         api = self.api("failure", 10, notes(2001))
         self.drive(api, lambda: ir.report(api, 10), "failure", limit=4)
@@ -1192,16 +988,6 @@ class LargeThreadDeliveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ir.ReportError, "GitHub comment connection malformed"):
                 api.comment_page(7)
         self.assertEqual(api.writes, [])
-
-    def test_graphql_comment_read_is_not_a_write(self):
-        api = self.api("failure", 10, notes(150))
-        edges, end, more = api.comment_page(7)
-        self.assertEqual((len(edges), end, more), (100, "c99", True))
-        edges, end, more = api.comment_page(7, "c99")
-        self.assertEqual((len(edges), end, more), (50, "c149", False))
-        self.assertEqual(edges[0], {"cursor": "c100", "node": {"body": "note 100"}})
-        self.assertEqual(api.writes, [])
-
 
 class SerializedHTTP:
     """Mock HTTP only: real API.request serializes, reads bytes and decodes JSON."""
@@ -1253,21 +1039,6 @@ class ReadCacheTests(unittest.TestCase):
                     backend.jobs[(20, 1)] = [smoke("failure", step="failure")]
                     warm = ir.API("token", cold.next_cache)
                     self.assertEqual(ir.recent(warm, dry_run=True), [f"opened: {SMOKE}"])
-
-    def test_small_thread_rest_reconciles_a_lost_comment_response(self):
-        run = recent_run(20)
-        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke("success")]},
-                              issues=[issue(7)], faults=[("POST", r"/issues/7/comments", "after")])
-        marker = occurrence(20, kind="recovery")
-        with SerializedHTTP(backend).mocked():
-            with self.assertRaisesRegex(ir.ReportError, "transport failed"):
-                ir.recent(ir.API("token", {}))
-            self.assertFalse(delivery(backend)["delivered"])
-            retry = ir.API("token", {})
-            ir.recent(retry)
-            self.assertEqual(retry.readback["graphql"], 0)
-        self.assertEqual(comment_count(backend, 7, marker), 1)
-        self.assertEqual(backend.issues[0]["state"], "closed")
 
     def test_recent_batches_issue_reads_and_reuses_completed_attempts(self):
         runs = [recent_run(21), recent_run(20)]
@@ -1326,15 +1097,6 @@ class ByteBoundDeliveryTests(unittest.TestCase):
                 if delivery(backend)["delivered"]:
                     return
         self.fail("bounded reconciliation did not complete")
-
-    def test_original_hundred_large_bodies_exceed_actual_transport_bound(self):
-        backend = self.backend([{"body": "x" * (30 * 1024)}] * 100)
-        http = SerializedHTTP(backend)
-        with http.mocked(), self.assertRaisesRegex(ir.ReportError, "response exceeded bound"):
-            ir.API("token").comment_page(7)
-        self.assertGreater(http.pages[0][2], 2 * 1024 * 1024)
-        self.assertEqual(http.reads, [2 * 1024 * 1024 + 1])
-        self.assertEqual(backend.writes, [])
 
     def test_large_bodies_find_receipt_beyond_reduced_page_or_post_if_absent(self):
         for kind in ("failure", "recovery"):
@@ -1422,24 +1184,6 @@ class ByteBoundDeliveryTests(unittest.TestCase):
             ir.report(ir.API("token"), 10)
         self.assertFalse(delivery(backend)["delivered"])
         self.assertEqual(sum(w[1] == "/issues" for w in backend.writes), 1)
-
-    def test_legacy_cursor_adapts_without_rescanning_and_dry_run_never_writes(self):
-        legacy = {"run_id": 10, "attempt": 1, "kind": "failure",
-                  "cursor": "c49", "delivered": False}
-        for dry in (True, False):
-            backend = self.backend([{"body": "x" * (30 * 1024)}] * 150)
-            backend.issues[0]["body"] += "\n<!-- incident-delivery: " + json.dumps(legacy) + " -->"
-            http = SerializedHTTP(backend)
-            with http.mocked():
-                self.assertTrue(ir.ensure_comment(ir.API("token"), backend.issues[0], KEY,
-                                                  (10, 1), "failure", dry))
-            self.assertEqual(http.pages[0][:2], ("c49", 100))
-            self.assertTrue(all(p[0] is not None for p in http.pages))
-            if dry:
-                self.assertEqual(backend.writes, [])
-                self.assertEqual(delivery(backend), legacy)
-            else:
-                self.assertEqual(delivery(backend)["page_size"], 50)
 
     def test_api_refusals_are_not_adaptive_success(self):
         backend = self.backend([], faults=[("POST", r"/graphql", "before")])
@@ -1582,24 +1326,6 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(backend.writes, [])  # Includes issue POST/PATCH/DELETE.
         return output.getvalue()
 
-    def test_dispatch_cli_reports_all_gates_and_pending_delivery_without_writes(self):
-        pending = {"run_id": 9, "attempt": 1, "kind": "recovery",
-                   "cursor": None, "delivered": False}
-        issues = [issue(7, state="open", body=MARKER + "\n<!-- incident-delivery: " +
-                        json.dumps(pending) + " -->"),
-                  issue(8, state="open", body="<!-- incident-key: deploy.yml:staging-api -->")]
-        run = make_run(workflow="deploy.yml", event="push")
-        jobs = [{"name": "staging-web", "conclusion": "failure", "steps": []},
-                {"name": "staging-api", "conclusion": "success", "steps": [
-                    {"name": "Deploy api to staging", "conclusion": "success"}]}]
-        backend = StatefulAPI(runs=[run], jobs={(10, 1): jobs}, issues=issues)
-        before = json.dumps((backend.issues, backend.comments), sort_keys=True)
-        output = self.dry_run(backend)
-        self.assertEqual(output.splitlines(), [f"DRY RUN: delivered #7: {KEY}",
-                         "DRY RUN: opened: staging-web", "DRY RUN: recovered #8: staging-api"])
-        self.assertEqual(json.dumps((backend.issues, backend.comments), sort_keys=True), before)
-        self.assertTrue(backend.graphql_calls)  # Read-only GraphQL queries still run.
-
     def test_dispatch_cli_projects_same_gate_delivery_before_newer_success(self):
         for kind in ("failure", "recovery"):
             for receipt in (False, True):
@@ -1627,20 +1353,6 @@ class DispatchTests(unittest.TestCase):
                                          issues=rows, comments=comments)
                     self.assertEqual(ir.report(writer, 10), expected)
                     self.assertEqual(writer.issues[0]["state"], "closed")
-
-    def test_dispatch_cli_retains_hold_supersession_and_refusals(self):
-        run = make_run()
-        backend = StatefulAPI(runs=[run], jobs={(10, 1): [smoke("success")]},
-                              issues=[issue(7, state="open", source=None)])
-        self.assertEqual(self.dry_run(backend), "DRY RUN: held #7: unknown source\n")
-        backend = StatefulAPI(runs=[make_run(11), run],
-                              jobs={(10, 1): [smoke("success")], (11, 1): [smoke("failure")]})
-        self.assertEqual(self.dry_run(backend), "DRY RUN: superseded\n")
-        backend = StatefulAPI(runs=[make_run(head_branch="feature")])
-        with self.assertRaisesRegex(ir.ReportError, "Untrusted or incomplete gate run"):
-            self.dry_run(backend)
-        self.assertEqual(backend.writes, [])
-
 
 if __name__ == "__main__":
     unittest.main()

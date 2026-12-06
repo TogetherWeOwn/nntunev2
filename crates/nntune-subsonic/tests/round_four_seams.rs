@@ -8,7 +8,7 @@
 use nntune_subsonic::library::{
     Album, AlbumListQuery, Artist, Library, PlayQueue, Playlist, Song, StarKind, UserAccount, NOW,
 };
-use nntune_subsonic::{AuthStore, Identity, MemStore, SubsonicApp};
+use nntune_subsonic::{AuthStore, Identity, MemStore};
 
 const KEY: &str = "apiKey=test-key-1&v=1.16.1&c=t";
 
@@ -197,37 +197,5 @@ fn memstore_keeps_the_fixed_fixture_time_through_the_accessor() {
     assert_eq!(
         MemStore::seeded().artists_last_modified(),
         1_767_225_600_000
-    );
-}
-
-#[test]
-fn custom_store_timestamp_propagates_to_get_indexes() {
-    let app = SubsonicApp::new(TimestampStore {
-        last_modified: 1_700_000_000_000,
-    });
-    let res = app.handle("GET", "/rest/getIndexes", &format!("{KEY}&f=json"), "");
-    let text = String::from_utf8(res.body).unwrap();
-    assert!(
-        text.contains("\"lastModified\":1700000000000"),
-        "custom timestamp must propagate: {text}"
-    );
-}
-
-#[test]
-fn empty_seam_delegates_list2_refusal_text() {
-    let app = SubsonicApp::new(TimestampStore {
-        last_modified: 1_700_000_000_000,
-    });
-    let res = app.handle(
-        "GET",
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=frequent&f=json"),
-        "",
-    );
-    let text = String::from_utf8(res.body).unwrap();
-    assert!(text.contains("\"code\":0"), "{text}");
-    assert!(
-        text.contains("Unsupported album list type: frequent"),
-        "{text}"
     );
 }

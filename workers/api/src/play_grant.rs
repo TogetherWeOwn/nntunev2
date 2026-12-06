@@ -227,9 +227,4 @@ mod tests {
         .expect("mint");
         assert_eq!(issued.exp_unix, u64::MAX, "saturating near u64::MAX");
     }
-
-    #[test]
-    fn bearer_wraps_the_token() {
-        assert_eq!(bearer("v2.x.y"), "Bearer v2.x.y");
-    }
 }

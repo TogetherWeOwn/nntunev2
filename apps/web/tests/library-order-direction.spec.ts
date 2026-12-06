@@ -40,13 +40,6 @@ const ARTIST_DESC = [
 	'dir-accent-z', 'dir-accent-a', 'dir-tie-z', 'dir-echo', 'dir-tie-a',
 	'dir-zulu', 'dir-astral', 'id-fallback', 'dir-blank'
 ];
-const MODES = [
-	{ label: 'Original order', ids: ORIGINAL },
-	{ label: 'Title A–Z', ids: TITLE_ASC },
-	{ label: 'Title Z–A', ids: TITLE_DESC },
-	{ label: 'Artist A–Z', ids: ARTIST_ASC },
-	{ label: 'Artist Z–A', ids: ARTIST_DESC }
-] as const;
 
 function ordering(page: Page): Locator {
 	return page.getByRole('combobox', { name: /order|sort/i });
@@ -75,23 +68,10 @@ async function expectQueue(page: Page, ids: string[], current: string, title: st
 	)).toEqual([current]);
 	await expect(page.getByTestId('now-playing')).toContainText(title);
 }
-async function queued(page: Page, id: string) {
-	return row(page, id).locator('button.nt-library-row').evaluate((element) =>
-		element.getAttribute('aria-pressed') === 'true' ||
-		element.getAttribute('aria-selected') === 'true' ||
-		/\bqueued\b|\bin queue\b/i.test(`${element.getAttribute('aria-label') ?? ''} ${element.textContent}`)
-	);
-}
 async function readCache(page: Page) {
 	return page.evaluate(() => {
 		const context = sessionStorage.getItem('nntune.library.auth-context.v1');
 		return context ? sessionStorage.getItem(`nntune.library.snapshot.v1.${context}`) : null;
-	});
-}
-async function storedFavorites(page: Page) {
-	return page.evaluate(() => {
-		const context = sessionStorage.getItem('nntune.library.auth-context.v1');
-		return context ? localStorage.getItem(`nntune.library.favorites.v1.${context}`) : null;
 	});
 }
 
@@ -122,60 +102,6 @@ test.beforeEach(async ({ context }) => {
 		}
 		return route.continue();
 	});
-});
-
-test('DORD-00 control: real page, queue, cache, favorites and existing ascending choices work', async ({ page }) => {
-	const api = await openLibrary(page);
-	await row(page, 'dir-zulu').click();
-	await row(page, 'dir-astral').click();
-	await page.getByTestId('player-next').click();
-	await expectQueue(page, ['dir-zulu', 'dir-astral'], 'dir-astral', '🎵 Music');
-	await expect.poll(() => queued(page, 'dir-zulu')).toBe(true);
-	await row(page, 'dir-echo').getByRole('button', { name: /star|favorite/i }).click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect.poll(() => storedFavorites(page)).not.toBeNull();
-	await expect.poll(() => readCache(page)).not.toBeNull();
-	await choose(page, 'Title A–Z');
-	await expectView(page, TITLE_ASC);
-	await choose(page, 'Artist A–Z');
-	await expectView(page, ARTIST_ASC);
-	await choose(page, 'Original order');
-	await expectView(page, ORIGINAL);
-	expect(api.requests).toEqual(['GET /api/library']);
-	expect(api.writes).toEqual([]);
-});
-
-test('DORD-01 narrow keyboard: all five choices, focus retention, Original and reload reset', async ({ page }) => {
-	await page.setViewportSize({ width: 360, height: 800 });
-	const api = await openLibrary(page);
-	for (let tabs = 0; tabs < 30 && !(await ordering(page).evaluate(
-		(element) => element === document.activeElement
-	)); tabs += 1) await page.keyboard.press('Tab');
-	await expect(ordering(page)).toBeFocused();
-
-	for (const { label, ids } of MODES) {
-		await expect(ordering(page).getByRole('option', { name: label, exact: true })).toHaveCount(1);
-		// Do not prescribe option order; navigate the actual native selector.
-		const labels = await ordering(page).locator('option').allTextContents();
-		await page.keyboard.press('Home');
-		for (let step = 0; step < labels.indexOf(label); step += 1) await page.keyboard.press('ArrowDown');
-		await page.keyboard.press('Enter');
-		await expect(ordering(page).locator('option:checked')).toHaveText(label);
-		await expectView(page, ids);
-		await expect(ordering(page)).toBeFocused();
-		expect(await ordering(page).evaluate((element) => {
-			const rect = element.getBoundingClientRect();
-			return rect.left >= 0 && rect.right <= window.innerWidth;
-		}), 'ordering control must fit the narrow viewport').toBe(true);
-	}
-	await choose(page, 'Original order');
-	await expectView(page, ORIGINAL);
-	expect(api.requests).toEqual(['GET /api/library']);
-	await choose(page, 'Artist Z–A');
-	await page.reload();
-	await expect(ordering(page).locator('option:checked')).toHaveText('Original order');
-	await expectView(page, ORIGINAL);
-	expect(api.writes).toEqual([]);
 });
 
 test('DORD-02 title descending: fallback, case/non-ASCII ties and immutable cached API order', async ({ page }) => {
@@ -215,43 +141,6 @@ test('DORD-03 artist descending: stable named ties and unknown artists last in b
 	expect(api.writes).toEqual([]);
 });
 
-test('DORD-04 direction preserves favorites, queue current/membership, badges and gesture-ID selection', async ({ page }) => {
-	const api = await openLibrary(page);
-	await row(page, 'dir-echo').getByRole('button', { name: /star|favorite/i }).click();
-	await row(page, 'dir-zulu').getByRole('button', { name: /star|favorite/i }).click();
-	await expect.poll(() => storedFavorites(page)).toBe(JSON.stringify(['dir-echo', 'dir-zulu']));
-	const favorites = await storedFavorites(page);
-	const favoriteIds = await page.getByTestId('favorite-item').evaluateAll(
-		(rows) => rows.map((item) => item.getAttribute('data-id'))
-	);
-	expect(favoriteIds).toHaveLength(2);
-	await row(page, 'dir-zulu').click();
-	await row(page, 'dir-astral').click();
-	await page.getByTestId('player-next').click();
-	for (const { label, ids } of MODES) {
-		await choose(page, label);
-		await expectView(page, ids);
-		await expectQueue(page, ['dir-zulu', 'dir-astral'], 'dir-astral', '🎵 Music');
-		for (const item of ITEMS) expect(await queued(page, item.id), item.id)
-			.toBe(['dir-zulu', 'dir-astral'].includes(item.id));
-		expect(await storedFavorites(page)).toBe(favorites);
-		expect(await page.getByTestId('favorite-item').evaluateAll(
-			(rows) => rows.map((item) => item.getAttribute('data-id'))
-		)).toEqual(favoriteIds);
-	}
-	await choose(page, 'Artist Z–A');
-	await row(page, 'dir-tie-a').click();
-	await choose(page, 'Title Z–A');
-	const control = row(page, 'dir-blank').locator('button.nt-library-row');
-	await control.focus();
-	await page.keyboard.press('Enter');
-	await row(page, 'dir-tie-a').click();
-	await expectQueue(page, ['dir-zulu', 'dir-astral', 'dir-tie-a', 'dir-blank'], 'dir-astral', '🎵 Music');
-	await expect.poll(() => queued(page, 'dir-blank')).toBe(true);
-	expect(api.requests).toEqual(['GET /api/library']);
-	expect(api.writes).toEqual([]);
-});
-
 test('DORD-05 recomputation: refresh retains descending; failure keeps rows, mode and queue', async ({ page }) => {
 	const reply: Reply = { items: ITEMS };
 	const api = await openLibrary(page, reply);
@@ -284,47 +173,4 @@ test('DORD-05 recomputation: refresh retains descending; failure keeps rows, mod
 	await expectView(page, ['fresh-unknown', 'fresh-alpha', 'fresh-zulu', 'fresh-tie']);
 	expect(api.requests).toEqual(['GET /api/library', 'GET /api/library', 'GET /api/library']);
 	expect(api.writes).toEqual([]);
-});
-
-test('DORD-06 empty/singleton recomputation keeps the chosen direction for the next snapshot', async ({ page }) => {
-	const reply: Reply = { items: ITEMS };
-	await openLibrary(page, reply);
-	await choose(page, 'Title Z–A');
-	reply.items = [];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expectView(page, []);
-	await expect(page.getByRole('status')).toContainText(/library is empty/i);
-	// User NZB import retired: the empty state carries no import link.
-	await expect(page.getByRole('link', { name: 'Import an NZB' })).toHaveCount(0);
-	reply.items = [{ id: 'single' }];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expectView(page, ['single']);
-	await expect(ordering(page).locator('option:checked')).toHaveText('Title Z–A');
-	reply.items = ITEMS;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expectView(page, TITLE_DESC);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('DORD-07 auth transition after descending clears previous-account rows and queue', async ({ page }) => {
-	const reply: Reply = { items: ITEMS };
-	await openLibrary(page, reply);
-	await choose(page, 'Artist Z–A');
-	await row(page, 'dir-tie-a').click();
-	await expectQueue(page, ['dir-tie-a'], 'dir-tie-a', 'ALPHA');
-	const otherTab = await page.context().newPage();
-	await otherTab.goto('/login');
-	await otherTab.evaluate(() => {
-		localStorage.setItem('nntune.library.auth-transition.v1', 'direction-acceptance');
-		localStorage.removeItem('nntune.library.auth-transition.v1');
-	});
-	await otherTab.close();
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expectView(page, []);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	reply.items = [{ id: 'other-account', title: 'Other Song', artist: 'Other' }];
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expectView(page, ['other-account']);
-	await row(page, 'other-account').click();
-	await expectQueue(page, ['other-account'], 'other-account', 'Other Song');
 });

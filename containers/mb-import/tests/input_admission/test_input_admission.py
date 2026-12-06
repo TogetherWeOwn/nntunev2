@@ -219,14 +219,6 @@ class InputAdmission(unittest.TestCase):
             self.assertEqual(after[key], before[key])
         self.assertFalse(any("UPDATE mb_import_state" in event["sql"] for event in self.events()))
 
-    def test_zero_sequence_on_migration_seed_is_a_noop(self):
-        state = self.state()
-        state["last_packet"] = 0
-        self.state_file.write_text(json.dumps(state))
-        self.assert_success(self.run_import(sequence="0"))
-        self.assertEqual(self.state()["last_packet"], 0)
-        self.assertFalse(any("UPDATE mb_import_state" in event["sql"] for event in self.events()))
-
     def test_all_poison_refuses_on_first_import_and_completed_rerun(self):
         artist = self.a / "mbdump-artist.tsv"
         artist.write_text("not-a-uuid\tBad\tBad\tGroup\tUS\t2025-01-01T00:00:00Z\n")

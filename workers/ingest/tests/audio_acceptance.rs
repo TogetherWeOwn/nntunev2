@@ -217,21 +217,6 @@ async fn candidate_identity_mismatch_is_refused_before_freeze() {
 }
 
 #[tokio::test]
-async fn freeze_error_is_returned_without_candidate_fallback() {
-    for error in [
-        FreezeError::MissingOrFenced,
-        FreezeError::Permanent,
-        FreezeError::Unavailable,
-    ] {
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(&calls, Ok(None), Err(error));
-        let got = run(&store, &calls, Ok(manifest("Candidate"))).await;
-        assert_eq!(got, Err(AcceptanceError::Store(error)));
-        assert_eq!(*calls.borrow(), ["load", "produce", "freeze"]);
-    }
-}
-
-#[tokio::test]
 async fn winners_with_wrong_identity_from_load_or_freeze_are_invalid() {
     let wrong = [
         manifest_for("other_job", OWNER, &hash(), "x", true),

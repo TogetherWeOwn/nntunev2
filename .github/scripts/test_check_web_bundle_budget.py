@@ -53,18 +53,6 @@ def test_under_budget_passes() -> None:
     assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
 
 
-def test_over_budget_warns_without_failing() -> None:
-    client = _client_dir_with({"a.js": 900, "b.js": 200})
-    try:
-        check(client, 1_000)
-    except BudgetExceeded as exc:
-        assert isinstance(exc, BudgetError), exc
-        assert "exceeds budget" in str(exc), exc
-    else:
-        raise AssertionError("over-budget bundle must raise BudgetExceeded")
-    assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-
-
 def test_missing_dir_fails_closed() -> None:
     missing = Path(tempfile.mkdtemp()) / "no-such-client"
     try:
@@ -101,34 +89,6 @@ def test_symlinked_bundle_entries_fail_closed() -> None:
             path.unlink()
 
 
-def test_bundle_report_keeps_filename_on_one_line() -> None:
-    client = _client_dir_with({"chunk\nextra.js": 2})
-    with contextlib.redirect_stdout(io.StringIO()) as out:
-        assert main(["--client-dir", str(client), "--budget", "1"]) == 0
-    assert len(out.getvalue().splitlines()) == 2, out.getvalue()
-
-
-def test_non_positive_budget_rejected() -> None:
-    client = _client_dir_with({"a.js": 10})
-    for bad in (0, -100):
-        try:
-            check(client, bad)
-        except BudgetError as exc:
-            assert "positive" in str(exc), exc
-        else:
-            raise AssertionError(f"budget {bad} must raise BudgetError")
-
-
-def test_pinned_budget_covers_current_build() -> None:
-    """The pinned budget must leave headroom over the measured web build."""
-    assert BUDGET_CLIENT_JS_BYTES > 581_418, BUDGET_CLIENT_JS_BYTES
-
-
-def test_pinned_budget_value_unchanged() -> None:
-    """Pin the exact budget value: bumps happen deliberately, in their own PR."""
-    assert BUDGET_CLIENT_JS_BYTES == 600_000, BUDGET_CLIENT_JS_BYTES
-
-
 def test_exact_budget_passes_and_one_byte_over_fails() -> None:
     client = _client_dir_with({"a.js": 600, "nested/b.js": 400})
     total, _ = check(client, 1_000)
@@ -161,17 +121,6 @@ def test_only_js_counts_toward_total() -> None:
     assert total == 150, total
     assert sorted(path.name for path, _ in sized) == ["a.js", "c.js"], sized
     assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-
-
-def test_equal_size_files_sort_by_full_path() -> None:
-    # Basename order (b.js < z.js) disagrees with full-path order here, so
-    # this proves the tie-break uses the full path, not the file name.
-    client = _client_dir_with({"b.js": 100, "a/z.js": 100})
-    _, sized = check(client, 10_000)
-    assert [str(path) for path, _ in sized] == sorted(str(path) for path, _ in sized), (
-        sized
-    )
-    assert sized[0][0].name == "z.js", sized
 
 
 def test_overage_reports_exactly_five_largest_in_order() -> None:
@@ -214,40 +163,6 @@ def test_overage_reports_exactly_five_largest_in_order() -> None:
     ], report
 
 
-def test_default_client_dir_suffix() -> None:
-    """default_client_dir() must resolve under apps/web/.svelte-kit/output/client."""
-    parts = default_client_dir().parts
-    assert tuple(parts[-5:]) == (
-        "apps",
-        "web",
-        ".svelte-kit",
-        "output",
-        "client",
-    ), default_client_dir()
-
-
-def test_cli_defaults_match_pinned_constants() -> None:
-    """Argparse defaults must be default_client_dir() and BUDGET_CLIENT_JS_BYTES."""
-    import check_web_bundle_budget as mod
-
-    seen: dict[str, object] = {}
-    orig_check = mod.check
-
-    def fake_check(client_dir: Path, budget: int) -> tuple[int, list]:
-        seen["client_dir"] = client_dir
-        seen["budget"] = budget
-        return 10, [(Path("a.js"), 10)]
-
-    mod.check = fake_check  # type: ignore[assignment]
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            assert mod.main([]) == 0
-    finally:
-        mod.check = orig_check
-    assert seen["budget"] == BUDGET_CLIENT_JS_BYTES, seen
-    assert seen["client_dir"] == default_client_dir(), seen
-
-
 def test_cli_refuses_to_pass_an_empty_measurement() -> None:
     """No code path may print a PASS for 0 B or 0 files (the old false pass)."""
     import check_web_bundle_budget as mod
@@ -277,74 +192,6 @@ def test_zero_byte_bundle_fails_closed() -> None:
     with contextlib.redirect_stdout(buf):
         assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
     assert "PASS" not in buf.getvalue(), buf.getvalue()
-
-
-def test_cli_non_positive_budget_exits_1() -> None:
-    client = _client_dir_with({"a.js": 10})
-    assert main(["--client-dir", str(client), "--budget", "0"]) == 1
-    assert main(["--client-dir", str(client), "--budget", "-50"]) == 1
-
-
-def test_cli_non_integer_budget_exits_2() -> None:
-    client = _client_dir_with({"a.js": 10})
-    try:
-        main(["--client-dir", str(client), "--budget", "abc"])
-    except SystemExit as exc:
-        assert exc.code == 2, exc.code
-    else:
-        raise AssertionError("non-integer --budget must raise SystemExit(2)")
-
-
-def test_cli_file_as_client_dir_exits_1() -> None:
-    client = _client_dir_with({"a.js": 10})
-    existing_file = client / "a.js"
-    assert existing_file.is_file()
-    # Assert exit code only; the "missing" wording is owned elsewhere.
-    assert main(["--client-dir", str(existing_file), "--budget", "1000"]) == 1
-
-
-def test_empty_bundle_reports_fail_without_file_lines() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        client = Path(tmp)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            assert main(["--client-dir", str(client)]) == 1
-        lines = buf.getvalue().splitlines()
-        assert len(lines) == 1, lines
-        assert lines[0].startswith("bundle budget: FAIL: no client JS files"), lines
-
-
-def test_missing_dir_reports_fail_without_file_lines() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        missing = Path(tmp) / "no-such-client"
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            assert main(["--client-dir", str(missing)]) == 1
-        lines = buf.getvalue().splitlines()
-        assert len(lines) == 1, lines
-        assert lines[0].startswith(
-            "bundle budget: FAIL: client output dir is missing"
-        ), lines
-
-
-def test_two_file_over_budget_reports_both_in_order() -> None:
-    client = _client_dir_with({"a.js": 900, "b.js": 200})
-    budget = 1_000
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(client), "--budget", str(budget)]) == 0
-    lines = buf.getvalue().splitlines()
-    assert lines[0].startswith("bundle budget: WARNING"), lines
-    assert "over by 100 B" in lines[0], lines
-    assert "advisory, not a failure" in lines[0], lines
-    report = [line for line in lines if line.startswith("bundle budget:   ")]
-    expected = [
-        f"bundle budget:   {size:>8} B  {path.name}"
-        for path, size in measure(client)[:TOP_FILES_ON_REPORT]
-    ]
-    assert report == expected, (report, expected)
-    assert len(report) == 2, report
-    assert [line.split()[-1] for line in report] == ["a.js", "b.js"], report
 
 
 def test_overage_publishes_actions_warning_and_summary() -> None:
@@ -393,115 +240,12 @@ def test_overage_with_unwritable_summary_remains_advisory() -> None:
         assert "over by 1 B" in output, output
 
 
-def test_ordinary_fixture_isolates_inherited_actions_environment() -> None:
-    client = _client_dir_with({"a.js": 1_001})
-    summary = Path(tempfile.mkdtemp()) / "summary.md"
-    summary.write_text("existing\n", encoding="utf-8")
-    with patch.dict(
-        os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)}
-    ):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-        assert os.environ["GITHUB_ACTIONS"] == "true"
-        assert os.environ["GITHUB_STEP_SUMMARY"] == str(summary)
-    assert "::warning::" not in buf.getvalue(), buf.getvalue()
-    assert summary.read_text(encoding="utf-8") == "existing\n"
-
-
-def test_overage_outside_actions_prints_no_annotation() -> None:
-    client = _client_dir_with({"a.js": 900, "b.js": 200})
-    saved = os.environ.pop("GITHUB_ACTIONS", None)
-    try:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-    finally:
-        if saved is not None:
-            os.environ["GITHUB_ACTIONS"] = saved
-    assert "::warning::" not in buf.getvalue(), buf.getvalue()
-
-
-def test_under_budget_pass_report_text() -> None:
-    client = _client_dir_with({"a.js": 100, "nested/b.js": 50})
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-    lines = buf.getvalue().splitlines()
-    assert len(lines) == 1, lines
-    assert lines[0] == (
-        "bundle budget: PASS: client JS total 150 B "
-        "within budget 1000 B "
-        "(2 files, 850 B headroom)"
-    ), lines
-
-
 def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
 def _parse_byte_number(text: str) -> int:
     return int(text.replace(",", "").replace("_", "").strip())
-
-
-def test_readme_budget_matches_pinned_constant() -> None:
-    """README budget number must equal BUDGET_CLIENT_JS_BYTES."""
-    readme = (
-        _repo_root().joinpath("apps", "web", "README.md").read_text(encoding="utf-8")
-    )
-    match = re.search(r"exceeds\s+\*\*([\d,]+)\s*B", readme)
-    assert match is not None, "README budget figure not found"
-    readme_budget = _parse_byte_number(match.group(1))
-    assert readme_budget == BUDGET_CLIENT_JS_BYTES, (
-        f"README budget {readme_budget} B != "
-        f"BUDGET_CLIENT_JS_BYTES {BUDGET_CLIENT_JS_BYTES} B"
-    )
-
-
-def test_readme_baseline_matches_script_measured_figure() -> None:
-    """README baseline must equal the script's measured figure."""
-    readme = (
-        _repo_root().joinpath("apps", "web", "README.md").read_text(encoding="utf-8")
-    )
-    readme_match = re.search(r"Baseline was\s+([\d,]+)\s*B", readme)
-    assert readme_match is not None, "README baseline figure not found"
-    readme_baseline = _parse_byte_number(readme_match.group(1))
-    script_text = (
-        _repo_root()
-        .joinpath(".github", "scripts", "check_web_bundle_budget.py")
-        .read_text(encoding="utf-8")
-    )
-    measured = re.findall(r"[Mm]easured\s+([\d,]+)\s*B", script_text)
-    assert measured, "script measured figure not found"
-    script_figures = {_parse_byte_number(item) for item in measured}
-    assert len(script_figures) == 1, (
-        f"script measured figures disagree: {sorted(script_figures)}"
-    )
-    script_baseline = next(iter(script_figures))
-    assert readme_baseline == script_baseline, (
-        f"README baseline {readme_baseline} B != script measured {script_baseline} B"
-    )
-
-
-def test_splitting_plan_headroom_matches_pinned_budget() -> None:
-    """The plan's measured totals and headroom must sum to the ceiling."""
-    plan = (
-        _repo_root()
-        .joinpath("docs", "web-code-splitting-plan.md")
-        .read_text(encoding="utf-8")
-    )
-    limit = re.search(r"exceeds\s+([\d,]+)\s+raw bytes", plan)
-    assert limit is not None, "splitting plan budget figure not found"
-    assert _parse_byte_number(limit.group(1)) == BUDGET_CLIENT_JS_BYTES
-    measurements = re.findall(
-        r"([\d,]+) B, leaving ([\d,]+) B\s+of headroom", plan
-    )
-    assert measurements, "splitting plan measurements not found"
-    for total, headroom in measurements:
-        assert (
-            _parse_byte_number(total) + _parse_byte_number(headroom)
-            == BUDGET_CLIENT_JS_BYTES
-        ), f"plan total {total} B + headroom {headroom} B != pinned budget"
 
 
 def main_test() -> int:

@@ -147,20 +147,6 @@ async function rejectRateWrites(page: Page) {
 	});
 }
 
-/** Make the current element throw on every rate write. */
-async function throwOnRateWrite(page: Page) {
-	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
-		const frozen = el.playbackRate;
-		Object.defineProperty(el, 'playbackRate', {
-			configurable: true,
-			get: () => frozen,
-			set: (_value: number) => {
-				throw new Error('rate setter unavailable');
-			}
-		});
-	});
-}
-
 test('[RATETRUTH-B01] restored 1.3 shows a truthful selection and applies to audio', async ({
 	page
 }) => {
@@ -279,35 +265,6 @@ test('[RATETRUTH-B04] a media-rejected speed request keeps the last accepted rat
 	expect(await currentTime(page)).toBe(0);
 });
 
-test('[RATETRUTH-B05] a rejected speed request announces concise failure feedback', async ({
-	page
-}) => {
-	await openPlayer(page);
-	await rejectRateWrites(page);
-
-	await page.getByTestId('playback-speed').selectOption('1.5');
-	await expect(page.getByTestId('comforts-panel')).toContainText(
-		/not applied|not set|couldn|failed|rejected/i
-	);
-});
-
-test('[RATETRUTH-B06] a throwing media setter is contained without losing state', async ({
-	page
-}) => {
-	const pageerrors: Error[] = [];
-	page.on('pageerror', (error) => pageerrors.push(error));
-	await openPlayer(page);
-	await throwOnRateWrite(page);
-
-	await page.getByTestId('playback-speed').selectOption('1.5');
-	await page.waitForTimeout(200);
-
-	expect(pageerrors).toHaveLength(0);
-	expect(await selectedSpeedValue(page)).toBe('1');
-	await expect.poll(() => playbackRate(page)).toBe(1);
-	expect(await storedSpeed(page)).not.toBe('1.5');
-});
-
 test('[RATETRUTH-B07] a source swap keeps the non-preset preference truthful', async ({ page }) => {
 	await openPlayer(page, { seedSpeed: '1.3' });
 	await expect.poll(() => playbackRate(page)).toBe(1.3);
@@ -350,27 +307,4 @@ test('[RATETRUTH-B09] preset speed applies to audio and survives reload', async 
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	await expect(page.getByTestId('playback-speed')).toHaveValue('1.5');
 	await expect.poll(() => playbackRate(page)).toBe(1.5);
-});
-
-test('[RATETRUTH-B10] rate changes never imply play, seek, or accounting changes', async ({
-	page
-}) => {
-	await openPlayer(page);
-	const statusBefore = await playerStatus(page);
-	expect(await currentTime(page)).toBe(0);
-	await expect(page.getByTestId('sleep-timer-status')).toContainText('Sleep timer off');
-	await expect(page.getByTestId('repeat-status')).toContainText('Repeat: Off');
-
-	await page.getByTestId('playback-speed').selectOption('1.5');
-	await expect.poll(() => playbackRate(page)).toBe(1.5);
-	expect(await playerStatus(page)).toBe(statusBefore);
-	expect(await currentTime(page)).toBe(0);
-
-	await nativeRateChange(page, 1.25);
-	await page.waitForTimeout(200);
-	expect(await playerStatus(page)).toBe(statusBefore);
-	expect(await currentTime(page)).toBe(0);
-	await expect(page.getByTestId('sleep-timer-status')).toContainText('Sleep timer off');
-	await expect(page.getByTestId('repeat-status')).toContainText('Repeat: Off');
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 });

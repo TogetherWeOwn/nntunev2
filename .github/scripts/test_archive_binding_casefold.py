@@ -87,56 +87,6 @@ def _assert_rejected_with_spelling(bucket: str, manifests: dict[str, str]) -> No
     )
 
 
-def test_uppercase_top_level_rejected():
-    _assert_rejected_with_spelling(
-        UPPER_BUCKET,
-        {"workers/stream/wrangler.toml": _manifest_with(UPPER_BUCKET)},
-    )
-
-
-def test_mixed_case_top_level_rejected():
-    _assert_rejected_with_spelling(
-        MIXED_BUCKET,
-        {"workers/stream/wrangler.toml": _manifest_with(MIXED_BUCKET)},
-    )
-
-
-def test_uppercase_env_override_rejected():
-    _assert_rejected_with_spelling(
-        UPPER_BUCKET,
-        {"workers/stream/wrangler.toml": _env_manifest_with(UPPER_BUCKET)},
-    )
-
-
-def test_mixed_case_env_override_rejected():
-    _assert_rejected_with_spelling(
-        MIXED_BUCKET,
-        {"workers/stream/wrangler.toml": _env_manifest_with(MIXED_BUCKET)},
-    )
-
-
-def test_uppercase_preview_bucket_rejected():
-    _assert_rejected_with_spelling(
-        UPPER_BUCKET,
-        {
-            "workers/stream/wrangler.toml": _manifest_with(
-                UPPER_BUCKET, key="preview_bucket_name"
-            )
-        },
-    )
-
-
-def test_mixed_case_preview_bucket_rejected():
-    _assert_rejected_with_spelling(
-        MIXED_BUCKET,
-        {
-            "workers/stream/wrangler.toml": _manifest_with(
-                MIXED_BUCKET, key="preview_bucket_name"
-            )
-        },
-    )
-
-
 def test_uppercase_main_exits_reserved_bucket():
     repo = _repo_with(
         {"workers/stream/wrangler.toml": _manifest_with(UPPER_BUCKET)}

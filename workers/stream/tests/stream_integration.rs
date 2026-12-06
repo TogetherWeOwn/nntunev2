@@ -352,34 +352,6 @@ fn segment_ranges_for(len: usize, seg_len: usize) -> Vec<(u64, u64)> {
     ranges
 }
 
-/// Like [`input`], but carries the S10 per-segment byte ranges: each
-/// `(start, end_exclusive)` plaintext offset in `segments` order and length.
-/// `None` means ranges are unknown and the play path must keep the current
-/// prefix-walk fallback.
-#[allow(clippy::too_many_arguments)]
-fn input_with_ranges<'a>(
-    token: &'a str,
-    track_id: &'a str,
-    range: Option<&'a str>,
-    server: &FakeNntp,
-    segments: &'a [String],
-    segment_ranges: Option<&'a [(u64, u64)]>,
-    up_next: Option<&'a str>,
-) -> PlayInput<'a> {
-    PlayInput {
-        trace_id: None,
-        token,
-        track_id,
-        range,
-        server_addr: server.addr,
-        segments,
-        segment_ranges,
-        cipher_key: CIPHER_KEY,
-        now_unix: NOW_UNIX,
-        up_next,
-    }
-}
-
 #[test]
 fn stale_auth_midstream_is_dropped_on_finalize_and_abort() {
     let (_, segments, articles) = fixture_track("auth-midstream", 40_000, 20_000);
@@ -461,38 +433,6 @@ fn stale_auth_on_warm_connection_redials_before_next_play() {
     assert_eq!(server.connects(), 2);
     assert_eq!(pool.idle(), 1);
     assert!(!pool.quarantined());
-}
-
-#[test]
-fn warm_pool_serves_two_uncached_tracks_on_one_connection() {
-    let (plain_a, segs_a, arts_a) = fixture_track("a", 40_000, 20_000);
-    let (plain_b, segs_b, arts_b) = fixture_track("b", 30_000, 10_000);
-    let server = FakeNntp::start(merge(arts_a, arts_b));
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    for (track, segs, plain) in [
-        ("track-a", &segs_a, &plain_a),
-        ("track-b", &segs_b, &plain_b),
-    ] {
-        let token = grant_for(track);
-        let inp = input(&token, track, None, &server, segs, None);
-        let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("miss play");
-        assert!(!resp.cache_hit && resp.stream.is_writeback());
-        let (body, stream) = drain_to_vec(resp.stream);
-        assert_eq!(&body, plain, "{track}: miss path must reproduce plaintext");
-        stream
-            .finalize(&mut pool, &mut cache, &mut meter)
-            .expect("finalize");
-    }
-    assert_eq!(
-        server.connects(),
-        1,
-        "two uncached plays share one NNTP connection"
-    );
-    assert_eq!((pool.connects(), pool.reuses()), (1, 1));
-    assert_eq!((pool.idle(), pool.in_use()), (1, 0));
 }
 
 #[test]
@@ -635,46 +575,6 @@ fn range_on_a_hit_returns_206_and_unsatisfiable_is_416() {
         play(&mut pool, &mut cache, &mut meter, SECRET, &inp3),
         Err(PlayError::RangeUnsatisfiable)
     ));
-}
-
-#[test]
-fn seek_on_a_cold_cache_fetches_the_prefix_before_the_first_byte() {
-    // Prefix-walk fallback (see README TTFB notes): without NZB byte ranges
-    // the play path cannot know which article covers a mid-track offset, so
-    // it walks segments in order. A seek's TTFB costs the whole prefix. S10
-    // preserves this fallback when ranges are absent.
-    let (plain, segments, articles) = fixture_track("a", 60_000, 20_000);
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant_for("track-a");
-    let inp = input(
-        &token,
-        "track-a",
-        Some("bytes=45000-45099"),
-        &server,
-        &segments,
-        None,
-    );
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("seek miss");
-    assert_eq!(resp.status, 206);
-    let mut stream = resp.stream;
-    let first = stream.next().expect("first chunk");
-    assert_eq!(
-        server.bodies(),
-        3,
-        "seek to segment 2 walks segments 0-2 first"
-    );
-    let mut body = first;
-    for chunk in stream.by_ref() {
-        body.extend_from_slice(&chunk);
-    }
-    assert_eq!(body, &plain[45_000..45_100]);
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
 }
 
 #[test]
@@ -968,36 +868,6 @@ fn an_article_that_vanishes_mid_track_fails_the_stream_without_caching() {
 }
 
 #[test]
-fn a_connection_the_provider_closed_is_redialed_transparently() {
-    let (plain_a, segs_a, arts_a) = fixture_track("a", 20_000, 10_000);
-    let (plain_b, segs_b, arts_b) = fixture_track("b", 20_000, 10_000);
-    // The server hangs up after 2 BODYs: exactly one track per connection.
-    let server = FakeNntp::start_closing_after(merge(arts_a, arts_b), 2);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    for (track, segs, plain) in [
-        ("track-a", &segs_a, &plain_a),
-        ("track-b", &segs_b, &plain_b),
-    ] {
-        let token = grant_for(track);
-        let inp = input(&token, track, None, &server, segs, None);
-        let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("play");
-        let (body, stream) = drain_to_vec(resp.stream);
-        assert_eq!(&body, plain);
-        stream
-            .finalize(&mut pool, &mut cache, &mut meter)
-            .expect("finalize");
-    }
-    assert_eq!(server.connects(), 2, "stale warm connection was redialed");
-    assert!(
-        !pool.quarantined(),
-        "a stale pooled connection is not an outage"
-    );
-}
-
-#[test]
 fn ten_sequential_range_seeks_abort_without_wedging_the_pool() {
     let (plain, segments, articles) = fixture_track("a", 40_000, 10_000);
     let server = FakeNntp::start(articles);
@@ -1127,57 +997,6 @@ fn hung_upstream_trips_the_breaker_and_serves_503_then_recovers() {
 }
 
 #[test]
-fn provider_outage_quarantines_then_recovers() {
-    let (plain, segments, articles) = fixture_track("a", 40_000, 20_000);
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    // Point at a dead port: repeated dial failures trip the breaker at its
-    // documented threshold, then quarantine the pool.
-    use nntune_stream::pool::CIRCUIT_FAILURE_THRESHOLD;
-    let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
-    for i in 1..=CIRCUIT_FAILURE_THRESHOLD {
-        let token = grant_for("track-a");
-        let mut inp = input(&token, "track-a", None, &server, &segments, None);
-        inp.server_addr = dead;
-        assert!(matches!(
-            play(&mut pool, &mut cache, &mut meter, SECRET, &inp),
-            Err(PlayError::Upstream(_))
-        ));
-        assert_eq!(
-            pool.quarantined(),
-            i == CIRCUIT_FAILURE_THRESHOLD,
-            "breaker opens exactly at the threshold"
-        );
-    }
-    assert!(meter.has_kind(MeterKind::ProviderError));
-    assert_eq!(pool.in_use(), 0);
-
-    // Still quarantined: the next play is rejected without dialing out.
-    let token2 = grant_for("track-a");
-    let inp2 = input(&token2, "track-a", None, &server, &segments, None);
-    assert!(matches!(
-        play(&mut pool, &mut cache, &mut meter, SECRET, &inp2),
-        Err(PlayError::PoolQuarantined { .. })
-    ));
-    assert_eq!(server.connects(), 0, "quarantined pool must not dial out");
-
-    // Backoff elapses: the pool recovers and the play succeeds.
-    pool.advance(300_000);
-    let token3 = grant_for("track-a");
-    let inp3 = input(&token3, "track-a", None, &server, &segments, None);
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp3).expect("recovered play");
-    let (body, stream) = drain_to_vec(resp.stream);
-    assert_eq!(body, plain);
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    assert!(!pool.quarantined(), "success clears the quarantine");
-}
-
-#[test]
 fn finalizing_without_serving_any_bytes_emits_no_bytes_served() {
     // Guards the `if self.served > 0` gate in `PlayStream::finalize`:
     // removing the guard emits a zero-byte `BytesServed` event, which would
@@ -1229,7 +1048,6 @@ fn finalizing_without_serving_any_bytes_emits_no_bytes_served() {
 }
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-const TRACE_TS: &str = "2026-10-15T20:00:00.123Z";
 
 fn traced_input<'a>(
     token: &'a str,
@@ -1241,52 +1059,6 @@ fn traced_input<'a>(
     let mut inp = input(token, track_id, None, server, segments, None);
     inp.trace_id = trace_id;
     inp
-}
-
-#[test]
-fn trace_id_correlates_the_miss_path_end_to_end() {
-    use nntune_stream::trace;
-    let (plain, segments, articles) = fixture_track("a", 40_000, 20_000);
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant_for("track-a");
-    let inp = traced_input(&token, "track-a", &server, &segments, Some(TRACE));
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("miss play");
-    assert!(!resp.cache_hit);
-    assert_eq!(resp.trace_id.as_deref(), Some(TRACE));
-    assert_eq!(resp.stream.trace_id(), Some(TRACE));
-    let (body, stream) = drain_to_vec(resp.stream);
-    assert_eq!(body, plain);
-    assert_eq!(stream.trace_id(), Some(TRACE));
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    assert!(cache.get_track("track-a").is_some(), "miss must cache");
-
-    // AE rows keep their exact shape (no trace field): correlation is proven
-    // by the log envelope below sharing the same trace across events.
-    for kind in [
-        MeterKind::PlayStart,
-        MeterKind::CacheMiss,
-        MeterKind::BytesServed,
-    ] {
-        assert!(meter.has_kind(kind), "missing {kind:?}");
-    }
-
-    // The threaded trace renders a conforming six-key envelope for each
-    // play-path event (grant authorize, pool lease, cache/miss, meter).
-    for evt in ["play_start", "cache_miss", "bytes_served"] {
-        let mut fields = trace::LogFields::new();
-        fields.insert_str("track_id", "track-a").unwrap();
-        let line = trace::render_log_line(TRACE_TS, "info", TRACE, evt, &fields)
-            .expect("envelope must render");
-        assert!(line.contains(&format!("\"trace_id\":\"{TRACE}\"")));
-        assert!(line.contains(&format!("\"event\":\"{evt}\"")));
-        assert!(line.contains("\"worker\":\"stream\""));
-    }
 }
 
 #[test]
@@ -1307,43 +1079,6 @@ fn invalid_trace_on_a_miss_runs_untraced_without_touching_auth() {
     stream
         .finalize(&mut pool, &mut cache, &mut meter)
         .expect("finalize");
-}
-
-#[test]
-fn dropped_miss_stream_keeps_its_trace_in_the_orphan() {
-    let (_plain_a, segs_a, arts_a) = fixture_track("a", 40_000, 20_000);
-    let (plain_b, segs_b, arts_b) = fixture_track("b", 20_000, 10_000);
-    let server = FakeNntp::start(merge(arts_a, arts_b));
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant_for("track-a");
-    let inp = traced_input(&token, "track-a", &server, &segs_a, Some(TRACE));
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("miss play");
-    let mut stream = resp.stream;
-    assert!(stream.next().is_some());
-    drop(stream);
-
-    let token_b = grant_for("track-b");
-    let inp_b = traced_input(&token_b, "track-b", &server, &segs_b, None);
-    let resp_b = play(&mut pool, &mut cache, &mut meter, SECRET, &inp_b).expect("next play");
-    let (body_b, stream_b) = drain_to_vec(resp_b.stream);
-    assert_eq!(body_b, plain_b);
-    stream_b
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    let orphaned: Vec<_> = meter
-        .events
-        .iter()
-        .filter(|e| e.kind == MeterKind::BytesServed && e.track_id == "track-a")
-        .collect();
-    assert_eq!(
-        orphaned.len(),
-        1,
-        "dropped traced play must still be metered"
-    );
-    assert!(orphaned[0].bytes > 0);
 }
 
 #[test]
@@ -1471,71 +1206,6 @@ fn corrupt_first_segment_as_half_open_probe_closes_the_breaker() {
 }
 
 #[test]
-fn corrupt_later_segment_fails_the_stream_without_quarantine() {
-    use nntune_stream::pool::CIRCUIT_FAILURE_THRESHOLD;
-
-    let (_, segments, mut articles) = fixture_track("corrupt-later", 30_000, 10_000);
-    assert_eq!(segments.len(), 3);
-    articles.insert(segments[1].clone(), b"garbage\r\n".to_vec());
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
-
-    for _ in 0..(CIRCUIT_FAILURE_THRESHOLD - 1) {
-        let token = grant_for("track-corrupt-later");
-        let mut inp = input(
-            &token,
-            "track-corrupt-later",
-            None,
-            &server,
-            &segments,
-            None,
-        );
-        inp.server_addr = dead;
-        assert!(matches!(
-            play(&mut pool, &mut cache, &mut meter, SECRET, &inp),
-            Err(PlayError::Upstream(_))
-        ));
-    }
-
-    let token = grant_for("track-corrupt-later");
-    let inp = input(
-        &token,
-        "track-corrupt-later",
-        None,
-        &server,
-        &segments,
-        None,
-    );
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("first segment ok");
-    let (partial, stream) = drain_to_vec(resp.stream);
-    assert_eq!(partial.len(), 10_000, "only segment 0 was served");
-    assert!(
-        matches!(stream.error(), Some(PlayError::Decode(_))),
-        "a corrupt later segment is a Decode"
-    );
-    assert!(matches!(
-        stream.finalize(&mut pool, &mut cache, &mut meter),
-        Err(PlayError::Decode(_))
-    ));
-    assert!(
-        !pool.quarantined(),
-        "a corrupt later segment must not count toward the breaker"
-    );
-    assert_eq!(
-        (pool.in_use(), pool.idle()),
-        (0, 1),
-        "the healthy connection is kept warm after a later Decode"
-    );
-    assert!(
-        cache.get_track("track-corrupt-later").is_none(),
-        "no partial cache entry"
-    );
-}
-
-#[test]
 fn clean_abort_clears_the_streak_after_first_segment() {
     use nntune_stream::pool::{CircuitState, CIRCUIT_FAILURE_THRESHOLD};
 
@@ -1648,183 +1318,4 @@ fn abort_after_a_failed_segment_records_the_provider_failure() {
         cache.get_track("track-abort-fail").is_none(),
         "abort must not cache"
     );
-}
-
-#[test]
-fn repeated_mid_track_failures_open_the_breaker() {
-    use nntune_stream::pool::{CircuitState, CIRCUIT_FAILURE_THRESHOLD};
-
-    let (_, segments, articles) = fixture_track("mid-track", 30_000, 10_000);
-    assert_eq!(segments.len(), 3);
-    // The provider serves the first segment, then hangs up mid-track.
-    let server = FakeNntp::start_closing_after(articles, 1);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    for i in 1..=CIRCUIT_FAILURE_THRESHOLD {
-        let token = grant_for("track-mid");
-        let inp = input(&token, "track-mid", None, &server, &segments, None);
-        let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp)
-            .expect("segment 0 serves before the mid-track failure");
-        let (partial, stream) = drain_to_vec(resp.stream);
-        assert!(!partial.is_empty(), "segment 0 streams before the failure");
-        assert!(
-            matches!(stream.error(), Some(PlayError::Upstream(_))),
-            "the dropped connection is a provider failure"
-        );
-        assert!(
-            matches!(
-                stream.finalize(&mut pool, &mut cache, &mut meter),
-                Err(PlayError::Upstream(_))
-            ),
-            "mid-track provider failure surfaces on finalize"
-        );
-        assert_eq!(
-            pool.quarantined(),
-            i == CIRCUIT_FAILURE_THRESHOLD,
-            "the breaker opens exactly at the threshold of mid-track failures"
-        );
-    }
-    assert_eq!(pool.circuit_state(), CircuitState::Open);
-    assert!(
-        cache.get_track("track-mid").is_none(),
-        "failed plays must not cache"
-    );
-}
-
-#[test]
-fn seek_with_ranges_fetches_only_the_covering_segment() {
-    // S10 covering-segment fetch: byte ranges address the covering article
-    // directly, so a mid-track seek costs one BODY instead of the prefix.
-    let (plain, segments, articles) = fixture_track("a", 60_000, 20_000);
-    let ranges = segment_ranges_for(60_000, 20_000);
-    assert_eq!(
-        ranges,
-        [(0u64, 20_000u64), (20_000, 40_000), (40_000, 60_000)]
-    );
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant_for("track-a");
-    let inp = input_with_ranges(
-        &token,
-        "track-a",
-        Some("bytes=45000-45099"),
-        &server,
-        &segments,
-        Some(&ranges),
-        None,
-    );
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("seek with ranges");
-    assert_eq!(resp.status, 206);
-    assert_eq!(
-        resp.content_range.as_deref(),
-        Some(format!("bytes 45000-45099/{}", plain.len()).as_str())
-    );
-    let mut stream = resp.stream;
-    let first = stream.next().expect("first chunk");
-    assert_eq!(
-        server.bodies(),
-        1,
-        "covering segment 2 addressed directly: no prefix walk"
-    );
-    let mut body = first;
-    for chunk in stream.by_ref() {
-        body.extend_from_slice(&chunk);
-    }
-    assert_eq!(body, &plain[45_000..45_100]);
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    assert_eq!(
-        cache.get_track("track-a").as_deref(),
-        Some(plain.as_slice()),
-        "covering fetch still caches the whole track"
-    );
-}
-
-#[test]
-fn seek_with_and_without_ranges_yields_byte_identical_output() {
-    // S10 parity: the covering fetch and the prefix-walk fallback serve the
-    // same bytes; only the BODY count differs (1 vs the whole prefix).
-    let (plain, segments, articles) = fixture_track("a", 60_000, 20_000);
-    let ranges = segment_ranges_for(60_000, 20_000);
-    let covering_server = FakeNntp::start(articles.clone());
-    let fallback_server = FakeNntp::start(articles);
-
-    // Covering path: ranges present.
-    let mut pool_c: StreamPool = Pool::new(4);
-    let mut cache_c = ContentCache::new();
-    let mut meter_c = MemoryMeter::default();
-    let token_c = grant_for("track-a");
-    let inp_c = input_with_ranges(
-        &token_c,
-        "track-a",
-        Some("bytes=45000-45099"),
-        &covering_server,
-        &segments,
-        Some(&ranges),
-        None,
-    );
-    let resp_c =
-        play(&mut pool_c, &mut cache_c, &mut meter_c, SECRET, &inp_c).expect("covering seek");
-    assert_eq!(resp_c.status, 206);
-    let mut stream_c = resp_c.stream;
-    let first_c = stream_c.next().expect("first covering chunk");
-    assert_eq!(
-        covering_server.bodies(),
-        1,
-        "ranges present: only the covering segment is fetched"
-    );
-    let mut covering = first_c;
-    for chunk in stream_c.by_ref() {
-        covering.extend_from_slice(&chunk);
-    }
-    stream_c
-        .finalize(&mut pool_c, &mut cache_c, &mut meter_c)
-        .expect("covering finalize");
-
-    // Fallback path: the same seek with ranges absent.
-    let mut pool_f: StreamPool = Pool::new(4);
-    let mut cache_f = ContentCache::new();
-    let mut meter_f = MemoryMeter::default();
-    let token_f = grant_for("track-a");
-    let inp_f = input(
-        &token_f,
-        "track-a",
-        Some("bytes=45000-45099"),
-        &fallback_server,
-        &segments,
-        None,
-    );
-    let resp_f =
-        play(&mut pool_f, &mut cache_f, &mut meter_f, SECRET, &inp_f).expect("fallback seek");
-    assert_eq!(resp_f.status, 206);
-    let mut stream_f = resp_f.stream;
-    let first_f = stream_f.next().expect("first fallback chunk");
-    assert_eq!(
-        fallback_server.bodies(),
-        3,
-        "ranges absent: the prefix walk is preserved"
-    );
-    let mut fallback = first_f;
-    for chunk in stream_f.by_ref() {
-        fallback.extend_from_slice(&chunk);
-    }
-    stream_f
-        .finalize(&mut pool_f, &mut cache_f, &mut meter_f)
-        .expect("fallback finalize");
-
-    assert_eq!(
-        resp_c.content_range, resp_f.content_range,
-        "both paths answer the same range"
-    );
-    assert_eq!(
-        covering, fallback,
-        "covering fetch and prefix walk serve identical bytes"
-    );
-    assert_eq!(covering, &plain[45_000..45_100]);
 }

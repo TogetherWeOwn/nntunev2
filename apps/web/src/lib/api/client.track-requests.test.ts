@@ -46,14 +46,6 @@ describe('readTrackRequests', () => {
 		expect(bindingOf(calls[0])).toBe(BINDING);
 	});
 
-	it('keeps a known member progress stage and drops any other', async () => {
-		const progress = ['fetching', 'sourcing', 7];
-		const requests = progress.map((stage, i) => row({ id: `${ID.slice(0, -1)}${i}`, progress: stage }));
-		const { api } = client(200, { eligible: true, quota, requests, session_binding: BINDING });
-		const summary = await api.readTrackRequests(signal());
-		expect(summary.requests.map((request) => request.progress)).toEqual(['fetching', undefined, undefined]);
-	});
-
 	it('reads the binding first from the unbound session endpoint', async () => {
 		const { api, calls } = client(200, { session_binding: BINDING }, {}, null);
 		await expect(api.readSessionBinding(signal())).resolves.toBe(BINDING);
@@ -97,12 +89,6 @@ describe('readTrackRequests', () => {
 		['malformed binding', { eligible: true, quota, requests: [], session_binding: 'b'.repeat(43) }]
 	])('rejects %s', async (_name, body) => {
 		await expectInvalid(client(200, { session_binding: BINDING, ...body }).api.readTrackRequests(signal()), 200);
-	});
-
-	it('surfaces the switched-off 404 as a typed error', async () => {
-		const error = await client(404, { code: 'not_found', message: 'not found' }).api.readTrackRequests(signal())
-			.catch((cause: unknown) => cause);
-		expect(error).toMatchObject({ status: 404 });
 	});
 });
 

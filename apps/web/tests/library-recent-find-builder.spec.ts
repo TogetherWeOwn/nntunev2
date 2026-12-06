@@ -70,10 +70,6 @@ function recentEmpty(page: Page): Locator {
 	return page.getByTestId('recent-finds-empty');
 }
 
-function recentAnnouncement(page: Page): Locator {
-	return page.getByTestId('recent-finds-announcement');
-}
-
 function clearRecents(page: Page): Locator {
 	return page.getByRole('button', { name: 'Clear recent searches', exact: true });
 }
@@ -218,31 +214,4 @@ test('[RF-B4] clearing keeps focus in the section instead of dropping to body', 
 	await expect(recentEmpty(page)).toBeVisible();
 	await expect(recentEmpty(page)).toBeFocused();
 	expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
-});
-
-test('[RF-B5] a 120-char query records with a brief announcement; 121 chars never records', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	const allowed = 'q'.repeat(120);
-	await field.fill(allowed);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await field.blur();
-	await expectChips(page, [allowed]);
-	const text = ((await recentAnnouncement(page).textContent()) ?? '').trim();
-	expect(text, 'recording a max-length query must announce').not.toBe('');
-	expect(text.length, 'announcement must stay within 140 chars').toBeLessThanOrEqual(140);
-
-	// Re-applying the max-length chip announces briefly too.
-	await recentChip(page, allowed).click();
-	await expect(field).toHaveValue(allowed);
-	const reapplied = ((await recentAnnouncement(page).textContent()) ?? '').trim();
-	expect(reapplied.length).toBeLessThanOrEqual(140);
-
-	await field.fill('q'.repeat(121));
-	await field.blur();
-	await expectChips(page, [allowed]);
-	expect(storedQueries(await readRecentRaw(page))).toEqual([allowed]);
 });

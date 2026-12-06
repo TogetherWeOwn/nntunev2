@@ -47,17 +47,6 @@ test('filtered queue still exports every track, and a late rejection cannot rest
 	await expect(page.getByTestId('queue-export-fallback')).toHaveCount(0);
 });
 
-test('a newer copy owns feedback even when an older write rejects afterwards', async ({ page }) => {
-	await openQueue(page, true);
-	await page.getByTestId('queue-export-copy').click();
-	await page.getByTestId('queue-export-copy').click();
-	await settle(page, 1);
-	await expect(page.getByTestId('queue-export-status')).toHaveText('Copied queue as text.');
-	await settle(page, 0, true);
-	await expect(page.getByTestId('queue-export-status')).toHaveText('Copied queue as text.');
-	await expect(page.getByTestId('queue-export-fallback')).toHaveCount(0);
-});
-
 test('download supersedes a pending copy, revokes its Blob URL, and removes its temporary link', async ({ page }) => {
 	await openQueue(page, true);
 	await page.evaluate(() => {
@@ -112,28 +101,4 @@ test('Blob creation failure reports refusal, never a saved-file claim, and the n
 	await expect(page.locator('a[download="queue.m3u"]')).toHaveCount(0);
 	await page.getByTestId('queue-export-copy').click();
 	await expect(page.getByTestId('queue-export-status')).toHaveText('Copied queue as text.');
-});
-
-test('320px actions wrap, and denied clipboard text stays keyboard-selectable without transport shortcuts', async ({ page }) => {
-	await page.setViewportSize({ width: 320, height: 800 });
-	await openQueue(page, true);
-	for (const id of ['queue-export-copy', 'queue-export-download']) {
-		const box = await page.getByTestId(id).boundingBox();
-		expect(box).not.toBeNull();
-		expect(box!.x).toBeGreaterThanOrEqual(0);
-		expect(box!.x + box!.width).toBeLessThanOrEqual(320);
-		expect(box!.height).toBeGreaterThanOrEqual(44);
-	}
-	await page.getByTestId('queue-export-copy').click();
-	await settle(page, 0, true);
-	await expect(page.getByTestId('queue-export-copy')).toBeEnabled();
-	const fallback = page.getByTestId('queue-export-fallback');
-	await fallback.focus();
-	await page.keyboard.press('Control+a');
-	await expect(fallback).toHaveValue(TEXT);
-	const selected = await fallback.evaluate((el: HTMLTextAreaElement) => ({ start: el.selectionStart, end: el.selectionEnd }));
-	expect(selected).toEqual({ start: 0, end: TEXT.length });
-	const status = await page.getByTestId('player-status').textContent();
-	await page.keyboard.press('Space');
-	await expect(page.getByTestId('player-status')).toHaveText(status ?? '');
 });

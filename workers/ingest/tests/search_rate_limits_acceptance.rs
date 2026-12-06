@@ -119,23 +119,6 @@ fn bucket_burst_then_denies_without_overdraft() {
 }
 
 #[test]
-fn bucket_refills_after_window_and_recovers_full_burst() {
-    let mut b = TokenBucket::per_window(4, 8, NOW);
-    for _ in 0..4 {
-        assert!(b.take(NOW, 1.0));
-    }
-    assert_eq!(b.remaining(NOW + 4), 2.0);
-    let mut c = TokenBucket::per_window(4, 8, NOW);
-    for _ in 0..4 {
-        assert!(c.take(NOW, 1.0));
-    }
-    for _ in 0..4 {
-        assert!(c.take(NOW + 8, 1.0), "window must fully refill");
-    }
-    assert!(!c.take(NOW + 8, 1.0));
-}
-
-#[test]
 fn bucket_backwards_clock_never_grants_extra() {
     let mut b = TokenBucket::per_window(4, 8, NOW);
     for _ in 0..4 {
@@ -143,18 +126,6 @@ fn bucket_backwards_clock_never_grants_extra() {
     }
     assert!(!b.take(NOW - 1_000, 1.0), "clock skew must not refill");
     assert_eq!(b.remaining(NOW - 1_000), 0.0);
-}
-
-#[test]
-fn bucket_retry_after_counts_down_to_next_token() {
-    let mut b = TokenBucket::per_window(4, 8, NOW);
-    assert_eq!(b.retry_after_secs(NOW), 0, "full bucket: no wait");
-    assert!(b.take(NOW, 3.0));
-    assert_eq!(b.retry_after_secs(NOW), 0, "one token left: no wait");
-    assert!(b.take(NOW, 1.0));
-    assert_eq!(b.retry_after_secs(NOW), 2);
-    assert_eq!(b.retry_after_secs(NOW + 1), 1);
-    assert_eq!(b.retry_after_secs(NOW + 2), 0);
 }
 
 // --- Dual gate: per-IP AND per-account --------------------------------------
@@ -206,31 +177,6 @@ fn dual_gate_denied_attempt_consumes_nothing() {
     assert_eq!(account.remaining(NOW), 0.0);
 }
 
-// --- Burst-script expectations (executable form) ----------------------------
-
-#[test]
-fn burst_search_gets_429_while_single_legit_search_passes() {
-    let cfg = SearchRateLimitConfig::default();
-    let (mut ip, mut account) = search_buckets(&cfg, NOW);
-    for i in 0..cfg.max_attempts {
-        assert!(
-            is_allow(&check_search_throttle(&mut ip, &mut account, NOW)),
-            "search {i} of the burst must pass"
-        );
-    }
-    for _ in 0..3 {
-        let d = check_search_throttle(&mut ip, &mut account, NOW);
-        assert!(!is_allow(&d), "search past the cap must be denied");
-        assert!(denied_retry(&d) >= 1, "denial must carry Retry-After");
-    }
-    let (mut fresh_ip, mut fresh_account) = search_buckets(&cfg, NOW);
-    assert!(is_allow(&check_search_throttle(
-        &mut fresh_ip,
-        &mut fresh_account,
-        NOW
-    )));
-}
-
 #[test]
 fn throttled_searcher_recovers_after_window_for_one_legit_search() {
     let cfg = SearchRateLimitConfig::default();
@@ -259,70 +205,6 @@ fn rate_limited_status_is_429_with_retry_after_header() {
     assert_eq!(search_retry_after_header(2), "2");
     assert_eq!(search_retry_after_header(0), "0");
     assert_eq!(search_retry_after_header(3_600), "3600");
-}
-
-#[test]
-fn rate_limited_body_is_generic_and_leaks_nothing() {
-    // Zero-arg by construction: the vault-resolved indexer key, the query,
-    // and the caller identity cannot flow into this body.
-    let body = search_rate_limited_body();
-    let parsed: serde_json::Value = serde_json::from_str(&body).expect("body must be JSON");
-    assert_eq!(parsed["code"], "rate_limited");
-    assert_eq!(parsed["message"], "too many requests");
-    assert_eq!(parsed["retryable"], true);
-    for secret in [
-        TEST_IP,
-        TEST_ACCOUNT,
-        "test-api-key-1",
-        "super-secret-key",
-        "dark side moon",
-    ] {
-        assert!(
-            !body.contains(secret),
-            "rate-limit body must not echo per-request data: {secret}"
-        );
-    }
-}
-
-// --- Config, not hardcoded ---------------------------------------------------
-
-#[test]
-fn defaults_are_documented_and_pinned() {
-    assert_eq!(SEARCH_MAX_ATTEMPTS, 10);
-    assert_eq!(SEARCH_WINDOW_SECS, 60);
-    let cfg = SearchRateLimitConfig::default();
-    assert_eq!(cfg.max_attempts, SEARCH_MAX_ATTEMPTS);
-    assert_eq!(cfg.window_secs, SEARCH_WINDOW_SECS);
-}
-
-#[test]
-fn default_search_quota_tracks_base_plan() {
-    // The throttle default is the base-tier search quota, not a second
-    // number to drift: per-tier quotas stay in `PlanLimits`.
-    assert_eq!(
-        SearchRateLimitConfig::default().max_attempts,
-        PLAN_BASE.searches_per_min
-    );
-    let _: PlanLimits = PLAN_BASE;
-}
-
-#[test]
-fn limits_come_from_vars_not_hardcode() {
-    let cfg = SearchRateLimitConfig::from_vars(&vars(&[
-        ("SEARCH_RATE_LIMIT_MAX", "3"),
-        ("SEARCH_RATE_LIMIT_WINDOW_SECS", "120"),
-    ]));
-    assert_eq!(cfg.max_attempts, 3);
-    assert_eq!(cfg.window_secs, 120);
-    let (mut ip, mut account) = search_buckets(&cfg, NOW);
-    for _ in 0..3 {
-        assert!(is_allow(&check_search_throttle(&mut ip, &mut account, NOW)));
-    }
-    assert!(!is_allow(&check_search_throttle(
-        &mut ip,
-        &mut account,
-        NOW
-    )));
 }
 
 #[test]

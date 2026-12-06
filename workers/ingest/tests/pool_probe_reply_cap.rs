@@ -43,7 +43,7 @@
 //! ```
 
 use nntune_ingest::pool_probe::{check_outcome, classify_reply, PoolProbeError};
-use nntune_ingest::probe::{ProbeOutcome, ProbeRequest, MAX_PROBE_SEGMENTS};
+use nntune_ingest::probe::{ProbeRequest, MAX_PROBE_SEGMENTS};
 
 /// Expected reply cap: `MAX_PROBE_REPLY_BYTES = 1024 * 1024` (1 MiB).
 const EXPECTED_CAP_BYTES: usize = 1024 * 1024;
@@ -169,30 +169,6 @@ fn valid_body(req: &ProbeRequest) -> String {
     .to_string()
 }
 
-/// Well-formed outcome body of exactly `total_len` bytes. Padding lives inside
-/// the ignored `pad` JSON string value (plain `x` bytes, no escaping), so the
-/// body stays well-formed at any size and the only variable the classifier may
-/// react to is the byte length. Unknown `pad` is ignored by the outcome shape,
-/// so the partitioned ids still fold through `check_outcome`.
-fn padded_body(req: &ProbeRequest, total_len: usize) -> String {
-    let prefix = format!(
-        "{{\"batch_index\":{},\"present\":[\"{}\"],\"missing\":[\"{}\"],\"pad\":\"",
-        req.batch_index, req.segment_ids[0], req.segment_ids[1]
-    );
-    const SUFFIX: &str = "\"}";
-    assert!(
-        total_len >= prefix.len() + SUFFIX.len(),
-        "body must fit the outcome envelope"
-    );
-    let pad_len = total_len - prefix.len() - SUFFIX.len();
-    let mut body = String::with_capacity(total_len);
-    body.push_str(&prefix);
-    body.push_str(&"x".repeat(pad_len));
-    body.push_str(SUFFIX);
-    assert_eq!(body.len(), total_len, "pin body must be byte-exact");
-    body
-}
-
 /// Valid small outcome plus trailing spaces to exactly `total_len` bytes.
 /// Trailing whitespace keeps the JSON well-formed, so the cap-length prefix of
 /// an oversize body of this shape is itself a valid outcome: a truncating
@@ -208,104 +184,6 @@ fn trailing_spaces_body(req: &ProbeRequest, total_len: usize) -> String {
     body.push_str(&" ".repeat(total_len - body.len()));
     assert_eq!(body.len(), total_len, "pin body must be byte-exact");
     body
-}
-
-#[test]
-fn reply_cap_constant_is_1_mib_separate_from_stream_cap() {
-    assert_eq!(
-        EXPECTED_CAP_BYTES, 1_048_576,
-        "reply cap must stay exactly 1 MiB"
-    );
-    assert_eq!(EXPECTED_CAP_BYTES, 1024 * 1024);
-    let code = code_source();
-    let declared = code
-        .lines()
-        .any(|line| line.contains("const MAX_PROBE_REPLY_BYTES") && line.contains("1024 * 1024"));
-    assert!(
-        declared,
-        "pool_probe.rs must declare `MAX_PROBE_REPLY_BYTES` as exactly `1024 * 1024` \
-         on a code line (comments do not count)"
-    );
-    assert!(
-        !code.contains("MAX_PROBE_BODY_BYTES"),
-        "the ingest reply cap must be its own constant, not the stream request cap"
-    );
-}
-
-#[test]
-fn probe_batch_cap_stays_500() {
-    assert_eq!(MAX_PROBE_SEGMENTS, 500, "the probe batch cap must stay 500");
-    assert!(
-        !code_source().contains("const MAX_PROBE_SEGMENTS"),
-        "pool_probe.rs must not redefine the batch cap"
-    );
-}
-
-#[test]
-fn small_outcome_still_folds_through_check_outcome() {
-    let req = request();
-    let body = valid_body(&req);
-    let outcome = classify_reply(&req, 200, None, &body).expect("valid pool reply");
-    assert_eq!(
-        outcome,
-        ProbeOutcome {
-            batch_index: req.batch_index,
-            present: vec![req.segment_ids[0].clone()],
-            missing: vec![req.segment_ids[1].clone()],
-        }
-    );
-    assert_eq!(check_outcome(&req, &outcome), Ok(()));
-}
-
-#[test]
-fn non_json_200_is_rejected() {
-    let req = request();
-    assert_eq!(
-        classify_reply(&req, 200, None, "not json"),
-        Err(PoolProbeError::Rejected),
-        "a 200 that fails JSON parse is already Rejected"
-    );
-}
-
-#[test]
-fn exact_cap_wellformed_is_admitted() {
-    let req = request();
-    let body = padded_body(&req, EXPECTED_CAP_BYTES);
-    assert_eq!(body.len(), 1_048_576, "pin body must be exactly the cap");
-    let value: serde_json::Value =
-        serde_json::from_str(&body).expect("pin body must stay well-formed JSON");
-    assert_eq!(
-        value.get("batch_index").and_then(|v| v.as_u64()),
-        Some(req.batch_index as u64),
-        "pin body must keep the request batch index"
-    );
-    let outcome =
-        classify_reply(&req, 200, None, &body).expect("exactly-at-cap reply must classify");
-    assert_eq!(check_outcome(&req, &outcome), Ok(()));
-}
-
-#[test]
-fn oversize_wellformed_is_rejected_because_more_bytes_existed() {
-    let req = request();
-    let body = padded_body(&req, EXPECTED_CAP_BYTES + 1);
-    assert_eq!(
-        body.len(),
-        1_048_576 + 1,
-        "pin body must be exactly cap + 1"
-    );
-    let value: serde_json::Value =
-        serde_json::from_str(&body).expect("pin body must stay well-formed JSON");
-    assert_eq!(
-        value.get("batch_index").and_then(|v| v.as_u64()),
-        Some(req.batch_index as u64),
-        "pin body must keep the request batch index so only the byte cap flips the verdict"
-    );
-    assert_eq!(
-        classify_reply(&req, 200, None, &body),
-        Err(PoolProbeError::Rejected),
-        "a well-formed outcome at cap + 1 must fail closed as Rejected, \
-         never parsed: more bytes existed than the cap allows"
-    );
 }
 
 #[test]

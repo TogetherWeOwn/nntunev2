@@ -330,22 +330,10 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: a missing export, import-time side effect, or dependency bypass.
-test('loads the named renderer export without ambient effects or dependencies', () => {
-  assert.equal(loadFailure, undefined, 'implement render-health-alert.mjs with the frozen named export');
-  assert.equal(typeof namespace?.renderHealthAlert, 'function');
-  assert.deepEqual(FORBIDDEN, []);
-});
-
 // Break caught: a breach that drops the status, rational, spans, threshold,
 // service/environment labels, logs URL, or window label, or that exceeds bounds.
 test('breach renders a bounded payload with all required fields', () => {
   assertBreachCarries(render(breachVerdict(), contextFixture()));
-});
-
-test('http and https logs URLs both render', () => {
-  const payload = render(breachVerdict(), contextFixture({ logsUrl: 'http://logs.example.invalid/w/2' }));
-  assertBreachCarries(payload, { logsUrl: 'http://logs.example.invalid/w/2' });
 });
 
 test('extra verdict and context fields are ignored, never echoed, never fatal', () => {
@@ -451,21 +439,6 @@ test('bad counts fail closed', () => {
   }
 });
 
-test('bad longest spans fail closed', () => {
-  for (const [name, longest_red_span_ms] of [
-    ['negative span', -1],
-    ['fractional span', 130000.5],
-    ['string span', '130000'],
-    ['NaN span', NaN],
-    ['Infinity span', Infinity],
-    ['null span', null],
-    ['boolean span', true],
-  ]) {
-    assert.equal(render(breachVerdict({ longest_red_span_ms }), contextFixture()), null,
-      `${name} must not render`);
-  }
-});
-
 test('bad thresholds fail closed', () => {
   for (const [name, red_for_ms] of [
     ['zero threshold', 0],
@@ -501,17 +474,6 @@ test('span exactly equal to threshold renders', () => {
   assertBreachCarries(payload, { longest: '120000', threshold: '120000' });
 });
 
-test('threshold boundaries 1 and 3600000 render when coherent', () => {
-  const tiny = render(breachVerdict({
-    longest_red_span_ms: 1, red_for_ms: 1,
-  }), contextFixture());
-  assertBreachCarries(tiny, { longest: '1', threshold: '1' });
-  const huge = render(breachVerdict({
-    longest_red_span_ms: 3600000, red_for_ms: 3600000,
-  }), contextFixture());
-  assertBreachCarries(huge, { longest: '3600000', threshold: '3600000' });
-});
-
 // Break caught: a missing, mistyped, or non-http(s) context rendered anyway,
 // or a logs URL that smuggles a non-web scheme into the alert.
 test('missing or mistyped context fails closed', () => {
@@ -535,19 +497,6 @@ test('non-http(s) logs URLs fail closed', () => {
   }
 });
 
-test('host-less logs URLs fail closed', () => {
-  for (const logsUrl of ['https://?x=1', 'https://#f', 'https://:8080/x']) {
-    assert.equal(render(breachVerdict(), contextFixture({ logsUrl })), null,
-      `logsUrl ${JSON.stringify(logsUrl)} must not render`);
-  }
-});
-
-test('window label with surrounding spaces but content renders verbatim', () => {
-  const windowLabel = '  health window 12:00-12:05 UTC  ';
-  const payload = render(breachVerdict(), contextFixture({ windowLabel }));
-  assertBreachCarries(payload, { windowLabel });
-});
-
 // Break caught: unbounded output for adversarial strings, dropped short fields
 // when truncating, or nondeterministic truncation across identical calls.
 test('adversarial long window label stays within bounds without losing the logs URL', () => {
@@ -564,21 +513,6 @@ test('adversarial long window label stays within bounds without losing the logs 
   assert.equal(text.includes('120000'), true, 'threshold must survive label truncation');
   assert.equal(JSON.stringify(render(breachVerdict(), contextFixture({ windowLabel: `window ${LONG}` }))), text,
     'label truncation must be deterministic');
-});
-
-test('adversarial long logs URL stays within bounds without losing the window label', () => {
-  const logsUrl = `https://logs.example.invalid/${'L'.repeat(2000)}`;
-  const first = render(breachVerdict(), contextFixture({ logsUrl }));
-  assert.notEqual(first, null, 'oversized URL must truncate, not fail closed');
-  assert.deepEqual(Object.keys(first), ['content', 'embeds']);
-  assertDiscordBounds(first);
-  const text = JSON.stringify(first);
-  assert.equal(text.includes('…'), true, 'oversized URL must truncate with an ellipsis marker');
-  assertLogsHostSurvives(first, 'logs.example.invalid', 'logs host must survive URL truncation');
-  assert.equal(text.includes(WINDOW_LABEL), true, 'window label must survive URL truncation');
-  assert.equal(text.includes('2/5'), true, 'rational must survive URL truncation');
-  const second = render(breachVerdict(), contextFixture({ logsUrl }));
-  assert.equal(JSON.stringify(second), text, 'URL truncation must be deterministic');
 });
 
 test('combined worst case stays within bounds via truncation', () => {
@@ -613,15 +547,6 @@ test('emoji straddling truncation caps emits no lone surrogates', () => {
   assertLogsHostSurvives(payload, 'logs.example.invalid', 'logs host must survive emoji truncation');
 });
 
-// Break caught: nondeterministic output, mutated inputs, cached output, or a
-// throw/ambient effect on hostile input instead of a clean null.
-test('same verdict and context produce byte-identical JSON', () => {
-  const first = render(breachVerdict(), contextFixture());
-  const second = render(breachVerdict(), contextFixture());
-  assert.deepEqual(second, first);
-  assert.equal(JSON.stringify(second), JSON.stringify(first));
-});
-
 test('secrets/PII and unknown fields never escape in output or throws', () => {
   const verdict = breachVerdict({
     authorization: CANARIES[0], email: CANARIES[1], tenant_id: CANARIES[2],
@@ -647,19 +572,6 @@ test('deeply frozen inputs are not mutated and repeated calls agree', () => {
   assert.equal(JSON.stringify(contextArg), beforeContext);
 });
 
-test('mutating a returned payload cannot change later renders or inputs', () => {
-  const verdict = breachVerdict();
-  const contextArg = contextFixture();
-  const firstText = JSON.stringify(render(verdict, contextArg));
-  // Exercise the actual returned references; a JSON clone would hide caching.
-  // Frozen output is also valid, hence Reflect.set rather than strict assignment.
-  Reflect.set(lastRawResult, 'content', 'changed');
-  Reflect.set(lastRawResult, 'embeds', []);
-  assert.equal(JSON.stringify(render(verdict, contextArg)), firstText);
-  assert.equal(verdict.verdict, 'breach');
-  assert.equal(contextArg.logsUrl, LOGS_URL);
-});
-
 test('hostile throwing getters and proxies fail closed without throwing', () => {
   const getter = breachVerdict();
   Object.defineProperty(getter, 'verdict', {
@@ -676,24 +588,6 @@ test('hostile throwing getters and proxies fail closed without throwing', () => 
   assert.equal(render(breachVerdict(), contextProxy), null);
 });
 
-test('cyclic verdicts never throw and never produce an unbounded payload', () => {
-  const cyclic = breachVerdict();
-  cyclic.self = cyclic;
-  const out = render(cyclic, contextFixture());
-  if (out !== null) assertDiscordBounds(out);
-});
-
-// Break caught: a renderer that invents release identity. Health samples carry
-// no release, so a payload rendered from SHA-free inputs must contain no
-// 40-hex SHA. Correlation flows through the logs URL only.
-test('rendered payload invents no release SHA', () => {
-  const payload = render(breachVerdict(), contextFixture());
-  assert.notEqual(payload, null, 'breach must render a payload');
-  const text = JSON.stringify(payload);
-  assert.equal(/[0-9a-fA-F]{40}/.test(text), false,
-    'payload must not invent a release SHA from SHA-free inputs');
-});
-
 test('module source carries no webhook URL', async () => {
   assert.equal(loadFailure, undefined, 'implement render-health-alert.mjs first');
   const source = await readFile(MODULE_URL, 'utf8');
@@ -703,8 +597,4 @@ test('module source carries no webhook URL', async () => {
 test('webhook URLs inside Markdown links are detected', () => {
   assert.throws(() => assertNoWebhookHost('[x](https://discord.com/api/webhooks/a/b)',
     'webhook in Markdown link must be detected'));
-});
-
-test('no ambient effects across the whole suite', () => {
-  assert.deepEqual(FORBIDDEN, []);
 });

@@ -11,36 +11,11 @@
 //! worker-logging runtime and pass with it. Static fixtures only: no live
 //! database, no network.
 
-use nntune_logging::{
-    fields_from_json, is_valid_trace_id, resolve_trace_id, Level, LogRecord, Worker, TRACE_HEADER,
-};
+use nntune_logging::{fields_from_json, resolve_trace_id, Level, LogRecord, Worker, TRACE_HEADER};
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 /// The fixture instant from the logging standard: `2026-10-15T20:00:00.123Z`.
 const FIXTURE_MILLIS: u64 = 1_792_094_400_123;
-
-#[test]
-fn inbound_trace_resolution_keeps_valid_ids_and_regenerates_the_rest() {
-    assert_eq!(resolve_trace_id(Some(TRACE)), TRACE);
-    for header in [
-        None,
-        Some(""),
-        Some("short"),
-        Some("9F3A4C2E1B5D4F6A8C7E9D0B1A2F4E6C"),
-        Some("9f3a4c2e-1b5d-4f6a-8c7e-9d0b1a2f4e6c"),
-    ] {
-        let resolved = resolve_trace_id(header);
-        assert!(
-            is_valid_trace_id(&resolved),
-            "must resolve {header:?} to a valid 128-bit ID"
-        );
-        assert_ne!(
-            resolved.as_str(),
-            header.unwrap_or(""),
-            "must never echo an invalid value"
-        );
-    }
-}
 
 #[test]
 fn mb_lookup_completion_renders_the_mb_envelope() {

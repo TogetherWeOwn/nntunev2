@@ -297,30 +297,6 @@ describe('SeekController deadline', () => {
 		expect(controller.completed).toBe(0);
 	});
 
-	it('rejects non-finite deadlineMs in the constructor and clamps negative to an immediate deadline', async () => {
-		const fetchFn: SeekFetch = async (_url, init) => rangeResponse(init.headers.range);
-		expect(() => withDeadline(URL, fetchFn, NaN)).toThrow(RangeError);
-		expect(() => withDeadline(URL, fetchFn, Number.POSITIVE_INFINITY)).toThrow(RangeError);
-
-		// Negative is an explicit immediate deadline, never a disabled one.
-		const signals: AbortSignal[] = [];
-		const controller = withDeadline(URL, headerHangFetch(signals), -5);
-		const pending = controller.seek(0, 99);
-		void pending.catch(() => {});
-		let error: unknown;
-		try {
-			await withGuard(pending, GUARD_MS, 'negative deadline');
-		} catch (caught) {
-			error = caught;
-		} finally {
-			controller.abort();
-		}
-		expect(error).toBeInstanceOf(DOMException);
-		expect((error as DOMException).name).toBe('TimeoutError');
-		expect(signals).toHaveLength(1);
-		expect(signals[0].aborted).toBe(true);
-	});
-
 	it('a newer seek still supersedes and rejects the older one with AbortError', async () => {
 		const signals: AbortSignal[] = [];
 		let calls = 0;

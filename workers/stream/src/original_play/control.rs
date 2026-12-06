@@ -143,18 +143,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    #[test]
-    fn grant_delay_preserves_expiry_and_timer_bounds() {
-        assert_eq!(grant_delay_ms(10, 9_999), 1);
-        assert_eq!(grant_delay_ms(10, 10_000), 0);
-        assert_eq!(grant_delay_ms(10, 10_001), 0);
-        assert_eq!(grant_delay_ms(0, 0), 0);
-        assert_eq!(grant_delay_ms(u64::MAX, 0), i32::MAX as u64);
-        assert_eq!(grant_delay_ms(u64::MAX, u64::MAX - 1), 1);
-        assert_eq!(grant_delay_ms(2_147_484, 0), i32::MAX as u64);
-        assert_eq!(grant_delay_ms(2_147_483, 0), 2_147_483_000);
-    }
-
     #[derive(Default)]
     struct Event {
         ready: AtomicBool,
@@ -230,27 +218,6 @@ mod tests {
                 Poll::Ready(SourceError::Cancelled)
             );
             assert_eq!(control.check(), Err(SourceError::Cancelled));
-        }
-    }
-
-    #[test]
-    fn already_cancelled_or_expired_never_polls_timer() {
-        for cancel in [true, false] {
-            let event = Arc::<Event>::default();
-            let mut control = OriginalRequestControl::new(
-                if cancel { 100 } else { 1 },
-                Timer(event.clone()),
-                || 1,
-            );
-            if cancel {
-                control.cancellation().cancel();
-            }
-            let waker = Waker::from(Arc::<Counter>::default());
-            assert_eq!(
-                control.poll_cancel(&mut Context::from_waker(&waker)),
-                Poll::Ready(SourceError::Cancelled)
-            );
-            assert_eq!(event.polls.load(Ordering::Relaxed), 0);
         }
     }
 

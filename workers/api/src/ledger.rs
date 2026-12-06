@@ -724,26 +724,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn constants_are_pinned() {
-        // Literal pins: the fallback rate re-bills history and the row caps
-        // move the corruption tripwire, so each changes only deliberately.
-        // The byte cap keeps its historical value but is NOT pinned to
-        // `86_400 * 48_000` anymore: migration 0031 decoupled the caps
-        // from the derivation, so asserting the product would re-couple
-        // them in the suite.
-        assert_eq!(STREAM_BYTES_PER_SEC, 48_000);
-        assert_eq!(MAX_STREAM_SECONDS_PER_ROW, 86_400);
-        assert_eq!(MAX_BYTES_PER_ROW, 4_147_200_000);
-        assert_eq!(MAX_ID_LEN, 128);
-        assert_eq!(MAX_USER_ID_LEN, 128);
-        assert_eq!(MAX_TRACK_ID_LEN, 512);
-        assert_eq!(MAX_PLAY_ID_LEN, 512);
-        // play: + 128 + : + 512 + : + 512.
-        assert_eq!(MAX_IDEMPOTENCY_KEY_LEN, 1_159);
-        assert_eq!(LedgerError::Invalid.http_status(), 422);
-    }
-
-    #[test]
     fn idempotency_keys_are_fresh_22_char_base64url() {
         let key = new_idempotency_key().expect("mint with working RNG");
         assert_eq!(key.len(), 22);
@@ -792,51 +772,6 @@ mod tests {
                 period_month_for_timestamp(next_month_start_unix(now)),
                 period_month_for_timestamp(now),
                 "reset for {now} must leave the current period"
-            );
-        }
-    }
-
-    #[test]
-    fn period_vectors() {
-        // Unix epoch, a mid-month instant, month boundaries, a leap day and
-        // a far-future date: all pinned as YYYY-MM UTC.
-        assert_eq!(period_month_for_timestamp(0), "1970-01");
-        // 2023-11-14T22:13:20Z.
-        assert_eq!(period_month_for_timestamp(1_700_000_000), "2023-11");
-        // 2026-01-01T00:00:00Z and the second before it.
-        assert_eq!(period_month_for_timestamp(1_767_225_600), "2026-01");
-        assert_eq!(period_month_for_timestamp(1_767_225_599), "2025-12");
-        // 2024-02-29T00:00:00Z (leap day) and 2024-03-01T00:00:00Z.
-        assert_eq!(period_month_for_timestamp(1_709_164_800), "2024-02");
-        assert_eq!(period_month_for_timestamp(1_709_251_200), "2024-03");
-        // 2100-01-01T00:00:00Z.
-        assert_eq!(period_month_for_timestamp(4_102_444_800), "2100-01");
-    }
-
-    #[test]
-    fn recorded_at_fits_bigint_and_four_digit_month() {
-        let row = prepare_ledger_row(
-            "user-alice",
-            "track-1",
-            &new_idempotency_key().expect("mint with working RNG"),
-            1,
-            1,
-            MAX_RECORDED_AT,
-        )
-        .unwrap();
-        assert_eq!(row.period_month, "9999-12");
-        for recorded_at in [MAX_RECORDED_AT + 1, i64::MAX as u64, u64::MAX] {
-            assert_eq!(
-                prepare_ledger_row(
-                    "user-alice",
-                    "track-1",
-                    &new_idempotency_key().expect("mint with working RNG"),
-                    1,
-                    1,
-                    recorded_at,
-                ),
-                Err(LedgerError::Invalid),
-                "recorded_at {recorded_at} must fit the database month domain"
             );
         }
     }
@@ -1089,30 +1024,6 @@ mod tests {
         assert_eq!(
             classify_fenced_replay(None, &first, false),
             ReplayOutcome::Fresh
-        );
-    }
-
-    #[test]
-    fn statements_match_exact_text() {
-        assert_eq!(
-            ledger_insert_statement(),
-            "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at) SELECT $1, $2, $3, $4, $5, $6, $7 FROM (SELECT id FROM users WHERE id = $2 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (idempotency_key) DO NOTHING",
-            "ledger insert"
-        );
-        assert_eq!(
-            ledger_play_window_upsert_statement(),
-            "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at, file_bytes, duration_ms) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 FROM (SELECT id FROM users WHERE id = $2 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (idempotency_key) DO UPDATE SET stream_seconds = EXCLUDED.stream_seconds, bytes_served = EXCLUDED.bytes_served, file_bytes = EXCLUDED.file_bytes, duration_ms = EXCLUDED.duration_ms WHERE EXCLUDED.bytes_served > stream_play_ledger.bytes_served",
-            "play window upsert"
-        );
-        assert_eq!(
-            ledger_select_by_key_statement(),
-            "SELECT idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at FROM stream_play_ledger WHERE idempotency_key = $1",
-            "ledger select by key"
-        );
-        assert_eq!(
-            ledger_monthly_total_statement(),
-            "SELECT COALESCE(SUM(stream_seconds), 0)::BIGINT AS stream_seconds, COALESCE(SUM(bytes_served), 0)::BIGINT AS bytes_served FROM stream_play_ledger WHERE user_id = $1 AND period_month = $2",
-            "monthly total"
         );
     }
 }

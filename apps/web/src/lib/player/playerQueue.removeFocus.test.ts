@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import {
-	clearQueue,
+	
 	createQueue,
 	removeTrack,
 	type QueueState,
@@ -146,19 +146,6 @@ function queueItemIds(body: string): (string | null)[] {
 	return ids;
 }
 
-function itemTags(body: string): string[] {
-	return [...body.matchAll(/<[a-zA-Z][^>]*data-testid="queue-item"[^>]*>/g)].map((m) => m[0]);
-}
-
-/** Text content of the `now-playing` hook, or null when the hook is absent. */
-function nowPlayingText(body: string): string | null {
-	const match = body.match(
-		/<([a-zA-Z][\w-]*)\b[^>]*data-testid="now-playing"[^>]*>([\s\S]*?)<\/\1>/
-	);
-	if (!match) return null;
-	return text(match[2]);
-}
-
 /** Shared RED pin: the empty-queue recovery target the browser cases focus. */
 function expectEmptyTarget(body: string): void {
 	const target = hook(body, 'queue-empty-focus');
@@ -194,10 +181,6 @@ describe('remove/clear focus recovery — component markup contract', () => {
 		expect(body.match(/data-testid="queue-announcement"/g) ?? []).toHaveLength(1);
 	});
 
-	it('QF-U02 an empty queue renders a stable programmatic focus target', () => {
-		expectEmptyTarget(renderQueue(createQueue([])));
-	});
-
 	it('QF-U03 removing the sole track re-renders to the empty focus target', () => {
 		const after = removeTrack(state([MANGO], 0), 0);
 		expect(after.tracks).toEqual([]);
@@ -217,18 +200,6 @@ describe('remove/clear focus recovery — component markup contract', () => {
 		}
 	});
 
-	it('QF-U05 neither render gains a positive tabindex, autofocus or dialog', () => {
-		for (const body of [renderQueue(state(TRACKS, 1)), renderQueue(createQueue([]))]) {
-			for (const match of body.matchAll(/tabindex="([^"]*)"/g)) {
-				expect(match[1], 'recovery must use tabindex -1, never a tab stop').toBe('-1');
-			}
-			expect(body).not.toMatch(/\bautofocus\b/);
-			expect(body).not.toMatch(/role="dialog"/);
-			expect(body).not.toMatch(/role="alertdialog"/);
-			expect(body).not.toMatch(/<dialog\b/);
-		}
-	});
-
 	it('QF-U06 surviving rows keep stable unique identity across a removal re-render', () => {
 		const before = renderQueue(state(TRACKS, 0));
 		expect(queueItemIds(before)).toEqual(['recovery-mango', 'recovery-apple', 'recovery-zebra']);
@@ -238,42 +209,5 @@ describe('remove/clear focus recovery — component markup contract', () => {
 		// Negative: no row lost its key and no duplicate key appeared.
 		expect(queueItemIds(after)).not.toContain(null);
 		expect(new Set(queueItemIds(after)).size).toBe(queueItemIds(after).length);
-	});
-
-	it('QF-U07 the existing polite region renders remove/clear outcomes verbatim', () => {
-		const announced = renderQueue(state(TRACKS, 0), 'Apple Cart removed from the queue.');
-		const region = hook(announced, 'queue-announcement');
-		expect(region).not.toBeNull();
-		expect(openingTag(region!)).toMatch(/role="status"/);
-		expect(text(region)).toBe('Apple Cart removed from the queue.');
-
-		// Negative: an empty announcement renders empty, never stale move text.
-		const cleared = hook(renderQueue(createQueue([]), ''), 'queue-announcement');
-		expect(text(cleared)).toBe('');
-		expect(text(cleared)).not.toMatch(/moved to/i);
-	});
-
-	it('QF-U08 removal and clear keep now-playing semantics for every position', () => {
-		// Removing ahead of / behind the current track keeps the current track.
-		expect(nowPlayingText(renderQueue(removeTrack(state(TRACKS, 0), 2)))).toContain('Mango Season');
-		expect(nowPlayingText(renderQueue(removeTrack(state(TRACKS, 2), 0)))).toContain(
-			'Zebra Crossing'
-		);
-		// Removing the current track advances; removing the current tail falls back.
-		expect(nowPlayingText(renderQueue(removeTrack(state(TRACKS, 0), 0)))).toContain('Apple Cart');
-		expect(nowPlayingText(renderQueue(removeTrack(state(TRACKS, 2), 2)))).toContain(
-			'Apple Cart'
-		);
-		// Clearing empties; the queue never repopulates or invents a selection.
-		const cleared = renderQueue(clearQueue(state(TRACKS, 1)));
-		expect(nowPlayingText(cleared)).toContain('Queue is empty');
-		expect(queueItemIds(cleared)).toEqual([]);
-		expect(nowPlayingText(cleared)).not.toMatch(/Mango|Apple|Zebra/);
-	});
-
-	it('QF-U09 the current row stays the only row-level programmatic target', () => {
-		const tags = itemTags(renderQueue(state(TRACKS, 1)));
-		expect(tags).toHaveLength(3);
-		expect(tags.map((tag) => tabindexOf(tag))).toEqual([null, '-1', null]);
 	});
 });

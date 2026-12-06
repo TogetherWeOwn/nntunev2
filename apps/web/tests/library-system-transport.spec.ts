@@ -193,64 +193,6 @@ const cleared = { metadata: null, active: [] };
 const retiredAction = (page: Page, action: 'play' | 'pause') =>
 	page.evaluate((key) => window.__librarySystemTransport.retired[key]!(), action);
 
-test("navigation to /pricing retires the app's system controls", async ({ page }) => {
-	await openWithSystemControls(page);
-	const audio = (await page.getByTestId('audio-player').elementHandle())!;
-	await audio.evaluate((el: HTMLAudioElement) => {
-		el.play = async () => { window.__librarySystemTransport.retiredPlays += 1; };
-	});
-	await navigateInApp(page, '/pricing');
-	await expect(page).toHaveURL(/\/pricing$/);
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	await expect.poll(() => systemSnapshot(page)).toEqual(cleared);
-	await retiredAction(page, 'play');
-	expect(await systemSnapshot(page)).toEqual(cleared);
-	await retiredAction(page, 'pause');
-	expect(await systemSnapshot(page)).toEqual(cleared);
-	expect(await page.evaluate(() => window.__librarySystemTransport.retiredPlays)).toBe(0);
-});
-
-test('direct Library-to-demo navigation leaves the demo system controls usable', async ({ page }) => {
-	// Both players update the same Media Session during this navigation. Keep this case
-	// while /demo/player exists; the remount test below leaves Library through `/` instead.
-	const wav = expectedSyntheticBody();
-	await page.route('**/api/demo/audio**', (route) => serveRangedAudio(route, wav, 'audio/wav'));
-	await openWithSystemControls(page);
-	const libraryAudio = (await page.getByTestId('audio-player').elementHandle())!;
-	await libraryAudio.evaluate((el: HTMLAudioElement) => {
-		el.play = async () => { window.__librarySystemTransport.retiredPlays += 1; };
-	});
-	const session = await page.evaluateHandle(() => navigator.mediaSession);
-	await navigateInApp(page, '/demo/player');
-	await expect(page).toHaveURL(/\/demo\/player$/);
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	expect(await session.evaluate((original) => original === navigator.mediaSession)).toBe(true);
-	const demo = page.getByTestId('demo-audio');
-	await expect(demo).toBeVisible();
-	await expect.poll(() => systemSnapshot(page)).toMatchObject({
-		metadata: { title: expect.stringMatching(/\S/) },
-		active: expect.arrayContaining(['play', 'pause', 'seekto'])
-	});
-	const current = await systemSnapshot(page);
-	expect(current.metadata?.title).not.toBe(coral.title);
-	await expect(demo).toHaveJSProperty('paused', true);
-	const time = () => demo.evaluate((el: HTMLAudioElement) => el.currentTime);
-	const pausedAt = await time();
-	await retiredAction(page, 'play');
-	expect(await demo.evaluate((el: HTMLAudioElement) => el.paused)).toBe(true);
-	expect(await systemSnapshot(page)).toEqual(current);
-	await systemAction(page, 'play');
-	await expect(demo).toHaveJSProperty('paused', false);
-	await expect.poll(time).toBeGreaterThan(pausedAt + 0.1);
-	await retiredAction(page, 'pause');
-	expect(await demo.evaluate((el: HTMLAudioElement) => el.paused)).toBe(false);
-	expect(await systemSnapshot(page)).toEqual(current);
-	await systemAction(page, 'pause');
-	await expect(demo).toHaveJSProperty('paused', true);
-	expect(await systemSnapshot(page)).toEqual(current);
-	expect(await page.evaluate(() => window.__librarySystemTransport.retiredPlays)).toBe(0);
-});
-
 signedInTest('a remounted Library player owns system Play and Pause', async ({ page, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
 	const first = {

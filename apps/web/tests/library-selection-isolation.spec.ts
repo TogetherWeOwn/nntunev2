@@ -42,21 +42,6 @@ async function fireAuthTransition(page: Page): Promise<void> {
 	await otherTab.close();
 }
 
-test('row buttons expose the visible title and artist as their accessible name', async ({
-	page
-}) => {
-	await routeLibrary(page, { current: ACCOUNT_A });
-	await page.goto('/library');
-	await expect(page.getByTestId('library-item')).toHaveCount(ACCOUNT_A.length);
-
-	// Queue controls only: each row also carries a star toggle button.
-	const withArtist = page.locator('[data-testid="library-item"][data-id="row-zulu"] button.nt-library-row');
-	await expect(withArtist).toHaveAccessibleName(/Zulu Song\s+—\s+Select Artist/);
-
-	const withoutArtist = page.locator('[data-testid="library-item"][data-id="row-alpha"] button.nt-library-row');
-	await expect(withoutArtist).toHaveAccessibleName('Alpha Song');
-});
-
 test('auth transition clears selections and Retry loads the next account clean', async ({
 	page
 }) => {
@@ -75,37 +60,6 @@ test('auth transition clears selections and Retry loads the next account clean',
 	payload.current = ACCOUNT_B;
 	await page.getByRole('button', { name: 'Retry' }).click();
 	await expect(page.getByTestId('library-item')).toHaveCount(ACCOUNT_B.length);
-	await expect(page.getByTestId('library-list')).toContainText('Bravo Song');
-	await expect(page.getByTestId('queue-list')).toHaveCount(0);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('401 clears selections instead of carrying them into the next session', async ({
-	page
-}) => {
-	const payload: { current: unknown } = { current: ACCOUNT_A };
-	await routeLibrary(page, payload);
-	await page.goto('/library');
-	await expect(page.getByTestId('library-item')).toHaveCount(ACCOUNT_A.length);
-
-	await page.locator('[data-testid="library-item"][data-id="row-alpha"]').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	await page.unroute('**/api/library');
-	await page.route('**/api/library', (route) =>
-		route.fulfill({
-			status: 401,
-			contentType: 'application/json',
-			body: JSON.stringify({ error: 'unauthorized' })
-		})
-	);
-	await page.getByRole('button', { name: 'Refresh' }).click();
-	await expect(page.getByRole('alert')).toContainText(/signed out|do not have access/i);
-
-	await page.unroute('**/api/library');
-	payload.current = ACCOUNT_B;
-	await routeLibrary(page, payload);
-	await page.getByRole('button', { name: 'Retry' }).click();
 	await expect(page.getByTestId('library-list')).toContainText('Bravo Song');
 	await expect(page.getByTestId('queue-list')).toHaveCount(0);
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);

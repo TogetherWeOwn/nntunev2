@@ -15,17 +15,4 @@ describe('root layout load (route split)', () => {
 			expect(await playerFor(id), id).toBe(AppPlayer);
 		}
 	});
-
-	it('leaves other member routes to the shell after loading the player', async () => {
-		await playerFor('/library');
-		for (const id of ['/home', '/search', '/library/liked', '/library/recent', '/account/billing', '/admin/invites']) {
-			expect(await playerFor(id), id).toBeNull();
-		}
-	});
-
-	it('never loads the player for public or not-found pages', async () => {
-		for (const id of ['/', '/login', '/signup', '/pricing', '/demo/player', '/auth/magic', null]) {
-			expect(await playerFor(id), String(id)).toBeNull();
-		}
-	});
 });

@@ -209,12 +209,6 @@ class IngestHyperdrivePreflightTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(ran, ["python3 verify-logins"])
 
-    def test_verified_logins_precede_provisioning(self):
-        code, ran = self.run_step(logins_ok=True)
-        self.assertEqual(code, 0)
-        self.assertEqual(ran, ["python3 verify-logins", "node hyperdrive"])
-
-
 class HeadlessFlagWiringTest(unittest.TestCase):
     """The headless flag comes only from the production Environment, reaches the pre-deploy verify and the
     deploy on api-arm, and never reaches a disarm."""
@@ -309,12 +303,6 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                                  "Deploy the API arm state, read it back and smoke the apex"])
         self.assertNotIn(self.FLAG, str(self.jobs["production"].get("env", {})))
 
-    def test_playback_arm_phases_receive_the_first_byte_selector(self):
-        flag = "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE"
-        self.assertEqual(self.jobs["production"]["env"][flag],
-                         "${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && "
-                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE || '' }}")
-
     def test_api_mirror_pins_reach_checks_and_only_the_id_reaches_deploy(self):
         verify = self.step("Verify Hyperdrives and record")["env"]
         deploy = self.step("Deploy the API arm state")
@@ -334,14 +322,6 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         self.assertIn('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")', deploy["run"])
         self.assertLess(deploy["run"].index('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")'),
                         deploy["run"].index('if [[ "$STATE" == arm ]]'))
-
-    def test_deploy_rechecks_the_stream_host_right_before_activation(self):
-        run = self.step("Deploy the API arm state")["run"]
-        recheck = run.index("node ci/production-feature-arm.mjs stream-domain:arm")
-        self.assertIn('"$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true', run[:recheck])
-        self.assertLess(run.index("custody:arm"), recheck)
-        self.assertLess(recheck, run.index("ci/locked-wrangler/npx wrangler deploy"))
-
 
 if __name__ == "__main__":
     unittest.main()

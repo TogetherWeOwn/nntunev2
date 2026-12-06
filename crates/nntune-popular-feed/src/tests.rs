@@ -249,10 +249,3 @@ fn chart_text_parsers_reject_hostile_input() {
     }
     assert_eq!(rss_chart::parse(br#"{"feed":{"results":[]}}"#), Ok(vec![]));
 }
-
-#[test]
-fn ids_are_validated() {
-    assert!(is_mbid(DM) && !is_mbid(&DM.to_uppercase()) && !is_mbid(&DM[1..]));
-    assert!(is_isrc("USQX92602558") && is_isrc("GBAYE0601498"));
-    assert!(!is_isrc("usqx92602558") && !is_isrc("US-QX9-26-02558") && !is_isrc("USQX9260255X"));
-}

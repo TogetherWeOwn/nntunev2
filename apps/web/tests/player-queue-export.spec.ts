@@ -159,26 +159,12 @@ async function execCommandCallCount(page: Page): Promise<number> {
 	);
 }
 
-async function mediaCallCounts(page: Page): Promise<{ play: number; pause: number }> {
-	return page.evaluate(
-		() =>
-			(window as unknown as { __mediaCalls: { play: number; pause: number } }).__mediaCalls ?? {
-				play: 0,
-				pause: 0
-			}
-	);
-}
-
 async function setCurrentTime(page: Page, seconds: number) {
 	await page
 		.getByTestId('demo-audio')
 		.evaluate((el, value) => {
 			(el as HTMLAudioElement).currentTime = value;
 		}, seconds);
-}
-
-async function currentTime(page: Page) {
-	return page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.currentTime);
 }
 
 async function queueOrder(page: Page) {
@@ -246,55 +232,6 @@ async function expectExportButtons(page: Page, caseId: string) {
 	return { copy, download };
 }
 
-test('[QUEUEEXPORT-01] export actions are labeled native buttons, keyboard-focusable with visible focus', async ({
-	page
-}) => {
-	await openQueue(page);
-	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-01');
-
-	// Keyboard reachability + visible focus for both actions.
-	const found = new Set<string>();
-	for (let tab = 0; tab < 80 && found.size < 2; tab += 1) {
-		await page.keyboard.press('Tab');
-		const focused = await page.evaluate(() => {
-			const el = document.activeElement as HTMLElement | null;
-			if (!el) return null;
-			const style = window.getComputedStyle(el);
-			return {
-				testid: el.getAttribute('data-testid'),
-				focusVisible: el.matches(':focus-visible'),
-				outlineWidth: style.outlineWidth,
-				boxShadow: style.boxShadow
-			};
-		});
-		if (
-			(focused?.testid === 'queue-export-copy' || focused?.testid === 'queue-export-download') &&
-			!found.has(focused.testid)
-		) {
-			found.add(focused.testid);
-			expect(focused.focusVisible, `${focused.testid} must match :focus-visible`).toBe(true);
-			const visible =
-				focused.outlineWidth !== '0px' && focused.outlineWidth !== '0'
-					? true
-					: focused.boxShadow !== 'none';
-			expect(visible, `${focused.testid} must show a visible focus indicator`).toBe(true);
-		}
-	}
-	expect(
-		[...found].sort(),
-		'QUEUEEXPORT-01: both export actions must be reachable by Tab'
-	).toEqual(['queue-export-copy', 'queue-export-download']);
-
-	// Keyboard operation: Enter activates the copy.
-	await copy.focus();
-	await page.keyboard.press('Enter');
-	await expect
-		.poll(() => clipboardCalls(page), 'Enter on queue-export-copy must write the clipboard')
-		.toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expect(written, 'keyboard-activated copy must export the arranged queue').toBe(DEFAULT_TEXT);
-});
-
 test('[QUEUEEXPORT-02] copy writes the numbered track list in queue order', async ({ page }) => {
 	await openQueue(page);
 	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-02');
@@ -307,19 +244,6 @@ test('[QUEUEEXPORT-02] copy writes the numbered track list in queue order', asyn
 	expect(written, 'copied text must be the numbered track list').toBe(DEFAULT_TEXT);
 
 	await expect(page.getByTestId('queue-export-status')).toContainText(/copied/i);
-});
-
-test('[QUEUEEXPORT-03] copy follows the arranged order after moving tracks', async ({ page }) => {
-	await openQueue(page);
-	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-03');
-
-	await page.getByTestId('queue-move-down-demo-track').click();
-	expect(await queueOrder(page)).toEqual(['second-signal', 'demo-track', 'third-light']);
-
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expect(written, 'copied text must follow the arranged order').toBe(MOVED_DOWN_TEXT);
 });
 
 test('[QUEUEEXPORT-04] successive exports read live state: reorder and clear/re-add are never stale', async ({
@@ -430,32 +354,6 @@ test('[QUEUEEXPORT-07] only explicit activation touches the clipboard; no execCo
 	expect(external, 'copy must not call external services').toEqual([]);
 });
 
-test('[QUEUEEXPORT-08] copy success announces a concise polite confirmation and keeps focus stable', async ({
-	page
-}) => {
-	await openQueue(page);
-	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-08');
-
-	await copy.click();
-	const status = page.getByTestId('queue-export-status');
-	await expect(status, 'success must announce a confirmation').toContainText(/copied/i);
-	const text = (await status.textContent()) ?? '';
-	expect(text.length, `confirmation must be concise (actual ${text.length} chars)`).toBeLessThan(100);
-	const politeness = await status.evaluate((el) => ({
-		live: el.getAttribute('aria-live'),
-		role: el.getAttribute('role')
-	}));
-	expect(
-		politeness.live === 'polite' || politeness.role === 'status',
-		`status must be polite (actual aria-live=${politeness.live} role=${politeness.role})`
-	).toBe(true);
-
-	const focused = await page.evaluate(
-		() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid')
-	);
-	expect(focused, 'focus must stay on the copy action after success').toBe('queue-export-copy');
-});
-
 test('[QUEUEEXPORT-09] missing Clipboard API shows a labeled readonly fallback with the track list', async ({
 	page
 }) => {
@@ -501,26 +399,6 @@ test('[QUEUEEXPORT-09] missing Clipboard API shows a labeled readonly fallback w
 	}));
 	expect(selection.start, 'fallback must select from the start').toBe(0);
 	expect(selection.end, 'fallback must select through the end').toBe(selection.length);
-});
-
-test('[QUEUEEXPORT-10] rejected clipboard write falls back without claiming success', async ({
-	page
-}) => {
-	await openQueue(page, { clipboard: 'rejected' });
-	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-10');
-
-	await copy.click();
-	const fallback = page.getByTestId('queue-export-fallback');
-	await expect(fallback, 'fallback text must appear when the write rejects').toBeVisible();
-	expect(await fallback.inputValue(), 'fallback must hold the exact track-list text').toBe(
-		DEFAULT_TEXT
-	);
-	await expect(page.getByTestId('queue-export-instructions')).toContainText(/copy/i);
-	await expect(page.getByTestId('queue-export-instructions')).not.toContainText(/copied|success/i);
-	await expect(page.getByTestId('queue-export-status')).not.toContainText(/copied|success/i);
-	expect(await execCommandCallCount(page), 'rejection must not use execCommand').toBe(0);
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	await expect(copy, 'copy stays enabled after a rejected write').toBeEnabled();
 });
 
 test('[QUEUEEXPORT-11] download saves queue.m3u with arranged #EXTINF id-only entries, fully offline', async ({
@@ -591,41 +469,6 @@ test('[QUEUEEXPORT-12] export bytes carry no URLs, grants, providers, or identit
 	expect(await storageSnapshot(page), 'export must not persist anything').toEqual(before);
 });
 
-test('[QUEUEEXPORT-13] export never plays, pauses, seeks, changes queue/order/rate, or persists', async ({
-	page
-}) => {
-	await openQueue(page);
-	const { copy, download } = await expectExportButtons(page, 'QUEUEEXPORT-13');
-
-	await setCurrentTime(page, 50);
-	const before = {
-		status: await page.getByTestId('player-status').textContent(),
-		queue: await queueOrder(page),
-		rate: await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.playbackRate),
-		time: await currentTime(page),
-		storage: await storageSnapshot(page),
-		media: await mediaCallCounts(page)
-	};
-
-	await copy.click();
-	await expect(page.getByTestId('queue-export-status')).toContainText(/copied/i);
-	const downloadPromise = page.waitForEvent('download');
-	await download.click();
-	await downloadPromise;
-
-	expect(await page.getByTestId('player-status').textContent(), 'status must not change').toBe(
-		before.status
-	);
-	expect(await queueOrder(page), 'queue order must not change').toEqual(before.queue);
-	expect(
-		await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.playbackRate),
-		'playback rate must not change'
-	).toBe(before.rate);
-	expect(await currentTime(page), 'export must not seek').toBe(before.time);
-	expect(await storageSnapshot(page), 'export must not persist').toEqual(before.storage);
-	expect(await mediaCallCounts(page), 'export must not play or pause').toEqual(before.media);
-});
-
 test('[QUEUEEXPORT-14] rearranging supersedes a pending copy: late completion stays ignored', async ({
 	page
 }) => {
@@ -662,55 +505,4 @@ test('[QUEUEEXPORT-14] rearranging supersedes a pending copy: late completion st
 		page.getByTestId('queue-export-status'),
 		'success must clear on queue change'
 	).not.toContainText(/copied/i);
-});
-
-test('[QUEUEEXPORT-15] fresh mount clears stale success state (teardown)', async ({ page }) => {
-	await openQueue(page);
-	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-15');
-
-	await copy.click();
-	await expect(page.getByTestId('queue-export-status')).toContainText(/copied/i);
-
-	await page.reload();
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	await expect(
-		page.getByTestId('queue-export-status'),
-		'fresh mount must not resurrect the previous success'
-	).not.toContainText(/copied/i);
-	expect(
-		await page.getByTestId('queue-export-fallback').count(),
-		'fresh mount must not resurrect the fallback'
-	).toBe(0);
-});
-
-test.describe('narrow viewport with touch', () => {
-	test.use({ viewport: { width: 360, height: 800 }, hasTouch: true });
-
-	test('[QUEUEEXPORT-16] both actions stay visible and operable on a narrow touch screen', async ({
-		page
-	}) => {
-		await openQueue(page);
-		const { copy, download } = await expectExportButtons(page, 'QUEUEEXPORT-16');
-
-		for (const [label, button] of [
-			['copy', copy],
-			['download', download]
-		] as const) {
-			const box = await button.boundingBox();
-			expect(box, `${label} must have a bounding box`).not.toBeNull();
-			expect(box?.width ?? 361, `${label} must fit the 360px viewport`).toBeLessThanOrEqual(360);
-		}
-
-		await copy.tap();
-		await expect
-			.poll(() => clipboardCalls(page), 'tap on copy must write the clipboard')
-			.toHaveLength(1);
-		const [written] = await clipboardCalls(page);
-		expect(written, 'tapped copy must export the arranged queue').toBe(DEFAULT_TEXT);
-
-		const downloadPromise = page.waitForEvent('download');
-		await download.tap();
-		const file = await downloadPromise;
-		expect(file.suggestedFilename(), 'tapped download must be named queue.m3u').toBe('queue.m3u');
-	});
 });

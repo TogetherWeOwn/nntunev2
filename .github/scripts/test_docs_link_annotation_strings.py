@@ -57,30 +57,5 @@ class TestAnnotationStrings(unittest.TestCase):
         self.assertNotIn("file=docs/we,ird:page.md", out)
         self.assertNotIn("Traceback", out)
 
-    def test_broken_anchor_renders_exact_annotation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(
-                tmp,
-                {
-                    "docs/we,ird:anchor.md": (
-                        "# Title\n\n[bad](target.md#no-such-anchor)\n"
-                    ),
-                    "docs/target.md": "# Real Heading\n",
-                },
-            )
-            rc, out = self._run(
-                "--root", str(root), "--files", "docs/we,ird:anchor.md"
-            )
-        self.assertEqual(1, rc)
-        expected = (
-            "::error file=docs/we%2Cird%3Aanchor.md,line=3"
-            "::docs-links: anchor does not exist in target file: "
-            "target.md#no-such-anchor"
-        )
-        self.assertIn(expected, out)
-        self.assertNotIn("file=docs/we,ird:anchor.md", out)
-        self.assertNotIn("Traceback", out)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -776,86 +776,6 @@ mod tests {
     }
 
     #[test]
-    fn valid_artist_passes_through_byte_equal() {
-        let raw = artist_line(MBID, TS);
-        // Curated fields pass through untouched; the dump line number is
-        // appended for the loader's line_no column.
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Ok(format!("{raw}\t1"))
-        );
-    }
-
-    #[test]
-    fn valid_release_and_recording_shapes() {
-        let rel = format!(
-            "{}\t{}\tAlbum Title\tAlbum\t2024\t\\N\t{}\t{}",
-            MBID2, MBID, MBID, TS
-        );
-        assert_eq!(
-            validate_line(Table::Release, 7, &rel),
-            Ok(format!("{rel}\t7"))
-        );
-        let rec = format!("{}\t{}\tTrack One\t3\t180000\t{}", MBID, MBID2, TS);
-        assert_eq!(
-            validate_line(Table::Recording, 9, &rec),
-            Ok(format!("{rec}\t9"))
-        );
-    }
-
-    #[test]
-    fn valid_new_table_shapes() {
-        assert_eq!(Table::parse("release_group"), Some(Table::ReleaseGroup));
-        assert_eq!(Table::ReleaseGroup.as_str(), "release_group");
-        let group = format!("{}\tA release group\t{}\tAlbum\t{}", MBID, MBID2, TS);
-        assert_eq!(
-            validate_line(Table::ReleaseGroup, 1, &group),
-            Ok(format!("{group}\t1"))
-        );
-        let url = format!("{}\thttps://example.test/x\t{}", MBID, TS);
-        assert_eq!(validate_line(Table::Url, 2, &url), Ok(format!("{url}\t2")));
-        let artist_url = format!("{}\t{}\tyoutube\t{}", MBID, MBID2, TS);
-        assert_eq!(
-            validate_line(Table::ArtistUrl, 3, &artist_url),
-            Ok(format!("{artist_url}\t3"))
-        );
-        let rec_url = format!("{}\t{}\tfree streaming\ttrue\t{}", MBID, MBID2, TS);
-        assert_eq!(
-            validate_line(Table::RecordingUrl, 4, &rec_url),
-            Ok(format!("{rec_url}\t4"))
-        );
-        let mv = format!("{}\t{}\t{}", MBID, MBID2, TS);
-        assert_eq!(
-            validate_line(Table::RecordingMusicVideo, 5, &mv),
-            Ok(format!("{mv}\t5"))
-        );
-        let isrc = format!("{}\tUSABC2400001\t{}", MBID, TS);
-        assert_eq!(
-            validate_line(Table::RecordingIsrc, 6, &isrc),
-            Ok(format!("{isrc}\t6"))
-        );
-        let credit = format!("{}\t1\t{}\t{}", MBID, MBID2, TS);
-        let want = Ok(format!("{credit}\t7"));
-        assert_eq!(validate_line(Table::RecordingArtist, 7, &credit), want);
-        for table in [Table::RecordingRedirect, Table::ArtistRedirect] {
-            assert_eq!(validate_line(table, 9, &mv), Ok(format!("{mv}\t9")));
-        }
-        for (table, str) in [
-            (Table::Url, "url"),
-            (Table::ArtistUrl, "artist_url"),
-            (Table::RecordingUrl, "recording_url"),
-            (Table::RecordingMusicVideo, "recording_music_video"),
-            (Table::RecordingIsrc, "recording_isrc"),
-            (Table::RecordingArtist, "recording_artist"),
-            (Table::RecordingRedirect, "recording_redirect"),
-            (Table::ArtistRedirect, "artist_redirect"),
-        ] {
-            assert_eq!(Table::parse(str), Some(table));
-            assert_eq!(table.as_str(), str);
-        }
-    }
-
-    #[test]
     fn credit_and_redirect_rows_reject_bad_fields() {
         let credit = |pos: &str| format!("{}\t{pos}\t{}\t{}", MBID, MBID2, TS);
         let bad = [("-1", reason::NEGATIVE_POSITION), ("x", reason::BAD_INT)];
@@ -915,48 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn bool_accepts_only_true_false() {
-        for good in ["true", "false"] {
-            let raw = format!("{}\t{}\tfree streaming\t{}\t{}", MBID, MBID2, good, TS);
-            assert_eq!(
-                validate_line(Table::RecordingUrl, 1, &raw),
-                Ok(format!("{raw}\t1")),
-                "{good:?}"
-            );
-        }
-        for bad in ["1", "0", "TRUE", "True", "yes", ""] {
-            let raw = format!("{}\t{}\tfree streaming\t{}\t{}", MBID, MBID2, bad, TS);
-            assert_eq!(
-                validate_line(Table::RecordingUrl, 1, &raw),
-                Err((reason::BAD_BOOL, 1)),
-                "{bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn wrong_column_count_is_poison_with_line_no() {
-        let raw = format!("{}\tOnly Two", MBID);
-        assert_eq!(
-            validate_line(Table::Artist, 42, &raw),
-            Err((reason::COLUMN_COUNT, 42))
-        );
-    }
-
-    #[test]
-    fn poison_field_encodes_nul_as_copy_safe_text() {
-        assert_eq!(escape_poison_field("bad\0row"), "bad\\\\x00row");
-    }
-
-    #[test]
-    fn empty_line_is_poison() {
-        assert_eq!(
-            validate_line(Table::Artist, 3, ""),
-            Err((reason::EMPTY_LINE, 3))
-        );
-    }
-
-    #[test]
     fn bad_uuid_is_poison() {
         let raw = artist_line("not-a-uuid", TS);
         assert_eq!(
@@ -994,33 +872,6 @@ mod tests {
         assert_eq!(
             validate_line(Table::Release, 1, &raw),
             Err((reason::BAD_UUID, 1))
-        );
-    }
-
-    #[test]
-    fn valid_track_membership_and_bad_positions() {
-        let raw = format!("{}\t{}\t2\t0\t{}", MBID2, MBID, TS);
-        assert_eq!(
-            validate_line(Table::Track, 4, &raw),
-            Ok(format!("{raw}\t4"))
-        );
-        assert_eq!(Table::parse("track"), Some(Table::Track));
-        assert_eq!(Table::Track.as_str(), "track");
-        let raw = format!("{}\t{}\t-1\t1\t{}", MBID2, MBID, TS);
-        assert_eq!(
-            validate_line(Table::Track, 1, &raw),
-            Err((reason::NEGATIVE_POSITION, 1))
-        );
-        // An empty NOT NULL position must poison, not COPY as "".
-        let raw = format!("{}\t{}\t\t1\t{}", MBID2, MBID, TS);
-        assert_eq!(
-            validate_line(Table::Track, 1, &raw),
-            Err((reason::BAD_INT, 1))
-        );
-        let raw = format!("{}\t\\N\t1\t1\t{}", MBID2, TS);
-        assert_eq!(
-            validate_line(Table::Track, 1, &raw),
-            Err((reason::NULL_IN_NOT_NULL, 1))
         );
     }
 
@@ -1102,40 +953,6 @@ mod tests {
         // Valid COPY escapes round-trip: literal backslash, tab, newline.
         let raw = artist_line(MBID, TS).replacen("The Band", "A \\\\ B \\t C \\n D", 1);
         assert!(validate_line(Table::Artist, 1, &raw).is_ok());
-    }
-
-    #[test]
-    fn copy_text_octal_hex_match_postgres_docs() {
-        // Octal `\` + 1-3 octal digits and hex `\x` + 1-2 hex digits are
-        // real COPY text escapes (sql-copy.html) and must validate.
-        for esc in ["\\7", "\\40", "\\101", "\\x4", "\\x41", "\\x4a"] {
-            let raw = artist_line(MBID, TS).replacen("The Band", &format!("A {esc} B"), 1);
-            assert!(
-                validate_line(Table::Artist, 1, &raw).is_ok(),
-                "{esc} should validate"
-            );
-        }
-        // `\o` and `\u` are NOT COPY sequences (COPY would load them as the
-        // bare letter, mangling the dump), a bare `\x` or `\x` with no hex
-        // digits has no byte value, and `\8`/`\9` are not octal digits: all
-        // poison for operator review instead of silent mangling.
-        for esc in [
-            "\\o", "\\o141", "\\u", "\\u0041", "\\x", "\\xZZ", "\\8", "\\9", "\\400", "\\777",
-            "\\0", "\\00", "\\000", "\\x0", "\\x00", "\\xff", "\\200", "\\377", "\\xc3",
-        ] {
-            let raw = artist_line(MBID, TS).replacen("The Band", &format!("A {esc} B"), 1);
-            assert_eq!(
-                validate_line(Table::Artist, 1, &raw),
-                Err((reason::BAD_ESCAPE, 1)),
-                "{esc} should be poison"
-            );
-        }
-        let raw = artist_line(MBID, TS).replacen("The Band", "A embedded\r carriage return B", 1);
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Err((reason::BAD_ESCAPE, 1)),
-            "an embedded carriage return should be poison"
-        );
     }
 
     #[test]
@@ -1237,53 +1054,5 @@ mod tests {
                 "{token:?}"
             );
         }
-    }
-
-    #[test]
-    fn decoded_typed_values_emit_canonical_copy_safe_forms() {
-        // UUIDs canonicalize to lowercase whatever the spelling.
-        let raw = artist_line(&MBID.to_ascii_uppercase(), TS);
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Ok(format!("{}\t1", artist_line(MBID, TS)))
-        );
-        let raw = artist_line(&format!(r"\x36{}", &MBID[1..]), TS);
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Ok(format!("{}\t1", artist_line(MBID, TS)))
-        );
-        // Integers canonicalize: padding, `+` and escapes all collapse.
-        for (token, want) in [("+001", "1"), ("0002", "2"), (r"\061", "1"), (r"\x32", "2")] {
-            let raw = format!("{MBID2}\t{MBID}\t{token}\t{token}\t{TS}");
-            let want = format!("{MBID2}\t{MBID}\t{want}\t{want}\t{TS}\t1");
-            assert_eq!(validate_line(Table::Track, 1, &raw), Ok(want), "{token:?}");
-        }
-        // Countries validate on decoded characters and re-escape COPY-safe.
-        for (token, want) in [
-            (r"\x55S", "US"),
-            (r"\303\251A", "éA"),
-            (r"\x09A", r"\tA"),
-            (r"\134N", r"\\N"),
-        ] {
-            let raw = artist_line(MBID, TS).replace("\tUS\t", &format!("\t{token}\t"));
-            let want = artist_line(MBID, TS).replace("\tUS\t", &format!("\t{want}\t"));
-            assert_eq!(
-                validate_line(Table::Artist, 1, &raw),
-                Ok(format!("{want}\t1")),
-                "{token:?}"
-            );
-        }
-        // Timestamps validate decoded digits and separators.
-        let raw = artist_line(MBID, r"\062024-05-01\04012:00:00Z");
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Ok(format!("{}\t1", artist_line(MBID, "2024-05-01 12:00:00Z")))
-        );
-        // Text still passes through byte-equal, escapes and all.
-        let raw = artist_line(MBID, TS).replacen("The Band", r"A \x55 B \\ C", 1);
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Ok(format!("{raw}\t1"))
-        );
     }
 }

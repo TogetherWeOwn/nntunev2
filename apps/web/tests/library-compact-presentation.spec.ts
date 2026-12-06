@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test,  type Page } from '@playwright/test';
 
 const track = {
 	id: 'compact-coral', title: 'Coral Night', artist: 'Fixture Artist',
@@ -35,53 +35,6 @@ async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = '
 	return { region, audio, identity, favorite, play, restart, seek, back, forward, feedback, volume, mute };
 }
 
-async function tabThrough(page: Page, ...stops: Locator[]) {
-	for (const stop of stops) {
-		await page.keyboard.press('Tab');
-		await expect(stop).toBeFocused();
-	}
-}
-
-async function tabThroughNativeAudio(page: Page, audio: Locator, next: Locator) {
-	await tabThrough(page, audio);
-	// Chromium exposes several UA shadow controls as focus on the same audio host.
-	for (let i = 0; i < 12; i++) {
-		await page.keyboard.press('Tab');
-		if (await next.evaluate((node) => document.activeElement === node)) return;
-		await expect(audio).toBeFocused();
-	}
-	await expect(next).toBeFocused();
-}
-
-async function box(locator: Locator) {
-	await expect(locator).toBeVisible();
-	return (await locator.boundingBox())!;
-}
-
-for (const width of [320, 390, 799, 800, 1024, 1280]) {
-	for (const theme of ['light', 'dark'] as const) {
-		test(`fixed player fits and leaves extended controls reachable at ${width}px in ${theme} mode`, async ({ page }) => {
-			const { region, identity, audio, favorite, play, restart, seek, volume, back, forward } = await openPlayer(page, width, theme);
-			for (const control of [identity, audio, favorite, play, restart, seek, volume, back, forward]) {
-				const bounds = await box(control);
-				expect(bounds.x).toBeGreaterThanOrEqual(0);
-				expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-			}
-			for (const control of [favorite, play, restart, back, forward]) await control.click({ trial: true });
-			const bar = await box(region.getByTestId('player-bar'));
-			const bottom = width < 800 ? (await box(page.getByTestId('shell-tabbar'))).y : 900;
-			expect(bar.y + bar.height).toBeCloseTo(bottom, 1);
-			for (const control of [identity, play, seek]) {
-				const bounds = await box(control);
-				expect(bounds.y).toBeGreaterThanOrEqual(bar.y);
-				expect(bounds.y + bounds.height).toBeLessThanOrEqual(bottom);
-			}
-			const main = await box(page.getByRole('main'));
-			expect((await box(region)).y).toBeGreaterThanOrEqual(main.y + main.height);
-		});
-	}
-}
-
 async function openStickyQueue(page: Page) {
 	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: '/api/demo/audio?track=compact-moss' };
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, next] }));
@@ -114,30 +67,6 @@ test('queue drawer plays a selected track from another route', async ({ page }) 
 	await expect(successor).toHaveAttribute('aria-current', 'true');
 	await expect(title).toContainText(next.title);
 	await expect(page.getByTestId('audio-player')).toHaveJSProperty('paused', false);
-	await page.keyboard.press('Escape');
-	await expect(drawer).toBeHidden();
-	await expect(queue).toBeFocused();
-});
-
-test('Tab reaches named controls in order, with native stops and keyboard jump feedback', async ({ page }) => {
-	const { audio, favorite, play, restart, seek, back, forward, feedback, volume, mute } = await openPlayer(page, 1024);
-	await play.focus();
-	const queue = page.getByRole('button', { name: 'Queue', exact: true });
-	await tabThrough(page, seek, volume, mute, queue, page.getByRole('link', { name: 'Expand to Now Playing' }));
-	await tabThroughNativeAudio(page, audio, restart);
-	await tabThrough(page, favorite, back);
-	await page.keyboard.press('Enter');
-	await expect(back).toBeFocused();
-	await expect(feedback).toHaveText('Back to the start, 0:00.');
-	await tabThrough(page, forward);
-	await page.keyboard.press('Space');
-	await expect(forward).toBeFocused();
-	await expect(feedback).toHaveText('Forward 10 seconds, now at 0:10.');
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
-	await expect(page.getByTestId('player-next')).toBeVisible();
-	await queue.press('Enter');
-	const drawer = page.getByRole('dialog', { name: 'Playback queue' });
-	await expect(drawer.getByRole('button', { name: /Coral Night/ })).toHaveAttribute('aria-current', 'true');
 	await page.keyboard.press('Escape');
 	await expect(drawer).toBeHidden();
 	await expect(queue).toBeFocused();

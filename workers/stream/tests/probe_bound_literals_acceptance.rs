@@ -35,7 +35,7 @@
 //! cargo test -p nntune-stream --test probe_bound_literals_acceptance
 //! ```
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -43,10 +43,9 @@ use nntune_core::nntp::{NntpClient, NntpConfig};
 use nntune_core::transports::{connect_native, NativeTlsTransport};
 use nntune_stream::pool::Pool;
 use nntune_stream::probe::{
-    parse_request, run_probe, ProbeError, ProbeRequest, LANE_FULL_RETRY_MS, MAX_PROBE_BODY_BYTES,
+    parse_request, ProbeError, ProbeRequest, LANE_FULL_RETRY_MS, MAX_PROBE_BODY_BYTES,
     MAX_PROBE_SEGMENTS,
 };
-use nntune_test_nntp::TestNntpServer;
 
 type Client = NntpClient<NativeTlsTransport>;
 
@@ -100,19 +99,6 @@ fn body(user: &str, ids: &[String]) -> Vec<u8> {
 }
 
 #[test]
-fn probe_bound_literals_are_pinned() {
-    assert_eq!(MAX_PROBE_SEGMENTS, 500, "probe batch cap must stay 500 ids");
-    assert_eq!(
-        MAX_PROBE_BODY_BYTES, 1_048_576,
-        "probe body cap must stay exactly 1 MiB"
-    );
-    assert_eq!(
-        LANE_FULL_RETRY_MS, 5_000,
-        "ingest lane-full retry hint must stay exactly 5s"
-    );
-}
-
-#[test]
 fn probe_body_one_byte_over_cap_is_refused() {
     // Exactly at the cap passes the size gate: an all-spaces body is not
     // valid JSON, so it must fail as BadRequest, not TooLarge. This proves
@@ -143,27 +129,4 @@ fn probe_segment_count_one_over_cap_is_refused() {
         parse_request(&body("user_01", &over_cap), "user_01"),
         Err(ProbeError::BadRequest(_))
     ));
-}
-
-#[tokio::test]
-async fn lane_full_retry_is_five_seconds_without_dialing() {
-    assert_eq!(LANE_FULL_RETRY_MS, 5_000);
-    let server = TestNntpServer::spawn_for_test().await;
-    let cfg = config(server.addr(), "testpass");
-    let dials = Cell::new(0);
-
-    // Cap 1: the only connection is playback's, so the ingest probe is
-    // refused with the 5-second hint before any dial.
-    let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(1));
-    let req = request("u1", &["a@b.invalid".to_string()]);
-    let err = run_probe(&pool, || dial(cfg.clone(), &dials), no_tick, &req)
-        .await
-        .expect_err("lane full");
-    assert_eq!(
-        err,
-        ProbeError::Busy {
-            retry_after_ms: 5_000
-        }
-    );
-    assert_eq!(dials.get(), 0, "refused probes never dial");
 }

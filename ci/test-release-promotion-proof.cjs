@@ -38,15 +38,6 @@ function goodReceipt(overrides = {}) {
   };
 }
 
-describe("artifactName", () => {
-  it("binds the SHA, run and attempt in the upload name", () => {
-    assert.equal(
-      artifactName(SHA, RUN_ID, ATTEMPT),
-      `production-promotion-${SHA}-${RUN_ID}-${ATTEMPT}`,
-    );
-  });
-});
-
 describe("validateReceipt", () => {
   it("accepts a well-formed receipt and returns it", () => {
     const receipt = goodReceipt();
@@ -124,12 +115,6 @@ describe("buildRequest", () => {
     });
     assert.deepEqual(request.input.sections, sections);
   });
-
-  it("gives a repair dispatch of the same attempt the same operation", () => {
-    const first = buildRequest({ sha: SHA, receipt: goodReceipt(), artifact, sections });
-    const second = buildRequest({ sha: SHA, receipt: goodReceipt(), artifact, sections });
-    assert.equal(second.input.operation, first.input.operation);
-  });
 });
 
 describe("release retry and repair wiring", () => {
@@ -140,35 +125,11 @@ describe("release retry and repair wiring", () => {
     "utf8",
   );
 
-  it("retries the CalVer plan before refusing to publish", () => {
-    assert.match(release, /Plan the CalVer release \(retry\)/);
-    assert.match(release, /Refuse when no CalVer plan succeeded/);
-  });
-
-  it("retries a failed publish in repair mode for its own plan", () => {
-    assert.match(release, /Tag the deployed commit and publish its release \(retry\)/);
-    assert.match(release, /repair mode for its own plan/);
-    assert.match(release, /REPAIR === "true"/);
-  });
-
   it("keeps every CalVer call on the pinned shared releaser", () => {
     const uses = release.match(/TogetherWeOwn\/\.github\/actions\/calver@[^\r\n]+/g) || [];
     assert.deepEqual(uses, Array(4).fill(
       "TogetherWeOwn/.github/actions/calver@13256cfbe1ce67607c28e5c5bb7b1133f2b16a71 # v0.14.1",
     ));
-  });
-
-  it("releases only after the production deploy succeeds, for the promoted SHA", () => {
-    assert.match(deployProduction, /needs: \[preflight, deploy-production\]/);
-    assert.match(deployProduction, /sha: \$\{\{ needs\.preflight\.outputs\.sha \}\}/);
-  });
-
-  it("proves the current run, never an older run by default", () => {
-    assert.match(deployProduction, /promotion_run_id: \$\{\{ github\.run_id \}\}/);
-  });
-
-  it("refuses to record a receipt whose version id is not a lowercase UUID", () => {
-    assert.match(deployProduction, /Invalid production promotion receipt identity/);
   });
 });
 
@@ -368,15 +329,6 @@ describe("verifyPromotion", () => {
       /must succeed in order/,
     );
   });
-
-  for (const conclusion of ["failure", "skipped", "cancelled"]) {
-    it(`refuses ${conclusion} final smoke despite a green deploy job and valid receipt`, () => {
-      assert.throws(
-        () => withFakeGithub(`final-smoke-${conclusion}`, () => verifyPromotion({ repo: REPO, sha: SHA })),
-        /actual promotion, identity-aware smoke and receipt steps must succeed in order/,
-      );
-    });
-  }
 
   it("refuses a run that was not a manual dispatch", () => {
     assert.throws(

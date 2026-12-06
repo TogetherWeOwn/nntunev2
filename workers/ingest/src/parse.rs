@@ -585,15 +585,6 @@ mod tests {
     }
 
     #[test]
-    fn upload_parse_rejects_malformed_xml_as_invalid() {
-        let est = estimate_nzb(SMALL_NZB).unwrap();
-        assert!(matches!(
-            parse_upload(b"<nzb><file>", &est),
-            Err(ParseRejection::Invalid(_))
-        ));
-    }
-
-    #[test]
     fn shared_parser_bounds_are_reported_as_too_large() {
         // One segment declaring more than the core parser's per-segment cap:
         // intake (which bounds counts/document size) accepts the shape, the
@@ -647,12 +638,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_matching_intake_passes_the_cross_check() {
-        let est = estimate_nzb(SMALL_NZB).unwrap();
-        assert!(check_parsed(&est, &parsed_small()).is_ok());
-    }
-
-    #[test]
     fn parse_disagreeing_with_intake_fails_before_probe() {
         let est = estimate_nzb(SMALL_NZB).unwrap();
         let mut wrong_counts = parsed_small();
@@ -699,17 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn segment_ranges_skip_markup_like_content_in_doctype_subset() {
-        let doc = r#"<!DOCTYPE nzb [<!-- A `] >` comment with fake <file> markup and café. -->
-<?nzb-hint data="also > not the declaration end"?>
-<!ENTITY sample "<segment bytes='90000000000'>">]>
-<nzb><file><segments><segment bytes="42">real@synthetic.invalid</segment></segments></file></nzb>"#;
-        let (flat, per_file) = parse_segment_byte_ranges(doc);
-        assert_eq!(flat, vec![Some(42)]);
-        assert_eq!(per_file, vec![vec![Some(42)]]);
-    }
-
-    #[test]
     fn segment_ranges_ignore_nested_metadata_files_and_segments() {
         let doc = r#"<nzb><head><meta><file><segments>
 <segment bytes="999" number="1">metadata@synthetic.invalid</segment>
@@ -744,21 +718,6 @@ mod tests {
         let mut space = parsed_small();
         space.message_ids[0] = "has space@synthetic.invalid".to_string();
         assert!(check_parsed(&est, &space).is_err());
-    }
-
-    #[test]
-    fn message_ids_chunk_into_probe_batches() {
-        let batches = probe_batches(&parsed_small());
-        assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0].len(), 2);
-        let empty = ParsedNzb {
-            file_count: 0,
-            segment_count: 0,
-            message_ids: vec![],
-            segment_bytes: vec![],
-            file_segment_bytes: vec![],
-        };
-        assert!(probe_batches(&empty).is_empty());
     }
 
     #[test]

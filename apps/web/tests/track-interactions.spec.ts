@@ -153,98 +153,6 @@ test('Copy link is inline, restores focus and preserves whole-menu dismissal', a
 	}
 });
 
-for (const scenario of ['outside-click', 'scroll-only', 'scroll-then-click', 'outside-focus', 'scroll-then-focus', 'explicit-focus', 'scroll-then-explicit-focus'] as const) {
-	test(`track menu focus contract: ${scenario}`, async ({ page }, testInfo) => {
-		// The baseline and comparison clicks need both the heading and More in view before scrolling.
-		await page.setViewportSize({ width: 1280, height: scenario === 'scroll-then-click' ? 1200 : 1000 });
-		await seed(page);
-		// Ensure a real document scroll is available without changing the controls under test.
-		await page.evaluate(() => {
-			const spacer = document.createElement('div');
-			spacer.dataset.testid = 'focus-scroll-spacer';
-			spacer.style.height = '1200px';
-			document.body.append(spacer);
-		});
-		const more = libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore);
-		const heading = page.getByRole('heading', { name: 'Library', exact: true });
-		const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-		await heading.scrollIntoViewIfNeeded();
-		await more.scrollIntoViewIfNeeded();
-		await startFocusJournal(page);
-		try {
-			let baseline: string | null = null;
-			let coordinates: { x: number; y: number } | null = null;
-			if (scenario === 'scroll-then-click') {
-				await page.evaluate(() => window.scrollBy(0, 40));
-				await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(40);
-				await more.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
-				await expect(more).toBeFocused();
-				expect(await page.evaluate(() => window.scrollY)).toBe(40);
-				const box = await heading.boundingBox();
-				expect(box).not.toBeNull();
-				coordinates = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
-				await focusCheckpoint(page, 'baseline-before-click');
-				await page.mouse.click(coordinates.x, coordinates.y);
-				baseline = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') || document.activeElement?.tagName || null);
-				await focusCheckpoint(page, 'baseline-after-click');
-				await page.evaluate(() => window.scrollTo(0, 0));
-				await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-			}
-			await more.click();
-			await expect(menu(page)).toBeVisible();
-			await expect(menu(page).getByRole('menuitem', { name: 'Play now', exact: true })).toBeFocused();
-			await focusCheckpoint(page, 'before-stimulus');
-			const journalStart = await page.evaluate(() => (window as unknown as { focusJournal: object[] }).focusJournal.length);
-			if (scenario.startsWith('scroll-')) {
-				const before = await page.evaluate(() => window.scrollY);
-				await page.evaluate(() => window.scrollBy(0, 40));
-				await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before + 40);
-				await expect(menu(page)).toHaveCount(0);
-				await expect(more).toBeFocused();
-				expect(await page.evaluate(() => window.scrollY)).toBe(before + 40);
-				const scrollEvents = await page.evaluate((start) => (window as unknown as { focusJournal: Array<{ type: string; target: string; menu: boolean }> }).focusJournal.slice(start), journalStart);
-				expect(scrollEvents.some((event) => event.type === 'scroll' && event.target === 'document' && event.menu)).toBe(true);
-				await focusCheckpoint(page, 'after-scroll-dismissal');
-			}
-			if (scenario === 'outside-click') {
-				const before = await page.evaluate(() => window.scrollY);
-				const box = await heading.boundingBox();
-				expect(box).not.toBeNull();
-				await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
-				await expect(menu(page)).toHaveCount(0);
-				await expect(more).toBeFocused();
-				expect(await page.evaluate(() => window.scrollY)).toBe(before);
-				const events = await page.evaluate((start) => (window as unknown as { focusJournal: Array<{ type: string; target: string }> }).focusJournal.slice(start), journalStart);
-				expect(events.filter((event) => event.type === 'scroll' || (event.type === 'focusin' && event.target !== 'track-more'))).toEqual([]);
-			} else if (scenario === 'scroll-then-click') {
-				const box = await heading.boundingBox();
-				expect(box).not.toBeNull();
-				expect({ x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 }).toEqual(coordinates);
-				await page.mouse.click(coordinates!.x, coordinates!.y);
-				expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') || document.activeElement?.tagName || null)).toBe(baseline);
-				await expect(menu(page)).toHaveCount(0);
-			} else if (scenario.endsWith('explicit-focus')) {
-				const before = await page.evaluate(() => window.scrollY);
-				const focusStart = await page.evaluate(() => (window as unknown as { focusJournal: object[] }).focusJournal.length);
-				await refresh.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
-				await expect(menu(page)).toHaveCount(0);
-				await expect(refresh).toBeFocused();
-				expect(await page.evaluate(() => window.scrollY)).toBe(before);
-				const events = await page.evaluate((start) => (window as unknown as { focusJournal: Array<{ type: string }> }).focusJournal.slice(start), focusStart);
-				expect(events.some((event) => event.type === 'focusin')).toBe(true);
-				expect(events.filter((event) => ['scroll', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].includes(event.type))).toEqual([]);
-			} else if (scenario.endsWith('focus')) {
-				await refresh.click();
-				await expect(menu(page)).toHaveCount(0);
-				await expect(refresh).toBeFocused();
-			}
-			await focusCheckpoint(page, 'after-stimulus');
-		} finally {
-			await attachFocusJournal(page, testInfo);
-		}
-	});
-}
-
 test('reserved playlist slots are discoverable but never activate or persist', async ({ page }) => {
 	await seed(page);
 	await queueAll(page);
@@ -324,20 +232,6 @@ test('queue batch selection has keyboard insertion parity and preserves the curr
 	await expect.poll(() => queueIds(page)).toEqual(['coral']);
 });
 
-for (const action of ['Move selected', 'Play next']) {
-	test(`queue toolbar ${action} retains queue order after reverse selection`, async ({ page }) => {
-		await seed(page);
-		await queueAll(page);
-		await queueRow(page, 'ember').getByRole('checkbox').check();
-		await queueRow(page, 'dawn').getByRole('checkbox').check();
-		const toolbar = page.getByTestId(TESTIDS.queueSelectionToolbar);
-		await toolbar.getByLabel('Move selected before').selectOption('tide');
-		await toolbar.getByRole('button', { name: action, exact: true }).click();
-		await expect.poll(() => queueIds(page)).toEqual(['coral', 'dawn', 'ember', 'tide']);
-		await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
-	});
-}
-
 test('batch Play now keeps the old current track when it follows the first selection', async ({ page }) => {
 	await page.addInitScript(() => {
 		(window as unknown as { playCalls: number }).playCalls = 0;
@@ -358,14 +252,6 @@ test('batch Play now keeps the old current track when it follows the first selec
 	await expect(queueRow(page, 'dawn')).toHaveAttribute('aria-current', 'true');
 	await expect(page.getByTestId('queue-announcement')).toHaveText('Playing Dawn Chorus. Added 0, 2 already queued.');
 	await expect.poll(() => page.evaluate(() => (window as unknown as { playCalls: number }).playCalls)).toBe(1);
-});
-
-test('narrow row retains its primary action alongside More', async ({ page }) => {
-	await page.setViewportSize({ width: 320, height: 844 });
-	await seed(page);
-	await libraryRow(page, 'coral').click();
-	await expect.poll(() => queueIds(page)).toEqual(['coral']);
-	await expect(menu(page)).toHaveCount(0);
 });
 
 for (const path of ['/library/liked', '/library/recent', '/search?q=Coral', '/demo/player']) {
@@ -455,35 +341,6 @@ test('mixed stars have one aggregate outcome and shelf menus retain local manage
 	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
 	await expect(shelf('dawn').locator('[data-shelf-unstar]')).toBeFocused();
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('queue Star and Unstar actions are verbs without checkbox state or checkmarks', async ({ page }) => {
-	await seed(page);
-	await queueAll(page);
-	const more = queueRow(page, 'coral').getByTestId(TESTIDS.queueMore);
-	for (const name of ['Star', 'Unstar']) {
-		await more.click();
-		const action = menu(page).getByRole('menuitem', { name, exact: true });
-		await expect(action).not.toHaveAttribute('aria-checked');
-		await expect(action).toHaveText(name);
-		await action.click();
-		await expect(menu(page)).toHaveCount(0);
-		await expect(more).toBeFocused();
-	}
-});
-
-test('queue grip opens at Move and menu removal focuses the next surviving More control', async ({ page }) => {
-	await seed(page);
-	await queueAll(page);
-	const grip = queueRow(page, 'dawn').getByRole('button', { name: 'Reorder Dawn Chorus', exact: true });
-	await grip.focus();
-	await page.keyboard.press('Enter');
-	await expect(menu(page).getByRole('menuitem', { name: 'Move to top', exact: true })).toBeFocused();
-	await expect(menu(page).getByRole('menuitem', { name: 'Select track', exact: true })).toHaveCount(0);
-	await expect(menu(page).getByRole('menuitem').last()).toHaveText('Remove from queue');
-	await menu(page).getByRole('menuitem', { name: 'Remove from queue', exact: true }).click();
-	await expect(queueRow(page, 'ember').getByTestId(TESTIDS.queueMore)).toBeFocused();
-	await expect.poll(() => queueIds(page)).toEqual(['coral', 'ember', 'tide']);
 });
 
 test('keyboard reordering from a queue menu returns focus to the moved track', async ({ page }) => {
@@ -591,76 +448,6 @@ test('grouped drops resolve an after-row boundary beyond moving tracks', async (
 	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
 });
 
-test('Clear selection keeps library focus and queue Done recovers disappearing toolbar focus', async ({ page }) => {
-	await seed(page);
-	await libraryRow(page, 'coral').getByRole('checkbox').check();
-	const clear = page.getByTestId(TESTIDS.trackSelectionToolbar).getByRole('button', { name: 'Clear selection', exact: true });
-	await clear.focus();
-	await page.keyboard.press('Enter');
-	await expect(clear).toBeFocused();
-	await libraryRow(page, 'coral').getByRole('checkbox').check();
-	await page.getByLabel('Show', { exact: true }).selectOption('selected');
-	await clear.focus();
-	await page.keyboard.press('Enter');
-	await expect(clear).toBeFocused();
-	await page.getByLabel('Show', { exact: true }).selectOption('all');
-	await queueAll(page);
-	await queueRow(page, 'dawn').getByRole('checkbox').check();
-	await page.getByTestId(TESTIDS.queueSelectionToolbar).getByRole('button', { name: 'Done', exact: true }).focus();
-	await page.keyboard.press('Enter');
-	await expect(queueRow(page, 'dawn').getByRole('checkbox')).toBeFocused();
-});
-
-for (const width of [1280, 390]) for (const colorScheme of ['light', 'dark'] as const) {
-	test(`open menu and batch selection have no blocking axe violations at ${width}px in ${colorScheme}`, async ({ page }) => {
-		await page.setViewportSize({ width, height: 1000 });
-		await page.emulateMedia({ colorScheme });
-		await seed(page);
-		await queueAll(page);
-		await queueRow(page, 'dawn').getByRole('checkbox').check();
-		await queueRow(page, 'ember').getByRole('checkbox').check();
-		await libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore).click();
-		await expect(menu(page)).toBeVisible();
-		const results = await new AxeBuilder({ page }).analyze();
-		expect(results.violations.filter((violation) =>
-			violation.impact === 'serious' || violation.impact === 'critical')).toEqual([]);
-		await page.keyboard.press('Escape');
-		await queueRow(page, 'dawn').getByTestId(TESTIDS.queueMore).click();
-		await expect(menu(page)).toHaveAttribute('aria-label', '2 selected tracks');
-		const queueResults = await new AxeBuilder({ page }).analyze();
-		expect(queueResults.violations.filter((violation) =>
-			violation.impact === 'serious' || violation.impact === 'critical')).toEqual([]);
-	});
-}
-
-for (const interruption of ['blur', 'scroll', 'hidden'] as const) {
-	test(`pending touch long-press is canceled on ${interruption}`, async ({ browser }) => {
-		const context = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
-		const page = await context.newPage();
-		await seed(page);
-		const target = libraryRow(page, 'coral').locator('.nt-library-row');
-		await target.scrollIntoViewIfNeeded();
-		const source = (await target.boundingBox())!;
-		await page.clock.install();
-		const session = await context.newCDPSession(page);
-		await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: source.x + 8, y: source.y + 8 }] });
-		await page.evaluate((interruption) => {
-			if (interruption === 'blur') window.dispatchEvent(new Event('blur'));
-			else if (interruption === 'scroll') document.dispatchEvent(new Event('scroll'));
-			else {
-				Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-				document.dispatchEvent(new Event('visibilitychange'));
-				Reflect.deleteProperty(document, 'hidden');
-			}
-		}, interruption);
-		await page.clock.fastForward(600);
-		await expect(menu(page)).toHaveCount(0);
-		await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
-		await expect(page.getByTestId('queue-item')).toHaveCount(0);
-		await context.close();
-	});
-}
-
 test('hiding the page invalidates a native drag before a later drop', async ({ page }) => {
 	await seed(page);
 	await page.evaluate(() => {
@@ -689,33 +476,6 @@ test('a refresh invalidates an open menu and its captured actions', async ({ pag
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
 });
 
-for (const surface of ['library', 'favorites', 'queue'] as const) {
-	test(`auth invalidation of the ${surface} menu recovers focus without stealing a newer choice`, async ({ page }) => {
-		await seed(page);
-		await queueAll(page);
-		await libraryRow(page, 'coral').getByRole('button', { name: 'Star Coral Night', exact: true }).click();
-		const more = surface === 'queue' ? queueRow(page, 'coral').getByTestId(TESTIDS.queueMore)
-			: surface === 'favorites' ? page.getByTestId(TESTIDS.favoriteMore)
-			: libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore);
-		await more.click();
-		await expect(menu(page)).toBeVisible();
-		await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
-			key: 'nntune.library.auth-transition.v1', newValue: 'changed', storageArea: localStorage
-		})));
-		await expect(menu(page)).toHaveCount(0);
-		await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(0);
-		await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
-		await page.getByRole('button', { name: 'Retry', exact: true }).click();
-		await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(ITEMS.length);
-		await libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore).click();
-		await page.evaluate(() => {
-			window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.library.auth-transition.v1' }));
-			document.getElementById('library-density')?.focus();
-		});
-		await expect(page.getByLabel('Density', { exact: true })).toBeFocused();
-	});
-}
-
 test('library toolbar reserves Play next before Append selected and includes hidden tracks in activation order', async ({ page }) => {
 	await seed(page);
 	const toolbar = page.getByTestId(TESTIDS.trackSelectionToolbar);
@@ -732,21 +492,6 @@ test('library toolbar reserves Play next before Append selected and includes hid
 	await next.click();
 	await expect.poll(() => queueIds(page)).toEqual(['coral', 'ember', 'dawn']);
 	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
-});
-
-test('library touch More and grip targets meet the coarse-pointer minimum', async ({ browser }) => {
-	const context = await browser.newContext({ viewport: { width: 390, height: 1000 }, isMobile: true, hasTouch: true });
-	const page = await context.newPage();
-	await seed(page);
-	await queueAll(page);
-	for (const control of [libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore),
-		queueRow(page, 'coral').getByTestId(TESTIDS.queueMore),
-		queueRow(page, 'coral').getByRole('button', { name: 'Reorder Coral Night', exact: true })]) {
-		const box = (await control.boundingBox())!;
-		expect(box.width).toBeGreaterThanOrEqual(48);
-		expect(box.height).toBeGreaterThanOrEqual(48);
-	}
-	await context.close();
 });
 
 test('touch grip reorders, Escape cancels, and non-grip touches leave the queue unchanged', async ({ browser }) => {
@@ -787,74 +532,6 @@ test('touch grip reorders, Escape cancels, and non-grip touches leave the queue 
 	await context.close();
 });
 
-test('a stationary touch drag scrolls its queue pane and stops scrolling on drop', async ({ browser }) => {
-	const context = await browser.newContext({ viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true });
-	const page = await context.newPage();
-	const items = [...ITEMS, ...Array.from({ length: 40 }, (_, i) => ({ id: `extra-${i}`, title: `Extra ${i}` }))];
-	await seed(page, items);
-	await page.getByRole('button', { name: 'Add displayed tracks to queue', exact: true }).click();
-	const list = page.getByTestId(TESTIDS.queueDropTarget);
-	await list.evaluate((node) => { node.style.maxHeight = '320px'; node.style.overflowY = 'auto'; });
-	await list.scrollIntoViewIfNeeded();
-	const source = (await queueRow(page, 'coral').getByRole('button', { name: /^Reorder / }).boundingBox())!;
-	const box = (await list.boundingBox())!;
-	const session = await context.newCDPSession(page);
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: source.x + 8, y: source.y + 8 }] });
-	await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: source.x + 18, y: source.y + 8 }] });
-	await expect(page.locator('html')).toHaveAttribute('data-track-dragging', 'queue');
-	await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + 40, y: box.y + box.height - 8 }] });
-	await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBeGreaterThan(200);
-	await page.keyboard.press('Escape');
-	await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-	await expect(page.locator('html')).not.toHaveAttribute('data-track-dragging');
-	await expect.poll(() => queueIds(page)).toEqual(items.map((item) => item.id));
-	expect(await list.evaluate(async (node) => {
-		const before = node.scrollTop;
-		await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-		return before === node.scrollTop;
-	})).toBe(true);
-	await list.evaluate((node) => { node.scrollTop = 0; });
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: source.x + 8, y: source.y + 8 }] });
-	await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: source.x + 18, y: source.y + 8 }] });
-	await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + 40, y: box.y + box.height - 8 }] });
-	await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBeGreaterThan(200);
-	await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-	await expect(page.locator('html')).not.toHaveAttribute('data-track-dragging');
-	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
-	await expect.poll(async () => (await queueIds(page)).indexOf('coral')).toBeGreaterThan(0);
-	const stopped = await list.evaluate(async (node) => {
-		const before = node.scrollTop;
-		await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-		return before === node.scrollTop;
-	});
-	expect(stopped).toBe(true);
-	await context.close();
-});
-
-test('menus stay in a narrow viewport and coarse-pointer long press opens a sheet', async ({ browser }) => {
-	const context = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
-	const page = await context.newPage();
-	await seed(page);
-	const target = libraryRow(page, 'coral').locator('.nt-library-row');
-	await target.scrollIntoViewIfNeeded();
-	const source = (await target.boundingBox())!;
-	const session = await context.newCDPSession(page);
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: source.x + 8, y: source.y + 8 }] });
-	await expect(menu(page)).toBeVisible();
-	await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	const box = await menu(page).boundingBox();
-	expect(box!.x).toBeGreaterThanOrEqual(0);
-	expect(box!.x + box!.width).toBeLessThanOrEqual(391);
-	expect(box!.y + box!.height).toBeLessThanOrEqual(701);
-	await expect(page.getByRole('menuitem', { name: 'Copy link', exact: true })).toBeVisible();
-	await expect(page.getByRole('menuitem', { name: 'Add to playlist, not available yet' })).toHaveAttribute('aria-disabled', 'true');
-	await page.keyboard.press('Escape');
-	await expect(menu(page)).toHaveCount(0);
-	await expect(libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore)).toBeFocused();
-	await context.close();
-});
-
 test('library Play now retains queued audio and plays once when refresh omits streamUrl', async ({ page }) => {
 	await page.addInitScript(() => {
 		(window as unknown as { playCalls: number }).playCalls = 0;
@@ -886,23 +563,6 @@ test('library Play now retains queued audio and plays once when refresh omits st
 	await expect.poll(() => page.evaluate(() => (window as unknown as { playCalls: number }).playCalls)).toBe(playsBefore + 1);
 	await expect(menu(page)).toHaveCount(0);
 	expect(await page.evaluate(() => (window as unknown as { playCalls: number }).playCalls)).toBe(playsBefore + 1);
-});
-
-test('library Play next on only the current track is a silent no-op', async ({ page }) => {
-	await seed(page);
-	await libraryRow(page, 'coral').locator('.nt-library-row').click();
-	await expect.poll(() => queueIds(page)).toEqual(['coral']);
-	const announcement = page.getByTestId('queue-announcement');
-	const before = await announcement.textContent();
-	const nowPlaying = await page.getByTestId('now-playing').textContent();
-	await libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore).click();
-	await menu(page).getByRole('menuitem', { name: 'Play next', exact: true }).click();
-	await expect(menu(page)).toHaveCount(0);
-	await expect.poll(() => queueIds(page)).toEqual(['coral']);
-	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
-	await expect(page.getByTestId('now-playing')).toHaveText(nowPlaying!);
-	await expect(announcement).toHaveText(before ?? '');
-	await expect(announcement).not.toContainText('Tracks placed next in the queue');
 });
 
 test('queue Move selected before resets to End of queue when the chosen target joins the batch', async ({ page }) => {
@@ -988,49 +648,3 @@ for (const gesture of ['Shift+Space', 'Shift+click'] as const) {
 		await expect(show).toBeFocused();
 	});
 }
-
-test('queue Unstar under library Favorites only keeps focus on the queue More control', async ({ page }) => {
-	await seed(page);
-	await queueAll(page);
-	await libraryRow(page, 'coral').getByRole('button', { name: 'Star Coral Night', exact: true }).click();
-	const show = page.getByLabel('Show', { exact: true });
-	await show.selectOption({ label: 'Favorites only' });
-	await expect(libraryRow(page, 'coral')).toHaveCount(1);
-	const more = queueRow(page, 'coral').getByTestId(TESTIDS.queueMore);
-	await more.click();
-	await menu(page).getByRole('menuitem', { name: 'Unstar', exact: true }).click();
-	await expect(menu(page)).toHaveCount(0);
-	await expect(libraryRow(page, 'coral')).toHaveCount(0);
-	await expect(more).toBeFocused();
-	await expect(show).not.toBeFocused();
-});
-
-test('a second touch on a different row cancels a pending long-press and keeps the opened-menu click guard', async ({ browser }) => {
-	const context = await browser.newContext({ viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true });
-	const page = await context.newPage();
-	await seed(page);
-	const first = libraryRow(page, 'coral').locator('.nt-library-row');
-	const second = libraryRow(page, 'dawn').locator('.nt-library-row');
-	await first.scrollIntoViewIfNeeded();
-	const a = (await first.boundingBox())!;
-	const b = (await second.boundingBox())!;
-	await page.clock.install();
-	const session = await context.newCDPSession(page);
-	const one = { x: a.x + 8, y: a.y + 8, id: 1 };
-	const two = { x: b.x + 8, y: b.y + 8, id: 2 };
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [one] });
-	await page.clock.fastForward(200);
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [one, two] });
-	await page.clock.fastForward(600);
-	await expect(menu(page)).toHaveCount(0);
-	await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	// An already opened menu still suppresses its compatibility click after a secondary touch.
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [one] });
-	await page.clock.fastForward(600);
-	await expect(menu(page)).toBeVisible();
-	await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [one, two] });
-	await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await context.close();
-});

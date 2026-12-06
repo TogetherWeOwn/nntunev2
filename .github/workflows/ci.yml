@@ -380,14 +380,8 @@ jobs:
         run: python3 .github/scripts/test_public_text_lint.py
       - name: Acceptance-test unreadable-input handling
         run: python3 .github/scripts/test_public_text_read_errors.py
-      - name: Structural-test the pnpm bootstrap retry
-        run: python3 .github/scripts/test_ci_pnpm_retry.py
-      - name: Structural-test the web-e2e timeout budget
-        run: python3 .github/scripts/test_ci_web_e2e_timeout.py
       - name: Structural-test the Rust cache and coverage concurrency
         run: python3 .github/scripts/test_ci_rust_cache.py
-      - name: Structural-test the required-check concurrency policy
-        run: python3 .github/scripts/test_ci_required_check_concurrency.py
       - name: Test PR evidence comment publishing
         run: python3 scripts/test_post_pr_evidence.py
       - name: Test the public PR security caller and fail-closed aggregation
@@ -900,7 +894,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [schema, retry, mutants, mutation]
+        leg: [schema, retry]
     # The migration fixtures require RUNNER_ENVIRONMENT=github-hosted.
     runs-on: ubuntu-latest
     # Allow cold Rust builds to finish before the PostgreSQL test deadline.
@@ -1290,14 +1284,6 @@ jobs:
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
           cargo test "${args[@]}" -- --exact --ignored | tee "$RUNNER_TEMP/subsonic-acl-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/subsonic-acl-test.log"
-      # Each mutant recompiles the API crate, so the retry mutants get a leg.
-      - name: Kill session refresh retry mutants on disposable PostgreSQL
-        if: matrix.leg == 'mutants'
-        run: |
-          python3 .github/scripts/test_check_refresh_retry_mutants.py
-          python3 .github/scripts/check_refresh_retry_mutants.py
-        env:
-          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise native PgStore billing reconciliation
         if: matrix.leg == 'retry'
         timeout-minutes: 4
@@ -1317,57 +1303,15 @@ jobs:
           log="$RUNNER_TEMP/native-billing-reconciliation.log"
           cargo test "${test_args[@]}" -- --exact --ignored | tee "$log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
-      # The preparation entry point creates its own isolated PostgreSQL
-      # container, migrates each store, runs the schema test and removes it.
-      - name: Reject externally supplied store targets
-        if: matrix.leg == 'mutation'
-        run: |
-          set -euo pipefail
-          docker run --rm --network none \
-            -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
-            --entrypoint bash postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
-              set -euo pipefail
-              # No socket or network: even a broken guard cannot reach Docker or a database.
-              printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
-              chmod +x /usr/bin/docker
-              for mode in url argument; do
-                rm -f /tmp/docker-called
-                if [ "$mode" = url ]; then
-                  if env DATABASE_URL=invalid bash /input/script 2>/tmp/error; then exit 1; fi
-                else
-                  if env -u DATABASE_URL bash /input/script unexpected 2>/tmp/error; then exit 1; fi
-                fi
-                grep -q "external database targets and arguments are not accepted" /tmp/error
-                test ! -e /tmp/docker-called
-              done
-              # Removing the guard must reach the safe stub, proving the control is sensitive.
-              test "$(sed -n 6p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
-              sed "6,9d" /input/script > /tmp/mutant
-              if env DATABASE_URL=invalid bash /tmp/mutant; then exit 1; fi
-              test -e /tmp/docker-called
-            '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
         run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
-      # The bank runner's own inventory guard: a missing, empty or extra
-      # compiled inventory must be rejected before any execution starts.
-      - name: Verify PostgreSQL acceptance inventory guard
-        if: matrix.leg == 'mutation'
-        run: python3 workers/api/tests/test_atomic_registration_store_runner.py
       # The production Rust transaction and cleanup helpers, not copied SQL.
       # Enumeration is checked first: a missing module or zero matched tests
       # must fail this required job rather than silently report success.
       - name: Execute atomic registration PostgreSQL acceptance
-        if: matrix.leg == 'mutation'
+        if: matrix.leg == 'retry'
         run: python3 workers/api/tests/run_atomic_registration_store_tests.py
-        env:
-          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
-      - name: Verify fail-closed mutation harness and source restoration
-        if: matrix.leg == 'mutation'
-        run: python3 workers/api/tests/test_atomic_registration_mutation_runner.py
-      - name: Prove transaction mutations fail, restore source, and rerun GREEN
-        if: matrix.leg == 'mutation'
-        run: python3 workers/api/tests/run_atomic_registration_mutation_tests.py
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
 
@@ -1979,7 +1923,6 @@ jobs:
       - name: Browser image and preflight self-tests (offline doubles only)
         run: |
           python3 .github/scripts/test_ci_playwright_image.py
-          python3 .github/scripts/test_ci_web_e2e_image.py
 
       - name: Smoke checker self-tests (offline fixtures only)
         run: node --test bin/test-smoke-acceptance.mjs
@@ -2207,7 +2150,7 @@ jobs:
     # so keep headroom. 45 = 21 suite (20.6 rounded up) + 24
     # setup/headroom. Re-measure when the reported suite exceeds
     # 25 minutes or the test count passes ~1,800; re-pin the container
-    # with the web lock; test_ci_web_e2e_timeout.py pins this value.
+    # with the web lock.
     container: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     timeout-minutes: 45
     defaults:

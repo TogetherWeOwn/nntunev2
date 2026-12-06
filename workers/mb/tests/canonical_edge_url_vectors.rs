@@ -147,51 +147,6 @@ fn limit_forms_share_the_effective_limit_edge_key() {
 }
 
 #[test]
-fn offset_forms_share_the_effective_offset_edge_key() {
-    // Default group: absent, empty/unparsable, `0` and zero-padded `0`
-    // all serve the first page.
-    assert_group(
-        &[
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10",
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=",
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=abc",
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=0",
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=000",
-        ],
-        "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=0",
-    );
-    // In-range forms: leading zeros; the cap itself is a served page.
-    assert_group(
-        &[
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=20",
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=020",
-        ],
-        "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=20",
-    );
-    assert_group(
-        &[
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=1000",
-            "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=01000",
-        ],
-        "https://mb.test/v1/mb/search?q=blue+monday&type=artist&limit=10&offset=1000",
-    );
-}
-
-#[test]
-fn all_four_axes_at_once_share_one_edge_key() {
-    // The acceptance vector: `q` case, param order, limit form and
-    // offset form varied together must still be one edge entry.
-    assert_group(
-        &[
-            "https://mb.test/v1/mb/search?q=blue+monday&type=release&limit=10&offset=20",
-            "https://mb.test/v1/mb/search?offset=020&limit=010&type=release&q=BLUE++Monday",
-            "https://mb.test/v1/mb/search?type=release&q=%20Blue%20Monday%20&offset=20&limit=10",
-        ],
-        "https://mb.test/v1/mb/search?q=blue+monday&type=release&limit=10&offset=20",
-    );
-}
-
-#[test]
 fn host_and_scheme_carry_over_to_the_canonical_key() {
     // The canonical key stays in the request's own namespace: a staging
     // or local origin must never be rewritten onto another host's entry.

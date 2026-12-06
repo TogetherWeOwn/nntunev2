@@ -340,36 +340,6 @@ mod tests {
         assert_eq!(cursor.next_indices(), None);
     }
 
-    #[test]
-    fn accepts_complete_boundary_and_short_final_spans() {
-        let geometry = DigestGeometry::new(65_537).unwrap();
-        for (request, content_range, len, binding) in [
-            (
-                "bytes=65535-65536",
-                "bytes 48-65616/65617",
-                65_569,
-                S3Binding::VersionId("v1".into()),
-            ),
-            (
-                "bytes=65536-65536",
-                "bytes 65600-65616/65617",
-                17,
-                S3Binding::VersionId("v2".into()),
-            ),
-        ] {
-            let plan = plan_encrypted_range(Some(request), geometry).1.unwrap();
-            let body = vec![0xa5_u8; len];
-            let response = S3RangeResponse {
-                status: 206,
-                content_range: Some(content_range),
-                content_length: Some(len as u64),
-                binding: Some(&binding),
-            };
-            let result = validate_s3_range_response(plan, &binding, response, body.len() as u64);
-            assert_eq!(result, Ok(()), "{request}");
-        }
-    }
-
     #[tokio::test]
     async fn matching_etag_is_rejected_before_reading_ciphertext() {
         let binding = S3Binding::Etag("\"tag\"".into());

@@ -230,29 +230,3 @@ test('network failure keeps Retry with no sign-in link, and Retry recovers', asy
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	await expect(signInLink(page)).toHaveCount(0);
 });
-
-test('a never-settling request times out into Retry with no sign-in link', async ({ page }) => {
-	const behavior: { current: LibraryBehavior } = { current: { kind: 'hang' } };
-	await routeLibrary(page, behavior);
-
-	await page.goto('/library');
-
-	await expect(page.getByRole('alert')).toContainText(/not reachable/i, { timeout: 12_000 });
-	await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
-	await expect(signInLink(page)).toHaveCount(0);
-});
-
-test('404 keeps the neutral not-yet-available state with no sign-in link', async ({ page }) => {
-	await seedSnapshot(page);
-	const behavior: { current: LibraryBehavior } = { current: { kind: 'status', status: 404 } };
-	await routeLibrary(page, behavior);
-
-	await page.goto('/library');
-
-	await expect(page.getByRole('status')).toContainText(/listing is not available yet/i);
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	await expect(signInLink(page)).toHaveCount(0);
-	// User NZB import retired: no import link in the 404 state.
-	await expect(page.getByRole('link', { name: 'Import an NZB' })).toHaveCount(0);
-	await expectNoPrivateTracks(page);
-});

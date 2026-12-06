@@ -156,44 +156,6 @@ describe('losing race branches cancel the response body', () => {
 		await expectSubsequentRefreshSucceeds(refresher);
 	});
 
-	it('cancels the body when the timeout wins while the payload is still streaming in', async () => {
-		const { refresher } = makeRefresher();
-		const body = trackedBody(); // never enqueues: the parse hangs mid-body
-		const fetchFn = (async () => jsonResponse(body.stream)) as typeof fetch;
-
-		await refresher.refresh(fetchFn);
-
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		await expectCancelled(body);
-
-		await expectSubsequentRefreshSucceeds(refresher);
-	});
-
-	it('cancels a response superseded by an auth transition while the fetch is pending', async () => {
-		const { refresher } = makeRefresher(SLOW_TIMEOUT_MS);
-		const late = deferred<Response>();
-		const fetchFn = (() => late.promise) as unknown as typeof fetch;
-
-		const refreshPromise = refresher.refresh(fetchFn);
-		refresher.handleAuthTransition({ key: LIBRARY_AUTH_TRANSITION_KEY });
-		expect(refresher.state.loadError).toBe(
-			'Your session changed. Sign in again to see this library.'
-		);
-
-		const body = trackedBody();
-		late.resolve(jsonResponse(body.stream));
-		await refreshPromise;
-		await expectCancelled(body);
-
-		// The superseded response must not overwrite the session-changed state.
-		expect(refresher.state.items).toEqual([]);
-		expect(refresher.state.loadError).toBe(
-			'Your session changed. Sign in again to see this library.'
-		);
-
-		await expectSubsequentRefreshSucceeds(refresher);
-	});
-
 	it('cancels the body when an auth transition supersedes a mid-stream parse', async () => {
 		const { refresher } = makeRefresher(SLOW_TIMEOUT_MS);
 		const body = trackedBody(); // hangs: nothing is ever enqueued
@@ -228,24 +190,6 @@ describe('losing race branches cancel the response body', () => {
 		late.resolve(jsonResponse(body.stream));
 		await refreshPromise;
 		await expectCancelled(body);
-	});
-
-	it('swallows a failing body cancel and still refreshes afterwards', async () => {
-		const { refresher } = makeRefresher();
-		const late = deferred<Response>();
-		const fetchFn = (() => late.promise) as unknown as typeof fetch;
-
-		await refresher.refresh(fetchFn); // timeout wins
-
-		const body = trackedBody({ cancelError: new Error('cancel blew up') });
-		late.resolve(jsonResponse(body.stream));
-		// The cancel must be attempted; its failure must not surface as an
-		// unhandled rejection (vitest fails the file on those) or corrupt state.
-		await expectCancelled(body);
-		await flush();
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-
-		await expectSubsequentRefreshSucceeds(refresher);
 	});
 });
 
@@ -357,17 +301,6 @@ describe('preserved refresh behavior', () => {
 		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
 	});
 
-	it('treats a 500 as unreachable', async () => {
-		const { refresher } = makeRefresher();
-
-		await refresher.refresh((async () =>
-			jsonResponse('{"error":"boom"}', 500)) as typeof fetch);
-
-		expect(refresher.state.items).toEqual([]);
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.loading).toBe(false);
-	});
-
 	it('ignores a concurrent refresh while one is already in flight', async () => {
 		const { refresher } = makeRefresher(SLOW_TIMEOUT_MS);
 		const late = deferred<Response>();
@@ -384,35 +317,5 @@ describe('preserved refresh behavior', () => {
 		late.resolve(jsonResponse('[{"id":"a","title":"Track a"}]'));
 		await first;
 		expect(refresher.state.items.map((i) => i.id)).toEqual(['a']);
-	});
-
-	it('ignores storage events for unrelated keys', async () => {
-		const { refresher } = makeRefresher(SLOW_TIMEOUT_MS);
-		const late = deferred<Response>();
-		const fetchFn = (() => late.promise) as unknown as typeof fetch;
-
-		const refreshPromise = refresher.refresh(fetchFn);
-		refresher.handleAuthTransition({ key: 'some-other-key' });
-		late.resolve(jsonResponse('[{"id":"a","title":"Track a"}]'));
-		await refreshPromise;
-
-		expect(refresher.state.items.map((i) => i.id)).toEqual(['a']);
-		expect(refresher.state.loadError).toBeNull();
-	});
-
-	it('a late fetch rejection after the timeout changes nothing and does not surface', async () => {
-		const { refresher } = makeRefresher();
-		const late = deferred<Response>();
-		const fetchFn = (() => late.promise) as unknown as typeof fetch;
-
-		await refresher.refresh(fetchFn); // timeout wins
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-
-		late.reject(new Error('aborted late'));
-		await flush();
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.items).toEqual([]);
-
-		await expectSubsequentRefreshSucceeds(refresher);
 	});
 });

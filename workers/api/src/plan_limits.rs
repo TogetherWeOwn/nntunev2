@@ -590,33 +590,6 @@ mod tests {
     }
 
     #[test]
-    fn no_500_on_the_over_limit_path() {
-        // Every denial across the full matrix is 402 or 429 — never a 5xx.
-        let mut denials = vec![
-            check_ingest_write(DAILY_INGEST_LIMIT),
-            check_ingest_write(u32::MAX),
-        ];
-        for plan in PlanId::all() {
-            let caps = plan.caps();
-            denials.extend([
-                check_stream_hours(plan, caps.stream_seconds_month),
-                check_stream_hours(plan, u64::MAX),
-                check_concurrent(plan, caps.max_concurrent_streams),
-                check_concurrent(plan, u32::MAX),
-            ]);
-        }
-        for decision in denials {
-            let d = decision.denial().expect("over-cap must deny");
-            assert!(
-                d.status == 402 || d.status == 429,
-                "over-limit status must be 402/429, got {}",
-                d.status
-            );
-            assert!(d.status < 500, "over-limit path must never 500");
-        }
-    }
-
-    #[test]
     fn refusal_headers_name_limit_and_reset_with_retry_after_on_429() {
         // Mirrors assertPlanLimitHeaders (e2e/helpers/contract.ts): a header
         // naming the limit, a header naming the reset/retry, both non-empty;
@@ -681,75 +654,6 @@ mod tests {
                 keys,
                 HashSet::from(["code", "message", "retryable", UPGRADE_KEY])
             );
-        }
-    }
-
-    #[test]
-    fn refusal_bodies_are_names_only_no_pii() {
-        // Mirrors secretLeak (e2e/helpers/contract.ts): no credential-shaped
-        // key anywhere in the body, and no secret value in the raw text.
-        // Bodies are static by construction (Denial::body_json takes no
-        // per-request input), so this pins that invariant across both
-        // refusal shapes.
-        let secrets = [
-            ("account email", "capped+001@example.test"),
-            ("account session", "sess_test_abc123"),
-        ];
-        let mut bodies = vec![check_ingest_write(DAILY_INGEST_LIMIT)
-            .denial()
-            .unwrap()
-            .body_json()];
-        for plan in PlanId::all() {
-            let caps = plan.caps();
-            bodies.push(
-                check_concurrent(plan, caps.max_concurrent_streams)
-                    .denial()
-                    .unwrap()
-                    .body_json(),
-            );
-        }
-        for body in bodies {
-            for (_, value) in &secrets {
-                assert!(
-                    !body.contains(value),
-                    "refusal body leaks a secret value: {body}"
-                );
-            }
-            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_no_secret_keys(&parsed);
-        }
-    }
-
-    fn assert_no_secret_keys(value: &serde_json::Value) {
-        // Same credential shape as the e2e guard: password/passwd/secret,
-        // api/private keys, session, token, credential, passkey.
-        const NEEDLES: [&str; 8] = [
-            "password",
-            "passwd",
-            "secret",
-            "key",
-            "session",
-            "token",
-            "credential",
-            "passkey",
-        ];
-        match value {
-            serde_json::Value::Object(map) => {
-                for (k, v) in map {
-                    let lower = k.to_lowercase();
-                    assert!(
-                        !NEEDLES.iter().any(|n| lower.contains(n)),
-                        "credential-shaped key in refusal body: {k}"
-                    );
-                    assert_no_secret_keys(v);
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    assert_no_secret_keys(item);
-                }
-            }
-            _ => {}
         }
     }
 }

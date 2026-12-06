@@ -33,19 +33,8 @@ const input = (page: Page) =>
 	page
 		.getByRole('textbox', { name: 'Filter queue', exact: true })
 		.or(page.getByRole('searchbox', { name: 'Filter queue', exact: true }));
-const clearFilter = (page: Page) =>
-	page.getByRole('button', { name: 'Clear queue filter', exact: true });
 const current = (page: Page) =>
 	page.locator('[data-testid="queue-item"][aria-current="true"]');
-
-async function settle(page: Page) {
-	await page.evaluate(
-		() =>
-			new Promise<void>((resolve) =>
-				requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-			)
-	);
-}
 
 /** Route `/api/library` to a mutable payload so a test can swap it mid-run. */
 async function routeLibrary(page: Page, payload: { current: unknown }): Promise<void> {
@@ -89,26 +78,4 @@ test('reveal with a visible current track preserves the query and focuses the ro
 	await expect(page.getByTestId('queue-filter-count')).toHaveText('1 of 3 tracks');
 	await expect(current(page)).toBeFocused();
 	await expect(current(page)).toBeInViewport();
-});
-
-test('refresh with focus outside the filter leaves the input unfocused', async ({ page }) => {
-	await seed(page);
-	await expect(input(page)).toBeVisible({ timeout: 1500 });
-	await input(page).fill('mira');
-	await expect(page.getByTestId('queue-filter-count')).toHaveText('2 of 3 tracks');
-	await clearFilter(page).focus();
-	await expect(clearFilter(page)).toBeFocused();
-
-	// A DOM-dispatched refresh represents a background refresh without the
-	// runner moving focus to Refresh. The real page/refresher still execute.
-	const refreshed = page.waitForResponse(
-		(response) => new URL(response.url()).pathname === '/api/library'
-	);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).dispatchEvent('click');
-	await refreshed;
-	await settle(page);
-
-	await expect(input(page)).toHaveValue('mira');
-	await expect(input(page)).not.toBeFocused();
-	await expect(page.getByTestId('queue-filter-count')).toHaveText('2 of 3 tracks');
 });

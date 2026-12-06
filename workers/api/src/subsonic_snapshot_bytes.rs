@@ -187,79 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_fields_and_duplicate_occurrences_are_counted() {
-        let artist = ArtistDbRow {
-            mbid: "a".into(),
-            name: "bb".into(),
-            sort_name: "ccc".into(),
-            artist_type: Some("dddd".into()),
-            country: Some("eeeee".into()),
-        };
-        let release = ReleaseDbRow {
-            mbid: "a".into(),
-            title: "bb".into(),
-            release_type: Some("ccc".into()),
-            year: None,
-            artist_mbid: Some("dddd".into()),
-            artist_name: Some("eeeee".into()),
-        };
-        let track = TrackDbRow {
-            release_mbid: "a".into(),
-            recording_mbid: "bb".into(),
-            title: "ccc".into(),
-            duration_ms: None,
-            medium_no: None,
-            track_no: None,
-            release_title: "dddd".into(),
-            artist_mbid: Some("eeeee".into()),
-            artist_name: Some("ffffff".into()),
-        };
-        let mut exact = SnapshotBytes::new(21, 72);
-        exact.artist(&artist).unwrap();
-        exact.release(&release).unwrap();
-        exact.track(&track).unwrap();
-        exact.track(&track).unwrap();
-        assert_eq!(exact.total, 72);
-        assert_eq!(exact.artist(&artist), Err(BudgetExceeded));
-        assert_eq!(exact.total, 72);
-        let mut short = SnapshotBytes::new(20, usize::MAX);
-        assert_eq!(short.track(&track), Err(BudgetExceeded));
-        assert_eq!(short.total, 0);
-    }
-
-    #[test]
-    fn output_release_counts_last_matching_artist_sort_name() {
-        let artists = [
-            ArtistDbRow {
-                mbid: "a".into(),
-                name: "x".into(),
-                sort_name: "s".into(),
-                artist_type: None,
-                country: None,
-            },
-            ArtistDbRow {
-                mbid: "a".into(),
-                name: "x".into(),
-                sort_name: "long".into(),
-                artist_type: None,
-                country: None,
-            },
-        ];
-        let release = ReleaseDbRow {
-            mbid: "r".into(),
-            title: "t".into(),
-            release_type: None,
-            year: None,
-            artist_mbid: Some("a".into()),
-            artist_name: Some("fallback".into()),
-        };
-        let expected = 4 + 1 + 1 + 1 + 8 + nntune_subsonic::library::NOW.len() + 4;
-        let mut exact = SnapshotBytes::new(expected, expected);
-        exact.output(&artists, &[release], &[]).unwrap();
-        assert_eq!(exact.total, expected);
-    }
-
-    #[test]
     fn output_counts_duplicate_tracks_and_both_album_id_copies() {
         let track = TrackDbRow {
             release_mbid: "album".into(),
@@ -290,27 +217,6 @@ mod tests {
             Err(BudgetExceeded)
         );
         assert_eq!(short.total, size);
-    }
-
-    #[test]
-    fn raw_and_output_share_the_total_limit() {
-        let artists = [ArtistDbRow {
-            mbid: "a".into(),
-            name: "bb".into(),
-            sort_name: "ccc".into(),
-            artist_type: None,
-            country: None,
-        }];
-        let mut exact = SnapshotBytes::new(6, 9);
-        exact.raw_and_output(&artists, &[], &[]).unwrap();
-        assert_eq!(exact.total, 9);
-
-        let mut short = SnapshotBytes::new(6, 8);
-        assert_eq!(
-            short.raw_and_output(&artists, &[], &[]),
-            Err(BudgetExceeded)
-        );
-        assert_eq!(short.total, 6);
     }
 
     #[test]

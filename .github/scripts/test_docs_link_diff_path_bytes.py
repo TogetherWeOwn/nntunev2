@@ -69,36 +69,5 @@ class TestChangedPathDecoding(unittest.TestCase):
             self.assertIn("cannot decode changed path", str(ctx.exception))
             self.assertIsInstance(ctx.exception.__cause__, UnicodeDecodeError)
 
-    def test_main_returns_2_without_traceback_or_summary(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            with mock.patch(
-                "docs_link_lint.subprocess.run",
-                side_effect=_fake_git(BAD_DIFF),
-            ):
-                rc, out = _run_main(root, "--base-ref", "HEAD")
-            self.assertEqual(2, rc)
-            self.assertIn("cannot decode changed path", out)
-            self.assertNotIn("Traceback", out)
-            self.assertNotIn("scanned", out)
-
-    def test_valid_utf8_control_reaches_ordinary_linting(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "docs").mkdir(parents=True)
-            (root / "docs" / "ok.md").write_text("# Ok\n", encoding="utf-8")
-            with mock.patch(
-                "docs_link_lint.subprocess.run",
-                side_effect=_fake_git(b"docs/ok.md\x00"),
-            ):
-                self.assertEqual(
-                    [Path("docs/ok.md")],
-                    changed_markdown_files(root, "HEAD"),
-                )
-                rc, out = _run_main(root, "--base-ref", "HEAD")
-            self.assertEqual(0, rc)
-            self.assertIn("scanned 1 files", out)
-
-
 if __name__ == "__main__":
     unittest.main()

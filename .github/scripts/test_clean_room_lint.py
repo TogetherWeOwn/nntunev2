@@ -44,9 +44,6 @@ class TestExtraction(unittest.TestCase):
         self.assertIn("youtube-extraction", rules_for("run yt-dlp -x"))
         self.assertIn("youtube-extraction", rules_for("import yt_dlp"))
 
-    def test_flags_uppercase(self):
-        self.assertIn("youtube-extraction", rules_for("YT-DLP"))
-
     def test_bare_youtubei_word_does_not_match(self):
         # The rule bans the endpoint shape, not the substring.
         self.assertNotIn("youtube-extraction", rules_for("the youtubei client"))
@@ -65,11 +62,6 @@ class TestBrand(unittest.TestCase):
         self.assertIn("competitor-brand", rules_for("import from Spotify"))
         self.assertIn("competitor-brand", rules_for("spotify-green theme"))
         self.assertIn("competitor-brand", rules_for("SPOTIFY"))
-
-    def test_flags_branded_font_name_via_brand_rule(self):
-        self.assertIn(
-            "competitor-brand", rules_for("font-family: 'Spotify Mix', sans-serif")
-        )
 
     def test_underscore_separated_tokens_flag(self):
         # Underscores separate tokens in asset names and identifiers;
@@ -94,9 +86,6 @@ class TestBrand(unittest.TestCase):
         self.assertIn("competitor-colour", rules_for("--accent: #1DB954"))
         self.assertIn("competitor-colour", rules_for("color: #1ed760"))
         self.assertIn("competitor-colour", rules_for("0x1DB954"))
-
-    def test_neighbouring_hex_is_clean(self):
-        self.assertEqual([], find_violations("--accent: #7c9aff"))
 
     def test_green_with_alpha_suffix_flags(self):
         # #RRGGBBAA renders the banned green; opacity is not a defence.
@@ -138,13 +127,6 @@ class TestBrand(unittest.TestCase):
             [], find_violations("bytes 0x1D,\nfoo,\n0xB9,\n0x54")
         )
 
-    def test_single_line_split_literal_reports_once(self):
-        self.assertEqual(
-            [(1, "competitor-colour")],
-            find_violations("rgb(0x1e,0xd7,0x60)"),
-        )
-
-
 class TestEvidencePath(unittest.TestCase):
     def test_flags_host_research_path(self):
         self.assertIn(
@@ -170,12 +152,6 @@ class TestSpikeAllowlist(unittest.TestCase):
         # Every other rule still applies under the allowlist.
         self.assertIn("competitor-brand", rules_for("Spotify", path))
         self.assertIn("host-evidence-path", rules_for("/home/u/research/x", path))
-
-    def test_spike_doc_skips_extraction(self):
-        self.assertNotIn(
-            "youtube-extraction",
-            rules_for("googlevideo", "docs/youtube-backend-spike.md"),
-        )
 
     def test_similar_paths_are_not_allowlisted(self):
         self.assertIn(

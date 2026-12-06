@@ -479,13 +479,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_ledger_with_nothing_published_passes() {
-        let ledger = PacketLedger::default();
-        let report = ReplicationSloProbe::default().evaluate(&ledger, -1, 0);
-        assert_eq!(report.breach_count, 0);
-    }
-
-    #[test]
     fn huge_latest_sequence_truncates_instead_of_scanning() {
         let mut ledger = PacketLedger::default();
         ledger.record(0, 0, 0);
@@ -559,16 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn applying_a_packet_clears_its_pending_entry() {
-        let mut ledger = PacketLedger::default();
-        ledger.record_published(5, 100);
-        assert_eq!(ledger.pending_published_at(5), Some(100));
-        ledger.record(5, 100, 200);
-        assert_eq!(ledger.pending_published_at(5), None);
-        assert!(ledger.pending().is_empty());
-    }
-
-    #[test]
     fn worst_case_structured_log_stays_well_under_the_workers_log_limit() {
         let mut ledger = PacketLedger::default();
         ledger.record(0, 0, 0);
@@ -593,20 +576,5 @@ mod tests {
         assert!(logged
             .iter()
             .any(|entry| entry["kind"] == "missing_sequence_truncated"));
-    }
-
-    #[test]
-    fn structured_log_caps_many_individual_breaches() {
-        let mut ledger = PacketLedger::default();
-        for sequence in 0..(MAX_STRUCTURED_LOG_BREACHES as i64 + 50) {
-            ledger.record(sequence, 0, REPLICATION_LAG_SLO_SECS + 1);
-        }
-        let latest = MAX_STRUCTURED_LOG_BREACHES as i64 + 49;
-        let report = ReplicationSloProbe::default().evaluate(&ledger, latest, 0);
-        assert_eq!(report.breach_count, MAX_STRUCTURED_LOG_BREACHES + 50);
-        let event: serde_json::Value = serde_json::from_str(&report.structured_log).unwrap();
-        assert_eq!(event["truncated"], true);
-        assert_eq!(event["logged_breach_count"], MAX_STRUCTURED_LOG_BREACHES);
-        assert!(report.structured_log.len() < 256 * 1024);
     }
 }

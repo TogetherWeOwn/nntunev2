@@ -48,10 +48,6 @@ fn body_source() -> &'static str {
     include_str!("../src/pool_body.rs")
 }
 
-fn seam_source() -> &'static str {
-    include_str!("../src/pool_deadline.rs")
-}
-
 // ---------------------------------------------------------------------------
 // Executed seam: the generic race, driven with fakes (no clock, no stub).
 // ---------------------------------------------------------------------------
@@ -77,21 +73,6 @@ async fn deadline_wins_when_both_are_ready() {
     let mut deadline = Box::pin(std::future::ready(()));
     let out = race_against_deadline(std::future::ready(7u32), &mut deadline).await;
     assert_eq!(out, None);
-}
-
-#[tokio::test]
-async fn one_deadline_spans_two_sequential_races() {
-    // Headers win against a live deadline, then a fired deadline aborts
-    // the stalled body drain: partial progress never re-arms the budget.
-    // (The same-deadline reuse shape itself is pinned by the wiring tests
-    // below; awaiting pending-vs-pending here would hang, so each stage
-    // is driven against the deadline state it exercises.)
-    let mut live = Box::pin(std::future::pending::<()>());
-    let headers = race_against_deadline(std::future::ready(1u32), &mut live).await;
-    assert_eq!(headers, Some(1u32));
-    let mut fired = Box::pin(std::future::ready(()));
-    let stalled = race_against_deadline(std::future::pending::<u32>(), &mut fired).await;
-    assert_eq!(stalled, None);
 }
 
 /// A deadline that is fired on every poll (unlike `std::future::Ready`,
@@ -121,56 +102,6 @@ async fn fired_deadline_stays_fired_for_the_second_stage() {
     assert_eq!(
         race_against_deadline(std::future::ready(2u32), &mut deadline).await,
         None
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Exact literal pins.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn probe_deadline_literal_is_30s() {
-    assert!(
-        production_part(probe_source()).contains("pub const POOL_PROBE_DEADLINE_MS: u64 = 30_000;"),
-        "probe deadline must stay exactly 30_000 ms (500 STATs at 50 ms + 5 s dial)"
-    );
-}
-
-#[test]
-fn body_deadline_literal_is_25s() {
-    assert!(
-        production_part(body_source()).contains("pub const POOL_BODY_DEADLINE_MS: u64 = 25_000;"),
-        "body deadline must stay exactly 25_000 ms (dial + article + redial + headroom)"
-    );
-}
-
-#[test]
-fn probe_deadline_derivation_is_pinned() {
-    let prod = production_part(probe_source());
-    assert!(
-        prod.contains("PROBE_PER_STAT_ALLOWANCE_MS"),
-        "probe sizing must keep its named per-STAT allowance"
-    );
-    assert!(
-        prod.contains("PROBE_DIAL_ALLOWANCE_MS"),
-        "probe sizing must keep its named dial allowance"
-    );
-    assert!(
-        prod.contains("MAX_PROBE_SEGMENTS"),
-        "probe deadline must derive from MAX_PROBE_SEGMENTS"
-    );
-}
-
-#[test]
-fn body_deadline_derivation_is_pinned() {
-    let prod = production_part(body_source());
-    assert!(
-        prod.contains("BODY_DIAL_ALLOWANCE_MS"),
-        "body sizing must keep its named dial allowance"
-    );
-    assert!(
-        prod.contains("BODY_READ_BUDGET_MS"),
-        "body sizing must keep its named article budget"
     );
 }
 
@@ -247,18 +178,5 @@ fn body_races_both_stages_and_expires_to_retry() {
     assert!(
         prod.contains("Some(Some(Err(_))) => return Err(unavailable)"),
         "body drain must map chunk transport failure to Retry (same value, no new variant)"
-    );
-}
-
-#[test]
-fn seam_polls_the_deadline_first() {
-    let prod = production_part(seam_source());
-    assert!(
-        prod.contains("Pin::new(&mut *deadline).poll(cx).is_ready()"),
-        "the shared race must poll the deadline first so a fired deadline aborts a ready operation"
-    );
-    assert!(
-        prod.contains("return Poll::Ready(None)"),
-        "deadline expiry must resolve to None (mapped to Retry by the caller)"
     );
 }

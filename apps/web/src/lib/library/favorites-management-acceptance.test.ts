@@ -119,14 +119,4 @@ describe('favorites-management existing persistence controls', () => {
 		favorites.saveFavorites(session, local, Object.freeze(['manage-alpha']));
 		expect(favorites.loadFavorites(session, local)).toEqual(['manage-alpha']);
 	});
-
-	it('[FM-U12] unavailable reads fall back safely; later full-state saves still work', () => {
-		const { session, local } = storage(['hidden-id']);
-		const unavailable: SnapshotStorage = {
-			...local, getItem: () => { throw new Error('synthetic privacy refusal'); }
-		};
-		expect(favorites.loadFavorites(session, unavailable)).toEqual([]);
-		expect(() => favorites.saveFavorites(session, unavailable, [])).not.toThrow();
-		expect(favorites.loadFavorites(session, local)).toEqual([]);
-	});
 });

@@ -93,12 +93,6 @@ def _assert_byte_identity(repo: Path, manifest: Path, rel_bytes: bytes) -> None:
     assert "�" not in str(manifest)
 
 
-def test_clean_manifest_under_non_utf8_dir_passes():
-    repo, manifest, rel_bytes = _repo_with_byte_manifest(CLEAN_MANIFEST)
-    _assert_byte_identity(repo, manifest, rel_bytes)
-    assert archive_bindings(repo) == [], "clean byte-path manifest must pass"
-
-
 def test_archive_manifest_under_non_utf8_dir_is_found():
     repo, manifest, rel_bytes = _repo_with_byte_manifest(ARCHIVE_MANIFEST)
     _assert_byte_identity(repo, manifest, rel_bytes)

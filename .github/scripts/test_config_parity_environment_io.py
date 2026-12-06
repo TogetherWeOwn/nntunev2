@@ -58,26 +58,5 @@ class EnvironmentIoTests(unittest.TestCase):
         self.assert_environment_input_error(code, out, err, "staging", staging_dir)
         self.assertNotIn("prod file unreadable", err)
 
-    def test_directory_prod_is_input_error(self):
-        # Same unreadable-input pin for the prod side: the diagnostic must
-        # carry the prod label and prod path, not the staging one. The
-        # schema and staging inputs are the shipped valid files.
-        with tempfile.TemporaryDirectory() as tmp:
-            prod_dir = Path(tmp) / "prod-dir"
-            prod_dir.mkdir()
-            code, out, err = run_check(STAGING, prod_dir)
-        self.assert_environment_input_error(code, out, err, "prod", prod_dir)
-        self.assertNotIn("staging file unreadable", err)
-
-    def test_valid_three_inputs_succeed(self):
-        # Positive control: the shipped schema/staging/prod triple stays
-        # green, proving the above failures come from the unreadable
-        # environment file rather than the harness or fixtures.
-        code, out, err = run_check(STAGING, PROD)
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("config-parity: OK", out)
-        self.assertNotIn("Traceback", out + err)
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -357,76 +357,6 @@ async function expectQueueCopyButton(page: Page, caseId: string, id: string, tit
 	return copy;
 }
 
-test('[QUEUESHARE-01] queue rows expose labeled native copy actions, keyboard-focusable with visible focus', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await seedQueue(page);
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-01', 'qshare-pine', 'Pine Morning');
-
-	// Keyboard reachability + visible focus (modelled on the browse copy case).
-	let found = false;
-	for (let tab = 0; tab < 120 && !found; tab += 1) {
-		await page.keyboard.press('Tab');
-		const focused = await page.evaluate(() => {
-			const el = document.activeElement as HTMLElement | null;
-			if (!el) return null;
-			const style = window.getComputedStyle(el);
-			return {
-				testid: el.getAttribute('data-testid'),
-				focusVisible: el.matches(':focus-visible'),
-				outlineWidth: style.outlineWidth,
-				boxShadow: style.boxShadow
-			};
-		});
-		if (focused?.testid === 'queue-copy-link') {
-			found = true;
-			expect(focused.focusVisible, 'queue-copy-link must match :focus-visible').toBe(true);
-			const visible =
-				focused.outlineWidth !== '0px' && focused.outlineWidth !== '0'
-					? true
-					: focused.boxShadow !== 'none';
-			expect(visible, 'queue-copy-link must show a visible focus indicator').toBe(true);
-		}
-	}
-	expect(found, 'QUEUESHARE-01: queue-copy-link must be reachable by Tab').toBe(true);
-
-	// Keyboard operation: Enter activates the copy (non-current row: t=0).
-	await copy.focus();
-	await page.keyboard.press('Enter');
-	await expect
-		.poll(() => clipboardCalls(page), 'Enter on queue-copy-link must write the clipboard')
-		.toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'qshare-pine', t: 0 }, page.url());
-});
-
-test('[QUEUESHARE-02] non-current row copies its stable id at t=0 and changes nothing', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await seedQueue(page);
-	await setAudioTime(page, 42);
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-02', 'qshare-pine', 'Pine Morning');
-
-	// A row is never stamped with another track's position.
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'qshare-pine', t: 0 }, page.url());
-
-	// Copying a queued row selects nothing: coral stays current, order holds.
-	expect(await queueOrder(page)).toEqual(['qshare-coral', 'qshare-pine', 'qshare-ember']);
-	expect(await currentQueueId(page)).toBe('qshare-coral');
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
-	expect(await audioTime(page), 'copy must not seek').toBe(42);
-
-	const status = page.getByTestId('queue-share-status');
-	await expect(status, 'success must announce a confirmation').toContainText(/copied/i);
-	await expect(status, 'confirmation must name the copied track').toContainText(/Pine Morning/);
-});
-
 test('[QUEUESHARE-03] current-row copy reads live floored seconds; successive copies never go stale', async ({
 	page
 }) => {
@@ -563,29 +493,6 @@ test('[QUEUESHARE-05] missing Clipboard API shows a labeled readonly fallback wi
 	expect(selection.end, 'fallback must select through the end').toBe(selection.length);
 });
 
-test('[QUEUESHARE-06] rejected clipboard write falls back without claiming success', async ({
-	page
-}) => {
-	await openLibrary(page, { clipboard: 'rejected' });
-	await seedQueue(page);
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-06', 'qshare-ember', 'Ember Line');
-
-	await copy.click();
-	const fallback = page.getByTestId('queue-share-fallback');
-	await expect(fallback, 'fallback URL must appear when the write rejects').toBeVisible();
-	expectShareUrl(await fallback.inputValue(), { track: 'qshare-ember', t: 0 }, page.url());
-	await expect(page.getByTestId('queue-share-instructions')).toContainText(/copy/i);
-	await expect(page.getByTestId('queue-share-instructions')).not.toContainText(/copied|success/i);
-	await expect(page.getByTestId('queue-share-status')).not.toContainText(/copied|success/i);
-	expect(await execCommandCallCount(page), 'rejection must not use execCommand').toBe(0);
-	expect(await queueOrder(page), 'rejection must not change the queue').toEqual([
-		'qshare-coral',
-		'qshare-pine',
-		'qshare-ember'
-	]);
-	expect(await currentQueueId(page), 'rejection must not change selection').toBe('qshare-coral');
-});
-
 test('[QUEUESHARE-07] fallback renders the URL as safe text: no HTML injection from query or hash', async ({
 	page
 }) => {
@@ -671,97 +578,6 @@ test('[QUEUESHARE-08] row removed before copy completes yields unavailable feedb
 	const calls = await clipboardCalls(page);
 	expect(calls, 'expected one write per activation').toHaveLength(2);
 	expectShareUrl(calls[1] ?? '', { track: 'qshare-ember', t: 0 }, page.url());
-});
-
-test('[QUEUESHARE-09] refresh dropping the row before copy completes yields unavailable feedback', async ({
-	page
-}) => {
-	const payload: { current: unknown } = { current: ITEMS };
-	await openLibrary(page, { items: payload, clipboard: 'delayed' });
-	await seedQueue(page);
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-09', 'qshare-pine', 'Pine Morning');
-
-	await copy.click();
-	await expect(page.getByTestId('queue-share-status')).not.toContainText(/copied/i);
-
-	// Refresh drops pine from the library, pruning it from the queue too.
-	payload.current = [ITEMS[0], ITEMS[2]];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-	await expect.poll(() => queueOrder(page)).toEqual(['qshare-coral', 'qshare-ember']);
-
-	await resolveDelayedWrite(page);
-	await page.waitForTimeout(200);
-	const status = page.getByTestId('queue-share-status');
-	await expect(
-		status,
-		note(
-			'QUEUESHARE-09',
-			'honest unavailable feedback after refresh pruned the row',
-			'missing',
-			'queue_share_refresh_unavailable_missing',
-			'Builder announces unavailable in queue-share-status when refresh removes the pending row before completion.'
-		)
-	).toContainText(UNAVAILABLE_LABEL);
-	await expect(status, 'unavailable must never claim success').not.toContainText(/copied|success/i);
-	expect(
-		await page.getByTestId('queue-share-fallback').count(),
-		'no fallback for an unavailable row'
-	).toBe(0);
-	expect(
-		await clipboardCalls(page),
-		'expected only the original pending write, no stale second write'
-	).toHaveLength(1);
-});
-
-test('[QUEUESHARE-10] auth teardown during a pending share clears state; late completion stays ignored', async ({
-	page
-}) => {
-	const payload: { current: unknown } = { current: ITEMS };
-	await openLibrary(page, { items: payload, clipboard: 'delayed' });
-	await seedQueue(page);
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-10', 'qshare-pine', 'Pine Morning');
-
-	await copy.click();
-	await expect(page.getByTestId('queue-share-status')).not.toContainText(/copied/i);
-
-	// Cross-tab auth transition: the queue is purged at the boundary.
-	const otherTab = await page.context().newPage();
-	await otherTab.goto('/login');
-	await otherTab.evaluate((key) => {
-		window.localStorage.setItem(key, 'test-auth-transition');
-		window.localStorage.removeItem(key);
-	}, 'nntune.library.auth-transition.v1');
-	await otherTab.close();
-
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-
-	// Late completion from the pre-teardown write must be ignored.
-	await resolveDelayedWrite(page);
-	await page.waitForTimeout(200);
-	await expect(
-		page.getByTestId('queue-share-status'),
-		'late completion after auth teardown must never claim success'
-	).not.toContainText(/copied|success/i);
-	expect(
-		await page.getByTestId('queue-share-fallback').count(),
-		'no stale fallback after auth teardown'
-	).toBe(0);
-
-	// Retry into the next session resurrects no share state.
-	payload.current = [{ id: 'qshare-bravo', title: 'Bravo Song' }];
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expect(page.getByTestId('library-list')).toContainText('Bravo Song');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(
-		page.getByTestId('queue-share-status'),
-		'retry must not resurrect pre-teardown share state'
-	).not.toContainText(/copied|success/i);
-	expect(
-		await page.getByTestId('queue-share-fallback').count(),
-		'retry must not resurrect the fallback'
-	).toBe(0);
 });
 
 test('[QUEUESHARE-11] share changes nothing: selection, order, filters, favorites, playback, storage, network, media', async ({

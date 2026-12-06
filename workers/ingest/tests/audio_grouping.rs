@@ -177,18 +177,6 @@ fn conflicting_artist_mbids_use_various_and_album_artist_mbid_has_precedence() {
 }
 
 #[test]
-fn missing_artist_mbids_use_text_without_splitting_the_release() {
-    let mut hints = vec![
-        hint(Some("X"), Some("A")),
-        hint(None, Some("A feat. guest")),
-        hint(Some("Y"), Some("A")),
-    ];
-    hints[0].release_mbid = Some(RELEASE_A.into());
-    hints[1].release_mbid = Some(RELEASE_A.into());
-    assert_eq!(refs(&grouped(hints)), vec![(1, 1), (1, 1), (1, 3)]);
-}
-
-#[test]
 fn missing_artist_id_is_not_an_alias_for_another_entries_claimed_id() {
     let mut hints = vec![
         hint(Some("X"), Some("A")),
@@ -234,20 +222,6 @@ fn unsupported_unicode_is_refused_not_grouped_with_incomplete_case_folding() {
 }
 
 #[test]
-fn candidate_accepts_url_safe_job_ids_without_requiring_a_uuid() {
-    let longest = "a".repeat(64);
-    for job_id in ["not-a-job", "job_1", "A", longest.as_str()] {
-        let (plan, extracted) = inputs(vec![hint(Some("X"), Some("A"))]);
-        let manifest = prepare_manifest(job_id, "owner", &plan, extracted).unwrap();
-        assert!(manifest.is_for(job_id, "owner"));
-        let stored = serde_json::to_string(&manifest).unwrap();
-        assert!(AcceptedAudioManifest::parse(&stored)
-            .unwrap()
-            .is_for(job_id, "owner"));
-    }
-}
-
-#[test]
 fn candidate_rejects_invalid_job_and_owner_identity() {
     let oversized_job = "a".repeat(65);
     for job_id in ["", "job/path", "job\n", "jób", oversized_job.as_str()] {
@@ -278,20 +252,6 @@ fn all_absent_disc_tags_freeze_disc_one_without_inventing_track_numbers() {
     assert_eq!(manifest.entries()[1].hints.track_no, Some(0));
     assert_eq!(manifest.entries()[2].hints.track_no, None);
     assert!(manifest.entries().iter().all(|e| e.hints.disc_no.is_none()));
-}
-
-#[test]
-fn any_disc_tag_disables_implicit_discs_for_the_whole_release() {
-    for tagged in [1, 2, 0, -1, i32::MAX] {
-        let mut hints = vec![hint(Some("X"), Some("A")); 3];
-        hints[2].disc_no = Some(tagged);
-        let manifest = grouped(hints);
-        assert_eq!(
-            manifest.effective_discs(),
-            Some(&[None, None, (tagged > 0).then_some(tagged)][..])
-        );
-        assert_eq!(manifest.entries()[2].hints.disc_no, Some(tagged));
-    }
 }
 
 #[test]

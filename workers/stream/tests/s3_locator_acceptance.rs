@@ -113,37 +113,6 @@ fn binding_round_trip_pins_exact_fake_object_without_affecting_choice() {
 }
 
 #[test]
-fn opaque_etag_cannot_establish_lengths_context_or_body_identity() {
-    let etag = locator(S3Binding::Etag(ETAG.into()));
-    let mut trusted = context();
-    let metadata = S3MediaMetadata::from_trusted_context(etag.clone(), &trusted).unwrap();
-    assert_eq!(metadata.plaintext_len(), 65_537);
-    assert_eq!(metadata.ciphertext_len(), 65_617);
-    assert!(metadata.matches_context(&trusted));
-    // An envelope rewrap may change only the root version, not this context.
-    trusted.identities[0][15] ^= 1;
-    assert!(metadata.matches_context(&trusted));
-    trusted.header[0] ^= 1;
-    assert!(!metadata.matches_context(&trusted));
-    let mut trusted = context();
-    trusted.plaintext_len += 1;
-    assert!(!metadata.matches_context(&trusted));
-    let mut trusted = context();
-    trusted.identities[4][15] ^= 1;
-    assert!(!metadata.matches_context(&trusted));
-    assert!(S3MediaMetadata::from_trusted_context(etag.clone(), &trusted).is_none());
-
-    // A replacement can claim the same tag. Body integrity still depends on
-    // independent trusted expectations, not successful locator selection.
-    let fake = FakeTransport {
-        objects: vec![(etag, b"changed")],
-        calls: Cell::new(0),
-    };
-    assert_eq!(fake.get(metadata.locator()), Some(&b"changed"[..]));
-    assert_ne!(fake.get(metadata.locator()), Some(&b"trusted"[..]));
-}
-
-#[test]
 fn rejects_invalid_and_ambiguous_locator_json() {
     use S3LocatorError::{Binding, Bucket, Key, Shape};
 

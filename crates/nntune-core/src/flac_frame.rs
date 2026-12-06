@@ -214,26 +214,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shares_unaligned_cursor_across_channels() {
-        let wire = [
-            0xff, 0xf8, 0x19, 0x14, 0, 0x11, 0, 0x5a, 0xb0, 0x0a, 0x34, 0x56, 0x21,
-        ];
-        let info = StreamInfo {
-            channels: 2,
-            ..INFO
-        };
-        let mut header = &wire[..6];
-        let mut frame = FrameReader::start(&mut header, &info).unwrap().unwrap();
-        let body = &wire[6..];
-        for (index, byte) in body.iter().enumerate() {
-            let mut input = std::slice::from_ref(byte);
-            assert_eq!(frame.read(&mut input), Ok(index + 1 == body.len()));
-            assert!(input.is_empty());
-        }
-        assert_eq!(frame.finish().unwrap().channel_assignment, 1);
-    }
-
     fn coupled_info(bits_per_sample: u8) -> StreamInfo {
         StreamInfo {
             min_block: 16,

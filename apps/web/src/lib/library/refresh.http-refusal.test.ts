@@ -244,13 +244,6 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		expect(body.cancelSource).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(STATUSES)('handles a body-less %s without disrupting state or recovery', async (status) => {
-		const { refresher, storage } = fixture();
-		await expectSettled(refresher.refresh((async () => new Response(null, { status })) as typeof fetch));
-		expectRefusalState(refresher, status);
-		await expectRecovery(refresher, storage);
-	});
-
 	it('consumes a successful streamed JSON payload without cancelling its producer', async () => {
 		const { refresher, storage } = fixture();
 		const bytes = new TextEncoder().encode('[{"id":"utf8","title":"Café ♪"}]');

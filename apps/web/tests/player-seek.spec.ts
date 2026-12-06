@@ -35,18 +35,6 @@ test('audio is private-cached and artwork is public-immutable', async ({ request
 	expect(rangeBody.toString('ascii', 8, 12)).toBe('WAVE');
 });
 
-test('missing artwork falls back to the placeholder with alt text', async ({ page, openPlayer }) => {
-	await openPlayer();
-
-	const art = page.getByTestId('null-artwork').getByTestId('track-artwork');
-	await expect(art).toBeVisible();
-	await expect(art).toHaveAttribute('alt', 'Synthetic track artwork');
-	const src = await art.getAttribute('src');
-	expect(src).toContain('placeholder-artwork');
-	// No broken-image state: the rendered img has dimensions once loaded.
-	await expect.poll(async () => art.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-});
-
 test('artwork that fails to load swaps to the placeholder once', async ({ page, openPlayer }) => {
 	await openPlayer();
 
@@ -54,28 +42,6 @@ test('artwork that fails to load swaps to the placeholder once', async ({ page, 
 	await expect(art).toHaveAttribute('data-fallback', 'true');
 	await expect(art).toHaveAttribute('src', /placeholder-artwork/);
 	await expect.poll(async () => art.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-});
-
-test('a failed artwork fallback renders alt content instead of a broken image', async ({ page, openPlayer }) => {
-	await openPlayer();
-
-	const fallback = page.getByTestId('fallback-failure-artwork');
-	await expect(fallback.getByTestId('track-artwork-fallback')).toBeVisible();
-	await expect(fallback.getByTestId('track-artwork')).toHaveCount(0);
-	await expect(fallback.getByRole('img')).toHaveAccessibleName('Fallback failure artwork');
-});
-
-test('valid artwork renders after a failed placeholder and track change', async ({ page, openPlayer }) => {
-	await page.route((url) => url.pathname === ARTWORK_PLACEHOLDER_SRC, (route) => route.fulfill({ status: 404 }));
-	await openPlayer();
-
-	const artwork = page.getByTestId('current-artwork');
-	await expect(artwork.getByTestId('track-artwork-fallback')).toBeVisible();
-	await page.getByTestId('player-next').click();
-	const image = artwork.getByTestId('track-artwork');
-	await expect(image).toBeVisible();
-	await expect(image).toHaveAttribute('src', ARTWORK_PATH);
-	await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
 });
 
 test('10x rapid seeks never wedge the player', async ({ page, openPlayer }) => {

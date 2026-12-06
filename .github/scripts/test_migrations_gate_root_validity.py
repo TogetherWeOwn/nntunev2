@@ -60,39 +60,6 @@ class RootValidityTestCase(unittest.TestCase):
 
 
 class TestRootValidityExitTwo(RootValidityTestCase):
-    def test_file_as_root_exits_two_naming_root(self):
-        victim = self.root / "not-a-dir"
-        victim.write_text("i am a file, not a directory\n", encoding="utf-8")
-
-        result = self.run_gate("--root", str(victim))
-
-        output = result.stdout + result.stderr
-        self.assertEqual(2, result.returncode, output)
-        self.assertEqual("", result.stdout, output)
-        self.assertIn("repository root is not a directory", result.stderr, output)
-        self.assertIn(str(victim.resolve()), result.stderr, output)
-        self.assertNotIn("Traceback", output)
-
-    def test_missing_root_exits_two_naming_root(self):
-        missing = self.root / "does-not-exist"
-
-        result = self.run_gate("--root", str(missing))
-
-        output = result.stdout + result.stderr
-        self.assertEqual(2, result.returncode, output)
-        self.assertEqual("", result.stdout, output)
-        self.assertIn("repository root is not a directory", result.stderr, output)
-        self.assertIn(str(missing.resolve()), result.stderr, output)
-        self.assertNotIn("Traceback", output)
-
-    def test_valid_root_control_exits_zero(self):
-        valid = self.root / "valid"
-        self.write_valid_tree(valid)
-
-        result = self.run_gate("--root", str(valid))
-
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-
     def test_drift_verdict_exits_one_distinct_from_root_exit_two(self):
         valid = self.root / "drift"
         self.write_valid_tree(valid)

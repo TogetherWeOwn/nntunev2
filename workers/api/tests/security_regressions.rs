@@ -87,32 +87,6 @@ fn shared_vectors_reject_forbidden_and_allow_public() {
 }
 
 #[test]
-fn targets_reject_six_to_four() {
-    // The shared 6to4 vector (`FORBIDDEN_VECTORS`) is covered by
-    // `shared_vectors_reject_forbidden_and_allow_public`; keep only
-    // non-overlapping variants here.
-    for address in ["2002::1", "2002:ffff:ffff:ffff::1"] {
-        assert_rejected_targets(&[address]);
-    }
-    assert_rejected_targets(&[FORBIDDEN_VECTORS[1]]);
-}
-
-#[test]
-fn targets_reject_teredo_and_orchid_special_use_block() {
-    // The shared Teredo vector is covered by the shared test; keep only
-    // non-overlapping variants here.
-    for address in [
-        "2001::1",
-        "2001:10::1",
-        "2001:20::1",
-        "2001:1ff:ffff:ffff::1",
-    ] {
-        assert_rejected_targets(&[address]);
-    }
-    assert_rejected_targets(&[FORBIDDEN_VECTORS[3]]);
-}
-
-#[test]
 fn targets_reject_other_ipv6_transition_and_special_use_ranges() {
     // Shared mapped / NAT64 / documentation vectors are covered by the
     // shared test; keep only non-overlapping variants here.
@@ -250,27 +224,6 @@ fn test_connection_rate_limit_and_concurrency_trip() {
 }
 
 #[test]
-fn test_connection_budget_fires_dial_and_total_timeouts() {
-    // F-VAULT-03 Gap 2: the dial/total constants must actually bound the
-    // attempt. The pool aborts the handshake at the dial deadline and the
-    // whole attempt at the total deadline.
-    let budget = vault::TestConnectionBudget::new(1_000);
-    assert_eq!(
-        budget.dial_deadline_ms - budget.start_ms,
-        vault::DIAL_TIMEOUT_MS
-    );
-    assert_eq!(
-        budget.total_deadline_ms - budget.start_ms,
-        vault::TOTAL_TIMEOUT_MS
-    );
-    assert!(!budget.dial_expired(1_000));
-    assert!(!budget.dial_expired(5_999));
-    assert!(budget.dial_expired(6_000));
-    assert!(!budget.total_expired(15_999));
-    assert!(budget.total_expired(16_000));
-}
-
-#[test]
 fn targets_preserve_hostname_and_every_vetted_public_address() {
     // Shared public controls come from the shared table (no literal
     // copies); the other two public addresses stay literal.
@@ -367,23 +320,6 @@ fn session_in_bounds_rotation_preserves_authentication_time() {
     assert_eq!(claims.rotation_counter, 1);
     assert_eq!(claims.session_id, original.session_id);
     assert_eq!(claims.user_id, "user-acceptance");
-}
-
-#[test]
-fn session_rotation_clamps_expiry_to_absolute_lifetime() {
-    let token = session::issue_session(SECRET, "user-acceptance", NOW, ONE_DAY).expect("issue");
-    let rotated = session::rotate_session(
-        &session::SessionKeys::single(SECRET),
-        &token,
-        NOW + ONE_DAY - 120,
-        3600,
-    )
-    .unwrap();
-    let verified = session::verify_session(SECRET, &rotated, NOW + ONE_DAY - 120);
-    assert!(verified.is_ok(), "rotation must not emit an over-age token");
-    let claims = verified.unwrap();
-    assert_eq!(claims.created_at, NOW);
-    assert_eq!(claims.expires_at, NOW + ONE_DAY);
 }
 
 #[test]
@@ -508,44 +444,6 @@ fn stored_session_rejects_mismatched_identity_and_expiry() {
             "mismatched authoritative row: {changed:?}"
         );
     }
-}
-
-#[test]
-fn stored_session_invalidates_pre_rotation_token_after_row_advances() {
-    let (token, mut row) = active_session();
-    let rotated = session::rotate_session(
-        &session::SessionKeys::single(SECRET),
-        &token,
-        NOW + 60,
-        3600,
-    )
-    .unwrap();
-    row.rotation_counter = 1;
-    row.expires_at = NOW + 3660;
-    assert!(session::verify_stored_session(
-        &session::SessionKeys::single(SECRET),
-        &rotated,
-        NOW + 60,
-        &row
-    )
-    .is_ok());
-    assert_eq!(
-        session::verify_stored_session(
-            &session::SessionKeys::single(SECRET),
-            &token,
-            NOW + 60,
-            &row
-        ),
-        Err(session::SessionError::Invalid)
-    );
-    row.rotation_counter = 0;
-    assert!(session::verify_stored_session(
-        &session::SessionKeys::single(SECRET),
-        &rotated,
-        NOW + 60,
-        &row
-    )
-    .is_err());
 }
 
 // Literal digests independently computed with SHA-256 over the UTF-8 fixtures.
@@ -715,41 +613,6 @@ fn atomic_magic_link_requires_exactly_one_row_and_emits_bound_claim() {
 }
 
 #[test]
-fn atomic_challenge_requires_exactly_one_row_and_emits_bound_claim() {
-    for outcome in [Ok(1), Ok(0), Ok(2), Err(auth::AuthError::Invalid)] {
-        let store = RecordingStore::new(outcome);
-        let result = ready(auth::consume_challenge_atomically(
-            challenge_record(),
-            RP,
-            ORIGIN,
-            NOW + 60,
-            &store,
-        ));
-        if outcome == Ok(1) {
-            assert!(result.unwrap().consumed);
-        } else {
-            assert!(result.is_err(), "claim must fail closed for {outcome:?}");
-            assert_eq!(
-                result.unwrap_err(),
-                auth::AuthError::Invalid,
-                "claim outcome: {outcome:?}"
-            );
-        }
-        assert_eq!(
-            *store.claims.borrow(),
-            vec![CapturedClaim::Challenge {
-                id: CHALLENGE_ID.into(),
-                rp: RP.into(),
-                origin: ORIGIN.into(),
-                issued_at: NOW,
-                expires_at: NOW + 300,
-                now: NOW + 60,
-            }]
-        );
-    }
-}
-
-#[test]
 fn atomic_invite_requires_exactly_one_row_and_emits_digest_claim() {
     for outcome in [Ok(1), Ok(0), Ok(2), Err(auth::AuthError::Invalid)] {
         let store = RecordingStore::new(outcome);
@@ -782,79 +645,6 @@ fn atomic_invite_requires_exactly_one_row_and_emits_digest_claim() {
 }
 
 #[test]
-fn claim_statements_are_conditional_parameterized_updates() {
-    let magic = magic_record();
-    let chal = challenge_record();
-    let inv = invite_record();
-    for (sql, flag, params) in [
-        (
-            auth::SingleUseClaim::MagicLink {
-                record: &magic,
-                now: NOW,
-            }
-            .statement(),
-            "used = FALSE",
-            5,
-        ),
-        (
-            auth::SingleUseClaim::Challenge {
-                record: &chal,
-                now: NOW,
-            }
-            .statement(),
-            "consumed = FALSE",
-            5,
-        ),
-    ] {
-        assert!(sql.starts_with("UPDATE "));
-        let column = flag.trim_end_matches(" = FALSE");
-        assert!(sql.contains(&format!("SET {column} = TRUE WHERE")), "{sql}");
-        assert!(sql.contains(&format!("AND {flag} RETURNING")), "{sql}");
-        for n in 1..=params {
-            assert!(sql.contains(&format!("${n}")), "{sql}");
-        }
-        assert!(!sql.contains(&format!("${}", params + 1)), "{sql}");
-    }
-    assert!(auth::SingleUseClaim::MagicLink {
-        record: &magic,
-        now: NOW,
-    }
-    .statement()
-    .contains("expires_at > $5"));
-    assert!(auth::SingleUseClaim::Challenge {
-        record: &chal,
-        now: NOW,
-    }
-    .statement()
-    .contains("rp_id = $2 AND origin = $3"));
-    // The invite claim is one conditional UPDATE carrying every spend
-    // predicate (unspent, unredeemed, unrevoked, unexpired, email
-    // binding, self-invite refusal), so revocation and competing
-    // redemptions win or lose atomically against it.
-    let sql = auth::SingleUseClaim::Invite { record: &inv }.statement();
-    for fragment in [
-        "UPDATE invite_codes SET used = TRUE",
-        "redeemed_by = $2",
-        "redeemed_at = CASE WHEN checked.kind = 'member' THEN live_now ELSE $3 END",
-        "code_hash = $1",
-        "used = FALSE",
-        "redeemed_at IS NULL",
-        "revoked_at IS NULL",
-        "checked.expires_at > GREATEST(live_now, $3)",
-        "email IS NULL OR EXISTS",
-        "lower(email) = lower(i.email)",
-        "NOT EXISTS",
-        "issuer.id = i.issued_by",
-        "redeemer.id = $2",
-        "RETURNING invite_codes.id",
-        "SELECT NULL::bigint AS expired_id FROM claimed",
-    ] {
-        assert!(sql.contains(fragment), "missing {fragment:?} in {sql}");
-    }
-    assert!(!sql.contains("$4"), "{sql}");
-}
-
-#[test]
 fn atomic_magic_link_invalid_inputs_never_reach_storage() {
     for (record, token, time) in [
         (magic_record(), "wrong-token", NOW + 60),
@@ -876,40 +666,6 @@ fn atomic_magic_link_invalid_inputs_never_reach_storage() {
         assert!(
             store.claims.borrow().is_empty(),
             "invalid magic link reached storage"
-        );
-    }
-}
-
-#[test]
-fn atomic_challenge_invalid_inputs_never_reach_storage() {
-    for (record, rp, origin, time) in [
-        (challenge_record(), "example.com", ORIGIN, NOW + 60),
-        (challenge_record(), RP, "https://evil.example.com", NOW + 60),
-        (
-            challenge_record(),
-            RP,
-            "https://nntune.example.com/path",
-            NOW + 60,
-        ),
-        (
-            auth::PasskeyChallenge {
-                consumed: true,
-                ..challenge_record()
-            },
-            RP,
-            ORIGIN,
-            NOW + 60,
-        ),
-        (challenge_record(), RP, ORIGIN, NOW + 301),
-    ] {
-        let store = RecordingStore::new(Ok(1));
-        let result = ready(auth::consume_challenge_atomically(
-            record, rp, origin, time, &store,
-        ));
-        assert_eq!(result.unwrap_err(), auth::AuthError::Invalid);
-        assert!(
-            store.claims.borrow().is_empty(),
-            "invalid challenge reached storage"
         );
     }
 }

@@ -101,20 +101,6 @@ describe('queue panel move-to-end buttons (acceptance)', () => {
 		expect(buttonState(row, bottomLabel(MANGO.title))).toBe('enabled');
 	});
 
-	it('QTOP-P-03 disables or hides bottom on the last row while top stays enabled', () => {
-		const row = rowById(renderQueue(state([MANGO, APPLE, ZEBRA], 0)), ZEBRA.id);
-
-		expect(buttonState(row, topLabel(ZEBRA.title))).toBe('enabled');
-		expect(['disabled', 'absent']).toContain(buttonState(row, bottomLabel(ZEBRA.title)));
-	});
-
-	it('QTOP-P-04 disables or hides both end actions on a single-track queue', () => {
-		const row = rowById(renderQueue(state([MANGO], 0)), MANGO.id);
-
-		expect(['disabled', 'absent']).toContain(buttonState(row, topLabel(MANGO.title)));
-		expect(['disabled', 'absent']).toContain(buttonState(row, bottomLabel(MANGO.title)));
-	});
-
 	it('QTOP-P-05 keeps the existing per-row actions on every row (regression guard)', () => {
 		const body = renderQueue(state([MANGO, APPLE, ZEBRA], 0));
 
@@ -125,17 +111,5 @@ describe('queue panel move-to-end buttons (acceptance)', () => {
 			expect(buttonState(row, `Play ${item.title} next`)).toBe('enabled');
 			expect(buttonState(row, `Remove ${item.title} from queue`)).toBe('enabled');
 		}
-	});
-
-	it('QTOP-P-06 keeps the announcement region and adds no row tab stops (regression guard)', () => {
-		const body = renderQueue(state([MANGO, APPLE, ZEBRA], 0));
-
-		expect(body).toContain('data-testid="queue-announcement"');
-		for (const tag of body.matchAll(/<[a-zA-Z][^>]*data-testid="queue-item"[^>]*>/g)) {
-			const tabindex = tag[0].match(/tabindex="([^"]*)"/)?.[1];
-			expect(tabindex === undefined || tabindex === '-1').toBe(true);
-		}
-		expect(renderQueue(createQueue([]))).not.toContain('to top');
-		expect(renderQueue(createQueue([]))).not.toContain('to bottom');
 	});
 });

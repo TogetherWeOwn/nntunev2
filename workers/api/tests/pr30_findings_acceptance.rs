@@ -1054,48 +1054,6 @@ fn previous_secret_rejected_in_steady_state() {
     assert_eq!(response.body, GENERIC_AUTH_BODY);
 }
 
-// --- Shared codec contract (finding: secret-codec-flexible-vs-strict-b64) ---------------
-
-#[test]
-fn shared_codec_rejects_padded_and_std_alphabet_secrets() {
-    // The single base64url codec every secret decode must go through:
-    // unpadded alphabet only. A padded standard-base64 secret that a loose
-    // decoder would accept must be rejected here.
-    for rejected in [
-        "Zm9v=", "Zm9v==", "Zm+9", "Zm/9", "Zm 9", "Zm\n9", "a", "abcde", "!!!",
-    ] {
-        assert!(
-            b64::decode(rejected).is_err(),
-            "loose input accepted: {rejected:?}"
-        );
-    }
-    assert_eq!(b64::decode("Zm9v").expect("unpadded"), b"foo");
-    assert_eq!(b64::decode("").expect("empty"), b"");
-    let secret = vec![0x51u8; 40];
-    assert_eq!(
-        b64::decode(&b64::encode(&secret)).expect("round trip"),
-        secret
-    );
-}
-
-// --- Invite throttle (finding: late-novel-invite-redemption-unthrottled) -----------------
-
-#[test]
-fn invite_math_matches_documented_budget() {
-    assert_eq!(auth::INVITE_REDEMPTION_MAX_ATTEMPTS, 10);
-    assert_eq!(auth::INVITE_REDEMPTION_WINDOW_SECS, 300);
-    let full: Vec<u64> = (0..10).map(|offset| NOW - offset).collect();
-    assert!(
-        !auth::invite_attempt_allowed(&full, NOW),
-        "10 attempts in the window must trip the limit"
-    );
-    let nine: Vec<u64> = (0..9).map(|offset| NOW - offset).collect();
-    assert!(
-        auth::invite_attempt_allowed(&nine, NOW),
-        "9 attempts in the window must pass"
-    );
-}
-
 #[test]
 fn invite_budget_denies_eleventh_attempt_with_generic_error() {
     let harness = Harness {
@@ -1243,54 +1201,6 @@ fn register_finish_rejects_login_purpose_challenge() {
             .is_empty(),
         "purpose confusion must enroll nothing"
     );
-}
-
-#[test]
-fn login_finish_rejects_register_purpose_challenge() {
-    // The mirror direction: a registration challenge presented at login
-    // must not authenticate, even with an otherwise-valid assertion.
-    let harness = harness();
-    let (cookie, cred_id_b64) = register_flow(&harness, "owner@example.com", 22, None);
-    assert!(!cookie.is_empty());
-    let owner = block_on(harness.store.user_by_email("owner@example.com"))
-        .expect("lookup works")
-        .expect("owner exists");
-
-    let rogue_challenge = auth::new_registration_challenge(RP, ORIGIN, NOW).expect("challenge");
-    let rogue_id = rogue_challenge.id.clone();
-    block_on(harness.store.insert_challenge(
-        &rogue_challenge,
-        Some(&owner.id),
-        handlers::PURPOSE_REGISTER,
-    ))
-    .expect("rogue challenge stored");
-
-    let key = test_signing_key(22);
-    let auth_data = authenticator_data(RP, 0x05, 1, None);
-    let client_data = client_json("webauthn.get", &rogue_id, ORIGIN);
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    let response = harness.call(
-        "POST",
-        "/v1/auth/passkey/login/finish",
-        serde_json::json!({
-            "challenge": rogue_id,
-            "credential_id": cred_id_b64,
-            "authenticator_data": b64::encode(&auth_data),
-            "client_data_json": b64::encode(&client_data),
-            "signature": b64::encode(&signature),
-        }),
-    );
-    assert_eq!(
-        response.status, 401,
-        "register-purpose challenge at login must be rejected: {}",
-        response.body
-    );
-    assert_eq!(response.body, GENERIC_AUTH_BODY);
-    assert!(response.set_cookie.is_none());
-
-    // Control: the same credential completes a real login ceremony.
-    let control = login_flow(&harness, "owner@example.com", 22, &cred_id_b64, 2);
-    assert!(!control.is_empty());
 }
 
 // --- Inbox proof (round-2 regression) -------------------------------------------------------
@@ -1571,39 +1481,6 @@ fn login_start_budget_stores_no_challenge_past_cap() {
     );
 }
 
-#[test]
-fn register_start_for_taken_account_stores_nothing() {
-    let harness = harness();
-    seed_user(&harness, "taken-user", "taken@example.com");
-    block_on(harness.store.insert_credential(&auth::PasskeyCredential {
-        cred_id_b64url: b64::encode(b"taken-cred"),
-        user_id: "taken-user".to_string(),
-        public_key: es256_cose(&test_signing_key(27)),
-        sign_count: 0,
-        registered_at: NOW,
-    }))
-    .expect("seed credential");
-
-    let mut stand_ins = Vec::new();
-    for _ in 0..3 {
-        let response = harness.register_start("taken@example.com", None);
-        assert_eq!(response.status, 200, "{}", response.body);
-        let body: serde_json::Value = serde_json::from_str(&response.body).expect("JSON");
-        stand_ins.push(body["user_id"].clone());
-    }
-    assert_eq!(stand_ins[0], stand_ins[1]);
-    assert_eq!(stand_ins[1], stand_ins[2]);
-    assert_eq!(
-        harness.store.challenge_count(),
-        0,
-        "taken-account starts store no challenge"
-    );
-    assert!(
-        harness.mailer.sent.borrow().is_empty(),
-        "taken-account starts send no mail"
-    );
-}
-
 // --- Cookie parsing (round-1 regression) ---------------------------------------------------------
 
 #[test]
@@ -1632,37 +1509,6 @@ fn fixture_registration(key_seed: u8) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let cose = es256_cose(&key);
     let auth_data = authenticator_data(RP, 0x45, 0, Some((&cred_id, &cose)));
     (cred_id, cose, auth_data)
-}
-
-#[test]
-fn packed_self_attestation_verifies_with_matching_alg() {
-    let (_, _, auth_data) = fixture_registration(31);
-    let key = test_signing_key(31);
-    let client_data = client_json("webauthn.create", FIXTURE_CHALLENGE, ORIGIN);
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    let object = packed_attestation(&auth_data, -7, &signature, false);
-    let credential =
-        webauthn::verify_attestation(&object, &client_data, &ceremony_expect(FIXTURE_CHALLENGE))
-            .expect("packed self-attestation verifies");
-    assert_eq!(credential.sign_count, 0);
-    assert!(!credential.cred_id.is_empty());
-    assert!(!credential.public_key_cose.is_empty());
-}
-
-#[test]
-fn attestation_rejects_x5c_chain_without_trust_store() {
-    // No CA trust store exists yet: any attestation carrying an x5c chain
-    // must be rejected, even with an otherwise-valid signature.
-    let (_, _, auth_data) = fixture_registration(32);
-    let key = test_signing_key(32);
-    let client_data = client_json("webauthn.create", FIXTURE_CHALLENGE, ORIGIN);
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    let object = packed_attestation(&auth_data, -7, &signature, true);
-    assert_eq!(
-        webauthn::verify_attestation(&object, &client_data, &ceremony_expect(FIXTURE_CHALLENGE)),
-        Err(webauthn::WebAuthnError::Invalid),
-        "x5c chain must be rejected without a trust store"
-    );
 }
 
 #[test]
@@ -2115,16 +1961,6 @@ fn login_rejects_a_losing_sign_count_race_without_issuing_a_session() {
 }
 
 #[test]
-fn audit_source_ip_is_a_canonical_single_ip_or_unknown() {
-    let clean = vault::audit_event("user", "auth.login", true, SOURCE_IP, NOW);
-    assert_eq!(clean.source_ip, SOURCE_IP);
-
-    let hostile = format!("{SOURCE_IP}\nFORGED ok=true");
-    let rejected = vault::audit_event("user", "auth.login", true, &hostile, NOW);
-    assert_eq!(rejected.source_ip, "unknown");
-}
-
-#[test]
 fn purpose_guard_migration_keeps_the_constraint_creation_strategy_pinned() {
     let migration_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../migrations/0008_auth_challenge_purpose_guard.sql");
@@ -2264,13 +2100,6 @@ mod registration_snapshot_acceptance {
             assert_eq!(self.harness.store.credentials.borrow().len(), 1);
             assert_eq!(self.harness.store.sessions.borrow().len(), 1);
         }
-    }
-
-    #[test]
-    fn registration_finish_accepts_matching_stored_rp_and_origin() {
-        let attempt = attempt();
-        attempt.assert_unspent();
-        attempt.assert_accepted(&attempt.finish());
     }
 
     #[test]

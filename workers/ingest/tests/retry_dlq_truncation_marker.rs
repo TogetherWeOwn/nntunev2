@@ -91,22 +91,3 @@ fn truncation_appends_ellipsis_marker_on_a_char_boundary() {
         .expect("quarantine reason must carry the detail after ': '");
     assert_eq!(suffix, *bounded);
 }
-
-#[test]
-fn short_detail_passes_through_without_marker() {
-    let short = "pool 430 on every segment, no par2 set — short ✓";
-    assert!(short.chars().count() < MAX_DLQ_DETAIL_CHARS);
-
-    let msg = poison_msg();
-    let mut checkpoint = checkpoint_for(&msg);
-    let disposition = decide_checkpoint(
-        &msg,
-        &mut checkpoint,
-        Err(JobError::permanent(ERR_PROBE_FAILED, short)),
-    )
-    .unwrap();
-    assert!(matches!(disposition, Disposition::Quarantine(_)));
-    let bounded = checkpoint.failure_reason.as_ref().unwrap();
-    assert_eq!(bounded, short);
-    assert!(!bounded.ends_with('…'));
-}

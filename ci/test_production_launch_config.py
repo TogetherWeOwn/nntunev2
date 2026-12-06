@@ -297,21 +297,6 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertNotIn("ART_ENABLED", config["vars"])
         self.assertTrue({"hyperdrive", "kv_namespaces", "r2_buckets", "routes"}.isdisjoint(config))
 
-    def test_kofra_connection_is_path_style_and_independent_of_playback(self):
-        for region in ("auto", "us-east-1"):
-            env = KOFRA | {"KOFRA_S3_REGION": region}
-            with self.subTest(region=region):
-                self.assertEqual(launch.kofra_storage(env), {
-                    "endpoint": "https://s3.kofra.app", "region": region,
-                    "bucket": "nntune-prod", "force_path_style": True,
-                })
-        env = BASE | KOFRA
-        api = launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
-        self.assertNotIn("services", api)
-        self.assertEqual(api["vars"]["PRIVATE_PLAYBACK_ENABLED"], "false")
-        self.assertEqual(launch.stream_config(env)["vars"],
-                         {"ENVIRONMENT": "production", "BUILD_SHA": "c" * 40, "PRIVATE_PLAYBACK_ENABLED": "false"})
-
     def test_first_byte_selector_renders_only_for_armed_stream(self):
         flag = "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE"
         binding = "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"

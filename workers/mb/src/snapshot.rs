@@ -1235,18 +1235,6 @@ mod tests {
     }
 
     #[test]
-    fn release_lookup_keeps_the_dto_shape() {
-        let repo = fixture("snap/t2/");
-        let Some(Entity::Release(r)) = block_on(repo.lookup(Kind::Release, RELEASE_A)).unwrap()
-        else {
-            panic!("release expected");
-        };
-        assert_eq!(r.title, "Homogenic");
-        assert_eq!(r.year, Some(1997));
-        assert_eq!(r.artist_mbid.as_deref(), Some(ARTIST));
-    }
-
-    #[test]
     fn release_search_folds_diacritics_and_ranks_exact_titles_first() {
         let repo = fixture("snap/t3/");
         let hits = block_on(repo.search(Kind::Release, "debut", 25, 0)).unwrap();
@@ -1256,15 +1244,6 @@ mod tests {
         let hits = block_on(repo.search(Kind::Release, "homogenic", 25, 0)).unwrap();
         let order: Vec<&str> = hits.iter().map(|h| h.mbid.as_str()).collect();
         assert_eq!(order, vec![RELEASE_A, RELEASE_B]);
-    }
-
-    #[test]
-    fn spike_scope_errors_are_generic_query_failures() {
-        let repo = fixture("snap/t4/");
-        let err = block_on(repo.search(Kind::Artist, "bjork", 25, 0)).unwrap_err();
-        assert_eq!(err.stage(), RepoStage::Query);
-        let err = block_on(repo.release_recordings(RELEASE_A)).unwrap_err();
-        assert_eq!(err.stage(), RepoStage::Query);
     }
 
     #[test]

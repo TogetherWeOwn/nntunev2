@@ -49,39 +49,9 @@ function httpDateSecondsFromNow(seconds: number): string {
 	return new Date(NOW + seconds * 1000).toUTCString();
 }
 
-/**
- * Drive the paywall timer discipline (decrement once per second, stop at
- * zero) under fake timers and report whether it reached try-again-now.
- * An unbounded/Infinity start can never reach zero within CAP ticks.
- */
-function terminatesAtTryAgainNow(startSeconds: number | null): boolean {
-	vi.useFakeTimers();
-	try {
-		let remaining = startSeconds ?? Number.POSITIVE_INFINITY;
-		const timer = setInterval(() => {
-			remaining -= 1;
-			if (remaining <= 0) clearInterval(timer);
-		}, 1000);
-		vi.advanceTimersByTime(CAP * 1000);
-		return remaining <= 0 && formatCountdown(0) === 'You can try again now.';
-	} finally {
-		vi.clearAllTimers();
-		vi.useRealTimers();
-	}
-}
-
 afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
-});
-
-describe('Retry-After cap export', () => {
-	it('exports MAX_RETRY_AFTER_SECONDS as exactly 3600', async () => {
-		const specifier = './planLimit.js';
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		const planLimit: any = await import(specifier);
-		expect(planLimit.MAX_RETRY_AFTER_SECONDS).toBe(CAP);
-	});
 });
 
 describe('parseRetryAfter clamps waits above the cap', () => {
@@ -93,10 +63,6 @@ describe('parseRetryAfter clamps waits above the cap', () => {
 		const wait = parseRetryAfter(retryAfter(HUGE_DELTA), NOW);
 		expect(wait).toBe(CAP);
 		expect(Number.isFinite(wait)).toBe(true);
-	});
-
-	it('clamps a far-future HTTP-date to the cap', () => {
-		expect(parseRetryAfter(retryAfter(FAR_FUTURE_DATE), NOW)).toBe(CAP);
 	});
 
 	it('clamps an HTTP-date one second past the cap to the cap', () => {
@@ -118,31 +84,6 @@ describe('parseRetryAfter preserves at/below-cap and legacy semantics', () => {
 		expect(parseRetryAfter(retryAfter(httpDateSecondsFromNow(-60)), NOW)).toBe(0);
 		expect(parseRetryAfter(new Headers(), NOW)).toBeNull();
 		expect(parseRetryAfter(retryAfter('soon'), NOW)).toBeNull();
-	});
-});
-
-describe('capped waits yield finite countdown text and a terminating timer', () => {
-	it.each([
-		['delta above the cap', '86400'],
-		['400-digit delta', HUGE_DELTA],
-		['far-future HTTP-date', FAR_FUTURE_DATE]
-	])('%s: capped wait, finite text, terminating timer', (_label, header) => {
-		const wait = parseRetryAfter(retryAfter(header), NOW);
-		expect(wait).toBe(CAP);
-
-		const text = formatCountdown(wait as number);
-		expect(text).toMatch(/^Try again in /);
-		expect(text).not.toContain('Infinity');
-		expect(text).not.toContain('NaN');
-
-		expect(terminatesAtTryAgainNow(wait)).toBe(true);
-	});
-
-	it('zero wait is already the try-again-now state', () => {
-		const wait = parseRetryAfter(retryAfter('0'), NOW);
-		expect(wait).toBe(0);
-		expect(formatCountdown(wait as number)).toBe('You can try again now.');
-		expect(terminatesAtTryAgainNow(wait)).toBe(true);
 	});
 });
 

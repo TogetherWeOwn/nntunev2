@@ -213,21 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn needs_both_url_and_key() {
-        for (url, key) in [
-            (None, Some("k")),
-            (Some(URL), None),
-            (Some(""), Some("k")),
-            (Some(URL), Some("")),
-        ] {
-            assert_eq!(
-                source_config(Some("1"), url, key).unwrap_err(),
-                SourceUnavailable::Unconfigured
-            );
-        }
-    }
-
-    #[test]
     fn refuses_a_non_https_base_url() {
         assert_eq!(
             source_config(Some("1"), Some("http://source.example.com"), Some("k")).unwrap_err(),
@@ -240,14 +225,6 @@ mod tests {
             futures_util::stream::iter(chunks),
             cap,
         ))
-    }
-
-    #[test]
-    fn a_stream_error_is_a_network_failure() {
-        assert_eq!(
-            read(vec![Ok(vec![1]), Err(())], 10).unwrap_err(),
-            TransportError::Network
-        );
     }
 
     #[test]

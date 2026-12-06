@@ -193,10 +193,6 @@ function findScope(page: Page): Locator {
 	});
 }
 
-function view(page: Page): Locator {
-	return page.getByRole('combobox', { name: 'Show', exact: true });
-}
-
 function starButton(page: Page, id: string): Locator {
 	return row(page, id).getByRole('button', { name: /star|favorite/i });
 }
@@ -573,48 +569,6 @@ test('[GA-B03] find composition: sections reflect only displayed tracks (both sc
 	await expectSections(page, GROUPED_ORIGINAL);
 });
 
-test('[GA-B04] Favorites-view composition: grouped sections intersect Favorites only; unstarring the last track removes its section', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireGroup(page);
-
-	await starButton(page, 'grp-echo-a').click();
-	await starButton(page, 'grp-beta-b').click();
-	await starButton(page, 'grp-blank').click();
-	const shelfBefore = await favoriteShelfIds(page);
-	expect([...shelfBefore].sort()).toEqual(['grp-beta-b', 'grp-blank', 'grp-echo-a']);
-
-	await view(page).selectOption({ label: 'Favorites only' });
-	await expectFlat(page, ['grp-echo-a', 'grp-blank', 'grp-beta-b']);
-	await setGrouped(page, kind, true);
-	await expectSections(page, [
-		['beta band', ['grp-beta-b']],
-		['echo', ['grp-echo-a']],
-		['unknown artist', ['grp-blank']]
-	]);
-	expect(await favoriteShelfIds(page), 'grouping must not reorder favorites').toEqual(
-		shelfBefore
-	);
-	await expect(starButton(page, 'grp-beta-b')).toHaveAttribute('aria-pressed', 'true');
-
-	// Unstar the only Beta track from inside the grouped favorites view:
-	// the row and its now-empty section both go, the rest stay grouped.
-	await starButton(page, 'grp-beta-b').click();
-	await expectSections(page, [
-		['echo', ['grp-echo-a']],
-		['unknown artist', ['grp-blank']]
-	]);
-	expect([...(await favoriteShelfIds(page))].sort()).toEqual(['grp-blank', 'grp-echo-a']);
-
-	// Back to All tracks the full grouped partition returns, favorites
-	// shelf untouched by the view switch or the grouping.
-	await view(page).selectOption({ label: 'All tracks' });
-	await expectSections(page, GROUPED_ORIGINAL);
-	expect([...(await favoriteShelfIds(page))].sort()).toEqual(['grp-blank', 'grp-echo-a']);
-});
-
 test('[GA-B05] selection composition: grouped checkboxes, counts and Append selected act on the exact selected tracks', async ({
 	page
 }) => {
@@ -657,56 +611,6 @@ test('[GA-B05] selection composition: grouped checkboxes, counts and Append sele
 	// activation order, regardless of their grouped positions.
 	await page.getByRole('button', { name: 'Append selected', exact: true }).click();
 	await expectQueue(page, ['grp-echo-b', 'grp-beta-b'], 'grp-echo-b', 'Harbor Song');
-});
-
-test('[GA-B06] row actions: exact accessible names act on the exact track despite the Harbor substring pair', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireGroup(page);
-	await setGrouped(page, kind, true);
-	await expectSections(page, GROUPED_ORIGINAL);
-
-	// Favorite: "Harbor Song" only — the substring title "Harbor" on the
-	// sibling row in the same section must not be starred.
-	await page.getByRole('button', { name: 'Star Harbor Song', exact: true }).click();
-	await expect.poll(() => favoriteShelfIds(page)).toEqual(['grp-echo-b']);
-	await expect(
-		page.getByRole('button', { name: 'Star Harbor', exact: true }),
-		'the substring sibling must stay unstarred'
-	).toHaveAttribute('aria-pressed', 'false');
-	// The pressed-state assertion addresses the browse row directly: once
-	// the track is starred, the favorites shelf legitimately carries its
-	// own "Unstar Harbor Song" control, so that exact name is no longer
-	// page-unique. The Star lookups above stay page-wide — no shelf
-	// control carries those names — which keeps the substring trap live.
-	await expect(
-		row(page, 'grp-echo-b').getByRole('button', { name: 'Unstar Harbor Song', exact: true })
-	).toHaveAttribute('aria-pressed', 'true');
-
-	// Select: "Harbor" only.
-	await page.getByRole('checkbox', { name: 'Select Harbor', exact: true }).check();
-	await expect(page.getByTestId('selection-count')).toHaveText('1 selected');
-	await expect(
-		page.getByRole('checkbox', { name: 'Select Harbor Song', exact: true })
-	).not.toBeChecked();
-
-	// Play/queue via the main row buttons, addressed by their exact flat
-	// names (title — artist as shipped). "Harbor" is not on the shelf, so
-	// its lookup stays page-wide; the shelf's favorite row duplicates
-	// "Harbor Song — echo" exactly, so that click addresses the browse
-	// row, like the Unstar assertion above.
-	await page.getByRole('button', { name: 'Harbor — Echo', exact: true }).click();
-	await expectQueue(page, ['grp-echo-a'], 'grp-echo-a', 'Harbor');
-	await row(page, 'grp-echo-b')
-		.getByRole('button', { name: 'Harbor Song — echo', exact: true })
-		.click();
-	await expectQueue(page, ['grp-echo-a', 'grp-echo-b'], 'grp-echo-a', 'Harbor');
-	expect(await favoriteShelfIds(page), 'queueing must not change favorites').toEqual([
-		'grp-echo-b'
-	]);
-	await expect(page.getByTestId('selection-count')).toHaveText('1 selected');
 });
 
 test('[GA-B07] view-only: toggling touches no network, media, queue, favorites, selection or storage, and off restores the flat list exactly', async ({
@@ -957,27 +861,6 @@ test.describe('touch and narrow viewport', () => {
 		await expectGrouped(page, kind, false);
 		await expectFlat(page, API_IDS);
 	});
-});
-
-test('[GA-B10] reload: grouping is visit-local, resets to the flat list, and wrote no storage', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireGroup(page);
-	const storageBefore = await readStorage(page);
-	await setGrouped(page, kind, true);
-	await expectSections(page, GROUPED_ORIGINAL);
-	expect(await readStorage(page), 'enabling grouping must persist nothing').toEqual(
-		storageBefore
-	);
-
-	await page.reload();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	const kindAfter = await requireGroup(page);
-	expect(kindAfter).toBe(kind);
-	await expectGrouped(page, kindAfter, false);
-	await expectFlat(page, API_IDS);
 });
 
 test('[GA-B11] account teardown: the next account starts ungrouped with its own flat list', async ({

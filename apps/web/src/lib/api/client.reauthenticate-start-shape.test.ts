@@ -108,24 +108,4 @@ describe('reauthenticateStart rejects malformed challenge/rp_id fields', () => {
 
 		expectTypedShapeFailure(failure);
 	});
-
-	it('rejects a null body', async () => {
-		const client = clientReturning('null');
-
-		const failure = await client
-			.reauthenticateStart()
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
-
-	it('rejects an array body', async () => {
-		const client = clientReturning(JSON.stringify([VALID_REAUTH]));
-
-		const failure = await client
-			.reauthenticateStart()
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
 });

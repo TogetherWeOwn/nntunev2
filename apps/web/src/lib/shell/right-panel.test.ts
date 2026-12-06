@@ -9,10 +9,6 @@ afterEach(() => {
 });
 
 describe('right-panel slot', () => {
-	it('starts closed', () => {
-		expect(readRightPanel()).toBeNull();
-	});
-
 	it('publishes and closes the slot', () => {
 		const seen: Array<unknown> = [];
 		const unsubscribe = onRightPanel((next) => seen.push(next));

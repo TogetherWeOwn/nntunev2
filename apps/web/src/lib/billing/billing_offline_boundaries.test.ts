@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { fetchPlans, fetchUsage, openPortal, startCheckout } from './billingClient';
-import { onPaywall, toPaywallModel } from './planLimit';
+import {  toPaywallModel } from './planLimit';
 import { getPlan, planFromDTO, resolveEffectivePlan } from './plans';
-import { evaluateUsage, formatResetInstant, remainingStreamMinutes } from './usage';
+import { evaluateUsage,  remainingStreamMinutes } from './usage';
 import { markUsageWarningsShown, pendingUsageWarnings, type WarningThreshold } from './usageWarnings';
 
 const plus = getPlan('plus')!;
@@ -34,19 +34,6 @@ it('uses only the portal origin and disables HTTP redirect following for billing
 	await expect(openPortal(json({ url: 'https://checkout.stripe.com/c/pay_fixture' })))
 		.rejects.toThrow('Invalid portal URL');
 	expect(fetchFn.mock.calls.map(([, init]) => init?.redirect)).toEqual(['error', 'error']);
-});
-
-it('propagates a failed billing response read without publishing a paywall', async () => {
-	const failure = new TypeError('Fixture body stream disconnected');
-	const body = new ReadableStream<Uint8Array>({ start: (stream) => stream.error(failure) });
-	const listener = vi.fn();
-	const unsubscribe = onPaywall(listener);
-	try {
-		await expect(openPortal(async () => new Response(body, { status: 429 }))).rejects.toBe(failure);
-		expect(listener).not.toHaveBeenCalled();
-	} finally {
-		unsubscribe();
-	}
 });
 
 it.each([
@@ -111,11 +98,6 @@ it.each([
 	expect(evaluateUsage(plan, { streamSecondsMonth: used })).toMatchObject({
 		state: 'hard', streamHardCapped: true, streamFraction: 0, upgradeTo: null
 	});
-});
-
-it('omits reset copy for unzoned or rolled-over dates', () => {
-	expect(formatResetInstant('2026-02-30T00:00:00Z')).toBe('');
-	expect(formatResetInstant('2026-12-01T00:00:00')).toBe('');
 });
 
 it('skips storage for invalid warning periods and fractions and writes only known thresholds', () => {

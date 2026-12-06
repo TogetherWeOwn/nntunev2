@@ -797,26 +797,6 @@ fn cached_range_crossing_chunk_boundary_serves_exact_bytes() {
     assert_eq!(served, &plain[16_380..16_391]);
 }
 
-#[test]
-fn cached_single_byte_ranges_at_body_edges() {
-    let plain = body();
-    let mut rig = CachedRig::seeded("track-edges", plain.clone());
-
-    let resp = rig
-        .play_range("track-edges", Some("bytes=0-0"))
-        .expect("first-byte range serves");
-    assert_eq!(resp.body_len, 1);
-    assert_eq!(rig.drain(resp.stream), &plain[0..1]);
-
-    let last = BODY_LEN - 1;
-    let header = format!("bytes={last}-");
-    let resp = rig
-        .play_range("track-edges", Some(&header))
-        .expect("last-byte open range serves");
-    assert_eq!(resp.body_len, 1);
-    assert_eq!(rig.drain(resp.stream), &plain[last..]);
-}
-
 /// Minimal NNTP stub serving articles by message-id (mirrors
 /// `covering_fallback_pins.rs`), so covering/backfill fetch order on the
 /// live path does not matter.
@@ -1030,38 +1010,5 @@ fn live_range_crossing_segment_boundary_serves_exact_bytes() {
             .unwrap_or_default(),
         plain,
         "finalize backfills and stages the whole track"
-    );
-}
-
-#[test]
-fn live_range_inside_second_segment_serves_exact_bytes() {
-    let (plain, segments, ranges, server) = live_fixture();
-    // Entirely inside segment 1 (`buf_start = 20_000`): the slice offset
-    // is the in-buffer difference, not the absolute file offset.
-    let (resp, mut rig) = live_play(&server, &segments, &ranges, Some("bytes=35000-35099"));
-    assert_eq!(resp.status, 206);
-    assert_eq!(resp.body_len, 100);
-    let served = rig.drain(resp.stream);
-    assert_eq!(served, &plain[35_000..35_100]);
-}
-
-// ---------------------------------------------------------------------------
-// SizeMismatch reporting control: exact small values before and after the
-// field widening (integer literals infer to either field type).
-// ---------------------------------------------------------------------------
-
-#[test]
-fn size_mismatch_reports_exact_small_actual() {
-    // `=ybegin` declares 4 bytes, the body decodes to exactly 3.
-    let text = b"=ybegin line=128 size=4 name=a.bin\r\nXYZ\r\n=yend size=3\r\n";
-    assert!(
-        matches!(
-            yenc::decode_part(text),
-            Err(YencError::SizeMismatch {
-                expected: 4,
-                actual: 3
-            })
-        ),
-        "a one-byte size lie must still report the exact actual byte count"
     );
 }

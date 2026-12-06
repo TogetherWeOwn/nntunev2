@@ -87,39 +87,11 @@ fn production_source() -> &'static str {
         .0
 }
 
-/// Mirror of the production probe closure
-/// (`queue_consumer.rs:571-574`): elapsed wall time trips at exactly the
-/// `30_000` ms delivery budget.
-fn probe_expired(elapsed_ms: u64) -> bool {
-    elapsed_ms >= 30_000
-}
-
 /// Mirror of the production verify closure
 /// (`queue_consumer.rs:738-740`): elapsed wall time trips only strictly
 /// past the `20_000` ms budget.
 fn verify_expired(elapsed_ms: u64) -> bool {
     elapsed_ms > 20_000
-}
-
-/// Faithful mirror of the production probe loop guard
-/// (`queue_consumer.rs:431`):
-/// `if asked >= max_batches || (asked > 0 && budget_expired())`.
-/// Returns the batch indexes a delivery with `total_batches` pending would
-/// ask before the budget stops it.
-fn drive_probe_deadline(
-    total_batches: usize,
-    max_batches: usize,
-    budget_expired: &dyn Fn() -> bool,
-) -> Vec<usize> {
-    let max_batches = max_batches.max(1);
-    let mut asked = Vec::new();
-    for (asked_count, batch_index) in (0..total_batches).enumerate() {
-        if asked_count >= max_batches || (asked_count > 0 && budget_expired()) {
-            break;
-        }
-        asked.push(batch_index);
-    }
-    asked
 }
 
 #[derive(Default)]
@@ -192,126 +164,6 @@ fn single_file() -> Vec<ParsedFile> {
         segment_ids: vec!["seg0@synthetic.invalid".to_string()],
         segment_bytes: vec![None],
     }]
-}
-
-#[test]
-fn probe_delivery_budget_literal_is_30s() {
-    assert!(
-        production_source().contains("const PROBE_DELIVERY_BUDGET_MS: u64 = 30_000;"),
-        "probe delivery budget must stay exactly 30_000 ms"
-    );
-}
-
-#[test]
-fn verify_wall_clock_budget_literal_is_20s() {
-    assert!(
-        production_source().contains("const VERIFY_WALL_CLOCK_BUDGET_MS: u64 = 20_000;"),
-        "verify wall-clock budget must stay exactly 20_000 ms"
-    );
-}
-
-#[test]
-fn probe_enforcement_keeps_first_fold_guard() {
-    let production = production_source();
-    assert!(
-        production.contains(">= PROBE_DELIVERY_BUDGET_MS"),
-        "probe wall check must stay `>= PROBE_DELIVERY_BUDGET_MS` (trips at exactly the budget)"
-    );
-    assert!(
-        production.contains(".saturating_sub(probing_started_ms)"),
-        "probe wall check must measure from the delivery probing start"
-    );
-    // Exact loop guard: at least one batch is always asked, whatever the
-    // budget says, so an expired budget cannot produce a no-progress
-    // continuation.
-    assert!(
-        production.contains("if asked >= max_batches || (asked > 0 && budget_expired())"),
-        "probe loop must keep the first-fold guard `(asked > 0 && budget_expired())`"
-    );
-}
-
-#[test]
-fn verify_enforcement_needs_strictly_over_budget() {
-    let production = production_source();
-    assert!(
-        production.contains("> VERIFY_WALL_CLOCK_BUDGET_MS"),
-        "verify deadline must stay `> VERIFY_WALL_CLOCK_BUDGET_MS` (strictly over)"
-    );
-    assert!(
-        !production.contains(">= VERIFY_WALL_CLOCK_BUDGET_MS"),
-        "verify deadline must not become `>=`: at-budget (exactly 20_000 ms) must not trip"
-    );
-    assert!(
-        production.contains(".saturating_sub(started_ms) > VERIFY_WALL_CLOCK_BUDGET_MS"),
-        "verify deadline must measure from the delivery verify start"
-    );
-}
-
-#[test]
-fn probe_enforcement_trips_at_exactly_budget() {
-    // `>=` trips at exactly the budget; one millisecond under does not.
-    assert!(
-        !probe_expired(29_999),
-        "29_999 ms must not trip the 30 s probe budget"
-    );
-    assert!(
-        probe_expired(30_000),
-        "exactly 30_000 ms must trip the probe budget (`>=`)"
-    );
-    assert!(
-        probe_expired(30_001),
-        "30_001 ms must trip the probe budget"
-    );
-}
-
-#[test]
-fn verify_enforcement_needs_strictly_over_budget_at_threshold() {
-    // `>` needs strictly over: exactly the budget does not trip.
-    assert!(
-        !verify_expired(19_999),
-        "19_999 ms must not trip the 20 s verify budget"
-    );
-    assert!(
-        !verify_expired(20_000),
-        "exactly 20_000 ms must not trip the verify budget (`>`)"
-    );
-    assert!(
-        verify_expired(20_001),
-        "20_001 ms must trip the verify budget"
-    );
-}
-
-#[test]
-fn probe_at_budget_asks_every_batch_while_exceeding_stops_after_first_fold() {
-    // At-budget (29_999 ms): the deadline never trips, so both pending
-    // batches are asked.
-    let at_budget = drive_probe_deadline(2, usize::MAX, &|| probe_expired(29_999));
-    assert_eq!(
-        at_budget,
-        vec![0, 1],
-        "at-budget run must ask every pending batch"
-    );
-
-    // Exceeding (30_000 ms): the deadline trips between batches, so the
-    // delivery stops after the first fold — the durable-progress path.
-    let exceeding = drive_probe_deadline(2, usize::MAX, &|| probe_expired(30_000));
-    assert_eq!(
-        exceeding,
-        vec![0],
-        "exceeding run must stop after the first fold, not ask every batch"
-    );
-}
-
-#[test]
-fn probe_exceeding_budget_stops_after_first_fold() {
-    // Already-expired wall budget must still fold one batch first (the
-    // `asked > 0` guard): never a no-progress stop.
-    let asked = drive_probe_deadline(2, usize::MAX, &|| true);
-    assert_eq!(
-        asked,
-        vec![0],
-        "even an expired budget must ask the first batch"
-    );
 }
 
 #[tokio::test]

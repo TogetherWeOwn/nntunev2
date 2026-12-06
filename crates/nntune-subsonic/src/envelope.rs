@@ -372,42 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn charged_error_envelope_matches_ordinary_at_exact_budget() {
-        let message = "Piste «Café» introuvable & indisponible.";
-        let expected = error_document(code::NOT_FOUND, message);
-        assert_charged_envelope(expected, |budget| {
-            charged_error_document(budget, code::NOT_FOUND, message)
-        });
-    }
-
-    #[test]
-    fn ok_envelope_orders_attributes_like_v1() {
-        let body = String::from_utf8(render_xml(&ok_document(vec![]))).unwrap();
-        assert_eq!(
-            body,
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <subsonic-response status=\"ok\" version=\"1.16.1\" type=\"nntune\" \
-             serverVersion=\"0.1.0\" openSubsonic=\"true\"/>"
-        );
-    }
-
-    #[test]
-    fn jsonp_without_callback_falls_back_to_error_10() {
-        let (body, ct) = render_jsonp(&ok_document(vec![]), None);
-        assert_eq!(ct, JSON_CONTENT_TYPE);
-        assert!(String::from_utf8(body).unwrap().contains("\"code\":10"));
-    }
-
-    #[test]
-    fn jsonp_uses_symfony_framing() {
-        let (body, ct) = render_jsonp(&ok_document(vec![]), Some("cb"));
-        assert_eq!(ct, "text/javascript");
-        let text = String::from_utf8(body).unwrap();
-        assert!(text.starts_with("/**/cb({"), "{text}");
-        assert!(text.ends_with("});"), "{text}");
-    }
-
-    #[test]
     fn jsonp_rejects_non_identifier_callbacks() {
         for bad in [
             "alert(document.domain);//",

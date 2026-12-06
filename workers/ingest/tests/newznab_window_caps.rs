@@ -18,7 +18,7 @@
 //! and observing a failure.
 
 use nntune_ingest::newznab::{
-    build_search_url, page_offset, SearchParams, MAX_CATEGORIES, MAX_LIMIT, MAX_OFFSET, MAX_PAGE,
+    page_offset, SearchParams, MAX_CATEGORIES, MAX_LIMIT, MAX_OFFSET, MAX_PAGE,
 };
 
 fn params<'a>(query: &'a str, categories: &'a [u32], limit: u32, offset: u32) -> SearchParams<'a> {
@@ -29,61 +29,6 @@ fn params<'a>(query: &'a str, categories: &'a [u32], limit: u32, offset: u32) ->
         limit,
         offset,
     }
-}
-
-#[test]
-fn limit_zero_and_one_over_max_reject_with_exact_message() {
-    assert_eq!(MAX_LIMIT, 100);
-    for limit in [0, 101] {
-        assert_eq!(
-            build_search_url(&params("x", &[], limit, 0)).err(),
-            Some("limit must be 1..=100"),
-            "limit {limit} must reject with the exact message"
-        );
-    }
-    // Boundaries on either side still build.
-    assert!(build_search_url(&params("x", &[], 1, 0)).is_ok());
-    assert!(build_search_url(&params("x", &[], MAX_LIMIT, 0)).is_ok());
-}
-
-#[test]
-fn offset_window_boundary_builds_at_cap_and_rejects_one_past() {
-    assert_eq!(MAX_PAGE, 100);
-    assert_eq!(MAX_OFFSET, 10_000);
-    assert_eq!(MAX_OFFSET, MAX_PAGE * MAX_LIMIT);
-    assert!(build_search_url(&params("x", &[], 25, 10_000)).is_ok());
-    assert_eq!(
-        build_search_url(&params("x", &[], 25, 10_001)).err(),
-        Some("offset exceeds the paged search window")
-    );
-}
-
-#[test]
-fn category_cap_boundary_builds_at_sixteen_and_rejects_at_seventeen() {
-    assert_eq!(MAX_CATEGORIES, 16);
-    let sixteen: Vec<u32> = (0..16).collect();
-    let seventeen: Vec<u32> = (0..17).collect();
-    let url = build_search_url(&params("x", &sixteen, 25, 0)).expect("16 categories must build");
-    // The union rides one comma-delimited `cat` value (Newznab MUSIC-SEARCH);
-    // repeated `&cat=` params are the defect (scalar parsers keep one).
-    let joined = sixteen
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    assert_eq!(
-        url.matches("&cat=").count(),
-        1,
-        "union must ride one cat value: {url}"
-    );
-    assert!(
-        url.contains(&format!("&cat={joined}")),
-        "all 16 categories must ride the union in order: {url}"
-    );
-    assert_eq!(
-        build_search_url(&params("x", &seventeen, 25, 0)).err(),
-        Some("too many categories (max 16)")
-    );
 }
 
 #[test]

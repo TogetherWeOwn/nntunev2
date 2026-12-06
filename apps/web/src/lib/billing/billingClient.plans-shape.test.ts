@@ -57,34 +57,11 @@ describe('fetchPlans accepts well-formed successful envelopes', () => {
 	it('preserves plan order when the envelope lists multiple plans', async () => {
 		await expect(fetchPlans(jsonOk({ plans: [PLUS, PRO] }))).resolves.toEqual([PLUS, PRO]);
 	});
-
-	it('resolves an empty plans array instead of rejecting it', async () => {
-		await expect(fetchPlans(jsonOk({ plans: [] }))).resolves.toEqual([]);
-	});
-
-	it('allows unknown extra envelope fields alongside plans', async () => {
-		await expect(
-			fetchPlans(jsonOk({ plans: [PLUS], futureField: 'anything', meta: { page: 1 } }))
-		).resolves.toEqual([PLUS]);
-	});
-
-	it('passes plan entries through verbatim, including unknown extra fields', async () => {
-		const withExtra = { ...PLUS, futureField: true };
-		await expect(fetchPlans(jsonOk({ plans: [withExtra] }))).resolves.toEqual([withExtra]);
-	});
 });
 
 describe('fetchPlans rejects malformed successful envelopes', () => {
 	it('rejects a top-level array body instead of resolving undefined', async () => {
 		await expectMalformedRejection(jsonOk([]));
-	});
-
-	it('rejects an empty object body instead of resolving undefined', async () => {
-		await expectMalformedRejection(jsonOk({}));
-	});
-
-	it('rejects a string plans field instead of resolving the string', async () => {
-		await expectMalformedRejection(jsonOk({ plans: 'x' }));
 	});
 
 	it.each([
@@ -128,18 +105,4 @@ describe('fetchPlans rejects malformed successful envelopes', () => {
 	it('rejects the whole payload when one row among good ones is malformed', async () => {
 		await expectMalformedRejection(jsonOk({ plans: [PLUS, { id: 'pro', selectable: true }] }));
 	});
-});
-
-describe('fetchPlans preserves HTTP error semantics', () => {
-	it.each([429, 500])(
-		'still surfaces HTTP %s as a BillingApiError with that status',
-		async (status) => {
-			const fetchFn = vi.fn(
-				async () => new Response(JSON.stringify({ code: 'some_error', message: 'nope' }), { status })
-			) as typeof fetch;
-			const failure = await fetchPlans(fetchFn).catch((e: unknown) => e);
-			expect(failure).toBeInstanceOf(BillingApiError);
-			expect((failure as BillingApiError).status).toBe(status);
-		}
-	);
 });

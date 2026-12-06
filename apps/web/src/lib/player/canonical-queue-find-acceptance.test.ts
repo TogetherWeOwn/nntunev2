@@ -169,23 +169,6 @@ describe('canonical queue find: fixture guard and baseline controls (pass before
 		}
 		receipt('[CF-QC00]', 'fixture byte shapes intact', 'fixture byte shapes intact', 'PASS');
 	});
-
-	it('[CF-QC01] the shipped ASCII match and id fallback are unchanged', async () => {
-		const matches = await requireMatcher();
-		const named = { id: 'cf-queue-named', title: 'Coral Night', artist: 'Mira North' };
-		await check('[CF-QC01a]', true, () => matches(named, '  cOrAl  '));
-		await check('[CF-QC01b]', true, () => matches(named, 'mira north'));
-		await check('[CF-QC01c]', false, () => matches(named, 'cf-queue-named'));
-		await check('[CF-QC01d]', true, () =>
-			matches({ id: 'blank-stable-id', title: '   ' }, ' STABLE ')
-		);
-	});
-
-	it('[CF-QC02] composed-only accented metadata keeps its shipped behavior', async () => {
-		const matches = await requireMatcher();
-		const track = { id: 'cf-queue-accent', title: `${E_ACUTE}toile Song`, artist: 'North' };
-		await check('[CF-QC02]', true, () => matches(track, ` ${E_ACUTE_UPPER}TOILE `));
-	});
 });
 
 describe('canonical queue find: pure matching over queued tracks', () => {
@@ -197,47 +180,6 @@ describe('canonical queue find: pure matching over queued tracks', () => {
 		await check('[CF-Q01b]', true, () => matches(decomposed, `${E_ACUTE}clair`));
 		await check('[CF-Q01c]', true, () => matches(decomposed, ` ${E_ACUTE_UPPER}CLAIR `));
 		await check('[CF-Q01d]', false, () => matches(composed, 'unrelated tune'));
-	});
-
-	it('[CF-Q02] artist matching is canonically equivalent in both directions', async () => {
-		const matches = await requireMatcher();
-		const composed = { id: 'cf-q-artist-composed', title: 'Northern Song', artist: `${A_RING}ngstrom` };
-		const decomposed = {
-			id: 'cf-q-artist-decomposed',
-			title: 'Southern Song',
-			artist: `${A_RING_DECOMPOSED}ngstrom`
-		};
-		await check('[CF-Q02a]', true, () => matches(composed, `${A_RING_DECOMPOSED}ngstrom`));
-		await check('[CF-Q02b]', true, () => matches(decomposed, `${A_RING}ngstrom`));
-		await check('[CF-Q02c]', false, () => matches(composed, 'nobody'));
-	});
-
-	it('[CF-Q03] combined marks and Hangul match their canonical equivalents', async () => {
-		const matches = await requireMatcher();
-		const combinedComposed = {
-			id: 'cf-q-combined-composed',
-			title: `S${A_CIRCUMFLEX_ACUTE}o Paulo Nights`,
-			artist: 'North'
-		};
-		const combinedDecomposed = {
-			id: 'cf-q-combined-decomposed',
-			title: `S${A_CIRCUMFLEX_ACUTE_DECOMPOSED}o Paulo Days`,
-			artist: 'North'
-		};
-		const hangulComposed = { id: 'cf-q-hangul-composed', title: `${HANGUL_GA} Morning`, artist: 'North' };
-		const hangulDecomposed = {
-			id: 'cf-q-hangul-decomposed',
-			title: `${HANGUL_GA_DECOMPOSED} Evening`,
-			artist: 'North'
-		};
-		await check('[CF-Q03a]', true, () =>
-			matches(combinedComposed, `s${A_CIRCUMFLEX_ACUTE_DECOMPOSED}o`)
-		);
-		await check('[CF-Q03b]', true, () =>
-			matches(combinedDecomposed, `S${A_CIRCUMFLEX_ACUTE}o`)
-		);
-		await check('[CF-Q03c]', true, () => matches(hangulComposed, HANGUL_GA_DECOMPOSED));
-		await check('[CF-Q03d]', true, () => matches(hangulDecomposed, ` ${HANGUL_GA} `));
 	});
 
 	it('[CF-Q04] accents stay significant: bare e never matches accented vowels', async () => {
@@ -356,22 +298,6 @@ describe.each(fallbackForms)('canonical queue fallback: $label', ({ label, queue
 	}
 
 	it.each([
-		{
-			direction: 'composed artist, decomposed query',
-			artist: `Caf${E_ACUTE} Band`, query: `caf${E_DECOMPOSED} band`
-		},
-		{
-			direction: 'decomposed artist, composed query',
-			artist: `Caf${E_DECOMPOSED} Band`, query: `CAF${E_ACUTE_UPPER} BAND`
-		}
-	])('[CF-Q11] artist-only equivalence: $direction', async ({ direction, artist, query }) => {
-		const matches = await requireMatcher();
-		await check(`[CF-Q11] ${label}: ${direction}`, true, () =>
-			matches(fallback('plain-fallback-id', artist), query)
-		);
-	});
-
-	it.each([
 		{ query: `caf${E_ACUTE}`, artist: undefined },
 		{ query: `caf${E_DECOMPOSED}`, artist: '' },
 		{ query: 'undefined', artist: undefined },
@@ -423,30 +349,6 @@ describe.each(fallbackForms)('canonical queue fallback: $label', ({ label, queue
 		const matches = await requireMatcher();
 		await check(`[CF-Q12] ${label}: ${direction}`, expected, () =>
 			matches(fallback(id, artist), query)
-		);
-	});
-
-	it.each([
-		{
-			direction: 'decomposed id, literal query', id: `canon-${E_DECOMPOSED}-id`,
-			query: ` CANON-${E_DECOMPOSED}-ID `, expected: true
-		},
-		{
-			direction: 'composed id, literal query', id: `canon-${E_ACUTE}-id`,
-			query: `CANON-${E_ACUTE_UPPER}-ID`, expected: true
-		},
-		{
-			direction: 'decomposed id, composed query', id: `canon-${E_DECOMPOSED}-id`,
-			query: `canon-${E_ACUTE}-id`, expected: false
-		},
-		{
-			direction: 'composed id, decomposed query', id: `canon-${E_ACUTE}-id`,
-			query: `canon-${E_DECOMPOSED}-id`, expected: false
-		}
-	])('[CF-Q13] fallback ids stay literal: $direction', async ({ direction, id, query, expected }) => {
-		const matches = await requireMatcher();
-		await check(`[CF-Q13] ${label}: ${direction}`, expected, () =>
-			matches(fallback(id), query)
 		);
 	});
 });

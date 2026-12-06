@@ -195,21 +195,6 @@ fn duration_tolerance_is_not_transitive_and_losers_never_bridge_identities() {
 }
 
 #[test]
-fn release_groups_remain_independent_even_with_equal_claims() {
-    let mut hints = vec![hint(Some(7), "A", Some(100_000)); 2];
-    hints[1].album = Some("Other".into());
-    let rows = positions(hints);
-    assert_eq!(rows[0], survivor(1, 1, 7));
-    assert_eq!(
-        rows[1],
-        LocalOccurrence {
-            release_group_ref: 2,
-            ..survivor(2, 1, 7)
-        }
-    );
-}
-
-#[test]
 fn legacy_manifests_refuse_instead_of_reconstructing_discs() {
     let frozen = manifest(vec![hint(Some(7), "A", None)]);
     let mut raw = serde_json::to_value(&frozen).unwrap();

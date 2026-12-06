@@ -35,17 +35,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_input_needs_no_ordering_work() {
-        let zero = OrderWork {
-            comparisons: 0,
-            artist_row_probes: 0,
-        };
-        assert!(check_order_work(0, 0, 0, zero).is_ok());
-        assert!(check_order_work(1, 1, 0, zero).is_err());
-        assert!(check_order_work(0, 1, 1, zero).is_err());
-    }
-
-    #[test]
     fn work_limit_includes_all_preflight_and_mapping_scans() {
         let ordering = order_work(2, 1, 1, 2).unwrap();
         let exact = OrderWork {

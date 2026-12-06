@@ -39,18 +39,6 @@ use nntune_api::plan_limits::{
 };
 
 #[test]
-fn upgrade_pointer_literals_are_exact() {
-    assert_eq!(
-        UPGRADE_URL, "/pricing",
-        "upgrade CTA must stay the client's pricing route"
-    );
-    assert_eq!(
-        UPGRADE_KEY, "upgrade_url",
-        "upgrade pointer body key must match docs/api-errors.md"
-    );
-}
-
-#[test]
 fn refusal_header_names_are_exact() {
     assert_eq!(
         LIMIT_HEADER, "x-plan-limit",

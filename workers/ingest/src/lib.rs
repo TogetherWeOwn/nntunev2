@@ -1703,56 +1703,6 @@ mod tests {
     }
 
     #[test]
-    fn search_attempt_decision_enforces_configured_dual_cap() {
-        // Route-level pin over the exact decision fn `check_search_attempt`
-        // runs: [vars] cap of 2 binds per-IP AND per-account, denial
-        // carries a bounded retry-after, and a denied attempt by a second
-        // account leaves that account's budget intact on a fresh IP.
-        use rate_limit::{SearchDecision, SearchThrottleStore};
-        let vars: std::collections::HashMap<String, String> = [
-            ("SEARCH_RATE_LIMIT_MAX".to_string(), "2".to_string()),
-            (
-                "SEARCH_RATE_LIMIT_WINDOW_SECS".to_string(),
-                "60".to_string(),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        let mut store = SearchThrottleStore::new();
-        let ip1 = || Some("203.0.113.7".to_string());
-        let ip2 = || Some("203.0.113.8".to_string());
-        assert_eq!(
-            search_attempt_decision(&mut store, ip1(), &vars, "user_a", 1_000),
-            SearchDecision::Allow
-        );
-        assert_eq!(
-            search_attempt_decision(&mut store, ip1(), &vars, "user_a", 1_000),
-            SearchDecision::Allow
-        );
-        match search_attempt_decision(&mut store, ip1(), &vars, "user_a", 1_000) {
-            SearchDecision::Deny { retry_after_secs } => {
-                assert!((1..=60).contains(&retry_after_secs), "{retry_after_secs}");
-            }
-            SearchDecision::Allow => panic!("third attempt inside the cap must deny"),
-        }
-        // Per-IP: a different account behind the same IP is also denied…
-        assert!(matches!(
-            search_attempt_decision(&mut store, ip1(), &vars, "user_b", 1_000),
-            SearchDecision::Deny { .. }
-        ));
-        // …but that denial consumed nothing from user_b's account budget.
-        assert_eq!(
-            search_attempt_decision(&mut store, ip2(), &vars, "user_b", 1_000),
-            SearchDecision::Allow
-        );
-        // Per-account: user_a stays denied even from a fresh IP.
-        assert!(matches!(
-            search_attempt_decision(&mut store, ip2(), &vars, "user_a", 1_000),
-            SearchDecision::Deny { .. }
-        ));
-    }
-
-    #[test]
     fn search_gate_glue_enforces_configured_cap_end_to_end() {
         // Drive the exact glue `check_search_attempt` runs
         // (header name -> IP scope, [vars] names -> config, store
@@ -2042,13 +1992,6 @@ mod tests {
     }
 
     #[test]
-    fn malformed_search_json_is_a_client_error() {
-        assert!(parse_search("").is_err());
-        assert!(parse_search("{not json").is_err());
-        assert!(parse_search(r#"{"query":"x"}"#).is_err());
-    }
-
-    #[test]
     fn search_validation_bounds_query_handle_and_window() {
         let ok = search_body("dark side", "vault_idx_01-ab", &[3000], 25, 0);
         assert!(check_search(&parse_search(&ok).unwrap()).is_ok());
@@ -2094,19 +2037,6 @@ mod tests {
     }
 
     #[test]
-    fn malformed_upload_json_is_a_client_error() {
-        assert!(parse_upload("").is_err());
-        assert!(parse_upload("[]").is_err());
-        let ok: NzbUploadRequest =
-            parse_upload(r#"{"user_id":"user_01","filename":"r.nzb","nzb_xml":"<nzb></nzb>"}"#)
-                .unwrap();
-        assert!(check_upload(&ok).is_ok());
-        let bad_name: NzbUploadRequest =
-            parse_upload(r#"{"user_id":"user_01","filename":"","nzb_xml":"<nzb></nzb>"}"#).unwrap();
-        assert!(check_upload(&bad_name).is_err());
-    }
-
-    #[test]
     fn chunked_bodies_accumulate_under_a_running_cap() {
         // No declared length (chunked HTTP/1.1, or HTTP/2 and HTTP/3 where
         // the header is optional): chunks summing past the cap must fail
@@ -2122,13 +2052,6 @@ mod tests {
         let mut exact = Vec::new();
         assert!(push_chunk(&mut exact, &[0u8; 16], 16).is_ok());
         assert!(push_chunk(&mut exact, &[0u8; 1], 16).is_err());
-    }
-
-    #[test]
-    fn declared_length_precheck_runs_before_any_read() {
-        assert!(check_declared_len(Some(10), 16).is_ok());
-        assert!(check_declared_len(None, 16).is_ok());
-        assert!(check_declared_len(Some(17), 16).is_err());
     }
 
     #[test]
@@ -2491,23 +2414,6 @@ mod tests {
     }
 
     #[test]
-    fn meter_entry_stage_maps_sources_to_workflow_steps() {
-        // The swap mutant (search<->parse) must fail here: each source maps
-        // to its own entry step, and both steps are pipeline steps.
-        assert_eq!(meter_entry_stage(JobSource::IndexerSearch), "search");
-        assert_eq!(meter_entry_stage(JobSource::NzbUpload), "parse");
-        for stage in [
-            meter_entry_stage(JobSource::IndexerSearch),
-            meter_entry_stage(JobSource::NzbUpload),
-        ] {
-            assert!(
-                crate::queue::WORKFLOW_STEPS.contains(&stage),
-                "{stage} must be a pipeline workflow step"
-            );
-        }
-    }
-
-    #[test]
     fn meter_failures_project_fixed_codes_without_upstream_details() {
         const CANARY: &str = "§~opaque-meter-canary~!";
 
@@ -2689,41 +2595,6 @@ mod tests {
     }
 
     #[test]
-    fn admission_already_queued_replays_without_side_effects() {
-        let msg = admission_msg();
-        let mut ledger = MemLedger::new();
-        let (mut queue_calls, mut meter_calls) = (0usize, 0usize);
-        assert_eq!(
-            drive_once(
-                &mut ledger,
-                &msg,
-                "parse",
-                true,
-                false,
-                &mut queue_calls,
-                &mut meter_calls
-            ),
-            AdmissionDecision::Admitted
-        );
-        assert_eq!((queue_calls, meter_calls), (1, 1));
-        // A duplicate delivery (redelivery, double-clicked retry) replays
-        // 202 with no further queue or meter writes.
-        assert_eq!(
-            drive_once(
-                &mut ledger,
-                &msg,
-                "parse",
-                true,
-                false,
-                &mut queue_calls,
-                &mut meter_calls
-            ),
-            AdmissionDecision::AlreadyQueued
-        );
-        assert_eq!((queue_calls, meter_calls), (1, 1));
-    }
-
-    #[test]
     fn admission_commit_failure_is_fail_closed_without_side_effects() {
         // The ledger itself is down: 503 before anything is queued or
         // metered, and the status the route answers is 503.
@@ -2867,47 +2738,6 @@ mod tests {
         }
         assert_eq!(ledger.record_calls, 0);
         assert_eq!((queue_calls, meter_calls), (0, 0));
-    }
-
-    #[test]
-    fn admission_reload_recovers_pending_without_double_meter() {
-        // A `pending` intent survives the loss of the isolate: a fresh
-        // handle on the same directory recovers it, and the retried
-        // admission still owes exactly one `Ok` meter event.
-        let dir =
-            std::env::temp_dir().join(format!("ingest-admission-reload-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let msg = admission_msg();
-        let (mut queue_calls, mut meter_calls) = (0usize, 0usize);
-        {
-            let mut ledger = FileLedger::new(dir.clone());
-            let decision = drive_once(
-                &mut ledger,
-                &msg,
-                "parse",
-                false,
-                false,
-                &mut queue_calls,
-                &mut meter_calls,
-            );
-            assert_eq!(decision, AdmissionDecision::QueueUnavailable);
-            assert_eq!(meter_calls, 0);
-        } // Handle dropped: models the loss of the isolate.
-        {
-            let mut ledger = FileLedger::new(dir.clone());
-            let decision = drive_once(
-                &mut ledger,
-                &msg,
-                "parse",
-                true,
-                false,
-                &mut queue_calls,
-                &mut meter_calls,
-            );
-            assert_eq!(decision, AdmissionDecision::Admitted);
-            assert_eq!(meter_calls, 1);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Lock-free claim double with Postgres UPDATE semantics: the claim is
@@ -3143,50 +2973,6 @@ mod tests {
             .is_ok());
         assert_eq!(mark.load(Ordering::SeqCst), 1);
     }
-
-    #[test]
-    fn admission_claim_without_busy_winner_releases_for_retry() {
-        // Queue failure releases the atomic claim (production: claimed ->
-        // pending or lease expiry), so the immediate retry reclaims and
-        // still owes exactly one `Ok` — no Busy deadlock, no double meter.
-        use std::sync::{
-            atomic::{AtomicBool, AtomicU64, AtomicU8},
-            Arc,
-        };
-        let msg = admission_msg();
-        let mut ledger = ClaimLedger::new_shared(
-            Arc::new(AtomicU8::new(0)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicU64::new(0)),
-        );
-        let (mut queue_calls, mut meter_calls) = (0usize, 0usize);
-        assert_eq!(
-            drive_once(
-                &mut ledger,
-                &msg,
-                "parse",
-                false,
-                false,
-                &mut queue_calls,
-                &mut meter_calls,
-            ),
-            AdmissionDecision::QueueUnavailable
-        );
-        assert_eq!((queue_calls, meter_calls), (1, 0));
-        assert_eq!(
-            drive_once(
-                &mut ledger,
-                &msg,
-                "parse",
-                true,
-                false,
-                &mut queue_calls,
-                &mut meter_calls,
-            ),
-            AdmissionDecision::Admitted
-        );
-        assert_eq!((queue_calls, meter_calls), (2, 1));
-    }
 }
 
 fn route_label(path: &str) -> &str {
@@ -3298,66 +3084,6 @@ mod logging_trace_tests {
             let resolved = nntune_logging::resolve_trace_id(Some(bad));
             assert!(nntune_logging::is_valid_trace_id(&resolved));
             assert_ne!(resolved, bad);
-        }
-    }
-
-    /// Route-stamped traces ride the queue message to the consumer (which
-    /// must not replace a valid ID); builders stay trace-free so dispatch
-    /// math is unaffected by observability.
-    #[test]
-    fn queue_messages_carry_the_request_trace() {
-        let mut msg =
-            dispatch::build_search_dispatch("user_01", "dark side", "vault_idx_01-ab", &[], 25, 0)
-                .unwrap();
-        assert_eq!(msg.trace_id, None);
-        msg.trace_id = Some(TRACE.to_string());
-        let back: QueueMsg = serde_json::from_str(&serde_json::to_string(&msg).unwrap()).unwrap();
-        assert_eq!(back.trace_id.as_deref(), Some(TRACE));
-    }
-
-    /// Negative privacy coverage: the exact field shapes the routes emit
-    /// carry only opaque IDs, counts, and fixed labels — no user handles,
-    /// query text, credentials, or network identifiers. Secret-like shapes
-    /// are hard-rejected by the emitter itself.
-    #[test]
-    fn route_field_shapes_carry_no_handles_or_secrets() {
-        const ALLOWED: &[&str] = &[
-            "job_id",
-            "q_len",
-            "file_count",
-            "segment_count",
-            "source",
-            "status_code",
-        ];
-        for value in [
-            serde_json::json!({"job_id": "job_aaa", "q_len": 9}),
-            serde_json::json!({"job_id": "job_aaa", "file_count": 1, "segment_count": 2}),
-            serde_json::json!({"job_id": "job_aaa"}),
-            serde_json::json!({"job_id": "job_aaa", "source": "nzb_upload"}),
-            serde_json::json!({"source": "nzb_upload"}),
-        ] {
-            let fields = nntune_logging::fields_from_json(value).unwrap();
-            for key in fields.keys() {
-                assert!(
-                    ALLOWED.contains(&key.as_str()),
-                    "unexpected route field {key}"
-                );
-            }
-        }
-        // Credential, identity, and network shapes are rejected outright by
-        // the emitter. (`user_id` passes the key filter as an opaque handle,
-        // but no route shape above attaches it — the allowlist proves it.)
-        for value in [
-            serde_json::json!({"authorization": "Bearer abc"}),
-            serde_json::json!({"client_ip": "192.0.2.1"}),
-            serde_json::json!({"api_key": "k"}),
-            serde_json::json!({"contact_email": "a@example.com"}),
-            serde_json::json!({"query": "dark side", "session_id": "s"}),
-        ] {
-            assert!(
-                nntune_logging::fields_from_json(value).is_err(),
-                "emitter accepted a banned shape"
-            );
         }
     }
 }

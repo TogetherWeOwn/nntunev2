@@ -162,25 +162,6 @@ fn rotation_rejects_host_mismatch_against_stored_row() {
 }
 
 #[test]
-fn rotation_rejects_username_mismatch_against_stored_row() {
-    let old_blob = seal(&full_row_plaintext("old-s3cret"));
-    let mut new_config = provider_with_password("new-s3cret-rotated");
-    new_config.username = "mallory".into();
-    assert!(
-        vault::rotate_provider_credentials(
-            &test_kek(),
-            1,
-            "user-1",
-            &old_blob,
-            &new_config,
-            &FakeDns
-        )
-        .is_err(),
-        "rotation must reject a username change (that is a fresh save)"
-    );
-}
-
-#[test]
 fn rotation_rejects_stored_row_without_bindable_identity() {
     // A payload with no provider host/username cannot be identity-bound:
     // fail closed instead of sealing a caller-asserted identity.

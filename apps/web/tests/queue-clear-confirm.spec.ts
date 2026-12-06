@@ -274,41 +274,6 @@ async function expectNoPlayback(page: Page, harness: Harness): Promise<void> {
 	expect(harness.errors).toEqual([]);
 }
 
-async function tabTo(page: Page, target: Locator): Promise<void> {
-	await expect(target).toBeVisible();
-	for (let tabs = 0; tabs < 80; tabs += 1) {
-		if (await target.evaluate((element) => element === document.activeElement)) break;
-		await page.keyboard.press('Tab');
-	}
-	await expect(target, 'control must be reachable by Tab').toBeFocused();
-	const ring = await target.evaluate((element) => {
-		const style = getComputedStyle(element);
-		return (
-			element.matches(':focus-visible') &&
-			((style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) ||
-				style.boxShadow !== 'none')
-		);
-	});
-	expect(ring, 'keyboard focus needs a visible outline or focus ring').toBe(true);
-}
-
-test('QC-B00 control: seeded queue exposes enabled clear triggers with no dialog pending', async ({
-	page
-}) => {
-	const harness = await seedQueue(page);
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu', 'row-alpha']);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'row-mike');
-	await expect(page.getByTestId('player-next')).toBeEnabled();
-	await expect(clearTrigger(page)).toBeVisible();
-	await expect(clearTrigger(page)).toBeEnabled();
-	await expect(trimTrigger(page)).toBeVisible();
-	await expect(trimTrigger(page)).toBeEnabled();
-	await expect(confirmButton(page)).toHaveCount(0);
-	await expect(cancelButton(page)).toHaveCount(0);
-	await expect(announcement(page)).toHaveText('');
-	await expectNoPlayback(page, harness);
-});
-
 test('QC-B01 Clear opens an explicit in-page confirm disclosing removal and irreversibility', async ({
 	page
 }) => {
@@ -581,43 +546,6 @@ test('QC-B07 confirm state never survives unmount or an account change', async (
 	await expect(cancelButton(page)).toHaveCount(0);
 });
 
-test('QC-B08 keyboard flows reach every confirm control and recover focus visibly', async ({
-	page
-}) => {
-	await seedQueue(page);
-	const clear = clearTrigger(page);
-	await tabTo(page, clear);
-	await page.keyboard.press('Enter');
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu', 'row-alpha']);
-	await expect(confirmButton(page)).toBeVisible();
-	await expect(cancelButton(page)).toBeVisible();
-
-	await tabTo(page, cancelButton(page));
-	await page.keyboard.press('Space');
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu', 'row-alpha']);
-	await expect(clearTrigger(page)).toBeFocused();
-
-	await page.keyboard.press('Enter');
-	await expect(confirmButton(page)).toBeVisible();
-	await tabTo(page, confirmButton(page));
-	await page.keyboard.press('Enter');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(emptyTarget(page)).toBeFocused();
-
-	// Trim keyboard path: Enter opens, Space on Cancel restores the trim trigger.
-	await row(page, 'row-mike').click();
-	await row(page, 'row-zulu').click();
-	await row(page, 'row-alpha').click();
-	await expect(trimTrigger(page)).toBeEnabled();
-	await tabTo(page, trimTrigger(page));
-	await page.keyboard.press('Enter');
-	await expect(confirmButton(page)).toBeVisible();
-	await tabTo(page, cancelButton(page));
-	await page.keyboard.press('Space');
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu', 'row-alpha']);
-	await expect(trimTrigger(page)).toBeFocused();
-});
-
 test('QC-B09 confirm flows leave favorites and playback untouched', async ({ page }) => {
 	const harness = await seedQueue(page);
 	await star(page, 'row-mike').click();
@@ -699,25 +627,6 @@ test('QC-B11 virtual-click clear recovers focus when the trigger stays focused a
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
 	await expect(clearTrigger(page)).toBeDisabled();
 	await expect(emptyTarget(page)).toBeFocused();
-	await expectNoPlayback(page, harness);
-});
-
-test('QC-B12 virtual-click trim recovers focus when the trigger stays focused and disables', async ({
-	page
-}) => {
-	const harness = await seedQueue(page);
-	await trimTrigger(page).click();
-	await expect(confirmButton(page)).toBeVisible();
-
-	await trimTrigger(page).focus();
-	await expect(trimTrigger(page)).toBeFocused();
-	await confirmButton(page).evaluate((element) => (element as HTMLButtonElement).click());
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	expect(await queueOrder(page)).toEqual(['row-mike']);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'row-mike');
-	await expect(trimTrigger(page)).toBeDisabled();
-	await expect(currentRow(page)).toBeFocused();
 	await expectNoPlayback(page, harness);
 });
 

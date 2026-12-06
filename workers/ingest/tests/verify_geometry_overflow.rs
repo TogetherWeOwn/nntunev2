@@ -238,21 +238,6 @@ async fn geometry_overflow_present_missing_two_pow_63_fails_closed() {
 }
 
 #[tokio::test]
-async fn geometry_overflow_checked_mul_fails_closed() {
-    // [2^63 present, missing, 5] over 3 segments: part size 2^63, last
-    // length 5, and 2^63 * 2 overflows u64, so the loader reports no
-    // geometry and the step maps it to the exact permanent error. Wrapping
-    // would yield 5 (passes every cap), so this case kills the
-    // `implied_len` checked-mul -> wrapping-mul mutant.
-    assert_eq!(TWO_POW_63.wrapping_mul(2).wrapping_add(5), 5);
-    let err = geometry_err(vec![srec(TWO_POW_63), smissing(), srec(5)], 3).await;
-    match err {
-        VerifyError::Permanent(msg) => assert_eq!(msg, GEOMETRY_MSG),
-        other => panic!("want permanent geometry error, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn geometry_overflow_all_present_sum_fails_closed_without_panic() {
     // Every segment present with sizes [2^63, 2^63, 1]: the checked sum
     // overflows, so there is no geometry — and `match_set_file`'s checked

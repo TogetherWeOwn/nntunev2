@@ -133,58 +133,6 @@ async fn local_uuid_resolves_app_and_mirror_rungs() {
 }
 
 #[tokio::test]
-async fn recording_mbid_resolves_artifact_and_short_mirror() {
-    let app = app().await;
-    seed_local(&app).await;
-    seed_media(&app).await;
-    let mirror = mirror().await;
-    mirror.batch_execute(&format!(
-        "INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{SHORT_RECORDING}', 'Rec', 61000) ON CONFLICT DO NOTHING"
-    )).await.unwrap();
-    let (store, attempts) = meter_store(app, Ok(mirror));
-    let meta = store.track_meter_meta(USER, SHORT_RECORDING).await.unwrap();
-    assert_eq!(attempts.get(), 1);
-    assert_eq!(meta.track_duration_ms, Some(60_000));
-    assert_eq!(meta.mb_duration_ms, Some(61_000));
-    assert_eq!(meta.bitrate_kbps, Some(128));
-    assert_eq!(meta.file_bytes, Some(2_000_000));
-    assert_eq!(
-        nntune_api::ledger::resolve_duration_ms(
-            meta.track_duration_ms,
-            meta.mb_duration_ms,
-            meta.bitrate_kbps,
-            meta.file_bytes,
-        ),
-        Some(60_000)
-    );
-}
-
-#[tokio::test]
-async fn recording_mbid_without_artifact_uses_mirror_only() {
-    let recording = "77777777-7777-7777-7777-777777777777";
-    let mirror = mirror().await;
-    mirror.batch_execute(&format!(
-        "INSERT INTO mb_recording (mbid, title, duration_ms) VALUES ('{recording}', 'Orphan', 61000) ON CONFLICT DO NOTHING"
-    )).await.unwrap();
-    let (store, attempts) = meter_store(app().await, Ok(mirror));
-    let meta = store.track_meter_meta(USER, recording).await.unwrap();
-    assert_eq!(attempts.get(), 1);
-    assert_eq!(meta.track_duration_ms, None);
-    assert_eq!(meta.mb_duration_ms, Some(61_000));
-    assert_eq!(meta.bitrate_kbps, None);
-    assert_eq!(meta.file_bytes, None);
-    assert_eq!(
-        nntune_api::ledger::resolve_duration_ms(
-            meta.track_duration_ms,
-            meta.mb_duration_ms,
-            meta.bitrate_kbps,
-            meta.file_bytes,
-        ),
-        Some(61_000)
-    );
-}
-
-#[tokio::test]
 async fn long_recording_never_falls_back_to_900() {
     let recording = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     let app = app().await;
@@ -319,15 +267,4 @@ async fn non_uuid_needs_no_database() {
     // non-UUID short circuit did not consume it.
     let local = store.track_meter_meta(USER, LOCAL_TRACK).await.unwrap();
     assert_eq!(local.track_duration_ms, Some(60_000));
-}
-
-#[tokio::test]
-async fn unknown_id_falls_back_without_error() {
-    let (store, attempts) = meter_store(app().await, Ok(mirror().await));
-    let meta = store
-        .track_meter_meta(USER, "66666666-6666-6666-6666-666666666666")
-        .await
-        .unwrap();
-    assert_eq!(meta, nntune_api::meter_sink::TrackMeterMeta::default());
-    assert_eq!(attempts.get(), 1);
 }

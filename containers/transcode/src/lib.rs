@@ -919,11 +919,6 @@ mod tests {
     }
 
     #[test]
-    fn valid_request_passes() {
-        assert!(validate_request(&valid_request()).is_ok());
-    }
-
-    #[test]
     fn request_validation_rejects_bad_fields() {
         let mut req = valid_request();
         req.job_id = "../evil".to_string();

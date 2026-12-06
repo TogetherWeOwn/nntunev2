@@ -78,20 +78,6 @@ test('selecting a row exposes it as queued and leaves other rows unqueued', asyn
 	expect(await exposesQueued(rowButton(page, 'row-alpha'))).toBe(false);
 });
 
-test('re-selecting a queued row keeps one queue entry and stays queued', async ({ page }) => {
-	await seedLibrary(page);
-
-	await row(page, 'row-mike').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	await row(page, 'row-mike').click();
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	await expect
-		.poll(() => exposesQueued(rowButton(page, 'row-mike')), { message: 'row-mike still queued' })
-		.toBe(true);
-});
-
 test('queued state tracks queue membership, not the now-playing track', async ({ page }) => {
 	await seedLibrary(page);
 

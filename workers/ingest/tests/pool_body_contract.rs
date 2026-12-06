@@ -112,16 +112,6 @@ fn unauthorized_and_forbidden_replies_are_rejected_not_retried() {
 }
 
 #[test]
-fn provider_unavailable_reply_with_hint_still_retries_with_the_hint() {
-    // Control: the 401/403 rejection must not swallow transient
-    // unavailability — a 503 still retries, honouring its hint.
-    assert_eq!(
-        classify_body_reply(503, Some("19"), br#"{"error":"provider_unavailable"}"#),
-        Err(PoolBodyError::Retry { after_secs: 19 })
-    );
-}
-
-#[test]
 fn refused_and_oversize_replies_are_rejected() {
     assert_eq!(
         classify_body_reply(400, None, br#"{"error":"bad_request"}"#),

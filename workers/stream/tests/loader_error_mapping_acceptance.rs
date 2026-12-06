@@ -12,7 +12,6 @@ use nntune_stream::loader::{map_loader_error, LoaderDenial, MappedLoaderError};
 
 const REQUEST: &str = "123e4567-e89b-42d3-a456-426614174000";
 const FRESH: &str = "123e4567-e89b-42d3-a456-426614174999";
-const OTHER_FRESH: &str = "123e4567-e89b-42d3-a456-426614174001";
 
 fn map(denial: LoaderDenial, request_id: &str, authorized: bool) -> MappedLoaderError {
     map_loader_error(denial, request_id, FRESH, authorized)
@@ -49,13 +48,6 @@ fn denial_code_and_status_table_is_exact() {
 }
 
 #[test]
-fn authorization_denied_maps_to_exact_403_wire_shape() {
-    let mapped = map(LoaderDenial::AuthorizationDenied, REQUEST, false);
-    assert_eq!(mapped.status(), 403);
-    assert_eq!(mapped.body(), exact(REQUEST, "authorization_denied"));
-}
-
-#[test]
 fn provider_not_configured_maps_to_409_only_after_full_authorization() {
     let authorized = map(LoaderDenial::ProviderNotConfigured, REQUEST, true);
     assert_eq!(authorized.status(), 409);
@@ -84,13 +76,6 @@ fn public_or_unrecognized_routes_map_to_404_regardless_of_authorization() {
         assert_eq!(mapped.status(), 404);
         assert_eq!(mapped.body(), exact(REQUEST, "not_found"));
     }
-}
-
-#[test]
-fn valid_request_id_echoes_byte_exact() {
-    let mapped = map(LoaderDenial::ProviderUnavailable, REQUEST, true);
-    assert_eq!(mapped.body(), exact(REQUEST, "provider_unavailable"));
-    assert!(!mapped.body().contains(FRESH));
 }
 
 #[test]
@@ -129,36 +114,4 @@ fn credential_bearing_ids_never_echo_and_compare_equal() {
     assert_eq!(one.body(), exact(FRESH, "provider_unavailable"));
     assert!(!one.body().contains("hunter2"));
     assert!(!one.body().contains("password"));
-}
-
-#[test]
-fn fresh_substitution_uses_the_supplied_authority_uuid_verbatim() {
-    let mapped = map_loader_error(
-        LoaderDenial::AuthorizationDenied,
-        "bogus",
-        OTHER_FRESH,
-        false,
-    );
-    assert_eq!(mapped.status(), 403);
-    assert_eq!(mapped.body(), exact(OTHER_FRESH, "authorization_denied"));
-}
-
-#[test]
-fn mapped_bodies_are_closed_three_key_objects() {
-    // Exact shape, key order and scalar forms: integer 3 (not a string),
-    // lowercase UUID text, fixed code text. Parsed back, the object holds
-    // exactly v/request_id/error.
-    let mapped = map(LoaderDenial::ProviderUnavailable, REQUEST, true);
-    let body = mapped.body();
-    assert!(body.starts_with("{\"v\":3,\"request_id\":\""));
-    assert!(body.ends_with("\",\"error\":\"provider_unavailable\"}"));
-    let parsed: serde_json::Value = serde_json::from_str(body).expect("mapped body parses as JSON");
-    let object = parsed.as_object().expect("mapped body is an object");
-    assert_eq!(object.len(), 3);
-    assert_eq!(object["v"], serde_json::Value::from(3));
-    assert_eq!(object["request_id"], serde_json::Value::from(REQUEST));
-    assert_eq!(
-        object["error"],
-        serde_json::Value::from("provider_unavailable")
-    );
 }

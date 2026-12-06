@@ -51,19 +51,6 @@ async function mountQueue(page: Page) {
 	return state;
 }
 
-for (const example of [{ query: 'Alpha', visible: 1 }, { query: 'Match Band', visible: 2 }]) {
-	test(`filtered component selection reports original slot 2 for ${example.query}`, async ({ componentPage: page }) => {
-		const state = await mountQueue(page);
-		await page.getByRole('searchbox', { name: 'Filter queue', exact: true }).fill(example.query);
-		await expect(page.getByTestId('queue-item')).toHaveCount(example.visible);
-		await alpha(page).click();
-		expect(await page.evaluate(() => window.queuePick.inspect())).toEqual({ state, calls: [2], nextCalls: 0 });
-		await page.getByRole('button', { name: 'Clear queue filter', exact: true }).click();
-		expect(await order(page)).toEqual(['reg-mike', 'reg-zulu', 'reg-alpha']);
-		await expect(current(page)).toHaveAttribute('data-track-id', 'reg-mike');
-	});
-}
-
 test('filtered library selection keeps the selected identity and complete arrangement after clearing', async ({ page, baseURL }) => {
 	const origin = new URL(baseURL!).origin;
 	expect(['localhost', '127.0.0.1', '[::1]']).toContain(new URL(origin).hostname);

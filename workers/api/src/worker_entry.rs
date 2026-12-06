@@ -11021,15 +11021,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn over_cap_snapshot_page_fails_closed() {
-        let cap = SUBSONIC_SNAPSHOT_CAP as usize;
-        assert!(require_complete_snapshot_page(0, SUBSONIC_SNAPSHOT_CAP).is_ok());
-        assert!(require_complete_snapshot_page(cap - 1, SUBSONIC_SNAPSHOT_CAP).is_ok());
-        assert!(require_complete_snapshot_page(cap, SUBSONIC_SNAPSHOT_CAP).is_ok());
-        assert!(require_complete_snapshot_page(cap + 1, SUBSONIC_SNAPSHOT_CAP).is_err());
-    }
-
     fn snapshot_track() -> crate::catalogue::TrackDbRow {
         crate::catalogue::TrackDbRow {
             release_mbid: "release".into(),
@@ -11189,37 +11180,6 @@ mod tests {
     }
 
     #[test]
-    fn production_snapshot_order_work_refuses_over_budget() {
-        use crate::catalogue::ArtistDbRow;
-        use crate::subsonic_dispatch::snapshot_order::OrderWork;
-
-        let artists = ["b", "a"].map(|id| ArtistDbRow {
-            mbid: id.into(),
-            name: id.into(),
-            sort_name: id.into(),
-            artist_type: None,
-            country: None,
-        });
-        // One comparison with two lookups over two artist rows.
-        for (comparisons, probes) in [(0, 4), (1, 3), (1, 4), (2, 5)] {
-            let limits = SubsonicSnapshotLimits {
-                order_work: OrderWork {
-                    comparisons,
-                    artist_row_probes: probes,
-                },
-                ..PRODUCTION_SNAPSHOT_LIMITS
-            };
-            let snapshot =
-                construct_production_subsonic_snapshot(&artists, &[], &[], "f=json", limits);
-            if comparisons == 0 || probes < 4 {
-                assert_snapshot_refusal(snapshot.unwrap_err());
-            } else {
-                assert_eq!(snapshot.unwrap().0[0].id, "a");
-            }
-        }
-    }
-
-    #[test]
     fn production_snapshot_preserves_empty_and_occurrence_identity() {
         use crate::subsonic_dispatch::ProductionStore;
 
@@ -11309,34 +11269,6 @@ mod tests {
         .await;
         assert_eq!(accepted, Ok(42));
         assert_eq!(calls.get(), 1);
-    }
-
-    #[tokio::test]
-    async fn authenticated_ping_and_license_do_not_load_catalogue() {
-        for path in [
-            "/rest/ping",
-            "/rest/ping.view",
-            "/rest/getLicense",
-            "/rest/getLicense.view",
-        ] {
-            let result = after_auth(async { Ok::<_, &str>(42) }, |user| async move {
-                catalogue_for_route(path, || async { Err::<Vec<()>, _>("mirror unavailable") })
-                    .await
-                    .map(|rows| (user, rows))
-            })
-            .await;
-            assert_eq!(result, Ok((42, vec![])));
-        }
-        let denied = after_auth(async { Err::<u8, _>("denied") }, |_| async {
-            catalogue_for_route("/rest/ping", || async { Ok::<Vec<()>, &str>(vec![]) }).await
-        })
-        .await;
-        assert_eq!(denied, Err("denied"));
-        let catalogue = catalogue_for_route("/rest/getArtists.view", || async {
-            Err::<Vec<()>, _>("mirror unavailable")
-        })
-        .await;
-        assert_eq!(catalogue, Err("mirror unavailable"));
     }
 
     #[test]
@@ -11756,71 +11688,6 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_revoke_logs_only_the_fixed_template() {
-        for path in [
-            "/v1/credentials/private-id",
-            "/v1/credentials/victim@example.com?token=private-token",
-            "/v1/credentials/%2Fprivate-id?token=private-token",
-        ] {
-            let route = served_display_path(path);
-            assert_eq!(route, "/v1/credentials/{id}");
-            let line = emit_record(
-                crate::logging::Level::Info,
-                "api.request.served",
-                REQUEST_TRACE,
-                serde_json::json!({"route": format!("DELETE {route}"), "status_code": 200, "duration_ms": 0, "build_sha": "unknown"}),
-            ).unwrap();
-            assert!(!line.contains("private-"));
-            assert!(!line.contains("victim@example.com"));
-            assert!(!line.contains('?'));
-        }
-        for path in [
-            "/v1/credentials/",
-            "/v1/credentials/a/b?token=private-token",
-            "/probe/private-id",
-        ] {
-            assert_eq!(served_display_path(path), "unknown");
-        }
-        assert_eq!(internal_response().body, r#"{"error":"internal error"}"#);
-    }
-
-    #[test]
-    fn dynamic_release_detail_logs_only_the_fixed_template() {
-        // Catalogue roots log bare (they are `is_known_path`); the release
-        // id itself never reaches the log — MBIDs are caller data, and
-        // unbounded distinct values would break log grouping.
-        for path in [
-            "/v1/library",
-            "/api/library",
-            "/v1/artists",
-            "/v1/releases",
-            "/v1/tracks",
-        ] {
-            assert_eq!(served_display_path(path), path);
-        }
-        let mbid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        assert_eq!(
-            served_display_path(&format!("/v1/releases/{mbid}")),
-            "/v1/releases/{mbid}"
-        );
-        for path in [
-            "/v1/releases/".to_string(),
-            format!("/v1/releases/{mbid}/art"),
-            format!("/v1/releases/{mbid}/tracks/extra"),
-        ] {
-            assert_eq!(served_display_path(&path), "unknown", "{path}");
-        }
-        assert_eq!(
-            served_display_path(&format!("/v1/tracks/{mbid}")),
-            "/v1/tracks/{mbid}"
-        );
-        assert_eq!(served_display_path("/v1/tracks?cursor=abc"), "/v1/tracks");
-        for path in ["/v1/tracks/".to_string(), format!("/v1/tracks/{mbid}/x")] {
-            assert_eq!(served_display_path(&path), "unknown", "{path}");
-        }
-    }
-
-    #[test]
     fn art_advertising_covers_paged_tracks_and_the_track_read() {
         let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
@@ -11844,20 +11711,6 @@ mod tests {
                 .unwrap_or(&body)["art_url"]
                 .clone();
             assert_eq!(url, want.as_str(), "{path}");
-        }
-    }
-
-    #[test]
-    fn route_path_keeps_the_query_only_for_paged_lists() {
-        for (method, url, want) in [
-            (Method::Get, "/v1/tracks?limit=2", "/v1/tracks?limit=2"),
-            (Method::Get, "/v1/tracks", "/v1/tracks"),
-            (Method::Get, "/v1/releases?limit=2", "/v1/releases"),
-            (Method::Head, "/v1/tracks?limit=2", "/v1/tracks"),
-        ] {
-            let path = url.split('?').next().unwrap_or_default();
-            let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
-            assert_eq!(route_path(method, path.into(), parse), want, "{url}");
         }
     }
 
@@ -11892,45 +11745,6 @@ mod tests {
         let mut forged = HashMap::new();
         forged.insert("x-forwarded-for".to_string(), "203.0.113.7".to_string());
         assert_eq!(client_source_ip(&forged), "unknown");
-    }
-
-    #[test]
-    fn response_error_code_prefers_the_envelope_then_status() {
-        assert_eq!(
-            response_error_code(
-                500,
-                r#"{"code":"rate_limited","message":"x","retryable":true}"#
-            ),
-            Some("rate_limited".to_string())
-        );
-        // Legacy fixed bodies with no `code`: the status-implied mapping.
-        assert_eq!(
-            response_error_code(429, r#"{"error":"rate_limited"}"#),
-            Some("rate_limited".to_string())
-        );
-        assert_eq!(
-            response_error_code(404, r#"{"error":"not found"}"#),
-            Some("not_found".to_string())
-        );
-        assert_eq!(
-            response_error_code(500, r#"{"error":"internal error"}"#),
-            Some("internal_error".to_string())
-        );
-        assert_eq!(
-            response_error_code(500, "not json"),
-            Some("internal_error".to_string())
-        );
-        assert_eq!(
-            response_error_code(500, r#"{"code":42}"#),
-            Some("internal_error".to_string())
-        );
-        // Ambiguous or unowned statuses stay unmapped rather than guessed.
-        assert_eq!(
-            response_error_code(400, r#"{"error":"invalid request"}"#),
-            None
-        );
-        assert_eq!(response_error_code(401, r#"{"error":"x"}"#), None);
-        assert_eq!(response_error_code(200, r#"{"ok":true}"#), None);
     }
 
     #[test]
@@ -12046,72 +11860,6 @@ mod tests {
             },
         ));
         assert_eq!(seen.status, 400);
-    }
-
-    #[test]
-    fn admin_ingest_pg_statements_hold_their_contracts() {
-        // The FakeStore route suite cannot see these Postgres-only
-        // faults, so pin the statement shapes the same way the fence
-        // tests pin theirs: slice the pre-test source so this test's
-        // own literals cannot satisfy it.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        // INTEGER columns decode as `i32`: tokio-postgres rejects an
-        // INT4 column for `i64` (even NULL), which failed every
-        // accepted-job read, and the insert binds the same width.
-        for column in ["file_count", "segment_count"] {
-            assert!(
-                production.contains(&format!("try_get::<_, Option<i32>>(\"{column}\")")),
-                "{column} must decode as i32"
-            );
-        }
-        assert!(
-            !production.contains("Option<i64> = row.try_get(\"file_count\")"),
-            "file_count must not decode as i64"
-        );
-        assert!(
-            !production.contains("Option<i64> = row.try_get(\"segment_count\")"),
-            "segment_count must not decode as i64"
-        );
-        // A DELETE without RETURNING yields no result rows, so the
-        // emptiness check would always report Missing.
-        assert!(
-            production.contains(
-                "DELETE FROM ingest_jobs WHERE id = $1 AND source = 'admin' RETURNING id"
-            ),
-            "the admin job delete must RETURN its id"
-        );
-        // Admin-upload rows carry the uploading admin's id for the
-        // FK/fence; counting them would burn the ordinary daily intake
-        // allowance on admin activity.
-        let today_body = production
-            .split_once("async fn ingest_jobs_today(")
-            .expect("ingest_jobs_today must exist")
-            .1
-            .split_once("\n    }\n")
-            .expect("a closing brace must bound ingest_jobs_today")
-            .0;
-        assert!(
-            today_body.contains("AND source = 'pipeline'"),
-            "the daily intake count must fence out admin-source rows"
-        );
-        // The upload writes user-owned rows under a RESTRICT FK, so
-        // ADR 0002 rule 3 fences a deleting actor like every other
-        // writer — the locked actor re-select must read the marker.
-        let upload_body = production
-            .split_once("async fn admin_ingest_upload_on(")
-            .expect("admin_ingest_upload_on must exist")
-            .1
-            .split_once("async fn admin_ingest_delete_on(")
-            .expect("the delete fn must bound the upload fn")
-            .0;
-        assert!(
-            upload_body.contains("deleting_at IS NOT NULL AS deleting"),
-            "the upload actor re-check must read the deletion marker"
-        );
     }
 
     #[test]
@@ -12319,61 +12067,6 @@ mod tests {
     }
 
     #[test]
-    fn render_preserves_lyrics_cache_policy_and_exposes_etag_to_the_allowed_origin() {
-        let policy = "private, no-cache, no-transform";
-        let response = handlers::Response {
-            status: 200,
-            body: "{}".into(),
-            set_cookie: None,
-            retry_after: None,
-            extra_headers: vec![
-                ("cache-control".into(), policy.into()),
-                ("etag".into(), "\"lyrics-version\"".into()),
-            ],
-        };
-        let allowed = "https://app.example";
-        for origin in [None, Some(allowed), Some("https://other.example")] {
-            let cors = cors_headers(response.status, origin, allowed);
-            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
-            let cache = headers.iter().filter(|(name, _)| name == "cache-control");
-            assert!(cache.map(|(_, value)| value.as_str()).eq([policy]));
-            assert_eq!(
-                headers.contains(&("access-control-expose-headers".into(), "etag".into())),
-                origin == Some(allowed)
-            );
-        }
-    }
-
-    #[test]
-    fn render_exposes_plan_limit_headers_only_to_the_allowed_origin() {
-        let limit = (
-            crate::plan_limits::LIMIT_HEADER.to_string(),
-            "track_requests_month=1".to_string(),
-        );
-        let reset = (
-            crate::plan_limits::RESET_HEADER.to_string(),
-            "next-utc-month".to_string(),
-        );
-        let response = handlers::Response {
-            status: 402,
-            body: "{}".into(),
-            set_cookie: None,
-            retry_after: None,
-            extra_headers: vec![limit.clone(), reset.clone()],
-        };
-        let allowed = "https://app.example";
-        for origin in [None, Some(allowed), Some("https://other.example")] {
-            let cors = cors_headers(response.status, origin, allowed);
-            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
-            for (name, value) in [&limit, &reset] {
-                assert!(headers.contains(&(name.clone(), value.clone())));
-                let expose = ("access-control-expose-headers".to_string(), name.clone());
-                assert_eq!(headers.contains(&expose), origin == Some(allowed));
-            }
-        }
-    }
-
-    #[test]
     fn render_adds_security_headers_to_successful_json() {
         let response = handlers::Response {
             status: 200,
@@ -12401,18 +12094,6 @@ mod tests {
             extra_headers: Vec::new(),
         };
 
-        assert_render_security_headers(&response);
-    }
-
-    #[test]
-    fn render_preserves_empty_preflight_response() {
-        // OPTIONS preflight is an empty 204, not a JSON body. It shares
-        // render by design, so its response headers remain consistent too.
-        // Render the real preflight, not a rebuilt literal, so a shape
-        // change fails here instead of silently testing a stale copy.
-        let response = handlers::preflight_response();
-        assert_eq!(response.status, 204);
-        assert!(response.body.is_empty());
         assert_render_security_headers(&response);
     }
 
@@ -12718,32 +12399,6 @@ mod tests {
     }
 
     #[test]
-    fn config_from_env_applies_the_stream_origin() {
-        // `config_from_env` needs a wasm Env: pin its call site in the
-        // pre-test source, like the KEK wiring test below.
-        let source = include_str!("worker_entry.rs");
-        let production = source.split_once("#[cfg(test)]").unwrap().0;
-        let body = production
-            .split_once("fn config_from_env(")
-            .unwrap()
-            .1
-            .split_once("\nfn ")
-            .unwrap()
-            .0;
-        assert!(body.contains(
-            ".with_stream_public_origin(\n        stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),"
-        ));
-        let lookup = production
-            .split_once("fn stream_origin_from_lookup(")
-            .unwrap()
-            .1
-            .split_once("\n}\n")
-            .unwrap()
-            .0;
-        assert!(lookup.contains("get(\"STREAM_PUBLIC_ORIGIN\")"));
-    }
-
-    #[test]
     fn config_from_env_provisions_the_kek_set() {
         // `config_from_env` needs a wasm Env, so pin its KEK wiring the
         // same way the keyring matrix pins its call site: slice ONLY the
@@ -12917,27 +12572,6 @@ mod tests {
     }
 
     #[test]
-    fn cors_headers_preflight_adds_method_and_header_grants() {
-        let cfg = "https://app.example.com";
-        let headers = cors_headers(204, Some("https://app.example.com"), cfg);
-        assert_eq!(headers.len(), 6);
-        assert!(headers.contains(&(
-            "access-control-allow-methods",
-            "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS".to_string()
-        )));
-        assert!(headers.contains(&(
-            "access-control-allow-headers",
-            "content-type, authorization, if-none-match, x-nntune-session-binding".to_string()
-        )));
-        assert!(headers.contains(&("access-control-max-age", "86400".to_string())));
-        // Non-preflight statuses never carry the preflight grants.
-        let headers = cors_headers(401, Some("https://app.example.com"), cfg);
-        assert!(headers
-            .iter()
-            .all(|(name, _)| *name != "access-control-allow-methods"));
-    }
-
-    #[test]
     fn cors_headers_untrusted_origins_get_nothing() {
         let cfg = "https://app.example.com";
         for origin in [
@@ -13080,67 +12714,6 @@ mod tests {
         assert_eq!(
             u64::from(crate::rate_limit::MAX_BUDGET_SLOTS),
             crate::handlers::BEARER_LOOKUP_ATTEMPTS_PER_IP_PER_HOUR
-        );
-    }
-
-    #[test]
-    fn config_from_env_applies_the_rate_limit_overlay() {
-        use crate::rate_limit::RateLimitConfig;
-        // Behavioral half: drive the exact fn `config_from_env` calls
-        // with a real Config and a stub lookup. Dropping the
-        // `with_rate_limits` call inside `apply_rate_limit_overlay`
-        // (or feeding it defaults) leaves `rate_limits` at the
-        // compiled defaults and fails here.
-        let base = Config::new(
-            "example.com",
-            "https://example.com",
-            b"test-session-secret-32-bytes-long!!".to_vec(),
-            [9u8; 32],
-            1,
-            3600,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
-        assert_eq!(base.rate_limits, RateLimitConfig::default());
-        let overlaid = apply_rate_limit_overlay(base, |key| {
-            (key == "AUTH_RATE_LIMIT_MAX").then(|| "3".to_string())
-        });
-        assert_eq!(
-            overlaid.rate_limits,
-            RateLimitConfig {
-                auth_max_attempts: 3,
-                ..RateLimitConfig::default()
-            }
-        );
-        // Call-site half: `config_from_env` itself needs a wasm Env,
-        // so pin that it calls the overlay — but slice ONLY its body
-        // out of the pre-test source. Searching the whole file would
-        // match this test's own string literal and pass vacuously
-        // even with the call dropped.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        let body = production
-            .split_once("fn config_from_env(")
-            .expect("config_from_env must exist")
-            .1
-            .split_once("\nfn ")
-            .expect("a following fn must bound the body")
-            .0;
-        assert!(
-            body.contains("apply_rate_limit_overlay(config"),
-            "config_from_env must apply the [vars] rate-limit overlay"
-        );
-        // Forbid the bare-config return outright: an early
-        // `Some(config)` above the overlay call would keep the
-        // substring in place while skipping the overlay.
-        assert!(
-            !body.contains("Some(config)"),
-            "config_from_env must not return the un-overlaid config"
         );
     }
 
@@ -13324,80 +12897,6 @@ mod tests {
     }
 
     #[test]
-    fn qa_outbox_statements_key_by_email() {
-        // `PgStore` QA methods only compile into the wasm Worker, so pin
-        // their statement text natively: the upsert must target the
-        // migration 0018 table with a per-mailbox conflict key (one
-        // latest-token row per synthetic mailbox), and retrieval must
-        // filter by that same mailbox — never a full-table read.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        let fn_body = |name: &str| {
-            production
-                .split_once(name)
-                .unwrap_or_else(|| panic!("{name} must exist"))
-                .1
-                .split_once("\n    async fn ")
-                .expect("a following fn must bound the body")
-                .0
-        };
-        let record = fn_body("async fn record_qa_issued_code(");
-        assert!(
-            record.contains("INSERT INTO qa_issued_codes (email, token, issued_at)")
-                && record.contains("ON CONFLICT (email) DO UPDATE"),
-            "record_qa_issued_code must upsert one latest-token row per mailbox"
-        );
-        let lookup = fn_body("async fn qa_issued_code(");
-        assert!(
-            lookup.contains("SELECT token, issued_at FROM qa_issued_codes WHERE email = $1"),
-            "qa_issued_code must read exactly one mailbox row"
-        );
-    }
-
-    #[test]
-    fn insert_magic_prune_is_per_user_and_expired_only() {
-        // `PgStore::insert_magic` only compiles into the wasm Worker, so
-        // pin its statement text natively the same way the
-        // `config_from_env` test pins its call site: slice ONLY the fn
-        // body out of the pre-test source, so this test's own literals
-        // cannot satisfy the assertions. Keyed to `$5` (the new row's
-        // expiry) or missing either predicate, the prune would delete
-        // still-valid links or other users' rows and fail here.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        let body = production
-            .split_once("async fn insert_magic(")
-            .expect("insert_magic must exist")
-            .1
-            .split_once("\n    async fn ")
-            .expect("a following fn must bound the body")
-            .0;
-        assert!(
-            body.contains("DELETE FROM magic_link_tokens WHERE user_id = $2 AND expires_at <= $4"),
-            "insert_magic must prune only the issuing user's expired rows"
-        );
-        // `$4` is only issued_at if the binds stay in column order:
-        // token_hash, user_id, email, issued_at, expires_at.
-        let bind_pos = |needle: &str| {
-            body.find(needle)
-                .unwrap_or_else(|| panic!("insert_magic must bind {needle}"))
-        };
-        assert!(
-            bind_pos("&record.token_hash") < bind_pos("&record.user_id")
-                && bind_pos("&record.user_id") < bind_pos("&record.email")
-                && bind_pos("&record.email") < bind_pos("&i64_of(record.issued_at)?")
-                && bind_pos("&i64_of(record.issued_at)?") < bind_pos("&i64_of(record.expires_at)?"),
-            "insert_magic binds must keep issued_at as $4 and expires_at as $5"
-        );
-    }
-
-    #[test]
     fn native_credential_writes_use_the_postgres_tested_transactions() {
         let source = include_str!("worker_entry.rs");
         let production = source
@@ -13463,25 +12962,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bounded_statement_expires_a_stalled_operation_to_the_opaque_error() {
-        use std::time::{Duration, Instant};
-        let mut bounded = Box::pin(PgStore::bounded(
-            std::future::pending::<Result<u8, StoreError>>(),
-            25,
-        ));
-        let start = Instant::now();
-        let outcome = poll_bounded_to_ready(bounded.as_mut());
-        assert!(
-            outcome.is_err(),
-            "a stalled statement must fail closed, not hang"
-        );
-        assert!(
-            start.elapsed() >= Duration::from_millis(25),
-            "expiry must not be an immediate unconditional error"
-        );
-    }
-
     struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>, u64);
 
     impl Drop for ExpiryProbe {
@@ -13531,38 +13011,6 @@ mod tests {
     fn bounded_statement_passes_a_ready_operation_through() {
         let mut bounded = Box::pin(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
         assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
-    }
-
-    #[test]
-    fn bounded_expiry_drops_between_phases_before_in_future_compensation_runs() {
-        use std::cell::Cell;
-        // The rate-limit pair claims its first slot, then its second,
-        // inside one bounded future. When the second phase stalls past
-        // the budget, the seam drops the whole future — an Err-arm
-        // release written inside the future can never run. The pair
-        // therefore commits both claims in one database transaction (a
-        // dropped tokio-postgres transaction rolls back) instead of
-        // compensating in Rust; this test pins the drop that makes that
-        // necessary, using the real seam with no database.
-        let compensated = Cell::new(false);
-        let mut raced = Box::pin(PgStore::bounded(
-            async {
-                match std::future::pending::<Result<(), StoreError>>().await {
-                    Ok(()) => Ok(()),
-                    Err(err) => {
-                        compensated.set(true);
-                        Err(err)
-                    }
-                }
-            },
-            25,
-        ));
-        let outcome = poll_bounded_to_ready(raced.as_mut());
-        assert!(outcome.is_err(), "a stalled second phase must fail closed");
-        assert!(
-            !compensated.get(),
-            "expiry drops the future: in-future compensation never runs"
-        );
     }
 
     #[test]

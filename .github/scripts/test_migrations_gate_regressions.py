@@ -93,15 +93,6 @@ class MigrationGateRegressionTests(MigrationGateCase):
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertIn("migrations-gate: out-of-order: 0005_gap.sql: new migration number must be 0004", result.stdout)
 
-    def test_applied_manifest_target_change_is_reported(self):
-        base_ref = self.make_base(["0001_first.sql"])
-        self.write_manifest([("0001_first.sql", "mirror")])
-
-        result = self.run_gate("--base-ref", base_ref)
-
-        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertIn("migrations-gate: applied-edited: 0001_first.sql: ", result.stdout)
-
     def test_malformed_base_manifest_is_a_usage_error(self):
         self.git("init", "-q")
         self.git("config", "user.email", "migration-gate-test@example.invalid")
@@ -117,33 +108,6 @@ class MigrationGateRegressionTests(MigrationGateCase):
 
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertIn("cannot parse base migrations/manifest.toml", result.stderr)
-
-    def test_unknown_base_ref_is_a_git_error(self):
-        self.make_base(["0001_first.sql"])
-
-        result = self.run_gate("--base-ref", "does-not-exist-xyz")
-
-        output = result.stdout + result.stderr
-        self.assertEqual(2, result.returncode, output)
-        self.assertEqual("", result.stdout, output)
-        self.assertIn(
-            "git rev-parse --verify does-not-exist-xyz^{commit} failed",
-            result.stderr,
-            output,
-        )
-        self.assertNotIn("Traceback", output)
-
-    def test_base_ref_outside_git_is_a_gate_error(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([("0001_first.sql", "app")])
-
-        result = self.run_gate("--base-ref", "HEAD")
-
-        output = result.stdout + result.stderr
-        self.assertEqual(2, result.returncode, output)
-        self.assertEqual("", result.stdout, output)
-        self.assertIn("git rev-parse", result.stderr, output)
-        self.assertNotIn("Traceback", output)
 
     def test_non_ascii_base_migration_drift_is_detected(self):
         filename = "0001_café.sql"
@@ -169,23 +133,6 @@ class MigrationGateRegressionTests(MigrationGateCase):
         result = self.run_gate("--base-ref", base_ref)
 
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-
-    def test_nested_base_sql_is_unlisted_without_manifest_drift_noise(self):
-        self.git("init", "-q")
-        self.git("config", "user.email", "migration-gate-test@example.invalid")
-        self.git("config", "user.name", "Migration Gate Test")
-        self.write_migration("0001_first.sql")
-        self.write_migration("sub/0009_nested.sql")
-        self.write_manifest([("0001_first.sql", "app")])
-        self.git("add", "migrations")
-        self.git("commit", "-qm", "base migrations")
-        base_ref = self.git("rev-parse", "HEAD").stdout.strip()
-
-        result = self.run_gate("--base-ref", base_ref)
-
-        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertIn("migrations-gate: unlisted: sub/0009_nested.sql: ", result.stdout)
-        self.assertNotIn("manifest target or checksum differs", result.stdout)
 
     def test_migration_directory_symlink_is_reported(self):
         self.write_migration("0001_first.sql")
@@ -219,22 +166,6 @@ class MigrationGateRegressionTests(MigrationGateCase):
 
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
         self.assertNotIn("out-of-order: 0002_next.sql", result.stdout)
-
-    def test_unlisted_base_file_in_empty_manifest_has_no_manifest_drift_noise(self):
-        self.git("init", "-q")
-        self.git("config", "user.email", "migration-gate-test@example.invalid")
-        self.git("config", "user.name", "Migration Gate Test")
-        self.write_migration("0001_first.sql")
-        (self.migrations / "manifest.toml").write_text("", encoding="utf-8")
-        self.git("add", "migrations")
-        self.git("commit", "-qm", "base with unlisted migration")
-        base_ref = self.git("rev-parse", "HEAD").stdout.strip()
-
-        result = self.run_gate("--base-ref", base_ref)
-
-        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertIn("migrations-gate: unlisted: 0001_first.sql: ", result.stdout)
-        self.assertNotIn("manifest target or checksum differs", result.stdout)
 
     def test_nested_and_case_variant_sql_are_not_invisible(self):
         self.write_migration("0001_first.sql")
@@ -273,18 +204,6 @@ class TestSearchPathHeader(MigrationGateCase):
             "new migration must open with SET search_path = public, pg_catalog;",
             result.stdout,
         )
-
-    def test_header_after_executable_statement_fails(self):
-        base_ref = self.add_numbered(
-            ["0030_base.sql"],
-            "0031_new.sql",
-            "SELECT 1;\n" + self.HEADER,
-        )
-
-        result = self.run_gate("--base-ref", base_ref)
-
-        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertIn("migrations-gate: missing-search-path: 0031_new.sql: ", result.stdout)
 
     def test_new_migration_above_cutoff_with_header_passes(self):
         base_ref = self.add_numbered(

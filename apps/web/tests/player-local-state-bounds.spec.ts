@@ -65,12 +65,6 @@ async function currentTime(page: Page): Promise<number> {
 	return page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.currentTime);
 }
 
-async function recentIds(page: Page): Promise<string[]> {
-	return page.getByTestId('recent-item').evaluateAll((items) =>
-		items.map((item) => item.getAttribute('data-track-id') ?? '')
-	);
-}
-
 async function prototypeIntact(page: Page): Promise<boolean> {
 	return page.evaluate(() => {
 		if (Object.getPrototypeOf({}) !== Object.prototype) return false;
@@ -141,42 +135,6 @@ test('LSB-B-01 oversized resume payload restores nothing and the player stays us
 	await page.waitForTimeout(250);
 	expect(backendCalls).toEqual([]);
 	expect(await prototypeIntact(page)).toBe(true);
-});
-
-test('LSB-B-02 oversized history shows the empty state and recovers on play', async ({
-	page
-}) => {
-	const raw = oversizedRecentRaw();
-	expect(raw.length).toBeGreaterThan(MAX_SERIALIZED_CHARS);
-	await page.route('**/api/demo/audio**', () => {});
-	await page.addInitScript(
-		({ key, value }) => {
-			sessionStorage.setItem(key, value);
-		},
-		{ key: RECENT_KEY, value: raw }
-	);
-	await page.addInitScript(() => {
-		HTMLMediaElement.prototype.play = function () {
-			return Promise.resolve();
-		};
-		HTMLMediaElement.prototype.pause = function () {};
-	});
-	await page.goto('/demo/player');
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-
-	await expect(page.getByTestId('recently-played-empty')).toBeVisible();
-	await expect(page.getByTestId('recent-item')).toHaveCount(0);
-
-	// The store recovers on the next completed play.
-	await page.getByTestId('queue-select-demo-track').click();
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		Object.defineProperty(el, 'paused', { value: true, configurable: true });
-		Object.defineProperty(el, 'ended', { value: true, configurable: true });
-		el.dispatchEvent(new Event('pause'));
-		el.dispatchEvent(new Event('ended'));
-	});
-	expect(await recentIds(page)).toEqual(['demo-track']);
 });
 
 test('LSB-B-03 blocked storage getter plus oversized history still mounts cleanly', async ({

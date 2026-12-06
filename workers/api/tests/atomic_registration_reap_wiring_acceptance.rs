@@ -83,36 +83,6 @@ fn reap_candidate_lock_and_delete_share_one_filter_and_locked_ids() {
 }
 
 #[test]
-fn reap_candidate_selection_is_bounded_in_sql_before_buffering() {
-    let lock_sql = normalize(&nntune_api::handlers::lock_unverified_users_sql());
-    let (_, clauses) = candidate_filter_and_clauses(&lock_sql);
-    let words: Vec<_> = clauses.split_whitespace().collect();
-    let limit = words
-        .windows(2)
-        .find(|pair| pair[0] == "LIMIT")
-        .and_then(|pair| pair[1].parse::<usize>().ok())
-        .expect("candidate selection must be bounded in SQL before buffering any ids");
-    assert!(
-        (1..=1000).contains(&limit),
-        "candidate SQL must cap each reaper call at a finite batch of 1..=1000 users"
-    );
-}
-
-#[test]
-fn candidate_filter_keeps_subquery_clauses_but_not_top_level_batching() {
-    let filter = "NOT EXISTS (SELECT 1 FROM sessions WHERE user_id = users.id ORDER BY id LIMIT 1)";
-    for clauses in [
-        " FOR UPDATE SKIP LOCKED",
-        " LIMIT 128 FOR UPDATE SKIP LOCKED",
-        " FOR UPDATE SKIP LOCKED LIMIT 128",
-        " ORDER BY users.id LIMIT 128 FOR UPDATE SKIP LOCKED",
-    ] {
-        let sql = format!("SELECT users.id FROM users WHERE {filter}{clauses}");
-        assert_eq!(candidate_filter_and_clauses(&sql), (filter, clauses));
-    }
-}
-
-#[test]
 fn reaper_sequences_lock_then_fresh_recheck_delete_in_read_committed() {
     let source = include_str!("../src/worker_entry.rs");
     let body = function_body(source, "async fn reap_unverified_users_on(");

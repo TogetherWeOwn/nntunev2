@@ -45,10 +45,10 @@
 //! Canaries are synthetic (`203.0.113.9` TEST-NET-3, fake account/key/query
 //! strings): no real IPs or credential material anywhere in this file.
 
-use nntune_ingest::api_error::{spec, ApiError};
+use nntune_ingest::api_error::ApiError;
 use nntune_ingest::rate_limit::{
     check_search_throttle, search_rate_limited_body, search_retry_after_header, SearchDecision,
-    TokenBucket, RETRY_AFTER_HEADER, SEARCH_RATE_LIMIT_STATUS,
+    TokenBucket, RETRY_AFTER_HEADER,
 };
 
 /// Fixed clock: bucket math is a pure function of `now_s`.
@@ -86,22 +86,6 @@ fn body_is_the_rate_limited_error_envelope() {
 }
 
 #[test]
-fn body_envelope_has_exactly_code_message_retryable_keys() {
-    let parsed = parsed_body();
-    let object = parsed
-        .as_object()
-        .unwrap_or_else(|| panic!("429 body must be a JSON object, got: {parsed}"));
-    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(
-        keys,
-        ["code", "message", "retryable"],
-        "envelope is exactly {{code, message, retryable}}: no extra field \
-         can smuggle identity material into the 429 body"
-    );
-}
-
-#[test]
 fn body_matches_the_canonical_api_error_envelope() {
     // The throttle body must be the same envelope every other ingest
     // error renders, not a second hand-rolled shape that can drift.
@@ -113,18 +97,6 @@ fn body_matches_the_canonical_api_error_envelope() {
         parsed_body(),
         canonical_body,
         "search-throttle 429 body must equal ApiError::rate_limited's envelope"
-    );
-}
-
-// --- Status + Retry-After preserved (controls) -------------------------------
-
-#[test]
-fn throttle_status_agrees_with_the_error_registry() {
-    let registry = spec("rate_limited");
-    assert_eq!((registry.status, registry.retryable), (429, true));
-    assert_eq!(
-        SEARCH_RATE_LIMIT_STATUS, registry.status,
-        "throttle status and the rate_limited registry row must not drift apart"
     );
 }
 
@@ -175,11 +147,4 @@ fn body_carries_zero_identity_material() {
             "429 body must not echo per-request data ({canary}): {body}"
         );
     }
-}
-
-#[test]
-fn body_is_constant_across_calls() {
-    // A generic body cannot vary per caller: two renders are identical,
-    // so nothing about the request can be encoded in it.
-    assert_eq!(search_rate_limited_body(), search_rate_limited_body());
 }

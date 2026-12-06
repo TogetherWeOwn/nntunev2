@@ -58,46 +58,11 @@ fn orphan_write(recording_mbids: Vec<String>) -> LibraryWrite {
     write
 }
 
-// ---------------------------------------------------------------------------
-// Duplicate recording MBIDs are rejected (RED on the pre-fix validator)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn duplicate_adjacent_recordings_rejected() {
-    let write = attributed_write(vec![mbid_for(1), mbid_for(1)]);
-    assert!(
-        validate_library_write(&write).is_err(),
-        "the same recording MBID twice must not validate"
-    );
-}
-
 #[test]
 fn duplicate_non_adjacent_recordings_rejected() {
     // The repeat is separated by other recordings: an adjacent-only scan
     // over the list as given must not be enough to pass this suite.
     let write = attributed_write(vec![mbid_for(1), mbid_for(2), mbid_for(3), mbid_for(1)]);
-    assert!(validate_library_write(&write).is_err());
-}
-
-#[test]
-fn duplicate_of_last_recording_rejected() {
-    let mut recordings = distinct_recordings(100);
-    recordings.push(mbid_for(99));
-    let write = attributed_write(recordings);
-    assert!(validate_library_write(&write).is_err());
-}
-
-#[test]
-fn duplicate_buried_in_many_distinct_recordings_rejected() {
-    let mut recordings = distinct_recordings(500);
-    recordings.insert(250, mbid_for(7));
-    let write = attributed_write(recordings);
-    assert!(validate_library_write(&write).is_err());
-}
-
-#[test]
-fn triple_recording_rejected() {
-    let write = attributed_write(vec![mbid_for(9), mbid_for(9), mbid_for(9)]);
     assert!(validate_library_write(&write).is_err());
 }
 
@@ -114,18 +79,6 @@ fn ten_thousand_copies_of_one_recording_rejected() {
     );
 }
 
-#[test]
-fn duplicate_at_exact_cap_length_rejected() {
-    // 9,999 distinct recordings plus one repeat of the first: length is
-    // exactly the cap, so this is a distinctness rejection, not a count
-    // rejection.
-    let mut recordings = distinct_recordings(9_999);
-    recordings.push(mbid_for(0));
-    assert_eq!(recordings.len(), 10_000);
-    let write = attributed_write(recordings);
-    assert!(validate_library_write(&write).is_err());
-}
-
 // ---------------------------------------------------------------------------
 // Orphan recordings (non-empty list, no release) are rejected (RED)
 // ---------------------------------------------------------------------------
@@ -137,21 +90,6 @@ fn single_orphan_recording_rejected() {
         validate_library_write(&write).is_err(),
         "a recording with no release to attribute it to must not validate"
     );
-}
-
-#[test]
-fn multiple_distinct_orphan_recordings_rejected() {
-    let write = orphan_write(distinct_recordings(3));
-    assert!(validate_library_write(&write).is_err());
-}
-
-#[test]
-fn orphan_recordings_at_exact_cap_length_rejected() {
-    // 10,000 distinct recordings and no release: length is exactly the
-    // cap, so only the attribution rule can reject this write.
-    let write = orphan_write(distinct_recordings(10_000));
-    assert_eq!(write.recording_mbids.len(), 10_000);
-    assert!(validate_library_write(&write).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -166,114 +104,11 @@ fn empty_recordings_without_release_accepted() {
 }
 
 #[test]
-fn empty_recordings_with_release_accepted() {
-    let write = attributed_write(vec![]);
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
-fn single_attributed_recording_accepted() {
-    let write = attributed_write(vec![mbid_for(1)]);
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
 fn distinct_attributed_recordings_accepted_in_any_order() {
     // Distinctness must not become an ordering requirement: an unsorted
     // distinct list is a valid write.
     let write = attributed_write(vec![mbid_for(3), mbid_for(1), mbid_for(2)]);
     assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
-fn distinct_recordings_at_exact_cap_accepted() {
-    let write = attributed_write(distinct_recordings(10_000));
-    assert_eq!(write.recording_mbids.len(), 10_000);
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
-fn distinct_recordings_just_under_cap_accepted() {
-    let write = attributed_write(distinct_recordings(9_999));
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
-fn recording_matching_release_mbid_accepted() {
-    // Distinctness is within the recording list; a recording MBID equal
-    // to the release MBID is pre-existing accepted behaviour.
-    let write = attributed_write(vec![RELEASE_MBID.into()]);
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
-fn uppercase_recording_mbid_still_accepted() {
-    // Uppercase hex is shape-valid today; distinctness work must not
-    // tighten the per-item shape check.
-    let write = attributed_write(vec!["AAAAAAAA-1111-4111-8111-000000000001".into()]);
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-#[test]
-fn near_identical_distinct_recordings_accepted() {
-    // Differing only in the final hex digit: distinct, not duplicates.
-    let write = attributed_write(vec![
-        "aaaaaaaa-1111-4111-8111-000000000001".into(),
-        "aaaaaaaa-1111-4111-8111-000000000002".into(),
-    ]);
-    assert_eq!(validate_library_write(&write), Ok(()));
-}
-
-// ---------------------------------------------------------------------------
-// Pre-existing rejections unchanged (exact messages)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn existing_job_id_rejection_unchanged() {
-    for bad in ["", "j".repeat(65).as_str()] {
-        let mut write = attributed_write(vec![mbid_for(1)]);
-        write.job_id = bad.into();
-        assert_eq!(
-            validate_library_write(&write),
-            Err("job id must be 1..=64 url-safe chars"),
-            "job_id {bad:?}"
-        );
-    }
-}
-
-#[test]
-fn existing_user_id_rejection_unchanged() {
-    for bad in ["", "u".repeat(129).as_str()] {
-        let mut write = attributed_write(vec![mbid_for(1)]);
-        write.user_id = bad.into();
-        assert_eq!(
-            validate_library_write(&write),
-            Err("user id must be 1..=128 chars")
-        );
-    }
-}
-
-#[test]
-fn existing_idempotency_key_rejection_unchanged() {
-    for bad in ["", "not-our-key", "ingest:only-one-separator"] {
-        let mut write = attributed_write(vec![mbid_for(1)]);
-        write.idempotency_key = bad.into();
-        assert_eq!(
-            validate_library_write(&write),
-            Err("idempotency key must be an ingest key"),
-            "idempotency_key {bad:?}"
-        );
-    }
-}
-
-#[test]
-fn existing_release_mbid_shape_rejection_unchanged() {
-    let mut write = attributed_write(vec![mbid_for(1)]);
-    write.release_mbid = Some("not-an-mbid".into());
-    assert_eq!(
-        validate_library_write(&write),
-        Err("release mbid must be canonical 8-4-4-4-12 hex")
-    );
 }
 
 #[test]

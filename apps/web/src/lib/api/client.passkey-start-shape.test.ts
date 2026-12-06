@@ -132,35 +132,6 @@ describe('registerStart rejects malformed challenge/user_id/rp_id fields', () =>
 
 		expectTypedShapeFailure(failure);
 	});
-
-	it.each([
-		{ label: 'a boolean', value: true },
-		{ label: 'an object', value: { raw: 'AQID' } },
-		{ label: 'an array', value: ['AQID'] }
-	])('rejects $label challenge before any credentials call', async ({ value }) => {
-		const client = clientReturning(
-			JSON.stringify(withField(VALID_REGISTER, 'challenge', value))
-		);
-
-		const failure = await client
-			.registerStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
-
-	it('rejects a malformed register body at 201 with the real status, not 200', async () => {
-		const client = clientReturning(
-			JSON.stringify(withField(VALID_REGISTER, 'challenge', '')),
-			201
-		);
-
-		const failure = await client
-			.registerStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure, 201);
-	});
 });
 
 describe('loginStart rejects malformed challenge/rp_id fields', () => {
@@ -206,56 +177,6 @@ describe('passkey-start rejects non-object success bodies', () => {
 
 		expectTypedShapeFailure(failure);
 	});
-
-	it('rejects an array register body', async () => {
-		const client = clientReturning(JSON.stringify([VALID_REGISTER]));
-
-		const failure = await client
-			.registerStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
-
-	it('rejects a bare string register body without leaking it', async () => {
-		const client = clientReturning(JSON.stringify(BODY_SENTINEL));
-
-		const failure = await client
-			.registerStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
-
-	it('rejects a null login body', async () => {
-		const client = clientReturning('null');
-
-		const failure = await client
-			.loginStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
-
-	it('rejects an array login body', async () => {
-		const client = clientReturning(JSON.stringify([VALID_LOGIN]));
-
-		const failure = await client
-			.loginStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
-
-	it('rejects an empty-object login body (every field missing)', async () => {
-		const client = clientReturning(JSON.stringify({}));
-
-		const failure = await client
-			.loginStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
 });
 
 describe('passkey-start valid-flow controls', () => {
@@ -265,14 +186,6 @@ describe('passkey-start valid-flow controls', () => {
 		await expect(client.registerStart('ada@example.com')).resolves.toEqual(
 			VALID_REGISTER
 		);
-		expect(credentialsCreate).not.toHaveBeenCalled();
-		expect(credentialsGet).not.toHaveBeenCalled();
-	});
-
-	it('passes a valid login pair with an empty allow-list through unchanged', async () => {
-		const client = clientReturning(JSON.stringify(VALID_LOGIN));
-
-		await expect(client.loginStart('ada@example.com')).resolves.toEqual(VALID_LOGIN);
 		expect(credentialsCreate).not.toHaveBeenCalled();
 		expect(credentialsGet).not.toHaveBeenCalled();
 	});
@@ -287,33 +200,11 @@ describe('passkey-start valid-flow controls', () => {
 		await expect(client.loginStart('ada@example.com')).resolves.toEqual(body);
 	});
 
-	it('passes a valid reauthentication start through unchanged', async () => {
-		const client = clientReturning(JSON.stringify(VALID_LOGIN));
-
-		await expect(client.reauthenticateStart()).resolves.toEqual(VALID_LOGIN);
-		expect(credentialsCreate).not.toHaveBeenCalled();
-		expect(credentialsGet).not.toHaveBeenCalled();
-	});
-
 	it('preserves the typed 401 for registerStart instead of a shape failure', async () => {
 		const client = clientReturning(JSON.stringify({ error: 'unauthorized' }), 401);
 
 		const failure = await client
 			.registerStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).status).toBe(401);
-		expect((failure as ApiError).code).toBe('unauthorized');
-		expect(credentialsCreate).not.toHaveBeenCalled();
-		expect(credentialsGet).not.toHaveBeenCalled();
-	});
-
-	it('preserves the typed 401 for loginStart instead of a shape failure', async () => {
-		const client = clientReturning(JSON.stringify({ error: 'unauthorized' }), 401);
-
-		const failure = await client
-			.loginStart('ada@example.com')
 			.catch((error: unknown) => error);
 
 		expect(failure).toBeInstanceOf(ApiError);

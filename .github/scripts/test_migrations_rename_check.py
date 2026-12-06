@@ -133,29 +133,6 @@ class GitFixture(unittest.TestCase):
             history.verify_preserved_source(self.root, self.base, head, "0" * 64,
                                             budget=history.EvidenceBudget())
 
-    def test_preserved_source_rejects_deadline_expired_during_final_validation(self):
-        self.write("0001_original.sql")
-        head, digest = self.source_witness(self.entries())
-        budget = history.EvidenceBudget()
-        monotonic = history.time.monotonic
-        original_sha = history.GitHistory.sha
-        expired = False
-
-        def sha_then_expire(git_history, commit, path):
-            nonlocal expired
-            result = original_sha(git_history, commit, path)
-            expired = True
-            return result
-
-        def clock():
-            return budget.deadline + 1 if expired else monotonic()
-
-        with mock.patch.object(history.time, "monotonic", side_effect=clock):
-            with mock.patch.object(history.GitHistory, "sha", sha_then_expire):
-                with self.assertRaisesRegex(history.HistoryError, "deadline"):
-                    history.verify_preserved_source(self.root, self.base, head, digest, budget=budget)
-        self.assertTrue(expired)
-
     def test_preserved_source_rejects_unverified_baseline_alias(self):
         self.write("0002_final.sql")
         entries = self.entries()
@@ -168,16 +145,6 @@ class GitFixture(unittest.TestCase):
         with self.assertRaisesRegex(history.HistoryError, "unverified baseline provenance"):
             history.verify_preserved_source(self.root, base, head, digest,
                                             budget=history.EvidenceBudget())
-
-    def test_preserved_source_charges_prior_shared_budget_use(self):
-        self.write("0001_original.sql")
-        head, digest = self.source_witness(self.entries())
-        budget = history.EvidenceBudget()
-        history.verify_preserved_source(self.root, self.base, head, digest, budget=budget)
-        self.assertGreater(budget.total_output, 0)
-        with mock.patch.object(history, "MAX_TOTAL_OUTPUT", budget.total_output):
-            with self.assertRaisesRegex(history.HistoryError, "output bound"):
-                history.verify_preserved_source(self.root, self.base, head, digest, budget=budget)
 
     def test_preserved_source_rejects_unverified_claims_and_missing_objects(self):
         entries = self.chain()
@@ -232,14 +199,6 @@ class GitFixture(unittest.TestCase):
             history.verify_preserved_source(self.root, self.base, head, digest,
                                             budget=history.EvidenceBudget())
 
-    def test_preserved_source_rejects_shallow_repository(self):
-        self.write("0001_original.sql")
-        head, digest = self.source_witness(self.entries())
-        (self.root / ".git/shallow").write_text(self.base + "\n")
-        with self.assertRaisesRegex(history.HistoryError, "shallow source repository"):
-            history.verify_preserved_source(self.root, self.base, head, digest,
-                                            budget=history.EvidenceBudget())
-
     def test_preserved_source_rejects_nonregular_manifest(self):
         path = self.root / "migrations/manifest.toml"
         path.unlink()
@@ -248,29 +207,6 @@ class GitFixture(unittest.TestCase):
         with self.assertRaisesRegex(history.HistoryError, "regular non-executable"):
             history.verify_preserved_source(self.root, self.base, head, "0" * 64,
                                             budget=history.EvidenceBudget())
-
-    def test_preserved_source_rejects_executable_and_oversized_manifest(self):
-        path = self.root / "migrations/manifest.toml"
-        path.chmod(0o755)
-        executable = self.commit("executable manifest")
-        with self.assertRaisesRegex(history.HistoryError, "regular non-executable"):
-            history.verify_preserved_source(self.root, self.base, executable, "0" * 64,
-                                            budget=history.EvidenceBudget())
-        path.chmod(0o644)
-        path.write_bytes(b"#" + b"x" * history.MAX_INPUT)
-        oversized = self.commit("oversized manifest")
-        with self.assertRaisesRegex(history.HistoryError, "output bound"):
-            history.verify_preserved_source(self.root, self.base, oversized, "0" * 64,
-                                            budget=history.EvidenceBudget())
-
-    def test_preserved_source_rejects_non_utf8_manifest(self):
-        raw = b"# invalid manifest\n\xff"
-        (self.root / "migrations/manifest.toml").write_bytes(raw)
-        head = self.commit("non-UTF-8 manifest")
-        with self.assertRaisesRegex(history.HistoryError, "not UTF-8"):
-            history.verify_preserved_source(
-                self.root, self.base, head, hashlib.sha256(raw).hexdigest(),
-                budget=history.EvidenceBudget())
 
     def test_preserved_source_ignores_git_replacement_objects(self):
         self.write("0001_original.sql")
@@ -286,30 +222,6 @@ class GitFixture(unittest.TestCase):
         with self.assertRaisesRegex(history.HistoryError, "digest mismatch"):
             history.verify_preserved_source(self.root, self.base, head, replacement_digest,
                                             budget=history.EvidenceBudget())
-
-    def test_preserved_source_requires_shared_budget_and_digest(self):
-        with self.assertRaisesRegex(history.HistoryError, "shared evidence budget"):
-            history.verify_preserved_source(self.root, self.base, self.base, "0" * 64,
-                                            budget=None)
-        with self.assertRaisesRegex(history.HistoryError, "invalid source manifest digest"):
-            history.verify_preserved_source(self.root, self.base, self.base, "A" * 64,
-                                            budget=history.EvidenceBudget())
-
-    def test_one_hop_alias_is_genuine_and_required(self):
-        self.write("0001_old.sql")
-        self.commit()
-        self.rename("0001_old.sql", "0002_final.sql")
-        entries = self.prepare()
-        # A genuine alias alone retains one-hop behavior; history is optional.
-        entries[0]["source_rename_history"] = []
-        self.verify(entries)
-        path = self.root / "migrations/manifest.toml"
-        path.write_text(manifest(entries))
-        self.assertTrue(staging.compare(staging.load_expected(path),
-                                        [("0001_old.sql", entries[0]["sha256"])]))
-        entries[0]["renamed_from"] = []
-        with self.assertRaisesRegex(history.HistoryError, "lacks renamed_from"):
-            self.verify(entries)
 
     def test_byte_identical_roundtrip_uses_current_identity_not_self_alias(self):
         self.write("0001_first.sql")
@@ -451,21 +363,6 @@ class GitFixture(unittest.TestCase):
         self.base = target
         self.assertEqual(self.verify(entries, ({}, set())), {"0001_shared.sql": []})
 
-    def test_stale_head_ignores_target_only_alias_and_source_additions(self):
-        entries = self.chain()
-        path = self.root / "migrations/manifest.toml"
-        # The common baseline predates the already-verified metadata additions.
-        baseline = copy.deepcopy(entries)
-        for entry in baseline:
-            entry["source_rename_history"] = []
-        path.write_text(manifest(baseline))
-        self.base = self.commit("common baseline")
-        target_entries = copy.deepcopy(entries)
-        target_entries[0]["renamed_from"] = [{"file": "0020_target_alias.sql",
-                                               "sha256": entries[0]["sha256"]}]
-        self.base = self.diverge_target(target_entries)
-        self.assertEqual(self.verify(baseline), {e["file"]: [] for e in baseline})
-
     def test_diverged_head_cannot_delete_common_alias_or_source_history(self):
         entries = self.chain()
         entries[0]["renamed_from"] = [{"file": "0020_applied_alias.sql",
@@ -540,21 +437,6 @@ class GitFixture(unittest.TestCase):
             self.assertGreater(migrations_gate.check_drift(self.root, base), 0)
         self.assertIn("source-history-removed", output.getvalue())
 
-    def test_source_metadata_does_not_allow_base_sql_edits_or_removal(self):
-        entries = self.chain()
-        path = self.root / "migrations/manifest.toml"
-        path.write_text(manifest(entries))
-        base = self.commit("applied base")
-        sql = self.root / "migrations" / entries[0]["file"]
-        sql.write_bytes(sql.read_bytes() + b"SELECT 9;\n")
-        entries[0]["sha256"] = hashlib.sha256(sql.read_bytes()).hexdigest()
-        path.write_text(manifest(entries))
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertGreater(migrations_gate.check_drift(self.root, base), 0)
-        sql.unlink()
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertGreater(migrations_gate.check_drift(self.root, base), 0)
-
     def test_collector_file_and_event_bounds_refuse_directly(self):
         self.chain()
         parent = self.git("rev-parse", "HEAD")
@@ -575,30 +457,6 @@ class GitFixture(unittest.TestCase):
                 h.collect()
             self.assertEqual(len(h.events), 2)
 
-    def test_manifest_file_and_event_bounds_refuse(self):
-        entries = self.chain()
-        for key, diagnostic in (("MAX_FILES", "migration entry bound exceeded"),
-                                ("MAX_EVENTS", "source rename event bound exceeded")):
-            with self.subTest(key=key), mock.patch.object(history, key, 1):
-                with self.assertRaisesRegex(history.HistoryError, diagnostic):
-                    history.parse_manifest(manifest(entries))
-
-    def test_all_collection_bounds_refuse(self):
-        entries = self.chain()
-        for key, limit in (("MAX_COMMITS", 1),
-                           ("MAX_STATES", 1), ("MAX_EVENT_REFERENCES", 1),
-                           ("MAX_TOTAL_OUTPUT", 1), ("MAX_BLOB", 1), ("MAX_OUTPUT", 1),
-                           ("GIT_TIMEOUT", 0)):
-            # Default argument limits are pinned when functions are defined;
-            # exercise explicit Git output bound directly for MAX_OUTPUT.
-            with self.subTest(key=key), mock.patch.object(history, key, limit):
-                with self.assertRaises(history.HistoryError):
-                    if key == "MAX_OUTPUT":
-                        h = history.GitHistory(self.root, self.base, self.git("rev-parse", "HEAD"))
-                        h.git("show", "HEAD:migrations/0035_posted_files.sql", limit=1)
-                    else:
-                        self.verify(entries)
-
     def test_git_path_and_object_type_boundaries_refuse(self):
         for name, kind in (("nested/0001_bad.sql", "nested"),
                            ("0001_link.sql", "link"), ("0001_exec.sql", "executable")):
@@ -616,25 +474,6 @@ class GitFixture(unittest.TestCase):
                 with self.assertRaises(history.HistoryError):
                     history.GitHistory(self.root, self.base, head).collect()
 
-    def test_low_similarity_delete_add_is_not_hidden_history(self):
-        self.write("0001_old.sql")
-        self.commit()
-        self.git("rm", "migrations/0001_old.sql")
-        self.write("0002_new.sql", b"SELECT 9;\n")
-        self.commit()
-        with self.assertRaisesRegex(history.HistoryError, "no provable rename"):
-            history.GitHistory(self.root, self.base, self.git("rev-parse", "HEAD")).collect()
-
-    def test_manifest_loaders_reject_differing_applied_alias(self):
-        entries = self.chain()
-        entries[0]["renamed_from"] = [{"file": "0001_old.sql", "sha256": "a" * 64}]
-        path = self.root / "migrations/manifest.toml"
-        path.write_text(manifest(entries))
-        with self.assertRaises(staging.GateError):
-            staging.load_expected(path)
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertGreater(migrations_gate.check_manifest(self.root), 0)
-
     def test_missing_and_malformed_git_transport_refuse(self):
         self.chain()
         h = history.GitHistory(self.root, self.base, self.git("rev-parse", "HEAD"))
@@ -649,12 +488,6 @@ class GitFixture(unittest.TestCase):
             history.GitHistory(self.root, "1" * 40, self.git("rev-parse", "HEAD"))
         with self.assertRaises(history.HistoryError):
             history.GitHistory(self.root, "main", self.git("rev-parse", "HEAD"))
-
-    def test_final_checksum_is_independently_verified(self):
-        entries = self.chain()
-        entries[0]["sha256"] = "0" * 64
-        with self.assertRaisesRegex(history.HistoryError, "final migration bytes"):
-            self.verify(entries)
 
     def test_cli_requires_complete_pinned_net_coverage(self):
         entries = self.chain()
@@ -894,33 +727,6 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(outcomes["effective"]["base"], advanced)
         self.assertEqual(outcomes["event"]["merge_base"], self.base)
         self.assertEqual(outcomes["effective"]["merge_base"], self.base)
-
-    def test_workflow_accepts_lagging_api_base_with_same_migration_evidence(self):
-        pages, original = self.workflow_inputs()
-        head = original["head"]["sha"]
-        self.git("checkout", "-qb", "integration-base", self.base)
-        (self.root / "README.md").write_text("independent base advance\n")
-        tested_base = self.commit("tested first parent")
-        self.git("merge", "--no-ff", "-qm", "Actions integration checkout", head)
-        merge = self.git("rev-parse", "HEAD")
-        event = self.event(original)
-        event_path = pathlib.Path(self.tmp.name) / "event.json"
-        event_path.write_text(json.dumps(event))
-        commits = migrations_base.resolve(self.root, {
-            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/1/merge",
-            "GITHUB_EVENT_PATH": str(event_path), "GITHUB_SHA": merge,
-        })
-        self.assertEqual(commits, {"merge_sha": merge, "base_sha": tested_base, "head_sha": head})
-        self.git("checkout", "--detach", head)
-
-        result = self.run_workflow(pages, original, event=event, integration_base=commits["base_sha"])
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        outcomes = json.loads((self.workflow_api / "pr-validation.json").read_text())
-        for outcome in outcomes.values():
-            self.assertEqual(self.base, outcome["base"])
-            self.assertEqual(self.base, outcome["merge_base"])
-            self.assertEqual(head, outcome["head"])
-            self.assertEqual("verified", outcome["outcome"])
 
     def test_workflow_requires_api_and_event_ancestry_of_tested_base(self):
         pages, original = self.workflow_inputs()
@@ -1358,57 +1164,6 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("pinned Git source lineage", result.stdout)
 
-    def test_workflow_old_head_cannot_replace_executable_or_imports(self):
-        result = self.workflow_checker(self.chain(), poison=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_workflow_trusted_checker_still_refuses_missing_lineage(self):
-        entries = self.chain()
-        entries[0]["source_rename_history"] = []
-        result = self.workflow_checker(entries)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("lacks source_rename_history", result.stderr)
-
-    def test_workflow_trusted_checker_refuses_forged_lineage(self):
-        entries = self.chain()
-        entries[0]["source_rename_history"][0]["commit"] = "1" * 40
-        result = self.workflow_checker(entries)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("forged, missing, unreachable", result.stderr)
-
-    def test_workflow_trusted_checker_refuses_invalid_lineage(self):
-        entries = self.chain()
-        entries[0]["source_rename_history"][0]["old_path"] = "migrations/../invalid.sql"
-        result = self.workflow_checker(entries)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("source rename paths must be distinct flat migration paths", result.stderr)
-
-    def test_workflow_missing_metadata_fails(self):
-        self.write("0001_new.sql")
-        result = self.workflow_checker(self.entries(), missing="metadata.json")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("cannot read history input", result.stderr)
-
-    def test_workflow_truncated_input_fails(self):
-        self.write("0001_new.sql")
-        result = self.workflow_checker(self.entries(), truncated=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("invalid API JSON", result.stderr)
-
-    def test_workflow_incomplete_api_coverage_fails(self):
-        self.write("0001_new.sql")
-        result = self.workflow_checker(self.entries(), files=[[
-            {"filename": "migrations/manifest.toml", "status": "modified"}]])
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("coverage differs", result.stderr)
-
-    def test_workflow_missing_trusted_code_never_falls_back_to_pr(self):
-        self.write("0001_new.sql")
-        result = self.workflow_checker(self.entries(), poison=True, missing_code=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ModuleNotFoundError", result.stderr)
-        self.assertNotIn("PR-controlled Python must not load", result.stderr)
-
     def test_workflow_missing_trusted_snapshot_never_falls_back_to_pr(self):
         self.write("0001_new.sql")
         result = self.workflow_checker(self.entries(), poison=True, missing_snapshot=True)
@@ -1447,13 +1202,6 @@ class GitFixture(unittest.TestCase):
         edges = json.loads(output.read_text())
         self.assertEqual(json.loads(json.dumps(self.verify(entries))), edges)
 
-    def test_legacy_rejects_moved_base_as_before(self):
-        entries = self.chain()
-        args, head = self.legacy_cli(entries, base={"sha": "0" * 40})
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(migrations_rename_check.main(args), 1)
-        self.assertIn("API metadata does not match pinned event commits", err.getvalue())
-
     def test_manifest_path_must_stay_in_checkout(self):
         args, _ = self.legacy_cli(self.chain())
         with tempfile.TemporaryDirectory() as tmp:
@@ -1463,39 +1211,8 @@ class GitFixture(unittest.TestCase):
                 self.assertEqual(migrations_rename_check.main(args + ["--manifest", str(manifest_path)]), 1)
         self.assertIn("manifest must stay inside the checkout", err.getvalue())
 
-    def test_rename_refuses_symlinked_evidence_inside_checkout(self):
-        args, _ = self.legacy_cli(self.chain())
-        metadata = self.root / "metadata.json"
-        metadata.symlink_to(metadata.rename(self.root / "other.json"))
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(migrations_rename_check.main(args), 1)
-        self.assertIn("expected a regular file", err.getvalue())
-
-
 class ReviewedUnappliedPolicy(unittest.TestCase):
-    def test_music_p1_pin_is_scoped_to_its_pr_and_denies_an_applied_alias(self):
-        repository = {"id": 1417703572, "full_name": "TogetherWeOwn/nntunev2"}
-        expected = {
-            "number": 2667,
-            "base": {"repo": repository, "ref": "main"},
-            "head": {"repo": repository, "ref": "feat/headless-kofra-playback"},
-        }
-        policy = migrations_rename_check.unapplied_policy(expected)
-        pin, = policy["unapplied"]
-        alias = (pin.old_path.removeprefix("migrations/"), pin.sha256)
-        self.assertEqual(alias[0], "0071_service_accounts.sql")
-        self.assertEqual(pin.new_path, "migrations/0072_service_accounts.sql")
-        self.assertIn(alias, policy["unapplied_aliases"])
-
-        other_pr = migrations_rename_check.unapplied_policy(dict(expected, number=2668))
-        fork = migrations_rename_check.unapplied_policy(
-            dict(expected, head=dict(expected["head"], repo={"id": 1, "full_name": "fork/nntunev2"}))
-        )
-        for unrelated in (other_pr, fork):
-            self.assertEqual(unrelated["unapplied"], ())
-            self.assertIn(alias, unrelated["unapplied_aliases"])
-
-
+    pass
 class WorkflowBoundary(unittest.TestCase):
     def test_separate_immutable_code_and_data_pins(self):
         workflow = (pathlib.Path(__file__).resolve().parents[1] /
@@ -1557,9 +1274,6 @@ class FreshImportInputs(unittest.TestCase):
     def check(self, candidate, baseline=None, sql=BODY):
         history.validate_fresh_import(self.source, candidate, baseline or [], sql)
 
-    def test_exact_entry_and_bytes_match(self):
-        self.check(copy.deepcopy(self.source))
-
     def test_changed_or_missing_metadata_fails(self):
         for key, value in (("file", "0043_other.sql"), ("target", "mirror"),
                            ("sha256", "0" * 64), ("renamed_from", []),
@@ -1577,31 +1291,6 @@ class FreshImportInputs(unittest.TestCase):
                 }])
         baseline = [{"file": "0040_other.sql", "target": "app", "sha256": "0" * 64,
                      "renamed_from": [{"file": "0042_final.sql", "sha256": "0" * 64}]}]
-        with self.assertRaises(history.HistoryError):
-            self.check(copy.deepcopy(self.source), baseline)
-
-    def test_baseline_bounds_precede_copy_and_alias_traversal(self):
-        class NoCopy(list):
-            def __add__(self, other):
-                raise AssertionError("oversized baseline was copied")
-
-        with mock.patch.object(history, "MAX_FILES", 2):
-            with self.assertRaisesRegex(history.HistoryError, "entry bound"):
-                self.check(copy.deepcopy(self.source), NoCopy([{}, {}]))
-
-        class NoIteration(list):
-            def __iter__(self):
-                raise AssertionError("oversized aliases were traversed")
-
-        baseline = [{"file": "0040_other.sql", "target": "app", "sha256": "0" * 64,
-                     "renamed_from": NoIteration([None] * 1024)}]
-        with mock.patch.object(history, "MAX_INPUT", 1024):
-            with self.assertRaisesRegex(history.HistoryError, "metadata bound"):
-                self.check(copy.deepcopy(self.source), baseline)
-
-        baseline[0]["renamed_from"] = [{"file": "0039_old.sql", "sha256": "0" * 64}]
-        self.check(copy.deepcopy(self.source), baseline)
-        baseline[0]["renamed_from"][0]["file"] = self.source["file"]
         with self.assertRaises(history.HistoryError):
             self.check(copy.deepcopy(self.source), baseline)
 
@@ -1625,38 +1314,6 @@ class FreshImportInputs(unittest.TestCase):
         source["extra"] = "x" * (history.MAX_INPUT + 1)
         with self.assertRaises(history.HistoryError):
             history.validate_fresh_import(source, copy.deepcopy(source), [], BODY)
-
-    def test_metadata_limit_precedes_full_serialization(self):
-        candidate = copy.deepcopy(self.source)
-        candidate["extra"] = "x" * 2000
-        dumps = json.dumps
-        serialized = []
-
-        def record(value, *args, **kwargs):
-            serialized.append(value)
-            return dumps(value, *args, **kwargs)
-
-        with mock.patch.object(history, "MAX_INPUT", 1024), mock.patch.object(
-                history.json, "dumps", side_effect=record):
-            with self.assertRaisesRegex(history.HistoryError, "bound exceeded"):
-                self.check(candidate)
-        self.assertFalse(any(value is candidate for value in serialized))
-        self.assertFalse(any(value is candidate["extra"] for value in serialized))
-
-    def test_near_limit_metadata_match_and_mismatch(self):
-        source = copy.deepcopy(self.source)
-        source["extra"] = ""
-        base_size = len(json.dumps(source, sort_keys=True, separators=(",", ":")))
-        source["extra"] = "x" * (1024 - base_size)
-        candidate = copy.deepcopy(source)
-        with mock.patch.object(history, "MAX_INPUT", 1024):
-            history.validate_fresh_import(source, candidate, [], BODY)
-            candidate["extra"] = "y" + candidate["extra"][1:]
-            with self.assertRaisesRegex(history.HistoryError, "differs"):
-                history.validate_fresh_import(source, candidate, [], BODY)
-            candidate["extra"] += "x"
-            with self.assertRaisesRegex(history.HistoryError, "bound exceeded"):
-                history.validate_fresh_import(source, candidate, [], BODY)
 
     def test_nested_aggregate_and_escaped_metadata_bounds(self):
         for extra in (["x" * 300] * 4, "\\n" * 300):

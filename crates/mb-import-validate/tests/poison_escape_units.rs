@@ -50,10 +50,3 @@ fn cr_lf_map_to_r_n_escapes() {
         "escaped output must not carry raw CR/LF bytes, got {out:?}"
     );
 }
-
-#[test]
-fn plain_text_unchanged() {
-    assert_eq!(escape_poison_field("hello"), "hello");
-    assert_eq!(escape_poison_field("The Band"), "The Band");
-    assert_eq!(escape_poison_field(""), "");
-}

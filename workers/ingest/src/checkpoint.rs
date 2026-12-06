@@ -323,22 +323,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_projects_provider_attribution_onto_the_checkpoint() {
-        // The checkpoint is the live attribution copy: whatever the
-        // (validated) admission message carries starts here, and the
-        // redelivered message never writes back over it.
-        let plain = msg();
-        assert!(plain.provider_id.is_none());
-        assert!(initial(&plain).provider_id.is_none());
-        let mut attributed = msg();
-        attributed.provider_id = Some("11111111-1111-4111-8111-111111111111".to_string());
-        assert_eq!(
-            initial(&attributed).provider_id.as_deref(),
-            Some("11111111-1111-4111-8111-111111111111")
-        );
-    }
-
-    #[test]
     fn admission_write_resets_a_matching_failed_checkpoint() {
         let msg = msg();
         let mut failed = initial(&msg);

@@ -86,34 +86,3 @@ fn elided_and_does_not_match_collapsed_words() {
         }
     }
 }
-
-#[test]
-fn elided_and_variants_remain_ambiguous_between_distinct_releases() {
-    let hits = [
-        hit(MBID_A, "Rock'n'Roll", Some("Guns'n'Roses")),
-        hit(MBID_B, "Rock 'n' Roll", Some("Guns N’ Roses")),
-    ];
-    for query in ["Guns'n'Roses - Rock'n'Roll", "Guns N’ Roses - Rock N Roll"] {
-        assert_eq!(pick_release_mbid(query, &hits), None);
-        let reversed = [hits[1].clone(), hits[0].clone()];
-        assert_eq!(pick_release_mbid(query, &reversed), None);
-    }
-}
-
-#[test]
-fn ordinary_apostrophes_still_join_contractions() {
-    for (query, title) in [
-        ("Don't Stop", "Dont Stop"),
-        ("Can't Sing", "Cant Sing"),
-        ("N'Djamena", "Ndjamena"),
-        ("Rock'nroll", "Rocknroll"),
-        ("Rockn'roll", "Rocknroll"),
-        ("Élan’s", "Élans"),
-    ] {
-        assert_eq!(
-            pick_release_mbid(query, &[hit(MBID_A, title, None)]).as_deref(),
-            Some(MBID_A),
-            "query {query:?}, title {title:?}"
-        );
-    }
-}

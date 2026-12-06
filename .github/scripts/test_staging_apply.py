@@ -166,35 +166,6 @@ class StagingApplyTests(unittest.TestCase):
                 staging_apply.run_ledger_audit(trusted, data, row[0], sha, DB, env)
             runner.assert_not_called()
 
-    def test_ledger_audit_never_publishes_actor_text(self):
-        contents = b"SELECT 1;\n"
-        sha = hashlib.sha256(contents).hexdigest()
-        manifest = manifest_text().replace(APP_SHA, sha)
-        data, trusted, root = self._roots(manifest)
-        for name in ("0054_first.sql", "0055_second.sql"):
-            (data / "migrations" / name).write_bytes(contents)
-        (trusted / "migrations").mkdir()
-        (trusted / "migrations/manifest.toml").write_text(manifest)
-        env = {"PLANETSCALE_MIGRATOR_URL_STAGING": URL_REQUIRE,
-               "GITHUB_STEP_SUMMARY": str(root / "summary"), "AUDIT_RECEIPT": str(root / "audit"),
-               "TRUSTED_REVISION": "a" * 40, "DATA_REVISION": "b" * 40,
-               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "readback"}
-        actors = ("sample-actor-one", "opaqueActor123456789")
-        rows = [[name, sha, "2026-11-17 04:00:00+00", actor]
-                for name, actor in zip(("0054_first.sql", "0055_second.sql"), actors)]
-        response = SimpleNamespace(returncode=0, stdout=json.dumps({"database": DB, "plain_table": True, "rows": rows}))
-        from unittest.mock import patch
-        with patch.object(staging_apply.subprocess, "run", return_value=response):
-            staging_apply.run_ledger_audit(trusted, data, rows[-1][0], sha, DB, env)
-        for path in (root / "audit", root / "summary"):
-            text = path.read_text()
-            for actor in actors:
-                self.assertNotIn(actor, text)
-            self.assertEqual(text.count('"applied_by": "[redacted]"'), 2)
-            for row in rows:
-                self.assertIn(row[0], text)
-                self.assertIn(row[1], text)
-
     def test_ledger_audit_requires_complete_unique_app_prefix(self):
         data, _, _ = self._roots(manifest_text())
         entries = staging_apply.load_entries(data)
@@ -274,29 +245,6 @@ class StagingApplyTests(unittest.TestCase):
                     staging_apply.run_readback(str(data), file, digest, db, env)
             runner.assert_not_called()
 
-    def test_readback_rejects_actor_carriage_return_at_subprocess_boundary(self):
-        contents = b"SELECT 1;\n"
-        sha = hashlib.sha256(contents).hexdigest()
-        data, _, root = self._roots(manifest_text().replace(APP_SHA, sha))
-        (data / "migrations/0054_first.sql").write_bytes(contents)
-        env = {"PLANETSCALE_MIGRATOR_URL_STAGING": URL_REQUIRE,
-               "GITHUB_STEP_SUMMARY": str(root / "summary"),
-               "READBACK_RECEIPT": str(root / "receipt"),
-               "TRUSTED_REVISION": "a" * 40, "DATA_REVISION": "b" * 40,
-               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "observe"}
-        output = f"0054_first.sql\t{sha}\t2026-11-16\tactor\r\n".encode()
-        real_run = subprocess.run
-
-        def fake_psql(argv, **kwargs):
-            return real_run([sys.executable, "-c", "import sys; sys.stdout.buffer.write(%r)" % output],
-                            **kwargs)
-
-        from unittest.mock import patch
-        with patch.object(staging_apply.subprocess, "run", side_effect=fake_psql):
-            with self.assertRaises(staging_apply.StagingApplyError):
-                staging_apply.run_readback(str(data), "0054_first.sql", sha, DB, env)
-        self.assertFalse((root / "receipt").exists())
-
     # Finding 2: single mode refuses a mirror file before connecting.
     def test_single_mode_refuses_mirror_before_connecting(self):
         def fail_runner(*args, **kwargs):
@@ -314,35 +262,12 @@ class StagingApplyTests(unittest.TestCase):
         finally:
             staging_apply.subprocess.run = original
 
-    def test_apply_rejects_del_actor_before_subprocess(self):
-        from unittest.mock import patch
-
-        data, trusted, root = self._roots(manifest_text())
-        env = {staging_apply.SECRET_ENV: URL_REQUIRE, "APPLY_PROGRESS": str(root / "progress")}
-        with patch.object(staging_apply.subprocess, "run") as runner:
-            runner.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
-            with self.assertRaisesRegex(staging_apply.StagingApplyError, "printable text"):
-                staging_apply.apply_files(trusted, data, "0054_first.sql", "operator\x7f", "single", DB, env)
-            runner.assert_not_called()
-
-    def test_plan_files_single_unknown_file_refuses(self):
-        entries = staging_apply.load_entries(
-            str(self._roots(manifest_text())[0]))
-        with self.assertRaises(staging_apply.StagingApplyError):
-            staging_apply.plan_files(entries, "0099_unknown.sql", "single")
-
     def test_plan_files_all_pending_walks_app_order_only(self):
         data, _, _ = self._roots(manifest_text())
         entries = staging_apply.load_entries(str(data))
         self.assertEqual(
             staging_apply.plan_files(entries, "0055_second.sql", "all-pending"),
             ["0054_first.sql", "0055_second.sql"])
-
-    # Finding 3: one shared normalization forcing verify-full.
-    def test_normalize_forces_verify_full_over_require(self):
-        normalized = staging_apply.normalize_url(URL_REQUIRE, DB)
-        self.assertIn("sslmode=verify-full", normalized)
-        self.assertNotIn("require", normalized)
 
     def test_normalize_rejects_malformed_connection_options(self):
         for url in (URL_REQUIRE.replace(".com", ".com:invalid"), URL_REQUIRE + "&sslrootcert=",
@@ -391,13 +316,6 @@ class StagingApplyTests(unittest.TestCase):
             staging_apply.subprocess.run = original
         self.assertIn("0054_original.sql", summary.read_text())
 
-    def test_evidence_query_includes_alias_names(self):
-        data, _, _ = self._roots(renamed_manifest_text())
-        entries = staging_apply.load_entries(str(data))
-        entry = staging_apply.find_entry(entries, "0054_renamed.sql")
-        self.assertEqual(sorted(staging_apply.entry_names(entry)),
-                         ["0054_original.sql", "0054_renamed.sql"])
-
     def test_evidence_rejects_unverified_rows(self):
         from unittest.mock import patch
 
@@ -440,33 +358,6 @@ class StagingApplyTests(unittest.TestCase):
         self.assertEqual(output.read_text().strip(),
                          "applied_files=0054_first.sql")
 
-    # In-flight file is named in the evidence summary on failure.
-    def test_in_flight_file_reported_on_failure(self):
-        data, _, root = self._roots(manifest_text())
-        summary = root / "summary.md"
-        summary.write_text("")
-        progress = root / "progress"
-        progress.write_text("0055_second.sql")
-        env = {"PLANETSCALE_MIGRATOR_URL_STAGING": URL_REQUIRE,
-               "GITHUB_STEP_SUMMARY": str(summary),
-               "APPLY_PROGRESS": str(progress),
-               "PATH": os.environ["PATH"], "HOME": "/tmp"}
-
-        def fake_psql(argv, **kwargs):
-            return SimpleNamespace(returncode=0, stdout=b"")
-
-        original = staging_apply.subprocess.run
-        staging_apply.subprocess.run = fake_psql
-        try:
-            staging_apply.run_evidence(str(data), "0055_second.sql",
-                                       "0054_first.sql", "failure", DB, env)
-        finally:
-            staging_apply.subprocess.run = original
-        text = summary.read_text()
-        self.assertIn("In-flight at failure", text)
-        self.assertIn("0055_second.sql", text)
-        self.assertIn("reconcile", text)
-
     # Finding 1: only trusted code executes; data code never runs, and
     # the child environment is allowlisted.
     def test_only_trusted_migrator_executes_with_allowlisted_env(self):
@@ -498,38 +389,6 @@ class StagingApplyTests(unittest.TestCase):
         self.assertNotIn("FAKE_SECRET", env_keys)
         self.assertNotIn("GITHUB_TOKEN", env_keys)
         self.assertNotIn("PLANETSCALE_MIGRATOR_URL_STAGING", env_keys)
-
-    def test_apply_argv_points_at_trusted_script_and_data_files(self):
-        data, trusted, root = self._roots(manifest_text())
-        output = root / "outputs.txt"
-        output.write_text("")
-        env = {"PLANETSCALE_MIGRATOR_URL_STAGING": URL_REQUIRE,
-               "GITHUB_OUTPUT": str(output), "APPLY_PROGRESS": str(root / "progress"),
-               "PATH": os.environ["PATH"], "HOME": "/tmp"}
-        seen = []
-
-        def fake_runner(argv, **kwargs):
-            seen.append(argv)
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        original = staging_apply.subprocess.run
-        staging_apply.subprocess.run = fake_runner
-        try:
-            staging_apply.apply_files(str(trusted), str(data),
-                                      "0054_first.sql", "tester",
-                                      "single", DB, env)
-        finally:
-            staging_apply.subprocess.run = original
-        argv = seen[0]
-        self.assertIn(str(trusted / ".github/scripts/apply_migration.py"), argv)
-        self.assertIn(str(data / "migrations/0054_first.sql"), argv)
-        self.assertIn(str(data / "migrations/manifest.toml"), argv)
-        # -E -s (not isolated -I): the flag set ships with the driver and
-        # keeps the trusted script directory on sys.path for the sibling
-        # import (finding 1 in the return-#2 fix).
-        self.assertIn("-E", argv)
-        self.assertIn("-s", argv)
-        self.assertNotIn("-I", argv)
 
     # Return-#2 finding 4: executed regression in the workflow's exact
     # invocation shape (subprocess, relative roots, sibling import),

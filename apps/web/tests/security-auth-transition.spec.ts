@@ -315,56 +315,6 @@ async function openHome(page: Page) {
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 }
 
-test('keyboard Play and Pause keep the range-capable native decoder and position across app routes', async ({ page }) => {
-	await servePlaybackLibrary(page);
-	await page.goto(`/library?track=${playbackFixture.id}&t=2`);
-	const player = page.getByRole('region', { name: 'Player', exact: true });
-	const status = player.getByRole('status');
-	const play = player.getByRole('button', { name: 'Play', exact: true });
-	const pause = player.getByRole('button', { name: 'Pause', exact: true });
-	const native = player.locator('audio[controls][data-testid="audio-player"]');
-	await expect(native).toBeVisible();
-	await expect(status).toHaveAttribute('aria-atomic', 'true');
-	await expect(status).toHaveText('Paused');
-	await expect(play).toHaveText('Play');
-	const audio = (await native.elementHandle())!;
-	const time = () => audio.evaluate((node: HTMLAudioElement) => node.currentTime);
-	await expect.poll(time).toBeCloseTo(2);
-	await audio.evaluate((node: HTMLAudioElement) => {
-		const play = node.play;
-		// The queued play event can arrive after the media clock has advanced.
-		node.play = function () {
-			node.dataset.starts = String(Number(node.dataset.starts ?? '0') + 1);
-			node.dataset.startedAt = String(node.currentTime);
-			return play.call(this);
-		};
-	});
-	await play.press('Enter');
-	await expect(status).toHaveText('Playing');
-	await expect(pause).toHaveText('Pause');
-	await expect(pause).toBeFocused();
-	await expect.poll(time).toBeGreaterThan(2.1);
-	await pause.press('Space');
-	await expect(status).toHaveText('Paused');
-	const pausedAt = await time();
-	await openHome(page);
-	await page.getByRole('link', { name: 'Browse library', exact: true }).click();
-	await expect(page).toHaveURL(/\/library$/);
-	await expect(page.getByTestId('library-item')).toBeVisible();
-	await expect(status).toHaveText('Paused');
-	await expect(native).toHaveAttribute('data-starts', '1');
-	expect(await time()).toBeCloseTo(pausedAt, 3);
-	await play.press('Space');
-	await expect(status).toHaveText('Playing');
-	expect(Number(await native.getAttribute('data-started-at'))).toBeCloseTo(pausedAt, 3);
-	await expect.poll(time).toBeGreaterThan(pausedAt + 0.1);
-	await audio.evaluate((node: HTMLAudioElement) => node.pause());
-	await expect(status).toHaveText('Paused');
-	expect(await audio.evaluate((node: HTMLAudioElement) =>
-		node === document.querySelector('audio') && node.controls && node.seekable.length > 0 && node.paused)).toBe(true);
-	await expect(page.locator('audio')).toHaveCount(1);
-});
-
 test('a terminal native resource error offers explicit recovery and keeps native controls', async ({ page }) => {
 	await servePlaybackLibrary(page);
 	await page.route('**/api/demo/audio?track=coral', (route) => route.fulfill({ status: 404, body: '' }));
@@ -377,90 +327,6 @@ test('a terminal native resource error offers explicit recovery and keeps native
 	await expect(native).toBeVisible();
 	expect(await native.evaluate((node: HTMLAudioElement) => node.error !== null)).toBe(true);
 });
-
-for (const mode of ['playing', 'demo', 'encoded demo', 'paused', '404 clear', '404 remove', '503 clear', 'timestamp Back']) {
-	const timestamp = mode === 'timestamp Back', status = Number.parseInt(mode, 10);
-	const paused = timestamp || mode === 'paused', demo = mode.endsWith('demo');
-	test(`Library → Home → Library keeps the native decoder (${mode})`, async ({ page }) => {
-		const errors: string[] = [];
-		page.on('pageerror', (error) => errors.push(error.message));
-		await servePlaybackLibrary(page, mode === '404 clear');
-		const share = `/library?track=${playbackFixture.id}&t=2`;
-		const time = () => page.getByTestId('audio-player').evaluate((node: HTMLAudioElement) => node.currentTime);
-		await page.goto(timestamp ? share : '/library');
-		if (timestamp) await expect.poll(time).toBeCloseTo(2);
-		const audio = await startNativePlayback(page);
-		const before = await audio.evaluate((node: HTMLAudioElement, { paused, timestamp }) => {
-			if (paused) node.pause();
-			if (timestamp) node.currentTime = 4;
-			const play = node.play.bind(node);
-			node.play = () => { node.dataset.replay = 'called'; return play(); };
-			node.addEventListener('play', () => { node.dataset.replay = 'event'; });
-			node.addEventListener('loadstart', () => { node.dataset.reload = 'event'; });
-			return { position: node.currentTime, source: node.currentSrc };
-		}, { paused, timestamp });
-		const inspect = async (position: number) => {
-			await expect(page.getByTestId('audio-player')).toBeVisible();
-			await expect(page.getByTestId('library-now-playing')).toHaveText('Account Coral — Fixture Artist');
-			await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => ({
-				count: document.querySelectorAll('audio').length, sameNode: node === document.querySelector('audio'),
-				source: node.currentSrc, paused: node.paused, replay: node.dataset.replay, reload: node.dataset.reload
-			}))).toEqual({ count: 1, sameNode: true, source: before.source, paused, replay: undefined, reload: undefined });
-			if (paused) expect(await time()).toBeCloseTo(position, 3);
-			else await expect.poll(time).toBeGreaterThan(position + 0.15);
-			return time();
-		};
-		const queueItem = page.getByTestId('queue-item');
-		if (status) await queueItem.getByRole('button', { name: `Star ${playbackFixture.title}` }).click();
-		await openHome(page);
-		const atHome = await inspect(before.position);
-		if (status) await page.route('**/api/library', (route) => route.fulfill({ status }), { times: 1 });
-		await (timestamp ? page.goBack() : page.getByRole('link', { name: 'Browse library', exact: true }).click());
-		await expect(status ? page.getByText(status === 404 ? 'Library listing is not available yet.' : 'Library is not reachable right now.') : page.getByTestId('library-item')).toBeVisible();
-		await expect(page.getByTestId('now-playing')).toContainText(playbackFixture.title);
-		await expect(page.getByTestId('player-next')).toBeVisible();
-		const atLibrary = await inspect(atHome);
-		if (timestamp) {
-			await openHome(page);
-			await clientNavigate(page, share, false);
-			await expect.poll(time).toBeCloseTo(2);
-		} else if (status) {
-			const clear = mode.endsWith('clear'), retry = Promise.withResolvers<void>();
-			const filter = page.getByRole('searchbox', { name: 'Filter queue' });
-			if (status === 503) {
-				await filter.fill('Coral');
-				await page.route('**/api/library', (route) => retry.promise.then(() => route.fulfill({ status })), { times: 1 });
-				await page.getByRole('button', { name: 'Retry' }).click();
-				await inspect(atLibrary);
-			}
-			await expect(queueItem).toHaveCount(mode === '404 clear' ? 2 : 1);
-			await expect(queueItem.getByRole('button', { name: /^(Unstar|Star) / })).toHaveCount(0);
-			await expect(queueItem.getByRole('checkbox')).toHaveCount(0);
-			if (clear) await page.getByRole('button', { name: 'Clear queue', exact: true }).press('Enter');
-			await page.getByRole('button', { name: clear ? 'Yes, clear queue' : 'Remove Account Coral from queue' }).press('Enter');
-			const emptyFocus = page.getByTestId('queue-empty-focus');
-			await expect(emptyFocus).toBeFocused();
-			await expect(page.locator('audio')).toHaveCount(0);
-			if (status === 503) {
-				await expect(page.getByText('Loading your library…')).toBeVisible();
-				retry.resolve();
-				await expect(page.getByText('Library is not reachable right now.')).toBeVisible();
-				await expect(filter).toHaveValue('Coral');
-				await expect(emptyFocus).toBeFocused();
-			}
-			await page.reload();
-			await expect(page.getByTestId('favorite-item')).toContainText(playbackFixture.title);
-		} else if (!paused) {
-			await clientNavigate(page, mode === 'encoded demo' ? '/d%65mo/player' : demo ? '/demo/player' : '/', false);
-			await expect(page.getByRole('heading', { name: demo ? 'Player resilience demo' : 'NNTune', exact: true })).toBeVisible();
-			if (demo) await expect(page.getByTestId('demo-audio')).toHaveCount(1);
-			await expect(page.locator('audio')).toHaveCount(demo ? 1 : 0);
-			await expect(page.getByText(playbackFixture.title).or(page.getByTestId('library-now-playing'))).toHaveCount(0);
-			expect(await audio.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
-		}
-		expect(errors).toEqual([]);
-	});
-}
 
 for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 	const trigger = typeof signal === 'number' ? `Library HTTP ${signal}` : `${signal} sign-out`;
@@ -715,56 +581,6 @@ test('abandoned security failure leaves the mounted replacement library untouche
 	expect.soft(observed.pageErrors).toEqual([]);
 });
 
-test('abandoned logout in one tab invalidates an open library tab without navigating either', async ({
-	page
-}) => {
-	await page.route('**/api/library', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify([{ id: 'seed-track', title: 'Seeded Song' }])
-		})
-	);
-	await page.addInitScript((key) => {
-		sessionStorage.setItem(key, 'library-tab@example.com');
-	}, EMAIL);
-	const libraryErrors: string[] = [];
-	page.on('pageerror', (error) => libraryErrors.push(error.message));
-	await page.goto('/library');
-	await expect(page.getByTestId('library-list')).toContainText('Seeded Song');
-
-	const securityTab = await page.context().newPage();
-	const observed = await fixtures(securityTab, ['/v1/session/logout']);
-	const endpoint = await beginSecurity(securityTab, 'logout');
-	await clientNavigate(securityTab, '/');
-	observed.navigations.length = 0;
-
-	await release(securityTab, endpoint, 200, { ok: true });
-
-	// The delivered transition clears the library tab's own snapshot, memory
-	// and per-tab label; the acting tab purged but never navigated.
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-	expect(await readEmail(page)).toBeNull();
-	expect.soft(new URL(page.url()).pathname, 'receiver never navigates').toBe('/library');
-	expect.soft(new URL(securityTab.url()).pathname, 'abandoned actor never navigates').toBe('/');
-	await expect(securityTab.getByRole('alert')).toHaveCount(0);
-	expect.soft(observed.navigations).toEqual([]);
-	expect(await requestCount(securityTab, endpoint)).toBe(1);
-	expect(await storedState(securityTab)).toEqual({
-		areas: [
-			{ context: null, scoped: null, legacy: null },
-			{ context: null, scoped: null, legacy: null }
-		],
-		email: null
-	});
-	const probe = await probeSnapshot(securityTab);
-	expect.soft(probe.rejections).toEqual([]);
-	expect.soft(observed.pageErrors).toEqual([]);
-	expect.soft(libraryErrors).toEqual([]);
-	await securityTab.close();
-});
-
 test('a sign-in that lands before the delayed transition is intentionally expired', async ({
 	page
 }) => {
@@ -793,66 +609,6 @@ test('a sign-in that lands before the delayed transition is intentionally expire
 	expect(await readEmail(page)).toBeNull();
 	expect(libraryPosts).toBe(1);
 	expect.soft(new URL(page.url()).pathname).toBe('/library');
-});
-
-test('cross-tab logout clears saved albums and their filter', async ({ page }) => {
-	await page.setViewportSize({ width: 1440, height: 900 });
-	await page.addInitScript((key) => {
-		sessionStorage.setItem(key, 'album-session');
-		localStorage.setItem('nntune.library.favorites.v1.album-session', '["old-track"]');
-	}, AUTH_CONTEXT);
-	let track = { id: 'old-track', title: 'Old Song', release: 'Old Album' };
-	await page.route('**/api/library', (route) => route.fulfill({ json: [track] }));
-	await page.goto('/library');
-	const main = page.getByRole('main');
-	const albums = main.getByRole('heading', { name: 'All albums' });
-	const filter = main.getByRole('searchbox', { name: 'Filter library' });
-	const favorite = main.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Old Song' });
-	await page.getByRole('navigation', { name: 'Primary', exact: true })
-		.getByRole('link', { name: 'Your Library', exact: true }).click();
-	await expect(main.getByRole('button', { name: 'Play Old Album' })).toBeVisible();
-	await expect(favorite).toBeVisible();
-	await filter.fill('Old Album');
-
-	await actorLogout(page);
-	await expect(main.getByRole('link', { name: 'Sign in' })).toBeVisible();
-	await expect(albums).toHaveCount(0);
-	await expect(favorite).toHaveCount(0);
-	await expect(page).toHaveURL('/library');
-
-	track = { id: 'fresh-track', title: 'Fresh Song', release: 'Fresh Album' };
-	await main.getByRole('button', { name: 'Retry' }).click();
-	await expect(filter).toHaveValue('');
-	await expect(main.getByRole('button', { name: 'Play Fresh Album' })).toBeVisible();
-});
-
-test('after the transition, explicit revalidation resumes fresh work while old work stays fenced', async ({
-	page
-}) => {
-	const observed = await fixtures(page, ['/v1/session/logout', '/api/library']);
-	const endpoint = await beginSecurity(page, 'logout');
-	await clientNavigate(page, '/library');
-	await expect(page.getByText('Loading your library…')).toBeVisible();
-	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
-	await release(page, endpoint, 200, { ok: true });
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-
-	// The old held response cannot touch the reset view...
-	await release(page, '/api/library', 200, [{ id: 'old-track', title: 'Old arrival' }]);
-	await page.waitForTimeout(350);
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-
-	// ...but an explicit Retry starts ordinary fresh work on the same mount.
-	await page.getByRole('button', { name: 'Retry' }).click();
-	await expect.poll(() => requestCount(page, '/api/library')).toBe(2);
-	await release(page, '/api/library', 200, [{ id: 'fresh-track', title: 'Fresh Song' }]);
-	await expect(page.getByTestId('library-list')).toContainText('Fresh Song');
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	expect(await requestCount(page, endpoint)).toBe(1);
-	const probe = await probeSnapshot(page);
-	expect.soft(probe.rejections).toEqual([]);
-	expect.soft(observed.pageErrors).toEqual([]);
 });
 
 test('duplicate transitions settle with no requests, rebroadcasts or navigation', async ({

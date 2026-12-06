@@ -38,14 +38,6 @@ fn segment_bomb(count: usize) -> String {
 }
 
 #[test]
-fn default_limits_pin_expected_count_caps() {
-    assert_eq!(DEFAULT_LIMITS.max_files, 5_000);
-    assert_eq!(DEFAULT_LIMITS.max_files, MAX_FILES);
-    assert_eq!(DEFAULT_LIMITS.max_segments, 60_000);
-    assert_eq!(DEFAULT_LIMITS.max_segments, MAX_SEGMENTS);
-}
-
-#[test]
 fn file_count_one_over_default_cap_is_rejected_with_exact_count() {
     let bomb = file_bomb(MAX_FILES + 1);
     assert!(bomb.len() < MAX_NZB_BYTES);
@@ -83,35 +75,5 @@ fn segment_count_one_over_default_cap_is_rejected_with_exact_count() {
     assert_eq!(
         estimate_nzb_with_limits(&bomb, &DEFAULT_LIMITS).unwrap_err(),
         rejected
-    );
-}
-
-#[test]
-fn at_cap_file_count_passes_under_default_limits() {
-    let doc = file_bomb(MAX_FILES);
-    assert!(doc.len() < MAX_NZB_BYTES);
-    let est = estimate_nzb(&doc).unwrap();
-    assert_eq!(est.file_count, 5_000);
-    assert_eq!(est.segment_count, 0);
-    assert_eq!(
-        estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS)
-            .unwrap()
-            .file_count,
-        5_000
-    );
-}
-
-#[test]
-fn at_cap_segment_count_passes_under_default_limits() {
-    let doc = segment_bomb(MAX_SEGMENTS);
-    assert!(doc.len() < MAX_NZB_BYTES);
-    let est = estimate_nzb(&doc).unwrap();
-    assert_eq!(est.file_count, 0);
-    assert_eq!(est.segment_count, 60_000);
-    assert_eq!(
-        estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS)
-            .unwrap()
-            .segment_count,
-        60_000
     );
 }

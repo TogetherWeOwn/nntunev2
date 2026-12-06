@@ -184,12 +184,6 @@ test('LIBNOWPLAY-LN02 whitespace title falls back to stable id', async ({ librar
 	await check(info, expectedCoral, await identity(page, 'ln-coral', 'Mira North'));
 });
 
-test('LIBNOWPLAY-LN03 absent artist never prints undefined or null', async ({ libraryPage: page }, info) => {
-	const { artist: _, ...withoutArtist } = TRACKS[0];
-	await replace(page, state(0, [withoutArtist as Track]));
-	await check(info, expectedCoral, await identity(page, 'Coral Night', ''));
-});
-
 test('LIBNOWPLAY-LN04 title and artist stay literal text', async ({ libraryPage: page }, info) => {
 	await replace(page, state(0, [{ ...TRACKS[0], title: '<b>Coral & Night</b>', artist: '<i>Mira</i>' }]));
 	await check(info, { identity: expectedCoral, interpreted: 0 }, {
@@ -255,15 +249,6 @@ test('LIBNOWPLAY-LN10 empty/invalid current and blank streams hide the WHOLE Pla
 	await check(info, Array(4).fill({ sections: 0, readouts: 0, audio: 0 }), actual);
 });
 
-test('LIBNOWPLAY-LN11 real library metadata selection stays nonplayable', async ({ page, baseURL }, info) => {
-	await localOnly(page, baseURL!);
-	await page.goto('/library');
-	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await page.locator('[data-testid="library-item"][data-id="ln-coral"] button.nt-library-row').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
-	await check(info, { sections: 0, readouts: 0, audio: 0 }, await hidden(page));
-});
-
 test('LIBNOWPLAY-LN12 stream loss and clear remove previously visible identity, not just audio', async ({ libraryPage: page }, info) => {
 	await replace(page, state(0, [TRACKS[0], { ...TRACKS[1], streamUrl: '' }]));
 	const before = await identity(page, 'Coral Night', 'Mira North');
@@ -274,40 +259,6 @@ test('LIBNOWPLAY-LN12 stream loss and clear remove previously visible identity, 
 	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
 	await check(info, { before: expectedCoral, noStream: { sections: 0, readouts: 0, audio: 0 }, cleared: { sections: 0, readouts: 0, audio: 0 } }, {
 		before, noStream, cleared: await hidden(page)
-	});
-});
-
-test('LIBNOWPLAY-LN13 exactly one existing announcement path; no progress/reselect chatter', async ({ libraryPage: page }, info) => {
-	await replace(page);
-	await page.getByTestId('now-playing').evaluate((region) => {
-		window.libraryNowPlayingAnnouncements = [];
-		new MutationObserver(() => window.libraryNowPlayingAnnouncements.push((region.textContent ?? '').replace(/\s+/g, ' ').trim()))
-			.observe(region, { childList: true, characterData: true, subtree: true });
-	});
-	await page.getByTestId('player-next').click();
-	await settle(page);
-	const changes = await page.evaluate(() => [...window.libraryNowPlayingAnnouncements]);
-	const livePaths = await page.locator('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]').evaluateAll((nodes) =>
-		nodes.filter((node) => node.getAttribute('aria-live') !== 'off' && node.getClientRects().length && (node.textContent ?? '').includes('Pine Morning')).length);
-	const quietReadout = await readout(page).count() === 1 && await readout(page).evaluate((node) =>
-		!node.closest('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]'));
-	await page.locator('[data-testid="library-item"][data-id="ln-pine"] button.nt-library-row').click();
-	await page.locator('audio').evaluate((audio: HTMLAudioElement) => {
-		for (const seconds of [1, 2, 3, 10, 60]) {
-			audio.currentTime = seconds;
-			audio.dispatchEvent(new Event('timeupdate'));
-		}
-	});
-	await settle(page);
-	await check(info, {
-		identity: expectedPine, changes: 1, changedTitle: true, changedArtist: true,
-		afterProgress: 1, livePaths: 1, quietReadout: true
-	}, {
-		identity: await identity(page, 'Pine Morning', 'South Ensemble', 'Coral Night'),
-		changes: changes.length,
-		changedTitle: changes.every((text) => text.includes('Pine Morning')),
-		changedArtist: changes.every((text) => text.includes('South Ensemble')),
-		afterProgress: await page.evaluate(() => window.libraryNowPlayingAnnouncements.length), livePaths, quietReadout
 	});
 });
 

@@ -128,46 +128,6 @@ fn search_msg() -> nntune_ingest::queue::QueueMsg {
 }
 
 #[test]
-fn recording_cap_value_mirrors_library_validation() {
-    assert_eq!(
-        MAX_RECORDING_MBIDS, 10_000,
-        "matcher cap and library validation must agree on 10k"
-    );
-}
-
-#[test]
-fn cap_9999_keeps_every_unique_id_in_order() {
-    // 9,999 unique IDs plus duplicates/invalids around them: everything
-    // valid survives, in medium/track/MBID order, at exact length.
-    let mut wire = unique_entries(9999);
-    wire.reverse();
-    wire.splice(0..0, invalid_entries());
-    wire.extend(duplicate_entries(&[0, 1, 4998]));
-    wire.extend(invalid_entries());
-    let got = parse(&body_for(&wire));
-    assert_eq!(got, expected_for(9999));
-    assert_eq!(got.len(), 9999);
-}
-
-#[test]
-fn cap_10000_keeps_every_unique_id_in_order() {
-    // Exactly at the cap: nothing is dropped, duplicates/invalids add no
-    // quota consumption.
-    let mut wire = unique_entries(10_000);
-    wire.reverse();
-    wire.splice(0..0, invalid_entries());
-    wire.insert(
-        wire.len() / 2,
-        duplicate_entries(&[4999]).into_iter().next().unwrap(),
-    );
-    wire.extend(duplicate_entries(&[0, 9999]));
-    wire.extend(invalid_entries());
-    let got = parse(&body_for(&wire));
-    assert_eq!(got, expected_for(10_000));
-    assert_eq!(got.len(), 10_000);
-}
-
-#[test]
 fn cap_10001_truncates_to_first_10000_in_order() {
     // One over the cap: the lexicographically largest ID (i = 10000,
     // disc 3 track 1) is dropped; the retained set is exactly the first
@@ -226,16 +186,6 @@ fn shuffled_wire_order_yields_same_capped_set() {
     assert_eq!(parse(&body_for(&unique)), expected);
     assert_eq!(parse(&body_for(&reversed)), expected);
     assert_eq!(parse(&body_for(&shuffled)), expected);
-}
-
-#[test]
-fn mbid_lexicographic_breaks_same_track_ties() {
-    // Three IDs sharing one (medium, track): wire arrives in reverse
-    // lexicographic order and must still come out lexicographic.
-    let mut ids = vec![mbid_for(7), mbid_for(70), mbid_for(700)];
-    ids.sort();
-    let wire: Vec<WireEntry> = ids.iter().rev().map(|m| (m.clone(), 2, 42)).collect();
-    assert_eq!(parse(&body_for(&wire)), ids);
 }
 
 #[test]

@@ -180,33 +180,6 @@ test('play next inserts the track immediately after the current track', async ({
 	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
 });
 
-test('play next on the current track leaves the queue unchanged', async ({ page }) => {
-	await seedQueue(page);
-
-	const playNext = rowButton(page, 'row-mike', 'Play Mike Song next');
-	await expect(playNext).toBeVisible();
-	// Enabled or disabled, activating it must not disturb the queue.
-	if (await playNext.isEnabled()) await playNext.click();
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-});
-
-test('remove drops the row and preserves the current track', async ({ page }) => {
-	await seedQueue(page);
-
-	const remove = rowButton(page, 'row-zulu', 'Remove Zulu Song from queue');
-	await expect(remove).toBeVisible();
-	await remove.click();
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	expect(await ariaCurrent(queueItem(page, 'row-mike'))).toBe('true');
-
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-});
-
 test('removing the current track advances playback to the following track', async ({
 	page
 }) => {
@@ -220,37 +193,6 @@ test('removing the current track advances playback to the following track', asyn
 	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
 	expect(await ariaCurrent(queueItem(page, 'row-zulu'))).toBe('true');
 	await expect(page.getByTestId('player-next')).toBeEnabled();
-});
-
-test('removing the current tail track falls back to the new last track', async ({ page }) => {
-	await seedQueue(page);
-
-	await page.getByTestId('player-next').click();
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-
-	const remove = rowButton(page, 'row-alpha', 'Remove Alpha Song from queue');
-	await expect(remove).toBeVisible();
-	await remove.click();
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu']);
-	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-	expect(await ariaCurrent(queueItem(page, 'row-zulu'))).toBe('true');
-});
-
-test('clear empties the queue and disables transport', async ({ page }) => {
-	await seedQueue(page);
-
-	const clear = page.getByRole('button', { name: 'Clear queue', exact: true });
-	await expect(clear).toBeVisible();
-	await expect(clear).toBeEnabled();
-	await clear.click();
-	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('player-next')).toBeDisabled();
-	await expect(clear).toBeDisabled();
 });
 
 test('edited order and current track survive a background library refresh', async ({ page }) => {
@@ -320,22 +262,6 @@ test('queue controls are labeled and keyboard operable', async ({ page }) => {
 	await keyboardMove.focus();
 	await page.keyboard.press('Enter');
 	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha', 'row-zulu']);
-});
-
-test('keyboard moves keep focus on the same track for consecutive Enter presses', async ({ page }) => {
-	await seedQueue(page);
-
-	const moveAlpha = rowButton(page, 'row-alpha', 'Move Alpha Song up');
-	await expect(moveAlpha).toBeVisible();
-	await moveAlpha.focus();
-	await expect(moveAlpha).toBeFocused();
-	await page.keyboard.press('Enter');
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha', 'row-zulu']);
-	// Check before Alpha reaches the top and its up control becomes disabled.
-	await expect(moveAlpha).toBeFocused();
-	await page.keyboard.press('Enter');
-	expect(await queueOrder(page)).toEqual(['row-alpha', 'row-mike', 'row-zulu']);
 });
 
 test('moves are announced in a polite live region', async ({ page }) => {

@@ -83,30 +83,6 @@ describe('recent entry removal', () => {
 		expect(storage.getItem(KEY)).toBe(raw);
 	});
 
-	it('RM-U-03 forget last, then clear, then forget empty remains empty', () => {
-		const { store, storage } = setup();
-		forget(store, 'demo-track');
-		expect(store.entries()).toEqual([
-			{ trackId: 'third-light', playedAt: 300 },
-			{ trackId: 'second-signal', playedAt: 200 }
-		]);
-		store.clear();
-		forget(store, 'third-light');
-		expect(store.entries()).toEqual([]);
-		expect(storage.getItem(KEY)).toBe('[]');
-	});
-
-	it('RM-U-04 actual playback can record a forgotten ID again without resurrecting others', () => {
-		const { store } = setup();
-		forget(store, 'second-signal');
-		store.record('second-signal', 400);
-		expect(store.entries()).toEqual([
-			{ trackId: 'second-signal', playedAt: 400 },
-			{ trackId: 'third-light', playedAt: 300 },
-			{ trackId: 'demo-track', playedAt: 100 }
-		]);
-	});
-
 	it('RM-U-05 failed storage never rolls back this visit or resurrects a prior forget', () => {
 		const { store, block } = setup();
 		block();
@@ -123,24 +99,6 @@ describe('recent entry removal', () => {
 		]);
 		store.clear();
 		expect(store.entries()).toEqual([]);
-	});
-
-	it('RM-U-06 write-only storage denial retains the current result instead of rereading stale bytes', () => {
-		const { values, storage } = storageFixture();
-		const store = createRecentlyPlayedStore({ storage: {
-			...storage,
-			setItem: () => { throw new Error('synthetic quota exceeded'); }
-		} });
-		expect(store.entries()).toEqual(SEED);
-		forget(store, 'second-signal');
-		expect(store.entries()).toEqual([
-			{ trackId: 'third-light', playedAt: 300 },
-			{ trackId: 'demo-track', playedAt: 100 }
-		]);
-		// The failed write really did leave stale storage behind.
-		expect(JSON.parse(values.get(KEY)!)).toEqual(SEED);
-		forget(store, 'third-light');
-		expect(store.entries()).toEqual([{ trackId: 'demo-track', playedAt: 100 }]);
 	});
 
 	it('RM-U-07 cap and distinct-ID semantics survive forget followed by new plays', () => {

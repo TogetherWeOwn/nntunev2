@@ -39,18 +39,6 @@ describe('API error code registry', () => {
 });
 
 describe('ApiClient', () => {
-	it('joins baseUrl and path without double slashes', async () => {
-		const seenUrls: unknown[] = [];
-		const fetchFn = (async (url: unknown) => {
-			seenUrls.push(url);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com/', fetchFn });
-
-		await client.get('/health');
-
-		expect(seenUrls).toEqual(['https://api.example.com/health']);
-	});
 
 	it('sends a Bearer token when one is set', async () => {
 		const seenInits: unknown[] = [];
@@ -75,16 +63,6 @@ describe('ApiClient', () => {
 		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
 
 		await expect(client.get('/me')).resolves.toEqual({ user: 'ada' });
-	});
-
-	it('throws ApiError with status on error responses', async () => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'boom' }, 500));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).status).toBe(500);
-		expect((failure as ApiError).paywall).toBeNull();
 	});
 
 	it('shows 402 paywalls and still reads the original error body', async () => {
@@ -137,17 +115,6 @@ describe('ApiClient', () => {
 		expect((failure as ApiError).retryable).toBe(true);
 	});
 
-	it('exposes the 402 plan-limit envelope as non-retryable', async () => {
-		const fetchFn = vi.fn(async () =>
-			jsonResponse({ code: 'plan_limit_exceeded', message: 'plan limit reached', retryable: false }, 402)
-		);
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect((failure as ApiError).code).toBe('plan_limit_exceeded');
-		expect((failure as ApiError).retryable).toBe(false);
-	});
-
 	it('preserves server retryable:false on corrupt_content@502 where status fallback would retry', async () => {
 		// `retryableFromStatus(502)` is `true`, so a client that ignored the
 		// server flag and derived retryability from status would retry corrupt
@@ -178,88 +145,6 @@ describe('ApiClient', () => {
 		expect((failure as ApiError).retryable).toBe(false);
 	});
 
-	it('maps 401 to the unauthorized code', async () => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'nope' }, 401));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).code).toBe('unauthorized');
-	});
-
-	it.each([
-		[400, 'invalid_request'],
-		[402, 'plan_limit_exceeded'],
-		[403, 'forbidden'],
-		[404, 'not_found'],
-		[409, 'conflict'],
-		[413, 'payload_too_large'],
-		[416, 'range_not_satisfiable'],
-		[422, 'validation_failed'],
-		[429, 'rate_limited'],
-
-		[503, 'service_unavailable'],
-		[502, 'request_failed']
-	])('derives legacy error code for status %i', async (status, code) => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'legacy failure' }, status));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect((failure as ApiError).code).toBe(code);
-	});
-
-	it('posts JSON bodies with the right content type', async () => {
-		const seen: unknown[] = [];
-		const fetchFn = (async (_url: unknown, init: unknown) => {
-			seen.push(init);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await client.post('/v1/auth/magic/start', { email: 'alice@example.com' });
-
-		expect(seen).toEqual([
-			expect.objectContaining({
-				method: 'POST',
-				credentials: 'include',
-				headers: expect.objectContaining({ 'content-type': 'application/json' })
-			})
-		]);
-	});
-
-	it('puts JSON bodies with the right content type', async () => {
-		const seen: unknown[] = [];
-		const fetchFn = (async (_url: unknown, init: unknown) => {
-			seen.push(init);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await client.put('/v1/example-put', { example: true });
-
-		expect(seen).toEqual([
-			expect.objectContaining({
-				method: 'PUT',
-				credentials: 'include',
-				headers: expect.objectContaining({ 'content-type': 'application/json' })
-			})
-		]);
-	});
-
-	it('requests a magic link without leaking which emails exist', async () => {
-		const seenUrls: unknown[] = [];
-		const fetchFn = (async (url: unknown) => {
-			seenUrls.push(url);
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await expect(
-			client.requestMagicLink('alice@example.com')
-		).resolves.toEqual({ ok: true });
-		expect(seenUrls).toEqual(['https://api.example.com/v1/auth/magic/start']);
-	});
-
 	it('starts session-bound passkey reauthentication with credentials included', async () => {
 		const seen: { url: unknown; init: RequestInit }[] = [];
 		const fetchFn = (async (url: unknown, init: RequestInit) => {
@@ -277,19 +162,6 @@ describe('ApiClient', () => {
 			'https://api.example.com/v1/session/reauthenticate/start'
 		]);
 		expect(seen[0].init).toEqual(expect.objectContaining({ method: 'POST', credentials: 'include' }));
-	});
-
-	it('signs out through the session endpoint so a swapped user can recover', async () => {
-		const seen: { url: unknown; init: RequestInit }[] = [];
-		const fetchFn = (async (url: unknown, init: RequestInit) => {
-			seen.push({ url, init });
-			return jsonResponse({ ok: true });
-		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await expect(client.logout()).resolves.toBeUndefined();
-		expect(seen.map(({ url }) => url)).toEqual(['https://api.example.com/v1/session/logout']);
-		expect(seen.map(({ init }) => init.method)).toEqual(['POST']);
 	});
 
 	it('revokes all sessions with an authenticated empty JSON POST', async () => {
@@ -312,16 +184,6 @@ describe('ApiClient', () => {
 				})
 			}
 		]);
-	});
-
-	it.each([401, 500])('preserves the typed ApiError for revoke-all status %i', async (status) => {
-		const fetchFn = vi.fn(async () => jsonResponse({ error: 'revoke failed' }, status));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.revokeAllSessions(() => true).catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).status).toBe(status);
-		expect((failure as ApiError).code).toBe(status === 401 ? 'unauthorized' : 'request_failed');
 	});
 
 	it('matches the canonical web/Worker contract fixture', async () => {

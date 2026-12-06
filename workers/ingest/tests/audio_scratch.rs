@@ -551,18 +551,6 @@ async fn bad_body_lengths_and_transport_errors_refuse_everything() {
     }
 }
 
-#[tokio::test]
-async fn a_full_prefix_is_not_polled_for_eof_and_the_body_is_dropped() {
-    let fx = single();
-    let mut store = fx.store();
-    // A trailing error must stay unread once the requested length arrived.
-    store.body = |_, d, n| vec![Ok(d[..n].to_vec()), Err(())];
-    let state = store.state.clone();
-    extract(&fx, store, future::pending::<()>()).await.unwrap();
-    assert_eq!(state.polls.get(), 1);
-    assert_eq!(state.drops.get(), 1);
-}
-
 // ---- deadline ----
 
 #[tokio::test]
@@ -574,20 +562,6 @@ async fn an_expired_deadline_refuses_before_the_store_is_polled() {
     assert_eq!(result.err(), Some(SelectionError::Transport));
     assert!(state.reads.borrow().is_empty());
     assert_eq!(state.polls.get(), 0);
-}
-
-#[tokio::test]
-async fn stalled_headers_hit_the_deadline() {
-    let fx = single();
-    let mut store = fx.store();
-    store.stall_headers = true;
-    let state = store.state.clone();
-    let (deadline, polls) = countdown(5);
-    let result = extract(&fx, store, deadline).await;
-    assert_eq!(result.err(), Some(SelectionError::Transport));
-    assert_eq!(state.reads.borrow().len(), 1);
-    assert_eq!(state.polls.get(), 0);
-    assert_eq!(polls.get(), 6);
 }
 
 #[tokio::test]

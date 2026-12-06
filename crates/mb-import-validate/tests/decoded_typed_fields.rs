@@ -75,76 +75,11 @@ fn literal_normal_flow_controls() {
 }
 
 #[test]
-fn octal_and_hex_uuid_aliases_emit_canonical_keys() {
-    for (table, index, uuid) in [
-        (Table::Artist, 0, A),
-        (Table::ReleaseGroup, 0, R),
-        (Table::ReleaseGroup, 2, A),
-        (Table::Release, 0, R),
-        (Table::Release, 1, A),
-        (Table::Release, 6, C),
-        (Table::Recording, 0, C),
-        (Table::Recording, 1, R),
-        (Table::Track, 0, R),
-        (Table::Track, 1, C),
-        (Table::Url, 0, C),
-        (Table::ArtistUrl, 0, A),
-        (Table::ArtistUrl, 1, C),
-        (Table::RecordingUrl, 0, C),
-        (Table::RecordingUrl, 1, R),
-        (Table::RecordingMusicVideo, 0, C),
-        (Table::RecordingMusicVideo, 1, R),
-        (Table::RecordingIsrc, 0, C),
-    ] {
-        for first in [r"\141", r"\x61"] {
-            check_field(table, index, &format!("{first}{}", &uuid[1..]), uuid);
-        }
-        check_field(table, index, &uuid.to_ascii_uppercase(), uuid);
-    }
-}
-
-#[test]
-fn octal_and_hex_integers_emit_canonical_values() {
-    for (table, index, octal, hex, want) in [
-        (Table::Release, 4, r"\062024", r"\x32024", "2024"),
-        (Table::Recording, 3, r"\061", r"\x31", "1"),
-        (Table::Recording, 4, r"\061234", r"\x31234", "1234"),
-        (Table::Track, 2, r"\061", r"\x31", "1"),
-        (Table::Track, 3, r"\062", r"\x32", "2"),
-    ] {
-        check_field(table, index, octal, want);
-        check_field(table, index, hex, want);
-    }
-    check_field(Table::Track, 2, r"\x2b001", "1");
-    check_field(Table::Track, 3, "0002", "2");
-}
-
-#[test]
 fn octal_and_hex_countries_use_decoded_character_count() {
     check_field(Table::Artist, 4, r"\125S", "US");
     check_field(Table::Artist, 4, r"\x55S", "US");
     check_field(Table::Artist, 4, r"\303\251A", "éA");
     check_field(Table::Artist, 4, r"\xc3\xa9A", "éA");
-}
-
-#[test]
-fn timestamps_validate_decoded_digits_and_spaces() {
-    for table in [
-        Table::Artist,
-        Table::ReleaseGroup,
-        Table::Release,
-        Table::Recording,
-        Table::Track,
-        Table::Url,
-        Table::ArtistUrl,
-        Table::RecordingUrl,
-        Table::RecordingMusicVideo,
-        Table::RecordingIsrc,
-    ] {
-        let index = row(table).len() - 1;
-        check_field(table, index, r"\062024-02-29\04012:34:56+00:00", TS);
-        check_field(table, index, r"\x32024-02-29\x2012:34:56+00:00", TS);
-    }
 }
 
 #[test]

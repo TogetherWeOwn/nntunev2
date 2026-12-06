@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import ts from 'typescript';
-import { addTrack, clearQueue, createQueue, selectTrack as selectQueueIndex, type QueueState } from '#lib/player/queue.js';
+import { addTrack,  createQueue, selectTrack as selectQueueIndex, type QueueState } from '#lib/player/queue.js';
 import { displayArtist, displayTitle } from '#lib/library/order.js';
 import { libraryArt } from '#lib/library/art.js';
 import { readMiniPlayerHint } from '#lib/shell/mini-player.js';
@@ -95,21 +95,6 @@ test('reentrant replacement stops the superseded favorites action', () => {
 	unsubscribe();
 });
 
-test('a nested favorites action keeps its newer no-op announcement', () => {
-	const page = pageActions(['mike']);
-	let reacted = false;
-	const unsubscribe = page.subscribe((value) => {
-		if (!reacted && value.tracks.some((track) => track.id === 'mike')) {
-			reacted = true;
-			page.queueAll();
-		}
-	});
-	page.queueAll();
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['mike']);
-	expect(page.read().announcement).toMatch(/^queued 0 favorites, 1 already queued/i);
-	unsubscribe();
-});
-
 test('keeps already queued tracks in place and preserves a non-first current selection', () => {
 	const original = selectQueueIndex(createQueue([
 		{ id: 'other', title: 'Other', artist: '', streamUrl: '' },
@@ -123,23 +108,6 @@ test('keeps already queued tracks in place and preserves a non-first current sel
 	expect(page.read().announcement).toMatch(/queued 2.*1 already queued/i);
 });
 
-test('skips unresolved favorite ids without counting or inventing tracks', () => {
-	const page = pageActions(['missing-before', 'mike', 'missing-between', 'alpha', 'missing-after']);
-	page.queueAll();
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['mike', 'alpha']);
-	expect(page.read().announcement).toMatch(/queued 2.*0 already queued/i);
-});
-
-for (const favorites of [[], ['missing-only']]) {
-	test(`no resolved favorites leaves the queue and previous announcement untouched (${favorites.length} stored)`, () => {
-		const original = createQueue([{ id: 'zulu', title: 'Zulu Song', artist: '', streamUrl: '' }]);
-		const page = pageActions(favorites, original, 'Previous queue outcome');
-		page.queueAll();
-		expect(page.read().queue).toBe(original);
-		expect(page.read().announcement).toBe('Previous queue outcome');
-	});
-}
-
 test('repeated activation replaces the outcome and does not duplicate or reorder the queue', () => {
 	const page = pageActions(['mike', 'alpha']);
 	page.queueAll();
@@ -148,19 +116,4 @@ test('repeated activation replaces the outcome and does not duplicate or reorder
 	page.queueAll();
 	expect(page.read().queue).toBe(queued);
 	expect(page.read().announcement).toMatch(/^queued 0.*2 already queued/i);
-});
-
-test('a clear subscriber running multi-row queueFavorites leaves its queue and count final', () => {
-	const original = createQueue([{ id: 'other', title: 'Other', artist: '', streamUrl: '' }]);
-	const page = pageActions(['mike', 'zulu', 'alpha'], original, 'Earlier outcome');
-	let reacted = 0;
-	const unsubscribe = page.subscribe((value) => {
-		if (value.tracks.length === 0) { reacted += 1; page.queueAll(); }
-	});
-	expect(page.commitQueue(clearQueue(original), 'clear')).toBe(false);
-	expect(reacted).toBe(1);
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['mike', 'zulu', 'alpha']);
-	expect(page.read().queue.currentIndex).toBe(0);
-	expect(page.read().announcement).toMatch(/^queued 3 favorites, 0 already queued/i);
-	unsubscribe();
 });

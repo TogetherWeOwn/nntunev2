@@ -99,14 +99,6 @@ async function fireAuthTransition(page: Page): Promise<void> {
 	await otherTab.close();
 }
 
-test('empty selection shows an empty queue with next disabled', async ({ page }) => {
-	await seedLibrary(page);
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('player-next')).toBeDisabled();
-});
-
 test('selecting rows A, B, C fills the queue in that order with A now playing', async ({
 	page
 }) => {

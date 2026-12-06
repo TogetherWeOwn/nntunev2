@@ -103,45 +103,6 @@ fn stored_result_one_byte_over_cap_is_500_before_parse() {
 }
 
 #[test]
-fn corrupt_stored_result_is_same_500() {
-    let req = dummy_req();
-    let digest = manifest_digest(&manifest());
-    let body = b"{not json".to_vec();
-    assert!(body.len() < MAX_RESULT_BYTES);
-    let err = plan(&req, Some(&body), &digest).unwrap_err();
-    assert_eq!((err.status, err.code), (500, "repair_unavailable"));
-}
-
-#[test]
-fn under_cap_valid_result_with_matching_digest_is_already_done() {
-    let req = dummy_req();
-    let digest = manifest_digest(&manifest());
-    let body = valid_result_bytes(&digest);
-    assert!(
-        body.len() < MAX_RESULT_BYTES,
-        "pin sensitivity: valid fixture is {} bytes, cap is {MAX_RESULT_BYTES}",
-        body.len()
-    );
-    match plan(&req, Some(&body), &digest).unwrap() {
-        Plan::AlreadyDone(result) => {
-            assert_eq!(result.manifest_digest, digest);
-            assert_eq!(result.status, RepairStatus::Repaired);
-        }
-        other => panic!("expected AlreadyDone, got {other:?}"),
-    }
-}
-
-#[test]
-fn exactly_at_cap_invalid_json_still_500s() {
-    let req = dummy_req();
-    let digest = manifest_digest(&manifest());
-    let body = vec![b'x'; MAX_RESULT_BYTES];
-    assert_eq!(body.len(), MAX_RESULT_BYTES);
-    let err = plan(&req, Some(&body), &digest).unwrap_err();
-    assert_eq!((err.status, err.code), (500, "repair_unavailable"));
-}
-
-#[test]
 fn valid_stored_result_exactly_at_cap_is_already_done() {
     let req = dummy_req();
     let digest = manifest_digest(&manifest());

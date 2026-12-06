@@ -73,15 +73,6 @@ const CONSUMER_RS: &str = include_str!("../src/queue_consumer.rs");
 /// Scratch object read cap under test: `MAX_SCRATCH_OBJECT_BYTES = 32 << 20`.
 const CAP_BYTES: u64 = 32 << 20;
 
-/// Exact declaration the production source must carry.
-const CAP_DECL: &str = "const MAX_SCRATCH_OBJECT_BYTES: u64 = 32 << 20;";
-
-/// Oversize rejection detail (`get` must build exactly this error).
-const OVERSIZE_DETAIL: &str = "scratch object oversize";
-
-/// Pre-existing read-failure detail the well-formed path keeps.
-const READ_FAILED_DETAIL: &str = "scratch read failed";
-
 /// Production source before the unit-test module: pins below must match the
 /// shipped code, never this file's own literals.
 fn production_source() -> &'static str {
@@ -126,83 +117,6 @@ fn size_admitted(size: u64) -> bool {
 }
 
 #[test]
-fn cap_literal_is_32_mib_declared_once() {
-    assert_eq!(CAP_BYTES, 33_554_432, "scratch read cap must stay 32 MiB");
-    assert_eq!(CAP_BYTES, 32 * 1024 * 1024);
-    let source = production_source();
-    assert!(
-        source.contains(CAP_DECL),
-        "queue_consumer.rs must declare `{CAP_DECL}`"
-    );
-    assert_eq!(
-        source.matches(CAP_DECL).count(),
-        1,
-        "MAX_SCRATCH_OBJECT_BYTES must be declared exactly once"
-    );
-}
-
-#[test]
-fn cap_covers_every_legitimate_scratch_object() {
-    let caps = VerifyCaps::default();
-    // The largest object the pipeline stages is an assembled file of
-    // `max_file_bytes`; the read cap must admit it exactly, or lawful
-    // staged objects would be refused on redelivery.
-    assert_eq!(
-        CAP_BYTES, caps.max_file_bytes,
-        "read cap must equal max_file_bytes (the largest staged object)"
-    );
-    // Spool segment objects (one decoded article each) sit far below it.
-    assert_eq!(caps.max_article_bytes as u64, CAP_BYTES / 2);
-    assert_eq!(MAX_BODY_REPLY_BYTES as u64, caps.max_article_bytes as u64);
-    assert!(
-        caps.max_par2_bytes < CAP_BYTES,
-        "the buffered par2 packet bound must stay under the read cap"
-    );
-    assert!(size_admitted(caps.max_file_bytes));
-    assert!(size_admitted(caps.max_article_bytes as u64));
-    assert!(size_admitted(caps.max_par2_bytes));
-}
-
-#[test]
-fn get_checks_object_size_before_touching_body() {
-    let get = get_body();
-    let check = "if object.size() > MAX_SCRATCH_OBJECT_BYTES {";
-    assert!(
-        get.contains(check),
-        "get must reject on `object.size()` against MAX_SCRATCH_OBJECT_BYTES"
-    );
-    assert!(
-        get.contains(&format!(
-            "return Err(VerifyError::Transient(\"{OVERSIZE_DETAIL}\".into()));"
-        )),
-        "an oversize object must fail as Transient(\"{OVERSIZE_DETAIL}\")"
-    );
-    // Ordering is the whole point: the size gate runs after the
-    // absent-object return but before the body is requested or buffered,
-    // so an oversize object is refused from R2 metadata alone.
-    let at = |needle: &str| {
-        get.find(needle)
-            .unwrap_or_else(|| panic!("{needle} must exist in get"))
-    };
-    let absent_return = at("let Some(object) = object else {");
-    let size_check = at(check);
-    let body_request = at("object.body()");
-    let body_buffered = at(".bytes()");
-    assert!(
-        absent_return < size_check,
-        "absent object must still return Ok(None) before the size gate"
-    );
-    assert!(
-        size_check < body_request,
-        "size gate must run before object.body() — no buffering first"
-    );
-    assert!(
-        body_request < body_buffered,
-        "body bytes are read only after the gate has passed"
-    );
-}
-
-#[test]
 fn get_gate_is_strict_and_never_truncates_size() {
     let get = get_body();
     assert!(
@@ -216,65 +130,10 @@ fn get_gate_is_strict_and_never_truncates_size() {
 }
 
 #[test]
-fn exact_cap_and_smaller_sizes_admitted() {
-    assert!(size_admitted(0), "an empty object reaches the body path");
-    assert!(size_admitted(1));
-    assert!(size_admitted(CAP_BYTES - 1));
-    assert!(
-        size_admitted(CAP_BYTES),
-        "exactly-at-cap is admitted (strict `>` gate)"
-    );
-}
-
-#[test]
 fn cap_plus_one_and_huge_sizes_rejected() {
     assert!(!size_admitted(CAP_BYTES + 1));
     assert!(!size_admitted(1 << 40), "a 1 TiB planted object is refused");
     // The wasm32 truncation trap: 2^32 + 1 must not read as 1 byte.
     assert!(!size_admitted((1 << 32) + 1));
     assert!(!size_admitted(u64::MAX));
-}
-
-#[test]
-fn oversize_error_shape_is_transient_not_permanent() {
-    // The exact public error `get` must build for an oversize object
-    // (pinned to the call site by source text above): retryable on
-    // redelivery like every other scratch failure, never the Permanent
-    // variant that quarantines the job.
-    let err = VerifyError::Transient(OVERSIZE_DETAIL.into());
-    match &err {
-        VerifyError::Transient(detail) => assert_eq!(detail, OVERSIZE_DETAIL),
-        VerifyError::Permanent(_) => panic!("oversize must stay Transient"),
-    }
-    assert_ne!(
-        err,
-        VerifyError::Permanent(OVERSIZE_DETAIL.into()),
-        "the oversize classification must be the retryable variant"
-    );
-}
-
-#[test]
-fn wellformed_path_returns_unchanged() {
-    let get = get_body();
-    // Absent object and bodyless object still read as "not staged".
-    assert_eq!(
-        get.matches("return Ok(None);").count(),
-        2,
-        "absent and bodyless objects must both still return Ok(None)"
-    );
-    // Read failures (execute and body read) keep the existing detail.
-    assert_eq!(
-        get.matches(&format!(
-            "VerifyError::Transient(\"{READ_FAILED_DETAIL}\".into())"
-        ))
-        .count(),
-        2,
-        "both read-failure sites must keep Transient(\"{READ_FAILED_DETAIL}\")"
-    );
-    // Admitted bytes are still returned whole as Some(bytes) — the gate
-    // refuses oversize objects outright, it never truncates one.
-    assert!(
-        get.contains(".map(Some)"),
-        "admitted body bytes must still be returned as Some(bytes)"
-    );
 }

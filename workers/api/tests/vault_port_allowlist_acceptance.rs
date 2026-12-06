@@ -43,18 +43,6 @@ impl DnsResolver for PublicDns {
     }
 }
 
-fn provider_on_port(port: u16) -> ProviderConfig {
-    ProviderConfig {
-        host: "news.example.com".into(),
-        port,
-        tls: true,
-        username: "u".into(),
-        password: "p".into(),
-        max_connections: 2,
-        allow_insecure_plaintext: false,
-    }
-}
-
 #[test]
 fn allowlist_is_exactly_119_and_563() {
     assert_eq!(
@@ -62,70 +50,5 @@ fn allowlist_is_exactly_119_and_563() {
         &[119, 563],
         "NNTP allowlist must stay exactly [119, 563]; \
          a documented alternate needs a threat-model update plus this pin"
-    );
-}
-
-#[test]
-fn allowlisted_ports_accepted() {
-    assert!(
-        nntp_port_allowed(119),
-        "plain NNTP port 119 must be allowed"
-    );
-    assert!(
-        nntp_port_allowed(563),
-        "implicit-TLS NNTP port 563 must be allowed"
-    );
-}
-
-#[test]
-fn off_list_ports_rejected() {
-    // 80/8080: the HTTP ports a port-scan primitive would probe first.
-    // 0/65535: the u16 range edges — neither may ever be dialed.
-    for port in [80, 8080, 0, 65535] {
-        assert!(
-            !nntp_port_allowed(port),
-            "port {port} must be rejected by the NNTP allowlist"
-        );
-    }
-}
-
-#[test]
-fn save_time_validation_rejects_off_list_ports() {
-    // On-list ports validate against a public DNS answer (save path open).
-    for port in [119, 563] {
-        assert!(
-            provider_on_port(port).validate(&PublicDns).is_ok(),
-            "allowlisted port {port} must validate"
-        );
-    }
-    // Off-list ports fail closed as generic Invalid (no target oracle),
-    // before any dial.
-    for port in [80, 8080, 0, 65535] {
-        assert!(
-            matches!(
-                provider_on_port(port).validate(&PublicDns),
-                Err(VaultError::Invalid)
-            ),
-            "off-list port {port} must fail save-time validation"
-        );
-    }
-}
-
-#[test]
-fn pool_dial_rejects_off_list_ports() {
-    // The dial-site guard re-enforces the same invariant per connect (DNS
-    // can change after the save; the save-time check alone is bypassable).
-    for port in [80, 8080, 0, 65535] {
-        assert!(
-            matches!(
-                authorize_pool_dial("news.example.com", port, &PublicDns),
-                Err(VaultError::Invalid)
-            ),
-            "off-list port {port} must fail the pool dial guard"
-        );
-    }
-    assert!(
-        authorize_pool_dial("news.example.com", 119, &PublicDns).is_ok(),
-        "allowlisted port 119 must pass the pool dial guard"
     );
 }

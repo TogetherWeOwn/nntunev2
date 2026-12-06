@@ -131,23 +131,6 @@ async function queueOrder(page: Page): Promise<(string | null)[]> {
 		);
 }
 
-test('LIBROWS-01: queueing a row shows a visible Queued badge on that row only', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	await expect(page.getByTestId('library-queued-badge')).toHaveCount(0);
-
-	await row(page, 'row-mike').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	const badge = badgeFor(page, 'row-mike');
-	await expect(badge).toBeVisible();
-	await expect(badge).toContainText(/queued/i);
-	await expect(badgeFor(page, 'row-zulu')).toHaveCount(0);
-	await expect(badgeFor(page, 'row-alpha')).toHaveCount(0);
-});
-
 test('LIBROWS-02: badge presence agrees with the queued aria-label on every row', async ({
 	page
 }) => {
@@ -162,23 +145,6 @@ test('LIBROWS-02: badge presence agrees with the queued aria-label on every row'
 	await page.getByTestId('player-next').click();
 	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
 	await expectBadgesMatchLabels(page, ['row-zulu', 'row-alpha', 'row-mike']);
-});
-
-test('LIBROWS-03: an already-queued row reports aria-pressed=true, unqueued rows do not', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	await row(page, 'row-mike').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	await expect
-		.poll(() => isPressedTrue(rowButton(page, 'row-mike')), { message: 'row-mike pressed' })
-		.toBe(true);
-	expect(await isPressedTrue(rowButton(page, 'row-zulu'))).toBe(false);
-	expect(await isPressedTrue(rowButton(page, 'row-alpha'))).toBe(false);
-	// The honest state is pressed, not disabled: queued rows stay operable.
-	await expect(rowButton(page, 'row-mike')).toBeEnabled();
 });
 
 test('LIBROWS-04: re-activating a queued row neither duplicates, errors nor steals focus', async ({

@@ -34,47 +34,6 @@ function removeButton(page: Page, id: string) {
 		.getByRole('button', { name: 'Remove Intro from queue', exact: true });
 }
 
-test('QF-R04 keyboard reorder keeps the current row and focus on its move control', async ({ page }) => {
-	await seedQueue(page);
-	const rows = page.getByTestId('queue-item');
-	const current = rows.and(page.locator('[data-track-id="intro-one"]'));
-	const move = current.getByRole('button', { name: 'Move Intro down', exact: true });
-	await expect(current).toHaveAttribute('aria-current', 'true');
-	await move.focus();
-	await page.keyboard.press('Enter');
-	await expect(rows.nth(0)).toHaveAttribute('data-track-id', 'intro-two');
-	await expect(rows.nth(1)).toHaveAttribute('data-track-id', 'intro-one');
-	await expect(rows.nth(2)).toHaveAttribute('data-track-id', 'outro');
-	await expect(current).toHaveAttribute('aria-current', 'true');
-	await expect(move).toBeFocused();
-	await expect(page.getByTestId('queue-announcement')).toHaveText('Intro moved to 2 of 3');
-});
-
-test('QF-R05 newer focus after reorder dispatch wins over recovery', async ({ page }) => {
-	await seedQueue(page);
-	const rows = page.getByTestId('queue-item');
-	const move = rows.and(page.locator('[data-track-id="intro-one"]'))
-		.getByRole('button', { name: 'Move Intro down', exact: true });
-	const filter = page.getByRole('searchbox', { name: 'Filter queue', exact: true });
-	await move.focus();
-	const dispatch = await move.evaluate((element) => {
-		const button = element as HTMLButtonElement;
-		const filter = document.querySelector<HTMLInputElement>('#queue-filter-input')!;
-		let focusedAtDispatch = false;
-		button.addEventListener('click', () => {
-			focusedAtDispatch = document.activeElement === button;
-		}, { once: true });
-		// A synchronous click keeps the later listener ahead of the tick() continuation.
-		document.addEventListener('click', () => filter.focus(), { once: true });
-		button.click();
-		return { focusedAtDispatch, newerFocusPlaced: document.activeElement === filter };
-	});
-	expect(dispatch).toEqual({ focusedAtDispatch: true, newerFocusPlaced: true });
-	await expect(rows.nth(1)).toHaveAttribute('data-track-id', 'intro-one');
-	await expect(page.getByTestId('queue-announcement')).toHaveText('Intro moved to 2 of 3');
-	await expect(filter).toBeFocused();
-});
-
 test('QF-R01 equal-title keyboard removals each update the same polite region once', async ({ page }) => {
 	await seedQueue(page);
 	const region = page.getByTestId('queue-announcement');

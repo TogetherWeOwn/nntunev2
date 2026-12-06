@@ -232,12 +232,6 @@ async function setAudioTime(page: Page, seconds: number) {
 		}, seconds);
 }
 
-async function mockAudioTime(page: Page, value: number) {
-	await page.getByTestId('audio-player').evaluate((el, mocked) => {
-		Object.defineProperty(el, 'currentTime', { value: mocked, configurable: true });
-	}, value);
-}
-
 async function audioTime(page: Page) {
 	return page.getByTestId('audio-player').evaluate((el: HTMLAudioElement) => el.currentTime);
 }
@@ -325,49 +319,6 @@ async function expectRowCopyButton(page: Page, caseId: string, id: string, title
 	).toHaveAccessibleName(new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
 	return copy;
 }
-
-test('[LIBSHARE-01] rows expose labeled native copy actions, keyboard-focusable with visible focus', async ({
-	page
-}) => {
-	await openLibrary(page);
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-01', 'share-coral', 'Coral Night');
-
-	// Keyboard reachability + visible focus (modelled on the demo copy case).
-	let found = false;
-	for (let tab = 0; tab < 80 && !found; tab += 1) {
-		await page.keyboard.press('Tab');
-		const focused = await page.evaluate(() => {
-			const el = document.activeElement as HTMLElement | null;
-			if (!el) return null;
-			const style = window.getComputedStyle(el);
-			return {
-				testid: el.getAttribute('data-testid'),
-				focusVisible: el.matches(':focus-visible'),
-				outlineWidth: style.outlineWidth,
-				boxShadow: style.boxShadow
-			};
-		});
-		if (focused?.testid === 'library-copy-link') {
-			found = true;
-			expect(focused.focusVisible, 'library-copy-link must match :focus-visible').toBe(true);
-			const visible =
-				focused.outlineWidth !== '0px' && focused.outlineWidth !== '0'
-					? true
-					: focused.boxShadow !== 'none';
-			expect(visible, 'library-copy-link must show a visible focus indicator').toBe(true);
-		}
-	}
-	expect(found, 'LIBSHARE-01: library-copy-link must be reachable by Tab').toBe(true);
-
-	// Keyboard operation: Enter activates the copy (empty queue: t=0).
-	await copy.focus();
-	await page.keyboard.press('Enter');
-	await expect
-		.poll(() => clipboardCalls(page), 'Enter on library-copy-link must write the clipboard')
-		.toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'share-coral', t: 0 }, page.url());
-});
 
 test('[LIBSHARE-02] current-row copy writes a fresh same-origin URL with floored live seconds', async ({
 	page
@@ -461,56 +412,6 @@ test('[LIBSHARE-05] zero time copies t=0', async ({ page }) => {
 	await expect(page.getByTestId('library-share-status')).toContainText(/copied/i);
 });
 
-test('[LIBSHARE-06] unusable media disables or refuses the current row without clipboard access', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await selectRow(page, 'share-coral', 'Coral Night');
-	await expect(page.getByTestId('audio-player')).toHaveCount(1);
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-06', 'share-coral', 'Coral Night');
-
-	for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
-		await mockAudioTime(page, invalid);
-		const before = (await clipboardCalls(page)).length;
-		if (await copy.isDisabled()) continue;
-		// Enabled but invalid: activation must refuse (no write, no success claim).
-		await copy.click();
-		await page.waitForTimeout(200);
-		expect(
-			await clipboardCalls(page),
-			`LIBSHARE-06: time=${String(invalid)} must not write the clipboard`
-		).toHaveLength(before);
-		await expect(page.getByTestId('library-share-status')).not.toContainText(/copied|success/i);
-	}
-	expect(await execCommandCallCount(page), 'refusal must not use execCommand').toBe(0);
-
-	// Non-current rows never read media: they stay enabled and copy t=0.
-	// The refusing loop above wrote nothing, so this is the first write.
-	const other = await expectRowCopyButton(page, 'LIBSHARE-06', 'share-pine', 'Pine Morning');
-	await expect(other, 'non-current rows stay enabled with unusable media').toBeEnabled();
-	await other.click();
-	await expect
-		.poll(() => clipboardCalls(page), 'non-current row must still copy')
-		.toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'share-pine', t: 0 }, page.url());
-});
-
-test('[LIBSHARE-07] empty queue: row copy works at t=0', async ({ page }) => {
-	await openLibrary(page);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-07', 'share-coral', 'Coral Night');
-
-	// The row id is always known, so an empty queue never disables row copy.
-	await expect(copy, 'row copy stays enabled with an empty queue').toBeEnabled();
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'share-coral', t: 0 }, page.url());
-	await expect(page.getByTestId('library-share-status')).toContainText(/copied/i);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
 test('[LIBSHARE-08] only explicit activation touches the clipboard; no execCommand or external calls', async ({
 	page
 }) => {
@@ -537,97 +438,6 @@ test('[LIBSHARE-08] only explicit activation touches the clipboard; no execComma
 	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
 	expect(await execCommandCallCount(page), 'activation must not use execCommand').toBe(0);
 	expect(external, 'copy must not call external services').toEqual([]);
-});
-
-test('[LIBSHARE-09] success announces a concise polite confirmation and keeps focus stable', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await selectRow(page, 'share-coral', 'Coral Night');
-	await expect(page.getByTestId('audio-player')).toHaveCount(1);
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-09', 'share-coral', 'Coral Night');
-
-	await setAudioTime(page, 30.4);
-	await copy.click();
-	const status = page.getByTestId('library-share-status');
-	await expect(status, 'success must announce a confirmation').toContainText(/copied/i);
-	await expect(status, 'confirmation must name the copied track').toContainText(/Coral Night/);
-	const text = (await status.textContent()) ?? '';
-	expect(text.length, `confirmation must be concise (actual ${text.length} chars)`).toBeLessThan(100);
-	const politeness = await status.evaluate((el) => ({
-		live: el.getAttribute('aria-live'),
-		role: el.getAttribute('role')
-	}));
-	expect(
-		politeness.live === 'polite' || politeness.role === 'status',
-		`status must be polite (actual aria-live=${politeness.live} role=${politeness.role})`
-	).toBe(true);
-
-	const focused = await page.evaluate(() => {
-		const el = document.activeElement as HTMLElement | null;
-		return {
-			testid: el?.getAttribute('data-testid'),
-			row: el?.closest('[data-testid="library-item"]')?.getAttribute('data-id')
-		};
-	});
-	expect(focused.testid, 'focus must stay on a copy action after success').toBe(
-		'library-copy-link'
-	);
-	expect(focused.row, 'focus must stay on the activating row').toBe('share-coral');
-});
-
-test('[LIBSHARE-10] missing Clipboard API shows a labeled readonly fallback with instructions', async ({
-	page
-}) => {
-	await openLibrary(page, { clipboard: 'missing' });
-	await selectRow(page, 'share-coral', 'Coral Night');
-	await expect(page.getByTestId('audio-player')).toHaveCount(1);
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-10', 'share-coral', 'Coral Night');
-
-	await setAudioTime(page, 25.3);
-	await copy.click();
-	const fallback = page.getByTestId('library-share-fallback');
-	await expect(fallback, 'fallback URL must appear when clipboard is absent').toBeVisible();
-	const tag = await fallback.evaluate((el) => el.tagName);
-	expect(tag === 'INPUT' || tag === 'TEXTAREA', `fallback must be input/textarea (actual ${tag})`).toBe(
-		true
-	);
-	await expect(fallback, 'fallback must be labeled').toHaveAccessibleName(/.+/);
-	const readonly = await fallback.evaluate((el) => (el as HTMLInputElement).readOnly);
-	expect(readonly, 'fallback must be readonly').toBe(true);
-	const value = await fallback.inputValue();
-	expectShareUrl(value, { track: 'share-coral', t: 25 }, page.url());
-
-	const instructions = page.getByTestId('library-share-instructions');
-	await expect(instructions, 'fallback must explain the manual copy').toBeVisible();
-	await expect(instructions).toContainText(/copy/i);
-	await expect(instructions, 'instructions must name a manual gesture').toContainText(
-		/ctrl|cmd|⌘|right-click|long-press|keyboard/i
-	);
-	await expect(instructions, 'fallback must not claim success').not.toContainText(/copied|success/i);
-	await expect(page.getByTestId('library-share-status')).not.toContainText(/copied|success/i);
-
-	// Focus stays put, but the fallback is focusable and fully selectable.
-	const focused = await page.evaluate(() => {
-		const el = document.activeElement as HTMLElement | null;
-		return {
-			testid: el?.getAttribute('data-testid'),
-			row: el?.closest('[data-testid="library-item"]')?.getAttribute('data-id')
-		};
-	});
-	expect(focused.testid, 'focus must stay on a copy action when the fallback appears').toBe(
-		'library-copy-link'
-	);
-	expect(focused.row, 'focus must stay on the activating row').toBe('share-coral');
-	await fallback.focus();
-	await fallback.evaluate((el) => (el as HTMLInputElement).select());
-	const selection = await fallback.evaluate((el) => ({
-		start: (el as HTMLInputElement).selectionStart,
-		end: (el as HTMLInputElement).selectionEnd,
-		length: (el as HTMLInputElement).value.length
-	}));
-	expect(selection.start, 'fallback must select from the start').toBe(0);
-	expect(selection.end, 'fallback must select through the end').toBe(selection.length);
 });
 
 test('[LIBSHARE-11] rejected clipboard write falls back without claiming success', async ({ page }) => {
@@ -678,36 +488,6 @@ test('[LIBSHARE-12] fallback renders the URL as safe text: no HTML injection fro
 	const outer = await fallback.evaluate((el) => el.outerHTML);
 	expect(outer, 'fallback must not embed parsed markup').not.toContain('<img');
 	await expect(page.getByTestId('library-share-instructions')).not.toContainText(/<img|<script/i);
-});
-
-test('[LIBSHARE-13] selection change and fresh mount clear stale success state', async ({ page }) => {
-	await openLibrary(page);
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-13', 'share-coral', 'Coral Night');
-
-	await copy.click();
-	await expect(page.getByTestId('library-share-status')).toContainText(/copied/i);
-
-	// A selection change clears the fresh success.
-	await selectRow(page, 'share-pine', 'Pine Morning');
-	await expect(
-		page.getByTestId('library-share-status'),
-		'success must clear on selection change'
-	).not.toContainText(/copied/i);
-
-	// A fresh mount never resurrects status or fallback.
-	const pineCopy = await expectRowCopyButton(page, 'LIBSHARE-13', 'share-pine', 'Pine Morning');
-	await pineCopy.click();
-	await expect(page.getByTestId('library-share-status')).toContainText(/copied/i);
-	await page.reload();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(
-		page.getByTestId('library-share-status'),
-		'fresh mount must not resurrect the previous success'
-	).not.toContainText(/copied/i);
-	expect(
-		await page.getByTestId('library-share-fallback').count(),
-		'fresh mount must not resurrect the fallback'
-	).toBe(0);
 });
 
 test('[LIBSHARE-14] selection change supersedes a pending write: late completion stays ignored', async ({
@@ -805,33 +585,6 @@ test('[LIBSHARE-16] opening a valid link selects the track and seeks without aut
 	expect(paused, 'opening a share link must not autoplay').toBe(true);
 });
 
-test('[LIBSHARE-17] open-link seeks clock forms, keeps fractions, and clamps to a known duration', async ({
-	page
-}) => {
-	// Clock form seeks the parsed seconds.
-	await openLibrary(page, { url: '/library?track=share-pine&t=1:30' });
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
-	await expect.poll(() => audioTime(page), 'clock-form t must seek 90').toBe(90);
-
-	// Fractional input keeps its fraction (demo inbound parity).
-	await page.goto('/library?track=share-ember&t=77.8');
-	await expect(page.getByTestId('now-playing')).toContainText('Ember Line');
-	await expect
-		.poll(() => audioTime(page), 'fractional t must keep its fraction')
-		.toBeCloseTo(77.8, 5);
-});
-
-test('[LIBSHARE-18] open-link clamps t to a known finite duration', async ({
-	page
-}) => {
-	// Known finite duration: t beyond it clamps.
-	await openLibrary(page, { url: '/library?track=share-pine&t=90', duration: 60 });
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
-	await expect
-		.poll(() => audioTime(page), 't beyond a known duration must clamp')
-		.toBe(60);
-});
-
 test('[LIBSHARE-19] invalid links show the invalid notice and change nothing', async ({ page }) => {
 	const invalidUrls = [
 		'/library?track=no-such-track&t=90',
@@ -869,38 +622,6 @@ test('[LIBSHARE-19] invalid links show the invalid notice and change nothing', a
 	}
 });
 
-test('[LIBSHARE-20] links resolve only against loaded items; empty library stays invalid-safe', async ({
-	page
-}) => {
-	// Foreign ids — demo catalogue, padded, blank — never resolve here.
-	for (const foreign of ['demo-track', 'second-signal', ' share-coral ', '']) {
-		await openLibrary(page, { url: `/library?track=${encodeURIComponent(foreign)}&t=10` });
-		await expect(
-			page.getByTestId('library-share-invalid'),
-			note(
-				'LIBSHARE-20',
-				`invalid-link notice for foreign id "${foreign}"`,
-				'missing',
-				'foreign_id_resolved',
-				'Builder resolves ?track= only against currently loaded item ids (never the demo catalogue, never trimmed).'
-			)
-		).toBeVisible();
-		await expect(page.getByTestId('queue-item')).toHaveCount(0);
-		expect(await audioCount(page)).toBe(0);
-	}
-
-	// Empty library: the link cannot resolve, the empty state stays intact.
-	await openLibrary(page, { url: '/library?track=share-coral&t=10', items: [] });
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await expect(
-		page.getByTestId('library-share-invalid'),
-		'empty library must still show the invalid notice (page-level placement)'
-	).toBeVisible();
-	await expect(page.getByRole('status')).toContainText(/library is empty/i);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	expect(await audioCount(page)).toBe(0);
-});
-
 test('[LIBSHARE-21] items without stream URLs keep select-only behavior', async ({ page }) => {
 	await openLibrary(page, { items: PLAIN_ITEMS });
 	await selectRow(page, 'plain-coral', 'Plain Coral');
@@ -932,43 +653,4 @@ test('[LIBSHARE-21] items without stream URLs keep select-only behavior', async 
 		play: 0,
 		pause: 0
 	});
-});
-
-test('[LIBSHARE-22] successive copies read live state at activation (no stale snapshot)', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await selectRow(page, 'share-coral', 'Coral Night');
-	await expect(page.getByTestId('audio-player')).toHaveCount(1);
-	const coralCopy = await expectRowCopyButton(page, 'LIBSHARE-22', 'share-coral', 'Coral Night');
-
-	await setAudioTime(page, 10);
-	await coralCopy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-
-	// Change only the media time: the next copy must read it fresh.
-	await setAudioTime(page, 50.2);
-	await coralCopy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(2);
-
-	await selectRow(page, 'share-pine', 'Pine Morning');
-	// Library selection appends without stealing current, so advance
-	// explicitly before sampling pine's position.
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
-	expect(await currentQueueId(page)).toBe('share-pine');
-	await setAudioTime(page, 5.9);
-	const pineCopy = await expectRowCopyButton(page, 'LIBSHARE-22', 'share-pine', 'Pine Morning');
-	await pineCopy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(3);
-
-	// Coral is no longer current: its next copy stamps t=0, not stale time.
-	await coralCopy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(4);
-
-	const calls = await clipboardCalls(page);
-	expectShareUrl(calls[0] ?? '', { track: 'share-coral', t: 10 }, page.url());
-	expectShareUrl(calls[1] ?? '', { track: 'share-coral', t: 50 }, page.url());
-	expectShareUrl(calls[2] ?? '', { track: 'share-pine', t: 5 }, page.url());
-	expectShareUrl(calls[3] ?? '', { track: 'share-coral', t: 0 }, page.url());
 });

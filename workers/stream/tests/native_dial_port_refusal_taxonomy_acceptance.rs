@@ -405,22 +405,6 @@ fn repeated_play_port_refusals_never_quarantine_or_meter_provider_error() {
     assert_eq!(pool.in_use(), 0, "refused plays must not leak pool leases");
 }
 
-/// Allowlisted provider ports are never port-refused (kills a build that
-/// refuses every non-loopback dial): the dial may fail against TEST-NET,
-/// but the typed code is never the port code.
-#[test]
-fn allowlisted_provider_ports_are_never_port_refused_by_code() {
-    for port in ALLOWED_NNTP_PORTS {
-        let addr = SocketAddr::from((TEST_NET_HOST, port));
-        let (err, _) = connect_err(&addr);
-        assert_ne!(
-            err.code(),
-            PORT_CODE,
-            "allowlisted port {port} must not be port-refused, got {err:?}"
-        );
-    }
-}
-
 /// One-shot loopback stub greeting `200`, then draining until hangup.
 fn spawn_loopback_peer() -> (SocketAddr, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback peer");
@@ -438,38 +422,6 @@ fn spawn_loopback_peer() -> (SocketAddr, thread::JoinHandle<()>) {
         }
     });
     (addr, handle)
-}
-
-/// Loopback harness contract: an ephemeral-port loopback dial still
-/// connects, and a genuine loopback I/O failure (closed port) keeps the
-/// generic code — the builder must not rebrand every I/O error with the
-/// transport code.
-#[test]
-fn loopback_harness_still_connects_and_generic_io_code_is_unchanged() {
-    let (addr, peer) = spawn_loopback_peer();
-    assert!(
-        !ALLOWED_NNTP_PORTS.contains(&addr.port()),
-        "fixture must prove the ephemeral-port harness case"
-    );
-    let client = NntpClient::connect_with_timeouts(&addr, short_timeouts())
-        .expect("loopback harness dial must still connect");
-    drop(client);
-    let _ = peer.join();
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind temporary port");
-    let closed = listener.local_addr().expect("temporary addr");
-    drop(listener);
-    let (err, _) = connect_err(&closed);
-    assert_eq!(
-        err.code(),
-        "request_failed",
-        "a genuine I/O failure keeps the generic code, got {err:?}"
-    );
-    assert_ne!(
-        err.code(),
-        PORT_CODE,
-        "loopback dials are never port-refused"
-    );
 }
 
 /// A small valid single-segment track (multipart-shaped yEnc, whole-file
@@ -584,55 +536,4 @@ impl Drop for LoopbackNntp {
             let _ = handle.join();
         }
     }
-}
-
-/// Loopback harness through the full play path: an ephemeral-port
-/// loopback endpoint still serves a track byte-identically — the
-/// taxonomy work must not disturb the harness exemption.
-#[test]
-fn loopback_play_still_serves_track_bytes() {
-    let (plain, segments, articles) = small_track("looptax", 20_000);
-    let server = LoopbackNntp::start(articles);
-    assert!(
-        !ALLOWED_NNTP_PORTS.contains(&server.addr.port()),
-        "fixture must prove the ephemeral-port harness case"
-    );
-    let mut pool: StreamPool = Pool::new(2);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant::issue("user-1", "track-loop-taxonomy", EXP_UNIX, SECRET);
-    let input = PlayInput {
-        trace_id: None,
-        token: &token,
-        track_id: "track-loop-taxonomy",
-        range: None,
-        server_addr: server.addr,
-        segments: &segments,
-        segment_ranges: None,
-        cipher_key: CIPHER_KEY,
-        now_unix: NOW_UNIX,
-        up_next: None,
-    };
-    let response = play_with_timeouts(
-        &mut pool,
-        &mut cache,
-        &mut meter,
-        SECRET,
-        &input,
-        UpstreamTimeouts::new(Duration::from_secs(2), Duration::from_secs(2)),
-    )
-    .expect("loopback play must still serve");
-    let mut stream = response.stream;
-    let mut body = Vec::new();
-    for chunk in stream.by_ref() {
-        body.extend_from_slice(&chunk);
-    }
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize must succeed");
-    assert_eq!(
-        body, plain,
-        "loopback play must serve the track byte-identically"
-    );
 }

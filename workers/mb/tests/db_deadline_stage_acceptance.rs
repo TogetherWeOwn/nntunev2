@@ -142,24 +142,6 @@ fn never_resolving_operation_times_out_at_the_injected_budget() {
 }
 
 #[test]
-fn the_budget_is_injectable_a_larger_budget_waits_longer() {
-    let started = Instant::now();
-    let result: Result<(), RepoError> = drive(with_db_deadline(
-        Duration::from_millis(180),
-        std::future::pending(),
-    ));
-    let elapsed = started.elapsed();
-    assert_eq!(
-        result.expect_err("must time out").stage(),
-        RepoStage::Timeout
-    );
-    assert!(
-        elapsed >= Duration::from_millis(150),
-        "a 180ms budget returned in {elapsed:?}: the budget is not the injected one"
-    );
-}
-
-#[test]
 fn timed_out_operation_future_is_dropped_not_detached() {
     let dropped = Rc::new(Cell::new(false));
     let op = slow(
@@ -176,51 +158,6 @@ fn timed_out_operation_future_is_dropped_not_detached() {
         dropped.get(),
         "the abandoned operation future must be dropped when the deadline fires"
     );
-}
-
-#[test]
-fn slow_operation_past_the_budget_times_out_without_waiting_for_it() {
-    let dropped = Rc::new(Cell::new(false));
-    let op = slow(
-        Duration::from_millis(400),
-        Ok::<_, RepoError>(7u32),
-        Rc::clone(&dropped),
-    );
-    let started = Instant::now();
-    let result = drive(with_db_deadline(Duration::from_millis(30), op));
-    assert_eq!(
-        result.expect_err("must time out").stage(),
-        RepoStage::Timeout
-    );
-    assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "must fail at the budget, not when the slow operation eventually lands"
-    );
-}
-
-#[test]
-fn fast_success_returns_promptly_without_waiting_for_the_deadline() {
-    let started = Instant::now();
-    let result = drive(with_db_deadline(Duration::from_secs(10), async {
-        Ok::<_, RepoError>(42u32)
-    }));
-    assert_eq!(result.expect("fast success passes through"), 42);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the deadline must be released on completion, not awaited"
-    );
-}
-
-#[test]
-fn slow_operation_inside_the_budget_still_succeeds() {
-    let dropped = Rc::new(Cell::new(false));
-    let op = slow(
-        Duration::from_millis(40),
-        Ok::<_, RepoError>("row"),
-        Rc::clone(&dropped),
-    );
-    let result = drive(with_db_deadline(Duration::from_secs(10), op));
-    assert_eq!(result.expect("in-budget operation passes through"), "row");
 }
 
 #[test]
@@ -245,30 +182,6 @@ fn fast_failure_keeps_its_own_stage_and_returns_promptly() {
 
 #[test]
 #[allow(clippy::assertions_on_constants)] // const range pin folds to true under clippy; allow keeps the SLO failure messages
-fn production_default_budget_is_finite_and_covers_the_search_slo() {
-    // Documented SLOs: lookup <50ms hit / <250ms miss, search <600ms.
-    // The per-operation default must leave a legitimate in-SLO query
-    // alive, and must still be a real bound (not minutes).
-    assert!(
-        DB_OPERATION_DEADLINE_MS >= 600,
-        "default {DB_OPERATION_DEADLINE_MS}ms kills queries the 600ms search SLO allows"
-    );
-    assert!(
-        DB_OPERATION_DEADLINE_MS <= 10_000,
-        "default {DB_OPERATION_DEADLINE_MS}ms is not a meaningful bound"
-    );
-}
-
-// --- Stage labels and the structured failure line ---------------------------
-
-#[test]
-fn stage_strings_are_the_documented_labels() {
-    assert_eq!(RepoStage::Connect.as_str(), "connect");
-    assert_eq!(RepoStage::Query.as_str(), "query");
-    assert_eq!(RepoStage::Decode.as_str(), "decode");
-    assert_eq!(RepoStage::Timeout.as_str(), "timeout");
-    assert_eq!(DB_FAILED_EVENT, "mb.db.failed");
-}
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 

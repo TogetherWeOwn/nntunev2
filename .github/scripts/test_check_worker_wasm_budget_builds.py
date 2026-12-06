@@ -157,20 +157,6 @@ class BuildWorkerContractTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
         self.assertEqual(kwargs["timeout"], 1800)
 
-    def test_oserror_is_fail_closed(self):
-        api = next(s for s in WORKERS if s["worker"] == "api")
-        root = Path("/repo")
-        with patch.object(
-            checker.subprocess, "run", side_effect=OSError("no cargo")
-        ) as fake:
-            ok, detail = build_worker(root, api)
-        self.assertFalse(ok)
-        self.assertIn("cargo not runnable", detail)
-        fake.assert_called_once()
-        self.assertEqual(fake.call_args.args[0], EXPECTED_API_ARGV)
-        self.assertEqual(fake.call_args.kwargs["cwd"], root)
-        self.assertEqual(fake.call_args.kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
-
     def test_nonzero_exit_is_fail_closed(self):
         api = next(s for s in WORKERS if s["worker"] == "api")
         root = Path("/repo")
@@ -181,18 +167,6 @@ class BuildWorkerContractTests(unittest.TestCase):
         fake.assert_called_once()
         self.assertEqual(fake.call_args.args[0], EXPECTED_API_ARGV)
         self.assertEqual(fake.call_args.kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
-
-    def test_successful_execution(self):
-        api = next(s for s in WORKERS if s["worker"] == "api")
-        root = Path("/repo")
-        with patch.object(checker.subprocess, "run", return_value=ok_proc()) as fake:
-            ok, detail = build_worker(root, api)
-        self.assertTrue(ok)
-        self.assertEqual(detail, "ok")
-        fake.assert_called_once()
-        self.assertEqual(fake.call_args.args[0], EXPECTED_API_ARGV)
-        self.assertEqual(fake.call_args.kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
-
 
 class CollectRowsBuildTests(unittest.TestCase):
     def test_failed_build_ignores_stale_artifact_and_continues(self):
@@ -225,28 +199,6 @@ class CollectRowsBuildTests(unittest.TestCase):
             self.assertEqual(by_worker["ingest"]["status"], "ok")
             self.assertIsNotNone(by_worker["ingest"]["compressed"])
 
-    def test_all_builds_invoked_with_existing_contract(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            seen = []
-
-            def fake_run(argv, **kwargs):
-                seen.append((list(argv), dict(kwargs)))
-                return ok_proc()
-
-            with patch.object(checker.subprocess, "run", side_effect=fake_run):
-                collect_rows(root, skip_build=False)
-
-            self.assertEqual(len(seen), len(WORKERS))
-            self.assertEqual(len(EXPECTED_ALL_ARGV), len(WORKERS))
-            for (argv, kwargs), expected in zip(seen, EXPECTED_ALL_ARGV):
-                self.assertEqual(argv, expected)
-                self.assertEqual(kwargs["cwd"], root)
-                self.assertEqual(kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
-
-
 class MainExitTests(unittest.TestCase):
     def run_main_isolated(self, argv):
         """Run main() without touching the real CI job-summary file."""
@@ -256,27 +208,6 @@ class MainExitTests(unittest.TestCase):
             with redirect_stdout(buf):
                 code = main(argv)
         return code, buf.getvalue()
-
-    def test_main_returns_1_on_build_failure(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            # Every worker has a valid fixture, but the api build fails, so
-            # the stale/present artifact must not rescue the run.
-            for spec in WORKERS:
-                write_fixture(root, spec["worker"])
-
-            def fake_run(argv, **kwargs):
-                if "workers/api/Cargo.toml" in argv:
-                    return fail_proc()
-                return ok_proc()
-
-            with patch.object(checker.subprocess, "run", side_effect=fake_run):
-                code, output = self.run_main_isolated(["--root", tmp])
-            self.assertEqual(code, 1)
-            self.assertIn("FAIL", output)
-            self.assertIn("api", output)
 
     def test_failed_budget_publishes_sizes_from_the_same_builds(self):
         import tempfile

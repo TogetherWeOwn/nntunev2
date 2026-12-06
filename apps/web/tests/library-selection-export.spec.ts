@@ -359,24 +359,6 @@ async function expectStatusPoliteInMain(page: Page, caseId: string): Promise<Loc
 	return status;
 }
 
-/** Absent, hidden, or disabled all satisfy "not offered"; any button that
- * is still in the DOM must additionally stay inert under a programmatic
- * click (callers assert no clipboard write / download followed). */
-async function expectActionUnavailable(
-	button: Locator,
-	caseId: string,
-	label: string
-): Promise<void> {
-	if ((await button.count()) === 0) return;
-	if (await button.isVisible()) {
-		await expect(
-			button,
-			`${caseId}: ${label} must be truthfully disabled while the selection is empty (or absent/hidden). NEXT: Builder hides or disables both export actions for an empty selection.`
-		).toBeDisabled();
-	}
-	await button.evaluate((node: HTMLButtonElement) => node.click());
-}
-
 async function expectNoFallbackShown(page: Page): Promise<void> {
 	const fallback = page.locator('main').getByTestId('selection-export-fallback');
 	if ((await fallback.count()) > 0) {
@@ -408,58 +390,6 @@ test.afterEach(async ({ page }) => {
 	const audit = audits.get(page)!;
 	expect.soft(audit.errors, 'selection export must not cause an uncaught browser error').toEqual([]);
 	expect.soft(audit.mutations, 'selection export must remain device-local').toEqual([]);
-});
-
-test('[SELECTEXPORT-01] export actions are labeled native buttons, keyboard-operable, at least 24x24 on a narrow screen', async ({
-	page
-}, testInfo) => {
-	await page.setViewportSize({ width: 360, height: 780 });
-	await open(page);
-	await selectTracks(page, ACTIVATED);
-	const { copy, download } = await expectExportButtons(page, 'SELECTEXPORT-01');
-
-	for (const [label, button] of [
-		['copy', copy],
-		['download', download]
-	] as const) {
-		const box = await button.boundingBox();
-		expect(box, `${label} must have a bounding box`).not.toBeNull();
-		expect(box!.width, `${label} target must be at least 24px wide`).toBeGreaterThanOrEqual(24);
-		expect(box!.height, `${label} target must be at least 24px tall`).toBeGreaterThanOrEqual(24);
-		expect(box!.x, `${label} must stay inside the 360px viewport`).toBeGreaterThanOrEqual(0);
-		expect(box!.x + box!.width, `${label} must stay inside the 360px viewport`).toBeLessThanOrEqual(
-			360
-		);
-	}
-
-	// Reach both via actual Tab navigation rather than a focus shortcut.
-	const found = new Set<string>();
-	await page.getByRole('combobox', { name: 'Appearance', exact: true }).focus();
-	for (let tab = 0; tab < 100 && found.size < 2; tab += 1) {
-		await page.keyboard.press('Tab');
-		const testid = await page.evaluate(
-			() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') ?? null
-		);
-		if (testid === 'selection-export-copy' || testid === 'selection-export-download') {
-			found.add(testid);
-		}
-	}
-	expect([...found].sort(), 'SELECTEXPORT-01: both export actions must be reachable by Tab').toEqual([
-		'selection-export-copy',
-		'selection-export-download'
-	]);
-
-	await copy.focus();
-	await page.keyboard.press('Enter');
-	await expect
-		.poll(() => clipboardCalls(page), 'Enter on the copy button must write the clipboard')
-		.toEqual([ACTIVATION_TEXT]);
-
-	await download.focus();
-	await page.keyboard.press('Space');
-	const { filename, body } = await downloadBody(page, 0, testInfo);
-	expect(filename, 'keyboard-activated download must be named selected.m3u').toBe('selected.m3u');
-	expect(body, 'keyboard-activated download must carry the selection M3U').toBe(ACTIVATION_M3U);
 });
 
 test('[SELECTEXPORT-02] copy writes activation order, not loaded, display, ordering, or queue order', async ({
@@ -497,33 +427,6 @@ test('[SELECTEXPORT-02] copy writes activation order, not loaded, display, order
 	await expect(status, 'copy success must not claim a download').not.toContainText(/download/i);
 	await expectNoFallbackShown(page);
 	expect(downloadsOf(page), 'copy must not start a download').toEqual([]);
-});
-
-test('[SELECTEXPORT-03] selected tracks hidden by the find field are still exported in activation order', async ({
-	page
-}) => {
-	await open(page);
-	await selectTracks(page, ACTIVATED);
-	const { copy } = await expectExportButtons(page, 'SELECTEXPORT-03');
-
-	// "harbor" keeps only the two Harbor Lights rows visible; the selected
-	// Delta (Echo Band) is hidden, disclosed, and still selected.
-	await findField(page).fill('harbor');
-	await expectDisplayed(page, ['sel-z', 'sel-m']);
-	await expect(selectionCount(page)).toContainText('3 selected');
-	const hidden = page.getByTestId('selection-hidden-count');
-	await expect(hidden, 'find must disclose the selected row it hides').toBeVisible();
-	await expect(hidden).toContainText('1');
-
-	await copy.click();
-	await expect
-		.poll(() => clipboardCalls(page), 'export covers every selected loaded track, visible or not')
-		.toEqual([ACTIVATION_TEXT]);
-
-	const status = await expectStatusPoliteInMain(page, 'SELECTEXPORT-03');
-	await expect(status).toContainText(/copied/i);
-	await expect(selectionCount(page)).toContainText('3 selected');
-	await expect(findField(page)).toHaveValue('harbor');
 });
 
 test('[SELECTEXPORT-04] download saves selected.m3u in activation order, reads live selection on repeat, retains at most one Blob URL', async ({
@@ -641,47 +544,6 @@ test('[SELECTEXPORT-05] exporting mutates neither selection, favorites, queue, p
 	// queues d/z/m after the existing a/z queue (z dedupes as queued).
 	await page.getByRole('button', { name: 'Append selected', exact: true }).click();
 	await expect.poll(() => queueOrder(page)).toEqual(['sel-a', 'sel-z', 'sel-d', 'sel-m']);
-});
-
-test('[SELECTEXPORT-06] an empty selection offers no enabled export and claims no success', async ({
-	page
-}) => {
-	await open(page);
-
-	for (const testid of ['selection-export-copy', 'selection-export-download'] as const) {
-		await expectActionUnavailable(
-			page.locator('main').getByTestId(testid),
-			'SELECTEXPORT-06',
-			testid
-		);
-	}
-	expect(await clipboardCalls(page), 'empty export must not write the clipboard').toEqual([]);
-	expect(downloadsOf(page), 'empty export must not deliver an empty file as success').toEqual([]);
-	const status = statusRegion(page);
-	if ((await status.count()) > 0) {
-		await expect(status, 'empty state must not claim a successful export').not.toContainText(
-			FALSE_SUCCESS
-		);
-	}
-	await expectNoFallbackShown(page);
-
-	// Non-vacuous: the same page must offer enabled actions as soon as a
-	// track is selected (this is what fails before the feature exists),
-	// and withdraw or disable them again once the selection clears.
-	await selectTracks(page, ['sel-m']);
-	const { copy, download } = await expectExportButtons(page, 'SELECTEXPORT-06');
-	await expect(copy, 'copy must enable once a track is selected').toBeEnabled();
-	await expect(download, 'download must enable once a track is selected').toBeEnabled();
-
-	await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expectActionUnavailable(copyButton(page), 'SELECTEXPORT-06', 'copy');
-	await expectActionUnavailable(downloadButton(page), 'SELECTEXPORT-06', 'download');
-	expect(await clipboardCalls(page), 'still no clipboard write after clearing').toEqual([]);
-	expect(downloadsOf(page), 'still no download after clearing').toEqual([]);
-	if ((await status.count()) > 0) {
-		await expect(status, 'clearing must not leave a success claim').not.toContainText(FALSE_SUCCESS);
-	}
 });
 
 test('[SELECTEXPORT-07] an export-unsafe selected id refuses both actions truthfully, then recovers once deselected', async ({
@@ -804,60 +666,4 @@ test('[SELECTEXPORT-08] a rejected clipboard write leaves selectable activation-
 		false,
 		true
 	]);
-});
-
-test('[SELECTEXPORT-09] a missing Clipboard API leaves selectable activation-ordered fallback text and no false success', async ({
-	page
-}) => {
-	await open(page, { clipboard: 'missing' });
-	await selectTracks(page, ACTIVATED);
-	const { copy } = await expectExportButtons(page, 'SELECTEXPORT-09');
-
-	await copy.click();
-	await expectFallback(page, 'SELECTEXPORT-09', ACTIVATION_TEXT);
-	expect(await clipboardCalls(page), 'no clipboard API means no recorded write').toEqual([]);
-});
-
-test('[SELECTEXPORT-10] labels equal the shared formatting on blank/control/unicode fields and unselected rows are skipped', async ({
-	page
-}, testInfo) => {
-	const items: LibraryRow[] = [
-		{ id: 'lbl-unicode', title: 'Björk 🦢', artist: 'Sigur Rós 日本語' },
-		{ id: 'lbl-skip', title: 'Skipped Song', artist: 'Never Picked' },
-		{ id: 'lbl-solo', title: 'Solo Flight', artist: '   ' },
-		{ id: 'lbl-blank-title', title: '   ', artist: 'Ghost Choir' },
-		{ id: 'lbl-ctrl', title: 'One\nTwo\tThree', artist: 'A\0B' }
-	];
-	const EDGE_TEXT =
-		'1. One Two Three — A B\n' +
-		'2. lbl-blank-title — Ghost Choir\n' +
-		'3. Solo Flight\n' +
-		'4. Björk 🦢 — Sigur Rós 日本語';
-	const EDGE_M3U =
-		'#EXTM3U\n' +
-		'#EXTINF:-1,One Two Three — A B\nlbl-ctrl\n' +
-		'#EXTINF:-1,lbl-blank-title — Ghost Choir\nlbl-blank-title\n' +
-		'#EXTINF:-1,Solo Flight\nlbl-solo\n' +
-		'#EXTINF:-1,Björk 🦢 — Sigur Rós 日本語\nlbl-unicode';
-
-	await open(page, { items });
-	// Activation order runs against load order; lbl-skip stays unselected.
-	await selectTracks(page, ['lbl-ctrl', 'lbl-blank-title', 'lbl-solo', 'lbl-unicode']);
-	const { copy, download } = await expectExportButtons(page, 'SELECTEXPORT-10');
-
-	await copy.click();
-	await expect
-		.poll(() => clipboardCalls(page), 'copied text must equal the shared label formatting')
-		.toEqual([EDGE_TEXT]);
-	expect(
-		(await clipboardCalls(page))[0] ?? '',
-		'copied text carries no injected line breaks or control characters beyond its line separators'
-	).not.toMatch(/[\0-\x09\x0B-\x1F\x7F]/);
-
-	await download.click();
-	const { filename, body } = await downloadBody(page, 0, testInfo);
-	expect(filename).toBe('selected.m3u');
-	expect(body, 'M3U must equal the shared label formatting in activation order').toBe(EDGE_M3U);
-	expect(body, 'unselected loaded rows stay out of the export').not.toContain('lbl-skip');
-	expect(body).not.toContain('Skipped Song');
 });

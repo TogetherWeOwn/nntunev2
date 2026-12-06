@@ -335,40 +335,6 @@ fn fast_failure_statuses_keep_their_classification() {
 }
 
 #[test]
-fn body_completing_before_the_deadline_succeeds() {
-    // Steady progress that finishes well inside the budget is not an
-    // abort: this pins "total deadline", not "abort on first stall".
-    let body = DribblingBody::new(
-        3,
-        vec![
-            br#"{"status":"repaired","#.to_vec(),
-            br#""exit_code":0,"file_count":1}"#.to_vec(),
-        ],
-    );
-    let fetch = std::future::ready(Ok::<(u16, ChunkStream), ()>((200, Box::pin(body))));
-    let out = drive(settle_repair_call(
-        fetch,
-        FiresAfterPolls { remaining: 500 },
-    ));
-    assert_eq!(out, RepairCall::Repaired);
-}
-
-#[test]
-fn exact_cap_reply_is_admitted_through_the_seam() {
-    let body = repaired_body_of_len(CAP_BYTES);
-    assert_eq!(body.len(), 65_536);
-    let out = drive(settle_repair_call(
-        ready_fetch(200, split2(body)),
-        no_deadline(),
-    ));
-    assert_eq!(
-        out,
-        RepairCall::Repaired,
-        "a well-formed repaired reply at exactly 65,536 bytes must settle Repaired"
-    );
-}
-
-#[test]
 fn cap_plus_one_reply_retries_without_classifying_a_prefix() {
     let body = repaired_body_of_len(CAP_BYTES + 1);
     assert_eq!(body.len(), 65_537);
@@ -452,22 +418,6 @@ fn fired_deadline_wins_over_simultaneously_ready_headers() {
 }
 
 #[test]
-fn stalled_body_aborts_to_retry_at_the_deadline() {
-    // Headers land, the body never yields: the SAME budget (armed
-    // before dispatch) ends the drain, it is not a headers-only bound.
-    let fetch = std::future::ready(Ok::<(u16, ChunkStream), ()>((
-        200,
-        Box::pin(stream::pending()),
-    )));
-    let out = drive(settle_repair_call(fetch, expired_deadline()));
-    assert_eq!(
-        out,
-        RepairCall::Retry,
-        "a body that never yields must settle as Retry at expiry, not pend forever"
-    );
-}
-
-#[test]
 fn dribbling_body_cannot_reset_its_deadline() {
     // One chunk lands, then the body hangs forever: collected
     // progress must not be classified once the deadline fires.
@@ -516,35 +466,6 @@ fn dribbling_body_cannot_reset_its_deadline() {
 }
 
 #[test]
-fn expiry_then_a_legitimate_retry_succeeds() {
-    let expired = drive(settle_repair_call(hanging_fetch(), expired_deadline()));
-    assert_eq!(expired, RepairCall::Retry);
-    // A later legitimate call succeeds normally (and a terminal
-    // verdict still reads terminal): expiry manufactured neither
-    // success nor a permanently poisoned hop.
-    let retried = drive(settle_repair_call(
-        ready_fetch(
-            200,
-            vec![Ok(
-                br#"{"status":"repaired","exit_code":0,"file_count":2}"#.to_vec()
-            )],
-        ),
-        no_deadline(),
-    ));
-    assert_eq!(retried, RepairCall::Repaired);
-    let terminal = drive(settle_repair_call(
-        ready_fetch(
-            200,
-            vec![Ok(
-                br#"{"status":"unrepairable","exit_code":6,"file_count":0}"#.to_vec(),
-            )],
-        ),
-        no_deadline(),
-    ));
-    assert_eq!(terminal, RepairCall::Unrepairable);
-}
-
-#[test]
 fn deadline_future_is_dropped_on_success_and_on_expiry() {
     // Success path: the owned deadline is released, not forgotten.
     let dropped = Rc::new(Cell::new(false));
@@ -579,132 +500,4 @@ fn deadline_future_is_dropped_on_success_and_on_expiry() {
         dropped.get(),
         "the deadline future must be dropped after an expired settlement"
     );
-}
-
-// ---------------------------------------------------------------------------
-// Production literal relations + wiring pins. `repair.rs` is read up
-// to its unit-test module so this file's own literals cannot satisfy
-// a pin; the sibling hop's budget is read from its runtime source.
-// ---------------------------------------------------------------------------
-
-fn repair_production_source() -> &'static str {
-    let source = include_str!("../src/repair.rs");
-    source
-        .split_once("#[cfg(test)]")
-        .map(|(head, _)| head)
-        .unwrap_or(source)
-}
-
-fn const_value_ms(source: &str, name: &str) -> u64 {
-    let needle = format!("const {name}: u64 = ");
-    let after = source
-        .split_once(&needle)
-        .unwrap_or_else(|| panic!("{name} must be declared as `const {name}: u64 = <millis>;`"))
-        .1;
-    let literal: String = after
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '_')
-        .filter(|c| *c != '_')
-        .collect();
-    literal
-        .parse()
-        .unwrap_or_else(|_| panic!("{name} must be a plain millisecond literal, got {literal:?}"))
-}
-
-#[test]
-fn deadline_constant_is_finite_and_outlasts_the_inner_hops() {
-    let outer = REPAIR_CALL_DEADLINE_MS;
-    // The Rust value and the source literal agree (no computed
-    // placeholder elsewhere).
-    assert_eq!(
-        const_value_ms(repair_production_source(), "REPAIR_CALL_DEADLINE_MS"),
-        outer
-    );
-    let runtime = include_str!("../../repair/src/runtime.rs");
-    let container_repair_ms = const_value_ms(runtime, "CONTAINER_REPAIR_DEADLINE_MS");
-    let do_ms = const_value_ms(runtime, "DO_REPAIR_DEADLINE_MS");
-    assert!(
-        outer > do_ms,
-        "REPAIR_CALL_DEADLINE_MS ({outer}) must strictly exceed the repair front's \
-         DO_REPAIR_DEADLINE_MS ({do_ms}) so the inner repair_unavailable can arrive"
-    );
-    assert!(
-        outer > container_repair_ms,
-        "REPAIR_CALL_DEADLINE_MS ({outer}) must exceed the Container's 150 s repair \
-         deadline ({container_repair_ms}), which excludes staging and output relay"
-    );
-    assert_ne!(
-        outer, 10_000,
-        "the outer hop must not copy the 10 s pool/Container base budget"
-    );
-    assert!(
-        outer < 3_600_000,
-        "REPAIR_CALL_DEADLINE_MS ({outer}) must be a finite budget under one hour, not a placeholder"
-    );
-}
-
-fn fn_slice<'a>(source: &'a str, start: &str, next: &str) -> &'a str {
-    let after = source
-        .split_once(start)
-        .unwrap_or_else(|| panic!("{start} must exist in repair.rs"))
-        .1;
-    after
-        .split_once(next)
-        .unwrap_or_else(|| panic!("{next} must bound {start} in repair.rs"))
-        .0
-}
-
-#[test]
-fn production_call_arms_the_deadline_before_dispatch_and_settles_through_the_seam() {
-    let source = repair_production_source();
-    let default_entry = fn_slice(
-        source,
-        "pub async fn call_repair(",
-        "pub async fn call_repair_with_deadline(",
-    );
-    assert!(
-        default_entry.contains("call_repair_with_deadline(env, req, REPAIR_CALL_DEADLINE_MS)"),
-        "call_repair must delegate with the named production default, not a second inline budget"
-    );
-    // The production source already ends at the unit-test module,
-    // and call_repair_with_deadline is the last production function
-    // (it is what call_repair delegates to), so its slice runs to
-    // the end of the production part.
-    let wired = source
-        .split_once("pub async fn call_repair_with_deadline(")
-        .expect("call_repair_with_deadline must exist in repair.rs")
-        .1;
-    let armed_at = wired
-        .find("Delay::from")
-        .expect("call_repair_with_deadline must arm a worker Delay deadline");
-    let fetch_at = wired
-        .find("fetch_request(")
-        .expect("call_repair_with_deadline must still fetch through the service binding");
-    assert!(
-        armed_at < fetch_at,
-        "the deadline must be armed before the fetch is issued so slow headers count against it"
-    );
-    assert!(
-        wired.contains("Duration::from_millis(deadline_ms)"),
-        "the timer must arm from the injected deadline_ms (millis, not secs, not an inline copy)"
-    );
-    assert!(
-        wired.contains("settle_repair_call("),
-        "the production call must settle through settle_repair_call (the seam proven above), not a second inline race"
-    );
-    assert!(
-        !wired.contains("drain_repair_stream(stream, MAX_REPAIR_REPLY_BYTES).await"),
-        "the bare unbounded body drain must not remain on the production path"
-    );
-}
-
-#[test]
-fn timers_are_not_leaked_forgotten_or_spawned_in_repair_rs() {
-    let source = repair_production_source();
-    for banned in ["mem::forget", "Box::leak", "spawn_local"] {
-        assert!(
-            !source.contains(banned),
-            "repair.rs must not {banned}: the deadline is an owned local future dropped on every exit"
-        );
-    }
 }

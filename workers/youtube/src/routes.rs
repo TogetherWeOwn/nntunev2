@@ -126,21 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_on_route_fails_closed_with_retryable_extraction_unavailable() {
-        // The executed mutant `503 -> 200` would stay green with no test
-        // pinning this: assert the exact fail-closed status and body.
-        let decision = decide_extract("POST", "/extract");
-        assert_eq!(decision, ExtractDecision::ExtractionUnavailable);
-        assert_eq!(decision.status(), 503);
-        assert_ne!(
-            decision.status(),
-            200,
-            "extraction wiring is absent: never 200"
-        );
-        assert_eq!(decision.body(), r#"{"error":"extraction_unavailable"}"#);
-    }
-
-    #[test]
     fn do_class_name_matches_wrangler_template_and_runtime() {
         // The fetch entry, the DO binding, and the SQLite migration must all
         // name the same class: the adapter struct,

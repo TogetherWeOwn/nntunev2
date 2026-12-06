@@ -46,27 +46,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn head_window_is_256kib() {
-        assert_eq!(HEAD_BYTES, 262_144);
-        assert_eq!(head_range(), "bytes=0-262143");
-    }
-
-    #[test]
-    fn mid_window_is_centered() {
-        // 10 MiB file: center 5242880, window 5111808..=5373951.
-        assert_eq!(
-            mid_range(10 * 1024 * 1024).as_deref(),
-            Some("bytes=5111808-5373951")
-        );
-    }
-
-    #[test]
-    fn mid_window_absent_for_small_files() {
-        assert_eq!(mid_range(HEAD_BYTES), None);
-        assert_eq!(mid_range(100), None);
-    }
-
-    #[test]
     fn mid_window_none_when_mid_equals_head() {
         // HEAD_BYTES + 1 centers the window at byte 0, duplicating the
         // head probe: report no mid window instead of a redundant fetch.

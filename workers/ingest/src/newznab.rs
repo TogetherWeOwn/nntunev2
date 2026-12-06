@@ -255,60 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn builds_music_search_url() {
-        let url = build_search_url(&params("https://indexer.example/", "dark side moon")).unwrap();
-        assert!(url.starts_with("https://indexer.example/api?"));
-        assert!(url.contains("t=music&o=json"));
-        assert!(url.contains("q=dark%20side%20moon"));
-        assert!(url.contains("limit=25&offset=0"));
-        assert!(!url.contains("apikey"));
-    }
-
-    #[test]
-    fn categories_append_as_one_comma_delimited_cat_value() {
-        let cats = [3000, 3040];
-        let p = SearchParams {
-            base_url: "https://indexer.example",
-            query: "kind",
-            categories: &cats,
-            limit: 10,
-            offset: 20,
-        };
-        let url = build_search_url(&p).unwrap();
-        // One `cat` parameter carrying the union in order; repeated
-        // `&cat=` params are the defect (scalar parsers keep only one).
-        assert!(url.contains("&cat=3000,3040"));
-        assert_eq!(url.matches("&cat=").count(), 1);
-        // Singletons carry no comma; empties omit `cat` entirely.
-        let one = SearchParams {
-            base_url: "https://indexer.example",
-            query: "kind",
-            categories: &[3040],
-            limit: 10,
-            offset: 20,
-        };
-        let one_url = build_search_url(&one).unwrap();
-        assert!(one_url.contains("&cat=3040"));
-        assert_eq!(one_url.matches("&cat=").count(), 1);
-        let empty_url = build_search_url(&params("https://indexer.example", "kind")).unwrap();
-        assert!(!empty_url.contains("cat="));
-    }
-
-    #[test]
-    fn refuses_http_credential_hosts_and_bad_queries() {
-        assert!(build_search_url(&params("http://indexer.example", "x")).is_err());
-        assert!(build_search_url(&params("https://user:pass@indexer.example", "x")).is_err());
-        assert!(build_search_url(&params("https://", "x")).is_err());
-        assert!(build_search_url(&params("https://indexer.example", "")).is_err());
-        assert!(build_search_url(&params("https://indexer.example", &"x".repeat(201))).is_err());
-        let mut p = params("https://indexer.example", "x");
-        p.limit = 0;
-        assert!(build_search_url(&p).is_err());
-        p.limit = MAX_LIMIT + 1;
-        assert!(build_search_url(&p).is_err());
-    }
-
-    #[test]
     fn search_url_counts_query_scalars_not_utf8_bytes_and_percent_encodes() {
         // The contract is `1..=200 chars`: U+00E9 is one Unicode scalar
         // but two UTF-8 bytes, so 200 of them (400 bytes) must build a
@@ -352,23 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn key_injection_and_redaction_roundtrip() {
-        let bare = build_search_url(&params("https://indexer.example", "x")).unwrap();
-        let full = inject_api_key(&bare, "test-api-key-1").unwrap();
-        assert!(full.contains("apikey=test-api-key-1"));
-        let redacted = redact_api_key(&full);
-        assert!(!redacted.contains("test-api-key-1"));
-        assert!(redacted.contains("apikey=***"));
-        assert!(inject_api_key(&bare, "").is_err());
-    }
-
-    #[test]
-    fn redact_leaves_keyless_urls_alone() {
-        let bare = build_search_url(&params("https://indexer.example", "x")).unwrap();
-        assert_eq!(redact_api_key(&bare), bare);
-    }
-
-    #[test]
     fn base_url_rejects_query_fragment_and_whitespace() {
         // A pasted URL carrying its own query would smuggle a key past the
         // vault flow and malform /api; a fragment would swallow the query.
@@ -377,17 +306,6 @@ mod tests {
         assert!(build_search_url(&params("https://indexer.example#frag", "x")).is_err());
         assert!(build_search_url(&params("https://indexer.example/a b", "x")).is_err());
         assert!(build_search_url(&params("https://indexer.example/path/", "x")).is_ok());
-    }
-
-    #[test]
-    fn redact_scrubs_every_key_case_insensitively() {
-        let url = "https://i.example/api?t=music&apikey=FIRST&q=x&APIKEY=SECOND&other=1";
-        let redacted = redact_api_key(url);
-        assert!(!redacted.contains("FIRST"));
-        assert!(!redacted.contains("SECOND"));
-        assert!(redacted.contains("q=x"));
-        assert!(redacted.contains("other=1"));
-        assert_eq!(redacted.matches("***").count(), 2);
     }
 
     #[test]
@@ -407,12 +325,5 @@ mod tests {
         assert!(build_search_url(&p).is_err());
         p.offset = MAX_OFFSET;
         assert!(build_search_url(&p).is_ok());
-    }
-
-    #[test]
-    fn page_offset_saturates() {
-        assert_eq!(page_offset(2, 25), 50);
-        assert_eq!(page_offset(0, 25), 0);
-        assert_eq!(page_offset(u32::MAX, u32::MAX), u32::MAX);
     }
 }

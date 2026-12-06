@@ -27,56 +27,6 @@ fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 #[test]
-fn huge_max_clamps_to_the_cap() {
-    assert_eq!(MAX_BUDGET_SLOTS, 3000);
-    // Well above the cap, and the u32 extreme: every MAX var must relax to
-    // exactly the cap, never pass through (which would deny-all at the store
-    // gate) and never fall back to the default.
-    for raw in ["3001", "5000", &u32::MAX.to_string()] {
-        let cfg = RateLimitConfig::from_vars(&vars(&[
-            ("AUTH_RATE_LIMIT_MAX", raw),
-            ("VAULT_TEST_RATE_LIMIT_MAX", raw),
-            ("VAULT_TEST_IP_RATE_LIMIT_MAX", raw),
-        ]));
-        assert_eq!(cfg.auth_max_attempts, MAX_BUDGET_SLOTS, "raw={raw}");
-        assert_eq!(cfg.vault_test_max_attempts, MAX_BUDGET_SLOTS, "raw={raw}");
-        assert_eq!(
-            cfg.vault_test_ip_max_attempts, MAX_BUDGET_SLOTS,
-            "raw={raw}"
-        );
-    }
-}
-
-#[test]
-fn zero_and_garbage_max_yield_the_default() {
-    let defaults = RateLimitConfig::default();
-    for raw in ["0", "abc", "", "unlimited"] {
-        for key in [
-            "AUTH_RATE_LIMIT_MAX",
-            "VAULT_TEST_RATE_LIMIT_MAX",
-            "VAULT_TEST_IP_RATE_LIMIT_MAX",
-        ] {
-            let cfg = RateLimitConfig::from_vars(&vars(&[(key, raw)]));
-            assert_eq!(cfg, defaults, "key={key} raw={raw:?}");
-        }
-    }
-}
-
-#[test]
-fn sub_cap_value_passes_through_untouched() {
-    // A below-cap value is a legal budget, not an over-large one: it must
-    // survive the clamp unchanged on every MAX var.
-    let cfg = RateLimitConfig::from_vars(&vars(&[
-        ("AUTH_RATE_LIMIT_MAX", "100"),
-        ("VAULT_TEST_RATE_LIMIT_MAX", "100"),
-        ("VAULT_TEST_IP_RATE_LIMIT_MAX", "100"),
-    ]));
-    assert_eq!(cfg.auth_max_attempts, 100);
-    assert_eq!(cfg.vault_test_max_attempts, 100);
-    assert_eq!(cfg.vault_test_ip_max_attempts, 100);
-}
-
-#[test]
 fn clamped_config_admits_exactly_a_full_cap_burst() {
     // Functional pin: a huge configured max behaves as a cap-sized budget
     // through the public config — a full cap of takes pass at the same

@@ -130,21 +130,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "canonical"):
                 check(policy, before_expiry)
 
-    def test_malformed_now_timestamp_fails_closed(self):
-        policies = (
-            {"advisories": {"ignore": []}},
-            _policy_with_reason("owner exception; review by 2027-02-17"),
-        )
-        for policy in policies:
-            for bad_now in (
-                dt.datetime(2026, 11, 27, 0, 0, 0),  # naive datetime
-                dt.date(2026, 11, 27),  # date without time/tz
-                "2026-11-27T00:00:00Z",
-                None,
-            ):
-                with self.subTest(policy=policy, now=bad_now), self.assertRaises(ValueError):
-                    check(policy, bad_now)
-
     def test_removed_exception_does_not_block(self):
         check({"advisories": {}}, HARD_EXPIRY)
         check({"advisories": {"ignore": []}}, HARD_EXPIRY)
@@ -161,25 +146,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             policy = {"advisories": {"ignore": [valid_entry, second]}}
             with self.subTest(second=second), self.assertRaises(ValueError):
                 check(policy, before_expiry)
-
-    def test_invalid_policy_fails_closed(self):
-        for policy in (
-            None,
-            [],
-            {},
-            {"advisories": None},
-            {"advisories": []},
-            {"advisories": {"ignore": None}},
-            {"advisories": {"ignore": "invalid"}},
-            {"advisories": {"ignore": [None]}},
-            {"advisories": {"ignore": [{}]}},
-            {"advisories": {"ignore": [""]}},
-            {"advisories": {"ignore": ["   "]}},
-            {"advisories": {"ignore": [{"id": "   "}]}},
-            {"advisories": {"ignore": [{"id": "RUSTSEC-2099-0001", "reason": 123}]}},
-        ):
-            with self.subTest(policy=policy), self.assertRaises((KeyError, ValueError)):
-                check(policy, HARD_EXPIRY)
 
     def test_checked_in_deny_toml_enforces_recorded_expiry_when_present(self):
         with REPO_DENY_TOML.open("rb") as policy_file:

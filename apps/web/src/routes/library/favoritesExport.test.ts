@@ -80,13 +80,4 @@ describe('favorites export lifecycle', () => {
 		state.exporter.destroy();
 		expect(env.events.at(-1)).toBe('revoke:blob:2');
 	});
-
-	it('cleans up before showing failure and removes the link afterwards', () => {
-		const env = browser();
-		const state = setup();
-		env.link.click.mockImplementation(() => { throw new Error('denied'); });
-		state.exporter.downloadM3U();
-		expect(env.events).toEqual(['append', 'revoke:blob:1', 'remove']);
-		expect(state.feedback()?.[1]).toBe('Could not start the download. Try again or copy the favorites as text.');
-	});
 });

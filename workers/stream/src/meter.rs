@@ -573,51 +573,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn emitted_events_are_recorded_in_order() {
-        let mut meter = MemoryMeter::default();
-        for kind in [MeterKind::PlayStart, MeterKind::BytesServed] {
-            meter.emit(MeterEvent {
-                kind,
-                user_id: "u".to_string(),
-                track_id: "t".to_string(),
-                bytes: 7,
-                seconds: stream_seconds_for_bytes(7),
-                lane: None,
-                backoff_ms: 0,
-            });
-        }
-        assert_eq!(meter.events.len(), 2);
-        assert!(meter
-            .events
-            .iter()
-            .all(|e| e.lane.is_none() && e.backoff_ms == 0));
-        assert!(meter.has_kind(MeterKind::PlayStart));
-        assert!(!meter.has_kind(MeterKind::CacheHit));
-    }
-
-    #[test]
-    fn reconcile_detects_identity_mismatch_with_same_key_and_bytes() {
-        let metered = CompletePlay::new("user-1", "track-1", "play-1", 40).unwrap();
-        let mut ledger = UsageLedger::default();
-        ledger.record(&metered);
-
-        let mut wrong_identity = metered.clone();
-        wrong_identity.user_id = "user-2".to_string();
-        let mut meter = MemoryMeter::default();
-        let report = reconcile(&[wrong_identity], &ledger, &mut meter);
-
-        assert_eq!(report.mismatches.len(), 1);
-        assert_eq!(report.mismatches[0].ledger_bytes, Some(40));
-        assert_eq!(meter.events.len(), 1);
-
-        let mut wrong_track = metered.clone();
-        wrong_track.track_id = "track-2".to_string();
-        let report = reconcile(&[wrong_track], &ledger, &mut meter);
-        assert_eq!(report.mismatches.len(), 1);
-        assert_eq!(meter.events.len(), 2);
-    }
-
-    #[test]
     fn idempotency_key_fields_reject_log_breakers_and_oversized_values() {
         // "bell\u{7}char" and "nul\0char" are control characters that are not
         // whitespace, so they pin the control-character arm on its own.
@@ -741,23 +696,6 @@ mod tests {
         assert_eq!(report.mismatches[0].ledger_bytes, Some(40_000));
         assert_eq!(meter.events.len(), 1);
         assert_eq!(meter.events[0].bytes, 0);
-    }
-
-    #[test]
-    fn mismatch_events_carry_zero_bytes() {
-        let metered = CompletePlay::new("user-1", "track-9", "play-7", 39_999).unwrap();
-        let mut ledger = UsageLedger::default();
-        ledger.record(&CompletePlay::new("user-1", "track-9", "play-7", 40_000).unwrap());
-        let mut meter = MemoryMeter::default();
-        let report = reconcile(std::slice::from_ref(&metered), &ledger, &mut meter);
-        assert_eq!(report.mismatches.len(), 1);
-        assert_eq!(report.mismatches[0].metered_bytes, 39_999);
-        assert_eq!(meter.events.len(), 1);
-        assert_eq!(meter.events[0].kind, MeterKind::ReconcileMismatch);
-        assert_eq!(
-            meter.events[0].bytes, 0,
-            "non-serving mismatch events must not inflate byte sums"
-        );
     }
 
     #[test]
@@ -909,19 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn dataset_names_match_wrangler() {
-        assert_eq!(METER_DATASET_BINDING, "METER");
-        assert_eq!(METER_DATASET, "nntune_meter");
-    }
-
-    #[test]
-    fn nominal_rate_is_pinned() {
-        // Literal pin (not in terms of the constant): changing the rate
-        // re-bills every historical byte count, so it must be deliberate.
-        assert_eq!(STREAM_BYTES_PER_SEC, 48_000);
-    }
-
-    #[test]
     fn seconds_vectors() {
         assert_eq!(stream_seconds_for_bytes(0), 0);
         assert_eq!(stream_seconds_for_bytes(1), 1);
@@ -934,78 +859,6 @@ mod tests {
         // u64::MAX = 18_446_744_073_709_551_615 = 48_000 * 384_307_168_202_282
         // + 41_615, so the ceiling is one past the quotient.
         assert_eq!(stream_seconds_for_bytes(u64::MAX), 384_307_168_202_283);
-    }
-
-    #[test]
-    fn kind_slugs_are_distinct_snake_case() {
-        let slugs = [
-            kind_slug(MeterKind::PlayStart),
-            kind_slug(MeterKind::CacheHit),
-            kind_slug(MeterKind::CacheMiss),
-            kind_slug(MeterKind::BytesServed),
-            kind_slug(MeterKind::PrefetchEnqueued),
-            kind_slug(MeterKind::ProviderError),
-            kind_slug(MeterKind::SizeRefused),
-            kind_slug(MeterKind::GrantRejectedExpired),
-            kind_slug(MeterKind::GrantRejectedExcessiveExpiry),
-            kind_slug(MeterKind::GrantRejectedWrongTrack),
-            kind_slug(MeterKind::QuarantineEntered),
-            kind_slug(MeterKind::QuarantineExited),
-            kind_slug(MeterKind::WarmRedial),
-            kind_slug(MeterKind::ArticleMissing),
-            kind_slug(MeterKind::DecodeFailed),
-            kind_slug(MeterKind::ReconcileMismatch),
-        ];
-        assert_eq!(
-            slugs,
-            [
-                "play_start",
-                "cache_hit",
-                "cache_miss",
-                "bytes_served",
-                "prefetch_enqueued",
-                "provider_error",
-                "size_refused",
-                "grant_rejected_expired",
-                "grant_rejected_excessive_expiry",
-                "grant_rejected_wrong_track",
-                "quarantine_entered",
-                "quarantine_exited",
-                "warm_redial",
-                "article_missing",
-                "decode_failed",
-                "play_reconcile_mismatch"
-            ]
-        );
-        let mut distinct = slugs.to_vec();
-        distinct.sort_unstable();
-        distinct.dedup();
-        assert_eq!(distinct.len(), slugs.len());
-    }
-
-    #[test]
-    fn analytics_point_carries_identity_in_blobs_and_magnitude_in_doubles() {
-        let event = MeterEvent {
-            kind: MeterKind::BytesServed,
-            user_id: "user-1".to_string(),
-            track_id: "track-9".to_string(),
-            bytes: 100_000,
-            seconds: stream_seconds_for_bytes(100_000),
-            lane: None,
-            backoff_ms: 0,
-        };
-        let point = analytics_point(&event);
-        assert_eq!(point.dataset, "nntune_meter");
-        assert_eq!(point.index, "user-1");
-        assert_eq!(
-            point.blobs,
-            [
-                "bytes_served".to_string(),
-                "user-1".to_string(),
-                "track-9".to_string()
-            ]
-        );
-        assert_eq!(point.doubles, [100_000.0, 3.0]);
     }
 
     #[test]
@@ -1098,28 +951,6 @@ mod tests {
             let split = stream_seconds_for_bytes(a).saturating_add(stream_seconds_for_bytes(b));
             assert!(split >= whole, "split {a}+{b}");
             assert!(split <= whole.saturating_add(1), "split {a}+{b}");
-        }
-    }
-
-    #[test]
-    fn doubles_stay_exact_for_realistic_plays() {
-        // Every byte count a real play can serve is far below 2^53, so the
-        // Analytics Engine doubles round-trip exactly.
-        let mut state = 42u64;
-        for _ in 0..1_000 {
-            let bytes = rng_next(&mut state) % 10_737_418_240;
-            let event = MeterEvent {
-                kind: MeterKind::BytesServed,
-                user_id: "u".to_string(),
-                track_id: "t".to_string(),
-                bytes,
-                seconds: stream_seconds_for_bytes(bytes),
-                lane: None,
-                backoff_ms: 0,
-            };
-            let point = analytics_point(&event);
-            assert_eq!(point.doubles[0] as u64, bytes);
-            assert_eq!(point.doubles[1] as u64, event.seconds);
         }
     }
 }

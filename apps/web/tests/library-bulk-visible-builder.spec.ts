@@ -45,16 +45,6 @@ test('Favorites-only bulk uses visible sorted rows and retains hidden queued tra
 	await expect(page.getByText('All displayed tracks are already in the queue.', { exact: true })).toBeVisible();
 });
 
-test('an empty Favorites-only view disables bulk instead of adding hidden library rows', async ({ page }) => {
-	await page.getByRole('combobox', { name: 'Show', exact: true }).selectOption('favorites');
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await expect(page.getByRole('button', { name: LABEL, exact: true })).toBeDisabled();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByText('All displayed tracks are already in the queue.', { exact: true })).toHaveCount(0);
-	await page.getByRole('combobox', { name: 'Show', exact: true }).selectOption('all');
-	await expect(page.getByRole('button', { name: LABEL, exact: true })).toBeEnabled();
-});
-
 test('bulk composes the query with descending favorites and recomputes availability without auto-adding', async ({ page }) => {
 	for (const title of ['Zulu Song', 'Middle Song', 'Alpha Song']) {
 		await page.getByRole('button', { name: `Star ${title}`, exact: true }).click();

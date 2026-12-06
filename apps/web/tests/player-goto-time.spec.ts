@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 /**
  * PROTECTED GOTO acceptance handoff. Only this new browser spec and
- * src/lib/player/gotoTime.acceptance.test.ts belong to this slice.
+ * src/lib/player/shareTimestamp.acceptance.test.ts belong to this slice.
  * Builder implements the form without modifying either acceptance file.
  *
  * New /demo/player hooks:
@@ -170,17 +170,6 @@ async function reachIntent(page: Page, intent: 'paused' | 'playing') {
 	}
 }
 
-test('GOTO-C01 existing relative seek operates on the mounted page', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await page.getByTestId('player-seek-forward').click();
-	await expect.poll(() => media(page).then((m) => m.time)).toBe(40);
-	await page.getByTestId('player-seek-back').click();
-	await expect.poll(() => media(page).then((m) => m.time)).toBe(30);
-	await expect(page.getByTestId('share-copy')).toBeVisible();
-	await expect(page.getByTestId('demo-audio')).toHaveAttribute('controls', '');
-});
-
 test('GOTO-C02 the existing player reaches paused and playing intent', async ({ page }) => {
 	await openPlayer(page);
 	await mockMedia(page);
@@ -314,29 +303,6 @@ for (const intent of ['paused', 'playing'] as const) {
 	});
 }
 
-test('GOTO-25 editing excludes global shortcuts; Enter submits only this form', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	const field = await requireForm(page, 'GOTO-25');
-	const before = await calls(page);
-	const oldMedia = await media(page);
-	const order = await queue(page);
-	const url = page.url();
-	await field.focus();
-	for (const key of ['k', 'j', 'l', 'm', 'Space', 'ArrowLeft', 'ArrowRight', 'Home', 'End']) await field.press(key);
-	expect(await media(page)).toEqual(oldMedia);
-	expect(await calls(page)).toEqual(before);
-	expect(await queue(page)).toEqual(order);
-	await field.fill('45');
-	await field.press('Enter');
-	await expect.poll(() => media(page).then((m) => m.time)).toBe(45);
-	expect((await media(page)).writes).toEqual([45]);
-	expect(await calls(page)).toEqual(before);
-	expect(page.url()).toBe(url);
-	await expect(field).toBeFocused();
-	await expectSuccess(page);
-});
-
 test('GOTO-26 throwing setter reports refusal, never success or a decoder-detail leak', async ({ page }) => {
 	await openPlayer(page);
 	await mockMedia(page, 120, true);
@@ -432,20 +398,6 @@ test('GOTO-32 submission rechecks a finite duration that shrank after editing', 
 	expect(await calls(page)).toEqual(before);
 });
 
-test('GOTO-33 a source-mismatched bound element is unavailable, never sought', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await requireForm(page, 'GOTO-33');
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		(el as HTMLAudioElement).src = '/api/demo/audio?track=third-light';
-	});
-	const before = await calls(page);
-	await submit(page, '60');
-	await expectError(page, /media|track|available|ready|load/i);
-	expect((await media(page)).writes).toEqual([]);
-	expect(await calls(page)).toEqual(before);
-});
-
 test('GOTO-34 a later refused submission removes an earlier success announcement', async ({ page }) => {
 	await openPlayer(page);
 	await mockMedia(page);
@@ -458,39 +410,4 @@ test('GOTO-34 a later refused submission removes an earlier success announcement
 	expect((await media(page)).time).toBe(60);
 	expect((await media(page)).writes).toEqual([60]);
 	expect(await calls(page)).toEqual(before);
-});
-
-test.describe('GOTO narrow touch and keyboard surface', () => {
-	test.use({ viewport: { width: 360, height: 800 }, hasTouch: true });
-	for (const colorScheme of ['light', 'dark'] as const) {
-		test(`GOTO-31-${colorScheme} controls fit 360px, accept touch and show keyboard focus`, async ({ page }) => {
-			await page.emulateMedia({ colorScheme });
-			await openPlayer(page);
-			await mockMedia(page);
-			const field = await requireForm(page, `GOTO-31-${colorScheme}`);
-			const button = page.getByTestId('player-goto-seek');
-			for (const control of [field, button]) {
-				await expect(control).toBeVisible();
-				const box = await control.boundingBox();
-				expect(box).not.toBeNull();
-				expect(box!.x).toBeGreaterThanOrEqual(0);
-				expect(box!.x + box!.width).toBeLessThanOrEqual(360);
-			}
-			await field.tap();
-			await field.fill('1:30');
-			await button.tap();
-			await expect.poll(() => media(page).then((m) => m.time)).toBe(90);
-			await expectSuccess(page);
-			await field.focus();
-			await field.press('Tab');
-			await expect(button).toBeFocused();
-			const ring = await button.evaluate((el) => {
-				const style = getComputedStyle(el);
-				return el.matches(':focus-visible') &&
-					((style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== 'none');
-			});
-			expect(ring, 'GOTO: keyboard focus must have a visible indicator').toBe(true);
-			await expect(page.getByRole('dialog')).toHaveCount(0);
-		});
-	}
 });

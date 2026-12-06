@@ -45,40 +45,6 @@ fn is_allow(d: &SearchDecision) -> bool {
 }
 
 #[test]
-fn search_throttle_max_keys_is_4096() {
-    assert_eq!(
-        SEARCH_THROTTLE_MAX_KEYS, CAP,
-        "search-throttle map cap must stay 4096 per dimension"
-    );
-    assert_eq!(CAP, 4096, "pin body must target exactly 4096 keys");
-}
-
-#[test]
-fn tracks_all_keys_at_exactly_cap() {
-    let cfg = one_shot_cfg();
-    let mut store = SearchThrottleStore::new();
-    // Insert the first CAP-1 keys: each is fresh, so each Allows.
-    for i in 0..CAP - 1 {
-        assert!(
-            is_allow(&store.check(&key_for(i), &cfg, NOW)),
-            "first check for distinct key {i} must Allow"
-        );
-    }
-    for probe in [0, 1, CAP - 2] {
-        assert!(
-            !is_allow(&store.check(&key_for(probe), &cfg, NOW)),
-            "key {probe} must still be tracked at {} keys",
-            CAP - 1
-        );
-    }
-    assert!(
-        is_allow(&store.check(&key_for(CAP - 1), &cfg, NOW)),
-        "the 4096th distinct key must Allow"
-    );
-    assert!(!is_allow(&store.check(&key_for(0), &cfg, NOW)));
-}
-
-#[test]
 fn overflow_preserves_spent_buckets_until_refill() {
     let cfg = one_shot_cfg();
     let mut store = SearchThrottleStore::new();

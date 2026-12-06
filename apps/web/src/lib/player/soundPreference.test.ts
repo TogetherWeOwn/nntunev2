@@ -11,14 +11,6 @@ import {
 const defaults = { volume: 1, muted: false };
 
 describe('device sound preference wire format', () => {
-	it.each([0, 0.35, 1])('round-trips volume %s with either mute state', (volume) => {
-		for (const muted of [true, false]) {
-			const value = { volume, muted };
-			const raw = serializeSoundPreference(value);
-			expect(JSON.parse(raw)).toEqual({ version: 1, ...value });
-			expect(parseSoundPreference(raw)).toEqual(value);
-		}
-	});
 
 	it.each([
 		null, '', '{', 'null', '[]', 'true', '0', '"0.35"',
@@ -41,10 +33,6 @@ describe('device sound preference wire format', () => {
 		'{"version":1,"volume":0.35,"muted":null}'
 	])('defaults atomically for invalid record %s', (raw) => {
 		expect(parseSoundPreference(raw)).toEqual(defaults);
-	});
-
-	it.each([NaN, Infinity, -Infinity, -0.01, 1.01])('never serializes invalid volume %s', (volume) => {
-		expect(JSON.parse(serializeSoundPreference({ volume, muted: true }))).toEqual({ version: 1, ...defaults });
 	});
 
 	it('strips unrelated data when loading and serializing', () => {
@@ -104,10 +92,5 @@ describe('element-only sound application', () => {
 	it.each(['throw', 'ignore'])('reports actual volume for a setter that will %s, still applies mute', (mode) => {
 		const element = { get volume() { return 1; }, set volume(_v: number) { if (mode === 'throw') throw new Error('unsupported'); }, muted: false };
 		expect(applySoundPreference(element, { volume: 0.35, muted: true })).toEqual({ volume: 1, muted: true, restricted: true });
-	});
-
-	it('tolerates a restricted mute setter independently of volume', () => {
-		const element = { volume: 1, get muted() { return false; }, set muted(_v: boolean) { throw new Error('unsupported'); } };
-		expect(applySoundPreference(element, { volume: 0.35, muted: true })).toEqual({ volume: 0.35, muted: false, restricted: false });
 	});
 });

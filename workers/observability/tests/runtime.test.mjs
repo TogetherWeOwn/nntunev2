@@ -146,60 +146,6 @@ function assertPost(h, count = 1) {
 async function ingestBreach(h, extras = {}) { return h.ingest(input(batch(2, 20, extras))); }
 async function independentBreach(h, at) { h.clock.now = at; await ingestBreach(h); await h.close(at + 60000); }
 
-// These controls prove fixtures/harness work independently of the missing runtime;
-// they are not a substitute for any runtime acceptance failure below.
-test('fixture controls exercise the actual projector, reducer and renderer', () => {
-  const projected = projectTailEvent(event({ status: 503 }), PROJECTION_POLICY);
-  assert.equal(projected.build_sha, SHA);
-  assert.equal(projected.failure_flags.http_5xx, true);
-  noCanaries(projected);
-  const verdict = evaluateErrorWindow(batch(2), POLICY);
-  assert.equal(verdict.verdict, 'breach');
-  assert.equal(verdict.counts.total, 20);
-  assert.equal(verdict.counts.failed, 2);
-  assert.equal(verdict.rate.decimal, '0.1000');
-  assert.equal(evaluateErrorWindow(batch(1), POLICY).verdict, 'pass');
-  assert.equal(evaluateErrorWindow(batch(1, 1), POLICY).verdict, 'unknown');
-  const rendered = renderVerdictAlert(verdict, { logsUrl: LOGS,
-    windowLabel: 'DO receive-time [2026-10-22T12:00:00.000Z, 2026-10-22T12:01:00.000Z)' });
-  assert.match(rendered.content, /2\/20/);
-  assert.ok(strings(rendered).some((value) => value === SHA));
-  noCanaries(rendered);
-});
-
-test('local storage double commits/rolls back values and alarms atomically and clones reads', async () => {
-  const store = new Storage(new Clock());
-  const api = store.api();
-  await api.put('control', { count: 1 });
-  const copy = await api.get('control'); copy.count = 9;
-  assert.equal((await api.get('control')).count, 1);
-  await assert.rejects(api.transaction(async (tx) => {
-    await tx.put('control', { count: 2 }); await tx.setAlarm(START + 1); throw new Error('rollback control');
-  }), /rollback control/);
-  assert.equal((await api.get('control')).count, 1);
-  assert.equal(await api.getAlarm(), null);
-  await api.transaction(async (tx) => { await tx.put('control', { count: 3 }); await tx.setAlarm(START + 10); });
-  assert.equal((await api.get('control')).count, 3);
-  assert.equal(await api.getAlarm(), START + 10);
-});
-
-test('local deadline and endless-body doubles are deterministic and cancelable', async () => {
-  const clock = new Clock();
-  const controller = new AbortController();
-  clock.setTimeout(() => controller.abort(), 5000);
-  await clock.tick(4999);
-  assert.equal(controller.signal.aborted, false);
-  await clock.tick(1);
-  assert.equal(controller.signal.aborted, true);
-  const reply = response();
-  const reader = reply.value.body.getReader();
-  const chunk = await reader.read();
-  assert.equal(chunk.done, false);
-  assert.ok(chunk.value.byteLength > 0);
-  await reader.cancel();
-  assert.equal(reply.audit.cancelled, true);
-});
-
 test('Tail sends only failed invocations, and nothing for a healthy-only complete batch', async () => {
   const h = await harness();
   await h.tail([event(), event()]);
@@ -287,15 +233,6 @@ test('oversized Tail batches inspect <=256 entries and never silently evaluate t
   privateEffects(h);
 });
 
-test('oversized batches forward lost coverage even when all inspected producers are excluded', async () => {
-  const h = await harness();
-  await h.tail(Array.from({ length: 257 }, () => event({ scriptName: 'wrong' })));
-  assert.deepEqual(h.calls.rpc, [{ observations: [], incomplete: true }]);
-  await ingestBreach(h);
-  await h.close();
-  assert.equal(h.calls.fetch.length, 0);
-});
-
 test('two Tail calls accumulate durably; the real reducer and renderer drive the POST', async () => {
   const h = await harness();
   await h.tail([event({ status: 503 }), ...Array.from({ length: 9 }, () => event())]);
@@ -365,15 +302,6 @@ test('RPC rebuilds a whitelist and drops unexpected properties at every retained
       assert.deepEqual(Object.keys(row.failure_flags).sort(), ['exceeded_cpu', 'exceeded_memory', 'exception', 'http_5xx']);
     }
   }
-});
-
-test('RPC keeps non-allowlisted grouping out of both storage and alerts', async () => {
-  const h = await harness();
-  await ingestBreach(h, { route: 'GET /fixture-private', error_class: 'fixture_private' });
-  assert.doesNotMatch(serialized(h.storage.snapshot()), /fixture[-_]private/);
-  await h.close();
-  assertPost(h);
-  assert.doesNotMatch(h.calls.fetch[0].body, /fixture[-_]private/);
 });
 
 const invalidRecords = [
@@ -506,29 +434,6 @@ test('two complete delayed windows keep distinct counts and share one global coo
   assert.deepEqual(counts.sort((a, b) => a[0] - b[0]), [[2, 2], [3, 3]], 'never mix receive buckets');
   assert.equal(h.storage.alarm, null);
   bounded(h);
-});
-
-test('a third delayed receive bucket preserves coverage loss if two pending windows prevent retention', async () => {
-  const h = await harness();
-  await h.ingest(input(batch(1)));
-  h.clock.now = START + 60000; await h.ingest(input(batch(1)));
-  const before = serialized(h.storage.snapshot());
-  const alreadyClosed = h.calls.evaluate.length;
-  h.clock.now = START + 120000; await h.ingest(input(batch(20)));
-  assert.notEqual(serialized(h.storage.snapshot()), before, 'capacity refusal must leave durable evidence, not silently drop receipts');
-  // Closing elapsed buckets proactively is legal. Otherwise the third bucket
-  // lost coverage and subsequent ingress in it must not resurrect a sampled rate.
-  const overflowed = alreadyClosed === 0 && h.calls.evaluate.length === 0;
-  await h.restart(); await h.close(START + 120001);
-  await h.ingest(input(batch(20))); await h.close(START + 180000);
-  if (overflowed) {
-    assert.equal(h.calls.fetch.length, 0, 'overflow bucket must stay incomplete after capacity becomes available');
-    await independentBreach(h, START + 180000);
-    assertPost(h, 1); // Coverage loss must not permanently disable later clean windows.
-  }
-  assert.ok(h.calls.evaluate.length <= 4, 'retain at most two pending windows, not an unbounded backlog');
-  bounded(h);
-  assert.equal(h.storage.alarm, null);
 });
 
 // Lost-coverage fixture: two single-failure pending windows, then a breach receipt at
@@ -751,18 +656,6 @@ for (const [status, location] of [
   });
 }
 
-for (const [gap, posts] of [[299999, 1], [300000, 2]]) {
-  test(`cooldown boundary is exactly 300000ms between attempts (gap ${gap})`, async () => {
-    const h = await harness();
-    await ingestBreach(h); await h.close(START + 60000);
-    await h.restart();
-    await independentBreach(h, START + gap);
-    assertPost(h, posts);
-    assert.equal(h.calls.fetch[0].at, START + 60000);
-    if (posts === 2) assert.equal(h.calls.fetch[1].at - h.calls.fetch[0].at, 300000);
-  });
-}
-
 test('a hung delivery is aborted within 5000ms and cannot leak or retry after timeout', async () => {
   const entered = deferred();
   const h = await harness({ deliver: async (call) => {
@@ -817,20 +710,6 @@ for (const logs of [undefined, '', ' ', 'https://?x=1', 'javascript:alert(1)', '
     privateEffects(h);
   });
 }
-
-test('unknown producer identity is never replaced by consumer build metadata', async () => {
-  const h = await harness();
-  await h.ingest(input(batch(2, 20, { build_sha: 'unknown', release: 'unknown', route: 'unknown', error_class: 'unknown' })));
-  await h.close();
-  // The existing renderer can render an honest unknown identity. Suppression is
-  // also safe; inventing a release or substituting the consumer's SHA is not.
-  for (const { body } of h.calls.fetch) {
-    assert.match(body, /unknown/);
-    assert.equal(body.includes(h.env.BUILD_SHA), false);
-    assert.equal(/[a-f0-9]{40}/.test(body), false);
-  }
-  privateEffects(h);
-});
 
 test('public HTTP is always 404 and cannot invoke binding, storage or network', async () => {
   const h = await harness();

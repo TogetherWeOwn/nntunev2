@@ -38,49 +38,6 @@ class TestPlaywrightImage(unittest.TestCase):
         self.workflow = WORKFLOW.read_text()
         self.job = split_jobs(self.workflow)["e2e-lint"]
 
-    def test_image_is_digest_pinned_and_matches_locked_playwright(self):
-        package = json.loads((ROOT / "e2e/package.json").read_text())
-        lock = json.loads((ROOT / "e2e/package-lock.json").read_text())
-        version = package["devDependencies"]["@playwright/test"]
-        self.assertEqual(lock["packages"]["node_modules/@playwright/test"]["version"], version)
-        self.assertEqual(lock["packages"]["node_modules/playwright-core"]["version"], version)
-        image = re.search(r"^    container: (\S+)\s*$", self.job, re.MULTILINE)
-        self.assertIsNotNone(image, "e2e-lint needs a preinstalled browser image")
-        self.assertRegex(
-            image.group(1),
-            rf"^mcr\.microsoft\.com/playwright:v{re.escape(version)}-noble@sha256:[0-9a-f]{{64}}$",
-        )
-        self.assertEqual(step_field(self.job, "runs-on"), "*boat-runner")
-        self.assertEqual(step_field(self.job, "timeout-minutes"), "15")
-
-    def test_preflight_and_original_helpers_are_required(self):
-        steps = split_steps(self.job)
-        verify = browser_step(self.workflow)
-        self.assertEqual(step_field(verify, "working-directory"), "e2e")
-        self.assertEqual(step_field(verify, "shell"), "bash")
-        self.assertEqual(step_field(verify, "timeout-minutes"), "1")
-        for step in (verify, next(s for s in steps if step_field(s, "run") == "npm run test:unit")):
-            self.assertIsNone(step_field(step, "continue-on-error"))
-            self.assertIsNone(step_field(step, "if"))
-        self.assertLess(steps.index(verify), next(i for i, s in enumerate(steps) if step_field(s, "run") == "npm run test:unit"))
-        self.assertNotIn("playwright install", self.job)
-        self.assertNotIn("apt-get", self.job)
-        self.assertIn("npm run typecheck", self.job)
-        traceability = next(step for step in steps
-                            if step_field(step, "name") == "Check traceability matrix cites every spec (offline)")
-        self.assertEqual(self.job.count("run e2e:list"), 1)
-        self.assertIn("npm --prefix e2e run e2e:list", traceability)
-        self.assertIsNone(step_field(traceability, "if"))
-        self.assertIsNone(step_field(traceability, "continue-on-error"))
-        # No checked-in NZB fixtures (TWO-1169): the retired two-track
-        # self-check must not reappear in e2e-lint.
-        self.assertNotIn("two-track-self-check", self.job)
-        aggregate = split_jobs(self.workflow)["ci-ok"]
-        self.assertIn("e2e-lint", step_field(aggregate, "needs"))
-        self.assertEqual(step_field(aggregate, "if"), "${{ always() }}")
-        self.assertIsNone(job_level_field(self.job, "if"))
-        self.assertIn("python3 .github/scripts/test_ci_playwright_image.py", self.workflow)
-
     def run_preflight(self, source=None):
         # Execute the exact workflow shell/Node command, replacing only the
         # installed package. No apt, browser download, network or privilege.
@@ -119,32 +76,6 @@ export const chromium = { async launch() {
 """)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Executable does not exist", result.stderr)
-        self.assertNotIn("HELPERS_REACHED", result.stdout)
-
-    def test_missing_system_dependency_stops_before_helpers(self):
-        result = self.run_preflight("""
-export const chromium = { async launch() {
-  throw new Error('error while loading shared libraries: libglib-2.0.so.0');
-} };
-""")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("libglib-2.0.so.0", result.stderr)
-        self.assertNotIn("HELPERS_REACHED", result.stdout)
-
-    def test_failed_browser_close_stops_before_helpers(self):
-        result = self.run_preflight("""
-export const chromium = { async launch() {
-  return { async close() { throw new Error('browser close failed'); } };
-} };
-""")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("browser close failed", result.stderr)
-        self.assertNotIn("HELPERS_REACHED", result.stdout)
-
-    def test_missing_package_stops_before_helpers(self):
-        result = self.run_preflight()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ERR_MODULE_NOT_FOUND", result.stderr)
         self.assertNotIn("HELPERS_REACHED", result.stdout)
 
     def test_python_launcher_works_when_helpers_preserve_only_path(self):

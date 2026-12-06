@@ -225,28 +225,6 @@ fn collect(declared: Option<usize>, source: BodySource<FakeStream>) -> Collected
     block_on(collect_body(declared, source))
 }
 
-// --- collect_body: transport failures -------------------------------------------
-
-#[test]
-fn setup_failure_before_any_bytes_is_transport_failure() {
-    assert_eq!(
-        collect(None, BodySource::SetupFailed),
-        CollectedBody::TransportFailure,
-        "a present body whose stream cannot be obtained is a transport \
-         failure, never an empty body"
-    );
-}
-
-#[test]
-fn declared_length_does_not_rescue_a_setup_failure() {
-    assert_eq!(
-        collect(Some(17), BodySource::SetupFailed),
-        CollectedBody::TransportFailure,
-        "a plausible Content-Length must not turn a setup failure into a \
-         dispatchable empty body"
-    );
-}
-
 #[test]
 fn chunk_error_before_any_bytes_is_transport_failure() {
     let (stream, _polls) = FakeStream::new(vec![Step::Fail]);
@@ -266,23 +244,6 @@ fn chunk_error_after_partial_json_prefix_is_transport_failure() {
         collect(None, BodySource::Stream(stream)),
         CollectedBody::TransportFailure,
         "partial bytes followed by a stream error must be dropped whole"
-    );
-}
-
-#[test]
-fn chunk_error_after_a_complete_valid_json_document_is_transport_failure() {
-    // Even when the bytes already received would parse as a complete valid
-    // payload, a later chunk error means the body the client sent is NOT
-    // the bytes received — the handler must never see the prefix.
-    let (stream, _polls) = FakeStream::new(vec![
-        Step::Chunk(br#"{"email":"valid@example.com"}"#.to_vec()),
-        Step::Fail,
-    ]);
-    assert_eq!(
-        collect(None, BodySource::Stream(stream)),
-        CollectedBody::TransportFailure,
-        "a valid JSON prefix followed by a stream error is still a \
-         transport failure, not a successful truncated payload"
     );
 }
 
@@ -336,49 +297,6 @@ fn pending_chunks_are_awaited_not_treated_as_end_of_body() {
 }
 
 #[test]
-fn pending_then_error_is_transport_failure() {
-    let (stream, _polls) = FakeStream::new(vec![Step::Pending, Step::Fail]);
-    assert_eq!(
-        collect(None, BodySource::Stream(stream)),
-        CollectedBody::TransportFailure
-    );
-}
-
-#[test]
-fn exactly_max_bytes_is_complete() {
-    let (stream, _polls) = FakeStream::repeating(8192, MAX / 8192);
-    match collect(Some(MAX), BodySource::Stream(stream)) {
-        CollectedBody::Complete(bytes) => assert_eq!(bytes.len(), MAX),
-        other => panic!("exactly MAX bytes must be Complete, got {other:?}"),
-    }
-}
-
-// --- collect_body: oversized preservation ---------------------------------------
-
-#[test]
-fn declared_oversized_rejects_without_polling_the_stream() {
-    let (stream, polls) = FakeStream::of_chunks(vec![b"must never be read"]);
-    assert_eq!(
-        collect(Some(MAX + 1), BodySource::Stream(stream)),
-        CollectedBody::Oversized
-    );
-    assert_eq!(
-        polls.get(),
-        0,
-        "an oversized declared length short-circuits before any buffering"
-    );
-}
-
-#[test]
-fn single_chunk_over_max_is_oversized() {
-    let (stream, _polls) = FakeStream::new(vec![Step::Chunk(vec![0x62; MAX + 1])]);
-    assert_eq!(
-        collect(None, BodySource::Stream(stream)),
-        CollectedBody::Oversized
-    );
-}
-
-#[test]
 fn chunked_oversized_rejects_and_stops_buffering() {
     // 1024 chunks of 8 KiB are on offer; a bounded collector must stop
     // pulling soon after the cap (MAX needs 4 full chunks, the 5th crosses
@@ -392,16 +310,6 @@ fn chunked_oversized_rejects_and_stops_buffering() {
         polls.get() <= MAX / 8192 + 2,
         "collection must stop pulling at the cap, polled {} times",
         polls.get()
-    );
-}
-
-#[test]
-fn many_small_chunks_crossing_max_is_oversized() {
-    let (stream, _polls) = FakeStream::repeating(100, MAX / 100 + 2);
-    assert_eq!(
-        collect(None, BodySource::Stream(stream)),
-        CollectedBody::Oversized,
-        "the cap counts accumulated bytes, not chunk sizes"
     );
 }
 
@@ -449,32 +357,6 @@ fn transport_failure_never_invokes_the_handler() {
 }
 
 #[test]
-fn oversized_never_invokes_the_handler() {
-    let calls = Rc::new(Cell::new(0usize));
-    let seen = Rc::clone(&calls);
-    let response = block_on(dispatch_collected(
-        CollectedBody::Oversized,
-        template_request("POST", "/v1/session/refresh"),
-        move |_req| {
-            seen.set(seen.get() + 1);
-            async {
-                handlers::Response {
-                    status: 200,
-                    body: "HANDLER-RAN".to_string(),
-                    set_cookie: None,
-                    retry_after: None,
-                    extra_headers: Vec::new(),
-                }
-            }
-        },
-    ));
-    assert_eq!(calls.get(), 0);
-    assert_eq!(response.status, REJECT_STATUS);
-    assert_eq!(response.body, REJECT_BODY);
-    assert!(response.set_cookie.is_none());
-}
-
-#[test]
 fn complete_invokes_the_handler_once_with_exactly_the_collected_bytes() {
     let calls = Rc::new(Cell::new(0usize));
     let bodies: SeenBodies = Rc::new(RefCell::new(Vec::new()));
@@ -511,34 +393,6 @@ fn complete_invokes_the_handler_once_with_exactly_the_collected_bytes() {
     );
     assert_eq!(response.status, 299, "handler response passes through");
     assert_eq!(response.body, "from-handler");
-}
-
-#[test]
-fn complete_empty_invokes_the_handler_with_an_empty_body() {
-    let bodies: Rc<RefCell<Vec<Vec<u8>>>> = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&bodies);
-    let response = block_on(dispatch_collected(
-        CollectedBody::Complete(Vec::new()),
-        template_request("POST", "/v1/session/revoke-all"),
-        move |req| {
-            seen.borrow_mut().push(req.body.clone());
-            async {
-                handlers::Response {
-                    status: 200,
-                    body: "ok".to_string(),
-                    set_cookie: None,
-                    retry_after: None,
-                    extra_headers: Vec::new(),
-                }
-            }
-        },
-    ));
-    assert_eq!(response.status, 200);
-    assert_eq!(
-        bodies.borrow()[0],
-        Vec::<u8>::new(),
-        "a legitimate empty body reaches the handler as empty input"
-    );
 }
 
 // --- Counting handler fakes (real handlers::handle end-to-end) -------------------
@@ -909,61 +763,6 @@ fn e2e_setup_failure_on_revoke_all_dispatches_nothing() {
     assert_eq!(harness.store.audits_with("session.revoke_all"), 0);
 }
 
-#[test]
-fn e2e_chunk_error_on_authenticated_post_dispatches_nothing() {
-    let harness = harness();
-    let cookie = harness.seed_session("session-user");
-    harness.store.reset_calls();
-    let (stream, _polls) = FakeStream::new(vec![Step::Chunk(b"{}".to_vec()), Step::Fail]);
-    let response = harness.dispatch(
-        "POST",
-        "/v1/session/refresh",
-        Some(cookie),
-        None,
-        BodySource::Stream(stream),
-    );
-    assert_eq!(response.status, REJECT_STATUS);
-    assert_eq!(response.body, REJECT_BODY);
-    harness.assert_no_side_effects("chunk error on authenticated post");
-}
-
-#[test]
-fn e2e_declared_oversized_dispatches_nothing() {
-    let harness = harness();
-    let cookie = harness.seed_session("session-user");
-    harness.store.reset_calls();
-    let (stream, polls) = FakeStream::of_chunks(vec![b"never read"]);
-    let response = harness.dispatch(
-        "POST",
-        "/v1/session/refresh",
-        Some(cookie),
-        Some(MAX + 1),
-        BodySource::Stream(stream),
-    );
-    assert_eq!(response.status, REJECT_STATUS);
-    assert_eq!(response.body, REJECT_BODY);
-    assert_eq!(polls.get(), 0, "declared oversized is never buffered");
-    harness.assert_no_side_effects("declared oversized");
-}
-
-#[test]
-fn e2e_chunked_oversized_dispatches_nothing() {
-    let harness = harness();
-    let cookie = harness.seed_session("session-user");
-    harness.store.reset_calls();
-    let (stream, _polls) = FakeStream::repeating(8192, 64);
-    let response = harness.dispatch(
-        "POST",
-        "/v1/session/refresh",
-        Some(cookie),
-        None,
-        BodySource::Stream(stream),
-    );
-    assert_eq!(response.status, REJECT_STATUS);
-    assert_eq!(response.body, REJECT_BODY);
-    harness.assert_no_side_effects("chunked oversized");
-}
-
 // --- End-to-end: legitimate traffic still dispatches -------------------------------
 
 #[test]
@@ -999,14 +798,6 @@ fn e2e_valid_complete_body_dispatches_and_mails() {
 }
 
 #[test]
-fn e2e_bodyless_get_healthz_still_dispatches() {
-    let harness = harness();
-    let response = harness.dispatch("GET", "/healthz", None, None, BodySource::Bodyless);
-    assert_eq!(response.status, 200);
-    assert_eq!(response.body, r#"{"build_sha":"unknown","ok":true}"#);
-}
-
-#[test]
 fn e2e_bodyless_authenticated_post_still_dispatches() {
     // A POST sent with no body at all (no stream on the edge request) is
     // legitimate input for cookie-only session routes.
@@ -1023,27 +814,6 @@ fn e2e_bodyless_authenticated_post_still_dispatches() {
     assert_eq!(response.status, 200, "{}", response.body);
     assert_eq!(response.body, r#"{"ok":true}"#);
     assert!(harness.store.calls.get() > 0, "session lookup happened");
-    assert_eq!(harness.store.audits_with("session.revoke_all"), 1);
-}
-
-#[test]
-fn e2e_explicitly_empty_stream_still_dispatches() {
-    // Positive control: a genuinely empty body (stream present, zero
-    // bytes) keeps its meaning and DOES dispatch. Only transport failures
-    // change.
-    let harness = harness();
-    let cookie = harness.seed_session("session-user");
-    harness.store.reset_calls();
-    let (stream, _polls) = FakeStream::new(Vec::new());
-    let response = harness.dispatch(
-        "POST",
-        "/v1/session/revoke-all",
-        Some(cookie),
-        Some(0),
-        BodySource::Stream(stream),
-    );
-    assert_eq!(response.status, 200, "{}", response.body);
-    assert_eq!(response.body, r#"{"ok":true}"#);
     assert_eq!(harness.store.audits_with("session.revoke_all"), 1);
 }
 

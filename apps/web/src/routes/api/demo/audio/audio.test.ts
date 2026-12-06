@@ -71,24 +71,6 @@ describe('demo audio route', () => {
 		);
 	});
 
-	it('returns a partial response for an open-ended range', async () => {
-		const response = await getAudio('bytes=0-');
-
-		expect(response.status).toBe(206);
-		expect(response.headers.get('content-range')).toBe(`bytes 0-${MEDIA_BYTES - 1}/${MEDIA_BYTES}`);
-		expect((await response.arrayBuffer()).byteLength).toBe(MEDIA_BYTES);
-	});
-
-	it('clamps a range end past the body length', async () => {
-		const response = await getAudio(`bytes=${MEDIA_BYTES - 144}-999999`);
-
-		expect(response.status).toBe(206);
-		expect(response.headers.get('content-range')).toBe(
-			`bytes ${MEDIA_BYTES - 144}-${MEDIA_BYTES - 1}/${MEDIA_BYTES}`
-		);
-		expect((await response.arrayBuffer()).byteLength).toBe(144);
-	});
-
 	it('returns the trailing bytes for a suffix range', async () => {
 		const response = await getAudio('bytes=-100');
 

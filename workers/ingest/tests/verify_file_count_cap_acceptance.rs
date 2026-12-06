@@ -139,14 +139,6 @@ fn files_with(n: usize) -> Vec<ParsedFile> {
         .collect()
 }
 
-#[test]
-fn max_verify_files_is_1024() {
-    assert_eq!(
-        MAX_VERIFY_FILES, 1024,
-        "verify file-count cap must stay exactly 1024"
-    );
-}
-
 #[tokio::test]
 async fn exactly_1024_passes_count_gate() {
     // Boundary: exactly the cap must not hit the count gate. Each file

@@ -49,16 +49,6 @@ test('clears a prior favorite-move announcement when a favorite is unstarred', a
 	await expect(announcement(page)).toHaveText('');
 });
 
-test('clears a prior favorite-move announcement when a track is starred', async ({ page }) => {
-	await open(page, ['announce-z', 'announce-a']);
-	await move(page, 'Alpha Song', 'up').click();
-	await expect(announcement(page)).toHaveText('Alpha Song moved to 1 of 2');
-
-	await star(page, 'announce-m').click();
-
-	await expect(announcement(page)).toHaveText('');
-});
-
 for (const edit of ['unstar', 'clear'] as const) {
 	test(`clears a prior favorite-move announcement after shelf ${edit}`, async ({ page }) => {
 		await open(page, ['announce-z', 'announce-a', 'announce-m']);

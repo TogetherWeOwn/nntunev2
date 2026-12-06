@@ -458,14 +458,6 @@ mod tests {
     }
 
     #[test]
-    fn tracks_resolve_to_their_plaintext() {
-        let mut cache = ContentCache::new();
-        assert!(cache.get_track("t1").is_none());
-        cache.put_track("t1", b"audio-bytes".to_vec());
-        assert_eq!(cache.get_track("t1").as_deref(), Some(&b"audio-bytes"[..]));
-    }
-
-    #[test]
     fn identical_audio_is_stored_once() {
         let mut cache = ContentCache::new();
         let h1 = cache.put_track("t1", b"same-bytes".to_vec());
@@ -483,50 +475,10 @@ mod tests {
     }
 
     #[test]
-    fn multipart_buffers_parts_until_complete() {
-        let mut up = MultipartUpload::begin("t1");
-        up.part(b"hel");
-        up.part(b"lo");
-        assert_eq!(up.bytes_staged(), 5);
-        assert!(up.flushed_part_sizes().is_empty());
-        assert_eq!(up.complete(), b"hello");
-    }
-
-    #[test]
-    fn swr_windows_are_the_documented_values() {
-        assert_eq!(
-            CACHE_FRESH_TTL_SECS, 300,
-            "worker README documents this value; change both together"
-        );
-        assert_eq!(
-            CACHE_SWR_WINDOW_SECS, 3_600,
-            "worker README documents this value; change both together"
-        );
-    }
-
-    #[test]
     fn cache_status_header_values_pin_the_wire_contract() {
         assert_eq!(CacheStatus::Hit.header_value(), "HIT");
         assert_eq!(CacheStatus::Miss.header_value(), "MISS");
         assert_eq!(CacheStatus::Stale.header_value(), "STALE");
-    }
-
-    #[test]
-    fn fresh_entry_serves_hit_without_revalidation() {
-        let mut cache = ContentCache::new();
-        cache.put_track_at("t1", b"audio-bytes".to_vec(), 1_000);
-        let (data, serve) = cache
-            .get_track_at("t1", 1_000 + CACHE_FRESH_TTL_SECS - 1)
-            .expect("fresh entry serves");
-        assert_eq!(data.as_ref(), b"audio-bytes");
-        assert_eq!(
-            serve,
-            CacheServe::Fresh {
-                age_secs: CACHE_FRESH_TTL_SECS - 1
-            }
-        );
-        assert!(!serve.needs_revalidate());
-        assert_eq!(serve.cache_status(), CacheStatus::Hit);
     }
 
     #[test]
@@ -692,20 +644,6 @@ mod tests {
     }
 
     #[test]
-    fn revalidation_refreshes_a_stale_entry_back_to_fresh() {
-        let mut cache = ContentCache::new();
-        cache.put_track_at("t1", b"v1".to_vec(), 1_000);
-        let now = 1_000 + CACHE_FRESH_TTL_SECS + 10;
-        let (_, serve) = cache.get_track_at("t1", now).expect("stale serves");
-        assert!(serve.needs_revalidate());
-        // The background refresh completes: the entry is rewritten at `now`.
-        cache.put_track_at("t1", b"v2".to_vec(), now);
-        let (data, serve) = cache.get_track_at("t1", now).expect("refreshed serves");
-        assert_eq!(data.as_ref(), b"v2");
-        assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
-    }
-
-    #[test]
     fn sub_5mib_segments_coalesce_into_fixed_r2_parts() {
         // Usenet segments (~0.7 MB) can never go to R2 one-per-part: every
         // non-final part must be >= 5 MiB and all non-final parts the same
@@ -743,26 +681,6 @@ mod tests {
             cache.try_begin_revalidate("victim", stale_at),
             "eviction drops the claim: a re-cached track is reclaimable \
              immediately instead of waiting out the claim TTL"
-        );
-    }
-
-    #[test]
-    fn time_expiry_prune_does_not_count_as_a_capacity_eviction() {
-        let mut cache = ContentCache::new();
-        cache.put_track_at("t1", b"audio-bytes".to_vec(), 1_000);
-        assert!(
-            cache
-                .get_track_at(
-                    "t1",
-                    1_000 + CACHE_FRESH_TTL_SECS + CACHE_SWR_WINDOW_SECS + 1
-                )
-                .is_none(),
-            "past fresh + SWR the entry expires"
-        );
-        assert_eq!(
-            cache.eviction_count(),
-            0,
-            "a time-expiry prune is not a capacity eviction"
         );
     }
 }

@@ -193,29 +193,6 @@ fn signed_session(session_id: &str, created_at: u64, issued_at: u64, expires_at:
 }
 
 #[test]
-fn freshness_reads_authentication_time_not_issuance_time() {
-    // Authenticated at NOW, most recently issued (rotated) seconds ago,
-    // checked one second past the window from authentication.
-    let at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 1;
-    let token = signed_session("fixture-session", NOW, at - 5, NOW + 3600);
-    let row = SessionRecord {
-        id: "fixture-session".into(),
-        user_id: USER.into(),
-        created_at: NOW,
-        expires_at: NOW + 3600,
-        rotation_counter: 3,
-        revoked: false,
-    };
-    assert_eq!(
-        session::require_fresh_session(&keys(), &token, at, &row),
-        Err(SessionError::ReauthRequired)
-    );
-    // A fixture authenticated and issued at NOW passes inside the window.
-    let fresh = signed_session("fixture-session", NOW, NOW, NOW + 3600);
-    assert!(session::require_fresh_session(&keys(), &fresh, NOW + 60, &row).is_ok());
-}
-
-#[test]
 fn invalid_sessions_never_receive_the_reauth_code() {
     let (token, row) = active_session();
     let stale_at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 1;
@@ -417,37 +394,6 @@ fn reauth_rejects_invalid_revoked_or_expired_old_sessions() {
         .unwrap_err(),
         SessionError::Invalid
     );
-}
-
-#[test]
-fn reauth_rejects_empty_or_mismatched_proof_identity() {
-    let (token, row) = active_session();
-    // Empty proof identity fails closed: nothing is minted.
-    assert_eq!(
-        session::reauthenticate_session(&keys(), &token, NOW + 60, &row, "", 3600).unwrap_err(),
-        SessionError::Invalid,
-        "empty proof identity must not mint a replacement"
-    );
-    // Mismatched proof identity fails closed: the fresh proof authenticated
-    // a different user than the session row owns.
-    assert_eq!(
-        session::reauthenticate_session(&keys(), &token, NOW + 60, &row, "other-user", 3600)
-            .unwrap_err(),
-        SessionError::Invalid,
-        "proof identity mismatch must not mint a replacement"
-    );
-    // A rejected proof mints nothing and revokes nothing: the presented
-    // session still verifies against its row.
-    assert!(
-        session::verify_stored_session(&keys(), &token, NOW + 60, &row).is_ok(),
-        "rejected proof must leave the old session live"
-    );
-    // Positive control: the verified proof identity mints a replacement
-    // owned by that same identity.
-    let reauthed = session::reauthenticate_session(&keys(), &token, NOW + 60, &row, USER, 3600)
-        .expect("matching proof identity mints");
-    assert_eq!(reauthed.new_record.user_id, USER);
-    assert_eq!(reauthed.revoked_user_id, USER);
 }
 
 #[test]

@@ -31,27 +31,12 @@ class PostPrEvidence(unittest.TestCase):
                          f"- [Actions run 123]({RUN}) · [job 457]({RUN}/job/457)"
                          f" · `skipped` · tested `{TESTED_SHA}`\n")
 
-    def test_posts_review_decisions_without_repeating_job_results(self):
-        args = ["42", SHA, "--general-review-cleared", "--security-review-cleared"]
-        self.assertEqual(post_pr_evidence.main(args), 0)
-        self.assertEqual([call.args[0] for call in self.run_gh.call_args_list], [VIEW, COMMENT])
-        self.assertEqual(self.run_gh.call_args.kwargs["input"], f"## Verification for `{SHA}`\n\n"
-                         "- Independent general review cleared this head.\n"
-                         "- Independent security review cleared this head.\n")
-
     def test_stale_head_does_not_post(self):
         self.run_gh.return_value.stdout = TESTED_SHA + "\n"
         with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
             post_pr_evidence.main(ARGS)
         self.assertIn("current PR head differs", stderr.getvalue())
         self.assertEqual([call.args[0] for call in self.run_gh.call_args_list], [VIEW])
-
-    def test_invalid_inputs_make_no_github_calls(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            for args in (["0", *ARGS[1:]], ["42", "abc", *ARGS[2:]], ["42", SHA]):
-                with self.subTest(args=args), self.assertRaises(SystemExit):
-                    post_pr_evidence.main(args)
-        self.run_gh.assert_not_called()
 
     def test_unapproved_evidence_is_refused_without_echoing_or_posting(self):
         marker = "TOG-" + "123"

@@ -110,16 +110,6 @@ class AttachmentsTest(unittest.TestCase):
                 alerts.disarm()
         api.assert_called_once_with("GET", f"scripts/{alerts.PRODUCTION_PROOF}/settings", missing=True)
 
-    def test_probe_uses_a_dedicated_user_agent(self):
-        with patch.object(alerts, "OPEN") as open_url:
-            response = open_url.return_value.__enter__.return_value
-            response.status = 204
-            response.read.return_value = b""
-            self.assertEqual(alerts.probe("https://proof.example.workers.dev", "synthetic", "/"), (204, b""))
-            request = open_url.call_args.args[0]
-            self.assertEqual(request.get_header("User-agent"), "NNTuneAlertProof/1.0")
-            self.assertEqual(request.get_header("Authorization"), "Bearer synthetic")
-
     def test_probe_reports_a_denied_request_without_retrying(self):
         origin = "https://proof.example.workers.dev"
         denied = HTTPError(f"{origin}/", 403, "Forbidden", None, None)

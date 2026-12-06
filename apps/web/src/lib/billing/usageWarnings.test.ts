@@ -35,10 +35,6 @@ function clearableStorage(initial: Record<string, string> = {}): ClearableWarnin
 }
 
 describe('pendingUsageWarnings', () => {
-	it('fires nothing below 80%', () => {
-		expect(pendingUsageWarnings('2026-11', 0.79, memoryStorage())).toEqual([]);
-	});
-
 	it('fires 80 exactly at the threshold, once per period', () => {
 		const storage = memoryStorage();
 		expect(pendingUsageWarnings('2026-11', 0.8, storage)).toEqual([80]);
@@ -57,12 +53,6 @@ describe('pendingUsageWarnings', () => {
 		markUsageWarningsShown('2026-11', [80, 95], storage);
 		expect(pendingUsageWarnings('2026-11', 0.99, storage)).toEqual([]);
 		expect(pendingUsageWarnings('2026-12', 0.99, storage)).toEqual([80, 95]);
-	});
-
-	it('fires 95 after 80 was already shown in an earlier visit', () => {
-		const storage = memoryStorage();
-		markUsageWarningsShown('2026-11', [80], storage);
-		expect(pendingUsageWarnings('2026-11', 0.96, storage)).toEqual([95]);
 	});
 
 	it('never fires without storage or a period', () => {

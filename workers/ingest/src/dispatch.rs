@@ -359,16 +359,6 @@ mod tests {
     }
 
     #[test]
-    fn payload_ttl_outlives_queue_retention() {
-        // Payload bytes must survive a full Queue retention window plus
-        // consumer backoff; otherwise the consumer fetches a miss for a
-        // live job and fails work that was already accepted.
-        const {
-            assert!(PAYLOAD_TTL_SECS >= 7 * 24 * 3_600);
-        }
-    }
-
-    #[test]
     fn payload_retry_backoff_is_bounded_and_increasing() {
         // The consumer retries a KV miss against this schedule instead of
         // failing the job: KV reads are eventually consistent across

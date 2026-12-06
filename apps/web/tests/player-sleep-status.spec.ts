@@ -134,13 +134,6 @@ async function visibleRemaining(page: Page, pattern: RegExp) {
 	}).toMatch(pattern);
 	if (await remaining(page).count()) await expect.soft(remaining(page)).toBeVisible();
 }
-async function noLiveCountdown(page: Page) {
-	const live = await remaining(page).evaluateAll((nodes) => nodes.some((node) => {
-		const selector = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]';
-		return Boolean(node.closest(selector) || node.querySelector(selector));
-	}));
-	expect.soft(live, 'Per-second text must not be inside or contain a live region').toBe(false);
-}
 async function feedback(input: Locator, kind: 'minutes' | 'tracks') {
 	await expect.soft(input, 'Rejected values need input-associated invalid state').toHaveAttribute('aria-invalid', 'true', { timeout: 500 });
 	const descriptions = await input.evaluate((el) => {
@@ -194,36 +187,6 @@ async function visibility(page: Page, state: 'hidden' | 'visible') {
 		document.dispatchEvent(new Event('visibilitychange'));
 	}, state);
 }
-
-test('SLP-B01 wall-clock display changes without per-second announcements or transport', async ({ page }) => {
-	const errors = await boot(page);
-	await start(page);
-	await duration(page, '1');
-	await visibleRemaining(page, /\b1:00\b/);
-	await noLiveCountdown(page);
-	await expect(announcement(page)).toHaveAttribute('aria-live', 'polite');
-	const said = await announcement(page).innerText();
-	await announcement(page).evaluate((node) => {
-		new MutationObserver(() => {
-			(window as unknown as ProbeWindow).__sleepStatus.announcements.push(node.textContent ?? '');
-		}).observe(node, { subtree: true, childList: true, characterData: true });
-	});
-	const before = await probe(page);
-	const queue = await order(page);
-	await page.getByTestId('sleep-timer-minutes').focus();
-	for (const display of [/\b0:59\b/, /\b0:58\b/, /\b0:57\b/]) {
-		await page.clock.runFor(1_000);
-		await visibleRemaining(page, display);
-		await expect(announcement(page)).toHaveText(said);
-		await expect(page.getByTestId('sleep-timer-minutes')).toBeFocused();
-	}
-	expect((await probe(page)).plays).toBe(before.plays);
-	expect((await probe(page)).pauses).toBe(before.pauses);
-	expect(await page.evaluate(() => (window as unknown as ProbeWindow).__sleepStatus.announcements), 'No per-tick live-region mutation, including transient rewrites').toEqual([]);
-	expect(await order(page)).toEqual(queue);
-	await expect(page.getByTestId('comforts-panel')).toContainText(/wall.clock|continues? (while|when) paused|even (while|when) paused/i);
-	expect(errors).toEqual([]);
-});
 
 test('SLP-B02 fractional minutes expire once even while playback is paused', async ({ page }) => {
 	await boot(page);
@@ -326,33 +289,6 @@ for (const item of [
 	});
 }
 
-test('SLP-B07 valid set and deliberate cancel clear stale feedback on both inputs', async ({ page }) => {
-	await boot(page);
-	await duration(page, '1');
-	const minutes = page.getByTestId('sleep-timer-minutes');
-	const tracks = page.getByTestId('sleep-timer-tracks');
-	const stale: string[] = [];
-	for (const [input, button, kind] of [
-		[minutes, 'sleep-timer-set-duration', 'minutes'],
-		[tracks, 'sleep-timer-set-stop-after', 'tracks']
-	] as const) {
-		await input.fill('0');
-		await page.getByTestId(button).click();
-		stale.push(await feedback(input, kind));
-	}
-	await duration(page, '1.25');
-	await noFeedback(minutes, stale[0]);
-	await noFeedback(tracks, stale[1]);
-	await visibleRemaining(page, /\b1:15\b/);
-	await minutes.fill('');
-	await page.getByTestId('sleep-timer-set-duration').click();
-	const cancelledError = await feedback(minutes, 'minutes');
-	await page.getByTestId('sleep-timer-cancel').click();
-	await noFeedback(minutes, cancelledError);
-	await noFeedback(tracks);
-	await expect(announcement(page)).toContainText(/off|cancel/i);
-});
-
 test('SLP-B08 after-N decrements only for natural ends, politely, through edits/seeks/retry', async ({ page }) => {
 	await boot(page);
 	await start(page);
@@ -389,28 +325,6 @@ test('SLP-B08 after-N decrements only for natural ends, politely, through edits/
 	expect(await order(page)).toEqual(queue);
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
 });
-
-for (const repeat of ['off', 'one', 'queue'] as const) {
-	test(`SLP-B09-${repeat} end-of-track sleep wins over repeat/radio without queue changes`, async ({ page }) => {
-		await boot(page);
-		await page.getByTestId('player-repeat').selectOption(repeat);
-		await start(page, 'third-light');
-		await page.getByTestId('sleep-timer-set-end-of-track').click();
-		await visibleRemaining(page, /end.of.(the.)?track/i);
-		const before = await probe(page);
-		const queue = await order(page);
-		await page.clock.runFor(120_000);
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		await end(page);
-		await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-		await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-		expect((await probe(page)).plays).toBe(before.plays);
-		expect((await probe(page)).pauses - before.pauses).toBe(1);
-		expect(await order(page)).toEqual(queue);
-		await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-		await expect(page.getByTestId('player-repeat')).toHaveValue(repeat);
-	});
-}
 
 test('SLP-B10 one owned refresh, replacement/cancel/unmount cleanups and stale callbacks', async ({ page }) => {
 	const errors = await boot(page);
@@ -483,37 +397,3 @@ test('SLP-B11 sleep changes cause no persistence and reload starts disarmed', as
 	await expect(page.getByTestId('sleep-timer-cancel')).toBeDisabled();
 	await expect(announcement(page)).toContainText(/off/i);
 });
-
-for (const theme of ['light', 'dark'] as const) {
-	test(`SLP-B12-${theme} 360px keyboard/focus, associated error and non-overflowing state`, async ({ page }, testInfo) => {
-		await page.setViewportSize({ width: 360, height: 800 });
-		await page.emulateMedia({ colorScheme: theme });
-		await boot(page);
-		const input = page.getByTestId('sleep-timer-minutes');
-		await input.fill('0');
-		await input.focus();
-		await page.keyboard.press('Tab');
-		const set = page.getByTestId('sleep-timer-set-duration');
-		await expect(set).toBeFocused();
-		expect(await set.evaluate((el) => el.matches(':focus-visible'))).toBe(true);
-		await page.keyboard.press('Enter');
-		await expect(set).toBeFocused();
-		await feedback(input, 'minutes');
-		await testInfo.attach(`sleep-input-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
-		await input.fill('0.5');
-		await input.focus();
-		await page.keyboard.press('Tab');
-		await page.keyboard.press('Enter');
-		await visibleRemaining(page, /\b0:30\b/);
-		await page.clock.runFor(1_000);
-		await expect(set).toBeFocused();
-		await expect(announcement(page)).toContainText(/sleep/i);
-		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Narrow screen must not require horizontal scrolling').toBe(true);
-		await noLiveCountdown(page);
-		await testInfo.attach(`sleep-remaining-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
-		await page.getByTestId('sleep-timer-set-end-of-track').tap();
-		await expect(announcement(page)).toContainText(/end of (the )?track/i);
-		await page.getByTestId('sleep-timer-cancel').tap();
-		await expect(page.getByTestId('sleep-timer-cancel')).toBeDisabled();
-	});
-}

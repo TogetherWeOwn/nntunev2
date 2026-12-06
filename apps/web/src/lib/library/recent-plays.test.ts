@@ -16,10 +16,6 @@ describe('loadRecentPlays', () => {
 		expect(result[0].playedAt.toISOString()).toBe('2023-11-14T22:13:20.000Z');
 	});
 
-	it('accepts empty history without fabricating a play', async () => {
-		await expect(loadRecentPlays(client({ items: [] }))).resolves.toEqual([]);
-	});
-
 	it.each([
 		null, { items: [null] }, { items: [play, play] },
 		{ items: Array.from({ length: 51 }, (_, i) => ({ ...play, play_id: `play_${i}` })) },

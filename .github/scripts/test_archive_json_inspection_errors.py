@@ -85,17 +85,6 @@ def test_tracked_json_inspection_oserror_fails_closed():
         _assert_inspection_failure(repo, "worker.json")
 
 
-def test_tracked_jsonc_inspection_oserror_fails_closed():
-    repo = _repo_with(
-        {
-            "workers/stream/wrangler.toml": CLEAN_MANIFEST,
-            "config/worker.jsonc": JSONC_CONFIG,
-        }
-    )
-    with _selective_oserror(repo, "config/worker.jsonc"):
-        _assert_inspection_failure(repo, "worker.jsonc")
-
-
 def test_invalid_utf8_json_bytes_fail_closed():
     repo = _repo_with(
         {

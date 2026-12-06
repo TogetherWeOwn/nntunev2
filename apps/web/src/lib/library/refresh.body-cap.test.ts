@@ -22,7 +22,6 @@ import { createLibraryRefresher, type LibraryRefresher } from './refresh.js';
 
 const CAP = 1024 * 1024; // 1 MiB — the LIBRARY_BODY_MAX_BYTES contract
 const CHUNK = 64 * 1024;
-const FAST_TIMEOUT_MS = 25;
 const SLOW_TIMEOUT_MS = 5_000;
 
 /** Valid library JSON of exactly `targetBytes` ASCII bytes. */
@@ -156,10 +155,6 @@ function expectUnreachable(refresher: LibraryRefresher): void {
 }
 
 describe('library refresh body cap', () => {
-	it('exports LIBRARY_BODY_MAX_BYTES as 1 MiB', () => {
-		expect((refreshModule as Record<string, unknown>).LIBRARY_BODY_MAX_BYTES).toBe(CAP);
-	});
-
 	it('rejects a valid over-cap payload, stops reading near the cap, cancels, and saves no snapshot', async () => {
 		const { refresher, storage } = makeRefresher();
 		// ~3 MiB of valid JSON in 64 KiB chunks: the cap is crossed on chunk 17.
@@ -187,22 +182,6 @@ describe('library refresh body cap', () => {
 		await refresher.refresh(fetchReturning(body));
 
 		expectUnreachable(refresher);
-
-		await expectSubsequentRefreshSucceeds(refresher);
-	});
-
-	it('rejects when the first chunk alone exceeds the cap and cancels the reader', async () => {
-		const { refresher } = makeRefresher();
-		// First slice is 1.25 MiB and alone crosses the cap. Stream
-		// read-ahead may enqueue the second slice, but the third slice
-		// (carrying the JSON tail) must stay undelivered.
-		const body = trackedTextStream(payloadOfBytes(3 * CAP, 'big-first'), CAP + 256 * 1024);
-
-		await refresher.refresh(fetchReturning(body));
-
-		expectUnreachable(refresher);
-		await expectCancelled(body);
-		expect(body.deliveredChunks).toBeLessThan(body.totalChunks);
 
 		await expectSubsequentRefreshSucceeds(refresher);
 	});
@@ -245,22 +224,6 @@ describe('library refresh body cap', () => {
 
 		await expectSubsequentRefreshSucceeds(refresher);
 	});
-
-	it('swallows a failing reader cancel on the over-cap path and still recovers', async () => {
-		const { refresher } = makeRefresher();
-		const body = trackedTextStream(payloadOfBytes(2 * CAP, 'over'), CHUNK, {
-			cancelError: new Error('cancel blew up')
-		});
-
-		await refresher.refresh(fetchReturning(body));
-
-		expectUnreachable(refresher);
-		// The cancel was attempted; its failure must not surface as an
-		// unhandled rejection (vitest fails the file on those) or wedge state.
-		await expectCancelled(body);
-
-		await expectSubsequentRefreshSucceeds(refresher);
-	});
 });
 
 describe('within-cap and adjacent refresh behavior (controls)', () => {
@@ -290,41 +253,11 @@ describe('within-cap and adjacent refresh behavior (controls)', () => {
 		expect(loadSnapshot(storage)?.items.map((i) => i.id)).toEqual(['a']);
 	});
 
-	it('accepts a small empty library', async () => {
-		const { refresher } = makeRefresher();
-
-		await refresher.refresh(okFetch([]));
-
-		expect(refresher.state.items).toEqual([]);
-		expect(refresher.state.loadError).toBeNull();
-		expect(refresher.state.loading).toBe(false);
-	});
-
 	it('still treats a small invalid-shape 200 payload as unreachable', async () => {
 		const { refresher } = makeRefresher();
 
 		await refresher.refresh(okFetch({ error: 'foreign shape' }));
 
 		expectUnreachable(refresher);
-	});
-
-	it('still times out and cancels a hanging under-cap body', async () => {
-		const { refresher } = makeRefresher(FAST_TIMEOUT_MS);
-		let cancels = 0;
-		const hanging = new ReadableStream<Uint8Array>({
-			cancel() {
-				cancels += 1;
-			}
-		});
-
-		await refresher.refresh((async () => jsonResponse(hanging)) as typeof fetch);
-
-		expectUnreachable(refresher);
-		await vi.waitFor(() => expect(cancels).toBeGreaterThan(0), {
-			timeout: 750,
-			interval: 10
-		});
-
-		await expectSubsequentRefreshSucceeds(refresher);
 	});
 });

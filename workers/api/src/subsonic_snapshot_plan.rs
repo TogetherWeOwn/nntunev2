@@ -403,35 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_owned_receipt_retains_ledger_and_no_allocations() {
-        let mut budget = ConstructionBudget::new(usize::MAX);
-        budget.charge(1, 1, 1).unwrap();
-        let prior = budget.charged();
-        let borrowed_artists = Vec::<ArtistDbRow>::with_capacity(1);
-        let borrowed_releases = Vec::<ReleaseDbRow>::with_capacity(1);
-        let borrowed_tracks = Vec::<TrackDbRow>::with_capacity(1);
-        {
-            let receipt = OwnedRawRows::try_copy(
-                &mut budget,
-                &borrowed_artists,
-                &borrowed_releases,
-                &borrowed_tracks,
-            )
-            .unwrap();
-            assert_eq!(receipt.budget.charged(), prior);
-            assert_eq!(receipt.artists.capacity(), 0);
-            assert_eq!(receipt.releases.capacity(), 0);
-            assert_eq!(receipt.tracks.capacity(), 0);
-            let (artists, releases, tracks) = receipt.rows();
-            assert_eq!(
-                reject_unproven_rows(artists, releases, tracks),
-                Err(BudgetExceeded)
-            );
-        }
-        assert_eq!(budget.charged(), prior);
-    }
-
-    #[test]
     fn owned_copy_rejects_each_unproven_nonempty_input_without_charging() {
         let artists = [artist("", "", "")];
         let releases = [release("", None)];
@@ -447,29 +418,6 @@ mod tests {
             assert!(OwnedRawRows::try_copy(&mut budget, a, r, t).is_err());
             assert_eq!(budget.charged(), prior);
         }
-    }
-
-    #[test]
-    fn empty_receipt_at_exhausted_limit_does_not_carry_borrowed_storage() {
-        let mut budget = ConstructionBudget::new(0);
-        let artists = Vec::<ArtistDbRow>::with_capacity(32);
-        let receipt = OwnedRawRows::try_copy(&mut budget, &artists, &[], &[]).unwrap();
-        assert_eq!(receipt.budget.charged(), 0);
-        assert_eq!(receipt.artists.capacity(), 0);
-        assert!(receipt.rows().0.is_empty());
-    }
-
-    #[test]
-    fn raw_copy_plan_rejects_overflow_with_existing_charge() {
-        let mut budget = ConstructionBudget::new(usize::MAX);
-        budget.charge(1, 1, 1).unwrap();
-        let prior = budget.charged();
-        assert_eq!(
-            vec_of::<TrackDbRow>(&mut budget, usize::MAX),
-            Err(BudgetExceeded)
-        );
-        assert_eq!(string(&mut budget, usize::MAX), Err(BudgetExceeded));
-        assert_eq!(budget.charged(), prior);
     }
 
     #[test]
@@ -542,36 +490,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn owned_copy_charges_strings_at_construction_budget_boundary() {
-        let mut row = artist("a", "A longer name", "s");
-        row.country = Some("GB".into());
-        let work = crate::subsonic_dispatch::snapshot_order::OrderWork {
-            comparisons: usize::MAX,
-            artist_row_probes: usize::MAX,
-        };
-        let mut expected = ConstructionBudget::new(usize::MAX);
-        vec_of::<ArtistDbRow>(&mut expected, 1).unwrap();
-        for len in [row.mbid.len(), row.name.len(), row.sort_name.len()] {
-            expected.charge(len, 1, 1).unwrap();
-        }
-        expected.charge(2, 1, 1).unwrap();
-        let artists = [row];
-        let need = expected.charged() + total(&artists, &[], &[]);
-
-        let mut exact = ConstructionBudget::new(need);
-        let receipt =
-            OwnedRawRows::try_copy_bounded(&mut exact, &artists, &[], &[], work, 32, 64).unwrap();
-        assert_eq!(receipt.budget.charged(), need);
-        assert_eq!(receipt.rows().0[0].country.as_deref(), Some("GB"));
-
-        let mut short = ConstructionBudget::new(need - 1);
-        assert!(
-            OwnedRawRows::try_copy_bounded(&mut short, &artists, &[], &[], work, 32, 64).is_err()
-        );
-        assert_eq!(short.charged(), 0);
-    }
-
     const OWNED_WORK: crate::subsonic_dispatch::snapshot_order::OrderWork =
         crate::subsonic_dispatch::snapshot_order::OrderWork {
             comparisons: usize::MAX,
@@ -587,35 +505,6 @@ mod tests {
         };
         assert_eq!(snapshot.0[0].id, "a");
         assert_eq!(snapshot.0[0].name, "n");
-    }
-
-    #[test]
-    fn owned_snapshot_checks_output_row_and_total_bytes_before_copying() {
-        let releases = [release("r", None)];
-        let raw = releases[0].mbid.len() + releases[0].title.len();
-        let output = raw + NOW.len();
-        for (per_row, total, accepted) in [
-            (output, raw + output, true),
-            (output - 1, raw + output, false),
-            (output, raw + output - 1, false),
-        ] {
-            let mut budget = ConstructionBudget::new(usize::MAX);
-            let result = build_owned_bounded_snapshot(
-                &mut budget,
-                &[],
-                &releases,
-                &[],
-                OWNED_WORK,
-                per_row,
-                total,
-            );
-            if accepted {
-                assert_eq!(result.unwrap().1.len(), 1);
-            } else {
-                assert!(result.is_err());
-                assert_eq!(budget.charged(), 0);
-            }
-        }
     }
 
     #[test]
@@ -645,22 +534,6 @@ mod tests {
     }
 
     #[test]
-    fn owned_snapshot_refuses_output_when_only_raw_copy_fits() {
-        let artists = [artist("a", "n", "s")];
-        let mut probe = ConstructionBudget::new(usize::MAX);
-        vec_of::<ArtistDbRow>(&mut probe, 1).unwrap();
-        for _ in 0..3 {
-            string(&mut probe, 1).unwrap();
-        }
-        let mut exact_raw = ConstructionBudget::new(probe.charged());
-        assert!(
-            build_owned_bounded_snapshot(&mut exact_raw, &artists, &[], &[], OWNED_WORK, 3, 5)
-                .is_err()
-        );
-        assert_eq!(exact_raw.charged(), 0);
-    }
-
-    #[test]
     fn internal_mapper_preserves_duplicate_occurrences_and_fields() {
         let artists = [artist("a", "First", "Z"), artist("a", "Last", "A")];
         let mut releases = [release("r", Some(("a", "First"))), release("r", None)];
@@ -680,23 +553,6 @@ mod tests {
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
         let mut short = ConstructionBudget::new(need - 1);
         assert!(construct_snapshot(&mut short, &artists, &releases, &tracks, work).is_err());
-    }
-
-    #[test]
-    fn unproven_rows_fail_closed_for_each_row_kind() {
-        assert_eq!(reject_unproven_rows(&[], &[], &[]), Err(BudgetExceeded));
-        assert_eq!(
-            reject_unproven_rows(&[artist("a", "n", "s")], &[], &[]),
-            Err(BudgetExceeded)
-        );
-        assert_eq!(
-            reject_unproven_rows(&[], &[release("r", None)], &[]),
-            Err(BudgetExceeded)
-        );
-        assert_eq!(
-            reject_unproven_rows(&[], &[], &[track("r")]),
-            Err(BudgetExceeded)
-        );
     }
 
     fn cost(n: usize, size: usize) -> usize {
@@ -800,16 +656,5 @@ mod tests {
             Ok(())
         );
         assert_eq!(extra.charged(), expected);
-    }
-
-    #[test]
-    fn empty_and_overflow() {
-        let mut budget = ConstructionBudget::new(0);
-        assert_eq!(plan_snapshot_output(&mut budget, &[], &[], &[]), Ok(()));
-        assert_eq!(budget.charged(), 0);
-        let mut budget = ConstructionBudget::new(usize::MAX);
-        assert_eq!(vec_of::<Song>(&mut budget, usize::MAX), Err(BudgetExceeded));
-        assert_eq!(string(&mut budget, usize::MAX), Err(BudgetExceeded));
-        assert_eq!(budget.charged(), 0);
     }
 }

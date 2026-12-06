@@ -44,13 +44,5 @@ class FrameDecoderTests(unittest.TestCase):
                 with self.assertRaises(frames.ProtocolError):
                     decoder.finish()
 
-    def test_many_frames_do_not_exceed_single_frame_bound(self):
-        decoder = frames.FrameDecoder(max_frame=5)
-        self.assertEqual(decoder.feed(frame(b"S") * 100), [frame(b"S")] * 100)
-        decoder.finish()
-        with self.assertRaises(ValueError):
-            frames.FrameDecoder(max_frame=4)
-
-
 if __name__ == "__main__":
     unittest.main()

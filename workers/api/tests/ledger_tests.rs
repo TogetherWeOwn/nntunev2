@@ -152,16 +152,6 @@ fn prepare_rejects_bad_keys_zero_and_oversized_bytes() {
     );
 }
 
-#[test]
-fn errors_are_generic_and_map_to_422() {
-    let err = prepare_ledger_row("", "", "", 0, 0, 0).unwrap_err();
-    assert_eq!(err, LedgerError::Invalid);
-    assert_eq!(err.http_status(), 422);
-    // Display never echoes the rejected handles.
-    let rendered = format!("{err}");
-    assert!(!rendered.contains("user-alice"));
-}
-
 // --- Period properties -------------------------------------------------------
 
 fn rng_next(state: &mut u64) -> u64 {

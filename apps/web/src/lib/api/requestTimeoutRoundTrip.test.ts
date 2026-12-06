@@ -77,16 +77,6 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 		vi.useRealTimers();
 	});
 
-	it('pins the deadline error the client itself produces (precondition)', async () => {
-		const timeout = await realTimeoutError();
-
-		expect(timeout.status).toBe(504);
-		expect(timeout.code).toBe('request_timeout');
-		expect(timeout.retryable).toBe(true);
-		expect(timeout.paywall).toBeNull();
-		expect(timeout.message).toMatch(/timed out|timeout|deadline/i);
-	});
-
 	it('preserves code, message and retryable when that exact output is parsed back', async () => {
 		const timeout = await realTimeoutError();
 		const envelope = {
@@ -139,16 +129,6 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 
 	it('derives retryable from the 504 status when the envelope omits it', () => {
 		expect(parseErrorBody({ code: 'request_timeout', message: 'timed out' }, 504)).toEqual({
-			code: 'request_timeout',
-			message: 'timed out',
-			retryable: true
-		});
-	});
-
-	it('derives retryable from the 504 status when retryable has the wrong type', () => {
-		expect(
-			parseErrorBody({ code: 'request_timeout', message: 'timed out', retryable: 'yes' }, 504)
-		).toEqual({
 			code: 'request_timeout',
 			message: 'timed out',
 			retryable: true

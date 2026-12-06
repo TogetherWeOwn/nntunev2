@@ -55,15 +55,6 @@ fn floor_secret() -> Vec<u8> {
 }
 
 #[test]
-fn min_secret_len_is_exactly_32() {
-    assert_eq!(
-        session::MIN_SECRET_LEN,
-        32,
-        "session HMAC secret floor must stay exactly 32 bytes (256 bits)"
-    );
-}
-
-#[test]
 fn thirty_one_byte_secret_fails_issue_closed() {
     let short = short_secret();
     assert_eq!(

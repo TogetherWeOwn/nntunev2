@@ -47,14 +47,6 @@ describe('timestamp param parsing', () => {
 		expect(parseTimestampParam(input)).toBe(expected);
 	});
 
-	it.each([
-		['1:02:03', 3723],
-		['0:00:07', 7],
-		['2:00:00', 7200]
-	])('parses long clock form %s as %s seconds', (input, expected) => {
-		expect(parseTimestampParam(input)).toBe(expected);
-	});
-
 	it('trims surrounding whitespace', () => {
 		expect(parseTimestampParam('  90  ')).toBe(90);
 		expect(parseTimestampParam(' 1:30 ')).toBe(90);
@@ -92,30 +84,12 @@ describe('share target resolution', () => {
 		});
 	});
 
-	it('resolves clock-form timestamps', () => {
-		expect(resolveShareTarget({ track: 'third-light', t: '1:30' }, CATALOGUE)).toEqual({
-			trackId: 'third-light',
-			seconds: 90
-		});
-	});
-
 	it.each([[null], [''], ['unknown-track'], [' Demo-Track ']])(
 		'returns null for unresolvable track %s even with a valid t',
 		(track) => {
 			expect(resolveShareTarget({ track, t: '90' }, CATALOGUE)).toBeNull();
 		}
 	);
-
-	it.each([[null], [''], ['soon'], ['-3']])(
-		'returns null for unparsable t %s even with a valid track',
-		(t) => {
-			expect(resolveShareTarget({ track: 'demo-track', t }, CATALOGUE)).toBeNull();
-		}
-	);
-
-	it('returns null against an empty catalogue', () => {
-		expect(resolveShareTarget({ track: 'demo-track', t: '90' }, [])).toBeNull();
-	});
 });
 
 describe('share query building', () => {

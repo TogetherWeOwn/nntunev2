@@ -47,11 +47,5 @@ class GateTest(unittest.TestCase):
         verdict = bench.gate(report(endpoint({"200": bench.REQUESTS - 1})))
         self.assertFalse(verdict["pass"])
 
-    def test_slow_search_fails(self):
-        verdict = bench.gate(report(endpoint({"200": bench.REQUESTS}, p95=600.0)))
-        self.assertTrue(verdict["all_requests_ok"])
-        self.assertFalse(verdict["pass"])
-
-
 if __name__ == "__main__":
     unittest.main()

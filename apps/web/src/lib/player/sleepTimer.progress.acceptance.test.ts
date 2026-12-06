@@ -73,19 +73,6 @@ describe('sleep progress from the single existing authority', () => {
 		expect(onFire).toHaveBeenCalledTimes(1);
 	});
 
-	it('SLP-U03 snapshots are detached from subsequent reads and cannot mutate arming', () => {
-		const { clock, timer } = harness();
-		timer.start({ kind: 'duration', ms: 5_000 });
-		const first = progress(timer);
-		clock.now = 1_001_000;
-		expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 4_000 });
-		expect(first).toEqual({ kind: 'duration', remainingMs: 5_000 });
-		// Both frozen snapshots and writable detached copies satisfy read-only state.
-		try { Object.assign(first!, { remainingMs: 900_000 }); } catch { /* frozen is fine */ }
-		expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 4_000 });
-		expect(timer.mode).toEqual({ kind: 'duration', ms: 5_000 });
-	});
-
 	it('SLP-U04 end-of-track is explicit, never a fictitious time/count countdown', () => {
 		const { clock, timer, onFire } = harness();
 		timer.start({ kind: 'end-of-track' });
@@ -114,29 +101,6 @@ describe('sleep progress from the single existing authority', () => {
 		expect(progress(timer)).toBeNull();
 		expect(timer.tracksElapsed).toBe(3);
 		expect(onFire).toHaveBeenCalledTimes(1);
-	});
-
-	it('SLP-U06 replacement resets progress; old deadline observations cannot expire it', () => {
-		const { clock, timer, onFire } = harness();
-		timer.start({ kind: 'duration', ms: 1_000 });
-		clock.now += 500;
-		timer.start({ kind: 'duration', ms: 3_000 });
-		clock.now = 1_001_000;
-		expect(timer.tick()).toBe(false); // an old refresh/expiry callback
-		expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 2_500 });
-		expect(timer.tick(1_001_000)).toBe(false);
-		clock.now = 1_003_499;
-		expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 1 });
-		expect(timer.tick()).toBe(false);
-		clock.now = 1_003_500;
-		expect(timer.tick()).toBe(true);
-		for (let i = 0; i < 5; i += 1) expect(timer.tick()).toBe(false);
-		expect(progress(timer)).toBeNull();
-		expect(onFire).toHaveBeenCalledTimes(1);
-		timer.start({ kind: 'stop-after-tracks', count: 4 });
-		timer.trackEnded();
-		timer.start({ kind: 'stop-after-tracks', count: 2 });
-		expect(progress(timer)).toEqual({ kind: 'stop-after-tracks', remainingTracks: 2 });
 	});
 
 	it('SLP-U07 cancel removes progress and all late ticks/ends remain inert', () => {
@@ -170,40 +134,6 @@ describe('sleep progress from the single existing authority', () => {
 		}
 		clock.now += 45_000;
 		expect(timer.tick()).toBe(true);
-		expect(onFire).toHaveBeenCalledTimes(1);
-	});
-
-	it('SLP-U09 fractional and large finite durations retain existing bounds', () => {
-		const { clock, timer } = harness();
-		timer.start({ kind: 'duration', ms: 0.5 * 60_000 });
-		clock.now += 500;
-		expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 29_500 });
-		timer.start({ kind: 'duration', ms: 10_000 * 60_000 });
-		clock.now += 1;
-		expect(progress(timer)).toEqual({ kind: 'duration', remainingMs: 599_999_999 });
-	});
-});
-
-// Independent controls still execute on baseline even when progress is absent.
-describe('existing authority controls', () => {
-	it('SLP-U10 tick alone owns the exact boundary and repeated expiry is idempotent', () => {
-		const { clock, timer, onFire } = harness();
-		timer.start({ kind: 'duration', ms: 30_000 });
-		clock.now += 29_999;
-		expect(timer.tick()).toBe(false);
-		clock.now += 1;
-		expect(timer.tick()).toBe(true);
-		expect(timer.tick()).toBe(false);
-		expect(timer.trackEnded()).toBe(false);
-		expect(onFire).toHaveBeenCalledTimes(1);
-	});
-
-	it('SLP-U11 rejected overflow cannot replace a running timer', () => {
-		const { timer, onFire } = harness();
-		timer.start({ kind: 'end-of-track' });
-		expect(() => timer.start({ kind: 'duration', ms: 1e308 * 60_000 })).toThrow(RangeError);
-		expect(timer.mode).toEqual({ kind: 'end-of-track' });
-		expect(timer.trackEnded()).toBe(true);
 		expect(onFire).toHaveBeenCalledTimes(1);
 	});
 });

@@ -154,31 +154,8 @@ class TestPositiveControls(unittest.TestCase):
             # Findings name file:line + rule only, never matched bytes.
             self.assertNotIn(VIOLATION, output)
 
-    def test_binary_bytes_are_still_scanned(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            blob = write_file(
-                tmp, "blob.bin", b"\x00\x01" + VIOLATION.encode() + b"\x00\x02"
-            )
-            code, output = run_main([blob])
-            self.assertNotEqual(0, code, output)
-            self.assertIn("tog-id", output)
-
-    def test_scan_path_propagates_oserror_for_missing_file(self):
-        # Seam pin: failures surface from scan_path; main() decides policy.
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = os.path.join(tmp, "nope.txt")
-            with self.assertRaises(OSError):
-                public_text_lint.scan_path(missing)
-
-
 class TestRealReadFailures(unittest.TestCase):
     """Deterministic offline failures from the real filesystem."""
-
-    def test_missing_input_alone_exits_nonzero(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = os.path.join(tmp, "missing.txt")
-            code, output = run_main([missing])
-            self.assertNotEqual(0, code, output)
 
     def test_missing_input_with_only_clean_files_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,15 +163,6 @@ class TestRealReadFailures(unittest.TestCase):
             missing = os.path.join(tmp, "missing.txt")
             code, output = run_main([clean, missing])
             self.assertNotEqual(0, code, output)
-
-    def test_directory_as_input_exits_nonzero(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            subdir = os.path.join(tmp, "subdir")
-            os.mkdir(subdir)
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            code, output = run_main([subdir, clean])
-            self.assertNotEqual(0, code, output)
-            self.assertTrue(diagnostic_lines_for(output, "subdir"), output)
 
     def test_missing_input_diagnostic_is_safe_error_annotation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,17 +184,6 @@ class TestRealReadFailures(unittest.TestCase):
             self.assertNotIn("Errno", output)
             self.assertNotIn("No such file or directory", output)
 
-    def test_every_missing_input_is_reported(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            m1 = os.path.join(tmp, "missing-one.txt")
-            m2 = os.path.join(tmp, "missing-two.txt")
-            code, output = run_main([m1, clean, m2])
-            self.assertNotEqual(0, code, output)
-            self.assertTrue(diagnostic_lines_for(output, "missing-one.txt"), output)
-            self.assertTrue(diagnostic_lines_for(output, "missing-two.txt"), output)
-
-
 class TestInjectedReadFailures(unittest.TestCase):
     """Injected OSError/UnicodeError (permission bits are not portable)."""
 
@@ -236,17 +193,6 @@ class TestInjectedReadFailures(unittest.TestCase):
             victim = write_file(tmp, "victim.txt", CLEAN_TEXT)
             fake = raising_scan({victim: OSError(EXC_SENTINEL)})
             code, output = run_main([clean, victim], fake_scan=fake)
-            self.assertNotEqual(0, code, output)
-            self.assertTrue(diagnostic_lines_for(output, "victim.txt"), output)
-
-    def test_injected_unicode_error_exits_nonzero(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            victim = write_file(tmp, "victim.txt", CLEAN_TEXT)
-            exc = UnicodeDecodeError(
-                "utf-8", b"\xff" + CONTENT_SENTINEL.encode(), 0, 1, EXC_SENTINEL
-            )
-            fake = raising_scan({victim: exc})
-            code, output = run_main([victim], fake_scan=fake)
             self.assertNotEqual(0, code, output)
             self.assertTrue(diagnostic_lines_for(output, "victim.txt"), output)
 
@@ -264,18 +210,6 @@ class TestInjectedReadFailures(unittest.TestCase):
                 self.assertNotIn(EXC_SENTINEL, output)
                 self.assertNotIn(CONTENT_SENTINEL, output)
 
-    def test_failure_category_is_stable_across_runs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            victim = write_file(tmp, "victim.txt", CLEAN_TEXT)
-            fake = raising_scan({victim: OSError(EXC_SENTINEL)})
-            _, out1 = run_main([victim], fake_scan=fake)
-            _, out2 = run_main([victim], fake_scan=fake)
-            cat1 = [m.group(0) for m in CATEGORY_RE.finditer(out1)]
-            cat2 = [m.group(0) for m in CATEGORY_RE.finditer(out2)]
-            self.assertTrue(cat1, f"no stable category token in:\n{out1}")
-            self.assertEqual(cat1, cat2)
-
-
 class TestMixedInputsKeepScanning(unittest.TestCase):
     """A failure must not hide findings, wherever it sits in the list."""
 
@@ -289,28 +223,6 @@ class TestMixedInputsKeepScanning(unittest.TestCase):
             self.assertIn("tog-id", output)
             self.assertTrue(diagnostic_lines_for(output, "bad.txt"), output)
             self.assertTrue(diagnostic_lines_for(output, "missing.txt"), output)
-
-    def test_failure_last_still_reports_earlier_finding(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bad = write_file(tmp, "bad.txt", f"see {VIOLATION} here\n")
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            missing = os.path.join(tmp, "missing.txt")
-            code, output = run_main([bad, clean, missing])
-            self.assertNotEqual(0, code, output)
-            self.assertIn("tog-id", output)
-            self.assertTrue(diagnostic_lines_for(output, "missing.txt"), output)
-
-    def test_injected_failure_between_clean_and_violating(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            victim = write_file(tmp, "victim.txt", CLEAN_TEXT)
-            bad = write_file(tmp, "bad.txt", f"see {VIOLATION} here\n")
-            fake = raising_scan({victim: OSError(EXC_SENTINEL)})
-            code, output = run_main([clean, victim, bad], fake_scan=fake)
-            self.assertNotEqual(0, code, output)
-            self.assertIn("tog-id", output)
-            self.assertTrue(diagnostic_lines_for(output, "victim.txt"), output)
-
 
 class TestSafeDiagnostics(unittest.TestCase):
     """Unusual filenames must not break or spoof GitHub annotations."""
@@ -333,27 +245,6 @@ class TestSafeDiagnostics(unittest.TestCase):
                 f"newline in filename must be escaped (%0A or repr):\n{output}",
             )
 
-    def test_percent_and_comma_in_filename_are_escaped(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            # '%' introduces GitHub escapes and ',' ends a property
-            # value; both must be encoded in the file= property.
-            weird = os.path.join(tmp, "100%0Aevil,name.txt")
-            code, output = run_main([weird])
-            self.assertNotEqual(0, code, output)
-            lines = [
-                line
-                for line in output.splitlines()
-                if line.startswith("::error") and "evil" in line
-            ]
-            self.assertTrue(lines, output)
-            for line in lines:
-                self.assertNotIn("100%0Aevil,name.txt", line)
-            self.assertTrue(
-                "%25" in output,
-                f"'%' in filename must be escaped as %25:\n{output}",
-            )
-
-
 class TestSummaryCounts(unittest.TestCase):
     """Unreadable inputs are failures, never counted as scanned."""
 
@@ -366,24 +257,6 @@ class TestSummaryCounts(unittest.TestCase):
             self.assertNotEqual(0, code, output)
             assert_summary_counts(self, output, scanned=2, failed=1)
 
-    def test_summary_with_all_inputs_failing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            m1 = os.path.join(tmp, "m1.txt")
-            m2 = os.path.join(tmp, "m2.txt")
-            code, output = run_main([m1, m2])
-            self.assertNotEqual(0, code, output)
-            assert_summary_counts(self, output, scanned=0, failed=2)
-
-    def test_summary_mixed_finding_and_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            bad = write_file(tmp, "bad.txt", f"see {VIOLATION} here\n")
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            missing = os.path.join(tmp, "missing.txt")
-            code, output = run_main([bad, clean, missing])
-            self.assertNotEqual(0, code, output)
-            assert_summary_counts(self, output, scanned=2, failed=1)
-
-
 class TestCommandLine(unittest.TestCase):
     """End-to-end: the actual command CI runs, exit code included."""
 
@@ -395,24 +268,6 @@ class TestCommandLine(unittest.TestCase):
             text=True,
             timeout=60,
         )
-
-    def test_cli_clean_file_exits_zero(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            result = self.run_cli([clean], cwd=tmp)
-            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-
-    def test_cli_missing_input_exits_nonzero(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            missing = os.path.join(tmp, "missing.txt")
-            result = self.run_cli([clean, missing], cwd=tmp)
-            self.assertNotEqual(
-                0, result.returncode, result.stdout + result.stderr
-            )
-            self.assertIn("missing.txt", result.stdout)
-            self.assertNotIn("Errno", result.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

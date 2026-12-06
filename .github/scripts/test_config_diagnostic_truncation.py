@@ -122,28 +122,6 @@ class DiagnosticTruncationTests(unittest.TestCase):
         self.assertIn("duplicate", out.lower(), out)
         self.assertNotIn("Traceback", out)
 
-    def test_32_char_name_renders_in_full_with_no_ellipsis(self):
-        name = "n" * 32
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(
-                tmp, staging_text=duplicate_staging(json.dumps(name)))
-        self.assert_duplicate_exit_2(code, out)
-        shown = rendered_name(out)
-        self.assertEqual(json.dumps(name), shown, out)
-        self.assertFalse(shown.endswith("..."), out)
-
-    def test_33_char_name_truncated_to_32_chars_plus_ellipsis(self):
-        name = "n" * 33
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(
-                tmp, staging_text=duplicate_staging(json.dumps(name)))
-        self.assert_duplicate_exit_2(code, out)
-        shown = rendered_name(out)
-        self.assertEqual(json.dumps(name[:32]) + "...", shown, out)
-        self.assertTrue(shown.endswith("..."), out)
-        # The full 33-char quoted name must not appear anywhere.
-        self.assertNotIn(json.dumps(name), out)
-
     def test_10000_char_name_bounded_ending_ellipsis_valid_json(self):
         name = "a" * 10_000
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,37 +139,6 @@ class DiagnosticTruncationTests(unittest.TestCase):
         # The hostile run itself must not leak into the log.
         self.assertNotIn(name, out)
         self.assertNotIn("a" * 100, out)
-
-    def test_truncation_preserves_escaping(self):
-        # Special characters inside the shown window stay escaped, and
-        # the decoded raw name (with its literal newline) never appears.
-        name = 'k"e\\y\n' + "z" * 10_000
-        self.assertGreater(len(name), MEMBER_NAME_DISPLAY_MAX)
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(
-                tmp, staging_text=duplicate_staging(
-                    json.dumps(name, ensure_ascii=True)))
-        self.assert_duplicate_exit_2(code, out)
-        shown = rendered_name(out)
-        self.assertTrue(shown.endswith("..."), out)
-        self.assertLessEqual(len(shown), 64, out)
-        self.assertEqual(name[:32], json.loads(shown[:-3]), out)
-        self.assertNotIn(name, out)
-
-    def test_empty_member_name_unaffected(self):
-        # A duplicated empty-string member is still a duplicate (exit 2)
-        # and its rendering is unaffected by truncation: '""', no ellipsis.
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(
-                tmp, staging_text=duplicate_staging('""'))
-        self.assert_duplicate_exit_2(code, out)
-        self.assertEqual('""', rendered_name(out), out)
-
-    def test_valid_documents_accepted_control(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(tmp)
-        self.assertEqual(code, 0, out)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

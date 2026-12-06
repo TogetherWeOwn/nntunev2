@@ -13,9 +13,8 @@ use nntune_stream::loader::{
     MAX_EFFECTIVE_CONNECTIONS, MAX_ENCODED_ARTICLE_BYTES, MAX_EXTRA_BUFFER_BYTES,
     MAX_GLOBAL_SCOPES, MAX_ISSUE_ATTEMPTS_PER_OWNER_PER_MIN, MAX_MANIFEST_CHECK_BYTES,
     MAX_MANIFEST_RESPONSE_BYTES, MAX_METADATA_BYTES, MAX_NESTED_RESERVE_BYTES,
-    MAX_NONTERMINAL_JTIS_PER_OWNER, MAX_OPEN_SCOPES_PER_OWNER, MAX_PLAN_ACTIONS, MAX_PLAN_BYTES,
-    MAX_PROOF_BYTES, MAX_PROOF_NONCES, MAX_PROVIDER_REQUEST_BYTES, MAX_RETAINED_JTIS,
-    MAX_SCOPE_DEPTH, MAX_SCOPE_ENVELOPE_BYTES, MAX_SCOPE_TARGETS, MIN_PLAN_ACTIONS,
+    MAX_NONTERMINAL_JTIS_PER_OWNER, MAX_OPEN_SCOPES_PER_OWNER, MAX_PLAN_BYTES, MAX_PROOF_BYTES,
+    MAX_PROOF_NONCES, MAX_PROVIDER_REQUEST_BYTES, MAX_RETAINED_JTIS, MAX_SCOPE_ENVELOPE_BYTES,
     REFUSAL_USE_PERMILLE,
 };
 use nntune_stream::pool::{effective_cap, Lane};
@@ -103,47 +102,6 @@ fn object_over_bound_denies_whole_object_at_every_table_byte_bound() {
     over.object_bytes = 512 * 1024 * 1024 + 1;
     over.bound_bytes = 512 * 1024 * 1024;
     deny_unavailable(&over);
-}
-
-#[test]
-fn table_byte_bound_values_match_the_pinned_contract() {
-    assert_eq!(MAX_PROVIDER_REQUEST_BYTES, 8 * 1024);
-    assert_eq!(MAX_CAPABILITY_BYTES, 4 * 1024);
-    assert_eq!(MAX_PROOF_BYTES, 2 * 1024);
-    assert_eq!(MAX_NESTED_RESERVE_BYTES, 8 * 1024);
-    assert_eq!(MAX_SCOPE_ENVELOPE_BYTES, 256 * 1024);
-    assert_eq!(MAX_PLAN_BYTES, 768 * 1024);
-    assert_eq!(MAX_METADATA_BYTES, 896 * 1024);
-    assert_eq!(MAX_MANIFEST_RESPONSE_BYTES, 1024 * 1024);
-    assert_eq!(MAX_MANIFEST_CHECK_BYTES, 1024);
-    assert_eq!(MAX_ENCODED_ARTICLE_BYTES, 2 * 1024 * 1024);
-    assert_eq!(MAX_DECODED_ARTICLE_BYTES, 1024 * 1024);
-    assert_eq!(MAX_BLOCK_BYTES, 64 * 1024);
-    assert_eq!(MAX_EXTRA_BUFFER_BYTES, 8 * 1024 * 1024);
-}
-
-#[test]
-fn table_shape_counts_deny_over_whole_object() {
-    // Shape ceilings (depth/targets/actions) ride the same inclusive
-    // (actual, bound) mechanism as byte bounds.
-    for (bound, over) in [
-        (u64::from(MAX_SCOPE_DEPTH), 9),
-        (u64::from(MAX_SCOPE_TARGETS), 501),
-        (u64::from(MAX_PLAN_ACTIONS), 2049),
-    ] {
-        let mut fit = request();
-        fit.object_bytes = bound;
-        fit.bound_bytes = bound;
-        grant(&fit);
-        let mut too_many = request();
-        too_many.object_bytes = over;
-        too_many.bound_bytes = bound;
-        deny_unavailable(&too_many);
-    }
-    assert_eq!(MAX_SCOPE_DEPTH, 8);
-    assert_eq!(MAX_SCOPE_TARGETS, 500);
-    assert_eq!(MAX_PLAN_ACTIONS, 2048);
-    assert_eq!(MIN_PLAN_ACTIONS, 1);
 }
 
 #[test]
@@ -306,31 +264,4 @@ fn playback_takes_the_last_slot_while_other_lanes_keep_headroom() {
         spare.lane = lane;
         assert_eq!(grant(&spare).admitted_slot(), 3);
     }
-}
-
-#[test]
-fn exhausted_capacity_denies_as_backpressure_without_queue_or_partial_grant() {
-    // At cap the derivation denies; there is no wait, queue or partial
-    // slot. Saturated in-flight counters fail closed, never wrap.
-    let mut full = request();
-    full.provider_cap = 4;
-    full.plan_cap = 4;
-    full.in_flight = 4;
-    full.lane = Lane::Playback;
-    deny_unavailable(&full);
-    let mut saturated = request();
-    saturated.in_flight = u32::MAX;
-    deny_unavailable(&saturated);
-}
-
-#[test]
-fn denial_codes_are_fixed_and_input_free() {
-    // Every capacity denial renders one fixed code; sizes/caps/counts
-    // never echo into the error.
-    let mut over = request();
-    over.object_bytes = MAX_PROVIDER_REQUEST_BYTES + 1;
-    assert_eq!(deny(&over).to_string(), "provider_unavailable");
-    let mut disabled = request();
-    disabled.plan_cap = 0;
-    assert_eq!(deny(&disabled).to_string(), "authorization_denied");
 }

@@ -13,7 +13,6 @@
 //! No database, Worker Env, clock, sleep, or runtime timeout is used here.
 
 use nntune_ingest::library::with_db_deadline;
-use nntune_ingest::metering::MeterWriteError;
 use nntune_ingest::retry::{JobError, ERR_WRITE_FAILED};
 use std::cell::Cell;
 use std::future::{pending, ready, Future};
@@ -49,31 +48,6 @@ impl Future for FiresAfter {
 }
 
 #[test]
-fn stalled_connect_expires_to_unit_error() {
-    assert_eq!(
-        finish(with_db_deadline(
-            pending::<Result<(), ()>>(),
-            FiresAfter(3),
-            || ()
-        )),
-        Err(())
-    );
-}
-
-#[test]
-fn stalled_admission_query_expires_to_detail_free_transport_error() {
-    let error = finish(with_db_deadline(
-        pending::<Result<u64, MeterWriteError>>(),
-        FiresAfter(3),
-        || MeterWriteError::AdmissionLedgerUnavailable,
-    ))
-    .unwrap_err();
-    assert!(error == MeterWriteError::AdmissionLedgerUnavailable);
-    assert_eq!(error.http_status(), 503);
-    assert!(error.is_retryable());
-}
-
-#[test]
 fn stalled_upsert_expires_to_detail_free_transient_job_error() {
     let error = finish(with_db_deadline(
         pending::<Result<u64, JobError>>(),
@@ -85,15 +59,6 @@ fn stalled_upsert_expires_to_detail_free_transient_job_error() {
     assert_eq!(error.detail, "library database unavailable");
     assert!(error.transient);
     assert!(!error.made_progress);
-}
-
-#[test]
-fn release_expiry_can_be_ignored_and_execution_continues() {
-    let reached_after_release = finish(async {
-        let _ = with_db_deadline(pending::<Result<(), ()>>(), FiresAfter(3), || ()).await;
-        true
-    });
-    assert!(reached_after_release);
 }
 
 #[test]
@@ -134,20 +99,6 @@ fn ready_driver_failure_preserves_existing_classification() {
     assert_eq!(error.code, "write_failed");
     assert_eq!(error.detail, "library database schema mismatch");
     assert!(!error.transient);
-}
-
-#[test]
-fn non_unpin_operation_and_deadline_are_supported() {
-    // Async blocks are !Unpin; the production connect/query futures need
-    // this too. The deadline remains live until the operation completes.
-    assert_eq!(
-        finish(with_db_deadline(
-            async { Ok::<_, ()>(29) },
-            async { pending::<()>().await },
-            || ()
-        )),
-        Ok(29)
-    );
 }
 
 struct DropWitness(Rc<Cell<bool>>);

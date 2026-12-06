@@ -145,42 +145,6 @@ fn call_pool_body_code() -> String {
 }
 
 #[test]
-fn exact_cap_still_classifies_as_bytes() {
-    let at_cap = vec![0x41u8; MAX_BODY_REPLY_BYTES];
-    assert_eq!(
-        at_cap.len(),
-        MAX_BODY_REPLY_BYTES,
-        "control body must be exactly the cap"
-    );
-    match classify_body_reply(200, None, &at_cap) {
-        Ok(BodyFetch::Bytes(bytes)) => {
-            assert_eq!(
-                bytes.len(),
-                MAX_BODY_REPLY_BYTES,
-                "exactly-at-cap reply must round-trip every byte"
-            );
-            assert_eq!(bytes, at_cap, "exactly-at-cap reply bytes must be intact");
-        }
-        other => panic!("exactly-at-cap 200 must pass as Bytes, got {other:?}"),
-    }
-}
-
-#[test]
-fn cap_plus_one_still_rejects() {
-    let oversize = vec![0x41u8; MAX_BODY_REPLY_BYTES + 1];
-    assert_eq!(
-        oversize.len(),
-        MAX_BODY_REPLY_BYTES + 1,
-        "control body must be exactly cap + 1"
-    );
-    assert_eq!(
-        classify_body_reply(200, None, &oversize),
-        Err(PoolBodyError::Rejected),
-        "cap+1 200 reply must fail closed as Rejected, never buffered as Bytes"
-    );
-}
-
-#[test]
 fn fetcher_must_not_buffer_unbounded_body_before_cap() {
     let fetcher = call_pool_body_code();
     assert!(

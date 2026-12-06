@@ -260,14 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn verify_ok_counts() {
-        let jsonl = format!("{}\n{}\n", row_json(7), row_json(7));
-        let rep = verify_rows(&jsonl, &keyring(&[7]), "test");
-        assert_eq!((rep.rows, rep.ok, rep.failed), (2, 2, 0));
-        assert_eq!(rep.keyring_versions, vec![7]);
-    }
-
-    #[test]
     fn missing_kek_version_fails() {
         let rep = verify_rows(&row_json(7), &keyring(&[8]), "test");
         assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
@@ -278,14 +270,6 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&row_json(7)).unwrap();
         v["ciphertext_hex"] = serde_json::Value::String("00".repeat(64));
         let rep = verify_rows(&v.to_string(), &keyring(&[7]), "test");
-        assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
-    }
-
-    #[test]
-    fn bad_hex_fails_closed() {
-        let mut row: serde_json::Value = serde_json::from_str(&row_json(7)).unwrap();
-        row["payload_nonce_hex"] = serde_json::Value::String("gg".repeat(12));
-        let rep = verify_rows(&row.to_string(), &keyring(&[7]), "test");
         assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
     }
 

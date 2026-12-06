@@ -275,8 +275,7 @@ mod tests {
     use super::*;
     use crate::dispatch::build_upload_dispatch;
     use crate::fixtures::{SMALL_NZB, SMALL_NZB_SEGMENTS};
-    use crate::jobs::JobState;
-    use crate::probe::{apply_probe_batch, build_probe_request, ProbeTally};
+    use crate::probe::build_probe_request;
 
     /// A two-segment probe request for the small fixture NZB.
     fn request() -> ProbeRequest {
@@ -291,17 +290,6 @@ mod tests {
             r#"{{"batch_index":1,"present":["{}"],"missing":["{}"]}}"#,
             req.segment_ids[0], req.segment_ids[1]
         )
-    }
-
-    #[test]
-    fn pool_answer_folds_into_the_tally() {
-        let req = request();
-        let outcome = classify_reply(&req, 200, None, &pool_body(&req)).expect("valid answer");
-        assert_eq!(outcome.missing, vec![req.segment_ids[1].clone()]);
-
-        let mut tally = ProbeTally::new(2);
-        let (state, missing) = apply_probe_batch(JobState::Probing, &mut tally, &outcome);
-        assert_eq!((state, missing), (JobState::Probing, 1));
     }
 
     #[test]

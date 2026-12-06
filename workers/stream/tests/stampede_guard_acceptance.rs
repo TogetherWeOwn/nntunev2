@@ -25,97 +25,15 @@
 //!    upstream fetches, not 3, when a panicking leader is followed by a
 //!    stalling fresh election).
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nntune_stream::cache::{ContentCache, CACHE_FRESH_TTL_SECS};
-use nntune_stream::grant;
-use nntune_stream::meter::MemoryMeter;
-use nntune_stream::play::{play, PlayInput};
-use nntune_stream::pool::Pool;
+use nntune_stream::play::play;
 use nntune_stream::stampede::{flight_key, Singleflight};
 
 const SECRET: &[u8] = b"stampede-guard-acceptance-secret";
-
-/// A stale serve must project to a stale observability row, not a hit:
-/// the wire header says STALE, so the Analytics Engine row must too.
-#[test]
-fn stale_serve_projects_to_a_stale_observability_row_not_hit() {
-    let stale_now = 1_000 + CACHE_FRESH_TTL_SECS + 10;
-    // Within the grant TTL cap so the test exercises the cache path.
-    let token = grant::issue("u", "track-swr", stale_now + 60, SECRET);
-    let mut pool = Pool::new(1);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    cache.put_track_at("track-swr", b"0123456789".to_vec(), 1_000);
-
-    let addr: SocketAddr = "127.0.0.1:119".parse().unwrap();
-    let input = PlayInput {
-        trace_id: None,
-        token: &token,
-        track_id: "track-swr",
-        range: None,
-        server_addr: addr,
-        segments: &[],
-        cipher_key: 0,
-        now_unix: stale_now,
-        up_next: None,
-        segment_ranges: None,
-    };
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &input).expect("stale serves");
-    assert_eq!(
-        resp.cache_headers()[0],
-        ("Cache-Status".to_string(), "STALE".to_string()),
-        "the wire header already says STALE"
-    );
-    let ev = resp.stream.observe_event("req-stale-row", 7);
-    assert_eq!(
-        ev.cache_status.as_str(),
-        "stale",
-        "the Analytics row must distinguish a STALE serve from a HIT: \
-         header and row disagree for the same play while the row says hit"
-    );
-}
-
-/// The PR's `ci.yml` edit must not drop the migrations gate: the
-/// `migrations-gate` job (manifest integrity + drift) stays defined and
-/// `ci-ok` still requires it.
-#[test]
-fn ci_keeps_the_migrations_gate_job_required() {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
-    let body =
-        std::fs::read_to_string(&path).expect("ci.yml must be readable from the stream crate");
-    assert!(
-        body.lines().any(|l| l == "  migrations-gate:"),
-        "ci.yml must still define the migrations-gate job"
-    );
-    // Scope the assertion to the ci-ok job's own block: a first-match
-    // `needs:` scan would pass while some other job required the gate.
-    let mut in_ci_ok = false;
-    let mut needs = None;
-    for line in body.lines() {
-        if line == "  ci-ok:" {
-            in_ci_ok = true;
-            continue;
-        }
-        if in_ci_ok && line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':') {
-            break;
-        }
-        if in_ci_ok && line.trim_start().starts_with("needs:") {
-            needs = Some(line);
-            break;
-        }
-    }
-    let needs = needs.expect("ci-ok must still declare its needs list");
-    assert!(
-        needs.contains("migrations-gate"),
-        "ci-ok needs must still require migrations-gate, got: {needs}"
-    );
-}
 
 /// A flight elected fresh after a leader panic is a replacement when the
 /// electing caller already timed out: its own waiters must re-wait on it

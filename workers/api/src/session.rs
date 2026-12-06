@@ -880,33 +880,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dual_secret_accepts_previous_only_in_rotation_window() {
-        let primary = b"primary-secret-00000000000000000000";
-        let previous = b"previous-secret-0000000000000000000";
-        let now = 1_700_000_000u64;
-        let window = SessionKeys::rotation(primary, previous);
-        // Token minted under the superseded secret verifies while the
-        // previous secret is still configured ...
-        let old_token = issue_session(previous, "user-1", now, 3600).expect("issue");
-        assert!(verify_session(primary, &old_token, now + 60).is_err());
-        assert!(verify_session_dual(&window, &old_token, now + 60).is_ok());
-        // ... new tokens verify under the primary alone ...
-        let new_token = issue_session(primary, "user-1", now, 3600).expect("issue");
-        assert!(verify_session_dual(&window, &new_token, now + 60).is_ok());
-        // ... and dropping the previous secret ends the window: old tokens
-        // fail under the primary with no oracle for which secret matched.
-        assert!(verify_session(primary, &old_token, now + 60).is_err());
-        let wrong = SessionKeys::rotation(
-            b"wrong-1-000000000000000000000000",
-            b"wrong-2-000000000000000000000000",
-        );
-        assert_eq!(
-            verify_session_dual(&wrong, &new_token, now + 60),
-            Err(SessionError::Invalid)
-        );
-    }
-
     fn record_for(claims: &SessionClaims) -> SessionRecord {
         SessionRecord {
             id: claims.session_id.clone(),

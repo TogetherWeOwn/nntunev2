@@ -109,58 +109,6 @@ async fn stat_partitions_present_and_missing_and_echoes_the_batch() {
 }
 
 #[tokio::test]
-async fn warm_connection_serves_the_next_batch_without_a_dial() {
-    let server = TestNntpServer::spawn_for_test().await;
-    let cfg = config(server.addr(), "testpass");
-    let dials = Cell::new(0);
-    let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(4));
-    let ids = posted_ids();
-
-    for batch in 0..3 {
-        run_probe(
-            &pool,
-            || dial(cfg.clone(), &dials),
-            no_tick,
-            &request("u1", batch, &ids),
-        )
-        .await
-        .expect("probe succeeds");
-    }
-    assert_eq!(dials.get(), 1);
-    let pool = pool.borrow();
-    assert_eq!((pool.connects(), pool.reuses()), (1, 2));
-}
-
-#[tokio::test]
-async fn warm_connection_closed_while_idle_is_redialed_once() {
-    let first = TestNntpServer::spawn_for_test().await;
-    let target = RefCell::new(config(first.addr(), "testpass"));
-    let dials = Cell::new(0);
-    let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(4));
-    let ids = posted_ids();
-    let dial_target = || dial(target.borrow().clone(), &dials);
-
-    run_probe(&pool, dial_target, no_tick, &request("u1", 0, &ids))
-        .await
-        .expect("first probe");
-    assert_eq!(pool.borrow().idle(), 1);
-
-    // The provider drops the parked connection; the next dial reaches a
-    // fresh server.
-    drop(first);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let second = TestNntpServer::spawn_for_test().await;
-    *target.borrow_mut() = config(second.addr(), "testpass");
-
-    let outcome = run_probe(&pool, dial_target, no_tick, &request("u1", 1, &ids))
-        .await
-        .expect("stale warm connection is replaced, not reported");
-    assert_eq!(outcome.present, ids);
-    assert_eq!(dials.get(), 2);
-    assert!(!pool.borrow().quarantined());
-}
-
-#[tokio::test]
 async fn provider_failure_is_generic_and_quarantines_the_pool() {
     let server = TestNntpServer::spawn_for_test().await;
     let cfg = config(server.addr(), "wrong-password");

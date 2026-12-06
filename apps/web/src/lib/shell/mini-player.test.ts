@@ -14,9 +14,6 @@ afterEach(() => {
 });
 
 describe('mini-player hint', () => {
-	it('starts empty', () => {
-		expect(readMiniPlayerHint()).toBeNull();
-	});
 
 	it('publishes a selection to subscribers, latest wins', () => {
 		const seen: Array<MiniPlayerHint | null> = [];

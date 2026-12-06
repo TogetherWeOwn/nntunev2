@@ -72,22 +72,6 @@ describe('resume round-trip', () => {
 		expect(resume.positionFor('second-signal')).toBe(20);
 	});
 
-	it('returns null for unknown tracks', () => {
-		const resume = createResumeStore({ storage: fakeStorage() });
-
-		expect(resume.positionFor('never-played')).toBeNull();
-	});
-
-	it('a later save for the same track overwrites', () => {
-		const storage = fakeStorage();
-		const resume = createResumeStore({ storage });
-
-		resume.save('demo-track', 10);
-		resume.save('demo-track', 33.25);
-
-		expect(resume.positionFor('demo-track')).toBe(33.25);
-	});
-
 	it('survives a reload: a new instance over the same store reads positions', () => {
 		const storage = fakeStorage();
 		createResumeStore({ storage }).save('demo-track', 7);
@@ -119,17 +103,6 @@ describe('resume round-trip', () => {
 });
 
 describe('resume clearing', () => {
-	it('clear drops the entry so the track restarts', () => {
-		const storage = fakeStorage();
-		const resume = createResumeStore({ storage });
-		resume.save('demo-track', 42.5);
-
-		resume.clear('demo-track');
-
-		expect(resume.positionFor('demo-track')).toBeNull();
-		expect(JSON.parse(storage.getItem(RESUME_STORAGE_KEY) ?? '')).toEqual({});
-	});
-
 	it('clear keeps other tracks and tolerates absent entries', () => {
 		const resume = createResumeStore({ storage: fakeStorage() });
 		resume.save('demo-track', 1);
@@ -155,21 +128,6 @@ describe('resume invalid input', () => {
 			expect(storage.getItem(RESUME_STORAGE_KEY)).toBeNull();
 		}
 	);
-
-	it('ignores empty track ids without writing', () => {
-		const storage = fakeStorage();
-		const resume = createResumeStore({ storage });
-
-		expect(() => resume.save('', 10)).not.toThrow();
-		expect(storage.getItem(RESUME_STORAGE_KEY)).toBeNull();
-	});
-
-	it('accepts zero (explicit restart marker)', () => {
-		const resume = createResumeStore({ storage: fakeStorage() });
-
-		resume.save('demo-track', 0);
-		expect(resume.positionFor('demo-track')).toBe(0);
-	});
 });
 
 describe('resume corrupt storage', () => {

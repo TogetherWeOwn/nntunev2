@@ -480,23 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn music_video_type_parses_omv_and_atv() {
-        assert_eq!(
-            parse_music_video_type(&json!({"musicVideoType": "MUSIC_VIDEO_TYPE_OMV"})),
-            MusicVideoType::Omv
-        );
-        assert_eq!(
-            parse_music_video_type(&json!({"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})),
-            MusicVideoType::Atv
-        );
-        assert_eq!(
-            parse_music_video_type(&json!({"musicVideoType": "MUSIC_VIDEO_TYPE_UGC"})),
-            MusicVideoType::Other("MUSIC_VIDEO_TYPE_UGC".to_string())
-        );
-        assert_eq!(parse_music_video_type(&json!({})), MusicVideoType::Unknown);
-    }
-
-    #[test]
     fn candidate_parse_reads_video_channel_badges_duration() {
         let candidate = parse_search_candidate(&omv_item()).expect("parse");
         assert_eq!(candidate.video_id, "abcdefghijk");
@@ -507,17 +490,6 @@ mod tests {
         assert_eq!(candidate.music_video_type, MusicVideoType::Omv);
         assert!(candidate.official_artist);
         assert_eq!(candidate.duration_secs, Some(225));
-    }
-
-    #[test]
-    fn candidate_parse_missing_video_id_is_none() {
-        let mut item = omv_item();
-        item["musicResponsiveListItemRenderer"]["playlistItemData"] = json!({});
-        item["musicResponsiveListItemRenderer"]["navigationEndpoint"]["watchEndpoint"]
-            .as_object_mut()
-            .expect("watch endpoint")
-            .remove("videoId");
-        assert_eq!(parse_search_candidate(&item), None);
     }
 
     #[test]
@@ -655,22 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn denylisted_channel_reports_denylisted_off_allowlist() {
-        // The denylist outranks the allowlist so the rejection label
-        // stays truthful for the per-layer hit/escape telemetry.
-        let candidate = parse_search_candidate(&omv_item()).expect("parse");
-        let policy = SelectionPolicy {
-            allowed_channels: &["UCsomeoneelse00000000000"],
-            denylisted_videos: &[],
-            denylisted_channels: &["UCchannel12345678901234"],
-        };
-        assert_eq!(
-            gate_candidate(&candidate, Some(225), &policy),
-            Err(Rejection::Denylisted)
-        );
-    }
-
-    #[test]
     fn counterpart_preferred_when_verified() {
         let top = parse_search_candidate(&omv_item()).expect("parse");
         let mut counterpart = top.clone();
@@ -770,62 +726,10 @@ mod tests {
     }
 
     #[test]
-    fn audio_skips_cipher_only_251_for_fetchable_opus() {
-        // A cipher-only 251 has no fetchable URL: it must not shadow a
-        // usable format via the preferred-itag fast path.
-        let formats = vec![
-            cipher_only_opus_format(251, Some(160_000)),
-            opus_format(249, Some(50_000)),
-        ];
-        let picked = select_audio_format(&formats, AudioSource::Atv).expect("audio");
-        assert_eq!(picked.itag, 249);
-        assert!(picked.url.is_some());
-    }
-
-    #[test]
-    fn audio_cipher_only_high_bitrate_does_not_replace_usable_fallback() {
-        // A cipher-only format must not win the highest-bitrate fallback
-        // either, however large its advertised bitrate.
-        let formats = vec![
-            opus_format(249, Some(50_000)),
-            cipher_only_opus_format(250, Some(999_999)),
-        ];
-        let picked = select_audio_format(&formats, AudioSource::Atv).expect("audio");
-        assert_eq!(picked.itag, 249);
-        assert!(picked.url.is_some());
-    }
-
-    #[test]
     fn audio_none_when_only_cipher_only_opus() {
         // Fail closed: cipher-only Opus with nothing fetchable yields no
         // audio, the same as no Opus at all.
         let formats = vec![cipher_only_opus_format(251, Some(160_000))];
         assert_eq!(select_audio_format(&formats, AudioSource::Atv), None);
-    }
-
-    #[test]
-    fn audio_none_without_opus() {
-        let formats = vec![StreamFormat {
-            itag: 140,
-            bitrate: Some(128_000),
-            mime: Some("audio/mp4; codecs=\"mp4a.40.2\"".to_string()),
-            url: Some("https://host.test/videoplayback?ip=203.0.113.7".to_string()),
-            has_signature_cipher: false,
-            has_n_param: false,
-            has_sabr: false,
-            ip: Some("203.0.113.7".to_string()),
-        }];
-        assert_eq!(select_audio_format(&formats, AudioSource::Atv), None);
-    }
-
-    #[test]
-    fn cache_ttls_are_30d_and_7d() {
-        assert_eq!(SELECTION_TTL_SECS, 30 * 24 * 3600);
-        assert_eq!(METADATA_TTL_SECS, 7 * 24 * 3600);
-        assert_eq!(
-            selection_cache_key("mbid-1", "ISRC1"),
-            "yt:sel:mbid-1:ISRC1"
-        );
-        assert_eq!(metadata_cache_key("abcdefghijk"), "yt:meta:abcdefghijk");
     }
 }

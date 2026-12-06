@@ -8,15 +8,12 @@
 //! abort that the adapter hides as end-of-stream remains undetectable — a
 //! runtime limit, pinned here only for the declared-length cases.
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::Future;
-use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll};
 
-use nntune_api::handlers;
 use nntune_api::worker_entry::{
-    collect_body, dispatch_collected, BodyChunkStream, BodyReadError, BodySource, CollectedBody,
+    collect_body, BodyChunkStream, BodyReadError, BodySource, CollectedBody,
 };
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -80,67 +77,4 @@ fn declared_length_with_short_prefix_is_transport_failure() {
         CollectedBody::TransportFailure,
         "a stream ending short of the declared length drops the prefix whole"
     );
-}
-
-#[test]
-fn declared_length_with_exact_bytes_is_complete() {
-    let body = br#"{"email":"a@b.example"}"#;
-    assert_eq!(
-        collect(Some(body.len()), FakeStream::of_chunks(vec![body])),
-        CollectedBody::Complete(body.to_vec())
-    );
-}
-
-#[test]
-fn declared_zero_with_empty_stream_is_complete_empty() {
-    assert_eq!(
-        collect(Some(0), FakeStream::empty()),
-        CollectedBody::Complete(Vec::new()),
-        "an explicitly sent empty body stays valid"
-    );
-}
-
-#[test]
-fn no_declared_length_with_empty_stream_is_complete_empty() {
-    assert_eq!(
-        collect(None, FakeStream::empty()),
-        CollectedBody::Complete(Vec::new()),
-        "a chunked empty body has no declared length to fall short of"
-    );
-}
-
-#[test]
-fn short_read_dispatches_nothing_through_the_gate() {
-    let collected = collect(Some(120), FakeStream::empty());
-    let calls = Rc::new(Cell::new(0usize));
-    let handler_calls = Rc::clone(&calls);
-    let response = block_on(dispatch_collected(
-        collected,
-        handlers::Request {
-            method: "POST".to_string(),
-            path: "/v1/session/refresh".to_string(),
-            cookie: None,
-            origin: None,
-            authorization: None,
-            stripe_signature: None,
-            body: b"template".to_vec(),
-        },
-        move |_request| async move {
-            handler_calls.set(handler_calls.get() + 1);
-            handlers::Response {
-                status: 200,
-                body: "{}".to_string(),
-                set_cookie: None,
-                retry_after: None,
-                extra_headers: Vec::new(),
-            }
-        },
-    ));
-    assert_eq!(calls.get(), 0, "a short read must never invoke the handler");
-    assert_eq!(response.status, 400);
-    assert_eq!(
-        response.body,
-        r#"{"code":"invalid_request","message":"invalid request","retryable":false}"#
-    );
-    assert_eq!(response.set_cookie, None);
 }

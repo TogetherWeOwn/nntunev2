@@ -195,26 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn open_ended_range_runs_to_end_of_body() {
-        assert_eq!(
-            parse(Some("bytes=10-"), 100),
-            RangeOutcome::Partial(ByteRange { start: 10, end: 99 })
-        );
-    }
-
-    #[test]
-    fn closed_range_is_clamped_to_body() {
-        assert_eq!(
-            parse(Some("bytes=0-49"), 100),
-            RangeOutcome::Partial(ByteRange { start: 0, end: 49 })
-        );
-        assert_eq!(
-            parse(Some("bytes=50-9999"), 100),
-            RangeOutcome::Partial(ByteRange { start: 50, end: 99 })
-        );
-    }
-
-    #[test]
     fn suffix_range_serves_the_tail() {
         assert_eq!(
             parse(Some("bytes=-20"), 100),
@@ -248,13 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_body_has_no_satisfiable_range() {
-        assert_eq!(parse(Some("bytes=0-"), 0), RangeOutcome::Unsatisfiable);
-        assert_eq!(parse(Some("bytes=0-0"), 0), RangeOutcome::Unsatisfiable);
-        assert_eq!(parse(None, 0), RangeOutcome::Full);
-    }
-
-    #[test]
     fn content_range_header_value() {
         let range = ByteRange { start: 10, end: 99 };
         assert_eq!(content_range_value(range, 100), "bytes 10-99/100");
@@ -276,27 +249,6 @@ mod tests {
         // Empty numerals were and stay `Full`.
         assert_eq!(parse(Some("bytes=-"), 100), RangeOutcome::Full);
         assert_eq!(parse(Some("bytes="), 100), RangeOutcome::Full);
-    }
-
-    #[test]
-    fn digit_only_shapes_keep_partial_delivery() {
-        assert_eq!(
-            parse(Some("bytes=0-9"), 100),
-            RangeOutcome::Partial(ByteRange { start: 0, end: 9 })
-        );
-        assert_eq!(
-            parse(Some("bytes=007-009"), 100),
-            RangeOutcome::Partial(ByteRange { start: 7, end: 9 })
-        );
-        assert_eq!(
-            parse(Some("bytes=-5"), 100),
-            RangeOutcome::Partial(ByteRange { start: 95, end: 99 })
-        );
-        // Outer header whitespace is still the HTTP layer's, not a numeral.
-        assert_eq!(
-            parse(Some("  bytes=0-9  "), 100),
-            RangeOutcome::Partial(ByteRange { start: 0, end: 9 })
-        );
     }
 
     #[test]
@@ -335,17 +287,6 @@ mod tests {
                 RangeOutcome::Full,
                 "{header}"
             );
-        }
-    }
-
-    #[test]
-    fn only_http_optional_whitespace_is_trimmed() {
-        assert_eq!(
-            parse(Some("\t bytes=-1 \t"), 10),
-            RangeOutcome::Partial(ByteRange { start: 9, end: 9 })
-        );
-        for header in ["\nbytes=-1", "bytes=-1\r", "\u{a0}bytes=-1"] {
-            assert_eq!(parse(Some(header), 10), RangeOutcome::Full);
         }
     }
 

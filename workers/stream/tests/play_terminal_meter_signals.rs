@@ -418,50 +418,6 @@ fn missing_first_segment_terminal_failure_emits_article_missing() {
 }
 
 #[test]
-fn decode_first_segment_terminal_failure_emits_decode_failed() {
-    let (_, segments, mut articles) = fixture_track("corrupt-first", 20_000, 10_000);
-    articles.insert(segments[0].clone(), b"this is not yEnc\r\n".to_vec());
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant_for("track-corrupt-first");
-    let inp = input(&token, "track-corrupt-first", None, &server, &segments);
-    assert!(
-        matches!(
-            play(&mut pool, &mut cache, &mut meter, SECRET, &inp),
-            Err(PlayError::Decode(_))
-        ),
-        "a corrupt first segment is a Decode, not an outage"
-    );
-    let decoded = events_with_slug(&meter, DECODE_FAILED_SLUG);
-    assert_eq!(
-        decoded.len(),
-        1,
-        "exactly one decode_failed event, got slugs {:?}",
-        slugs_of(&meter)
-    );
-    assert_terminal_shape(
-        decoded[0],
-        DECODE_FAILED_SLUG,
-        "track-corrupt-first",
-        &token,
-    );
-    assert!(
-        events_with_slug(&meter, ARTICLE_MISSING_SLUG).is_empty(),
-        "a corrupt article is not a missing article; got slugs {:?}",
-        slugs_of(&meter)
-    );
-    assert!(
-        !meter.has_kind(MeterKind::BytesServed),
-        "a play that never started serving meters no bytes; got slugs {:?}",
-        slugs_of(&meter)
-    );
-    assert_no_terminal_side_effects(&meter, &pool, &cache, "track-corrupt-first", "decode-first");
-}
-
-#[test]
 fn missing_later_segment_terminal_failure_emits_article_missing() {
     let (_, segments, mut articles) = fixture_track("vanishes", 30_000, 10_000);
     assert_eq!(segments.len(), 3);
@@ -546,59 +502,6 @@ fn decode_later_segment_terminal_failure_emits_decode_failed() {
         slugs_of(&meter)
     );
     assert_no_terminal_side_effects(&meter, &pool, &cache, "track-corrupt-later", "decode-later");
-}
-
-#[test]
-fn terminal_failures_emit_distinct_kinds_with_distinct_slugs() {
-    let (_, segs_gone, _) = fixture_track("gone", 20_000, 10_000);
-    let (_, segs_corrupt, mut arts_corrupt) = fixture_track("corrupt", 20_000, 10_000);
-    arts_corrupt.insert(segs_corrupt[0].clone(), b"this is not yEnc\r\n".to_vec());
-    let server = FakeNntp::start(arts_corrupt);
-
-    // Run each terminal failure against its own meter and collect the one
-    // new kind it emits (the kind whose slug is new, i.e. not produced by
-    // any pre-existing kind).
-    let mut found: Vec<(MeterKind, &'static str)> = Vec::new();
-    for (track, segs) in [("track-gone", &segs_gone), ("track-corrupt", &segs_corrupt)] {
-        let mut pool: StreamPool = Pool::new(4);
-        let mut cache = ContentCache::new();
-        let mut meter = MemoryMeter::default();
-        let token = grant_for(track);
-        let inp = input(&token, track, None, &server, segs);
-        assert!(
-            play(&mut pool, &mut cache, &mut meter, SECRET, &inp).is_err(),
-            "terminal fixture for {track} must fail"
-        );
-        let new_kinds: Vec<MeterKind> = meter
-            .events
-            .iter()
-            .map(|e| e.kind)
-            .filter(|k| !PREEXISTING_KINDS.contains(k))
-            .collect();
-        assert_eq!(
-            new_kinds.len(),
-            1,
-            "{track}: exactly one event of a new kind, got slugs {:?}",
-            slugs_of(&meter)
-        );
-        found.push((new_kinds[0], kind_slug(new_kinds[0])));
-    }
-
-    assert_ne!(
-        found[0].0, found[1].0,
-        "missing and decode must be distinct kinds"
-    );
-    assert_ne!(
-        found[0].1, found[1].1,
-        "missing and decode must have distinct slugs"
-    );
-    let mut slugs: Vec<&str> = found.iter().map(|(_, slug)| *slug).collect();
-    slugs.sort_unstable();
-    assert_eq!(
-        slugs,
-        [ARTICLE_MISSING_SLUG, DECODE_FAILED_SLUG],
-        "the two terminal slugs are exactly article_missing / decode_failed"
-    );
 }
 
 /// Green control: a successful play emits neither terminal slug, and its

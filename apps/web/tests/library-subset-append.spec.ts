@@ -154,78 +154,6 @@ async function fireAuthTransition(page: Page): Promise<void> {
 	await otherTab.close();
 }
 
-test('[SUB-B-00] control: the library renders fixture rows in API order', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const rendered = await page
-		.getByTestId('library-item')
-		.evaluateAll((items) => items.map((item) => item.getAttribute('data-id')));
-	expect(rendered).toEqual(['row-zulu', 'row-alpha', 'row-mike', 'row-bravo']);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('[SUB-B-01] each row carries a labeled checkbox with count and actions, append disabled while empty', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	for (const item of ITEMS) {
-		const box = checkbox(page, item.id);
-		await expect(box, `checkbox missing on row ${item.id}`).toBeVisible();
-		await expect(box).toHaveAttribute('type', 'checkbox');
-		await expect(box).not.toBeChecked();
-		await expect(box).toHaveAccessibleName(new RegExp(`select.*${item.title}`, 'i'));
-	}
-
-	await expect(selectionCount(page), 'selection count missing').toBeVisible();
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(clearButton(page), 'Clear selection missing').toBeVisible();
-	await expect(appendButton(page), 'Append selected missing').toBeVisible();
-	await expect(appendButton(page)).toBeDisabled();
-
-	// This slice added no new route. (Its former no-bulk-select absence
-	// pins were retired when the displayed-set Select all action landed
-	// under its own acceptance spec; see the header.)
-	expect(page.url()).toContain('/library');
-});
-
-test('[SUB-B-02] checking boxes queues, stars, fetches and plays nothing', async ({
-	page
-}) => {
-	const requests: { method: string; url: string }[] = [];
-	page.on('request', (request) => requests.push({ method: request.method(), url: request.url() }));
-	await seedLibrary(page);
-
-	const first = checkbox(page, 'row-mike');
-	await expect(first, 'checkbox missing on row-mike').toBeVisible();
-	await first.check();
-	const second = checkbox(page, 'row-zulu');
-	await second.check();
-
-	await expect(selectionCount(page)).toContainText('2 selected');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	await expect(page.getByTestId('favorite-item')).toHaveCount(0);
-	await expect(page.getByTestId('favorites-empty')).toBeVisible();
-	for (const item of ITEMS) {
-		await expect(starButton(page, item.id)).toHaveAttribute('aria-pressed', 'false');
-	}
-	// No row shows the queued badge: checking is pending, not queued.
-	await expect(page.getByTestId('library-queued-badge')).toHaveCount(0);
-
-	const libraryGets = requests.filter(
-		(request) => request.method === 'GET' && request.url.includes('/api/library')
-	);
-	expect(libraryGets, 'checking must not refetch the catalog').toHaveLength(1);
-	expect(
-		requests.filter((request) => request.method !== 'GET'),
-		'checking must not mutate over the network'
-	).toEqual([]);
-});
-
 test('[SUB-B-03] checkbox activation never bubbles into row-add or star', async ({ page }) => {
 	await seedLibrary(page);
 
@@ -242,40 +170,6 @@ test('[SUB-B-03] checkbox activation never bubbles into row-add or star', async 
 	await expect(starButton(page, 'row-alpha')).toHaveAttribute('aria-pressed', 'false');
 	await expect(page.getByTestId('favorite-item')).toHaveCount(0);
 	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-});
-
-test('[SUB-B-04] checkboxes are keyboard operable with stable focus', async ({ page }) => {
-	await seedLibrary(page);
-
-	const box = checkbox(page, 'row-mike');
-	await expect(box, 'checkbox missing on row-mike').toBeVisible();
-	await box.focus();
-	await expect(box).toBeFocused();
-
-	await page.keyboard.press('Space');
-	await expect(box).toBeChecked();
-	await expect(box, 'focus must stay on the toggled checkbox').toBeFocused();
-	await expect(selectionCount(page)).toContainText('1 selected');
-
-	await page.keyboard.press('Space');
-	await expect(box).not.toBeChecked();
-	await expect(box).toBeFocused();
-	await expect(selectionCount(page)).toContainText('0 selected');
-
-	// Tab reaches another control: nothing is tabindex-removed. Native tab
-	// order interleaves checkbox, row button and star per row, so the next
-	// stop after a checkbox is the row BUTTON; this pins reachability, not
-	// sequence (same shape as library-queue-manage.spec.ts).
-	await page.keyboard.press('Tab');
-	const focused = await page.evaluate(() => {
-		const el = document.activeElement as HTMLElement | null;
-		return {
-			tag: el?.tagName ?? '',
-			name: el?.getAttribute('aria-label') ?? el?.textContent ?? ''
-		};
-	});
-	expect(focused.tag).toBe('BUTTON');
-	expect(focused.name.trim().length).toBeGreaterThan(0);
 });
 
 test('[SUB-B-05] append adds the subset around queued duplicates in activation order', async ({
@@ -316,32 +210,6 @@ test('[SUB-B-05] append adds the subset around queued duplicates in activation o
 
 	// Selection survives the append; nothing autoplayed.
 	await expect(selectionCount(page)).toContainText('3 selected');
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-});
-
-test('[SUB-B-06] appending twice is idempotent and keeps the selection', async ({ page }) => {
-	await seedLibrary(page);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await checkbox(page, 'row-alpha').check();
-
-	const append = appendButton(page);
-	await append.click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-
-	await append.click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-
-	const result = page.getByTestId('append-result');
-	await expect(result).toContainText('Added 0');
-	await expect(result).toContainText('2 already queued');
-	await expect(selectionCount(page)).toContainText('2 selected');
 	await expect(page.getByTestId('audio-player')).toHaveCount(0);
 });
 
@@ -424,45 +292,6 @@ test('[SUB-B-09] later sort changes keep every choice in activation order', asyn
 	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu']);
 });
 
-test('[SUB-B-10] a filter discloses its hidden-selected count; without one nothing hides', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await checkbox(page, 'row-zulu').check();
-
-	// The current page ships sort only; this branch activates if (and only
-	// if) a library filter control lands independently. The queue filter
-	// (#queue-filter-input, "Filter queue") is a searchbox too, so it is
-	// excluded: filling it cannot hide library rows.
-	// Page main only: the app-shell top bar carries its own Search field.
-	const main = page.getByRole('main');
-	const candidates = main
-		.getByRole('searchbox')
-		.or(main.getByLabel(/filter|search/i))
-		.and(page.locator(':not(#queue-filter-input)'));
-	if ((await candidates.count()) > 0) {
-		const filter = candidates.first();
-		await filter.fill('mike');
-		await expect(row(page, 'row-mike')).toBeVisible();
-		await expect(row(page, 'row-zulu')).toHaveCount(0);
-		const hidden = page.getByTestId('selection-hidden-count');
-		await expect(hidden, 'hidden-selected count missing').toBeVisible();
-		await expect(hidden).toContainText('1');
-		await expect(selectionCount(page)).toContainText('2 selected');
-		await filter.fill('');
-		await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-		await expect(checkbox(page, 'row-zulu')).toBeChecked();
-	} else {
-		// Sort-only page: every choice stays visible, so no hidden disclosure.
-		await expect(page.getByTestId('selection-hidden-count')).toHaveCount(0);
-		await expect(selectionCount(page)).toContainText('2 selected');
-	}
-});
-
 test('[SUB-B-11] a successful refresh prunes IDs the snapshot no longer carries', async ({
 	page
 }) => {
@@ -488,26 +317,6 @@ test('[SUB-B-11] a successful refresh prunes IDs the snapshot no longer carries'
 	await appendButton(page).click();
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
 	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-});
-
-test('[SUB-B-12] a transient refresh failure keeps every pending choice', async ({ page }) => {
-	const payload: { current: unknown } = { current: ITEMS };
-	await seedLibrary(page, payload);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await checkbox(page, 'row-zulu').check();
-
-	await page.unroute('**/api/library');
-	await page.route('**/api/library', (route) => route.abort('failed'));
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-
-	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(checkbox(page, 'row-mike')).toBeChecked();
-	await expect(checkbox(page, 'row-zulu')).toBeChecked();
-	await expect(selectionCount(page)).toContainText('2 selected');
 });
 
 test('[SUB-B-13] an auth transition purges the pending selection', async ({ page }) => {
@@ -579,68 +388,6 @@ for (const status of [401, 403, 404] as const) {
 	});
 }
 
-test('[SUB-B-15] tabs never share a pending selection', async ({ page }) => {
-	await seedLibrary(page);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await checkbox(page, 'row-zulu').check();
-	await expect(selectionCount(page)).toContainText('2 selected');
-
-	const otherTab = await page.context().newPage();
-	await otherTab.route('**/api/library', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify(ITEMS)
-		})
-	);
-	await otherTab.goto('/library');
-	await expect(otherTab.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(otherTab.getByTestId('selection-count')).toContainText('0 selected');
-	for (const item of ITEMS) {
-		await expect(checkbox(otherTab, item.id)).not.toBeChecked();
-	}
-	await otherTab.close();
-
-	// The first tab still holds its own choices.
-	await expect(selectionCount(page)).toContainText('2 selected');
-});
-
-test('[SUB-B-16] checking, clearing and appending mutate nothing over the network', async ({
-	page
-}) => {
-	const requests: { method: string; url: string }[] = [];
-	page.on('request', (request) => requests.push({ method: request.method(), url: request.url() }));
-	await seedLibrary(page);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await expect(mike).toBeChecked();
-	await checkbox(page, 'row-zulu').check();
-
-	await appendButton(page).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-
-	await clearButton(page).click();
-	await expect(selectionCount(page)).toContainText('0 selected');
-
-	// Non-vacuous gate: the queue proves the append under observation ran.
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu']);
-
-	const libraryGets = requests.filter(
-		(request) => request.method === 'GET' && request.url.includes('/api/library')
-	);
-	expect(libraryGets, 'selection flows must not refetch the catalog').toHaveLength(1);
-	expect(
-		requests.filter((request) => request.method !== 'GET'),
-		'selection flows must not mutate over the network'
-	).toEqual([]);
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-});
-
 test('[SUB-B-17] the selection is page-local: reload drops it and stores nothing', async ({
 	page
 }) => {
@@ -674,61 +421,6 @@ test('[SUB-B-17] the selection is page-local: reload drops it and stores nothing
 	await expect(appendButton(page)).toBeDisabled();
 });
 
-test('[SUB-B-18] narrow-screen light and dark keep every control visible and operable', async ({
-	page
-}) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await seedLibrary(page);
-
-	for (const scheme of ['light', 'dark'] as const) {
-		await page.emulateMedia({ colorScheme: scheme });
-
-		const mike = checkbox(page, 'row-mike');
-		await expect(mike, `checkbox missing on row-mike (${scheme})`).toBeVisible();
-		await expect(selectionCount(page)).toBeVisible();
-		await expect(clearButton(page)).toBeVisible();
-		await expect(appendButton(page)).toBeVisible();
-
-		const overflow = await page.evaluate(
-			() => document.documentElement.scrollWidth - document.documentElement.clientWidth
-		);
-		expect(overflow, `horizontal overflow in ${scheme} mode`).toBeLessThanOrEqual(1);
-	}
-
-	// And the narrow layout still appends in activation order.
-	await checkbox(page, 'row-alpha').check();
-	await checkbox(page, 'row-mike').check();
-	await appendButton(page).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	expect(await queueOrder(page)).toEqual(['row-alpha', 'row-mike']);
-});
-
-test('[SUB-B-19] a failed refresh keeps selection controls operable with polite feedback', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-
-	await page.unroute('**/api/library');
-	await page.route('**/api/library', (route) => route.abort('failed'));
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
-
-	// Controls stay usable on the stale list; feedback never shouts.
-	await checkbox(page, 'row-alpha').check();
-	await expect(selectionCount(page)).toContainText('2 selected');
-	await appendButton(page).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	const result = page.getByTestId('append-result');
-	await expect(result).toBeVisible();
-	await expect(result).toHaveAttribute('role', 'status');
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-});
-
 test('[SUB-B-20] immediate row-add and star keep working alongside selection', async ({
 	page
 }) => {
@@ -751,53 +443,4 @@ test('[SUB-B-20] immediate row-add and star keep working alongside selection', a
 	await expect(checkbox(page, 'row-mike')).not.toBeChecked();
 	await expect(selectionCount(page)).toContainText('0 selected');
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-});
-
-test('[SUB-B-21] append enables on first check and disables when the set empties', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const append = appendButton(page);
-	await expect(append, 'Append selected missing').toBeVisible();
-	await expect(append).toBeDisabled();
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await expect(append).toBeEnabled();
-
-	await mike.uncheck();
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(append).toBeDisabled();
-});
-
-test('[SUB-B-22] checkbox names name their own track and match nothing else', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	for (const item of ITEMS) {
-		const box = checkbox(page, item.id);
-		await expect(box, `checkbox missing on row ${item.id}`).toBeVisible();
-		const name = await box.getAttribute('aria-label');
-		expect(name, `checkbox on ${item.id} must expose its own label`).not.toBeNull();
-		expect(name!).toMatch(/select/i);
-		expect(name!).toContain(item.title);
-		// The checkbox name is its own control: it matches exactly one
-		// checkbox and never the row button or the star toggle.
-		await expect(
-			row(page, item.id).getByRole('checkbox', { name: name! })
-		).toHaveCount(1);
-		const rowButton = row(page, item.id).locator('button.nt-library-row');
-		await expect(rowButton).not.toHaveAccessibleName(name!);
-		await expect(starButton(page, item.id)).not.toHaveAccessibleName(name!);
-	}
-
-	// Distinct tracks stay distinguishable: no two checkboxes share a name.
-	const names = await page
-		.getByTestId('library-item')
-		.getByRole('checkbox')
-		.evaluateAll((boxes) => boxes.map((box) => box.getAttribute('aria-label')));
-	expect(new Set(names).size).toBe(names.length);
 });

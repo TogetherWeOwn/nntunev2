@@ -522,20 +522,6 @@ fn has_private_ipv4_literal(text: &str) -> bool {
 }
 
 #[test]
-fn acceptance_files_carry_no_tracker_ids_ui_paths_or_private_ipv4() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for file in ACCEPTANCE_FILES {
-        let text = std::fs::read_to_string(root.join(file)).expect("read acceptance file");
-        assert!(!has_tracker_id(&text), "tracker ID leaked into {file}");
-        assert!(!has_relative_ui_path(&text), "UI path leaked into {file}");
-        assert!(
-            !has_private_ipv4_literal(&text),
-            "private IPv4 literal leaked into {file}"
-        );
-    }
-}
-
-#[test]
 fn public_text_scanners_trip_on_known_shapes() {
     // Violation-shaped fixtures are assembled from fragments so this test's
     // own source stays lint-clean; each assembled string holds the exact

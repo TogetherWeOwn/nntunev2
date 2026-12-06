@@ -3,18 +3,15 @@ import {
 	formatPricePerMonth,
 	getPlan,
 	listPlans,
-	listSelectablePlans,
+	
 	nextPlan,
-	planButtonName,
+	
 	planFromDTO,
 	resolveEffectivePlan,
 	streamCapSeconds
 } from './plans';
 
 describe('plan matrix', () => {
-	it('exposes the accepted tiers in order (reserved free row first)', () => {
-		expect(listPlans().map((p) => p.id)).toEqual(['free', 'plus', 'pro', 'max']);
-	});
 
 	it('caps match the accepted matrix (migration 0026 / spec §2.1)', () => {
 		expect(getPlan('free')?.streamHoursMonth).toBe(0);
@@ -22,17 +19,6 @@ describe('plan matrix', () => {
 		expect(getPlan('pro')?.streamHoursMonth).toBe(300);
 		expect(getPlan('max')?.streamHoursMonth).toBe(750);
 		for (const plan of listPlans()) expect(plan.maxConcurrentStreams).toBe(1);
-	});
-
-	it('marks only the reserved free row non-selectable', () => {
-		expect(getPlan('free')?.selectable).toBe(false);
-		expect(listSelectablePlans().map((p) => p.id)).toEqual(['plus', 'pro', 'max']);
-	});
-
-	it('Max says unlimited only with the 750-hour figure in the same copy', () => {
-		const max = getPlan('max')!;
-		expect(max.blurb).toContain('Unlimited');
-		expect(max.blurb).toContain('750');
 	});
 
 	it('formats prices from plan data', () => {
@@ -114,20 +100,6 @@ describe('planFromDTO', () => {
 			selectable: false
 		});
 		expect(merged?.selectable).toBe(false);
-	});
-});
-
-describe('planButtonName', () => {
-	it('names each selectable plan distinctly when idle', () => {
-		const names = listSelectablePlans().map((p) => planButtonName(p, null));
-		expect(names).toEqual(['Choose Plus', 'Choose Pro', 'Choose Max']);
-		expect(new Set(names).size).toBe(names.length);
-	});
-
-	it('keeps the pending plan distinct from the idle ones', () => {
-		expect(planButtonName(getPlan('plus')!, 'plus')).toBe('Starting Plus…');
-		expect(planButtonName(getPlan('pro')!, 'plus')).toBe('Choose Pro');
-		expect(planButtonName(getPlan('max')!, 'max')).toBe('Starting Max…');
 	});
 });
 

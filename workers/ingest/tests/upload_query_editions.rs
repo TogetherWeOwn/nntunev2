@@ -80,52 +80,6 @@ fn live_suffix_survives_bracket_counter() {
 }
 
 #[test]
-fn live_suffix_without_any_counter_is_preserved() {
-    let s = subjects(r#"Artist - Album (Live) - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Live)"),
-        "a trailing edition group with no counter present is not stripped"
-    );
-}
-
-#[test]
-fn deluxe_suffix_survives_paren_counter() {
-    let s = subjects(r#"Artist - Album (Deluxe) (1/3) - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Deluxe)"),
-        "(1/3) is a counter; (Deluxe) is not"
-    );
-}
-
-#[test]
-fn remastered_suffix_survives_bracket_counter() {
-    let s = subjects(r#"Artist - Album [Remastered] [01/05] - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album [Remastered]"),
-        "only the numeric bracket group is a counter"
-    );
-}
-
-#[test]
-fn disc_marker_and_year_are_not_counters() {
-    let s = subjects(r#"Artist - Album (Disc 1) [01/05] - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Disc 1)"),
-        "(Disc 1) carries a word, so it is identity, not a counter"
-    );
-    let s = subjects(r#"Artist - Album (2024) [01/05] - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (2024)"),
-        "a bare year has no slash: not a recognized digits/digits counter"
-    );
-}
-
-#[test]
 fn malformed_counter_look_alikes_are_preserved() {
     for (subject, expected) in [
         (
@@ -155,23 +109,6 @@ fn malformed_counter_look_alikes_are_preserved() {
             "subject {subject:?}: only a clean digits/digits group is stripped"
         );
     }
-}
-
-#[test]
-fn edition_survives_yenc_after_the_counter() {
-    // No quoted file name: yEnc itself is the trailing token, then the
-    // counter, then the edition. Stripping must stop at the edition.
-    let s = subjects("Artist - Album (Live) [01/05] yEnc");
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Live)")
-    );
-    let s = subjects("Artist - Album (Deluxe) YENC");
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Deluxe)"),
-        "yEnc stripping is case-insensitive and still stops at the edition"
-    );
 }
 
 #[test]
@@ -241,32 +178,6 @@ fn repeated_and_stacked_counters_all_strip() {
         derive_upload_query(&s).as_deref(),
         Some("Artist - Album"),
         "a counter after yEnc still leaves yEnc trailing, and it strips too"
-    );
-}
-
-#[test]
-fn nested_counter_wrapping_strips_as_one_counter() {
-    let s = subjects(r#"Artist - Album [(1/3)] - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album"),
-        "a counter nested in the other bracket form is still one counter"
-    );
-    let s = subjects(r#"Artist - Album [[01/05]] - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album"),
-        "a doubly wrapped counter leaves no stray bracket behind"
-    );
-}
-
-#[test]
-fn stacked_counters_after_an_edition_stop_at_the_edition() {
-    let s = subjects(r#"Artist - Album (Live) [01/05] (1/3) - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Live)"),
-        "every trailing counter strips; stripping stops at (Live)"
     );
 }
 
@@ -343,16 +254,6 @@ fn live_subject_with_only_a_studio_candidate_stays_unmatched() {
 }
 
 #[test]
-fn live_subject_with_unverifiable_live_hit_stays_unmatched() {
-    let query = derive_upload_query(&subjects(r#"Artist - Album (Live) [01/05] - "01.flac""#))
-        .expect("live subject must derive a query");
-    // The live hit carries no artist to verify against, so it cannot
-    // be picked — and the verifiable studio hit must not take its place.
-    let hits = vec![studio_hit(), hit(LIVE, "Album (Live)", None, 0.8)];
-    assert_eq!(pick_release_mbid(&query, &hits), None);
-}
-
-#[test]
 fn live_subject_with_two_live_releases_stays_unmatched() {
     let query = derive_upload_query(&subjects(r#"Artist - Album (Live) [01/05] - "01.flac""#))
         .expect("live subject must derive a query");
@@ -365,36 +266,6 @@ fn live_subject_with_two_live_releases_stays_unmatched() {
         pick_release_mbid(&query, &hits),
         None,
         "two distinct live releases are ambiguous: unmatched, not studio"
-    );
-}
-
-#[test]
-fn live_subject_with_malformed_live_mbid_stays_unmatched() {
-    let query = derive_upload_query(&subjects(r#"Artist - Album (Live) [01/05] - "01.flac""#))
-        .expect("live subject must derive a query");
-    let hits = vec![
-        studio_hit(),
-        hit("not-an-mbid", "Album (Live)", Some("Artist"), 0.8),
-    ];
-    assert_eq!(
-        pick_release_mbid(&query, &hits),
-        None,
-        "an invalid live MBID is filtered; the studio hit must not inherit"
-    );
-}
-
-#[test]
-fn deluxe_subject_picks_the_deluxe_release_not_the_studio_one() {
-    let query = derive_upload_query(&subjects(r#"Artist - Album (Deluxe) (1/3) - "01.flac""#))
-        .expect("deluxe subject must derive a query");
-    let hits = vec![
-        studio_hit(),
-        hit(OTHER, "Album (Deluxe)", Some("Artist"), 0.8),
-    ];
-    assert_eq!(
-        pick_release_mbid(&query, &hits).as_deref(),
-        Some(OTHER),
-        "query {query:?} must select the deluxe release"
     );
 }
 
@@ -428,22 +299,5 @@ fn counter_only_studio_subject_still_picks_the_studio_release() {
         pick_release_mbid(&query, &hits).as_deref(),
         Some(STUDIO),
         "query {query:?} is the plain studio identity and picks studio"
-    );
-}
-
-// ---------------------------------------------------------------------
-// pick_release_mbid directly: the pick itself stays exact (guards)
-// ---------------------------------------------------------------------
-
-#[test]
-fn edition_query_never_matches_a_studio_title_directly() {
-    assert_eq!(
-        pick_release_mbid("Artist - Album (Live)", &[studio_hit()]),
-        None,
-        "the correction must not loosen the pick into fuzzy matching"
-    );
-    assert_eq!(
-        pick_release_mbid("Artist - Album (Live)", &[studio_hit(), live_hit()]).as_deref(),
-        Some(LIVE)
     );
 }

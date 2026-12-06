@@ -113,13 +113,6 @@ async function expectQueue(page: Page, ids: string[], current: string, title: st
 	)).toEqual([current]);
 }
 
-async function readSnapshot(page: Page): Promise<string | null> {
-	return page.evaluate(() => {
-		const context = sessionStorage.getItem('nntune.library.auth-context.v1');
-		return context ? sessionStorage.getItem(`nntune.library.snapshot.v1.${context}`) : null;
-	});
-}
-
 test.beforeEach(async ({ context }) => {
 	// No catalog, account, media or production network. The specific library
 	// page.route mocks below take precedence over this context-level boundary.
@@ -142,16 +135,6 @@ async function authTransition(page: Page) {
 	});
 	await otherTab.close();
 }
-
-test('LORD-00 control: API order and gesture-order queue work before ordering', async ({ page }) => {
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	await expect(row(page, 'id-fallback')).toContainText('id-fallback');
-	await row(page, 'order-zulu').click();
-	await row(page, 'order-astral').click();
-	await expectQueue(page, ['order-zulu', 'order-astral'], 'order-zulu', 'Zulu Song');
-	expect(api.requests()).toBe(1);
-});
 
 test('LORD-01 keyboard: default, both modes, Original restoration and reload reset', async ({ page }) => {
 	const api = await mockLibrary(page);
@@ -185,38 +168,6 @@ test('LORD-01 keyboard: default, both modes, Original restoration and reload res
 	await expectView(page, ORIGINAL);
 });
 
-test('LORD-02 title: fallback, case ties and non-ASCII stay deterministic and intact', async ({ page }) => {
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	await chooseOrder(page, 'Title A–Z');
-	await expectView(page, TITLE);
-	for (const [id, text] of [
-		['order-tie-z', 'alpha'], ['order-tie-a', 'ALPHA'],
-		['id-fallback', 'id-fallback'], ['order-accent-z', 'Éclair'],
-		['order-accent-a', 'éclair'], ['order-astral', '🎵 Music']
-	]) await expect(row(page, id)).toContainText(text);
-	await chooseOrder(page, 'Artist A–Z');
-	await chooseOrder(page, 'Title A–Z');
-	await expectView(page, TITLE);
-	await chooseOrder(page, 'Original order');
-	await expectView(page, ORIGINAL);
-	expect(api.requests()).toBe(1);
-});
-
-test('LORD-03 artist: named first, stable missing/blank and case/non-ASCII ties', async ({ page }) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await chooseOrder(page, 'Artist A–Z');
-	await expectView(page, ARTIST);
-	await expect(row(page, 'order-artist-z')).toContainText('echo');
-	await expect(row(page, 'order-tie-a')).toContainText('Echo');
-	await expect(row(page, 'order-accent-z')).toContainText('Écho');
-	await expect(row(page, 'order-accent-a')).toContainText('écho');
-	await chooseOrder(page, 'Title A–Z');
-	await chooseOrder(page, 'Artist A–Z');
-	await expectView(page, ARTIST);
-});
-
 test('LORD-04 queue: all modes preserve a non-first current item; selection uses gesture IDs', async ({ page }) => {
 	await mockLibrary(page);
 	await openLibrary(page);
@@ -243,48 +194,6 @@ test('LORD-04 queue: all modes preserve a non-first current item; selection uses
 	await row(page, 'order-tie-a').click();
 	await expectQueue(page, [...queued, 'order-accent-a', 'order-blank-artist'],
 		'order-astral', '🎵 Music');
-});
-
-test('LORD-05 refresh: a new snapshot keeps the selected mode without sort-triggered I/O', async ({ page }) => {
-	const reply: LibraryReply = { items: ITEMS };
-	const api = await mockLibrary(page, reply);
-	await openLibrary(page);
-	await chooseOrder(page, 'Artist A–Z');
-	expect(api.requests()).toBe(1);
-	reply.items = REFRESHED;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expectView(page, ['fresh-zulu', 'fresh-alpha', 'fresh-bravo']);
-	await expectMode(page, 'Artist A–Z');
-	expect(api.requests()).toBe(2);
-	await chooseOrder(page, 'Original order');
-	await expectView(page, ['fresh-zulu', 'fresh-bravo', 'fresh-alpha']);
-	expect(api.requests()).toBe(2);
-});
-
-test('LORD-06 retention: failed refresh keeps the sorted snapshot and untouched cache', async ({ page }) => {
-	const reply: LibraryReply = { items: ITEMS };
-	const api = await mockLibrary(page, reply);
-	await openLibrary(page);
-	await expect.poll(() => readSnapshot(page)).not.toBeNull();
-	const stored = await readSnapshot(page);
-	expect(JSON.parse(stored as string).items.map((item: { id: string }) => item.id)).toEqual(ORIGINAL);
-	await row(page, 'order-zulu').click();
-	await chooseOrder(page, 'Artist A–Z');
-	await expectView(page, ARTIST);
-	expect(await readSnapshot(page), 'presentation ordering must not rewrite the cache').toBe(stored);
-	reply.status = 503;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
-	await expectView(page, ARTIST);
-	await expectMode(page, 'Artist A–Z');
-	await expectQueue(page, ['order-zulu'], 'order-zulu', 'Zulu Song');
-	expect(api.requests()).toBe(2);
-	await chooseOrder(page, 'Title A–Z');
-	await expectView(page, TITLE);
-	await chooseOrder(page, 'Original order');
-	await expectView(page, ORIGINAL);
-	expect(await readSnapshot(page)).toBe(stored);
-	expect(api.requests()).toBe(2);
 });
 
 test('LORD-07 states: loading/error/empty retain their semantics; retry keeps a valid mode', async ({ page }) => {

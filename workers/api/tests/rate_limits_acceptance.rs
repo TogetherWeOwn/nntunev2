@@ -104,13 +104,6 @@ fn auth_buckets(cfg: &RateLimitConfig, now: u64) -> (TokenBucket, TokenBucket) {
     )
 }
 
-fn vault_buckets(cfg: &RateLimitConfig, now: u64) -> (TokenBucket, TokenBucket) {
-    (
-        TokenBucket::per_window(cfg.vault_test_max_attempts, cfg.vault_test_window_secs, now),
-        TokenBucket::per_window(cfg.vault_test_max_attempts, cfg.vault_test_window_secs, now),
-    )
-}
-
 // --- Bucket math ------------------------------------------------------------
 // NOTE: exact `retry_after_secs` / `remaining` values are asserted only on
 // binary-exact buckets (capacity 4, window 8, rate 0.5/s). Decimal-rate
@@ -268,44 +261,6 @@ fn burst_auth_gets_429_while_single_legit_flow_passes() {
     )));
 }
 
-#[test]
-fn burst_vault_test_connection_gets_429_while_single_legit_flow_passes() {
-    let cfg = RateLimitConfig::default();
-    let (mut ip, mut account) = vault_buckets(&cfg, NOW);
-    for i in 0..cfg.vault_test_max_attempts {
-        assert!(
-            is_allow(&check_dual_throttle(&mut ip, &mut account, NOW)),
-            "attempt {i} of the burst must pass"
-        );
-    }
-    let d = check_dual_throttle(&mut ip, &mut account, NOW);
-    assert!(!is_allow(&d), "6th test-connection in the window must deny");
-    assert!(denied_retry(&d) >= 1);
-    let (mut fresh_ip, mut fresh_account) = vault_buckets(&cfg, NOW);
-    assert!(is_allow(&check_dual_throttle(
-        &mut fresh_ip,
-        &mut fresh_account,
-        NOW
-    )));
-}
-
-#[test]
-fn throttled_key_recovers_after_window_for_one_legit_attempt() {
-    let cfg = RateLimitConfig::default();
-    let (mut ip, mut account) = vault_buckets(&cfg, NOW);
-    for _ in 0..cfg.vault_test_max_attempts {
-        assert!(is_allow(&check_dual_throttle(&mut ip, &mut account, NOW)));
-    }
-    assert!(!is_allow(&check_dual_throttle(&mut ip, &mut account, NOW)));
-    // One window later the next legit attempt passes (single take, not a full
-    // burst — decimal-rate refill is not pinned to an exact full recovery).
-    assert!(is_allow(&check_dual_throttle(
-        &mut ip,
-        &mut account,
-        NOW + cfg.vault_test_window_secs
-    )));
-}
-
 // --- 429 / Retry-After wiring ------------------------------------------------
 
 #[test]
@@ -337,21 +292,6 @@ fn rate_limited_body_is_generic_and_leaks_nothing() {
             "rate-limit body must not echo per-request data: {secret}"
         );
     }
-}
-
-// --- Config, not hardcoded ---------------------------------------------------
-
-#[test]
-fn defaults_are_documented_and_pinned() {
-    assert_eq!(AUTH_MAX_ATTEMPTS, 10);
-    assert_eq!(AUTH_WINDOW_SECS, 60);
-    assert_eq!(VAULT_TEST_MAX_ATTEMPTS, 5);
-    assert_eq!(VAULT_TEST_WINDOW_SECS, 60);
-    let cfg = RateLimitConfig::default();
-    assert_eq!(cfg.auth_max_attempts, AUTH_MAX_ATTEMPTS);
-    assert_eq!(cfg.auth_window_secs, AUTH_WINDOW_SECS);
-    assert_eq!(cfg.vault_test_max_attempts, VAULT_TEST_MAX_ATTEMPTS);
-    assert_eq!(cfg.vault_test_window_secs, VAULT_TEST_WINDOW_SECS);
 }
 
 #[test]

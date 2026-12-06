@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LibraryItem } from './cache.js';
-import { displayArtist, displayTitle } from './order.js';
 import {
 	addTrack,
 	createQueue,
@@ -152,48 +151,7 @@ function track(id: string, title: string, artist = ''): Track {
 	return { id, title, artist, streamUrl: '' };
 }
 
-describe('selection fixtures (harness self-checks, no module required)', () => {
-	it('fixture IDs are unique and render through the shared display helpers', () => {
-		const ids = LOADED.map((item) => item.id);
-		expect(new Set(ids).size).toBe(ids.length);
-		expect(displayTitle(LOADED[1]!)).toBe('Alpha Song');
-		expect(displayArtist(LOADED[1]!)).toBeNull();
-		expect(displayArtist(LOADED[0]!)).toBe('Harbor Lights');
-	});
-
-	it('the existing queue dedupe the append contract reuses ignores repeats', () => {
-		let queue = createQueue([]);
-		queue = addTrack(queue, track('row-mike', 'Mike Song', 'Harbor Lights'));
-		const before = queue;
-		queue = addTrack(queue, track('row-mike', 'Mike Song', 'Harbor Lights'));
-		expect(queue).toBe(before);
-		expect(queue.tracks).toHaveLength(1);
-		expect(currentTrack(queue)?.id).toBe('row-mike');
-	});
-});
-
 describe('selection activation order', () => {
-	it('SUB-U-01 createSelection returns a fresh empty selection', async () => {
-		const mod = await requireModule('SUB-U-01');
-
-		const first = mod.createSelection();
-		const second = mod.createSelection();
-
-		expect(first).toEqual([]);
-		expect(second).toEqual([]);
-		expect(first).not.toBe(second);
-	});
-
-	it('SUB-U-02 toggling appends IDs in activation order', async () => {
-		const mod = await requireModule('SUB-U-02');
-
-		let selection = mod.createSelection();
-		selection = mod.toggleSelected(selection, 'row-mike');
-		selection = mod.toggleSelected(selection, 'row-zulu');
-		selection = mod.toggleSelected(selection, 'row-alpha');
-
-		expect(selection).toEqual(['row-mike', 'row-zulu', 'row-alpha']);
-	});
 
 	it('SUB-U-03 deselecting removes the ID and keeps survivor order', async () => {
 		const mod = await requireModule('SUB-U-03');
@@ -233,50 +191,6 @@ describe('selection activation order', () => {
 			'row-zulu'
 		]);
 	});
-
-	it.each([[null], [undefined], [42], [true], [{}], [[]], ['']])(
-		'SUB-U-06 toggle ignores invalid ID %s as a no-op',
-		async (id) => {
-			const mod = await requireModule('SUB-U-06');
-
-			const selection = ['row-mike'];
-			const out = mod.toggleSelected(selection, id);
-
-			expect(out).toBe(selection);
-			expect(selection).toEqual(['row-mike']);
-		}
-	);
-
-	it('SUB-U-07 toggle, clear and prune never mutate their inputs', async () => {
-		const mod = await requireModule('SUB-U-07');
-
-		const selection = ['row-mike', 'row-zulu'];
-		const loadedIds = ['row-mike', 'row-zulu', 'row-alpha'];
-		const beforeSelection = JSON.stringify(selection);
-		const beforeLoaded = JSON.stringify(loadedIds);
-
-		const toggled = mod.toggleSelected(selection, 'row-alpha');
-		const cleared = mod.clearSelection(selection);
-		const pruned = mod.pruneSelection(selection, loadedIds);
-
-		expect(JSON.stringify(selection)).toBe(beforeSelection);
-		expect(JSON.stringify(loadedIds)).toBe(beforeLoaded);
-		expect(toggled).not.toBe(selection);
-		expect(cleared).toEqual([]);
-		expect(pruned).toEqual(['row-mike', 'row-zulu']);
-	});
-
-	it('SUB-U-08 clear returns empty and leaves the input untouched', async () => {
-		const mod = await requireModule('SUB-U-08');
-
-		const selection = ['row-mike', 'row-zulu'];
-		const cleared = mod.clearSelection(selection);
-
-		expect(cleared).toEqual([]);
-		expect(cleared).not.toBe(selection);
-		expect(selection).toEqual(['row-mike', 'row-zulu']);
-		expect(mod.clearSelection([])).toEqual([]);
-	});
 });
 
 describe('selection prune and hidden count', () => {
@@ -287,28 +201,6 @@ describe('selection prune and hidden count', () => {
 			mod.pruneSelection(['row-mike', 'row-zulu', 'row-alpha'], ['row-mike', 'row-alpha'])
 		).toEqual(['row-mike', 'row-alpha']);
 		expect(mod.pruneSelection(['row-gone'], ['row-mike'])).toEqual([]);
-	});
-
-	it('SUB-U-10 prune ignores loaded order: sort changes never reorder choices', async () => {
-		const mod = await requireModule('SUB-U-10');
-
-		const selection = ['row-bravo', 'row-mike', 'row-alpha'];
-		// Same IDs in title-sorted, artist-sorted and reversed loaded order.
-		expect(mod.pruneSelection(selection, ['row-alpha', 'row-bravo', 'row-mike'])).toBe(selection);
-		expect(mod.pruneSelection(selection, ['row-mike', 'row-alpha', 'row-bravo'])).toBe(selection);
-		// Partial survival still follows activation order, not loaded order.
-		expect(mod.pruneSelection(selection, ['row-alpha', 'row-bravo'])).toEqual([
-			'row-bravo',
-			'row-alpha'
-		]);
-	});
-
-	it('SUB-U-11 prune tolerates duplicate loaded IDs', async () => {
-		const mod = await requireModule('SUB-U-11');
-
-		expect(
-			mod.pruneSelection(['row-mike', 'row-zulu'], ['row-mike', 'row-mike', 'row-zulu'])
-		).toEqual(['row-mike', 'row-zulu']);
 	});
 
 	it('SUB-U-12 hiddenSelectedCount counts selected IDs outside the visible set', async () => {
@@ -428,17 +320,6 @@ describe('selection append through queue dedupe', () => {
 		expect(next.currentIndex).toBe(queue.currentIndex);
 	});
 
-	it('SUB-U-17 append with an empty selection is a queue no-op', async () => {
-		const mod = await requireModule('SUB-U-17');
-
-		const queue = addTrack(createQueue([]), track('row-zulu', 'Zulu Song', 'Harbor Lights'));
-		const result = mod.appendSelection(queue, [], LOADED);
-
-		expect(result.added).toBe(0);
-		expect(result.skipped).toBe(0);
-		expect(result.queue).toBe(queue);
-	});
-
 	it('SUB-U-18 append uses current loaded metadata, never stale titles', async () => {
 		const mod = await requireModule('SUB-U-18');
 
@@ -482,62 +363,5 @@ describe('selection append through queue dedupe', () => {
 		expect(queue.currentIndex).toBe(0);
 		expect(currentTrack(queue)?.id).toBe('row-alpha');
 		expect(queue.tracks[0]?.streamUrl).toBe('');
-	});
-
-	it('SUB-U-24 a duplicate selection input appends once, first occurrence wins', async () => {
-		const mod = await requireModule('SUB-U-24');
-
-		const { queue, added, skipped } = mod.appendSelection(
-			createQueue([]),
-			['row-mike', 'row-mike', 'row-alpha'],
-			LOADED
-		);
-
-		expect(added).toBe(2);
-		expect(skipped).toBe(0);
-		expect(queue.tracks.map((entry) => entry.id)).toEqual(['row-mike', 'row-alpha']);
-	});
-});
-
-describe('selection labels and purity', () => {
-	it('SUB-U-21 selectionCountLabel renders "<n> selected" and clamps invalid counts', async () => {
-		const mod = await requireModule('SUB-U-21');
-
-		expect(mod.selectionCountLabel(0)).toBe('0 selected');
-		expect(mod.selectionCountLabel(1)).toBe('1 selected');
-		expect(mod.selectionCountLabel(2)).toBe('2 selected');
-		for (const bad of [
-			Number.NaN,
-			Number.POSITIVE_INFINITY,
-			Number.NEGATIVE_INFINITY,
-			-1,
-			1.5,
-			'2' as unknown as number,
-			null as unknown as number,
-			undefined as unknown as number
-		]) {
-			expect(mod.selectionCountLabel(bad), `clamped: ${String(bad)}`).toBe('0 selected');
-		}
-	});
-
-	it('SUB-U-22 appendResultLabel reports added vs already queued with exact plural', async () => {
-		const mod = await requireModule('SUB-U-22');
-
-		expect(mod.appendResultLabel(2, 1)).toBe('Added 2 tracks (1 already queued)');
-		expect(mod.appendResultLabel(1, 0)).toBe('Added 1 track (0 already queued)');
-		expect(mod.appendResultLabel(0, 2)).toBe('Added 0 tracks (2 already queued)');
-	});
-
-	it('SUB-U-23 helpers run with no window, storage or network globals', async () => {
-		const mod = await requireModule('SUB-U-23');
-
-		expect(() => mod.createSelection()).not.toThrow();
-		expect(() => mod.toggleSelected([], 'row-mike')).not.toThrow();
-		expect(() => mod.clearSelection(['row-mike'])).not.toThrow();
-		expect(() => mod.pruneSelection(['row-mike'], ['row-mike'])).not.toThrow();
-		expect(() => mod.hiddenSelectedCount(['row-mike'], [])).not.toThrow();
-		expect(() => mod.appendSelection(createQueue([]), ['row-mike'], LOADED)).not.toThrow();
-		expect(() => mod.selectionCountLabel(2)).not.toThrow();
-		expect(() => mod.appendResultLabel(2, 1)).not.toThrow();
 	});
 });

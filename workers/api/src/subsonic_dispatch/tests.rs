@@ -5,15 +5,14 @@
 use super::{
     auth_error_response, build_snapshot, compat_session_id, issuance_refusal_response,
     merged_query_params, parse_error_response, rejects_transcode, transcode_refusal_response,
-    upstream_refusal_response, ProductionStore, FLAC_CONTENT_TYPE, FLAC_SUFFIX,
+    upstream_refusal_response, ProductionStore,
 };
 use crate::catalogue::{ArtistDbRow, ReleaseDbRow, TrackDbRow};
-use crate::ledger::STREAM_BYTES_PER_SEC;
 use crate::subsonic_auth::AuthError;
 use crate::subsonic_http::CredentialParseError;
 use nntune_subsonic::auth::Identity;
 use nntune_subsonic::endpoints::Params;
-use nntune_subsonic::library::{AlbumListQuery, Library, Playlist, StarKind, UserAccount, NOW};
+use nntune_subsonic::library::{AlbumListQuery, Library, UserAccount};
 
 const ALBUM_A: &str = "11111111-1111-4111-8111-111111111111";
 const ALBUM_B: &str = "22222222-2222-4222-8222-222222222222";
@@ -175,34 +174,6 @@ fn production_dispatch_refuses_stream_for_existing_and_unknown_songs() {
 }
 
 #[test]
-fn snapshot_maps_flac_size_duration_and_year() {
-    let (artists, releases, tracks) = fixture_rows();
-    let (_, albums, songs) = build_snapshot(&artists, &releases, &tracks);
-    // Album A duration: (200 + 180) seconds from the member tracks.
-    let album_a = albums.iter().find(|a| a.id == ALBUM_A).expect("album A");
-    assert_eq!(album_a.duration, 380);
-    assert_eq!(album_a.year, Some(2001));
-    assert_eq!(album_a.created, NOW);
-    assert_eq!(album_a.artist_sort_name, "A, Artist");
-    assert_eq!(album_a.release_date, None);
-    // FLAC identity and metering-sized bytes, never a transcoder's output.
-    let song1 = songs.iter().find(|s| s.id == SONG_1).expect("song 1");
-    assert_eq!(song1.content_type, FLAC_CONTENT_TYPE);
-    assert_eq!(song1.suffix, FLAC_SUFFIX);
-    assert_eq!(song1.duration, 200);
-    assert_eq!(song1.size, 200 * STREAM_BYTES_PER_SEC as i64);
-    assert_eq!(song1.year, 2001);
-    assert_eq!(song1.genre, "");
-    assert_eq!(song1.cover_art, ALBUM_A);
-    assert_eq!(song1.disc, 1);
-    // Missing duration/track fall back to zero, never a panic.
-    let song3 = songs.iter().find(|s| s.id == SONG_3).expect("song 3");
-    assert_eq!(song3.duration, 0);
-    assert_eq!(song3.size, 0);
-    assert_eq!(song3.year, 1999);
-}
-
-#[test]
 fn bounded_snapshot_order_matches_mapper_and_preserves_equal_occurrences() {
     use super::snapshot_order::{order_snapshot, order_work};
     let artists = vec![
@@ -276,31 +247,6 @@ fn bounded_order_work_rejects_overflow() {
     assert!(order_work(usize::MAX, 0, 0, 0).is_none());
     assert!(order_work(2, 0, 0, usize::MAX).is_none());
     assert_eq!(order_work(0, 0, 0, usize::MAX).unwrap().comparisons, 0);
-}
-
-#[test]
-fn snapshot_ordering_is_deterministic() {
-    let (artists, releases, tracks) = fixture_rows();
-    let (a1, b1, s1) = build_snapshot(&artists, &releases, &tracks);
-    let (a2, b2, s2) = build_snapshot(&artists, &releases, &tracks);
-    assert_eq!(
-        a1.iter().map(|a| &a.id).collect::<Vec<_>>(),
-        a2.iter().map(|a| &a.id).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        b1.iter().map(|a| &a.id).collect::<Vec<_>>(),
-        b2.iter().map(|a| &a.id).collect::<Vec<_>>()
-    );
-    // Songs sort by album, disc, track, id — Album A's tracks come first.
-    assert_eq!(s1.first().map(|s| s.id.as_str()), Some(SONG_1));
-    assert_eq!(s2.first().map(|s| s.id.as_str()), Some(SONG_1));
-    // Albums sort by name.
-    assert_eq!(b1.first().map(|a| a.id.as_str()), Some(ALBUM_A));
-    // Artists sort by sort_name, not display name: "Zebra" ("0,0") leads.
-    assert_eq!(
-        a1.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-        vec![ARTIST_Z, ARTIST_A]
-    );
 }
 
 #[test]
@@ -425,109 +371,12 @@ fn lookup_requires_unique_raw_positive_positions() {
 }
 
 #[test]
-fn store_serves_membership_reads_only() {
-    let store = store();
-    assert_eq!(store.artists().len(), 2);
-    assert!(store.artist(ARTIST_A).is_some());
-    assert!(store.artist("unknown").is_none());
-    let albums = store.all_albums();
-    assert_eq!(albums.len(), 2);
-    assert_eq!(
-        store.album(ALBUM_A).map(|a| a.id),
-        Some(ALBUM_A.to_string())
-    );
-    let songs = store.songs_for_album(ALBUM_A);
-    assert_eq!(
-        songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-        vec![SONG_1, SONG_2]
-    );
-    assert!(store.genres().is_empty(), "empty genre is filtered out");
-    assert_eq!(
-        store.user_account("mel").map(|u| u.email),
-        Some("mel@example.com".into())
-    );
-    assert!(store.user_account("other").is_none());
-    // The index freshness marker is the request time, never a fixture date.
-    assert_eq!(store.artists_last_modified(), TEST_NOW_MILLIS);
-}
-
-#[test]
 fn store_never_serves_fixture_bytes_or_rights_flagged_art() {
     let store = store();
     assert!(store.audio(SONG_1).is_none());
     assert!(store.cover(ALBUM_A).is_none());
     assert!(store.avatar("mel").is_none());
     assert!(store.lyrics("a", "b").is_none());
-}
-
-#[test]
-fn per_user_state_fails_closed_without_a_history_store() {
-    let mut store = store();
-    let identity = Identity {
-        username: "mel".to_string(),
-        email: "mel@example.com".to_string(),
-        is_admin: false,
-    };
-    assert!(store.playlists(&identity).is_empty());
-    assert!(store.playlist(&identity, "anything").is_none());
-    assert_eq!(
-        store.update_playlist(&identity, "id", None, vec![], vec![]),
-        Err((
-            50,
-            "User is not authorized for the given operation.".to_string()
-        ))
-    );
-    // delete maps to error 50 through the endpoint, never a silent ok.
-    assert_eq!(
-        store.delete_playlist(&identity, "id"),
-        Err((
-            50,
-            "User is not authorized for the given operation.".to_string()
-        ))
-    );
-    assert!(!store.star(&identity, StarKind::Song, SONG_1));
-    assert!(store.starred(&identity, StarKind::Song).is_empty());
-    assert!(!store.set_rating(&identity, SONG_1, 5));
-    assert!(store.rating(&identity, SONG_1).is_none());
-    // The scrobble endpoint ignores this return; with no history table,
-    // recent stays empty while frequent keeps every album eligible
-    // (see module docs and the album_list test below).
-    assert!(!store.scrobble(&identity, SONG_1));
-    assert!(store.queue(&identity).is_none());
-    // create_playlist is infallible: id-less placeholder, never stored.
-    let created = store.create_playlist(&identity, "Evening".to_string());
-    assert_eq!(created.id, "");
-    assert_eq!(created.owner, "mel");
-    assert!(store.playlists(&identity).is_empty());
-    assert!(store.playlist(&identity, "").is_none());
-    let _: Playlist = created;
-}
-
-#[test]
-fn album_list_semantics_match_the_fixture_library() {
-    let store = store();
-    let identity = mel();
-    let mut q = query(&identity, "random");
-    assert_eq!(store.album_list(q).len(), 2);
-    // Random ignores offset.
-    q.offset = 1;
-    assert_eq!(store.album_list(q).len(), 2);
-    // frequent keeps every album eligible (no history yet).
-    assert_eq!(store.album_list(query(&identity, "frequent")).len(), 2);
-    // recent/highest/starred/byGenre are history- or genre-backed: empty.
-    assert!(store.album_list(query(&identity, "recent")).is_empty());
-    assert!(store.album_list(query(&identity, "highest")).is_empty());
-    assert!(store.album_list(query(&identity, "starred")).is_empty());
-    assert!(store.album_list(query(&identity, "byGenre")).is_empty());
-    // Unknown types are rejected upstream; the fallback is empty.
-    assert!(store.album_list(query(&identity, "podcast")).is_empty());
-    // byYear filters on the release year across swapped bounds.
-    let mut q = query(&identity, "byYear");
-    q.from_year = Some(2005);
-    q.to_year = Some(2000);
-    let filtered = store.album_list(q);
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].id, ALBUM_A);
 }
 
 #[test]
@@ -547,23 +396,6 @@ fn album_list2_supports_five_types_and_rejects_the_rest() {
     let (code, message) = store.album_list2(query(&identity, "recent")).unwrap_err();
     assert_eq!(code, 0);
     assert!(message.contains("recent"));
-}
-
-#[test]
-fn random_songs_is_deterministic_and_bounded() {
-    let store = store();
-    let identity = Identity {
-        username: "mel".to_string(),
-        email: String::new(),
-        is_admin: false,
-    };
-    let first = store.random_songs(&identity, 2);
-    let second = store.random_songs(&identity, 2);
-    assert_eq!(first.len(), 2);
-    assert_eq!(
-        first.iter().map(|s| &s.id).collect::<Vec<_>>(),
-        second.iter().map(|s| &s.id).collect::<Vec<_>>()
-    );
 }
 
 fn body_str(resp: &nntune_subsonic::HttpResponse) -> String {

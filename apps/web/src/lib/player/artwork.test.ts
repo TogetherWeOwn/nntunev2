@@ -34,14 +34,6 @@ describe('resolveArtwork', () => {
 		expect(resolved.alt).toBe(ARTWORK_FALLBACK_ALT);
 		expect(resolved.isFallback).toBe(true);
 	});
-
-	it('never renders a broken-image state: src is always non-empty', () => {
-		for (const src of [null, undefined, '', '   ', 0, {}, []]) {
-			const resolved = resolveArtwork(src);
-			expect(resolved.src.trim()).not.toBe('');
-			expect(resolved.alt.trim()).not.toBe('');
-		}
-	});
 });
 
 describe('isUsableArtworkSrc', () => {

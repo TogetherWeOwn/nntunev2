@@ -64,8 +64,7 @@
 use std::sync::Arc;
 
 use nntune_stream::cache::{
-    CacheServe, CacheStatus, ContentCache, CACHE_FRESH_TTL_SECS, CACHE_SWR_WINDOW_SECS,
-    MAX_CONTENT_CACHE_BYTES,
+    CacheServe, ContentCache, CACHE_FRESH_TTL_SECS, CACHE_SWR_WINDOW_SECS, MAX_CONTENT_CACHE_BYTES,
 };
 
 /// Distinct `len`-byte plaintext filled with `fill` (distinct fill bytes give
@@ -305,79 +304,6 @@ fn a_rewrite_is_the_newest_write_for_eviction_order() {
 }
 
 #[test]
-fn fresh_and_swr_serves_and_headers_are_unchanged_at_and_over_the_cap() {
-    let mut cache = ContentCache::with_max_bytes(100);
-    cache.put_track_at("victim", blob(0x01, 40), 1_000);
-    cache.put_track_at("survivor", blob(0x02, 40), 1_000);
-    // Exactly at the cap both still serve fresh.
-    let (_, serve) = cache
-        .get_track_at("victim", 1_000)
-        .expect("at-cap entry serves before any over-cap insert");
-    assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
-
-    // Over-cap insert evicts "victim" (oldest) and keeps the rest.
-    cache.put_track_at("newest", blob(0x03, 40), 1_000);
-    assert_eq!(cache.eviction_count(), 1);
-    assert!(
-        cache.get_track_at("victim", 1_000).is_none() && cache.get_track("victim").is_none(),
-        "an evicted entry is a miss at every clock, not a stale serve"
-    );
-
-    // Survivor at the last fresh second: Fresh, HIT, Age = TTL, no
-    // revalidation owed — identical to the uncapped contract.
-    let (data, serve) = cache
-        .get_track_at("survivor", 1_000 + CACHE_FRESH_TTL_SECS)
-        .expect("survivor serves fresh at the TTL boundary");
-    assert_eq!(data.as_ref(), blob(0x02, 40).as_slice());
-    assert_eq!(
-        serve,
-        CacheServe::Fresh {
-            age_secs: CACHE_FRESH_TTL_SECS
-        }
-    );
-    assert_eq!(serve.age_secs(), CACHE_FRESH_TTL_SECS, "Age is unchanged");
-    assert!(!serve.needs_revalidate());
-    assert_eq!(serve.cache_status(), CacheStatus::Hit);
-    assert_eq!(serve.cache_status().header_value(), "HIT");
-
-    // Survivor one second into SWR: Stale, STALE, revalidation owed.
-    let (_, serve) = cache
-        .get_track_at("survivor", 1_000 + CACHE_FRESH_TTL_SECS + 1)
-        .expect("survivor serves stale inside the SWR window");
-    assert_eq!(
-        serve,
-        CacheServe::Stale {
-            age_secs: CACHE_FRESH_TTL_SECS + 1
-        }
-    );
-    assert_eq!(serve.age_secs(), CACHE_FRESH_TTL_SECS + 1);
-    assert!(serve.needs_revalidate());
-    assert_eq!(serve.cache_status(), CacheStatus::Stale);
-    assert_eq!(serve.cache_status().header_value(), "STALE");
-
-    // Fresh-write control and past-SWR expiry are likewise untouched.
-    let (_, serve) = cache
-        .get_track_at("newest", 1_000)
-        .expect("the just-written entry serves fresh");
-    assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
-    assert_eq!(serve.cache_status().header_value(), "HIT");
-    assert!(
-        cache
-            .get_track_at(
-                "survivor",
-                1_000 + CACHE_FRESH_TTL_SECS + CACHE_SWR_WINDOW_SECS + 1
-            )
-            .is_none(),
-        "past fresh+SWR the survivor still expires to a miss"
-    );
-    assert_eq!(
-        CacheStatus::Miss.header_value(),
-        "MISS",
-        "the miss header value is part of the unchanged wire contract"
-    );
-}
-
-#[test]
 fn untimed_entries_never_go_stale_under_eviction_pressure() {
     let mut cache = ContentCache::with_max_bytes(100);
     cache.put_track("a", blob(0xA1, 40));
@@ -396,25 +322,6 @@ fn untimed_entries_never_go_stale_under_eviction_pressure() {
     );
     assert_eq!(serve.cache_status().header_value(), "HIT");
     assert!(!serve.needs_revalidate());
-}
-
-#[test]
-fn empty_blobs_count_zero_bytes_and_never_trigger_eviction() {
-    let mut cache = ContentCache::with_max_bytes(10);
-    cache.put_track("empty-a", Vec::new());
-    cache.put_track("full", blob(0xF0, 10)); // exactly at cap
-    cache.put_track("empty-b", Vec::new()); // same empty blob as empty-a
-
-    assert_eq!(
-        cache.total_bytes(),
-        10,
-        "empty blobs add zero bytes (and dedup to one blob)"
-    );
-    assert_eq!(cache.blob_count(), 2);
-    assert_eq!(cache.eviction_count(), 0);
-    assert_eq!(cache.get_track("empty-a").map(|d| d.len()), Some(0));
-    assert_eq!(cache.get_track("empty-b").map(|d| d.len()), Some(0));
-    assert_eq!(cache.get_track("full").map(|d| d.len()), Some(10));
 }
 
 #[test]

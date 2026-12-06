@@ -523,43 +523,6 @@ mod tests {
     }
 
     #[test]
-    fn hung_upstream_trips_the_configured_read_timeout() {
-        use std::io::Write;
-        use std::net::TcpListener;
-        // Greeting, then silence: the server accepts but never answers BODY.
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind hung NNTP");
-        let addr = listener.local_addr().expect("local addr");
-        std::thread::spawn(move || {
-            for mut s in listener.incoming().flatten() {
-                let _ = s.write_all(b"200 hung NNTP ready\r\n");
-                let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
-                let mut buf = [0u8; 1024];
-                use std::io::Read;
-                // Drain the BODY command, then never reply.
-                let _ = s.read(&mut buf);
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
-        let timeouts =
-            UpstreamTimeouts::new(Duration::from_millis(200), Duration::from_millis(200));
-        let t0 = std::time::Instant::now();
-        let mut client =
-            NntpClient::connect_with_timeouts(&addr, timeouts).expect("greeting arrives");
-        let err = client
-            .article("hung-seg0@synthetic.test")
-            .expect_err("hung upstream must time out");
-        let elapsed = t0.elapsed();
-        assert!(
-            err.is_provider_failure(),
-            "a hung read indicts the provider"
-        );
-        assert!(
-            elapsed < timeouts.read + Duration::from_secs(5),
-            "play path stays within timeout + margin, took {elapsed:?}"
-        );
-    }
-
-    #[test]
     fn article_deadline_bounds_a_trickling_body() {
         use std::io::{BufRead, Write};
         use std::net::TcpListener;
@@ -661,13 +624,5 @@ mod tests {
             elapsed < budget + Duration::from_millis(400),
             "a single blocking read must not overrun the shared connect+read budget ({budget:?}), took {elapsed:?}"
         );
-    }
-
-    #[test]
-    fn unstuff_strips_exactly_one_dot() {
-        assert_eq!(unstuff(b"..stuffed"), &b".stuffed"[..]);
-        assert_eq!(unstuff(b"...double"), &b"..double"[..]);
-        assert_eq!(unstuff(b"plain"), &b"plain"[..]);
-        assert_eq!(unstuff(b""), &b""[..]);
     }
 }

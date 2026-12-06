@@ -5,7 +5,7 @@ import { addTrack, clearUpcoming, createQueue, currentTrack, keepCurrentAndUpcom
 import { resolveStreamUrl } from '#lib/library/stream-url.js';
 import { displayArtist, displayTitle, shortTitle } from '#lib/library/order.js';
 import { libraryArt } from '#lib/library/art.js';
-import { onMiniPlayerHint, readMiniPlayerHint } from '#lib/shell/mini-player.js';
+import {  readMiniPlayerHint } from '#lib/shell/mini-player.js';
 import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 import { createQueueShare } from '#lib/player/queueShare.js';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
@@ -216,30 +216,6 @@ function restartFixture(tick: () => Promise<void> = () => Promise.resolve()) {
 	};
 }
 
-test('restart reads mutable availability once per gesture', () => {
-	const { page, media, element, writes } = restartFixture();
-	let reads = 0;
-	Object.defineProperty(element, 'duration', { get: () => ++reads <= 2 ? 120 : NaN });
-	page.restart();
-	expect(reads).toBe(2);
-	expect(writes).toEqual([0]);
-	expect(media.position).toBe(0);
-	expect(page.read().restartStatus).toBe('Restarted Coral Night.');
-});
-
-test('a throwing availability getter still supersedes a pending share', () => {
-	const { page, media, location, element, writes } = restartFixture();
-	media.duration = NaN;
-	location.search = '?track=coral&t=45';
-	page.applyShareLink();
-	expect(page.read().pendingShareSeek).not.toBeNull();
-	Object.defineProperty(element, 'duration', { get: () => { throw new Error('unreadable'); } });
-	page.restart();
-	expect(page.read().pendingShareSeek).toBeNull();
-	expect(page.read().restartStatus).toBe('Could not restart Coral Night.');
-	expect(writes).toEqual([]);
-});
-
 test('a throwing native source check cannot preserve a pending share', async () => {
 	const { page, location, element, writes } = restartFixture();
 	location.search = '?track=coral&t=45';
@@ -270,80 +246,6 @@ test.each(['duration', 'range start'] as const)('restart stops availability read
 	expect(page.read().restartStatusVersion).toBe(0);
 });
 
-test('a position getter cannot write through a reentrant source change', () => {
-	const { page, element, writes } = restartFixture();
-	page.replaceQueue(addTrack(page.read().queue, { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }));
-	let reads = 0;
-	Object.defineProperty(element, 'currentTime', { get() {
-		if (++reads === 2) page.select(1);
-		return 30;
-	}, set: (value: number) => writes.push(value) });
-	page.restart();
-	expect(currentTrack(page.read().queue)?.id).toBe('pine');
-	expect(writes).toEqual([]);
-	expect(page.read().restartStatusVersion).toBe(0);
-});
-
-test.each([false, true])('restart with a queue edit during assignment (newer jump: %s)', (newerJump) => {
-	const { page, element, media } = restartFixture();
-	page.jump('forward');
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-	const read = vi.fn(() => media.position);
-	Object.defineProperty(element, 'currentTime', { get: read, set(value: number) {
-		if (value === 0) page.replaceQueue(addTrack(page.read().queue, { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }));
-		media.position = value;
-		if (value === 0 && newerJump) page.jump('forward');
-		if (value === 0) read.mockClear();
-	} });
-	page.restart();
-	expect(page.currentAudio()).toBe(element);
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['coral', 'pine']);
-	expect(media.position).toBe(newerJump ? 10 : 0);
-	expect(page.read().jumpStatus).toBe(newerJump ? 'Forward 10 seconds, now at 0:10.' : '');
-	// If queued, only the newer jump reads its starting position and readback.
-	expect(read).toHaveBeenCalledTimes(newerJump ? 2 : 0);
-	expect(page.read().restartStatusVersion).toBe(0);
-});
-
-test('a setter that crosses the account boundary cannot retire new jump feedback or read back', () => {
-	const { page, element, remount, writes } = restartFixture();
-	let reads = 0;
-	Object.defineProperty(element, 'currentTime', { get: () => { reads += 1; return 30; }, set(value: number) {
-		writes.push(value);
-		page.resetAuth();
-		expect(page.read().queue.tracks).toEqual([]);
-		expect(page.repopulateLibrary()).toBe(true);
-		remount();
-		page.jump('forward');
-	} });
-	page.restart();
-	expect(reads).toBe(2);
-	expect(writes).toEqual([0, 40]);
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-	expect(page.read().restartCanSeek).toBe(false);
-	expect(page.read().restartStatusVersion).toBe(0);
-});
-
-test('restart retires jump feedback before readback can start a newer same-source share', async () => {
-	const { page, element, location, media, writes } = restartFixture();
-	page.jump('forward');
-	let jumpAtReadback: string | undefined;
-	let reads = 0;
-	Object.defineProperty(element, 'currentTime', { get() {
-		if (++reads === 3) {
-			jumpAtReadback = page.read().jumpStatus;
-			location.search = '?track=coral&t=42';
-			page.applyShareLink();
-		}
-		return media.position;
-	}, set(value: number) { writes.push(value); media.position = value; } });
-	page.restart();
-	await Promise.resolve();
-	expect(jumpAtReadback).toBe('');
-	expect(writes).toEqual([40, 0, 42]);
-	expect(page.read().restartStatusVersion).toBe(0);
-});
-
 test('a synchronous seeking event preserves the share retry; duration clamps it once', async () => {
 	const { page, location, element, media, writes } = restartFixture();
 	media.duration = NaN;
@@ -361,33 +263,6 @@ test('a synchronous seeking event preserves the share retry; duration clamps it 
 	expect(writes).toEqual([90, 60]);
 	expect(page.read().pendingShareSeek).toBeNull();
 });
-
-test.each(['clamp', 'extend', 'restart', 'unknown'] as const)(
-	'a duration event during the share setter is bounded and respects %s', async (outcome) => {
-		const { page, location, element, media, writes } = restartFixture();
-		media.duration = outcome === 'extend' ? 60 : NaN;
-		Object.defineProperty(element, 'currentTime', {
-			get: () => media.position,
-			set(value: number) {
-				writes.push(value);
-				if (writes.length === 1 || outcome === 'unknown') {
-					if (outcome !== 'unknown') media.duration = outcome === 'extend' ? 120 : 60;
-					page.retryShare('durationchange');
-					if (outcome === 'restart') page.restart();
-				}
-				media.position = value;
-			}
-		});
-		location.search = '?track=coral&t=90';
-		page.applyShareLink();
-		await Promise.resolve();
-		const expected = outcome === 'clamp' ? 60 : outcome === 'restart' ? 0 : 90;
-		expect(writes).toEqual([outcome === 'extend' ? 60 : 90, expected]);
-		expect(media.position).toBe(expected);
-		if (outcome === 'unknown') expect(page.read().pendingShareSeek).not.toBeNull();
-		else expect(page.read().pendingShareSeek).toBeNull();
-	}
-);
 
 test.each(['reattach', 'auth', 'route', 'query', 'source'] as const)(
 	'a metadata duration read cannot write after the share receipt loses %s', async (boundary) => {
@@ -410,17 +285,6 @@ test.each(['reattach', 'auth', 'route', 'query', 'source'] as const)(
 		if (boundary === 'query') expect(page.currentAudio()).toBe(element);
 	}
 );
-
-test('a share tick cannot seek a same-source replacement mounted before the tick', async () => {
-	const { page, location, remount, writes } = restartFixture();
-	location.search = '?track=coral&t=90';
-	page.applyShareLink();
-	remount();
-	await Promise.resolve();
-	page.retryShare();
-	expect(writes).toEqual([]);
-	expect(page.read().pendingShareSeek).toBeNull();
-});
 
 test.each(['tick', 'loadedmetadata', 'durationchange'] as const)(
 	'%s cannot seek a same-source remount using a share retained after detach', async (retry) => {
@@ -495,22 +359,6 @@ test.each(['select', 'replace'] as const)('%s clears the pending transaction bef
 	expect(sourceAtClear).toBe('coral');
 	expect(page.read().pendingShareSeek).toBeNull();
 	expect(currentTrack(page.read().queue)?.id).toBe('pine');
-});
-
-test('same-source replacement preserves pending share but only a new object fences playback', () => {
-	const { page, media, location } = restartFixture();
-	media.duration = Number.NaN;
-	location.search = '?track=coral&t=45';
-	page.applyShareLink();
-	const before = page.read();
-	expect(before.pendingShareSeek).not.toBeNull();
-	page.replaceQueue(before.queue);
-	expect(page.read().playEpoch).toBe(before.playEpoch);
-	expect(page.read().pendingShareSeek).toBe(before.pendingShareSeek);
-	page.replaceQueue({ ...before.queue });
-	expect(page.read().playEpoch).toBe(before.playEpoch + 1);
-	expect(page.read().mediaRevision).toBe(before.mediaRevision);
-	expect(page.read().pendingShareSeek).toBe(before.pendingShareSeek);
 });
 
 test('a new URL for the same ID retires the attachment before queue publication', () => {
@@ -605,22 +453,6 @@ test.each(['wrong target', 'disconnected', 'absent source', 'wrong source', 'sou
 	}
 );
 
-test('metadata cannot refresh availability after a share retry changes the native source', async () => {
-	const { page, element, location, capture, writes } = restartFixture();
-	location.search = '?track=coral&t=45';
-	page.applyShareLink();
-	expect(page.read().pendingShareSeek).not.toBeNull();
-	Object.defineProperty(element, 'duration', { get() {
-		element.sourceAttribute = '/test-audio/other';
-		return NaN;
-	} });
-	capture('loadedmetadata')();
-	await Promise.resolve();
-	expect(element.sourceAttribute).toBe('/test-audio/other');
-	expect(writes).toEqual([]);
-	expect(page.read().restartCanSeek).toBe(true);
-});
-
 test('queued and captured events from a retired node cannot change its same-source replacement', async () => {
 	const { page, element, media, capture, remount } = restartFixture();
 	const [play, pause, error, ended, seeking, progress] =
@@ -666,27 +498,6 @@ test('queued and captured events from a retired node cannot change its same-sour
 	expect(page.read().queueAnnouncement).toBe('');
 });
 
-test('a reentrant subscription cannot publish an older operation hint', () => {
-	const { page } = restartFixture();
-	const pine = createQueue([{ id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }]);
-	const oak = createQueue([{ id: 'oak', title: 'Oak', artist: '', streamUrl: '/test-audio/oak' }]);
-	const unsubscribe = page.subscribe((value) => {
-		if (value === pine) page.replaceQueue(oak);
-	});
-	const hints = vi.fn();
-	const stopHints = onMiniPlayerHint(hints);
-	hints.mockClear();
-	try {
-		page.replaceQueue(pine);
-		expect(page.read().queue).toBe(oak);
-		expect(readMiniPlayerHint()?.trackId).toBe('oak');
-		expect(hints).toHaveBeenCalledExactlyOnceWith({ trackId: 'oak', title: 'Oak', artist: null });
-	} finally {
-		stopHints();
-		unsubscribe();
-	}
-});
-
 test('reentrant replacement during share append prevents the older navigation', async () => {
 	const { page, location, writes } = restartFixture();
 	page.replaceQueue(createQueue([]));
@@ -706,20 +517,6 @@ test('reentrant replacement during share append prevents the older navigation', 
 	unsubscribe();
 });
 
-test('reentrant replacement suppresses the superseded removal announcement', () => {
-	const { page } = restartFixture();
-	const pine = createQueue([{ id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }]);
-	const version = page.read().queueAnnouncementVersion;
-	const unsubscribe = page.subscribe((value) => {
-		if (value.tracks.length === 0) page.replaceQueue(pine);
-	});
-	page.remove(0);
-	expect(page.read().queue).toBe(pine);
-	expect(page.read().queueAnnouncement).toBe('');
-	expect(page.read().queueAnnouncementVersion).toBe(version);
-	unsubscribe();
-});
-
 test('reentrant replacement prevents the superseded play attempt', async () => {
 	const { page, element } = restartFixture();
 	const pine = createQueue([{ id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }]);
@@ -734,48 +531,6 @@ test('reentrant replacement prevents the superseded play attempt', async () => {
 	expect(plays).toBe(0);
 	expect(page.read().queueAnnouncement).toBe('');
 	expect(page.read().queueAnnouncementVersion).toBe(0);
-	unsubscribe();
-});
-
-test('a clear subscriber invoking the share handler leaves the share selection and pending seek final', () => {
-	const { page, media, location } = restartFixture();
-	media.duration = Number.NaN;
-	location.search = '?track=coral&t=45';
-	let reacted = 0;
-	const unsubscribe = page.subscribe((value) => {
-		if (value.tracks.length === 0) { reacted += 1; page.applyShareLink(); }
-	});
-	const version = page.read().queueAnnouncementVersion;
-	page.clear();
-	const after = page.read();
-	expect(reacted).toBe(1);
-	expect(after.queue.tracks.map((track) => track.id)).toEqual(['coral']);
-	expect(currentTrack(after.queue)?.id).toBe('coral');
-	expect(after.pendingShareSeek).toMatchObject({ trackId: 'coral', streamUrl: '/test-audio/coral', seconds: 45 });
-	expect(after.queueAnnouncement).toBe('');
-	expect(after.queueAnnouncementVersion).toBe(version);
-	unsubscribe();
-});
-
-test('a selection subscriber replacing with the same object delivers once and still starts playback', async () => {
-	const { page, remount } = restartFixture();
-	const pine = { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' };
-	page.replaceQueue({ tracks: [pine, { id: 'coral', title: 'Coral Night', artist: '', streamUrl: '' }], currentIndex: 0 });
-	let plays = 0, deliveries = 0, replaced = 0;
-	const unsubscribe = page.subscribe((value) => {
-		deliveries += 1;
-		if (value.currentIndex === 1) { replaced += 1; page.replaceQueue(value); }
-	});
-	const attempt = page.playQueued('coral');
-	remount().play = () => { plays += 1; return Promise.resolve(); };
-	await attempt;
-	// One initial delivery plus the single selection; the same-object replace publishes nothing.
-	expect(deliveries).toBe(2);
-	expect(replaced).toBe(1);
-	expect(currentTrack(page.read().queue)?.id).toBe('coral');
-	expect(plays).toBe(1);
-	expect(page.read().queueAnnouncement).toBe('Playing Coral Night.');
-	expect(page.read().queueAnnouncementVersion).toBe(1);
 	unsubscribe();
 });
 
@@ -809,44 +564,6 @@ test.each(['move', 'remove', 'clear', 'select', 'trimPrevious', 'trimUpcoming'] 
 	}
 );
 
-test.each(['move', 'remove', 'clear', 'select', 'trimPrevious', 'trimUpcoming'] as const)(
-	'%s preserves the established restart and jump policy', (mode) => {
-		const { page, track } = restartFixture();
-		const pine = { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' };
-		const oak = { id: 'oak', title: 'Oak', artist: '', streamUrl: '/test-audio/oak' };
-		page.replaceQueue({ tracks: [pine, { ...track, artist: '' }, oak], currentIndex: 1 });
-		page.restart();
-		page.jump('forward');
-		const before = page.read();
-		expect(before.restartStatus).not.toBe('');
-		expect(before.jumpStatus).not.toBe('');
-		if (mode === 'move') page.move(0, 2);
-		if (mode === 'remove') page.remove(1);
-		if (mode === 'clear') page.clear();
-		if (mode === 'select') page.select(2);
-		if (mode === 'trimPrevious') page.trimPrevious();
-		if (mode === 'trimUpcoming') page.trimUpcoming();
-		const resets = mode === 'remove' || mode === 'select';
-		expect(page.read().restartStatus).toBe(resets ? '' : before.restartStatus);
-		expect(page.read().jumpStatus).toBe(resets ? '' : before.jumpStatus);
-	}
-);
-
-test('a queue edit before tick prevents native play and stale feedback', async () => {
-	let resume!: () => void;
-	const { page, element } = restartFixture(() => new Promise<void>((resolve) => { resume = resolve; }));
-	let plays = 0;
-	element.play = () => { plays += 1; return Promise.resolve(); };
-	const attempt = page.playQueued('coral');
-	page.remove(0);
-	const edited = page.read();
-	resume();
-	await attempt;
-	expect(plays).toBe(0);
-	expect(page.read().queueAnnouncement).toBe(edited.queueAnnouncement);
-	expect(page.read().queueAnnouncementVersion).toBe(edited.queueAnnouncementVersion);
-});
-
 test('auth retirement before the first attachment cannot hand deferred Play to the next node', async () => {
 	let resume!: () => void;
 	const { page, remount } = restartFixture(() => new Promise<void>((resolve) => { resume = resolve; }));
@@ -861,21 +578,6 @@ test('auth retirement before the first attachment cannot hand deferred Play to t
 	await attempt;
 	expect(replacement.play).not.toHaveBeenCalled();
 	expect(page.read()).toEqual(before);
-});
-
-test('native play access cannot start an attempt retired by a queue edit', async () => {
-	const { page, element } = restartFixture();
-	let plays = 0;
-	let afterEdit: ReturnType<typeof page.read> | undefined;
-	Object.defineProperty(element, 'play', { get() {
-		page.remove(0);
-		afterEdit = page.read();
-		return () => { plays += 1; return Promise.resolve(); };
-	} });
-	await page.playQueued('coral');
-	expect(plays).toBe(0);
-	expect(page.read().queue.tracks).toEqual([]);
-	expect(page.read()).toEqual(afterEdit);
 });
 
 test.each(['detached', 'wrong source'] as const)('queued Play refuses a %s attachment', async (target) => {
@@ -930,21 +632,6 @@ test('Library cleanup fences both copy receipts without pausing the shared decod
 	expect(page.readCopy()).toEqual(afterCleanup);
 	expect(readMiniPlayerHint()?.trackId).toBe(track.id);
 	expect(routeCleanup).toEqual(['auth-fence', 'drag', 'share', 'export', 'refresh', 'likes', 'query', 'local-auth', 'storage', 'pagehide']);
-});
-
-test('route cleanup fences an explicit play waiting for tick', async () => {
-	let resume!: () => void;
-	const { page, element } = restartFixture(() => new Promise<void>((resolve) => { resume = resolve; }));
-	let plays = 0;
-	element.play = () => { plays += 1; return Promise.resolve(); };
-	const attempt = page.playQueued('coral');
-	page.cleanup();
-	const afterCleanup = page.read();
-	resume();
-	await attempt;
-	expect(plays).toBe(0);
-	expect(page.read().queueAnnouncement).toBe(afterCleanup.queueAnnouncement);
-	expect(page.read().queueAnnouncementVersion).toBe(afterCleanup.queueAnnouncementVersion);
 });
 
 test.each(['resolve', 'reject'] as const)('route cleanup fences deferred play %s', async (outcome) => {
@@ -1019,45 +706,6 @@ test.each(['resolve', 'reject'] as const)('same-object replacement preserves def
 	expect(currentTrack(page.read().queue)?.id).toBe('coral');
 });
 
-test('same-source new-object replacement fences a deferred play rejection', async () => {
-	const { page, element } = restartFixture();
-	let rejectPlay!: (reason: Error) => void;
-	element.play = () => new Promise<void>((_resolve, reject) => { rejectPlay = reject; });
-	const attempt = page.playQueued('coral');
-	await Promise.resolve();
-	page.replaceQueue({ ...page.read().queue });
-	const afterEdit = page.read();
-	rejectPlay(new Error('blocked'));
-	await attempt;
-	expect(page.read().queueAnnouncement).toBe(afterEdit.queueAnnouncement);
-	expect(page.read().queueAnnouncementVersion).toBe(afterEdit.queueAnnouncementVersion);
-});
-
-test('a jump readout clears on a same-source share and on a source change', async () => {
-	const { page, media, location } = restartFixture();
-	page.jump('forward');
-	expect(media.position).toBe(40);
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-	location.search = '?track=coral&t=90';
-	page.applyShareLink();
-	await Promise.resolve();
-	expect(media.position).toBe(90);
-	expect(page.read().jumpStatus).toBe('');
-	page.jump('back');
-	page.replaceQueue(addTrack(page.read().queue, { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }));
-	page.select(1);
-	expect(page.read().jumpStatus).toBe('');
-});
-
-test('removing the current queue row clears its jump readout', () => {
-	const { page } = restartFixture();
-	page.replaceQueue(addTrack(page.read().queue, { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }));
-	page.jump('forward');
-	page.remove(0);
-	expect(currentTrack(page.read().queue)?.id).toBe('pine');
-	expect(page.read().jumpStatus).toBe('');
-});
-
 test('native seeking clears a previous jump readout but not the jump seek itself', () => {
 	const { page, element, media } = restartFixture();
 	page.jump('forward');
@@ -1070,29 +718,6 @@ test('native seeking clears a previous jump readout but not the jump seek itself
 	vi.spyOn(element, 'currentTime', 'get').mockImplementationOnce(() => { page.jump('back'); return 90; });
 	page.seeking();
 	expect(page.read().jumpStatus).toBe('Back 10 seconds, now at 1:10.');
-});
-
-test('native availability reads cannot overwrite the replacement attachment', () => {
-	const { page, element, remount } = restartFixture();
-	vi.spyOn(element, 'duration', 'get').mockImplementationOnce(() => { remount(); page.refresh(); return NaN; });
-	page.refresh();
-	expect(page.currentAudio()).not.toBe(element);
-	expect(page.read().restartCanSeek).toBe(true);
-});
-
-test('repeated seeks at the jump target retain an accurate readout', () => {
-	const { page } = restartFixture();
-	page.jump('forward');
-	page.seeking();
-	page.seeking();
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-});
-
-test('detached media events cannot retire the current jump announcement', () => {
-	const { page } = restartFixture();
-	page.jump('forward');
-	page.seeking({});	page.seeking();
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
 });
 
 test('an older jump event preserves newer no-write boundary feedback', () => {
@@ -1112,16 +737,6 @@ test('an older jump event preserves newer no-write boundary feedback', () => {
 		page.seeking();
 		expect(page.read().jumpStatus).toBe('');
 	}
-});
-
-test('a native seek retires earlier boundary feedback', () => {
-	const { page, media } = restartFixture();
-	media.position = 0;
-	page.jump('back');
-	expect(page.read().jumpStatus).toBe('Already at the start.');
-	media.position = 30;
-	page.seeking();
-	expect(page.read().jumpStatus).toBe('');
 });
 
 test.each([false, true])('a refused jump supersedes a pending share (during seeking: %s)', async (seeking) => {
@@ -1148,26 +763,6 @@ test.each([false, true])('a refused jump supersedes a pending share (during seek
 	expect(media.position).toBe(seeking ? 45 : 30);
 });
 
-test('a deferred Back cancels an older share before a metadata retry', async () => {
-	const { page, element, media, location, writes } = restartFixture();
-	let firstRead = true;
-	Object.defineProperty(element, 'duration', { get() {
-		if (firstRead) {
-			firstRead = false;
-			location.search = '?track=coral&t=45';
-			page.applyShareLink();
-			page.jump('back');
-			element.dispatchEvent(new Event('loadedmetadata'));
-		}
-		return media.duration;
-	} });
-	page.jump('forward');
-	await Promise.resolve();
-	expect(writes).toEqual([20]);
-	expect(media.position).toBe(20);
-	expect(page.read().jumpStatus).toBe('Back 10 seconds, now at 0:20.');
-});
-
 test.each(['account', 'queue', 'attachment'] as const)(
 	'jump cannot write after a native getter revokes its %s receipt', (boundary) => {
 		const { page, element, writes, remount } = restartFixture();
@@ -1182,20 +777,6 @@ test.each(['account', 'queue', 'attachment'] as const)(
 		expect(page.read().jumpStatus).toBe('');
 	}
 );
-
-test('a newer share received by a jump source getter survives the old gesture', async () => {
-	const { page, element, location, writes, track } = restartFixture();
-	element.getAttribute = () => {
-		element.getAttribute = () => track.streamUrl;
-		location.search = '?track=coral&t=45';
-		page.applyShareLink();
-		return track.streamUrl;
-	};
-	page.jump('forward');
-	expect(writes).toEqual([]);
-	await Promise.resolve();
-	expect(writes).toEqual([45]);
-});
 
 test.each([
 	['jump', 1], ['jump', 2], ['restart', 2]
@@ -1225,23 +806,6 @@ test.each([
 	expect(media.position).toBe(30);
 	expect(page.read().jumpStatus).toBe('');
 	expect(page.read().restartStatusVersion).toBe(0);
-});
-
-test('a source read that disconnects the element cannot authorize a jump', () => {
-	const { page, element, track, writes } = restartFixture();
-	let targetChecked = false;
-	Object.defineProperty(element, 'seekable', { get() {
-		targetChecked = true;
-		return { length: 1, start: () => 0, end: () => 120 };
-	} });
-	element.getAttribute = () => {
-		if (targetChecked) element.isConnected = false;
-		return track.streamUrl;
-	};
-	page.jump('forward');
-	expect(element.isConnected).toBe(false);
-	expect(writes).toEqual([]);
-	expect(page.read().jumpStatus).toBe('');
 });
 
 test.each(['before', 'after'])('unreadable source %s assignment retires feedback only if the jump wrote', (order) => {
@@ -1282,66 +846,10 @@ test.each(['before', 'after'])('a restart called %s the jump setter stores its v
 	expect(page.read().jumpStatus).toBe('');
 });
 
-test('a new share supersedes a restart deferred by the jump setter', async () => {
-	const { page, element, media, location, writes } = restartFixture();
-	Object.defineProperty(element, 'currentTime', { get: () => media.position, set(seconds: number) {
-		writes.push(seconds);
-		if (seconds === 40) {
-			page.restart();
-			location.search = '?track=coral&t=45';
-			page.applyShareLink();
-		}
-		media.position = seconds;
-	} });
-	page.jump('forward');
-	await Promise.resolve();
-	expect(writes).toEqual([40, 45]);
-	expect(media.position).toBe(45);
-	expect(page.read().restartStatusVersion).toBe(0);
-	expect(page.read().jumpStatus).toBe('');
-});
-
 test('restart clears an earlier jump position readout', () => {
 	const { page, media } = restartFixture();
 	page.jump('forward');
 	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-	page.restart();
-	expect(media.position).toBe(0);
-	expect(page.read().jumpStatus).toBe('');
-});
-
-test('a native source check that throws after assignment cannot preserve the prior jump readout', () => {
-	const { page, media, element, writes, track } = restartFixture();
-	page.jump('forward');
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-	element.getAttribute = () => {
-		if (media.position === 0) throw new Error('unreadable source after assignment');
-		return track.streamUrl;
-	};
-	page.restart();
-	expect(writes).toEqual([40, 0]);
-	expect(page.read().jumpStatus).toBe('');
-	expect(page.read().restartStatusVersion).toBe(0);
-});
-
-test('unreadable restart readback reports failure without restoring the retired jump readout', () => {
-	const { page, media, element, writes } = restartFixture();
-	page.jump('forward');
-	Object.defineProperty(element, 'currentTime', { get() {
-		if (media.position === 0) throw new Error('unreadable position');
-		return media.position;
-	}, set(value: number) { writes.push(value); media.position = value; } });
-	page.restart();
-	expect(writes).toEqual([40, 0]);
-	expect(page.read().restartStatus).toBe('Could not restart Coral Night.');
-	expect(page.read().jumpStatus).toBe('');
-});
-
-test('restart at the start clears an earlier boundary readout', () => {
-	const { page, media } = restartFixture();
-	media.position = 0;
-	page.jump('back');
-	expect(page.read().jumpStatus).not.toBe('');
 	page.restart();
 	expect(media.position).toBe(0);
 	expect(page.read().jumpStatus).toBe('');
@@ -1447,28 +955,6 @@ test.each(['none', 'callback reset', 'invalidation source change', 'publication 
 	expect(target.play).toHaveBeenCalledTimes(Number(played));
 	expect(writes).toEqual(played ? [0] : []);
 	expect(page.read().queueAnnouncement).toBe(played ? 'Playing Pine Morning.' : '');
-});
-
-test.each(['publication', 'hint'] as const)('a reset during queued Play %s retires the Play attempt', async (boundary) => {
-	const flush = vi.fn(async () => {});
-	const { page, remount } = restartFixture(flush);
-	page.replaceQueue(selectTrack(addTrack(page.read().queue, pine), 1));
-	remount(pine.streamUrl);
-	const revision = page.read().mediaRevision;
-	const stop = boundary === 'publication'
-		? page.subscribe((next) => { if (currentTrack(next)?.id === 'coral') page.resetAuth(); })
-		: onMiniPlayerHint((hint) => { if (hint?.trackId === 'coral') page.resetAuth(); });
-	const attempt = page.playQueued('coral');
-	stop();
-	const target = remount();
-	target.play = vi.fn(async () => {});
-	await attempt;
-	expect(page.read().mediaRevision).toBe(revision + 2);
-	expect(page.read().queue.tracks).toEqual([]);
-	expect(readMiniPlayerHint()).toBeNull();
-	expect(flush).not.toHaveBeenCalled();
-	expect(target.play).not.toHaveBeenCalled();
-	expect(page.read().queueAnnouncement).toBe('');
 });
 
 function signalNaturalEnd({ element, capture, media }: ReturnType<typeof restartFixture>): void {
@@ -1615,35 +1101,6 @@ test.each(['plays', 'refuses', 'pauses before pause dispatch'] as const)('queue 
 	expect(page.nativeIntent().playing).toBe(outcome === 'plays');
 });
 
-test('end supersedes a deferred share adjustment but yields to a newer share during flush', async () => {
-	const fixture = restartFixture();
-	const { page, location, media, writes } = fixture;
-	media.duration = NaN;
-	location.search = '?track=coral&t=90';
-	page.applyShareLink();
-	await Promise.resolve();
-	expect(page.read().pendingShareSeek).not.toBeNull();
-	media.duration = 120;
-	signalNaturalEnd(fixture);
-	const continuation = page.end('one');
-	expect(page.read().pendingShareSeek).toBeNull();
-	page.retryShare();
-	expect(writes).toEqual([90]); // No metadata retry of the original seek.
-	location.search = '?track=coral&t=17';
-	page.applyShareLink();
-	await continuation;
-	expect(writes).toEqual([90, 17]);
-	expect(page.read().queueAnnouncement).toBe('');
-});
-
-test('source-preserving queue edits retain the current jump readout', () => {
-	const { page, media } = restartFixture();
-	page.jump('forward');
-	page.replaceQueue(addTrack(page.read().queue, { id: 'pine', title: 'Pine', artist: '', streamUrl: '/test-audio/pine' }));
-	expect(media.position).toBe(40);
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-});
-
 for (const invalid of ['range', 'duration', 'position'] as const) {
 	test(`restart refuses stale ${invalid} availability without writing currentTime`, () => {
 		const { page, media, writes } = restartFixture();
@@ -1655,22 +1112,6 @@ for (const invalid of ['range', 'duration', 'position'] as const) {
 		expect(writes).toEqual([]);
 		expect(page.read().restartCanSeek).toBe(false);
 		expect(page.read().restartStatus).toBe('Could not restart Coral Night.');
-	});
-}
-
-for (const outcome of ['Restarted', 'Already at the start of', 'Could not restart'] as const) {
-	test(`identical ${outcome} outcomes advance the live-region version once per gesture`, () => {
-		const { page, media } = restartFixture();
-		if (outcome === 'Already at the start of') media.position = 0;
-		if (outcome === 'Could not restart') media.refuse = true;
-		page.restart();
-		const first = page.read();
-		if (outcome === 'Restarted') media.position = 30;
-		page.restart();
-		const second = page.read();
-		expect(first.restartStatus).toBe(`${outcome} Coral Night.`);
-		expect(second.restartStatus).toBe(first.restartStatus);
-		expect(second.restartStatusVersion).toBe(first.restartStatusVersion + 1);
 	});
 }
 

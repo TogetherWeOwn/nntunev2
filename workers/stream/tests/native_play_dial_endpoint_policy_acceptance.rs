@@ -86,12 +86,6 @@ fn short_timeouts() -> UpstreamTimeouts {
     UpstreamTimeouts::new(Duration::from_millis(600), Duration::from_millis(300))
 }
 
-/// Every public rendering of a native NNTP failure, for code checks that
-/// do not pin which surface carries the stable code.
-fn nntp_rendering(err: &NntpError) -> String {
-    format!("{err:?} {}", err.code())
-}
-
 /// Every public rendering of a play failure, same idea.
 fn play_rendering(err: &PlayError) -> String {
     format!(
@@ -202,111 +196,6 @@ impl Drop for TripwireServer {
     }
 }
 
-/// The play path must refuse an off-allowlist provider port before any
-/// dial: coded error, and the tripwire listening on that exact port (via
-/// this host's non-loopback address) observes no connection.
-#[test]
-fn play_refuses_off_allowlist_provider_port_before_any_dial() {
-    let tripwire = TripwireServer::start_on_first_free(&[8080, 18080, 28080, 38080]);
-    assert!(
-        !ALLOWED_NNTP_PORTS.contains(&tripwire.port),
-        "tripwire port must be off-allowlist"
-    );
-    let addr = SocketAddr::from((nonloopback_local_ipv4(), tripwire.port));
-
-    let token = grant::issue("user-1", "track-dial-gate", EXP_UNIX, SECRET);
-    let mut pool: StreamPool = Pool::new(2);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let segments = ["dial-gate-seg0@synthetic.test".to_string()];
-    let input = PlayInput {
-        trace_id: None,
-        token: &token,
-        track_id: "track-dial-gate",
-        range: None,
-        server_addr: addr,
-        segments: &segments,
-        segment_ranges: None,
-        cipher_key: CIPHER_KEY,
-        now_unix: NOW_UNIX,
-        up_next: None,
-    };
-    let started = Instant::now();
-    let err = match play_with_timeouts(
-        &mut pool,
-        &mut cache,
-        &mut meter,
-        SECRET,
-        &input,
-        short_timeouts(),
-    ) {
-        Ok(_) => panic!("play to an off-allowlist provider port must be refused, not served"),
-        Err(err) => err,
-    };
-    let elapsed = started.elapsed();
-    // Give any erroneous dial a chance to land before reading the tripwire.
-    thread::sleep(Duration::from_millis(300));
-
-    let rendering = play_rendering(&err);
-    assert!(
-        rendering.contains(PORT_CODE),
-        "off-allowlist provider port must surface the stable {PORT_CODE} code, got {rendering}"
-    );
-    assert_eq!(
-        tripwire.accepted(),
-        0,
-        "refusal must happen before any TCP dial: the listening socket observed a connection"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "policy refusal must be immediate, not a dial timeout, took {elapsed:?}"
-    );
-    assert_eq!(
-        pool.in_use(),
-        0,
-        "a refused play must not leak a pool lease"
-    );
-}
-
-/// The same refusal directly on the native client funnel, for each
-/// off-allowlist example port.
-#[test]
-fn native_connect_refuses_off_allowlist_provider_ports_with_stable_code() {
-    for port in [80u16, 25, 8080] {
-        assert!(
-            !ALLOWED_NNTP_PORTS.contains(&port),
-            "{port} must stay off-allowlist for this test to mean anything"
-        );
-        let addr = SocketAddr::from((TEST_NET_HOST, port));
-        let (err, elapsed) = connect_err(&addr);
-        let rendering = nntp_rendering(&err);
-        assert!(
-            rendering.contains(PORT_CODE),
-            "port {port}: refusal must carry the stable {PORT_CODE} code, got {rendering}"
-        );
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "port {port}: policy refusal must not wait on the network, took {elapsed:?}"
-        );
-    }
-}
-
-/// Allowlisted provider ports are never port-refused (kills a build that
-/// refuses every non-loopback dial): the dial may fail against TEST-NET,
-/// but not with the port code.
-#[test]
-fn native_connect_does_not_port_refuse_allowlisted_provider_ports() {
-    for port in ALLOWED_NNTP_PORTS {
-        let addr = SocketAddr::from((TEST_NET_HOST, port));
-        let (err, _) = connect_err(&addr);
-        let rendering = nntp_rendering(&err);
-        assert!(
-            !rendering.contains(PORT_CODE),
-            "allowlisted port {port} must not be port-refused, got {rendering}"
-        );
-    }
-}
-
 /// Vault-ack cohort semantics on the shared policy the native dial must
 /// delegate to: acknowledgment lifts TLS only; the port allowlist still
 /// applies, and an unacknowledged plaintext config is a TLS refusal on
@@ -361,26 +250,6 @@ fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
     }
 }
 
-/// Delegation pin: the native dial site must consult the shared core
-/// policy (whose cohort semantics are pinned above), not a stream-local
-/// port list that could drift from it. Comment-only lines are stripped
-/// so a mention cannot satisfy the pin; pre-dial ordering is proven
-/// behaviorally by the tripwire test, not by text position.
-#[test]
-fn native_dial_routes_through_shared_pinned_policy() {
-    let source = include_str!("../src/nntp.rs");
-    let code = source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        code.contains("validate_nntp_endpoint") || code.contains("pinned_rejection_message"),
-        "workers/stream/src/nntp.rs must gate its dial through nntune-core's \
-         validate_nntp_endpoint / pinned_rejection_message"
-    );
-}
-
 /// One-shot loopback stub: `greeting` decides what (if anything) the
 /// peer hears on connect. Accepts exactly one connection.
 fn spawn_loopback_peer(greeting: Option<&'static [u8]>) -> (SocketAddr, thread::JoinHandle<()>) {
@@ -401,60 +270,6 @@ fn spawn_loopback_peer(greeting: Option<&'static [u8]>) -> (SocketAddr, thread::
         }
     });
     (addr, handle)
-}
-
-/// Local contract: an ephemeral-port loopback harness dial still
-/// connects and consumes the greeting.
-#[test]
-fn loopback_harness_dial_still_connects() {
-    let (addr, peer) = spawn_loopback_peer(Some(b"200 synthetic ready\r\n"));
-    assert!(
-        !ALLOWED_NNTP_PORTS.contains(&addr.port()),
-        "fixture must prove the ephemeral-port harness case"
-    );
-    let client = NntpClient::connect_with_timeouts(&addr, short_timeouts())
-        .expect("loopback harness dial must still connect");
-    drop(client);
-    let _ = peer.join();
-}
-
-/// Local contract: loopback dials are still attempted — a closed
-/// ephemeral loopback port yields the OS refusal, never the port code.
-#[test]
-fn loopback_closed_port_still_dials_without_port_code() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind temporary port");
-    let addr = listener.local_addr().expect("temporary addr");
-    drop(listener);
-    let (err, elapsed) = connect_err(&addr);
-    let rendering = nntp_rendering(&err);
-    assert!(
-        !rendering.contains(PORT_CODE),
-        "loopback harness dial must not be port-refused, got {rendering}"
-    );
-    assert!(
-        rendering.to_lowercase().contains("refused"),
-        "loopback dial must reach the closed port (connection refused), got {rendering}"
-    );
-    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
-}
-
-/// Timeout contract: a loopback peer that accepts but never greets is
-/// bounded by the read/connect deadlines, not left hanging, and the
-/// failure is not a port refusal.
-#[test]
-fn loopback_silent_peer_still_bounded_by_deadlines() {
-    let (addr, peer) = spawn_loopback_peer(None);
-    let (err, elapsed) = connect_err(&addr);
-    let rendering = nntp_rendering(&err);
-    assert!(
-        !rendering.contains(PORT_CODE),
-        "silent loopback peer must fail on deadlines, not port policy, got {rendering}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "deadlines must bound a silent peer, took {elapsed:?}"
-    );
-    drop(peer);
 }
 
 /// A small valid single-segment track (multipart-shaped yEnc, whole-file

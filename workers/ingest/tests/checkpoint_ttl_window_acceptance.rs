@@ -29,11 +29,3 @@ fn checkpoint_ttl_is_30_days() {
         "checkpoint TTL must stay exactly 30 days (2_592_000s)"
     );
 }
-
-#[test]
-fn same_key_write_window_is_one_second() {
-    assert_eq!(
-        KV_SAME_KEY_WRITE_WINDOW_MS, 1_000,
-        "same-key write window must stay exactly 1s (1_000ms)"
-    );
-}

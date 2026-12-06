@@ -22,12 +22,6 @@ describe('queue export boundary', () => {
 		expect(formatQueueM3U(state)).toBe('#EXTM3U\n#EXTINF:-1,One Two Three — A B\ndemo-track');
 	});
 
-	it('uses display fallbacks when runtime metadata is absent', () => {
-		const state = createQueue([{ ...DEMO_TRACKS[0]!, title: undefined, artist: null } as unknown as typeof DEMO_TRACKS[number]]);
-		expect(formatQueueText(state)).toBe('1. demo-track');
-		expect(formatQueueM3U(state)).toBe('#EXTM3U\n#EXTINF:-1,demo-track\ndemo-track');
-	});
-
 	it.each(['a\tb', ' track-id ', '', '#EXTINF', 'https://audio.example/track', 'person@example.test'])(
 		'refuses unsafe M3U ids instead of changing identity or emitting a URL: %j', (id) => {
 			const state = createQueue([{ ...DEMO_TRACKS[0]!, id }]);

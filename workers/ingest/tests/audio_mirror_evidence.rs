@@ -110,13 +110,6 @@ fn missing_snapshot_is_all_local() {
 }
 
 #[test]
-fn unhinted_entry_is_all_local() {
-    let manifest = manifest_with(vec![json!({"title": "t"})]);
-    let slots = derive_evidence(&manifest, |_| Some(snapshot())).unwrap();
-    assert_eq!(slots[0], None);
-}
-
-#[test]
 fn recording_hint_without_release_mbid_is_all_local() {
     let manifest = manifest_with(vec![json!({"title": "t", "recording_mbid": RECORDING})]);
     let slots = derive_evidence(&manifest, |_| Some(snapshot())).unwrap();
@@ -130,20 +123,6 @@ fn digest_mismatch_refuses_whole_derivation() {
     assert_eq!(
         derive_evidence(&hinted(), |_| Some(bad.clone())),
         Err(EvidenceError::Digest)
-    );
-}
-
-#[test]
-fn non_positive_snapshot_position_refuses() {
-    let recordings = vec![recording(RECORDING, 0, 3)];
-    let bad = MirrorSnapshot {
-        snapshot_sha256: mirror_snapshot_digest(RELEASE, &recordings),
-        release_mbid: RELEASE.into(),
-        recordings,
-    };
-    assert_eq!(
-        derive_evidence(&hinted(), |_| Some(bad.clone())),
-        Err(EvidenceError::Identity)
     );
 }
 

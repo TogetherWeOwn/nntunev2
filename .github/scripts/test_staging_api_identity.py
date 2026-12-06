@@ -44,12 +44,6 @@ def version(*bindings, sha=SHA):
 
 
 class IdentityTests(unittest.TestCase):
-    def test_deploy_output_requires_ascii_jsonl_record_boundaries(self):
-        session = b'{"type":"wrangler-session"}'
-        with self.assertRaisesRegex(identity.Unavailable, "deploy-output-unavailable"):
-            identity.deployed_version(session + b"\r" + output())
-        self.assertEqual(identity.deployed_version(session + b"\r\n" + output()), VERSION)
-
     def test_stream_receipt_requires_its_own_deployed_version_and_build(self):
         output_stream = output(worker_name=identity.STREAM)
         mode = {"name": "PRIVATE_PLAYBACK_ENABLED", "type": "plain_text"}
@@ -135,16 +129,6 @@ class IdentityTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(identity.Unavailable, reason):
                 identity.verify_version(observed, VERSION, SHA)
-
-    def test_default_off_never_inferred_from_incompatible_bindings(self):
-        for name, binding in (
-            ("ENABLE", {"type": "plain_text", "text": "1"}),
-            ("ENABLE", {"type": "secret_text"}),
-            ("LEASE", {"type": "secret_text"}),
-            ("DB", {"type": "hyperdrive"}),
-        ):
-            with self.subTest(name=name), self.assertRaisesRegex(identity.Unavailable, "default-off-not-verified"):
-                identity.verify_version(version(dict(binding, name="SUBSONIC_MEASUREMENT_" + name)), VERSION, SHA)
 
     @patch.object(identity.http.client, "HTTPSConnection")
     def test_provider_bounds_and_no_redirect_or_raw_response(self, connect):

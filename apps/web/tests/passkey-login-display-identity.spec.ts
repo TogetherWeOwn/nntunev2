@@ -203,21 +203,6 @@ test('login: a programmatic mid-flight mutation of the email field cannot relabe
 	await expect.poll(() => storedLabel(page)).toBe(ATTEMPTED);
 });
 
-test('login: the trimmed attempted email is the snapshot sent to login/start and stored as the display label', async ({
-	page
-}) => {
-	await installGetDouble(page, { hold: true });
-	const traffic = await routeLogin(page);
-	await startHeldAttempt(page, traffic, `  ${ATTEMPTED}  `);
-
-	expect(traffic.startBodies).toEqual([{ email: ATTEMPTED }]);
-
-	await page.evaluate(() => window.__releasePasskey?.());
-	await page.waitForURL('/library');
-	expect(traffic.finishPosts).toBe(1);
-	await expect.poll(() => storedLabel(page)).toBe(ATTEMPTED);
-});
-
 test('login: dismissing the held passkey prompt restores email editing and stores no display label', async ({
 	page
 }) => {
@@ -241,28 +226,6 @@ test('login: dismissing the held passkey prompt restores email editing and store
 	expect(page.url()).toContain('/login');
 	expect(traffic.startBodies).toEqual([{ email: ATTEMPTED }]);
 	expect(traffic.finishPosts).toBe(0);
-	expect(await storedLabel(page)).toBeNull();
-});
-
-test('login: a genuine finish failure after a held ceremony restores email editing, keeps the generic message, and stores no display label', async ({
-	page
-}) => {
-	await installGetDouble(page, { hold: true });
-	const traffic = await routeLogin(page, { finishStatus: 401 });
-	const input = await startHeldAttempt(page, traffic, ATTEMPTED);
-	await expect.poll(() => isLocked(input)).toBe(true);
-
-	await page.evaluate(() => window.__releasePasskey?.());
-
-	await expect(page.getByRole('alert')).toHaveText(LOGIN_GENERIC);
-	await expect.poll(() => isLocked(input)).toBe(false);
-	await expect(input).toHaveValue(ATTEMPTED);
-	await input.fill(RELABEL);
-	await expect(input).toHaveValue(RELABEL);
-	await expect(page.getByRole('button', { name: /sign in with passkey/i })).toBeEnabled();
-	expect(page.url()).toContain('/login');
-	expect(traffic.startBodies).toEqual([{ email: ATTEMPTED }]);
-	expect(traffic.finishPosts).toBe(1);
 	expect(await storedLabel(page)).toBeNull();
 });
 

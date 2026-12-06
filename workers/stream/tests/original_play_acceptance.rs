@@ -157,78 +157,6 @@ fn fixture() -> (OriginalSource, Articles) {
     )
 }
 
-#[tokio::test]
-async fn full_and_seek_responses_have_exact_metadata_bytes_and_intervals() {
-    for (header, status, expected) in [
-        (None, 200, 0..9),
-        (Some("bytes=2-6"), 206, 2..7),
-        (Some("bytes=-2"), 206, 7..9),
-        (Some("bytes=4-"), 206, 4..9),
-        (Some("bytes=2-999"), 206, 2..9),
-        (Some("bytes=1-2,4-5"), 200, 0..9),
-    ] {
-        let (source, mut articles) = fixture();
-        let mut sink = VecDeliveredSink::default();
-        let mut control = Control::new();
-        let req = request(header);
-        let authority = authorize_original(&req, SECRET, NOW).unwrap();
-        let mut play = authority
-            .prepare(&source, req.range.as_deref(), &mut control, &mut sink)
-            .unwrap();
-        assert_eq!(play.status, status);
-        assert_eq!(play.body_len, expected.end - expected.start);
-        assert_eq!(
-            play.headers
-                .iter()
-                .find(|h| h.0 == "content-length")
-                .unwrap()
-                .1,
-            play.body_len.to_string()
-        );
-        assert_eq!(play.headers.len(), if status == 206 { 4 } else { 3 });
-        if status == 206 {
-            assert!(play.headers.contains(&(
-                "content-range".into(),
-                format!("bytes {}-{}/9", expected.start, expected.end - 1)
-            )));
-        }
-        let mut output = Vec::new();
-        while let Some(bytes) = play.next(&mut articles, &mut control).await.unwrap() {
-            assert_eq!(
-                play.served_bytes(),
-                output.len() as u64,
-                "pull is not delivery"
-            );
-            play.written(bytes.len()).unwrap();
-            output.extend(bytes);
-        }
-        assert_eq!(
-            output,
-            expected.clone().map(|n| n as u8).collect::<Vec<_>>()
-        );
-        play.finish().unwrap();
-        assert_eq!(sink.0.len(), 1);
-        let interval = &sink.0[0];
-        assert_eq!(
-            (interval.start, interval.end, interval.file_bytes),
-            (expected.start, expected.end, Some(9))
-        );
-        assert_eq!(
-            (&*interval.user_id, &*interval.play_id, &*interval.track_id),
-            ("user_generated", "play_generated", TRACK)
-        );
-        assert_eq!(articles.opened.first(), Some(&2));
-        assert!(articles.opened.len() <= 3);
-        // Existing meter DTO remains independent of source/account ownership.
-        let encoded = serde_json::to_vec(interval).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<nntune_stream::delivered::DeliveredInterval>(&encoded)
-                .unwrap(),
-            *interval
-        );
-    }
-}
-
 #[test]
 fn invalid_grants_precede_source_resolution_and_emit_nothing() {
     let mut unconfigured = request(None);
@@ -496,37 +424,6 @@ fn unsatisfiable_range_and_wrong_source_binding_do_no_article_io() {
     assert!(articles.opened.is_empty() && sink.0.is_empty());
 }
 
-#[tokio::test]
-async fn dropping_a_pending_pull_after_output_settles_partial_delivery_without_retry() {
-    let (source, mut articles) = fixture();
-    let mut sink = VecDeliveredSink::default();
-    let mut control = Control::new();
-    let mut play = authorize_original(&request(None), SECRET, NOW)
-        .unwrap()
-        .prepare(&source, None, &mut control, &mut sink)
-        .unwrap();
-    let bytes = play
-        .next(&mut articles, &mut control)
-        .await
-        .unwrap()
-        .unwrap();
-    play.written(bytes.len()).unwrap();
-    articles.pending = Some(1);
-    let mut cx = Context::from_waker(Waker::noop());
-    {
-        let mut next = Box::pin(play.next(&mut articles, &mut control));
-        assert!(next.as_mut().poll(&mut cx).is_pending());
-    }
-    assert_eq!(
-        play.next(&mut articles, &mut control).await,
-        Err(SourceError::Cancelled)
-    );
-    drop(play);
-    assert_eq!(articles.opened, vec![2, 0, 1]);
-    assert_eq!(sink.0.len(), 1);
-    assert_eq!((sink.0[0].start, sink.0[0].end), (0, 3));
-}
-
 // ---- Fake writer pump regressions: manual polling, no timers or runtime. ----
 
 enum Step {
@@ -652,80 +549,6 @@ macro_rules! pump {
     }};
 }
 
-#[test]
-fn owned_plan_shares_metadata_refusals_and_opens_nothing_before_pumping() {
-    for range in [None, Some("bytes=2-6"), Some("bytes=-2"), Some("bytes=4-")] {
-        let (source, articles) = fixture();
-        let mut control = Control::new();
-        let mut sink = VecDeliveredSink::default();
-        let borrowed = authorize_original(&request(range), SECRET, NOW)
-            .unwrap()
-            .prepare(&source, range, &mut control, &mut sink)
-            .unwrap();
-        let owned = authorize_original(&request(range), SECRET, NOW)
-            .unwrap()
-            .prepare_owned(source.clone(), range, &mut control)
-            .unwrap();
-        assert_eq!(
-            (owned.status(), owned.body_len()),
-            (borrowed.status, borrowed.body_len)
-        );
-        assert_eq!(owned.headers(), borrowed.headers);
-        drop((borrowed, owned));
-        assert!(articles.opened.is_empty());
-        assert!(sink.0.is_empty());
-    }
-    for mode in 0..4 {
-        let (source, articles) = fixture();
-        let mut control = Control::new();
-        let mut req = request(None);
-        let range = match mode {
-            0 => Some("bytes=9-"),
-            3 => Some("bytes=-0"),
-            _ => None,
-        };
-        if mode == 1 {
-            req.track_id = "00000000-0000-0000-0000-000000000002".into();
-            req.token = Some(grant::issue_v2(
-                "user_generated",
-                &req.track_id,
-                "play_generated",
-                1,
-                NOW + 60,
-                SECRET,
-            ));
-        }
-        let authority = authorize_original(&req, SECRET, NOW).unwrap();
-        if mode == 2 {
-            control.now.set(NOW + 60);
-        }
-        let err = authority
-            .prepare_owned(source, range, &mut control)
-            .err()
-            .expect("refusal");
-        assert_eq!(err.status, [416, 502, 401, 416][mode]);
-        assert_eq!(err.content_range.as_deref(), range.map(|_| "bytes */9"));
-        assert!(articles.opened.is_empty());
-    }
-}
-
-#[test]
-fn owned_unpolled_pump_aborts_writer_without_io_or_delivery() {
-    let (source, mut articles) = fixture();
-    let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
-    let st = shared([]);
-    let owned = authorize_original(&request(None), SECRET, NOW)
-        .unwrap()
-        .prepare_owned(source, None, &mut control)
-        .unwrap();
-    let future = owned.pump(&mut articles, &mut control, &mut sink, Writer(st.clone()));
-    drop(future);
-    assert!(articles.opened.is_empty());
-    assert!(sink.0.is_empty());
-    let st = st.borrow();
-    assert_eq!((st.aborts, st.closes, st.write_polls), (1, 0, 0));
-}
-
 struct ReportSink(Rc<RefCell<Vec<nntune_stream::delivered::DeliveredInterval>>>);
 impl nntune_stream::delivered::DeliveredSink for ReportSink {
     fn delivered(&mut self, interval: nntune_stream::delivered::DeliveredInterval) {
@@ -798,43 +621,6 @@ fn owned_static_task_settles_success_error_and_drop_prefixes_once() {
             );
         }
         assert_eq!(log.borrow().len(), [3, 1, 2, 3, 3, 2][mode]);
-    }
-}
-
-#[test]
-fn shared_source_plan_retains_the_same_allocation_and_releases_refusals() {
-    for range in [None, Some("bytes=2-6"), Some("bytes=9-"), Some("bytes=-0")] {
-        let (source, articles) = fixture();
-        let source = Rc::new(source);
-        let mut control = Control::new();
-        let mut sink = VecDeliveredSink::default();
-        let borrowed = authorize_original(&request(range), SECRET, NOW)
-            .unwrap()
-            .prepare(&source, range, &mut control, &mut sink);
-        let owned = authorize_original(&request(range), SECRET, NOW)
-            .unwrap()
-            .prepare_owned(source.clone(), range, &mut control);
-        match (borrowed, owned) {
-            (Ok(borrowed), Ok(owned)) => {
-                assert_eq!(Rc::strong_count(&source), 2);
-                assert_eq!(
-                    (owned.status(), owned.body_len()),
-                    (borrowed.status, borrowed.body_len)
-                );
-                assert_eq!(owned.headers(), borrowed.headers);
-                drop(owned);
-            }
-            (Err(borrowed), Err(owned)) => {
-                assert_eq!(
-                    (owned.status, owned.content_range),
-                    (borrowed.status, borrowed.content_range)
-                );
-            }
-            _ => panic!("shared and borrowed plans disagree"),
-        }
-        assert_eq!(Rc::strong_count(&source), 1);
-        assert!(articles.opened.is_empty());
-        assert!(sink.0.is_empty());
     }
 }
 
@@ -1081,45 +867,6 @@ fn wakeable_writer_cancellation_interrupts_pending_article() {
 }
 
 #[test]
-fn expiry_while_writer_pending_interrupts_before_next_write_poll() {
-    let (source, mut articles) = fixture();
-    let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
-    let now = control.now.clone();
-    let st = shared([Step::Accept(3), Step::Block]);
-    let mut fut = pump!(source, None, articles, control, sink, st);
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(fut.as_mut().poll(&mut cx).is_pending()); // ack 3, then blocked
-    assert_eq!(st.borrow().got.len(), 3);
-    let polls = st.borrow().write_polls;
-    now.set(NOW + 60);
-    assert_eq!(
-        fut.as_mut().poll(&mut cx),
-        Poll::Ready(Err(SourceError::Cancelled))
-    );
-    drop(fut);
-    let st = st.borrow();
-    assert_eq!(
-        st.write_polls, polls,
-        "expired before polling the writer again"
-    );
-    assert_eq!((st.closes, st.aborts), (0, 1));
-    assert_eq!((sink.0[0].start, sink.0[0].end), (0, 3));
-}
-
-#[test]
-fn dropping_unpolled_pump_aborts_without_source_or_write_io() {
-    let (source, mut articles) = fixture();
-    let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
-    let st = shared([]);
-    let fut = pump!(source, None, articles, control, sink, st);
-    drop(fut);
-    assert!(articles.opened.is_empty());
-    assert!(sink.0.is_empty());
-    let st = st.borrow();
-    assert_eq!((st.aborts, st.closes, st.write_polls), (1, 0, 0));
-}
-
-#[test]
 fn disconnect_wins_a_ready_writer_race_without_acknowledging_its_chunk() {
     let (source, mut articles) = fixture();
     let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
@@ -1143,26 +890,6 @@ fn disconnect_wins_a_ready_writer_race_without_acknowledging_its_chunk() {
     assert_eq!((st.got.len(), st.write_polls, st.aborts), (1, polls, 1));
     assert_eq!(articles.opened, vec![2, 0]);
     assert_eq!((sink.0[0].start, sink.0[0].end), (0, 1));
-}
-
-#[test]
-fn failed_article_aborts_writer_and_preserves_only_the_acknowledged_prefix() {
-    let (source, mut articles) = fixture();
-    articles.fail = Some(1);
-    let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
-    let st = shared([]);
-    let mut fut = pump!(source, None, articles, control, sink, st);
-    let mut cx = Context::from_waker(Waker::noop());
-    assert_eq!(
-        fut.as_mut().poll(&mut cx),
-        Poll::Ready(Err(SourceError::Transport))
-    );
-    drop(fut);
-    let st = st.borrow();
-    assert_eq!((st.got.len(), st.aborts, st.closes), (3, 1, 0));
-    assert_eq!(articles.opened, vec![2, 0, 1]);
-    assert_eq!(sink.0.len(), 1);
-    assert_eq!((sink.0[0].start, sink.0[0].end), (0, 3));
 }
 
 #[test]

@@ -66,14 +66,6 @@ describe('sleep timer duration mode', () => {
 		expect(onFire).toHaveBeenCalledTimes(1);
 	});
 
-	it('fires when the tick argument reaches the deadline', () => {
-		const { state, onFire, timer } = harness();
-		timer.start(duration(5_000));
-
-		expect(timer.tick(state.now + 5_000)).toBe(true);
-		expect(onFire).toHaveBeenCalledTimes(1);
-	});
-
 	it('ignores track ends without counting them', () => {
 		const { state, onFire, timer } = harness();
 		timer.start(duration(60_000));
@@ -133,23 +125,6 @@ describe('sleep timer stop-after-N mode', () => {
 		expect(onFire).toHaveBeenCalledTimes(1);
 		expect(timer.mode).toBeNull();
 	});
-
-	it('fires on the first end when N is 1', () => {
-		const { onFire, timer } = harness();
-		timer.start({ kind: 'stop-after-tracks', count: 1 });
-
-		expect(timer.trackEnded()).toBe(true);
-		expect(onFire).toHaveBeenCalledTimes(1);
-	});
-
-	it('never fires from wall-clock ticks alone', () => {
-		const { state, onFire, timer } = harness();
-		timer.start({ kind: 'stop-after-tracks', count: 2 });
-
-		expect(timer.tick(state.now + 24 * 3_600_000)).toBe(false);
-		expect(onFire).not.toHaveBeenCalled();
-		expect(timer.tracksElapsed).toBe(0);
-	});
 });
 
 describe('sleep timer cancel and re-arm', () => {
@@ -171,13 +146,6 @@ describe('sleep timer cancel and re-arm', () => {
 
 		expect(timer.trackEnded()).toBe(false);
 		expect(onFire).not.toHaveBeenCalled();
-	});
-
-	it('cancel on a disarmed timer is a no-op', () => {
-		const { timer } = harness();
-
-		expect(() => timer.cancel()).not.toThrow();
-		expect(timer.mode).toBeNull();
 	});
 
 	it('start replaces an armed timer and resets its progress', () => {

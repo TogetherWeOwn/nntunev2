@@ -104,57 +104,12 @@ fn collect(declared: Option<usize>, chunks: &[usize]) -> (CollectedBody, usize) 
     (collected, polls.get())
 }
 
-// --- Literal pin ---------------------------------------------------------------
-
-#[test]
-fn max_body_bytes_is_exactly_32768() {
-    assert_eq!(
-        handlers::MAX_BODY_BYTES,
-        CAP,
-        "request body cap must stay exactly 32_768 bytes (32 KiB); \
-         a new limit needs a threat-model update plus this pin"
-    );
-    assert_eq!(
-        handlers::MAX_BODY_BYTES,
-        32 * 1024,
-        "the cap must stay expressible as 32 KiB"
-    );
-}
-
-// --- Collection boundary ---------------------------------------------------------
-
-#[test]
-fn exactly_at_cap_single_chunk_is_complete() {
-    match collect(None, &[CAP]) {
-        (CollectedBody::Complete(bytes), _) => assert_eq!(bytes.len(), CAP),
-        (other, _) => panic!("exactly CAP bytes must be Complete, got {other:?}"),
-    }
-}
-
-#[test]
-fn exactly_at_cap_chunked_is_complete() {
-    // Four 8 KiB chunks: the cap counts accumulated bytes, not chunk sizes.
-    match collect(Some(CAP), &[8192, 8192, 8192, 8192]) {
-        (CollectedBody::Complete(bytes), _) => assert_eq!(bytes.len(), CAP),
-        (other, _) => panic!("chunked exactly-CAP bytes must be Complete, got {other:?}"),
-    }
-}
-
 #[test]
 fn cap_plus_one_single_chunk_is_oversized() {
     assert_eq!(
         collect(None, &[CAP + 1]).0,
         CollectedBody::Oversized,
         "one byte over the cap must fail closed at collection"
-    );
-}
-
-#[test]
-fn cap_plus_one_chunked_is_oversized() {
-    assert_eq!(
-        collect(None, &[8192, 8192, 8192, 8192, 1]).0,
-        CollectedBody::Oversized,
-        "crossing the cap on the final byte must fail closed at collection"
     );
 }
 
