@@ -47,9 +47,9 @@ body:
       label: Steps to reproduce
       description: Provide a minimal, deterministic repro.
       placeholder: |
-1. Sign in on nntune.com
-2. Search for an album and press play
-3. Skip to the next track
+        1. Sign in on nntune.com
+        2. Search for an album and press play
+        3. Skip to the next track
     validations:
       required: true
 
