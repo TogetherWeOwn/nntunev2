@@ -447,15 +447,15 @@ jobs:
       - name: Install pinned Worker Rust for Stream
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
-      - name: Prepare canonical Worker tools for Stream
+      - name: Prepare pinned Stream tools
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
-        run: python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build Stream with canonical tools
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         run: |
           set -euo pipefail
           (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-stream.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log" stream
           git diff --exit-code -- Cargo.lock
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
