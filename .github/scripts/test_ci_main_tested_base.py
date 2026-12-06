@@ -83,8 +83,10 @@ class TestedBaseTests(unittest.TestCase):
     def test_no_green_commit_or_bad_listing_fails_closed(self):
         with self.assertRaises(BaseError):
             self.base([[run(self.chain[3], conclusion="failure")]])
-        with self.assertRaises(ValueError):
-            tested_base(REPO, self.chain[-1], lambda _: {"workflow_runs": None}, self.git)
+        for listing in ({"workflow_runs": None}, {"workflow_runs": ["not a run"]},
+                        {"workflow_runs": [run(self.chain[3], head_repository="x")]}):
+            with self.subTest(listing=listing), self.assertRaises(ValueError):
+                tested_base(REPO, self.chain[-1], lambda _: listing, self.git)
         with self.assertRaises(BaseError):
             tested_base(REPO, "not-a-sha", lambda _: {"workflow_runs": []}, self.git)
 
@@ -95,14 +97,14 @@ class TestedBaseTests(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "git").symlink_to(shutil.which("git"))
         env.update(GITHUB_REPOSITORY=REPO, CI_PUSH_BEFORE=self.chain[-1], PATH=str(bin_dir))
-        result = subprocess.run([sys.executable, "-B", str(SCRIPT)], cwd=ROOT, env=env,
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT)], cwd=self.root, env=env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(2, result.returncode, result.stderr)
         self.assertEqual("", result.stdout)
-        self.assertIn("CI_MAIN_PUSH_SHARING=off", result.stderr)
+        self.assertIn("re-run the newest cancelled or failed main ci run", result.stderr)
         self.assertIn("'gh'", result.stderr)  # Reached the API call, not a git failure.
         env["CI_PUSH_BEFORE"] = "0" * 40
-        result = subprocess.run([sys.executable, "-B", str(SCRIPT)], cwd=ROOT, env=env,
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT)], cwd=self.root, env=env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual((0, ""), (result.returncode, result.stdout))
 
@@ -128,7 +130,8 @@ class WorkflowWiringTests(unittest.TestCase):
     def test_tested_base_feeds_the_range_and_main_evidence(self):
         base = self.step("Find the last green-tested main commit")
         self.assertIn("id: main-base", base)
-        self.assertIn("vars.CI_MAIN_PUSH_SHARING != 'off'", base)
+        # The variable controls only the slot: the base is always the last green push.
+        self.assertNotIn("CI_MAIN_PUSH_SHARING", base)
         self.assertIn("python3 -B .github/scripts/ci_main_tested_base.py", base)
         names = [s.split("- name: ", 1)[1].split("\n", 1)[0] for s in self.steps if "- name: " in s]
         self.assertLess(names.index("Find the last green-tested main commit"),

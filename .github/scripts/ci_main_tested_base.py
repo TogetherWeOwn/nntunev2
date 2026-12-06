@@ -36,6 +36,8 @@ def green_shas(repo, read):
         if not isinstance(runs, list):
             raise ValueError("invalid workflow run listing")
         for run in runs:
+            if not isinstance(run, dict) or not isinstance(run.get("head_repository") or {}, dict):
+                raise ValueError("invalid workflow run entry")
             head_repo = run.get("head_repository") or {}
             if (run.get("path") == WORKFLOW and run.get("head_branch") == "main"
                     and run.get("event") in EVENTS and run.get("status") == "completed"
@@ -75,8 +77,8 @@ def main():
         base = tested_base(repo, before, read, lambda *args: git(".", *args))
     except (BaseError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"ci-main-base: cannot find the last green-tested main commit ({exc}). "
-              "Re-run this job, or set the repository variable CI_MAIN_PUSH_SHARING=off "
-              "to compare against the previous commit.", file=sys.stderr)
+              "Re-run this job once the API answers, or re-run the newest cancelled or failed "
+              "main ci run so an ancestor is green.", file=sys.stderr)
         return 2
     print(f"ci-main-base: last green-tested main commit {base} (push before {before})", file=sys.stderr)
     print(f"base={base}")

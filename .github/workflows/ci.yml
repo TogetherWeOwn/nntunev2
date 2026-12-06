@@ -28,7 +28,7 @@ concurrency:
   # the last green-tested main commit. Re-runs keep their own slot, so
   # re-running a replaced push gives that exact commit its own CI.
   # Set the repository variable CI_MAIN_PUSH_SHARING=off to give every push
-  # its own run again.
+  # its own run again; gates still compare with the last green-tested commit.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && vars.CI_MAIN_PUSH_SHARING != 'off' && 'main-shared' || format('{0}-{1}', github.event.pull_request.number || github.run_id, github.sha) }}
   cancel-in-progress: false
 
@@ -69,7 +69,7 @@ jobs:
           persist-credentials: false
       - name: Find the last green-tested main commit
         id: main-base
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_PUSH_SHARING != 'off'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_PUSH_BEFORE: ${{ github.event.before }}
