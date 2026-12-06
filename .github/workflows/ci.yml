@@ -2326,11 +2326,21 @@ jobs:
       - name: Run quarantined flaky specs (warning only)
         # library-queue-reload and library-compact-presentation are ignored by the
         # required run above. A failure here annotates the run and never fails the job.
-        if: always() && !cancelled() && matrix.shard == 1
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         continue-on-error: true
+        timeout-minutes: 8
         env:
           NNTUNE_E2E_QUARANTINE: only
-        run: pnpm test:e2e --workers=4 || echo "::warning title=web-e2e quarantine::quarantined flaky specs failed (non-blocking)"
+        # A separate output dir keeps this run from wiping the required run's failure traces.
+        run: pnpm test:e2e --workers=4 --output=test-results-quarantine || echo "::warning title=web-e2e quarantine::quarantined flaky specs failed (non-blocking)"
+      - name: Upload quarantine traces
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-quarantine-traces
+          path: apps/web/test-results-quarantine/
+          if-no-files-found: ignore
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
       - name: Upload Playwright report
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
