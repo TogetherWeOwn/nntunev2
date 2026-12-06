@@ -305,8 +305,7 @@ code, status, or retryable drift):
   `workers/stream/src/routes.rs:29-107`, pool fetch in
   `workers/stream/src/runtime.rs:79-206`, consumed by `classify_reply` in
   `workers/ingest/src/pool_probe.rs:69-99` and `classify_body_reply` in
-  `workers/ingest/src/pool_body.rs:83-118`, pinned by
-  `workers/stream/tests/pool_error_wire_codes.rs` (served set ⊆ pool table).
+  `workers/ingest/src/pool_body.rs:83-118`.
 
 ## Adding a code
 

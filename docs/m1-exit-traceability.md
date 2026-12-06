@@ -388,9 +388,6 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   - `apps/web/tests/plan-limit-paywall-smoke.spec.ts` — pins mocked 402
     and 429 checkouts keeping the pricing trial-signup and current-usage
     actions resolving to real routes.
-  - `apps/web/tests/pricing-blurb-contrast.spec.ts` — pins pricing plan
-    blurbs meeting 4.5:1 contrast in light and dark modes, computed from
-    rendered colors rather than source hex values.
   - `apps/web/tests/security-headers.spec.ts` — pins public pages sending
     HSTS/nosniff/DENY/no-referrer, a permissions-policy disabling
     camera/microphone/geolocation, and a CSP (`default-src 'self'`,
