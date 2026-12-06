@@ -114,12 +114,12 @@ The source code in this repository is licensed under the [MIT License](./LICENSE
 
 ## Trademarks and forks
 
-The MIT license applies **only to the source code**. It does not grant any rights to TODO(owner): legal entity's trademarks, branding, or trade dress, including the **NNTune v2** name, wordmark, logos, and application icons.
+The MIT license applies **only to the source code**. It does not grant any rights to TWO Gaming LLC's trademarks, branding, or trade dress, including the **NNTune v2** name, wordmark, logos, and application icons.
 
 If you fork, redistribute, or build on NNTune v2's source code:
 
 - **Use your own branding.** Replace the NNTune v2 name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the NNTune v2 name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by TODO(owner): legal entity
+- **Be explicitly clear that your project is unofficial.** Do not use the NNTune v2 name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by TWO Gaming LLC
 
 Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of NNTune v2 when it is not will be pursued to the full extent of the law.**
 

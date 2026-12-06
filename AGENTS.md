@@ -12,7 +12,7 @@ NNTune v2 is serverless music streaming on Cloudflare from one shared, admin-cur
 - **Measured.** Cloudflare Web Analytics on every page, an error reference on every error a member sees, and sampled telemetry that is never a billing authority.
 - TODO(owner): confirm the order of these priorities.
 
-## A note from TODO(owner): owner first name
+## A note from Ricky
 
 I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
