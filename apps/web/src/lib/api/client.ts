@@ -11,7 +11,7 @@
 import {
 	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
 } from '../auth-fence.js';
-import { paywallFromResponse, type PaywallModel } from '../billing/planLimit.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
 import { ApiError, parseErrorBody } from './errors.js';
@@ -1124,6 +1124,9 @@ export class ApiClient {
 					const { code, message } = parseErrorBody(null, response.status);
 					throw new ApiError(response.status, code, message, null, false);
 				}
+				// The limit parser loads only for a limit response, in parallel with the body read.
+				const limits = response.status === 402 || response.status === 429
+					? import('../billing/planLimit.js').catch(() => null) : null;
 				// Read once (capped at 1 MiB) so the paywall and typed error
 				// share the structured contract.
 				let body: unknown = null;
@@ -1150,7 +1153,8 @@ export class ApiClient {
 				const parsed = parseErrorBody(body, response.status);
 				// The member track-request throttle is the same on every plan: the page says to wait, no upgrade prompt.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
-				const paywall = throttled ? null : paywallFromResponse({ status: response.status, headers: response.headers, body });
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				if (limits) assertCurrent();
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 			}
 			try {

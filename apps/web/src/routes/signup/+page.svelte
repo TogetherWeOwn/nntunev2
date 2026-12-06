@@ -3,16 +3,13 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { invalidateLibraryCache } from '#lib/library/cache.js';
 	import type { RegisterStartResponse } from '#lib/api/client.js';
-	import { ApiError } from '#lib/api/errors.js';
+	import type { ApiError } from '#lib/api/errors.js';
 	import { isMemberInviteCode } from '#lib/api/invites.js';
 	import { stashSignedInEmail } from '#lib/signed-in-email.js';
-	import {
-		serializePublicKeyCredential,
-		toCreationOptions,
-		toRegistrationOptions
-	} from '#lib/webauthn.js';
+
+	// By name: the error class loads with the API client, after the first request.
+	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
 
 	// Teardown is permanent even when a transport or authenticator ignores abort.
 	const attempt = new AbortController();
@@ -76,7 +73,12 @@
 	}
 
 	function inviteRejection(error: unknown): string {
-		return error instanceof ApiError && error.code === 'invalid_invite' ? error.message : '';
+		return isApiError(error) && error.code === 'invalid_invite' ? error.message : '';
+	}
+
+	let webauthn: Promise<typeof import('#lib/webauthn.js')> | undefined;
+	function webauthnModule() {
+		return (webauthn ??= import('#lib/webauthn.js'));
 	}
 
 	async function startAccount(event: SubmitEvent) {
@@ -99,7 +101,9 @@
 			// The API answers the same shape for every email (never an
 			// existence oracle) and mails an inbox-proof code when the
 			// address can still enroll.
-			const { ApiClient } = await import('#lib/api/client.js');
+			// The passkey helpers load now so the later passkey prompt (after the
+			// emailed code) runs inside the same user gesture with no fetch.
+			const [{ ApiClient }] = await Promise.all([import('#lib/api/client.js'), webauthnModule()]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			const options = await client.registerStart(attemptedEmail, attempt.signal, attemptedInvite);
@@ -111,7 +115,7 @@
 			codeInput?.focus();
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			if (error instanceof ApiError && error.paywall) {
+			if (isApiError(error) && error.paywall) {
 				status = 'idle';
 				return;
 			}
@@ -159,6 +163,8 @@
 		status = 'finishing';
 		inviteError = '';
 		try {
+			// Already loaded by startAccount; awaiting a settled promise keeps the click's gesture.
+			const { serializePublicKeyCredential, toCreationOptions, toRegistrationOptions } = await webauthnModule();
 			// The server returns only {challenge, user_id, rp_id}; the full
 			// creation options are assembled client-side (see
 			// toRegistrationOptions).
@@ -202,6 +208,7 @@
 			);
 			if (attempt.signal.aborted) return;
 			privateListening = result.private_listening === true;
+			const { invalidateLibraryCache } = await import('#lib/library/cache.js');
 			const purge = invalidateLibraryCache();
 			status = 'created';
 			stashSignedInEmail(email.trim());
@@ -212,7 +219,7 @@
 			}
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			if (error instanceof ApiError && error.paywall) {
+			if (isApiError(error) && error.paywall) {
 				// Keep the retryable code form and single-use challenge available.
 				status = 'code-sent';
 				return;

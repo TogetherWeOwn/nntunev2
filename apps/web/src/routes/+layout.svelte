@@ -5,16 +5,14 @@
 	import { page } from '$app/state';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import favicon from '#lib/assets/favicon.svg';
-	import PaywallModal from '#lib/billing/PaywallModal.svelte';
-	import { onPaywall, type PaywallModel } from '#lib/billing/planLimit.js';
-	import { invalidateLibraryCache, resumeFavoritesPurges } from '#lib/library/cache.js';
+	import { onPaywall } from '#lib/billing/paywall-bus.js';
+	import type { PaywallModel } from '#lib/billing/planLimit.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
-	import { subscribeAuthFenceInvalidation } from '#lib/auth-fence.js';
 	import {
 		notifyLocalAuthTransition,
 		subscribeLocalAuthTransition
 	} from '#lib/auth-transition.js';
-	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
+	import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from '#lib/library/storage-keys.js';
 	import {
 		clearMiniPlayerHint,
 		onMiniPlayerHint,
@@ -22,13 +20,11 @@
 	} from '#lib/shell/mini-player.js';
 	import {
 		clearToasts,
-		dismissToast,
 		onToasts,
 		pushToast,
 		showRequestReference,
 		type Toast
 	} from '#lib/shell/toasts.js';
-	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -132,6 +128,10 @@
 	// Any 402/429 limit response from an API client lands here as a paywall
 	// modal (upgrade CTA, not a dead-end toast). See planLimit.ts.
 	let paywall = $state<PaywallModel | null>(null);
+	// The dialog and the auth fence load with the first limit response.
+	let PaywallModal = $state.raw<typeof import('#lib/billing/PaywallModal.svelte').default | null>(null);
+	let pendingPaywall: PaywallModel | null = null;
+	let fenceSubscribed = false;
 
 	let lastFocused: HTMLElement | null = null;
 	let opener: HTMLElement | null = null;
@@ -145,17 +145,30 @@
 			}
 		};
 		document.addEventListener('focusin', rememberFocus);
-		// A limit belongs to the account that hit it: an invalidated or switched session drops the modal.
 		const lifetime = new AbortController();
-		subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
 		const unsubscribe = onPaywall((model) => {
-			if (!untrack(() => paywall)) {
-				const active = document.activeElement;
-				opener = active instanceof HTMLElement && active !== document.body
-					? active : lastFocused;
-			}
-			paywall = model;
-		}, (dimension) => { if (!dimension || untrack(() => paywall)?.dimension === dimension) closePaywall(); });
+			pendingPaywall = model;
+			// A limit belongs to the account that hit it: an invalidated or switched session drops the modal.
+			// Both chunks are in hand before the dialog opens, so no invalidation is missed.
+			void Promise.all([import('#lib/billing/PaywallModal.svelte'), import('#lib/auth-fence.js')]).then(([modal, fence]) => {
+				if (lifetime.signal.aborted || pendingPaywall !== model) return;
+				pendingPaywall = null;
+				if (!fenceSubscribed) {
+					fenceSubscribed = true;
+					fence.subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
+				}
+				if (!untrack(() => paywall)) {
+					const active = document.activeElement;
+					opener = active instanceof HTMLElement && active !== document.body
+						? active : lastFocused;
+				}
+				PaywallModal = modal.default;
+				paywall = model;
+			}, () => { pendingPaywall = null; });
+		}, (dimension) => {
+			if (!dimension || pendingPaywall?.dimension === dimension) pendingPaywall = null;
+			if (!dimension || untrack(() => paywall)?.dimension === dimension) closePaywall();
+		});
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);
 			lifetime.abort();
@@ -379,6 +392,17 @@
 		closePaywall();
 	}
 
+	// A purge interrupted by a closed tab leaves a marker in session storage;
+	// load the cache module only when one exists.
+	$effect(() => {
+		try {
+			const marked = Object.keys(window.sessionStorage).some((key) => key.startsWith(`${LIBRARY_FAVORITES_KEY}.`));
+			if (marked) void import('#lib/library/cache.js').then((cache) => cache.resumeFavoritesPurges());
+		} catch {
+			// Storage is unavailable: nothing was marked.
+		}
+	});
+
 	$effect(() => {
 		const offToasts = onToasts((list) => {
 			toasts = [...list];
@@ -389,7 +413,6 @@
 		const offPanel = onRightPanel((panel) => {
 			rightSnippet = panel;
 		});
-		resumeFavoritesPurges();
 		const offAuth = subscribeLocalAuthTransition(clearShellAtAuthBoundary);
 		const onStorage = (event: StorageEvent): void => {
 			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) clearShellAtAuthBoundary();
@@ -404,11 +427,6 @@
 		};
 	});
 
-	function onToastAction(toast: Toast): void {
-		toast.action?.run();
-		dismissToast(toast.id);
-	}
-
 	// Sign-out from the account menu. Same boundary crossing as the security
 	// page (drop this tab's library snapshots and identity label, broadcast
 	// the transition, then leave for /login); the API client stays out of
@@ -420,8 +438,14 @@
 		if (signingOut) return;
 		signingOut = true;
 		closeMenus();
+		let cache!: typeof import('#lib/library/cache.js');
 		try {
-			const { ApiClient, ApiError } = await import('#lib/api/client.js');
+			// Load the purge before the request: a failed import must not follow a successful sign-out.
+			const [{ ApiClient, ApiError }, loaded] = await Promise.all([
+				import('#lib/api/client.js'),
+				import('#lib/library/cache.js')
+			]);
+			cache = loaded;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			try {
 				await client.logout();
@@ -438,7 +462,7 @@
 		}
 		clearMiniPlayerHint();
 		clearToasts();
-		const purge = invalidateLibraryCache();
+		const purge = cache.invalidateLibraryCache();
 		clearSignedInEmail();
 		notifyLocalAuthTransition();
 		await purge;
@@ -610,20 +634,12 @@
 {/snippet}
 
 {#if toasts.length > 0}
-	<div class="nt-toasts" role="status" aria-live="polite">
-		{#each toasts as toast (toast.id)}
-			<div class="nt-toast" data-testid="toast">
-				{#if toast.message}<span>{toast.message}</span>{/if}
-				{#if toast.requestId}<ErrorReference reference={toast.requestId} />{/if}
-				{#if toast.action}
-					<button type="button" onclick={() => onToastAction(toast)}>{toast.action.label}</button>
-				{/if}
-			</div>
-		{/each}
-	</div>
+	{#await import('#lib/shell/ToastHost.svelte') then { default: ToastHost }}
+		<ToastHost {toasts} />
+	{/await}
 {/if}
 
-{#if paywall}
+{#if paywall && PaywallModal}
 	<PaywallModal model={paywall} onclose={dismissPaywall} />
 {/if}
 
@@ -835,38 +851,6 @@
 	}
 
 	.nt-tabbar { display: none; }
-
-	.nt-toasts {
-		position: fixed;
-		inset-inline-end: var(--nt-space-3);
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) + var(--nt-space-3));
-		z-index: var(--nt-z-toast);
-		display: flex;
-		flex-direction: column;
-		gap: var(--nt-space-2);
-		max-width: min(24rem, calc(100vw - 2 * var(--nt-space-3)));
-	}
-
-	.nt-toast {
-		display: flex;
-		align-items: center;
-		gap: var(--nt-space-2) var(--nt-space-3);
-		padding: var(--nt-space-2) var(--nt-space-3);
-		box-shadow: var(--nt-shadow-overlay);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg);
-	}
-
-	.nt-toast button {
-		padding: var(--nt-space-1) var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		white-space: nowrap;
-	}
 
 	.nt-body:has(> .nt-right-panel) > :global(main) { width: 100%; }
 
