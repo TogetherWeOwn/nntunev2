@@ -141,6 +141,26 @@ pub(super) async fn receipt_retries(
         .await
         .unwrap()
         .is_none());
+    let other_play = format!(
+        "{}{}",
+        crate::private_playback::browser::PREFIX,
+        "b".repeat(22)
+    );
+    let other_grant = crate::private_playback::mint_grant(
+        service.grant_secret,
+        &claims.user_id,
+        &original.lease.track_id,
+        &other_play,
+        original.lease.epoch,
+        cutoff,
+        &original.artifact_sha256,
+    )
+    .unwrap();
+    assert!(service
+        .load_for_stream(reader, &other_grant.token, scope, || started, false, false)
+        .await
+        .unwrap()
+        .is_none());
     let replay = open(reader, claims, &input, scope).await.unwrap();
     assert_eq!(replay.relay().lease, original.lease);
     assert!(replay.relay().grant.token == original.grant.token);

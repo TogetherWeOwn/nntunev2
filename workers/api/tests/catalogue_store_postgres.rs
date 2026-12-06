@@ -1644,6 +1644,40 @@ async fn mirror_client() -> Client {
 }
 
 #[tokio::test]
+async fn library_batches_independent_mirror_hits() {
+    let mirror = mirror_client().await;
+    mirror
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
+             INSERT INTO mb_release (mbid, title, artist_mbid)
+                 VALUES ('{RELEASE}', 'Album', '{SNAPSHOT_ARTIST}');
+             INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234);
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 2, 4),
+                                         ('{OTHER_RELEASE}', '{RECORDING}', 1, 1);"
+        ))
+        .await
+        .unwrap();
+    let attempts = Rc::new(Cell::new(0));
+    let store =
+        catalogue_store_for_postgres_test(client(true).await, true, Ok(mirror), attempts.clone());
+    let rows = store.catalogue_library("u1").await.unwrap();
+
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(rows.len(), 4);
+    for row in &rows[..2] {
+        assert_eq!(row.recording_title.as_deref(), Some("Song"));
+        assert_eq!(row.duration_ms, Some(1234));
+        assert_eq!((row.medium_no, row.track_no), (Some(2), Some(4)));
+        assert_eq!(row.release_title.as_deref(), Some("Album"));
+        assert_eq!(row.artist_name.as_deref(), Some("Artist"));
+    }
+    assert_eq!(rows[2].recording_mbid.as_deref(), Some("stored-invalid"));
+    assert_eq!(rows[2].recording_title, None);
+    assert_eq!(rows[2].release_title.as_deref(), Some("Album"));
+    assert_eq!(rows[3].release_title, None);
+}
+
+#[tokio::test]
 async fn subsonic_snapshot_accepts_exact_cap_track_page() {
     for cap in [2, 3] {
         let recordings = vec![
