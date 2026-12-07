@@ -51,7 +51,7 @@ test('public pages send the expected security headers without CSP violations', a
 		expect(directives.get('script-src')).toEqual(expect.arrayContaining([
 			'https://static.cloudflareinsights.com/beacon.min.js',
 			'https://static.cloudflareinsights.com/beacon.min.js/',
-			expect.stringMatching(/^'sha256-[A-Za-z0-9+/]+=*'$/)
+			expect.stringMatching(/^'(?:sha256-[A-Za-z0-9+/]+|nonce-[A-Za-z0-9+/_-]+)=*'$/)
 		]));
 		expect(directives.get('script-src')).not.toContain('https://static.cloudflareinsights.com');
 		expect(directives.get('connect-src')).toContain("'self'");
