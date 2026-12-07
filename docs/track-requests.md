@@ -117,6 +117,18 @@ including the automatic fulfilment sweep, and every plan write bumps the
 revision, so a stale tab gets `409 conflict` instead of undoing a newer
 change.
 
+### Seed feeder route
+
+`POST /v1/internal/track-requests` takes `{"kind", "mbid"}` like the owner's
+request and files it as the configured owner in the same queue, so the same
+cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
+(a Worker secret of at least 32 characters, from the production Environment
+secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
+or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
+open request, and calls are limited to 30 a minute. Revoke or rotate it by
+setting the Environment secret to a new value and re-arming. Deleting it does not
+clear the Worker secret, because Wrangler keeps secrets across deploys.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`

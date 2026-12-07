@@ -459,9 +459,12 @@ def fulfilment_writer_secrets(env, secrets):
 def music_source_secrets(env):
     provider = checked(env, "PRODUCTION_MUSIC_SOURCE_BASE_URL",
                        r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
-    return {"MUSIC_SOURCE_BASE_URL": provider,
-            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
-            "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
+    secrets = {"MUSIC_SOURCE_BASE_URL": provider,
+               "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
+               "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
+    if env.get("PRODUCTION_REQUEST_SEED_KEY"):  # optional bearer for the seed feeder's owner-queue route
+        secrets["REQUEST_SEED_KEY"] = checked(env, "PRODUCTION_REQUEST_SEED_KEY", r"[A-Za-z0-9_-]{32,128}")
+    return secrets
 
 
 def edge_plan(env):
