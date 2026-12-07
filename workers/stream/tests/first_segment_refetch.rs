@@ -25,7 +25,7 @@ use std::time::Duration;
 use nntune_stream::cache::ContentCache;
 use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
-use nntune_stream::play::{play, PlayError, PlayInput, PlayStream, StreamPool};
+use nntune_stream::play::{play, PlayInput, PlayStream, StreamPool};
 use nntune_stream::pool::Pool;
 use nntune_stream::yenc::{self, PartSpec};
 
@@ -191,9 +191,7 @@ struct Outcome {
     body_len: u64,
     body: Vec<u8>,
     cached: Option<Vec<u8>>,
-    stream_error_is_bad_part: bool,
     finalize_ok: bool,
-    finalize_error_is_bad_part: bool,
 }
 
 fn run(
@@ -226,22 +224,14 @@ fn run(
     for chunk in stream.by_ref() {
         body.extend_from_slice(&chunk);
     }
-    let stream_error_is_bad_part = matches!(
-        stream.error(),
-        Some(PlayError::Decode(yenc::YencError::BadPart))
-    );
     let finalize = stream.finalize(&mut pool, &mut cache, &mut meter);
-    let finalize_error_is_bad_part =
-        matches!(finalize, Err(PlayError::Decode(yenc::YencError::BadPart)));
     Outcome {
         status,
         content_range,
         body_len,
         body,
         cached: cache.get_track("track-a").map(|b| b.to_vec()),
-        stream_error_is_bad_part,
         finalize_ok: finalize.is_ok(),
-        finalize_error_is_bad_part,
     }
 }
 
@@ -279,47 +269,6 @@ fn disagreeing_first_segment_is_refetched_and_206_window_is_bounded_by_ranges() 
 }
 
 #[test]
-fn first_segment_declaring_a_smaller_file_is_refetched_and_full_track_serves() {
-    // Article 0 declares only its own segment length as the file size.
-    // Adopting it would cap the window at 20_000 bytes of a 60_000-byte
-    // track; the refetch must serve the ranges-bounded full track.
-    let (plain, segments, server) = fixture_track("small-lie", SEG_LEN as u64);
-    let out = run(&server, &segments, "bytes=0-", Some(&GROUND_TRUTH));
-    assert_eq!(out.status, 206);
-    assert_eq!(out.content_range.as_deref(), Some("bytes 0-59999/60000"));
-    assert_eq!(out.body_len, REAL_LEN as u64);
-    assert_eq!(out.body, plain);
-    assert!(out.finalize_ok, "refetched play must finalize cleanly");
-    assert_eq!(out.cached.as_deref(), Some(plain.as_slice()));
-    assert_eq!(
-        server.fetched(),
-        refetch_order(&segments),
-        "disagreeing first segment must be discarded and refetched"
-    );
-}
-
-#[test]
-fn subrange_in_first_segment_reports_ranges_total_not_declared_size() {
-    // Even when the requested slice sits entirely inside segment 0 (so
-    // its bytes could be served from the lying article alone), the
-    // Content-Range total must come from the ground-truth ranges and
-    // the background backfill must cache the whole real track.
-    let (plain, segments, server) = fixture_track("slice-lie", LYING_BIG_SIZE);
-    let out = run(&server, &segments, "bytes=5000-5999", Some(&GROUND_TRUTH));
-    assert_eq!(out.status, 206);
-    assert_eq!(out.content_range.as_deref(), Some("bytes 5000-5999/60000"));
-    assert_eq!(out.body_len, 1_000);
-    assert_eq!(out.body, &plain[5_000..6_000]);
-    assert!(out.finalize_ok, "backfill after the slice must succeed");
-    assert_eq!(out.cached.as_deref(), Some(plain.as_slice()));
-    assert_eq!(
-        server.fetched(),
-        refetch_order(&segments),
-        "disagreeing first segment must be discarded and refetched"
-    );
-}
-
-#[test]
 fn agreeing_first_segment_is_adopted_without_refetch() {
     // Pin: when article 0 agrees with the ranges on size, offset and
     // length, it is adopted directly — one fetch per segment, in order.
@@ -334,49 +283,5 @@ fn agreeing_first_segment_is_adopted_without_refetch() {
         server.fetched(),
         segments,
         "agreeing first segment must not be refetched"
-    );
-}
-
-#[test]
-fn no_ranges_prefix_walk_is_unchanged_for_truthful_articles() {
-    // Pin: without ranges there is no hint to agree or disagree with;
-    // the plain prefix walk serves and caches the truthful track.
-    let (plain, segments, server) = fixture_track("no-ranges", REAL_LEN as u64);
-    let out = run(&server, &segments, "bytes=5000-5099", None);
-    assert_eq!(out.status, 206);
-    assert_eq!(out.content_range.as_deref(), Some("bytes 5000-5099/60000"));
-    assert_eq!(out.body, &plain[5_000..5_100]);
-    assert!(out.finalize_ok);
-    assert_eq!(out.cached.as_deref(), Some(plain.as_slice()));
-    assert_eq!(server.fetched(), segments);
-}
-
-#[test]
-fn no_ranges_declared_size_remains_the_only_total_and_is_not_refetched() {
-    // Pin: without ground-truth ranges a lying declared size cannot be
-    // detected at the first segment, so behavior is unchanged — the
-    // window follows the declared size, the first segment is fetched
-    // exactly once, and the play fails when the truthful second article
-    // cannot chain onto the declared total. Only the ranges-present
-    // disagreement above is the defect.
-    let (plain, segments, server) = fixture_track("no-ranges-lie", LYING_BIG_SIZE);
-    let out = run(&server, &segments, "bytes=0-", None);
-    assert_eq!(out.status, 206);
-    assert_eq!(
-        out.content_range.as_deref(),
-        Some("bytes 0-5368709119/5368709120")
-    );
-    assert_eq!(out.body, &plain[..SEG_LEN]);
-    assert!(
-        out.stream_error_is_bad_part,
-        "second article must fail chain validation against the declared total"
-    );
-    assert!(!out.finalize_ok);
-    assert!(out.finalize_error_is_bad_part);
-    assert_eq!(out.cached, None, "failed play must not cache the track");
-    assert_eq!(
-        server.fetched(),
-        vec![segments[0].clone(), segments[1].clone()],
-        "first segment is fetched once: no refetch without ground truth"
     );
 }

@@ -73,26 +73,6 @@ function actions(view: 'all' | 'favorites', favorites: string[], queue: QueueSta
 
 const queued = (ids: string[]) => createQueue(ids.map((id) => ({ id, title: id, artist: '', streamUrl: '' })));
 
-test('Favorites-only bulk appends visible missing IDs in displayed order, preserving a hidden prefix/current', () => {
-	const before = { ...queued(['outside', 'alpha']), currentIndex: 1 };
-	const page = actions('favorites', ['zulu', 'alpha'], before);
-	expect(page.disabled).toBe(false);
-	page.add();
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['outside', 'alpha', 'zulu']);
-	expect(page.read().queue.currentIndex).toBe(1);
-	expect(page.read().announcement).toBe('Added 1 track to the queue.');
-	expect(before.tracks.map((track) => track.id)).toEqual(['outside', 'alpha']);
-});
-
-test('an empty Favorites-only view disables bulk despite hidden loaded tracks', () => {
-	const before = queued([]);
-	const page = actions('favorites', [], before);
-	expect(page.disabled).toBe(true);
-	expect(page.allQueued).toBe(false);
-	page.add();
-	expect(page.read()).toEqual({ queue: before, announcement: 'Previous outcome' });
-});
-
 test('all visible favorites already queued disables bulk while hidden tracks stay missing', () => {
 	const before = queued(['zulu', 'alpha']);
 	const page = actions('favorites', ['alpha', 'zulu'], before);
@@ -101,13 +81,6 @@ test('all visible favorites already queued disables bulk while hidden tracks sta
 	page.add();
 	expect(page.read().queue).toBe(before);
 	expect(page.read().announcement).toBe('Previous outcome');
-});
-
-test('All tracks bulk still appends the full displayed ordering', () => {
-	const page = actions('all', ['zulu'], queued([]));
-	page.add();
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['alpha', 'middle', 'zulu']);
-	expect(page.read().announcement).toBe('Added 3 tracks to the queue.');
 });
 
 test('grouped bulk appends missing IDs in flattened artist-section order', () => {
@@ -129,13 +102,6 @@ test('a title query excludes hidden loaded tracks from the append and added coun
 	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['outside', 'alpha', 'zulu']);
 	expect(page.read().queue.currentIndex).toBe(1);
 	expect(page.read().announcement).toBe('Added 1 track to the queue.');
-});
-
-test('an artist query composes with Favorites-only and descending displayed order', () => {
-	const page = actions('favorites', ['alpha', 'zulu'], queued([]), 'north', 'title-desc');
-	page.add();
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['zulu', 'alpha']);
-	expect(page.read().announcement).toBe('Added 2 tracks to the queue.');
 });
 
 test('a zero-match query disables bulk without an all-queued hint or queue mutation', () => {

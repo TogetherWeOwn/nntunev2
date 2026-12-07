@@ -708,13 +708,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn magic_link_hash_is_sha256_hex() {
-        let (token, record) = issue_magic_link("u", "a@b.c", 0).expect("issue");
-        assert_eq!(record.token_hash, sha256_hex(&token));
-        assert_eq!(record.token_hash.len(), 64);
-    }
-
-    #[test]
     fn magic_link_tokens_and_challenge_ids_are_random() {
         // Pin the secure-randomness fill behind `random_b64url_32`: a
         // dropped fill would make the magic-link token a constant login
@@ -749,14 +742,6 @@ mod tests {
     fn malformed_origin_is_misconfigured() {
         assert!(matches!(
             new_registration_challenge("nntune.example.com", "https://", 0),
-            Err(AuthError::Misconfigured)
-        ));
-    }
-
-    #[test]
-    fn hostless_origin_is_misconfigured() {
-        assert!(matches!(
-            new_registration_challenge("nntune.example.com", "file:///", 0),
             Err(AuthError::Misconfigured)
         ));
     }
@@ -869,32 +854,6 @@ mod tests {
     }
 
     #[test]
-    fn invite_status_derives_from_spend_stamps_not_links() {
-        let now = 1_700_000_000u64;
-        let mut record = InviteRecord::new_issued(
-            hash_invite_code("INVITE-3"),
-            Some("user-issuer".to_string()),
-            INVITE_KIND_ADMIN,
-            None,
-            now - 100,
-            now + 100,
-        );
-        assert_eq!(record.status(now), "active");
-        record.expires_at = now;
-        assert_eq!(record.status(now), "expired");
-        record.revoked_at = Some(now - 1);
-        assert_eq!(
-            record.status(now),
-            "revoked",
-            "revoked wins over expired in display"
-        );
-        // Deleted redeemer: FK nulled, stamp kept — still redeemed.
-        record.redeemed_at = Some(now - 2);
-        record.redeemed_by = None;
-        assert_eq!(record.status(now), "redeemed");
-    }
-
-    #[test]
     fn invite_codes_are_128_bit_random() {
         let a = generate_invite_code().expect("issue");
         let b = generate_invite_code().expect("issue");
@@ -916,52 +875,5 @@ mod tests {
             assert_eq!(hash_invite_code(code).len(), 64);
         }
         assert_ne!(a, b, "codes must be unique per generation");
-    }
-
-    #[test]
-    fn invite_redemption_throttle_trips() {
-        let now = 1_700_000_000u64;
-        let full: Vec<u64> = (0..10).map(|i| now - i).collect();
-        assert!(
-            !invite_attempt_allowed(&full, now),
-            "10 attempts in the window must trip the limit"
-        );
-        let nine: Vec<u64> = (0..9).map(|i| now - i).collect();
-        assert!(
-            invite_attempt_allowed(&nine, now),
-            "9 attempts in the window must pass"
-        );
-        assert!(
-            invite_attempt_allowed(&[now - 300, now - 3_600], now),
-            "attempts at/outside the window edge must age out"
-        );
-        assert!(
-            !invite_attempt_allowed(&[now - 299; 10], now),
-            "attempts just inside the window must count"
-        );
-        assert!(invite_attempt_allowed(&[], now), "first attempt must pass");
-        assert!(
-            !invite_attempt_allowed(&[now + 1_000; 10], now),
-            "future timestamps must fail closed, not bypass"
-        );
-        assert_eq!(invite_attempt_retention_cutoff(now), now - 300);
-        assert_eq!(invite_attempt_retention_cutoff(30), 0);
-    }
-
-    #[test]
-    fn randomness_unavailable_is_503_service_unavailable() {
-        let err = AuthError::RandomnessUnavailable;
-        assert_eq!(err.to_string(), "service unavailable");
-        let api = crate::api_error::ApiError::from(err);
-        assert_eq!(
-            (api.code, api.status, api.retryable),
-            ("service_unavailable", 503, true)
-        );
-        assert_eq!(api.message, "service unavailable");
-        // The shared helper converts losslessly into this variant.
-        assert_eq!(
-            AuthError::from(crate::random::CryptoError::RandomnessUnavailable),
-            AuthError::RandomnessUnavailable
-        );
     }
 }

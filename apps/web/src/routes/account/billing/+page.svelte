@@ -242,16 +242,17 @@
 					{busy === 'checkout' ? 'Starting…' : `Upgrade to ${status.upgradeTo}`}
 				</button>
 			{/if}
-			{#if data.subscription?.state === 'no_subscription'}
+			{#if data.subscription?.state === 'no_subscription' || data.canResubscribe}
 				<!-- Never-subscribed: the purchase route is the primary action.
 				     A portal button would be a dead end — there is no billing
 				     record to manage yet. -->
 				<a class="nt-button" href="/pricing">See plans</a>
-			{:else}
+			{/if}
+			{#if data.subscription?.state !== 'no_subscription'}
 				<button disabled={busy !== null} onclick={() => billingAction('portal')}>
 					{busy === 'portal'
 						? 'Opening…'
-						: data.manageBillingOnly
+						: data.manageBillingOnly && !data.canResubscribe
 							? 'Manage billing to resolve'
 							: 'Manage billing'}
 				</button>

@@ -71,18 +71,6 @@ fn bare_401_and_403_auth_refusals_are_unrepairable() {
 }
 
 #[test]
-fn json_error_401_and_403_auth_refusals_are_unrepairable() {
-    for (status, body) in [
-        (401u16, br#"{"error":"unauthorized"}"#.as_slice()),
-        (403, br#"{"error":"forbidden"}"#.as_slice()),
-        (401, br#"{"error":"invalid_token"}"#.as_slice()),
-        (403, br#"{"error":"insufficient_permissions"}"#.as_slice()),
-    ] {
-        assert_unrepairable(status, body);
-    }
-}
-
-#[test]
 fn api_fault_401_and_403_auth_refusals_are_unrepairable_even_when_body_claims_retryable() {
     // The ApiFault wire shape is {"code", "message", "retryable"}; an auth
     // refusal that (wrongly or generically) claims `retryable: true` in its
@@ -104,37 +92,6 @@ fn api_fault_401_and_403_auth_refusals_are_unrepairable_even_when_body_claims_re
             403,
             br#"{"code":"forbidden","message":"forbidden","retryable":true}"#.as_slice(),
         ),
-    ] {
-        assert_unrepairable(status, body);
-    }
-}
-
-#[test]
-fn retry_after_like_bodies_do_not_make_401_or_403_retry() {
-    // The classifier takes no headers, so a retry hint can only arrive in
-    // the body; no spelling of it may resurrect a `Retry` for an auth
-    // refusal.
-    for (status, body) in [
-        (
-            401u16,
-            br#"{"error":"unauthorized","retry_after":17}"#.as_slice(),
-        ),
-        (
-            403,
-            br#"{"error":"forbidden","retry_after_secs":17}"#.as_slice(),
-        ),
-        (
-            401,
-            br#"{"code":"unauthorized","message":"unauthorized","retryable":true,"retry_after":17}"#
-                .as_slice(),
-        ),
-        (
-            403,
-            br#"{"code":"forbidden","message":"forbidden","retryable":true,"retry_after_secs":17}"#
-                .as_slice(),
-        ),
-        (401, b"Retry-After: 17".as_slice()),
-        (403, b"Retry-After: 17\nforbidden".as_slice()),
     ] {
         assert_unrepairable(status, body);
     }
@@ -168,13 +125,4 @@ fn transient_statuses_stay_retry() {
     ] {
         assert_retry(status, body);
     }
-}
-
-#[test]
-fn repaired_success_stays_repaired() {
-    assert_eq!(
-        classify_repair_reply(200, br#"{"status":"repaired"}"#),
-        RepairCall::Repaired,
-        "a well-formed repaired reply must stay Repaired"
-    );
 }

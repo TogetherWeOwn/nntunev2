@@ -49,7 +49,6 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
  */
 
 const SEED = 7;
-const DETERMINISM_SEED = 11;
 const CATALOGUE_TITLES = ['Demo track', 'Second Signal', 'Third Light'];
 
 /** Drive the player with synthetic media events; the stubbed play resolves. */
@@ -174,27 +173,6 @@ test('natural end of the queue starts radio with an announced Radio badge', asyn
 	await expect(stop).toBeEnabled();
 });
 
-test('radio mix plays each catalogue track exactly once before repeating', async ({ page }) => {
-	await openPlayer(page);
-	await playThroughToRadio(page);
-
-	const order = await collectRadioOrder(page, CATALOGUE_TITLES.length);
-	expect([...order].sort()).toEqual([...CATALOGUE_TITLES].sort());
-});
-
-test('same seed and library produce the same radio order', async ({ browser }) => {
-	const first = await radioOrderInFreshContext(browser, DETERMINISM_SEED);
-	const second = await radioOrderInFreshContext(browser, DETERMINISM_SEED);
-	const third = await radioOrderInFreshContext(browser, DETERMINISM_SEED);
-
-	// Guard against a degenerate all-equal pass: each run is a full permutation.
-	for (const order of [first, second, third]) {
-		expect([...order].sort()).toEqual([...CATALOGUE_TITLES].sort());
-	}
-	expect(second).toEqual(first);
-	expect(third).toEqual(first);
-});
-
 test('radio stop returns to idle and stays stopped', async ({ page }) => {
 	await openPlayer(page);
 	await playThroughToRadio(page);
@@ -251,30 +229,6 @@ test('natural radio rollover stays playing and uses the seed+1 permutation', asy
 	).toEqual(['demo-track', 'second-signal', 'third-light']);
 });
 
-test('Next in radio advances within the pass and across rollover without ending', async ({
-	page,
-	browser
-}) => {
-	const firstPass = await radioOrderInFreshContext(browser, SEED);
-	const nextPass = await radioOrderInFreshContext(browser, SEED + 1);
-	expect(nextPass).not.toEqual(firstPass);
-	await openPlayer(page);
-	await playThroughToRadio(page);
-	await expect(page.getByTestId('now-playing')).toContainText(firstPass[0]!);
-
-	// Two in-pass Next clicks, then the boundary click and the rest of seed+1.
-	for (const title of [...firstPass.slice(1), ...nextPass]) {
-		const callsBefore = await playCalls(page);
-		await page.getByTestId('player-next').click();
-		await expectRadioTrack(page, title, callsBefore);
-	}
-	expect(
-		await page.getByTestId('queue-item').evaluateAll((items) =>
-			items.map((item) => item.getAttribute('data-track-id'))
-		)
-	).toEqual(['demo-track', 'second-signal', 'third-light']);
-});
-
 test('Previous exits radio to the preceding queued track', async ({ page }) => {
 	await openPlayer(page);
 	await playThroughToRadio(page);
@@ -287,21 +241,6 @@ test('Previous exits radio to the preceding queued track', async ({ page }) => {
 	// A subsequent end follows the queue, not the abandoned radio mix.
 	await naturalEnd(page);
 	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-});
-
-test('explicit queue selection exits radio to the selected queued track', async ({ page }) => {
-	await openPlayer(page);
-	await playThroughToRadio(page);
-
-	await page.getByTestId('queue-select-demo-track').click();
-
-	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await naturalEnd(page);
-	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
 });

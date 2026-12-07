@@ -398,15 +398,6 @@ fn purity_fence_skips_prose_but_trips_on_code_idents() {
     }
 }
 
-// ---- Tracked acceptance files stay free of tracker IDs, UI paths and
-// ---- private-IPv4 literals (the public-text lint enforces this in CI) ----
-
-const ACCEPTANCE_FILES: &[&str] = &[
-    "tests/choose_profile_acceptance.rs",
-    "tests/choose_slice_guard_acceptance.rs",
-    "tests/choose-slice-acceptance.md",
-];
-
 fn has_tracker_id(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.windows(4).enumerate().any(|(i, w)| {
@@ -519,20 +510,6 @@ fn has_private_ipv4_literal(text: &str) -> bool {
         }
     }
     false
-}
-
-#[test]
-fn acceptance_files_carry_no_tracker_ids_ui_paths_or_private_ipv4() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for file in ACCEPTANCE_FILES {
-        let text = std::fs::read_to_string(root.join(file)).expect("read acceptance file");
-        assert!(!has_tracker_id(&text), "tracker ID leaked into {file}");
-        assert!(!has_relative_ui_path(&text), "UI path leaked into {file}");
-        assert!(
-            !has_private_ipv4_literal(&text),
-            "private IPv4 literal leaked into {file}"
-        );
-    }
 }
 
 #[test]

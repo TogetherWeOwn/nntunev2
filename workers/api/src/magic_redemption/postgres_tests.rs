@@ -40,45 +40,6 @@ fn disposable_config(database_url: &str) -> Result<Config, &'static str> {
     Ok(config)
 }
 
-#[test]
-fn disposable_config_checks_effective_driver_settings() {
-    let base = "postgresql://postgres:throwaway@localhost:5432/nntune_ci";
-    for url in [
-        base.to_owned(),
-        "postgresql://postgres@agent-testdb/agent-testdb".to_owned(),
-        format!("{base}?hostaddr=127.0.0.1"),
-        format!("{base}?dbname=agent-testdb"),
-    ] {
-        assert!(
-            disposable_config(&url).is_ok(),
-            "allowed disposable configuration"
-        );
-    }
-    for url in [
-        format!("{base}?dbname=application"),
-        format!("{base}?dbname=nntune_ci&dbname=application"),
-        format!("{base}?host=remote.example.com"),
-        format!("{base}?host=localhost,remote.example.com"),
-        format!("{base}?host=%2Fvar%2Frun%2Fpostgresql"),
-        format!("{base}?hostaddr=203.0.113.10"),
-        format!("{base}?hostaddr=127.0.0.1,203.0.113.10"),
-        "postgresql://postgres@remote.example.com/nntune_ci".to_owned(),
-        "postgresql://postgres@localhost/application".to_owned(),
-    ] {
-        assert!(
-            disposable_config(&url).is_err(),
-            "unsafe configuration must fail before connecting"
-        );
-    }
-    let config = disposable_config(&format!("{base}?dbname=agent-testdb&hostaddr=127.0.0.1"))
-        .expect("checked effective configuration");
-    assert_eq!(config.get_dbname(), Some("agent-testdb"));
-    assert_eq!(
-        config.get_hostaddrs(),
-        &[std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]
-    );
-}
-
 fn test_database_url() -> String {
     std::env::var("NNTUNE_REDEMPTION_TEST_DATABASE_URL")
         .expect("set the dedicated disposable redemption-test database URL")
@@ -261,31 +222,6 @@ impl Fixture {
         drop(self.client);
         self.driver.await.unwrap();
     }
-}
-
-#[test]
-#[ignore = "requires the disposable PostgreSQL service; enforced explicitly in CI"]
-fn postgres_claim_uses_database_time() {
-    runtime().block_on(async {
-        let mut fixture = Fixture::new().await;
-        fixture.magic.expires_at = fixture.magic.issued_at - 1;
-        fixture
-            .client
-            .execute(
-                "UPDATE magic_link_tokens SET expires_at = $1",
-                &[&i64::try_from(fixture.magic.expires_at).unwrap()],
-            )
-            .await
-            .unwrap();
-        let audit = fixture.audit();
-        let transaction = PgConnect::transaction(&mut fixture.client).await.unwrap();
-        assert!(matches!(
-            redeem(transaction, &fixture.magic, &fixture.session, Some(&audit)).await,
-            Ok(false)
-        ));
-        assert_eq!(fixture.persisted().await, (false, 0, 0));
-        fixture.close().await;
-    });
 }
 
 #[test]

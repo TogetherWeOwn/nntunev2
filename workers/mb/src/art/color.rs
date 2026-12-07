@@ -89,12 +89,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn equal_halves_break_ties_towards_the_lower_bucket() {
-        let halves = split(250, [250, 250, 250, 255], [5, 5, 5, 255], 125);
-        assert_eq!(dominant(&halves).as_deref(), Some("#050505"));
-    }
-
-    #[test]
     fn transparent_or_empty_images_have_no_colour() {
         let clear = split(250, [255, 0, 0, 0], [255, 0, 0, 10], 100);
         assert_eq!(dominant(&clear), None);

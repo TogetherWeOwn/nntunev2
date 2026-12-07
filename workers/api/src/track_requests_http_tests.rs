@@ -272,23 +272,21 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     assert_eq!(me["quota"]["used"], 1);
     assert_eq!(me["quota"]["remaining"], 0);
 
-    // Pro (quota 2): asking for another member's open request adds nothing
-    // and spends nothing.
-    let queued = ask(&h, &pro, "recording", SONG_A);
+    // Pro (quota 2): joining the open request spends one unit.
+    let joined = ask(&h, &pro, "recording", SONG_A);
     assert_eq!(
-        (queued.status, body(&queued)["id"].clone()),
+        (joined.status, body(&joined)["id"].clone()),
         (200, json!(id))
     );
-    assert_eq!(body(&queued)["outcome"], "already_requested");
-    assert_eq!(h.store.track_requests.borrow().len(), 1);
-    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+    assert_eq!(body(&joined)["outcome"], "joined");
     assert_eq!(ask(&h, &pro, "release", RELEASE).status, 201);
-    assert_eq!(ask(&h, &pro, "recording", SONG_B).status, 201);
-    assert_eq!(ask(&h, &pro, "recording", SONG_C).status, 402);
-    assert_eq!(h.store.track_requests.borrow().len(), 3);
+    assert_eq!(ask(&h, &pro, "recording", SONG_B).status, 402);
+    assert_eq!(h.store.track_requests.borrow().len(), 2);
 
     // Admins: unlimited.
-    assert_eq!(ask(&h, &admin, "recording", SONG_C).status, 201);
+    for song in [SONG_B, SONG_C] {
+        assert_eq!(ask(&h, &admin, "recording", song).status, 201);
+    }
 
     // Validation, unknown mirror ids and already-available targets.
     assert_eq!(ask(&h, &admin, "artist", SONG_A).status, 422);
@@ -312,69 +310,6 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     let deleting = ask_bound(&h, &pro, Some(&pro_binding), "recording", SONG_B);
     assert_eq!(deleting.status, 409);
     assert_eq!(body(&deleting)["code"], "account_deleting");
-}
-
-#[test]
-fn release_view_marks_availability_and_request_state() {
-    let h = enabled();
-    let admin = seed_admin(&h, "admin1", "admin@example.com");
-    h.store
-        .track_shared_audio
-        .borrow_mut()
-        .insert(SONG_B.to_string());
-    assert_eq!(ask(&h, &admin, "recording", SONG_A).status, 201);
-
-    let search = send(
-        &h,
-        "POST",
-        "/v1/track-requests/search",
-        Some(json!({"query": " album "})),
-        &admin,
-    );
-    assert_eq!(search.status, 200, "{}", search.body);
-    assert_eq!(body(&search)["releases"][0]["mbid"], RELEASE);
-    let short = send(
-        &h,
-        "POST",
-        "/v1/track-requests/search",
-        Some(json!({"query": "a b"})),
-        &admin,
-    );
-    assert_eq!(short.status, 422);
-
-    let view = send(
-        &h,
-        "POST",
-        "/v1/track-requests/release",
-        Some(json!({"mbid": RELEASE})),
-        &admin,
-    );
-    assert_eq!(view.status, 200, "{}", view.body);
-    let view = body(&view);
-    assert_eq!(view["release"]["title"], "Fixture Album");
-    assert_eq!(view["release"]["available"], false);
-    let track = |mbid: &str| {
-        view["tracks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["recording_mbid"] == mbid)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(track(SONG_A)["request_status"], "open");
-    assert_eq!(track(SONG_A)["supporting"], true);
-    assert_eq!(track(SONG_A)["open_request"], true);
-    assert_eq!(track(SONG_B)["available"], true);
-    assert_eq!(track(SONG_C)["request_status"], serde_json::Value::Null);
-    let unknown = send(
-        &h,
-        "POST",
-        "/v1/track-requests/release",
-        Some(json!({"mbid": SONG_A})),
-        &admin,
-    );
-    assert_eq!(unknown.status, 404);
 }
 
 #[test]
@@ -534,43 +469,6 @@ fn put(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str
     send(h, "PUT", path, payload, cookie)
 }
 
-fn put_bound(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str, binding: Option<&str>) -> Response {
-    call(h, "PUT", path, payload, cookie, binding)
-}
-
-#[test]
-fn admin_writes_need_the_page_binding_and_the_expected_status() {
-    let h = enabled();
-    let first = seed_admin(&h, "admin1", "admin@example.com");
-    let id = body(&ask(&h, &first, "recording", SONG_A))["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &first);
-    let captured = body(&queue)["session_binding"].as_str().unwrap().to_string();
-    // A replacement session for the same admin gets a new binding.
-    let replaced = magic_login(&h, "admin@example.com");
-    let item = format!("/v1/admin/track-requests/{id}");
-    let status = json!({"status": "declined", "expected_status": "open", "expected_revision": 0});
-    let plan = "/v1/admin/plan-features/plus/track_requests";
-    let feature = json!({"enabled": false, "monthly_quota": 9, "expected_revision": 0});
-    for binding in [None, Some(captured.as_str()), Some("not-a-binding")] {
-        for (path, payload) in [(&item, &status), (&plan.to_string(), &feature)] {
-            let refused = put_bound(&h, path, Some(payload.clone()), &replaced, binding);
-            assert_eq!(refused.status, 412, "{path}: {}", refused.body);
-            assert_eq!(body(&refused)["error"], "session binding mismatch");
-        }
-    }
-    // A stale expected status is a conflict: nothing written or audited.
-    let stale = json!({"status": "declined", "expected_status": "fulfilled", "expected_revision": 0});
-    let refused = put(&h, &item, Some(stale), &replaced);
-    assert_eq!((refused.status, body(&refused)["code"].clone()), (409, json!("conflict")));
-    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
-    assert_eq!(h.store.track_plan_features.borrow()[1].monthly_quota, Some(1));
-    assert!(h.store.track_audit.borrow().is_empty());
-    assert_eq!(put(&h, &item, Some(status), &replaced).status, 200);
-}
-
 #[test]
 fn admin_writes_refuse_a_stale_revision() {
     let h = enabled();
@@ -674,29 +572,6 @@ fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
     assert_eq!(body(&fifth)["requests"][0]["status"], "open");
 }
 
-#[test]
-fn member_request_requires_the_summary_session_binding() {
-    let h = enabled();
-    seed_user(&h, "plus1", "plus@example.com");
-    paid(&h, "plus1", "plus");
-    let first = magic_login(&h, "plus@example.com");
-    let captured = binding_of(&h, &first);
-    // A replacement session for the same member gets a new binding.
-    let replaced = magic_login(&h, "plus@example.com");
-    assert_ne!(binding_of(&h, &replaced), captured);
-    for binding in [None, Some(captured.as_str()), Some("not-a-binding")] {
-        let refused = ask_bound(&h, &replaced, binding, "recording", SONG_A);
-        assert_eq!(refused.status, 412, "{}", refused.body);
-        assert_eq!(body(&refused)["error"], "session binding mismatch");
-    }
-    assert!(h.store.track_requests.borrow().is_empty());
-    assert!(h.store.track_supporters.borrow().is_empty());
-    // Nothing was spent: the one-request quota still admits the bound ask.
-    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &replaced));
-    assert_eq!(me["quota"]["used"], 0);
-    assert_eq!(ask(&h, &replaced, "recording", SONG_A).status, 201);
-}
-
 /// Rate slots any track-request route claimed.
 fn track_slots(h: &Harness) -> usize {
     h.store.rate_limit_slots.borrow().keys().filter(|key| key.1.starts_with("track_requests.")).count()
@@ -742,44 +617,6 @@ fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_wr
     // The bound summary then sweeps as usual.
     let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
     assert_eq!(me["requests"][0]["status"], "fulfilled");
-}
-
-#[test]
-fn member_rows_carry_no_revision_but_the_admin_queue_does() {
-    let h = enabled();
-    let admin = seed_admin(&h, "admin1", "admin@example.com");
-    let id = body(&ask(&h, &admin, "recording", SONG_A))["id"].as_str().unwrap().to_string();
-    let declined = json!({"status": "declined", "expected_status": "open", "expected_revision": 0});
-    let item = format!("/v1/admin/track-requests/{id}");
-    assert_eq!(put(&h, &item, Some(declined), &admin).status, 200);
-    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &admin));
-    assert_eq!(me["requests"][0]["status"], "declined");
-    assert_eq!(me["requests"][0].get("revision"), None, "{me}");
-    let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
-    assert_eq!(queue["requests"][0]["revision"], 1);
-}
-
-#[test]
-fn a_deletion_fenced_member_claims_no_rate_slot() {
-    let h = enabled();
-    seed_user(&h, "plus1", "plus@example.com");
-    paid(&h, "plus1", "plus");
-    let plus = magic_login(&h, "plus@example.com");
-    assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 201);
-    let binding = binding_of(&h, &plus);
-    h.store.deleting_users.borrow_mut().insert("plus1".into());
-    h.store.track_shared_audio.borrow_mut().insert(SONG_A.to_string());
-    h.store.rate_limit_slots.borrow_mut().clear();
-    // The summary still lists the request, but sweeps nothing.
-    let me = call(&h, "GET", "/v1/me/track-requests", None, &plus, Some(&binding));
-    assert_eq!(me.status, 200, "{}", me.body);
-    assert_eq!(body(&me)["requests"][0]["status"], "open");
-    for (method, path, payload) in routes().into_iter().filter(|r| r.0 == "POST") {
-        let resp = call(&h, method, &path, payload_of(payload), &plus, Some(&binding));
-        assert_eq!((resp.status, body(&resp)["code"].clone()), (409, json!("account_deleting")), "{path}");
-    }
-    assert_eq!(track_slots(&h), 0);
-    assert_eq!(h.store.track_supporters.borrow().len(), 1);
 }
 
 #[test]

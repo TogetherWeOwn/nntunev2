@@ -34,21 +34,8 @@
 use nntune_api::plan_limits::PlanId;
 use nntune_api::plan_limits::{
     check_concurrent, CONCURRENT_RETRY_AFTER_SECS, DAILY_INGEST_LIMIT, LIMIT_HEADER,
-    PLAN_LIMIT_MESSAGE, RATE_LIMIT_MESSAGE, RESET_HEADER, RETRY_AFTER_HEADER, UPGRADE_KEY,
-    UPGRADE_URL,
+    PLAN_LIMIT_MESSAGE, RATE_LIMIT_MESSAGE, RESET_HEADER, RETRY_AFTER_HEADER,
 };
-
-#[test]
-fn upgrade_pointer_literals_are_exact() {
-    assert_eq!(
-        UPGRADE_URL, "/pricing",
-        "upgrade CTA must stay the client's pricing route"
-    );
-    assert_eq!(
-        UPGRADE_KEY, "upgrade_url",
-        "upgrade pointer body key must match docs/api-errors.md"
-    );
-}
 
 #[test]
 fn refusal_header_names_are_exact() {

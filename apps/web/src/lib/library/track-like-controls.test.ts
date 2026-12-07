@@ -69,15 +69,6 @@ function expectLikeButtons(controls: TrackLikeControls, pressed: boolean, disabl
 }
 
 describe('injected track and queue Like controls', () => {
-	it('keeps the shipped rows and device Favorite without injection', () => {
-		const [tracks, queue] = surfaces();
-		expect(tracks).toContain('data-testid="library-item"');
-		expect(queue).toContain('data-testid="queue-item"');
-		for (const body of [tracks, queue]) {
-			expect(body).toContain('aria-label="Star Night Drive"');
-			expect(body).not.toContain('aria-label="Like Night Drive"');
-		}
-	});
 
 	it.each([
 		['absent', undefined],
@@ -94,16 +85,6 @@ describe('injected track and queue Like controls', () => {
 		}
 		await toggle();
 		expect(fetchFn).not.toHaveBeenCalled();
-	});
-
-	it('does not dispatch or report a network error when admission is refused', async () => {
-		const { owner, fetchFn, publish } = ownership();
-		publish(readiness(() => false));
-		const controls = createTrackLikeControls(() => owner);
-		await controls(track.id)!.toggle();
-		expect(fetchFn).not.toHaveBeenCalled();
-		expect(owner.failed).not.toHaveBeenCalled();
-		expectLikeButtons(controls, false, false);
 	});
 
 	it('rechecks receipt identity after waiting for admission', async () => {

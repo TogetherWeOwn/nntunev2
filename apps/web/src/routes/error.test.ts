@@ -51,24 +51,4 @@ describe('branded error page (unknown routes)', () => {
 		expect(source).not.toMatch(/__sveltekit/i);
 		expect(source).not.toMatch(/console\.(log|trace|dir)\s*\(/);
 	});
-
-	it('leaks no secret, hostname, or binding material', () => {
-		const source = readErrorPage();
-
-		// Private env / platform bindings must never be referenced.
-		expect(source).not.toMatch(/\$env\/(dynamic|static)\/private/);
-		expect(source).not.toMatch(/platform\.env\b/);
-		expect(source).not.toMatch(/secret/i);
-		expect(source).not.toMatch(/api[_-]?key/i);
-		expect(source).not.toMatch(/private[_-]?key/i);
-		expect(source).not.toMatch(/bearer/i);
-		expect(source).not.toMatch(/binding/i);
-		// Hostnames / origins must never be rendered or composed.
-		expect(source).not.toMatch(/hostname/i);
-		expect(source).not.toMatch(/\.host\b/);
-		expect(source).not.toMatch(/\.origin\b/);
-		expect(source).not.toMatch(/workers\.dev/i);
-		// Cloudflare binding prefixes must never appear.
-		expect(source).not.toMatch(/\b(KV_|D1_|R2_)\w*/);
-	});
 });

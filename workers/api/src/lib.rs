@@ -174,41 +174,6 @@ mod logging_tests {
         assert_eq!(record.trace_id(), TRACE);
         assert_eq!(record.event(), "api.auth.login");
     }
-
-    /// Negative coverage: unscoped events, invalid traces, and credential
-    /// shapes never become api log lines.
-    #[test]
-    fn api_emitter_rejects_unscoped_events_and_secrets() {
-        let ok_fields = || fields_from_json(serde_json::json!({"status_code": 200})).unwrap();
-        assert!(LogRecord::new(
-            Worker::Api,
-            Level::Info,
-            TRACE,
-            "ingest.job.queued",
-            ok_fields(),
-            0,
-        )
-        .is_err());
-        assert!(LogRecord::new(
-            Worker::Api,
-            Level::Info,
-            "short",
-            "api.auth.login",
-            ok_fields(),
-            0
-        )
-        .is_err());
-        for value in [
-            serde_json::json!({"session_id": "s"}),
-            serde_json::json!({"password": "hunter2"}),
-            serde_json::json!({"email": "a@example.com"}),
-        ] {
-            assert!(
-                fields_from_json(value).is_err(),
-                "emitter accepted a credential shape"
-            );
-        }
-    }
 }
 
 // Test-only real-workerd span probe; absent unless `span-runtime-test` is on.

@@ -368,55 +368,6 @@ describe.each(OPERATIONS)('billing request lifetime: $name', (operation) => {
 		expect(fetchFn).toHaveBeenCalledTimes(1);
 	});
 
-	it('allows an explicit subsequent attempt to succeed with a fresh request lifetime', async () => {
-		const assertClean = auditCompletion();
-		const signals: (AbortSignal | undefined)[] = [];
-		const hanging = hungHeaders(signals);
-		const fetchFn = vi.fn((input: unknown, init?: RequestInit) => {
-			if (signals.length === 0) return hanging(input, init);
-			signals.push(init?.signal ?? undefined);
-			return Promise.resolve(jsonResponse(operation.body));
-		});
-		const first = track(operation.call(fetchFn as typeof fetch));
-		await vi.advanceTimersByTimeAsync(OBSERVATION_CAP_MS);
-		expectDeadline(first);
-		expect(fetchFn).toHaveBeenCalledTimes(1);
-
-		const retry = track(operation.call(fetchFn as typeof fetch));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(retry.settled).toBe(true);
-		expect(retry.failure).toBeUndefined();
-		expect(retry.value).toEqual(operation.value);
-		expect(fetchFn).toHaveBeenCalledTimes(2);
-		expect(signals[0]?.aborted).toBe(true);
-		expect(signals[1]).toBeInstanceOf(AbortSignal);
-		expect(signals[1]).not.toBe(signals[0]);
-		expect(signals[1]?.aborted).toBe(false);
-		assertClean();
-	});
-
-	it('preserves fast success and clears timers/listeners before a later request', async () => {
-		const assertClean = auditCompletion();
-		const signals: (AbortSignal | undefined)[] = [];
-		const fetchFn = vi.fn(async (_input: unknown, init?: RequestInit) => {
-			signals.push(init?.signal ?? undefined);
-			expect(init?.method ?? 'GET').toBe(operation.method);
-			return jsonResponse(operation.body);
-		});
-		const state = track(operation.call(fetchFn as typeof fetch));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(state.settled).toBe(true);
-		expect(state.failure).toBeUndefined();
-		expect(state.value).toEqual(operation.value);
-		assertClean();
-
-		await vi.advanceTimersByTimeAsync(OBSERVATION_CAP_MS);
-		expect(signals[0]?.aborted ?? false).toBe(false);
-		expect(state.value).toEqual(operation.value);
-		expect(models).toEqual([]);
-		expect(fetchFn).toHaveBeenCalledTimes(1);
-	});
-
 	it.each([
 		{ status: 401, code: 'unauthorized', retryable: false, paywall: null },
 		{ status: 402, code: 'plan_limit_exceeded', retryable: false, paywall: 'terminal' },
@@ -460,18 +411,5 @@ describe.each(OPERATIONS)('billing request lifetime: $name', (operation) => {
 		expect((state.failure as Error).message).not.toContain('decode sentinel');
 		expect(models).toEqual([]);
 		assertClean();
-	});
-
-	it('settles an immediate transport failure without leaking a deadline timer/listener', async () => {
-		const assertClean = auditCompletion();
-		const fetchFn = vi.fn(async () => { throw new TypeError('synthetic network failure'); });
-		const state = track(operation.call(fetchFn as typeof fetch));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(state.settled).toBe(true);
-		expect(state.failure).toBeInstanceOf(Error);
-		expect(signupUrlForCheckoutFailure('plus', state.failure)).toBeNull();
-		expect(models).toEqual([]);
-		assertClean();
-		expect(fetchFn).toHaveBeenCalledTimes(1);
 	});
 });

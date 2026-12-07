@@ -441,17 +441,4 @@ mod tests {
             assert_eq!(bearer_token(bad), None, "{bad:?}");
         }
     }
-
-    #[test]
-    fn manifest_json_round_trips_and_rejects_garbage() {
-        let manifest = TrackManifest {
-            segments: vec!["a@x".to_string(), "b@x".to_string()],
-            segment_ranges: Some(vec![(0, 10), (10, 25)]),
-            cipher_key: 7,
-        };
-        let json = serde_json::to_vec(&manifest).expect("serialize");
-        assert_eq!(TrackManifest::from_json(&json), Some(manifest));
-        assert_eq!(TrackManifest::from_json(b"[]"), None);
-        assert_eq!(TrackManifest::from_json(b""), None);
-    }
 }

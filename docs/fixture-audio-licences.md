@@ -61,7 +61,7 @@ One implementation, three entry points:
 **Skip semantics.** When R2 read access is not configured, the helper
 reports a *skip with a reason* (fetcher exit code 77), and the test
 must skip — not fail. CI passes the read-only R2 repo secrets to the
-jobs whose tests actually fetch (`rust-ingest`, `web-e2e`), each with
+job whose tests actually fetch (`rust-ingest`), with
 a visible fetch step that exits 0 only when the file matches the
 manifest `bytes` + `sha256`; that wiring is pinned by
 `.github/scripts/test_ci_fixture_secrets.py`. Fork PRs receive no

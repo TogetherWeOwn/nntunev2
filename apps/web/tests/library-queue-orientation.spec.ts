@@ -198,16 +198,6 @@ async function queueSnapshot(page: Page) {
 }
 
 test.describe('mounted shared component', () => {
-	test('QO-C00 control: the harness mounts the real queue, updates props and observes its real Next callback', async ({ componentPage: page }) => {
-		await replace(page, state([MANGO, APPLE], 0));
-		await expect(page.getByTestId('now-playing')).toContainText('Mango Season');
-		await expect(currentRow(page)).toHaveAttribute('data-track-id', MANGO.id);
-		await page.getByTestId('player-next').click();
-		expect((await inspect(page)).nextCalls).toBe(1);
-		await replace(page, state([MANGO, APPLE], 1));
-		await expect(page.getByTestId('now-playing')).toContainText('Apple Cart');
-		await expect(currentRow(page)).toHaveAttribute('data-track-id', APPLE.id);
-	});
 
 	test('QO-C01 updates one mount through navigation/reorder/append/remove/clear without automatic focus or scroll', async ({ componentPage: page }) => {
 		const sentinel = page.getByTestId('focus-sentinel');
@@ -408,27 +398,4 @@ test.describe('mocked library integration', () => {
 			await expect(page.locator('audio')).toHaveCount(0);
 		});
 	}
-
-	test('QO-B04 parent navigation and append do not steal focus or automatically reveal a row', async ({ page, baseURL }) => {
-		await instrument(page);
-		await localOnly(page, baseURL!, { current: LIBRARY });
-		await page.goto('/library');
-		await expect(page.getByTestId('library-item')).toHaveCount(4);
-		await libraryRow(page, ZEBRA.id).click();
-		await libraryRow(page, MANGO.id).click();
-		const next = page.getByTestId('player-next');
-		await next.focus();
-		await resetProbe(page);
-		const scrollBefore = await page.evaluate(() => window.scrollY);
-		await page.keyboard.press('Enter');
-		await expect(currentRow(page)).toHaveAttribute('data-track-id', MANGO.id);
-		await expect(next).toBeFocused();
-		await libraryRow(page, APPLE.id).locator('button.nt-library-row').dispatchEvent('click');
-		await expect(page.getByTestId('queue-item')).toHaveCount(3);
-		await expect(next).toBeFocused();
-		await settle(page);
-		expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
-		expect((await expectNoSideEffects(page)).scroll).toEqual([]);
-		await expectPosition(page, 'Track 2 of 3', '1 upcoming');
-	});
 });

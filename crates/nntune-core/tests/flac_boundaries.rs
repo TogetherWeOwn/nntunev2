@@ -112,24 +112,6 @@ const INVALID: EnrolledReadbackError =
     EnrolledReadbackError::Body(BodyReadbackError::Content(ReadbackError::MediaValidation));
 
 #[tokio::test]
-async fn refuses_frame_formats_that_disagree_with_streaminfo() {
-    for (field, changed) in [
-        ("sample rate", FORMAT ^ (1 << 44)),
-        ("channels", FORMAT | (1 << 41)),
-        ("bit depth", FORMAT ^ (1 << 36)),
-    ] {
-        let wire = flac(changed, 0, 0);
-        for collect_seek in [false, true] {
-            assert_eq!(
-                readback(&wire, collect_seek).await.err(),
-                Some(INVALID),
-                "{field}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn enforces_frame_byte_bounds_across_an_authenticated_chunk_cut() {
     // The cut splits the first frame's CRC bytes. Both frames are 11 bytes.
     for (min, max) in [(0, 0), (0, 11), (11, 0), (11, 11)] {

@@ -2,7 +2,7 @@
 
 The [fulfilment queue](request-fulfilment-staging.md) serves the configured admin owner.
 With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
-under the policies below, and the queue admits their requests by fair share
+under the policies below, and the queue admits their requests by demand
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
 
 Members on an entitled paid plan, and the configured admin owner, can request a MusicBrainz
@@ -54,10 +54,9 @@ visible again when the var returns.
   (`billing::resolve_effective_plan`), and that plan's `plan_features`
   row for `track_requests` must be enabled. The reserved `free` plan never
   qualifies.
-- Each new request costs one unit of the plan's `monthly_quota` for the
-  UTC calendar month. Pressing Request on a target already in the library
-  or already open (anyone's request) adds nothing and costs nothing. A
-  missing quota counts as 0.
+- Each new request or joined request costs one unit of the plan's
+  `monthly_quota` for the UTC calendar month. Asking again for a request
+  you already support costs nothing. A missing quota counts as 0.
 
 Seeded defaults: Plus 5, Pro 15 and Max 40 per month, all disabled until
 an admin enables them. A spend re-resolves the caller's live plan and its
@@ -84,12 +83,12 @@ sweep. Member rows carry no `revision`.
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
-| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's request for it is already open, so asking adds nothing) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`. Session-bound. A target already in the library is a 409 "already available" (play it). One already open returns `200 already_requested` and is not added again. A 409 `conflict` "could not find this one" answers, without charge, for an open request whose fetch failed or awaits review |
+| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
+| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
 
 Request outcomes:
 
-- `201 created` or `200 already_requested`.
+- `201 created` or `200 joined`/`already_requested`.
 - `409 conflict` when the caller can already play the target.
 - `402 plan_limit_exceeded` when the quota is spent. The response carries
   `x-plan-limit: track_requests_month=<n>` and

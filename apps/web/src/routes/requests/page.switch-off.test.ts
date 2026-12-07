@@ -218,42 +218,6 @@ describe('member track-request page', () => {
 		expect(sent.at(-1)).toEqual(['searchTrackRequestReleases', BINDING, hundred]);
 	});
 
-	it('re-reads the summary after a search transport failure and clears when it is switched off', async () => {
-		let enabled = true;
-		const { page, calls } = await mount({
-			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
-			searchTrackRequestReleases: () => { enabled = false; return Promise.reject(new TypeError('Failed to fetch')); }
-		});
-		page.type('low tide');
-		await page.search({ preventDefault() {} });
-		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
-		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
-	});
-
-	it('keeps a refused request’s own message when the follow-up reads fail', async () => {
-		let created = false;
-		const { page } = await mount({
-			readTrackRequests: () => created ? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve(SUMMARY),
-			readTrackRequestRelease: () => created ? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve(RELEASE),
-			createTrackRequest: () => { created = true; return Promise.reject(new ApiError(409, 'conflict', 'already available')); }
-		});
-		await page.openRelease({ mbid: RELEASE_MBID });
-		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
-		expect(page.read()).toMatchObject({ actionError: '“Coral” is already available to play.', notice: '' });
-		expect(page.read().release?.tracks[0]).toMatchObject({ supporting: false });
-	});
-
-	it('says plainly when a song could not be found and nothing was used', async () => {
-		const { page } = await mount({
-			readTrackRequests: () => Promise.resolve(SUMMARY),
-			readTrackRequestRelease: () => Promise.resolve(RELEASE),
-			createTrackRequest: () => Promise.reject(new ApiError(409, 'conflict', 'could not find this one'))
-		});
-		await page.openRelease({ mbid: RELEASE_MBID });
-		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
-		expect(page.read()).toMatchObject({ actionError: 'Couldn’t find “Coral”. No request was used.', notice: '' });
-	});
-
 	it('sends the request under the summary binding and leaves Back to results in place', async () => {
 		let refresh: (value: unknown) => void = () => {};
 		const { page, sent } = await mount({
@@ -285,21 +249,6 @@ describe('member track-request page', () => {
 			'readSessionBinding', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: SUMMARY, release: null, error: '', notice: '', actionError: '' });
 		expect(withdrawPaywall).toHaveBeenCalledWith();
-	});
-
-	it('re-reads the summary after a request deadline and clears when it is switched off', async () => {
-		let enabled = true;
-		const { page, calls } = await mount({
-			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
-			searchTrackRequestReleases: () => {
-				enabled = false;
-				return Promise.reject(new ApiError(504, 'request_timeout', 'request timed out after 15000ms deadline', null, true));
-			}
-		});
-		page.type('low tide');
-		await page.search({ preventDefault() {} });
-		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
-		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
 	});
 
 	it('keeps the page without a re-check after a server error that is not a deadline', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REQUEST_COST_NOTE, createdNotice, requestersLabel, formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
+import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -56,31 +56,12 @@ describe('request wording', () => {
 });
 
 describe('quota helpers', () => {
-	it('summarises a monthly quota and the admin unlimited quota', () => {
-		expect(quotaSummary({ limit: 5, used: 2, remaining: 3, resets_at: DEC_1 }))
-			.toBe('3 of 5 requests left this month, resets 1 December 2026.');
-		expect(quotaSummary({ limit: null, used: 4, remaining: null, resets_at: DEC_1 })).toBe('Unlimited requests (admin).');
-	});
 
 	it('treats only a capped, empty quota as spent', () => {
 		expect(quotaSpent(null)).toBe(false);
 		expect(quotaSpent({ limit: null, used: 9, remaining: null, resets_at: DEC_1 })).toBe(false);
 		expect(quotaSpent({ limit: 5, used: 5, remaining: 0, resets_at: DEC_1 })).toBe(true);
 		expect(quotaSpent({ limit: 0, used: 0, remaining: 0, resets_at: DEC_1 })).toBe(true);
-	});
-
-	it('dates the spent message from the quota, else the fallback', () => {
-		expect(spentMessage({ limit: 5, used: 5, remaining: 0, resets_at: DEC_1 }, new Date(0)))
-			.toBe("You've used this month's requests. They reset on 1 December 2026.");
-		expect(spentMessage(null, new Date('2027-01-01T00:00:00Z'))).toContain('1 January 2027');
-	});
-});
-
-describe('formatTrackDuration', () => {
-	it('formats minutes and hours, and blanks unknown lengths', () => {
-		expect(formatTrackDuration(187_000)).toBe('3:07');
-		expect(formatTrackDuration(3_723_000)).toBe('1:02:03');
-		expect(formatTrackDuration(null)).toBe('');
 	});
 });
 

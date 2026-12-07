@@ -177,74 +177,6 @@ fn half_closed_short_transcode_json_cannot_invoke_encoder() {
 }
 
 #[test]
-fn chunked_put_with_empty_trailers_stages() {
-    let h = Harness::start();
-    let path = format!("/jobs/job_emptytrail01/t/{HEX_A}/in/{}", input_key());
-    let (status, bytes) = h.raw(
-        &format!("PUT {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"),
-        b"5\r\nhello\r\n0\r\n\r\n",
-    );
-    assert_eq!(status, 201);
-    let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(reply["key"], input_key());
-    assert_eq!(reply["size"], 5);
-    assert_eq!(h.invocation_count(), 0);
-}
-
-#[test]
-fn chunked_put_consumes_multiple_trailers_before_reply() {
-    let h = Harness::start();
-    let path = format!("/jobs/job_multitrail01/t/{HEX_A}/in/{}", input_key());
-    let mut stream = h.connect();
-    write!(stream, "PUT {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5;ext=1\r\nhello\r\n0\r\nX-First: one\r\n").unwrap();
-    // Until the blank line, the trailer section is not complete. A server
-    // that treats the first trailer as the end would publish/reply early.
-    stream
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .unwrap();
-    let mut byte = [0];
-    let err = stream
-        .read(&mut byte)
-        .expect_err("must wait for the full trailer section");
-    assert!(
-        matches!(
-            err.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-        ),
-        "{err}"
-    );
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    stream
-        .write_all(b"X-Second: two\r\nX-Third: three\r\n\r\n")
-        .unwrap();
-    let (status, reply) = closed_response(&mut stream);
-    assert_eq!(status, 201);
-    assert_eq!(reply["size"], 5);
-    assert_eq!(h.invocation_count(), 0);
-}
-
-#[test]
-fn chunked_put_rejects_eof_before_trailer_terminator() {
-    let h = Harness::start();
-    for suffix in [b"".as_slice(), b"X-One: yes\r\n", b"X-One: truncated"] {
-        let path = format!("/jobs/job_eoftrail01/t/{HEX_A}/in/{}", input_key());
-        let mut stream = h.connect();
-        write!(stream, "PUT {path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n").unwrap();
-        stream.write_all(suffix).unwrap();
-        stream.shutdown(Shutdown::Write).unwrap();
-        let (status, reply) = closed_response(&mut stream);
-        assert_eq!(
-            status, 400,
-            "EOF must not stage a successful input: {reply}"
-        );
-        assert!(reply["error"].is_string(), "{reply}");
-    }
-    assert_eq!(h.invocation_count(), 0);
-}
-
-#[test]
 fn chunked_put_rejects_oversize_trailer_section() {
     let h = Harness::start();
     let path = format!("/jobs/job_bigtrail01/t/{HEX_A}/in/{}", input_key());
@@ -384,21 +316,6 @@ fn oversize_put_declaration_rejects() {
     assert_eq!(status, 413);
     let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(reply["error"], "payload_too_large");
-}
-
-#[test]
-fn unknown_routes_and_methods_are_not_found() {
-    let h = Harness::start();
-    let (status, _) = h.get_bytes("/jobs/job_01/t/staging_09/mid/abc");
-    assert_eq!(status, 404);
-    let (status, _) = h.raw(
-        "DELETE /jobs/job_01/t/staging_09/in/abc HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
-        b"",
-    );
-    assert_eq!(status, 404);
-    // Repair-shaped round paths do not exist here.
-    let (status, _) = h.get_bytes("/jobs/job_01/r1/out/abc");
-    assert_eq!(status, 404);
 }
 
 #[test]

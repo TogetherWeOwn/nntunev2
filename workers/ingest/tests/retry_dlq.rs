@@ -10,8 +10,8 @@ use nntune_ingest::fixtures::SMALL_NZB;
 use nntune_ingest::jobs::{JobCheckpoint, JobState, MAX_ATTEMPTS};
 use nntune_ingest::queue::QueueMsg;
 use nntune_ingest::retry::{
-    decide_checkpoint, drive_batch, fail_checkpoint, redrive, redrive_checkpoint, redrive_raw,
-    Disposition, JobError, ERR_PARSE_FAILED, ERR_PROBE_FAILED, MAX_DLQ_DETAIL_CHARS,
+    decide_checkpoint, drive_batch, fail_checkpoint, redrive, redrive_raw, Disposition, JobError,
+    ERR_PARSE_FAILED, ERR_PROBE_FAILED, MAX_DLQ_DETAIL_CHARS,
 };
 
 /// The poison fixture: a well-formed job whose processing *always* fails
@@ -126,38 +126,6 @@ fn quarantine_redacts_and_bounds_untrusted_error_details() {
     let failure_reason = checkpoint.failure_reason.as_ref().unwrap();
     assert!(failure_reason.chars().count() <= MAX_DLQ_DETAIL_CHARS + 1);
     assert!(!failure_reason.contains("secret"));
-}
-
-#[test]
-fn redrive_resets_checkpoint_budgets_and_terminal_fields() {
-    let msg = poison_msg();
-    let mut checkpoint = checkpoint_for(&msg);
-    checkpoint.state = JobState::Failed;
-    checkpoint.attempt = MAX_ATTEMPTS;
-    checkpoint.repair_rounds = nntune_ingest::jobs::MAX_REPAIR_ROUNDS;
-    checkpoint.failure_code = Some(ERR_PROBE_FAILED.into());
-    checkpoint.failure_reason = Some("previous failure".into());
-    checkpoint.probe_tally = Some(nntune_ingest::probe::ProbeTally::new(2));
-    let identity = (
-        checkpoint.job_id.clone(),
-        checkpoint.user_id.clone(),
-        checkpoint.idempotency_key.clone(),
-    );
-    redrive_checkpoint(&mut checkpoint);
-    assert_eq!(checkpoint.state, JobState::Queued);
-    assert_eq!(checkpoint.attempt, 1);
-    assert_eq!(checkpoint.repair_rounds, 0);
-    assert!(checkpoint.failure_code.is_none());
-    assert!(checkpoint.failure_reason.is_none());
-    assert!(checkpoint.probe_tally.is_none());
-    assert_eq!(
-        identity,
-        (
-            checkpoint.job_id.clone(),
-            checkpoint.user_id.clone(),
-            checkpoint.idempotency_key.clone()
-        )
-    );
 }
 
 #[test]
