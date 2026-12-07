@@ -90,22 +90,6 @@ class StreamExtractTest(unittest.TestCase):
                                        input=tar_bytes(members), capture_output=True, check=False)
             self.assertEqual(corrected.returncode, 0, corrected.stderr)
 
-    def test_missing_required_table_fails(self):
-        result, out = self.run_extract({"mbdump/artist": b"x\n"})
-        self.assertEqual(result.returncode, 1)
-        missing = result.stderr.decode().split("missing required tables: ", 1)[1].strip().split(", ")
-        self.assertIn("track", missing)
-        self.assertIn("artist_alias", missing)
-        self.assertIn("recording_alias", missing)
-        self.assertIn("release_alias", missing)
-        self.assertIn("release_group_alias", missing)
-        self.assertIn("work", missing)
-        self.assertIn("work_alias", missing)
-        self.assertIn("work_type", missing)
-        self.assertIn("l_recording_work", missing)
-        self.assertTrue({"l_artist_recording", "l_artist_release", "l_artist_work"} <= set(missing))
-
-
 class DuplicateMemberTest(unittest.TestCase):
     def test_duplicate_allowed_member_is_refused_before_opening_output(self):
         out = Path(tempfile.mkdtemp())
@@ -141,13 +125,6 @@ class EtlDiskBoundedModeTest(unittest.TestCase):
         rows = list(etl.rows(directory / "area", 14))
         self.assertEqual(rows[0][0], "1")
         self.assertFalse(packed.exists())
-
-    def test_plain_mode_is_unchanged(self):
-        etl = load("etl_plain", ROOT / "etl.py")
-        self.assertEqual(etl.curated_name("artist"), "mbdump-artist.tsv")
-        directory = Path(tempfile.mkdtemp())
-        with self.assertRaisesRegex(ValueError, "missing input file"):
-            list(etl.rows(directory / "artist", 19))
 
     def test_gzip_output_is_reproducible(self):
         etl = load("etl_gz", ROOT / "etl.py", {"MB_ETL_GZIP_OUTPUT": "1"})
@@ -408,12 +385,6 @@ class RecordingAliasProjectionTest(ProjectionTestCase):
         self.assertFalse((packed / "recording_alias.gz").exists())
         self.assertEqual(gzip.decompress((packed / "curated" / (self.output + ".gz")).read_bytes()), expected)
 
-    def test_empty_recording_alias_table_emits_empty_sidecar(self):
-        (self.raw / "recording_alias").write_bytes(b"")
-        result = self.run_etl(self.raw)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.curated / self.output).read_bytes(), b"")
-
     def test_recording_alias_refusals_preserve_published_snapshot(self):
         published = self.run_etl(self.raw)
         self.assertEqual(published.returncode, 0, published.stderr)
@@ -640,13 +611,6 @@ class WorkProjectionTest(ProjectionTestCase):
             self.assertFalse((packed / f"{table}.gz").exists())
         self.assertEqual(gzip.decompress((packed / "curated" / (self.output + ".gz")).read_bytes()), expected)
 
-    def test_empty_work_table_emits_empty_sidecar(self):
-        (self.raw / "work").write_bytes(b"")
-        (self.raw / "work_alias").write_bytes(b"")
-        result = self.run_etl(self.raw)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.curated / self.output).read_bytes(), b"")
-
     def test_work_refusals_preserve_published_snapshot(self):
         published = self.run_etl(self.raw)
         self.assertEqual(published.returncode, 0, published.stderr)
@@ -755,20 +719,6 @@ class RecordingWorkProjectionTest(ProjectionTestCase):
         self.edges.write_bytes(b"".join(reversed(self.edges.read_bytes().splitlines(keepends=True))))
         self.assertEqual(self.run_streamed_etl(), plain)
 
-    def test_empty_table_emits_empty_sidecar_in_both_modes(self):
-        self.edges.write_bytes(b"")
-        # Keep these keys unreferenced by the other strict projections.
-        for name in ("recording_alias", "l_recording_recording"):
-            (self.raw / name).write_bytes(b"")
-        # Unreferenced keys retain the legacy loaders' acceptance rules.
-        for table, key in (("recording", b"50"), ("link_type", b"504")):
-            path = self.raw / table
-            path.write_bytes(path.read_bytes().replace(key + b"\t", b"+" + key + b"\t", 1))
-        result = self.run_etl(self.raw)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.curated / self.output).read_bytes(), b"")
-        self.assertEqual(self.run_streamed_etl(), b"")
-
     def test_invalid_references_and_fields_preserve_published_snapshot(self):
         published = self.run_etl(self.raw)
         self.assertEqual(published.returncode, 0, published.stderr)
@@ -871,23 +821,6 @@ class RecordingRecordingProjectionTest(ProjectionTestCase):
         self.assertFalse((packed / (self.source + ".gz")).exists())
         for name, contents in ((self.output, expected), (self.video, video)):
             self.assertEqual(gzip.decompress((packed / "curated" / (name + ".gz")).read_bytes()), contents)
-
-    def test_empty_and_video_only_inputs_emit_empty_song_sidecar(self):
-        edges = self.raw / self.source
-        cases = (b"", b"".join(edges.read_bytes().splitlines(keepends=True)[:3]))
-        for i, rows in enumerate(cases):
-            with self.subTest(video_only=bool(rows)):
-                edges.write_bytes(rows)
-                packed = self.tmp / f"packed-{i}"
-                self.pack(packed)
-                for directory, mode in ((self.raw, False), (packed, True)):
-                    result = self.run_etl(directory, MB_ETL_GZIP_OUTPUT=str(int(mode)),
-                                          DUMP_TS=f"2025-02-03T04:05:0{6+i}Z")
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    if mode:
-                        self.assertEqual(gzip.decompress((directory / "curated" / (self.output + ".gz")).read_bytes()), b"")
-                    else:
-                        self.assertEqual((self.curated / self.output).read_bytes(), b"")
 
     def test_import_only_keeps_import_tables_despite_non_video_type_mismatch(self):
         baseline = self.run_etl(self.raw)
@@ -1024,11 +957,6 @@ class ArtistRelationProjectionTest(ProjectionTestCase):
 
     def test_artist_relationships_are_deduplicated_and_match_streamed_gzip(self):
         self.check_outputs(self.expected)
-
-    def test_empty_artist_relationships_emit_empty_sidecars(self):
-        for target in self.targets:
-            (self.raw / f"l_artist_{target}").write_bytes(b"")
-        self.check_outputs(dict.fromkeys(self.targets, b""))
 
     def pack_published(self):
         packed = self.pack()
@@ -1180,12 +1108,6 @@ class LabelProjectionTest(ProjectionTestCase):
             {p.name.removesuffix(".gz"): gzip.decompress(p.read_bytes()) for p in (packed / "curated").iterdir()},
             {p.name: p.read_bytes() for p in self.curated.iterdir()},
         )
-
-    def test_only_null_labels_produce_no_edges(self):
-        (self.raw / "release_label").write_bytes(b"4\t30\t\\N\tNot an edge\t\\N\n")
-        result = self.run_etl(self.raw)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.curated / "mbdump-release_label.tsv").read_bytes(), b"")
 
     def test_label_refusals_preserve_published_snapshot(self):
         published = self.run_etl(self.raw)

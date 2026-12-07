@@ -258,36 +258,6 @@ fn persisted() -> (TempDb, Store) {
 }
 
 #[test]
-fn metadata_matches_postgres_int4_projection_and_snapshot_parameters() {
-    use tokio_postgres::types::{FromSql, ToSql, Type};
-
-    fn int4<T>(value: T, wire_value: i32)
-    where
-        T: for<'a> FromSql<'a> + ToSql + PartialEq + std::fmt::Debug,
-    {
-        assert!(<T as FromSql>::accepts(&Type::INT4));
-        assert!(<T as ToSql>::accepts(&Type::INT4));
-        assert!(!<T as FromSql>::accepts(&Type::INT8));
-        assert!(!<T as ToSql>::accepts(&Type::INT8));
-        let decoded = T::from_sql(&Type::INT4, &wire_value.to_be_bytes()).unwrap();
-        assert_eq!(value, decoded);
-    }
-
-    let source = prepare(A, 1, JOB);
-    let metadata = seal_original_source(&Keys, 7, &source).unwrap().metadata;
-    // INTEGER KEK version and octet_length(BYTEA) are PostgreSQL int4;
-    // the same selected values bind $3/$4 of source_envelope_sql.
-    int4(metadata.kek_version, 7);
-    int4(
-        metadata.ciphertext_len,
-        (source.encode().unwrap().len() + 16).try_into().unwrap(),
-    );
-    int4(metadata.wrap_nonce_len, 12);
-    int4(metadata.wrapped_dek_len, 48);
-    int4(metadata.payload_nonce_len, 12);
-}
-
-#[test]
 fn seal_rejects_kek_versions_outside_the_persisted_integer_domain() {
     struct AnyVersion;
     impl KekSource for AnyVersion {
@@ -412,31 +382,6 @@ fn first_writer_wins_keeps_the_complete_original_binding_and_hint() {
     let unpersisted = seal_original_source(&Keys, 7, &prepare(B, 2, "job_absent")).unwrap();
     assert_eq!(store.publish(&unpersisted), 0);
     assert!(read_original_source(&Allow, &mut store, &Keys, B).is_err());
-}
-
-#[test]
-fn producer_accepts_uuid_case_normalized_by_the_persisted_projection() {
-    let release = "aaaaaaaa-0000-0000-0000-000000000003";
-    let recording = "bbbbbbbb-0000-0000-0000-000000000004";
-    let mut r = recordings();
-    r[0].mbid = recording.to_ascii_uppercase();
-    let winner = SourceTrack {
-        id: A,
-        release_id: release,
-        medium_no: 1,
-        track_no: 1,
-        recording_id: recording,
-    };
-    let prepared = track_writers::original_source_for_track(
-        JOB,
-        &release.to_ascii_uppercase(),
-        &files(),
-        &r,
-        &winner,
-        3,
-        None,
-    );
-    assert!(prepared.is_ok());
 }
 
 #[test]

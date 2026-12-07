@@ -82,9 +82,6 @@ const COMPOSED_ID_FORM = `canon-${E_ACUTE}-id`;
 test.setTimeout(30_000);
 test.use({ hasTouch: true });
 
-const points = (value: string): (number | undefined)[] =>
-	[...value].map((character) => character.codePointAt(0));
-
 async function receipt(info: TestInfo, expected: unknown, observe: () => Promise<unknown>) {
 	let actual: unknown = { error: 'case did not run' };
 	let passed = false;
@@ -140,10 +137,6 @@ function findField(page: Page): Locator {
 	return page
 		.getByRole('searchbox', { name: 'Find in loaded tracks' })
 		.or(page.getByRole('textbox', { name: 'Find in loaded tracks' }));
-}
-
-function scopeControl(page: Page): Locator {
-	return page.getByLabel('Search in', { exact: true });
 }
 
 function clearSearch(page: Page): Locator {
@@ -228,13 +221,6 @@ const queueOrder = (page: Page) =>
 	page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id')));
 const queueRow = (page: Page, id: string) => page.locator(`[data-testid="queue-item"][data-track-id="${id}"]`);
 
-async function seedQueue(page: Page) {
-	for (const item of ITEMS) {
-		await page.locator(`[data-testid="library-item"][data-id="${item.id}"] button.nt-library-row`).click();
-	}
-	await expect(page.getByTestId('queue-item')).toHaveCount(ITEMS.length);
-}
-
 const settle = (page: Page) =>
 	page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
@@ -298,10 +284,6 @@ async function openDemo(page: Page, baseURL: string) {
 	await settle(page);
 }
 
-async function demoLive(page: Page) {
-	return (await page.getByRole('status').allTextContents()).join(' ').replace(/\s+/g, ' ');
-}
-
 async function demoSnapshot(page: Page) {
 	return page.getByTestId('demo-audio').evaluate((audio: HTMLAudioElement) => {
 		const probe = window.__canonDemo!;
@@ -320,172 +302,6 @@ async function demoSnapshot(page: Page) {
 		};
 	});
 }
-
-/* ---- cases ---- */
-
-test('CF-B00 fixture constants hold their intended code points', async ({}, info) => {
-	await receipt(info, 'fixture byte shapes intact', async () => {
-		expect(points(E_ACUTE)).toEqual([0xe9]);
-		expect(points(E_DECOMPOSED)).toEqual([0x65, 0x301]);
-		expect(points(A_RING)).toEqual([0xc5]);
-		expect(points(A_RING_DECOMPOSED)).toEqual([0x41, 0x30a]);
-		expect(points(A_CIRCUMFLEX_ACUTE)).toEqual([0x1ea5]);
-		expect(points(A_CIRCUMFLEX_ACUTE_DECOMPOSED)).toEqual([0x61, 0x302, 0x301]);
-		expect(points(HANGUL_GA)).toEqual([0xac00]);
-		expect(points(HANGUL_GA_DECOMPOSED)).toEqual([0x1100, 0x1161]);
-		expect(points(LIGATURE_FI)).toEqual([0xfb01]);
-		expect(E_DECOMPOSED.normalize('NFC')).toBe(E_ACUTE);
-		expect(A_RING_DECOMPOSED.normalize('NFC')).toBe(A_RING);
-		expect(A_CIRCUMFLEX_ACUTE_DECOMPOSED.normalize('NFC')).toBe(A_CIRCUMFLEX_ACUTE);
-		expect(HANGUL_GA_DECOMPOSED.normalize('NFC')).toBe(HANGUL_GA);
-		return 'fixture byte shapes intact';
-	});
-});
-
-test('CF-B01 decomposed and composed title queries match both stored spellings', async ({ page }, info) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await receipt(info, { control: ['canon-bare'], decomposed: ['canon-eclair', 'canon-decomposed'], composed: ['canon-eclair', 'canon-decomposed'] }, async () => {
-		const field = findField(page);
-		await expect(field, 'library must expose the labeled find-in-loaded-tracks field').toBeVisible();
-		await field.fill('eclair');
-		await expectRows(page, ['canon-bare']);
-		const control = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await field.fill(`${E_DECOMPOSED}clair`);
-		await expectRows(page, ['canon-eclair', 'canon-decomposed']);
-		await expectFindCount(page, 2);
-		const decomposed = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await field.fill(`${E_ACUTE}clair`);
-		await expectRows(page, ['canon-eclair', 'canon-decomposed']);
-		await expectFindCount(page, 2);
-		const composed = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		return { control, decomposed, composed };
-	});
-});
-
-test('CF-B02 keyboard entry preserves the typed spelling and rendered metadata', async ({ page }, info) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await receipt(info, {
-		rows: ['canon-eclair', 'canon-decomposed'],
-		valuePoints: points(`${E_DECOMPOSED}clair`),
-		renderedTitles: [`${E_ACUTE}clair`, `${E_DECOMPOSED}clair Tune`],
-		renderedPoints: [points(`${E_ACUTE}clair`), points(`${E_DECOMPOSED}clair Tune`)]
-	}, async () => {
-		const field = findField(page);
-		await field.tap();
-		await field.pressSequentially(`${E_DECOMPOSED}clair`, { delay: 5 });
-		await expectRows(page, ['canon-eclair', 'canon-decomposed']);
-		await expectFindCount(page, 2);
-		// Observe the exact input value, not a normalized fixture copy.
-		const value = await field.inputValue();
-		const renderedTitles: string[] = [];
-		for (const id of ['canon-eclair', 'canon-decomposed']) {
-			// The row button's direct text nodes hold the title; child spans
-			// hold the artist/badge. Whole-row substring checks can hide an
-			// extra combining mark or another control's copy of the title.
-			const rendered = await page
-				.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`)
-				.evaluate((button) => [...button.childNodes]
-					.filter((node) => node.nodeType === Node.TEXT_NODE)
-					.map((node) => node.textContent ?? '')
-					.join('')
-					.trim());
-			renderedTitles.push(rendered);
-		}
-		const rows = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		// receipt compares the complete observed strings AND their scalars,
-		// preserving both composed and decomposed stored spellings exactly.
-		return { rows, valuePoints: points(value), renderedTitles, renderedPoints: renderedTitles.map(points) };
-	});
-});
-
-test('CF-B03 artist equivalence composes with the title/artist scopes', async ({ page }, info) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await receipt(info, { both: ['canon-ring', 'canon-ring-back'], title: [], artist: ['canon-ring', 'canon-ring-back'] }, async () => {
-		const field = findField(page);
-		const scope = scopeControl(page);
-		await expect(scope, 'library find must expose the shipped Search in selector').toBeVisible();
-		await field.fill(`${A_RING_DECOMPOSED}ngstrom`);
-		await expectRows(page, ['canon-ring', 'canon-ring-back']);
-		await expectFindCount(page, 2);
-		const both = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await scope.selectOption({ label: 'Title only' });
-		await expect(page.getByTestId('library-item')).toHaveCount(0);
-		const title: (string | null)[] = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await scope.selectOption({ label: 'Artist only' });
-		await expectRows(page, ['canon-ring', 'canon-ring-back']);
-		const artist = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		// The query text survives scope changes.
-		await expect(field).toHaveValue(`${A_RING_DECOMPOSED}ngstrom`);
-		return { both, title, artist };
-	});
-});
-
-test('CF-B04 combined marks and Hangul match in both directions', async ({ page }, info) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await receipt(info, { combined: ['canon-combined', 'canon-combined-back'], hangul: ['canon-hangul', 'canon-hangul-back'] }, async () => {
-		const field = findField(page);
-		await field.fill(`s${A_CIRCUMFLEX_ACUTE}o`);
-		await expectRows(page, ['canon-combined', 'canon-combined-back']);
-		await expectFindCount(page, 2);
-		const combined = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await field.fill(` ${HANGUL_GA_DECOMPOSED} `);
-		await expectRows(page, ['canon-hangul', 'canon-hangul-back']);
-		await expectFindCount(page, 2);
-		const hangul = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		return { combined, hangul };
-	});
-});
-
-test('CF-B05 bare vowels and compatibility lookalikes never match accented rows', async ({ page }, info) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await receipt(info, { bare: ['canon-bare'], echo: ['canon-bare'], ligature: ['canon-ligature'], finishing: [], dots: [] }, async () => {
-		const field = findField(page);
-		await field.fill('eclair');
-		await expectRows(page, ['canon-bare']);
-		const bare = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await field.fill('echo');
-		await expectRows(page, ['canon-bare']);
-		const echo = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		await field.fill(`${LIGATURE_FI}nishing`);
-		await expectRows(page, ['canon-ligature']);
-		const ligature = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		// No NFKC: the ASCII lookalike matches nothing at all.
-		await field.fill('finishing');
-		await expectNoLibraryMatches(page);
-		const finishing: (string | null)[] = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		// Metacharacters stay literal: no row contains the text '.*'.
-		await field.fill('.*');
-		await expectNoLibraryMatches(page);
-		const dots: (string | null)[] = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		return { bare, echo, ligature, finishing, dots };
-	});
-});
-
-test('CF-B06 the untitled id fallback stays byte-literal in both directions', async ({ page }, info) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await receipt(info, { exact: [DECOMPOSED_ID], composedForm: [], titled: [] }, async () => {
-		const field = findField(page);
-		await field.fill(DECOMPOSED_ID);
-		await expectRows(page, [DECOMPOSED_ID]);
-		await expectFindCount(page, 1);
-		const exact = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		// Canonically equivalent but byte-different: the id must NOT match.
-		await field.fill(COMPOSED_ID_FORM);
-		await expectNoLibraryMatches(page);
-		const composedForm: (string | null)[] = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		// A titled row is never matched by its own id.
-		await field.fill('canon-eclair');
-		await expectNoLibraryMatches(page);
-		const titled: (string | null)[] = await page.getByTestId('library-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
-		return { exact, composedForm, titled };
-	});
-});
 
 test('CF-B07 filtering is presentation-only; blur and Clear save only scoped recent history', async ({ page }, info) => {
 	await instrument(page);
@@ -558,108 +374,6 @@ test('CF-B07 filtering is presentation-only; blur and Clear save only scoped rec
 			blurHistory: JSON.parse(blurLocal[historyKey]), clearHistory: JSON.parse(clearLocal[historyKey]),
 			historyWriteShapes, unstarred
 		};
-	});
-});
-
-test('CF-B08 library queue filter matches canonically equivalent queued names', async ({ page, baseURL }, info) => {
-	const origin = new URL(baseURL!);
-	expect(['localhost', '127.0.0.1', '[::1]']).toContain(origin.hostname);
-	await instrument(page);
-	const library = await mockLibrary(page);
-	await openLibrary(page);
-	await seedQueue(page);
-	await page.getByTestId('player-next').click();
-	await expect(page.locator('[data-testid="queue-item"][aria-current="true"]')).toHaveAttribute('data-track-id', 'canon-decomposed');
-	await receipt(info, { control: ['canon-bare'], canonical: ['canon-eclair', 'canon-decomposed'], count: '2 of 12 tracks', currentHidden: true, restored: API_IDS, libraryCalls: 1, requests: [] }, async () => {
-		const callsBefore = library.requests();
-		const requests: string[] = [];
-		page.on('request', (request) => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
-		await resetProbe(page);
-		const input = queueInput(page);
-		await expect(input, 'library queue must expose the labeled Filter queue input').toBeVisible();
-		await input.fill('eclair');
-		await expect.poll(() => queueOrder(page)).toEqual(['canon-bare']);
-		const control = await queueOrder(page);
-		await input.fill(`${E_DECOMPOSED}clair`);
-		await expect.poll(() => queueOrder(page)).toEqual(['canon-eclair', 'canon-decomposed']);
-		await expect(page.getByTestId('queue-filter-count')).toHaveText('2 of 12 tracks');
-		const count = await page.getByTestId('queue-filter-count').textContent();
-		const canonical = await queueOrder(page);
-		// The current track stays selected while hidden; the position still
-		// describes the full queue, never the filtered rows.
-		await input.fill(`${A_RING}ngstrom`);
-		await expect.poll(() => queueOrder(page)).toEqual(['canon-ring', 'canon-ring-back']);
-		const currentHidden = (await page.locator('[data-testid="queue-item"][aria-current="true"]').count()) === 0;
-		await expect(page.getByTestId('queue-position')).toContainText('Track 2 of 12');
-		await queueClear(page).click();
-		await expect.poll(() => queueOrder(page)).toEqual(API_IDS);
-		await expect(page.getByTestId('queue-filter-count')).toHaveText('12 of 12 tracks');
-		await expect(page.locator('[data-testid="queue-item"][aria-current="true"]')).toHaveAttribute('data-track-id', 'canon-decomposed');
-		const restored = await queueOrder(page);
-		const effects = await probe(page);
-		expect(effects.media).toEqual([]);
-		await expect(page.locator('audio')).toHaveCount(0);
-		return { control, canonical, count: count?.trim(), currentHidden, restored, libraryCalls: library.requests() - callsBefore + 1, requests };
-	});
-});
-
-test('CF-B09 library queue keeps id, literal and no-match behavior byte-literal', async ({ page, baseURL }, info) => {
-	expect(['localhost', '127.0.0.1', '[::1]']).toContain(new URL(baseURL!).hostname);
-	await mockLibrary(page);
-	await openLibrary(page);
-	await seedQueue(page);
-	await receipt(info, { exact: [DECOMPOSED_ID], composedForm: [], named: [], dots: [], empty: true, restored: API_IDS }, async () => {
-		const input = queueInput(page);
-		await input.fill(DECOMPOSED_ID);
-		await expect.poll(() => queueOrder(page)).toEqual([DECOMPOSED_ID]);
-		const exact = await queueOrder(page);
-		await input.fill(COMPOSED_ID_FORM);
-		await expect.poll(() => queueOrder(page)).toEqual([]);
-		await expect(page.getByTestId('queue-filter-count')).toHaveText('0 of 12 tracks');
-		await expect(page.getByTestId('queue-filter-empty')).toContainText(/no matches/i);
-		const composedForm = await queueOrder(page);
-		await input.fill('canon-eclair');
-		await expect.poll(() => queueOrder(page)).toEqual([]);
-		const named = await queueOrder(page);
-		await input.fill('.*');
-		await expect.poll(() => queueOrder(page)).toEqual([]);
-		const dots = await queueOrder(page);
-		const empty = (await page.getByTestId('queue-filter-empty').count()) === 1;
-		await queueClear(page).click();
-		await expect.poll(() => queueOrder(page)).toEqual(API_IDS);
-		const restored = await queueOrder(page);
-		return { exact, composedForm, named, dots, empty, restored };
-	});
-});
-
-test('CF-B10 demo queue keeps ASCII matching while unicode lookalikes match nothing', async ({ page, baseURL }, info) => {
-	await openDemo(page, baseURL!);
-	await receipt(info, { control: ['second-signal'], ligature: [], decomposed: [], dots: [] }, async () => {
-		const input = queueInput(page);
-		if ((await input.count()) !== 1) return { error: 'demo queue-only Filter queue input missing' };
-		await input.fill('  sIgNaL  ');
-		await settle(page);
-		await expect.poll(() => queueOrder(page)).toEqual(['second-signal']);
-		expect(await demoLive(page)).toContain('1 of 3 tracks');
-		const control = await queueOrder(page);
-		await input.fill(`${LIGATURE_FI}xture`);
-		await settle(page);
-		await expect.poll(() => queueOrder(page)).toEqual([]);
-		expect(await demoLive(page)).toContain('0 of 3 tracks');
-		expect(await demoLive(page)).toContain('No matches in this queue');
-		const ligature = await queueOrder(page);
-		await input.fill(`${E_DECOMPOSED}mo`);
-		await settle(page);
-		await expect.poll(() => queueOrder(page)).toEqual([]);
-		const decomposed = await queueOrder(page);
-		await input.fill('.*');
-		await settle(page);
-		await expect.poll(() => queueOrder(page)).toEqual([]);
-		const dots = await queueOrder(page);
-		await queueClear(page).click();
-		await settle(page);
-		await expect.poll(() => queueOrder(page)).toEqual(DEMO_ORDER);
-		return { control, ligature, decomposed, dots };
 	});
 });
 

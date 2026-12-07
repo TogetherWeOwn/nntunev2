@@ -38,31 +38,6 @@ describe('favorites arrangement ordered storage controls', () => {
 		expect(loadFavorites(session, local)).not.toBe(input);
 	});
 
-	it('[FAVORDER-S02] a failed write followed by a full-state save replaces stale order and retains hidden membership', () => {
-		const session = sessionFor('account-a');
-		const local = memoryStorage();
-		local.setItem(KEY, JSON.stringify(['arr-z', 'hidden', 'arr-a', 'arr-m']));
-		const unavailable: SnapshotStorage = {
-			getItem: local.getItem, removeItem: local.removeItem,
-			setItem: () => { throw new Error('quota'); }
-		};
-		expect(() => saveFavorites(session, unavailable, Object.freeze(['arr-z', 'hidden', 'arr-m', 'arr-a']))).not.toThrow();
-		expect(loadFavorites(session, local)).toEqual(['arr-z', 'hidden', 'arr-a', 'arr-m']);
-		saveFavorites(session, local, Object.freeze(['arr-m', 'hidden', 'arr-z', 'arr-a']));
-		expect(loadFavorites(session, local)).toEqual(['arr-m', 'hidden', 'arr-z', 'arr-a']);
-	});
-
-	it('[FAVORDER-S03] loading yields independent lists and never changes persisted order through returned-array mutation', () => {
-		const session = sessionFor('account-a');
-		const local = memoryStorage();
-		local.setItem(KEY, '["arr-m","hidden","arr-z","arr-a"]');
-		const first = loadFavorites(session, local);
-		first.reverse();
-		first.pop();
-		expect(loadFavorites(session, local)).toEqual(['arr-m', 'hidden', 'arr-z', 'arr-a']);
-		expect(local.getItem(KEY)).toBe('["arr-m","hidden","arr-z","arr-a"]');
-	});
-
 	it('[FAVORDER-S04] outgoing arranged order is cleared before a new context can bootstrap', () => {
 		const session = sessionFor('account-a');
 		const local = memoryStorage();

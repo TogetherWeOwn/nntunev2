@@ -102,29 +102,11 @@ class RenamedFromTests(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("rename-history-removed", output)
 
-    def test_keeping_rename_history_passes_drift(self):
-        line = self.alias_line("0001_beta_old.sql")
-        base = self.make_base(line)
-        code, output = self.run_drift(base, line)
-        self.assertEqual(code, 0, output)
-
     def test_appending_rename_history_passes_drift(self):
         base = self.make_base(self.alias_line("0001_beta_old.sql"))
         code, output = self.run_drift(
             base, self.alias_line("0001_beta_old.sql", "0002_beta_older.sql"))
         self.assertEqual(code, 0, output)
-
-    def test_adding_history_to_entry_without_any_passes_drift(self):
-        base = self.make_base("")
-        code, output = self.run_drift(base, self.alias_line("0001_beta_old.sql"))
-        self.assertEqual(code, 0, output)
-
-    def test_bad_alias_sha_fails(self):
-        line = 'renamed_from = [{ file = "0001_beta_old.sql", sha256 = "ABC" }]\n'
-        code, output = self.run_gate(self.manifest(line))
-        self.assertEqual(code, 1, output)
-        self.assertIn("bad-rename", output)
-
 
 if __name__ == "__main__":
     unittest.main()

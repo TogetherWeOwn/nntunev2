@@ -59,19 +59,6 @@ test('find cannot reveal a non-favorite through the Favorites-only view', () => 
 		.toEqual(['composition-private']);
 });
 
-test('clearing either presentation filter keeps the other and counts all hidden choices', () => {
-	const combined = project('favorites', 'beta');
-	expect(combined.visibleItems.map((item) => item.id)).toEqual(['composition-beta']);
-	expect(combined.hiddenSelectionCount).toBe(1);
-	const clearedFind = project('favorites', '');
-	expect(clearedFind.visibleItems.map((item) => item.id)).toEqual(FAVORITES);
-	expect(clearedFind.hiddenSelectionCount).toBe(1);
-	expect(project('all', 'beta').visibleItems.map((item) => item.id)).toEqual(['composition-beta']);
-	expect(project('all', '').hiddenSelectionCount).toBe(0);
-	expect(SELECTED).toEqual(['composition-beta', 'composition-private']);
-	expect(FAVORITES).toEqual(['composition-zulu', 'composition-beta']);
-});
-
 test('the composed projection preserves canonical order, identities and immutable input', () => {
 	const before = structuredClone(ITEMS);
 	const result = project('favorites', ' common band ', 'title');

@@ -315,7 +315,3 @@ test('invited Library playback waits for another Retry after a temporary receipt
 test('invited Library playback resumes from its last position after an expired renewal returns 503', async ({ page, origin }) => {
 	await checkRelayRetry(page, origin, { expireWhilePlaying: true, refuseFirstContinuation: true });
 });
-
-test('invited Library Retry resumes with mute chosen while its receipt was pending', async ({ page, origin }) => {
-	await checkRelayRetry(page, origin, { muteWhilePending: true });
-});

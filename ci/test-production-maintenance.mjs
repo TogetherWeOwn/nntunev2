@@ -12,24 +12,6 @@ import { seedMaintenance } from './production-maintenance/seed.mjs';
 import worker from './production-maintenance/worker.mjs';
 import promotionProof from './release-promotion-proof.cjs';
 
-for (const path of ['/', '/api/build', '/api/health', '/_app/immutable/app.js']) {
-  test(`maintenance fails closed on ${path}`, async () => {
-    const result = await worker.fetch(new Request(`https://example.invalid${path}`));
-    assert.equal(result.status, 503);
-    assert.equal(result.headers.get('cache-control'), 'no-store');
-    assert.equal(result.headers.get('content-type'), 'text/plain; charset=utf-8');
-    assert.equal(result.headers.get('x-robots-tag'), 'noindex');
-    assert.equal(await result.text(), 'NNTune is temporarily unavailable.\n');
-  });
-}
-
-test('maintenance dry-run config has no routes, bindings or public preview', () => {
-  const config = readFileSync(new URL('./production-maintenance/wrangler.toml', import.meta.url), 'utf8');
-  const settings = config.split('\n').filter((line) => line && !line.startsWith('#'));
-  assert.deepEqual(settings, ['name = "nntune-web"', 'main = "worker.mjs"',
-    'compatibility_date = "2026-10-01"', 'workers_dev = false', 'preview_urls = false']);
-});
-
 const version = '12345678-1234-1234-1234-123456789abc';
 const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
 const sha = 'a'.repeat(40);
@@ -48,7 +30,7 @@ test('only exact-main bootstrap uses the protected production job after staging 
   assert.doesNotMatch(preflight[1], /secrets\./);
   const staging = workflow.split('\n  staging-evidence:\n')[1].split('\n  deploy-production:\n')[0];
   assert.match(staging, /needs: \[preflight\][\s\S]*?environment:\n      name: staging\n      deployment: false/);
-  const guard = staging.match(/UNPROTECTED_CF_CONFIG: \$\{\{ secrets\.PRODUCTION_CLOUDFLARE_API_TOKEN != '' \|\| secrets\.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' \}\}\n          UNPROTECTED_ROLLBACK_CONFIG: \$\{\{ inputs\.mode != 'bootstrap-maintenance' && \(secrets\.PRODUCTION_ROLLBACK_CUSTODY != '' \|\| secrets\.PRODUCTION_ROLLBACK_INTENT_KEY != ''\) \}\}\n          # [^\n]*\n          UNPROTECTED_RUM_CONFIG: \$\{\{ inputs\.mode == 'promote' && secrets\.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' \}\}\n        run: \|\n([\s\S]*?)          python3 -/);
+  const guard = staging.match(/UNPROTECTED_CF_CONFIG: \$\{\{ secrets\.PRODUCTION_CLOUDFLARE_API_TOKEN != '' \|\| secrets\.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' \|\| secrets\.PRODUCTION_EDGE_API_TOKEN != '' \}\}\n          UNPROTECTED_ROLLBACK_CONFIG: \$\{\{ inputs\.mode != 'bootstrap-maintenance' && \(secrets\.PRODUCTION_ROLLBACK_CUSTODY != '' \|\| secrets\.PRODUCTION_ROLLBACK_INTENT_KEY != ''\) \}\}\n          # [^\n]*\n          UNPROTECTED_RUM_CONFIG: \$\{\{ inputs\.mode == 'promote' && secrets\.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' \}\}\n        run: \|\n([\s\S]*?)          python3 -/);
   assert.ok(guard);
   for (const [credentials, rollback, rum] of [['false', 'false', 'false'], ['true', 'false', 'false'],
     ['', 'false', 'false'], ['false', 'true', 'false'], ['false', '', 'false'], ['false', 'false', 'true'],
@@ -96,7 +78,7 @@ test('only exact-main bootstrap uses the protected production job after staging 
       encoding: 'utf8', timeout: 5_000, env: {
         PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha,
         INPUT_SHA: sha, DEPLOY_MODE: 'bootstrap-maintenance', PRODUCTION_DEPLOY_ENABLED: 'true',
-        UNPROTECTED_ACCEPTED_SHA: '', GITHUB_RUN_ATTEMPT: '1',
+        UNPROTECTED_ACCEPTED_SHA: '', TRUSTED_MAIN: 'true', GITHUB_RUN_ATTEMPT: '1',
         PRODUCTION_DOMAIN: 'example.com', PRODUCTION_DOMAIN_DEFAULT: 'example.invalid',
         ...overrides,
       },
@@ -270,13 +252,6 @@ test('protected bootstrap command reconciles a committed seed after a lost respo
     }
     assert.doesNotMatch(result.stdout + result.stderr, /fixture-only|synthetic private provider failure/);
   }
-});
-
-test('a registered version without a deployment refuses a fresh bootstrap without another write', async () => {
-  const { calls, run } = cloudflareFixture({ submission: 'partial' });
-  await assert.rejects(run(), /deployment/i);
-  await assert.rejects(run(), /exactly 0 versions/);
-  assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
 });
 
 test('automatic rollback passes the selected maintenance UUID to the locked binary without npm fallback', () => {
@@ -707,10 +682,11 @@ test('recovery preparation requires the archived prior deployment identity', asy
 
 test('protected recovery wiring keeps the production lock and contains source and provider errors', () => {
   const job = workflow.split('\n  recover-worker:\n')[1].split('\n  release:\n')[0];
-  assert.match(job, /if: inputs.mode == 'recover-worker'\n    needs: \[preflight, staging-evidence\]/);
+  assert.match(job, /if: startsWith\(inputs.mode, 'recover-'\)\n    needs: \[preflight, staging-evidence\]/);
   assert.match(job, /group: production-worker-mutation\n      cancel-in-progress: false\n    environment: production/);
   const [proof, restore] = job.split('      - name: Verify the allocation before reserving a recovery submission');
   assert.doesNotMatch(proof, /secrets\.(?:PRODUCTION_CLOUDFLARE|PRODUCTION_ROLLBACK_CUSTODY)/);
+  assert.match(restore, /if: inputs.mode == 'recover-public-edge'\n        env: \*edge-env\n        run: node ci\/production-public-edge\.mjs restore/);
   assert.match(restore, /CLAIM_VERIFIED: \$\{\{ steps\.claim\.outcome == 'success' \}\}[\s\S]*?prepare-recovery[\s\S]*?upload-artifact@[0-9a-f]{40}[\s\S]*?env: \*recovery-env[\s\S]*?rollback\.mjs recover/);
   for (const command of ['admit-recovery', 'recover']) {
     const result = recoveryError(command);

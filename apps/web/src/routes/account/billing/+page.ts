@@ -122,6 +122,14 @@ export const load: PageLoad = async ({ fetch }) => {
 	// subscriber must never start a new checkout — that would double-subscribe
 	// them next to the invoice they already owe.
 	const canUpgrade = !manageBillingOnly && subscription?.canChangePlan !== false;
+	// An ended subscription (canceled or expired) leaves no live row: the API
+	// reports `lapsed` with no stored status or plan. The live slot is free, so
+	// the pricing route may start a fresh purchase without double-subscribing.
+	// Held or past-due rows keep a status and stay portal-only.
+	const canResubscribe =
+		subscription?.state === 'lapsed' &&
+		subscription.status === null &&
+		subscription.planId === null;
 	if (!canUpgrade && usageStatus) usageStatus = { ...usageStatus, upgradeTo: null };
 
 	const notices: string[] = [];
@@ -136,7 +144,9 @@ export const load: PageLoad = async ({ fetch }) => {
 			notices.push(
 				subscription.state === 'no_subscription'
 					? "You don't have a subscription yet — see plans to start listening. Browsing and your library are fully usable."
-					: `Subscription is ${subscription.status ?? 'lapsed'} — manage billing to resolve; playback resumes once your subscription is active again.`
+					: canResubscribe
+						? 'Your subscription has ended — see plans to subscribe again. Browsing and your library are fully usable.'
+						: `Subscription is ${subscription.status ?? 'lapsed'} — manage billing to resolve; playback resumes once your subscription is active again.`
 			);
 		} else if (manageBillingOnly && subscription)
 			// Reachable for confirmed `past_due` (every other lapsed state is
@@ -167,6 +177,7 @@ export const load: PageLoad = async ({ fetch }) => {
 		hadFetchError: !signedOut && (subFailed || usageFailed || retryableLimit),
 		manageBillingOnly,
 		canUpgrade,
+		canResubscribe,
 		subscription,
 		usage,
 		usageStatus,

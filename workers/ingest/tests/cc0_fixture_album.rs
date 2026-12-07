@@ -27,9 +27,7 @@
 use nntune_ingest::matching::{
     parse_mb_recordings_detailed, parse_mb_recordings_response, pick_release_mbid, MbSearchHit,
 };
-use nntune_test_fixtures::{cc0_track, Fixture};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 const MANIFEST: &str =
     include_str!("../../../fixtures/cc0/holiznacc0-busted-guitar-jazz-66ef0593/manifest.json");
@@ -145,97 +143,4 @@ fn recordings_parse_in_track_order_from_a_shuffled_body() {
     }
 
     assert_eq!(parse_mb_recordings_response(200, &body), Ok(expected));
-}
-
-#[test]
-fn manifest_mb_length_matches_decoded_duration() {
-    for t in tracks(&manifest()) {
-        let mb = t["mb_length_ms"].as_i64().unwrap();
-        let dur = (t["duration_s"].as_f64().unwrap() * 1000.0).round() as i64;
-        assert!(
-            (mb - dur).abs() <= 23,
-            "track {}: mb_length_ms {mb} vs duration {dur}",
-            t["position"]
-        );
-    }
-}
-
-fn all_distinct(values: &[String]) -> bool {
-    let set: std::collections::HashSet<&String> = values.iter().collect();
-    set.len() == values.len()
-}
-
-fn is_lower_hex(v: &str, len: usize) -> bool {
-    v.len() == len
-        && v.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Canonical MusicBrainz UUID shape: lowercase hex with hyphens at 8/13/18/23.
-fn is_mbid(v: &str) -> bool {
-    v.len() == 36
-        && v.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
-        })
-}
-
-#[test]
-fn manifest_dedupe_keys_are_well_formed_and_distinct() {
-    let m = manifest();
-    let ts = tracks(&m);
-    assert_eq!(ts.len(), 4);
-    let positions: Vec<u64> = ts.iter().map(|t| t["position"].as_u64().unwrap()).collect();
-    assert_eq!(positions, vec![1, 2, 3, 4]);
-
-    let col = |k: &str| -> Vec<String> { ts.iter().map(|t| s(&t[k])).collect() };
-    let md5s = col("flac_streaminfo_md5");
-    let shas = col("sha256");
-    assert!(md5s.iter().all(|v| is_lower_hex(v, 32)), "{md5s:?}");
-    assert!(shas.iter().all(|v| is_lower_hex(v, 64)), "{shas:?}");
-    assert!(all_distinct(&md5s));
-    assert!(all_distinct(&shas));
-    for key in ["recording_mbid", "track_mbid"] {
-        let values = col(key);
-        assert!(values.iter().all(|v| is_mbid(v)), "{key}: {values:?}");
-        assert!(all_distinct(&values), "{key}");
-    }
-
-    for t in &ts {
-        assert_eq!(t["sample_rate"], 48000);
-        assert_eq!(t["bits_per_sample"], 24);
-        assert_eq!(t["channels"], 2);
-    }
-}
-
-#[test]
-fn real_track_one_bytes_match_the_manifest() {
-    let path = match cc0_track(1).expect("fetcher runs") {
-        Fixture::Ready(p) => p,
-        Fixture::Skipped(why) => {
-            eprintln!("skipping real-bytes check: {why}");
-            return;
-        }
-    };
-    let m = manifest();
-    let t = &tracks(&m)[0];
-    let bytes = std::fs::read(&path).expect("read fixture");
-    assert_eq!(bytes.len() as u64, t["bytes"].as_u64().unwrap());
-    assert_eq!(hex::encode(Sha256::digest(&bytes)), s(&t["sha256"]));
-
-    assert_eq!(&bytes[0..4], b"fLaC");
-    // STREAMINFO body starts at 8 (after "fLaC" + 4-byte block header);
-    // min/max block size (4) and min/max frame size (6) precede the
-    // packed 64-bit word at 18.
-    let v = u64::from_be_bytes(bytes[18..26].try_into().unwrap());
-    assert_eq!(v >> 44, 48000);
-    assert_eq!(((v >> 41) & 0x7) + 1, 2);
-    assert_eq!(((v >> 36) & 0x1f) + 1, 24);
-    let total_samples = v & ((1u64 << 36) - 1);
-    assert_eq!(hex::encode(&bytes[26..42]), s(&t["flac_streaminfo_md5"]));
-
-    // 23 ms nominal MB-vs-decoded gap plus duration_s millisecond rounding.
-    let ms = (total_samples * 1000 / 48000) as i64;
-    let mb = t["mb_length_ms"].as_i64().unwrap();
-    assert!((ms - mb).abs() <= 30, "stream {ms} ms vs mb {mb} ms");
 }

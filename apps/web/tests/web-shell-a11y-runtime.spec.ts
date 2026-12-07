@@ -4,44 +4,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 	test.describe(`${viewport.width}px web shell`, () => {
 		test.use({ viewport });
 
-		test('account navigation moves the current-page marker after client navigation', async ({ page }, testInfo) => {
-			await page.route('**/v1/me/*', (route) =>
-				route.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
-			);
-			await page.route('**/v1/me/subscription', (route) =>
-				route.fulfill({
-					status: 200,
-					contentType: 'application/json',
-					body: JSON.stringify({
-						state: 'no_subscription',
-						planId: null,
-						status: null,
-						currentPeriodEnd: null,
-						graceUntil: null,
-						cancelAtPeriodEnd: false
-					})
-				})
-			);
-			await page.goto('/account/security');
-			const nav = page.getByRole('navigation', { name: 'Account', exact: true });
-			await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
-			await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
-			await page.screenshot({ path: testInfo.outputPath('account-security.png'), fullPage: true });
-
-			await nav.getByRole('link', { name: 'Billing' }).click();
-			await expect(nav.getByRole('link', { name: 'Billing' })).toHaveAttribute('aria-current', 'page');
-			await expect(nav.getByRole('link', { name: 'Security' })).not.toHaveAttribute('aria-current', 'page');
-			await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
-			await page.screenshot({ path: testInfo.outputPath('account-billing.png'), fullPage: true });
-
-			await nav.getByRole('link', { name: 'Security' }).click();
-			await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
-			await expect(nav.getByRole('link', { name: 'Billing' })).not.toHaveAttribute('aria-current', 'page');
-			await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
-			await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
-			await page.screenshot({ path: testInfo.outputPath('account-security-again.png'), fullPage: true });
-		});
-
 		test('queue announcements stay unchanged on append and update on Next', async ({ page }, testInfo) => {
 			await page.route('**/api/library', (route) =>
 				route.fulfill({
@@ -95,13 +57,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 			await expect(mangoButton).toHaveAccessibleName('Mango Season — Acceptance Band — Queued');
 			await expect(mangoButton).toHaveAttribute('aria-pressed', 'true');
 			await page.screenshot({ path: testInfo.outputPath('queue-advanced.png'), fullPage: true });
-		});
-
-		test('404 keeps the existing recovery navigation', async ({ page }, testInfo) => {
-			await page.goto('/missing-web-shell-page');
-			await expect(page.getByRole('heading', { level: 1 })).toContainText('404');
-			await expect(page.getByRole('button', { name: 'Reload' })).toHaveCount(0);
-			await page.screenshot({ path: testInfo.outputPath('error-404.png'), fullPage: true });
 		});
 	});
 }

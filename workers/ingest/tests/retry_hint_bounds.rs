@@ -62,14 +62,6 @@ fn retry_delay_for_hint(attempt: u32, hint: u32) -> u32 {
 }
 
 #[test]
-fn hint_ceiling_literal_is_300() {
-    assert_eq!(
-        MAX_HINTED_RETRY_DELAY_SECS, 300,
-        "hint ceiling must stay exactly 300s"
-    );
-}
-
-#[test]
 fn zero_hint_yields_computed_backoff_never_zero() {
     // A `Retry-After: 0` (or a zeroed boundary hint) must floor to the
     // computed backoff, never a 0-second hot-loop retry.

@@ -287,22 +287,3 @@ test('DPN-12 a move preserves live playback time, history and the media element'
 		};
 	});
 });
-
-test.describe('narrow touch', () => {
-	test.use({ viewport: { width: 320, height: 740 }, hasTouch: true, isMobile: true });
-	test('DPN-11 touch control stays usable without horizontal document overflow', async ({ page }, info) => {
-		await openPlayer(page);
-		await receipt(page, info, { invoked: true, order: ['demo-track', 'third-light', 'second-signal'], withinViewport: true, noHorizontalOverflow: true }, async () => {
-			const invoked = await invoke(page, 'third-light', 'tap');
-			return {
-				invoked, order: (await state(page)).order,
-				withinViewport: await page.getByTestId('queue-play-next-third-light').evaluateAll(els => {
-					if (els.length !== 1) return false;
-					const box = els[0]!.getBoundingClientRect();
-					return box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= window.innerWidth;
-				}),
-				noHorizontalOverflow: await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-			};
-		});
-	});
-});

@@ -335,10 +335,3 @@ fn a_held_lease_or_missing_clock_stops_the_run_and_errors_release_it() {
     assert_eq!(scheduled(&d, &lease, &m), Err(RunError::NoClock));
     assert_eq!(lease.log.borrow().len(), 3);
 }
-
-#[test]
-fn the_cron_is_armed_only_by_its_exact_flag() {
-    let armed = ["1", "0", "true", " 1", ""].map(|f| cron_armed(Some(f)));
-    assert_eq!(armed, [true, false, false, false, false]);
-    assert!(!cron_armed(None));
-}

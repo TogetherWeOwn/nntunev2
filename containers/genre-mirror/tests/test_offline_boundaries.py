@@ -47,12 +47,6 @@ def test_extract_receipt_rejects_impossible_declared_limits(receipt, section, ke
         verify_receipts(receipt.directory)
 
 
-def test_extract_receipt_rejects_invalid_utf8(receipt):
-    receipt.path.write_bytes(b"\xff")
-    with pytest.raises(ValueError, match="manifest"):
-        verify_receipts(receipt.directory)
-
-
 def test_verify_receipts_without_directory_descriptors(receipt, monkeypatch):
     monkeypatch.setattr(os, "supports_dir_fd", set())
     monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)

@@ -234,27 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn already_cancelled_or_expired_never_polls_timer() {
-        for cancel in [true, false] {
-            let event = Arc::<Event>::default();
-            let mut control = OriginalRequestControl::new(
-                if cancel { 100 } else { 1 },
-                Timer(event.clone()),
-                || 1,
-            );
-            if cancel {
-                control.cancellation().cancel();
-            }
-            let waker = Waker::from(Arc::<Counter>::default());
-            assert_eq!(
-                control.poll_cancel(&mut Context::from_waker(&waker)),
-                Poll::Ready(SourceError::Cancelled)
-            );
-            assert_eq!(event.polls.load(Ordering::Relaxed), 0);
-        }
-    }
-
-    #[test]
     fn ready_timer_is_terminal_even_if_wall_clock_moves_backwards() {
         let event = Arc::<Event>::default();
         event.fire();

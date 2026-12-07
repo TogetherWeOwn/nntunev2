@@ -13,6 +13,7 @@ use crate::{
     },
 };
 
+use super::fair_share::SourceBudget;
 use super::{
     enqueue_request,
     queue::make_source_job_due,
@@ -86,7 +87,7 @@ pub(crate) async fn receive_callback(mut req: Request, env: &Env) -> worker::Res
     let (Ok(app), Ok(now)) = (connect_fulfilment_app(env).await, i64::try_from(now)) else {
         return Response::error("Completion temporarily unavailable", 503);
     };
-    let store = PgFulfilmentStore::for_owner(app, owner.to_string());
+    let store = fulfilment_store(env, app, &owner);
     match make_source_job_due(&store, job.as_str(), now).await {
         Ok(woke) => {
             if woke {
@@ -169,31 +170,39 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         .map_err(|_| "fulfilment_database_unavailable")?;
     let mirror = PgMirror::new(mirror);
     let now = i64::try_from(clock()).map_err(|_| "fulfilment_clock_unavailable")?;
+    let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
+    let paid_members = paid_members(env);
+    let budget = SourceBudget::from_vars(var);
+    let members = match paid_members {
+        true => super::postgres::member_admissions(&app, budget, now).await,
+        false => Ok(Vec::new()),
+    };
+    let members = members.map_err(|_| "fulfilment_queue_unavailable")?;
+    // Member mode admits the owner's requests by fair share too.
     let requests = app
         .query_typed(
             "SELECT r.id, r.target_kind, r.target_mbid FROM public.track_requests r
          JOIN public.track_request_supporters s ON s.request_id = r.id AND s.user_id = $1
          JOIN public.users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL
-         WHERE r.status = 'open' AND NOT EXISTS
+         WHERE r.status = 'open' AND NOT $2 AND NOT EXISTS
              (SELECT FROM public.fulfilment_job_requests m WHERE m.request_id = r.id)
            AND NOT EXISTS (SELECT FROM public.track_request_supporters other
                            WHERE other.request_id = r.id AND other.user_id <> $1)
          ORDER BY r.created_at, r.id LIMIT 16",
-            &[(&owner.as_str(), Type::TEXT)],
+            &[(&owner.as_str(), Type::TEXT), (&paid_members, Type::BOOL)],
         )
         .await
         .map_err(|_| "fulfilment_queue_unavailable")?;
     let deps = Dependencies {
         settings: FulfilmentSettings {
             enabled: true,
-            fetch_full_album: env
-                .var("REQUEST_FULFILMENT_FULL_ALBUM")
-                .ok()
-                .is_some_and(|flag| flag.to_string() == "1"),
+            fetch_full_album: var("REQUEST_FULFILMENT_FULL_ALBUM").as_deref() == Some("1"),
+            paid_member_requests: paid_members,
+            max_simultaneous: budget.max_concurrent,
             ..FulfilmentSettings::default()
         },
         source: Source::new(source.clone(), WorkerTransport),
-        store: PgFulfilmentStore::for_owner(app, owner.to_string()),
+        store: fulfilment_store(env, app, &owner),
         callback_url,
         ingest: SourceHandoff {
             download: LIVE_DOWNLOAD,
@@ -221,6 +230,11 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
             .await
             .map_err(|_| "fulfilment_queue_unavailable")?;
     }
+    for (id, target) in members {
+        enqueue_request(&deps, &id, target, Requester::Member, now)
+            .await
+            .map_err(|_| "fulfilment_queue_unavailable")?;
+    }
     let holder =
         crate::ingest_session_caller::fresh_uuid().map_err(|_| "fulfilment_random_unavailable")?;
     let holder = crate::storage_digest_read::uuid_text(holder);
@@ -228,6 +242,20 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         .await
         .map(|_| ())
         .map_err(|_| "fulfilment_tick_failed")
+}
+
+fn paid_members(env: &Env) -> bool {
+    super::fair_share::paid_members(|name| env.var(name).ok().map(|v| v.to_string()))
+}
+
+/// Member mode serves every supporter's requests, the owner's too; the
+/// cron and the completion callback must agree on it.
+fn fulfilment_store(env: &Env, app: PgClient, owner: &str) -> PgFulfilmentStore<PgClient> {
+    if paid_members(env) {
+        PgFulfilmentStore::new(app)
+    } else {
+        PgFulfilmentStore::for_owner(app, owner.to_string())
+    }
 }
 
 struct MirrorIngest<'a> {

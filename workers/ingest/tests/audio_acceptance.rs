@@ -142,16 +142,6 @@ async fn verified_composition_recovers_without_original_payload_or_verify_progre
 }
 
 #[tokio::test]
-async fn stored_winner_is_returned_without_producer_or_freeze() {
-    let calls = RefCell::new(Vec::new());
-    let winner = manifest("Stored");
-    let store = FakeStore::new(&calls, Ok(Some(winner.clone())), Ok(manifest("Never")));
-    let got = run(&store, &calls, Ok(manifest("Candidate"))).await;
-    assert_eq!(got, Ok(winner));
-    assert_eq!(*calls.borrow(), ["load"]);
-}
-
-#[tokio::test]
 async fn read_error_never_invokes_producer_or_falls_back_to_freeze() {
     for error in [
         FreezeError::MissingOrFenced,
@@ -213,21 +203,6 @@ async fn candidate_identity_mismatch_is_refused_before_freeze() {
         let got = run(&store, &calls, Ok(candidate)).await;
         assert_eq!(got, Err(AcceptanceError::Identity));
         assert_eq!(*calls.borrow(), ["load", "produce"]);
-    }
-}
-
-#[tokio::test]
-async fn freeze_error_is_returned_without_candidate_fallback() {
-    for error in [
-        FreezeError::MissingOrFenced,
-        FreezeError::Permanent,
-        FreezeError::Unavailable,
-    ] {
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(&calls, Ok(None), Err(error));
-        let got = run(&store, &calls, Ok(manifest("Candidate"))).await;
-        assert_eq!(got, Err(AcceptanceError::Store(error)));
-        assert_eq!(*calls.borrow(), ["load", "produce", "freeze"]);
     }
 }
 

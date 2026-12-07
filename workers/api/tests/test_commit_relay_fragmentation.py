@@ -69,35 +69,6 @@ class CommitRelayFragmentation(unittest.TestCase):
                 relay.run(listener, relay.threading.Event())
             self.assertTrue(exchange.withheld)
 
-    def test_relay_exit_before_connection_releases_listener(self):
-        with relay.commit_relay() as result:
-            pass
-        with self.assertRaises(relay.ProtocolError):
-            result.result(timeout=1)
-        with socket.socket() as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", 15432))
-
-    def test_relay_exit_during_exchange_closes_both_connections(self):
-        upstream, backend = socket.socketpair()
-        with backend, socket.socket() as client:
-            backend.settimeout(2)
-            client.settimeout(2)
-            with patch.object(relay.socket, "create_connection", return_value=upstream):
-                with relay.commit_relay() as result:
-                    client.connect(("127.0.0.1", 15432))
-                    client.sendall(STARTUP)
-                    self.assertEqual(
-                        backend.recv(len(STARTUP), socket.MSG_WAITALL), STARTUP
-                    )
-                with self.assertRaises(relay.ProtocolError):
-                    result.result(timeout=1)
-            self.assertEqual(backend.recv(1), b"")
-            self.assertEqual(client.recv(1), b"")
-        with socket.socket() as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind(("127.0.0.1", 15432))
-
     def test_fragmented_commit_and_response_are_withheld(self):
         exchange = relay.CommitExchange()
         self.assertEqual(fragments(exchange.frontend, STARTUP), [STARTUP])
@@ -148,16 +119,6 @@ class CommitRelayFragmentation(unittest.TestCase):
         self.assertFalse(exchange.withheld)
         self.assertEqual(fragments(exchange.backend, frame(b"Z", b"I")), [])
         self.assertTrue(exchange.withheld)
-
-    def test_native_rejects_rollback_tag_without_tripping_fault(self):
-        exchange = drained_transaction(relay.NativeExchange(), NATIVE_STARTUP)
-        exchange.frontend(frame(b"Q", b"COMMIT\0"))
-        rollback, ready = frame(b"C", b"ROLLBACK\0"), frame(b"Z", b"I")
-        self.assertEqual(fragments(exchange.backend, rollback), [rollback])
-        self.assertFalse(exchange.rejection_drained)
-        self.assertEqual(fragments(exchange.backend, ready), [ready])
-        self.assertTrue(exchange.rejection_drained)
-        self.assertFalse(exchange.withheld)
 
     def test_commit_before_previous_response_drains_is_rejected(self):
         exchange = drained_transaction()

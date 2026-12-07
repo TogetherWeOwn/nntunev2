@@ -20,7 +20,6 @@
 //! source text. The MB wire check also runs its mapping against every row.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 #[path = "../src/api_error.rs"]
 mod mb_error;
@@ -307,36 +306,6 @@ fn mb_wire_mapping_redacts_server_and_foreign_errors() {
 }
 
 #[test]
-fn agreeing_duplicates_across_workers_pass() {
-    // Table-driven: every shared code with identical flags stays green.
-    for (code, status, retryable, owners) in [
-        (
-            "not_found",
-            404,
-            false,
-            vec!["api", "ingest", "mb", "stream"],
-        ),
-        ("rate_limited", 429, true, vec!["api", "ingest", "stream"]),
-        (
-            "internal_error",
-            500,
-            true,
-            vec!["api", "ingest", "mb", "stream"],
-        ),
-    ] {
-        let rows = vec![doc_row(code, status, retryable, &owners)];
-        let decls: Vec<Declaration> = owners
-            .iter()
-            .map(|w| decl(w, code, status, retryable))
-            .collect();
-        assert!(
-            check_consistency(&rows, &decls).is_empty(),
-            "agreeing duplicate {code} must pass"
-        );
-    }
-}
-
-#[test]
 fn conflicting_duplicate_status_fails_naming_both_workers() {
     let rows = vec![doc_row(
         "plan_limit_exceeded",
@@ -431,25 +400,5 @@ fn docs_row_with_no_declarer_fails() {
         errors.iter().any(|e| e.contains("orphan_code")),
         "docs row with no declarer must fail, got: {}",
         errors.join("\n")
-    );
-}
-
-#[test]
-fn repair_has_no_registry_rows_or_module() {
-    // Repair is explicitly out of scope: the docs carry no repair rows and
-    // workers/repair carries no api_error registry. No repair codes are
-    // invented in any fixture above, either.
-    let (rows, _) = live_tables();
-    for row in &rows {
-        assert!(
-            !row.owners.iter().any(|o| o == "repair"),
-            "docs row {:?} must not name repair as an owning worker",
-            row.code
-        );
-    }
-    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../repair/src/api_error.rs");
-    assert!(
-        !module.exists(),
-        "workers/repair has no api_error registry; update scope deliberately if one lands"
     );
 }

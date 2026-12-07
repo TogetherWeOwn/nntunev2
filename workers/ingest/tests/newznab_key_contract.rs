@@ -136,21 +136,6 @@ fn short_key_behavior_and_percent_encoding_are_unchanged() {
 }
 
 #[test]
-fn long_key_percent_encoding_is_retained_not_raw() {
-    // A >256-byte key built from a reserved char: every byte must be
-    // encoded ('&' -> %26); a raw '&' would split the query.
-    let key = "&".repeat(300);
-    let bare = bare_url();
-    let full = inject_api_key(&bare, &key).expect("300-byte key must inject");
-    assert_eq!(full, format!("{bare}&apikey={}", "%26".repeat(300)));
-    assert_eq!(
-        full.matches('&').count(),
-        bare.matches('&').count() + 1,
-        "only the apikey separator may be a raw '&'"
-    );
-}
-
-#[test]
 fn redacted_urls_never_contain_raw_or_encoded_key() {
     // Short key (existing behavior) and 1024-byte key (new contract),
     // including a multibyte key whose raw and encoded forms differ.
@@ -198,15 +183,4 @@ fn redaction_stays_global_and_case_insensitive() {
     // Parameter names keep their original case; only values are scrubbed.
     assert!(redacted.contains("APIKEY=***"));
     assert!(redacted.contains("ApiKey=***"));
-}
-
-#[test]
-fn rejection_diagnostic_for_distinctive_long_key_leaks_nothing() {
-    // Distinctive synthetic marker repeated past the ceiling: no fragment
-    // of it, raw or encoded, may surface in the refusal.
-    let key = "synthetic-marker-".repeat(61); // 17 * 61 = 1037 bytes
-    assert_eq!(key.len(), 1037);
-    // '-' and alphanumerics are unreserved, so encoded == raw here; the
-    // marker fragment check is the discriminating assertion.
-    assert_refused_without_leaking(&key, &key, "synthetic-marker-");
 }

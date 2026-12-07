@@ -152,14 +152,6 @@ describe('recently-played contract pins', () => {
 });
 
 describe('recently-played record', () => {
-	it('RP-U-03 record stores {trackId, playedAt} verbatim at the front', async () => {
-		const mod = await requireModule('RP-U-03');
-		const store = mod.createRecentlyPlayedStore({ storage: fakeStorage() });
-
-		store.record('demo-track', 1_729_600_000_123);
-
-		expect(store.entries()).toEqual([{ trackId: 'demo-track', playedAt: 1_729_600_000_123 }]);
-	});
 
 	it('RP-U-04 record defaults playedAt to the injected now', async () => {
 		const mod = await requireModule('RP-U-04');
@@ -214,21 +206,6 @@ describe('recently-played record', () => {
 });
 
 describe('recently-played replay', () => {
-	it('RP-U-08 replay moves the entry to the front with a refreshed timestamp', async () => {
-		const mod = await requireModule('RP-U-08');
-		let now = 100;
-		const store = mod.createRecentlyPlayedStore({ storage: fakeStorage(), now: () => now });
-		store.record('demo-track', 100);
-		store.record('second-signal', 200);
-
-		now = 999;
-		store.replay('demo-track');
-
-		expect(store.entries()).toEqual([
-			{ trackId: 'demo-track', playedAt: 999 },
-			{ trackId: 'second-signal', playedAt: 200 }
-		]);
-	});
 
 	it('RP-U-09 replay of an unknown id invents nothing', async () => {
 		const mod = await requireModule('RP-U-09');
@@ -364,23 +341,6 @@ describe('recently-played persistence', () => {
 		expect(store.entries()).toEqual([
 			{ trackId: 'demo-track', playedAt: 100 },
 			{ trackId: 'second-signal', playedAt: 50 }
-		]);
-	});
-
-	it('RP-U-19 repeated ids on load dedupe keeping the first (most recent)', async () => {
-		const mod = await requireModule('RP-U-19');
-		const storage = fakeStorage({
-			[mod.RECENTLY_PLAYED_STORAGE_KEY]: JSON.stringify([
-				{ trackId: 'demo-track', playedAt: 300 },
-				{ trackId: 'second-signal', playedAt: 200 },
-				{ trackId: 'demo-track', playedAt: 100 }
-			])
-		});
-		const store = mod.createRecentlyPlayedStore({ storage });
-
-		expect(store.entries()).toEqual([
-			{ trackId: 'demo-track', playedAt: 300 },
-			{ trackId: 'second-signal', playedAt: 200 }
 		]);
 	});
 

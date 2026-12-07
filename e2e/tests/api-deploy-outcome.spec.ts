@@ -85,7 +85,7 @@ function assertWiring(source: string) {
     ['SCHEMA_OUTCOME', 'steps.schema.outcome'],
     ['DEPLOY_OUTCOME', 'steps.deploy.outcome'],
     ['JOB_STATUS', 'job.status'],
-    ['SOURCE_SHA', 'github.sha'],
+    ['SOURCE_SHA', 'needs.gate.outputs.staging_sha'],
   ]) {
     expect(report).toContain(`          ${name}: \${{ ${expression} }}`);
   }
@@ -121,7 +121,7 @@ function assertWiring(source: string) {
   expect(step('Hyperdrive cache-disabled gate', source)).not.toContain('--allow-skip');
   expect(step('Remove the disarmed trial runner input', source)).toContain(`        if: always() && ${trialProbeMode}\n`);
   expect(source.indexOf('- name: Record API deployment outcome')).toBeGreaterThan(source.indexOf('- name: Deploy api to staging'));
-  expect(step('Deploy api to staging', source)).toContain('command: deploy --env staging --var BUILD_SHA:${{ github.sha }}');
+  expect(step('Deploy api to staging', source)).toContain('command: deploy --env staging --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }}');
 }
 
 test.describe('API deployment outcome (offline workflow contract)', () => {

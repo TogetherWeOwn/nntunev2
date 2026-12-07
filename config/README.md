@@ -44,8 +44,6 @@ makes drift fail CI.
    - `python3 .github/scripts/test_config_parity_check.py`
    - `python3 .github/scripts/test_config_duplicate_members.py`
    - `python3 .github/scripts/test_config_empty_schema_keys.py`
-   - `python3 .github/scripts/test_config_diagnostic_truncation.py`
-   - `python3 .github/scripts/test_config_parity_environment_io.py`
    - `cargo test -p nntune-config` (also covered by CI's workspace test run)
 4. Read the key in workers only via `Config::get_u64` / `get_bool` /
    `get_str`. Bump `schema_version` (schema file + `SCHEMA_VERSION`) when

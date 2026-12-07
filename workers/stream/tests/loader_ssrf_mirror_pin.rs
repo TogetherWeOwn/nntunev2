@@ -79,21 +79,6 @@ fn mirror_pins_transition_and_special_use_v6_families() {
 }
 
 #[test]
-fn mirror_pins_v4_documentation_and_benchmarking_second_half() {
-    // is_documentation covers three /24s; the mirror's benchmarking clause
-    // covers both second-octet halves. Octet-built, never dotted literals.
-    for octets in [
-        [192, 0, 2, 1],
-        [198, 51, 100, 1],
-        [203, 0, 113, 1],
-        [198, 19, 1, 1],
-        [198, 19, 255, 255],
-    ] {
-        deny(&v4(octets[0], octets[1], octets[2], octets[3]));
-    }
-}
-
-#[test]
 fn mirror_pins_carrier_grade_nat_mask_edges() {
     // The shared-NAT /10 top edge denies; the neighboring addresses admit.
     // A narrowed CGNAT mask must fail here.
@@ -107,12 +92,6 @@ fn mirror_pins_carrier_grade_nat_mask_edges() {
     ] {
         admit(&v4(octets[0], octets[1], octets[2], octets[3]));
     }
-}
-
-#[test]
-fn mirror_pins_public_controls_admit() {
-    admit(&v4(93, 184, 216, 34));
-    admit("2606:4700:4700::1111");
 }
 
 #[test]

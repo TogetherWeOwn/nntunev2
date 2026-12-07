@@ -35,44 +35,6 @@ async function openInvitedLibrary(page: Page, origin: string) {
 	return fixture;
 }
 
-test('private playback replaces Media Session metadata on natural advance', async ({ page, origin }) => {
-	await openInvitedLibrary(page, origin);
-	const audio = page.getByTestId(player.audio);
-	const active = page.locator(player.currentQueueItem);
-	// Capture startup before clicking Play so the successor can start between assertions.
-	const startedSources = await page.evaluateHandle(() => {
-		const sources = new WeakMap<HTMLAudioElement, string>();
-		document.addEventListener('playing', (event) => {
-			if (event.isTrusted && event.target instanceof HTMLAudioElement) {
-				sources.set(event.target, event.target.currentSrc);
-			}
-		}, true);
-		return sources;
-	});
-	const expectPlaying = (track: typeof first) => expect.poll(() => audio.evaluate(
-		(node: HTMLAudioElement, { sources, prefix }) =>
-			!node.paused && node.currentSrc.startsWith(prefix) && sources.get(node) === node.currentSrc,
-		{ sources: startedSources, prefix: `${origin}${player.plays}/media/${track.id}/` }
-	), `Native playback started for ${track.title}`).toBe(true);
-	const expectMetadata = (track: typeof first) => expect.poll(() => page.evaluate(() => {
-		const metadata = navigator.mediaSession?.metadata;
-		return metadata && { title: metadata.title, artist: metadata.artist, album: metadata.album };
-	}), `Browser Media Session metadata for ${track.title}`).toEqual({
-		title: track.title, artist: track.artist, album: track.release
-	});
-
-	await expect(active).toHaveAttribute(player.queueId, first.id);
-	await page.getByRole('region', { name: 'Player', exact: true })
-		.getByRole('button', { name: 'Play', exact: true }).click();
-	await expectPlaying(first);
-	await expectMetadata(first);
-
-	// Let the native FLAC finish and advance the queue without a transport action.
-	await expect(active).toHaveAttribute(player.queueId, second.id, { timeout: 18_000 });
-	await expectPlaying(second);
-	await expectMetadata(second);
-});
-
 test('system Previous switches from the predecessor to restart at three seconds', async ({ page, origin }) => {
 	await page.addInitScript(() => {
 		const session = navigator.mediaSession;

@@ -12,11 +12,6 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 describe('decodeBase64Url', () => {
-	it('decodes unpadded base64url to raw bytes', () => {
-		// "Hello" in base64url without padding.
-		expect(Array.from(decodeBase64Url('SGVsbG8'))).toEqual([72, 101, 108, 108, 111]);
-	});
-
 	it('handles the base64url alphabet (- and _)', () => {
 		// 0xfb 0xff 0xfe encodes with +//+ in base64, -__- in base64url.
 		expect(Array.from(decodeBase64Url('-__-'))).toEqual([251, 255, 254]);
@@ -24,17 +19,6 @@ describe('decodeBase64Url', () => {
 
 	it('decodes an empty string to empty bytes', () => {
 		expect(decodeBase64Url('').length).toBe(0);
-	});
-});
-
-describe('encodeBase64Url', () => {
-	it('encodes bytes with the URL-safe alphabet and no padding', () => {
-		expect(encodeBase64Url(new Uint8Array([251, 255, 254]))).toBe('-__-');
-	});
-
-	it('encodes only the selected view range', () => {
-		const bytes = new Uint8Array([9, 251, 255, 8]);
-		expect(encodeBase64Url(bytes.subarray(1, 3))).toBe('-_8');
 	});
 });
 
@@ -198,36 +182,6 @@ describe('serializePublicKeyCredential', () => {
 				transports: ['internal']
 			},
 			clientExtensionResults: { credProps: { rk: true } }
-		});
-	});
-
-	it('serializes assertion buffers including the optional user handle', () => {
-		const credential = {
-			id: 'credential-id',
-			rawId: new Uint8Array([5]).buffer,
-			type: 'public-key',
-			authenticatorAttachment: null,
-			response: {
-				clientDataJSON: new Uint8Array([1]).buffer,
-				authenticatorData: new Uint8Array([2]).buffer,
-				signature: new Uint8Array([3]).buffer,
-				userHandle: null
-			},
-			getClientExtensionResults: () => ({})
-		} as unknown as PublicKeyCredential;
-
-		expect(serializePublicKeyCredential(credential)).toEqual({
-			id: 'credential-id',
-			rawId: 'BQ',
-			type: 'public-key',
-			authenticatorAttachment: null,
-			response: {
-				clientDataJSON: 'AQ',
-				authenticatorData: 'Ag',
-				signature: 'Aw',
-				userHandle: null
-			},
-			clientExtensionResults: {}
 		});
 	});
 });

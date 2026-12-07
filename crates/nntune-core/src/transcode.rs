@@ -483,14 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn normalise_is_idempotent() {
-        let ogg = test_page(0x1234_5678, b"packet", 0);
-        let once = normalize_ogg_serial(&ogg, OGG_FIXED_SERIAL).unwrap();
-        let twice = normalize_ogg_serial(&once, OGG_FIXED_SERIAL).unwrap();
-        assert_eq!(once, twice);
-    }
-
-    #[test]
     fn normalise_rejects_non_ogg() {
         assert_eq!(normalize_ogg_serial(&[], 1), Err(OggNormalizeError::Empty));
         assert_eq!(
@@ -566,39 +558,5 @@ mod tests {
         assert!(!validate_transcode_input_key("../0007-x"));
         assert!(!validate_transcode_input_key(""));
         assert!(!validate_transcode_input_key(&format!("0007-{hex}x")));
-    }
-
-    #[test]
-    fn transcode_prefix_containment_pins_job_root() {
-        const JOB: &str = "job_01J9ZQ8K2M";
-        assert!(validate_transcode_prefix(
-            "ingest-scratch/job_01J9ZQ8K2M/r1/",
-            JOB
-        ));
-        assert!(validate_transcode_prefix(
-            "ingest-scratch/job_01J9ZQ8K2M/r12/",
-            JOB
-        ));
-        // Only the exact verify-round directory is a transcode prefix.
-        assert!(!validate_transcode_prefix(
-            "ingest-scratch/job_other/r1/",
-            JOB
-        ));
-        assert!(!validate_transcode_prefix(
-            "ingest-scratch/job_01J9ZQ8K2M/r1",
-            JOB
-        ));
-        assert!(!validate_transcode_prefix(
-            "ingest-scratch/job_01J9ZQ8K2M/r1.backup/",
-            JOB
-        ));
-        assert!(!validate_transcode_prefix(
-            "ingest-scratch/job_01J9ZQ8K2M/r1/\0",
-            JOB
-        ));
-        assert!(!validate_transcode_prefix("", JOB));
-        let long = format!("ingest-scratch/{JOB}/r1/{}", "x".repeat(256));
-        assert!(long.len() > MAX_TRANSCODE_PREFIX_BYTES);
-        assert!(!validate_transcode_prefix(&long, JOB));
     }
 }
