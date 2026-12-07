@@ -336,6 +336,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotEqual(changed, workflow)
         with self.assertRaisesRegex(UPLOAD.Failure, "unexpected staging secret upload expression"):
             UPLOAD.workflow_commands(changed, "api", sha)
+        unpinned = workflow.replace("BUILD_SHA:${{ needs.gate.outputs.staging_sha }}", "BUILD_SHA:${{ github.sha }}")
+        with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression in upload command"):
+            UPLOAD.workflow_commands(unpinned, "api", sha)
 
     def assert_scoped_staging_s3_credentials(self, legacy):
         env = legacy | {
@@ -745,7 +748,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertGreater(section.index('git diff --exit-code -- Cargo.lock'), section.index(BUILD))
         self.assertIn("worker_tools.py check-build", section)
         self.assertIn("set -euo pipefail", section)
-        self.assertIn("worker-release-builds", job(text, "ci-ok"))
+        self.assertIn("worker-release-builds", job(text, "check"))
         self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", section)
         self.assertIn("--config.minimumReleaseAge=4320", section)
         self.assertIn("check_worker_upload.py --wrangler", section)
@@ -804,6 +807,27 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertIn("if: inputs.phase == 'smoke-prepare'\n", items[index])
         self.assertIn(BUILD, items[stream_build])
         self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', items[stream_build])
+
+    def test_feature_arm_stream_build_uses_the_stream_profile(self):
+        workflow = (ROOT / ".github/workflows/production-feature-arm.yml").read_text()
+        items = steps(job(workflow, "production"))
+        install, = [step for step in items if "Prepare pinned Stream tools" in step]
+        build, = [step for step in items if "Build Stream with canonical tools" in step]
+        self.assertIn("worker_tools.py install stream\n", install)
+        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', build)
+        for step in (install, build):
+            self.assertIn("if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'\n", step)
+
+    def test_test_site_stream_build_uses_the_stream_profile(self):
+        workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
+        items = steps(job(workflow, "build"))
+        install, = [step for step in items if "Prepare pinned Stream tools" in step]
+        build, = [step for step in items if "Build Stream and the synthetic fixture sealer" in step]
+        self.assertLess(items.index(install), items.index(build))
+        self.assertIn("worker_tools.py install stream\n", install + "\n")
+        self.assertIn('check-build "$RUNNER_TEMP/test-site-stream.log" stream', build)
+        for step in (install, build):
+            self.assertIn("inputs.mode == 'subsonic'", step)
 
     def test_first_launch_smoke_recovery_has_separate_authority(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()

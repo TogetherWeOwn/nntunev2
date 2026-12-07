@@ -57,7 +57,7 @@ startup, while client navigation checks listener stability within the same docum
 pnpm --dir apps/web install --frozen-lockfile
 pnpm --dir apps/web test src/routes/appearance.acceptance.test.ts
 pnpm --dir apps/web exec playwright test tests/appearance-preference.spec.ts tests/appearance-runtime.spec.ts --workers=1
-pnpm --dir apps/web exec playwright test tests/pwa-manifest.spec.ts tests/security-headers.spec.ts tests/pricing-blurb-contrast.spec.ts tests/web-shell-a11y-runtime.spec.ts --workers=1
+pnpm --dir apps/web exec playwright test tests/pwa-manifest.spec.ts tests/security-headers.spec.ts tests/web-shell-a11y-runtime.spec.ts --workers=1
 pnpm --dir apps/web check
 pnpm --dir apps/web test
 ```

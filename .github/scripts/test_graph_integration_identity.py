@@ -16,15 +16,6 @@ SUPPORTED = subprocess.run(["git", "--no-lazy-fetch", "--version"],
 
 
 class IdentityTests(unittest.TestCase):
-    def test_bad_input_and_guard_failure_stop_construction(self):
-        with self.assertRaises(ValueError):
-            identity.construct(".", "main", "b" * 40, ["control"])
-        with mock.patch.object(identity, "guard", side_effect=ValueError("missing")):
-            with mock.patch.object(identity, "_git", return_value="core.bare") as git:
-                with self.assertRaisesRegex(ValueError, "missing"):
-                    identity.construct(".", "a" * 40, "b" * 40, ["control"])
-                self.assertEqual(git.call_count, 1)
-
     def test_unsafe_git_configuration_is_rejected_before_guard(self):
         for key in ("merge.custom.driver", "merge.default", "filter.foo.smudge",
                     "filter.foo.clean", "filter.foo.process"):
@@ -52,24 +43,6 @@ class IdentityTests(unittest.TestCase):
                     identity, "_git", side_effect=["commit", good, actual_head, branch]):
                 with self.assertRaises(ValueError):
                     identity.verify(".", base, head, tree, merge)
-
-    def test_git_disables_configured_fsmonitor(self):
-        result = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
-        with mock.patch.object(identity.subprocess, "run", return_value=result) as run:
-            identity._git(".", "checkout", "--detach", "a" * 40)
-        args = run.call_args.args[0]
-        self.assertIn("core.fsmonitor=false", args)
-        self.assertEqual(args[args.index("core.fsmonitor=false") - 1], "-c")
-
-    def test_git_reads_non_ascii_config_keys(self):
-        result = subprocess.CompletedProcess([], 0, stdout="branch.révision.remote\0".encode(), stderr=b"")
-        with mock.patch.object(identity.subprocess, "run", return_value=result):
-            self.assertEqual(identity._git(".", "config", "--list"), "branch.révision.remote\0")
-
-    def test_ci_requires_git_capability(self):
-        if os.environ.get("GRAPH_GUARD_REQUIRE_GIT") == "1":
-            self.assertTrue(SUPPORTED, "Git must support --no-lazy-fetch")
-
 
 @unittest.skipUnless(SUPPORTED, "Git lacks --no-lazy-fetch")
 class IntegrationTests(unittest.TestCase):

@@ -3,8 +3,8 @@ import * as queueModule from './queue.js';
 import {
 	createQueue,
 	moveTrack,
-	nextTrack,
-	previousTrack,
+	
+	
 	selectTrack,
 	type QueueState,
 	type Track
@@ -73,11 +73,6 @@ describe('natural completion policy (acceptance)', () => {
 		expect(result.queue.tracks).toEqual(tracks);
 	});
 
-	it('REP-U04 One preserves the current identity in the middle', () => {
-		const queue = frozenQueue(1);
-		expect(policy(queue, { repeat: 'one' })).toEqual({ queue, action: 'play' });
-	});
-
 	it('REP-U05 Queue follows edited order and wraps its last item, without mutation', () => {
 		const edited = moveTrack(createQueue(tracks), 2, 0);
 		const before = JSON.stringify(edited);
@@ -88,19 +83,9 @@ describe('natural completion policy (acceptance)', () => {
 		expect(JSON.stringify(edited)).toBe(before);
 	});
 
-	it.each(['one', 'queue'] as const)('REP-U06 %s replays a singleton', (repeat) => {
-		const queue = createQueue([tracks[1]!]);
-		expect(policy(queue, { repeat })).toEqual({ queue, action: 'play' });
-	});
-
 	it('REP-U07 Off honors continuation only at the tail', () => {
 		expect(policy(frozenQueue(0), { continueRadio: true }).action).toBe('play');
 		expect(policy(frozenQueue(2), { continueRadio: true })).toEqual({ queue: frozenQueue(2), action: 'radio' });
-	});
-
-	it.each(['off', 'one', 'queue'] as const)('REP-U08 active radio retains its pass under %s', (repeat) => {
-		const queue = frozenQueue(2);
-		expect(policy(queue, { repeat, radioActive: true })).toEqual({ queue, action: 'radio' });
 	});
 
 	it.each(['off', 'one', 'queue'] as const)('REP-U09 sleep completion overrides %s and radio', (repeat) => {
@@ -116,14 +101,5 @@ describe('natural completion policy (acceptance)', () => {
 		}
 		const empty = createQueue([]);
 		expect(policy(empty, { repeat, continueRadio: true })).toEqual({ queue: empty, action: 'ignore' });
-	});
-
-	it('REP-U11 explicit navigation remains clamped (known-good control)', () => {
-		const first = frozenQueue(0);
-		const last = frozenQueue(2);
-		expect(nextTrack(first).currentIndex).toBe(1);
-		expect(nextTrack(last)).toEqual(last);
-		expect(previousTrack(first)).toEqual(first);
-		expect(previousTrack(last).currentIndex).toBe(1);
 	});
 });

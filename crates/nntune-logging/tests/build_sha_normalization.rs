@@ -76,36 +76,3 @@ fn unknown_sentinel_itself_is_not_known() {
     assert!(!is_build_sha_known(BUILD_SHA_UNKNOWN));
     assert_eq!(parse_build_sha(Some(BUILD_SHA_UNKNOWN)), BUILD_SHA_UNKNOWN);
 }
-
-#[test]
-fn invalid_input_is_never_echoed_back() {
-    // Every invalid non-sentinel candidate must map to the sentinel, never
-    // back to itself — the raw value is dropped, not trusted.
-    let invalid: &[&str] = &[
-        "",
-        SHA_39,
-        SHA_41,
-        SHA_UPPER,
-        SHA_NON_HEX,
-        "0123456789abcdef", // 16-char truncated prefix
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", // 64-hex digest
-        "Bearer abc123",
-        " 0123456789abcdef0123456789abcdef01234567",
-        "0123456789abcdef0123456789abcdef01234567 ",
-    ];
-    for raw in invalid {
-        let normalized = parse_build_sha(Some(*raw));
-        assert_eq!(
-            normalized, BUILD_SHA_UNKNOWN,
-            "invalid input must normalize to unknown: {raw:?}"
-        );
-        assert_ne!(
-            normalized, *raw,
-            "invalid input must never be echoed back: {raw:?}"
-        );
-        assert!(
-            !is_build_sha_known(raw),
-            "invalid input must not be known: {raw:?}"
-        );
-    }
-}

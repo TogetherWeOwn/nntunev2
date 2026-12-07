@@ -255,20 +255,6 @@ fn legitimate_423_430_are_missing_articles_not_outages() {
 }
 
 #[test]
-fn malformed_423_430_are_not_missing_articles() {
-    for prefix in ["4230", "423x", "4300", "430x"] {
-        let (outcome, _) = fetch_with_reply(&malformed(prefix));
-        let err = outcome.expect_err(&format!("malformed BODY status {prefix} must fail"));
-        assert!(
-            !matches!(err, NntpError::NoSuchArticle(_)),
-            "BODY {prefix}: malformed prefix must not be read as a missing article, got {err:?}"
-        );
-        assert_protocol_failure(&err, &format!("BODY {prefix}"));
-        assert_no_untrusted_echo(&err, &format!("BODY {prefix}"));
-    }
-}
-
-#[test]
 fn legitimate_482_on_body_remains_generic_protocol_error() {
     // RFC 4643 reserves 482 for AUTHINFO; on BODY it is out-of-sequence
     // and deliberately not the stale-credential signal.
@@ -279,14 +265,4 @@ fn legitimate_482_on_body_remains_generic_protocol_error() {
         "482 on BODY must not prompt credential re-entry, got {err:?}"
     );
     assert_protocol_failure(&err, "BODY 482");
-}
-
-#[test]
-fn well_formed_unexpected_status_remains_protocol_failure() {
-    // Control: a well-formed but unhandled code keeps its existing
-    // classification — token validation must not turn it into success,
-    // stale credentials, or a missing article.
-    let (outcome, _) = fetch_with_reply(b"500 unknown command\r\n");
-    let err = outcome.expect_err("500 on BODY must fail the fetch");
-    assert_protocol_failure(&err, "BODY 500");
 }

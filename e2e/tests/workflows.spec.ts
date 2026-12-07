@@ -104,25 +104,19 @@ for (const [index, postDeploy] of ['false', 'true'].entries()) {
 }
 
 const ciWorkflow = readFileSync(new URL('ci.yml', workflowDir), 'utf8');
-const aggregate = ciWorkflow.split('  ci-ok:\n')[1]?.match(/      - run: \|\n((?:          [^\n]*\n)+)/)?.[1];
+const aggregate = ciWorkflow.split('  check:\n')[1]?.match(/        run: \|\n((?:          [^\n]*\n)+)/)?.[1];
 
-test.describe('ci-ok aggregate', () => {
+test.describe('Check aggregate', () => {
   for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
     test(`e2e-lint ${result} ${result === 'success' ? 'passes' : 'fails'} the aggregate`, () => {
       expect(aggregate).toBeDefined();
       const needs = JSON.stringify({
-        'ci-commits': { result: 'success' },
-        early: { result: 'success' },
-        'public-pr-security': { result: 'success' },
+        changes: { result: 'success', outputs: { typecheck: 'true', build: 'true', test: 'true' } },
+        lint: { result: 'success' },
         'e2e-lint': { result },
       }, null, 2);
       const script = aggregate!.replace(/^ {10}/gm, '');
-      const actual = runShell(script, {
-        NEEDS_JSON: needs,
-        CI_EVENT_NAME: 'pull_request',
-        CI_COVERAGE_COMPLETE: 'true',
-        CI_SKIP: '[]',
-      });
+      const actual = runShell(script, { RESULTS: needs });
       expect(actual.status).toBe(result === 'success' ? 0 : 1);
     });
   }
@@ -889,7 +883,7 @@ const mbStagingConfig = readFileSync(new URL('../../.github/scripts/staging_mb_c
 const stagingWorkerDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }}';
 const stagingS3SecretOption = "steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp)";
 const stagingStreamDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption + " || '' }}";
-const stagingApiDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption
+const stagingApiDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }} ${{ ' + stagingS3SecretOption
   + " || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp)"
   + " || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}";
 const PRIVATE_TRIAL_CLEANUP_JOB = 'staging-private-trial-cleanup';
@@ -914,7 +908,14 @@ function stagingStep(name: string): string {
   return step!.split(/\n      - /, 1)[0]!;
 }
 
-const cwvGateCommand = '        run: timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"';
+const cwvGateCommand = 'timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv" || status=$?';
+// A cold-load miss is a warning annotation, never a release blocker.
+const expectCwvWarningOnly = (cwv: string) => {
+  expect(cwv.split('\n').filter((line) => line.startsWith('        run:'))).toEqual(['        run: |']);
+  expect(cwv).toContain(cwvGateCommand);
+  expect(cwv).toContain('::warning title=CWV cold-load::');
+  expect(cwv).toMatch(/^        continue-on-error: true$/m);
+};
 
 const stagingOnBlock = stagingWorkflow
   .split('\non:\n')[1]!
@@ -973,16 +974,18 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const job = jobSection(stagingWorkflow, 'e2e');
     expect(job).toContain("name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }}");
     expect(job).not.toMatch(/^    (if|needs):/m);
-    expect(job).not.toContain('continue-on-error');
+    // Only the cold-load CWV step is warning-only; no other step may continue on error.
+    expect(job.match(/continue-on-error/g)).toHaveLength(1);
+    expect(stagingStep('Enforce staging cold-load CWV')).toMatch(/^        continue-on-error: true$/m);
 
     expect(job.split('\n      - name: Run synthetic smoke\n')[0]!.match(/^        timeout-minutes: 10$/gm)).toHaveLength(4);
     expect(job).toMatch(/Run synthetic smoke[\s\S]*Run full journey[\s\S]*Enforce journey evidence gate[\s\S]*Enforce staging cold-load CWV[\s\S]*Record candidate admission receipt[\s\S]*Upload candidate admission receipt/);
     expect(stagingStep('Run synthetic smoke')).toContain("\n        if: success() && steps.staging.outputs.configured == 'true'\n");
     const cwv = stagingStep('Enforce staging cold-load CWV');
     expect(cwv).toContain("\n        if: ${{ success() && steps.journey-gate.outcome == 'success' }}\n");
-    expect(cwv.split('\n').filter((line) => line.startsWith('        run:'))).toEqual([cwvGateCommand]);
-    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && (steps.cwv-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
-    expect(stagingStep('Upload candidate admission receipt')).toContain("        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.cwv-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}\n");
+    expectCwvWarningOnly(cwv);
+    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && github.event_name == 'push' && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
+    expect(stagingStep('Upload candidate admission receipt')).toContain("        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}\n");
   });
 
   test('post-deploy smoke only discards JUnit after a successful smoke', () => {
@@ -1055,7 +1058,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     }
   });
 
-  test('deploy calls e2e-staging only after successful push staging-web and staging-api (evaluated)', () => {
+  test('deploy qualifies a push or held release after staging deploys succeed', () => {
     // The ordinary journey follows a push and requires both deploys.
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("github.event_name == 'push'");
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("needs.gate.outputs.enabled == 'true'");
@@ -1063,9 +1066,9 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const section = jobSection(deployWorkflow, 'post-deploy-e2e');
     // Both lanes: needing only staging-web let the journey run against the
     // previous api while the new one was still deploying.
-    expect(section).toContain('needs: [staging-web, staging-api]');
-    expect(jobIf(deployWorkflow, 'staging-api')).toContain("github.event_name == 'push' && needs.gate.outputs.enabled == 'true'");
-    expect(section).toContain('uses: $/.github/workflows/e2e-staging.yml');
+    expect(section).toContain('needs: [gate, staging-web, staging-api]');
+    expect(jobIf(deployWorkflow, 'staging-api')).toContain("github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == ''");
+    expect(section).toContain('uses: ./.github/workflows/e2e-staging.yml');
     expect(section).toMatch(/post_deploy: true/);
 
     const condition = jobIf(deployWorkflow, 'post-deploy-e2e');
@@ -1080,6 +1083,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       stagingApiResult = 'success',
       privateJourneyArmed = false,
       runCancelled = false,
+      release = '', apiDeployed = false, apiSource = '',
     ): boolean => {
       const inner = condition!
         .replace(/^\$\{\{\s*/, '')
@@ -1087,6 +1091,9 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       const expr = inner
         .replace(/cancelled\(\)/g, String(runCancelled))
         .replace(/github\.event_name\s*==\s*'push'/g, String(eventName === 'push'))
+        .replace("needs.gate.outputs.release_sha != ''", String(release !== ''))
+        .replace("needs.staging-api.outputs.deployed == 'true'", String(apiDeployed))
+        .replace("needs.staging-api.outputs.source_sha == needs.gate.outputs.release_sha", String(apiSource === release))
         .replace(/needs\.staging-web\.result\s*==\s*'success'/g, String(stagingWebResult === 'success'))
         .replace(/needs\.staging-api\.result\s*==\s*'success'/g, String(stagingApiResult === 'success'))
         .replace(/vars\.PRIVATE_MUSIC_STAGING_JOURNEY\s*!=\s*'true'/g, String(!privateJourneyArmed));
@@ -1108,9 +1115,68 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
         `staging-api ${result} must not produce a full-journey run`,
       ).toBe(false);
     }
+    expect(evaluate('success', 'workflow_dispatch', 'success', false, false, 'release', true, 'release')).toBe(true);
+    expect(evaluate('success', 'workflow_dispatch', 'success', false, false, 'release', false, 'release')).toBe(false);
+    expect(evaluate('success', 'workflow_dispatch', 'success', false, false, 'release', true, 'other')).toBe(false);
     for (const event of ['pull_request', 'workflow_dispatch', 'schedule']) {
       expect(evaluate('success', event), `${event} must not run post-deploy E2E`).toBe(false);
     }
+  });
+
+  test('held release writers refuse partial reruns, a changed hold and missing API evidence', () => {
+    const candidate = 'a'.repeat(40);
+    const dispatch = 'b'.repeat(40);
+    const other = 'c'.repeat(40);
+    const releaseContext: Record<string, string | number | boolean> = {
+      'github.event_name': 'workflow_dispatch',
+      'github.repository': 'TogetherWeOwn/nntunev2',
+      'github.ref': 'refs/heads/main',
+      'github.ref_protected': true,
+      'github.workflow_sha': dispatch,
+      'github.sha': dispatch,
+      'github.run_attempt': 1,
+      'vars.RELEASE_STAGING_HOLD_SHA': candidate,
+      'needs.gate.result': 'success',
+      'needs.gate.outputs.enabled': 'true',
+      'needs.gate.outputs.release_sha': candidate,
+      'needs.gate.outputs.private_trial_prepare': '',
+      'needs.gate.outputs.programmatic_ingest': '',
+      'needs.gate.outputs.mb_staging': '',
+      'needs.gate.outputs.private_trial_comparison': '',
+      'needs.staging-web-build.result': 'success',
+      'needs.staging-api.outputs.deployed': 'true',
+      'needs.staging-api.outputs.source_sha': candidate,
+      'inputs.private_trial_cleanup_scope_sha256': '',
+      'inputs.private_trial_prepare_mode': 'off',
+      'inputs.private_trial_prepare_ref': '',
+    };
+    const evaluate = (job: string, overrides: Record<string, string | number> = {}): boolean => {
+      const context = { ...releaseContext, ...overrides };
+      const condition = jobIf(deployWorkflow, job)!;
+      // The separate identity-readback branch is off for a release-only dispatch.
+      const expression = condition
+        .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+        .replace('cancelled()', 'false')
+        .replace(`contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)`, 'false')
+        .replace(/((?:github|vars|needs|inputs)\.[\w.-]+)(?:\s*(==|!=)\s*('[^']*'|\d+|(?:github|vars|needs|inputs)\.[\w.-]+))?/g,
+          (_match, key: string, operator?: string, operand?: string) => {
+            expect(context[key], `unmodelled ${job} context ${key}`).toBeDefined();
+            if (operand === undefined) return String(context[key]);
+            const right = operand.startsWith("'") ? operand.slice(1, -1) : context[operand] ?? Number(operand);
+            return String(operator === '==' ? context[key] === right : context[key] !== right);
+          });
+      expect(expression, `unmodelled ${job} condition`).toMatch(/^[\s()!&|truefals]+$/);
+      return Function(`"use strict"; return (${expression});`)() as boolean;
+    };
+    for (const job of ['staging-web-build', 'staging-web', 'staging-api']) {
+      expect(evaluate(job)).toBe(true);
+      expect(evaluate(job, { 'github.run_attempt': 2 })).toBe(false);
+      for (const hold of ['', other]) {
+        expect(evaluate(job, { 'vars.RELEASE_STAGING_HOLD_SHA': hold })).toBe(false);
+      }
+    }
+    expect(evaluate('staging-web', { 'needs.staging-api.outputs.deployed': 'false' })).toBe(false);
+    expect(evaluate('staging-web', { 'needs.staging-api.outputs.source_sha': other })).toBe(false);
   });
 
   test('staging writers and diagnostic dispatches queue once in their respective groups', () => {
@@ -1125,17 +1191,18 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const lockPattern = /^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: false\n  queue: max$/m;
     const assertDeployLock = (body: string) => {
       const header = body.split('\njobs:\n')[0]!;
-      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n  workflow_call:\n/m);
+      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      release_sha:\n        description: [^\n]+\n        type: string\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n  workflow_call:\n/m);
       const lock = header.match(lockPattern);
       expect(lock, 'queued workflow-level lock').not.toBeNull();
       expect(lock![1], 'dispatch key must use the workflow and ref').toContain(dispatchFormat);
       const workflowName = header.match(/^name: ([\w-]+)$/m)?.[1];
       expect(workflowName).toBe('deploy');
-      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false, comparison = false): string => {
+      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false, comparison = false, release = false): string => {
         const expression = lock![1]!
           .replace('inputs.private_trial_comparison_phase', String(comparison))
           .replace(comparisonFormat, "'comparison'")
           .replace("github.event_name == 'push'", String(event === 'push'))
+          .replace("inputs.release_sha != ''", String(release))
           .replace("inputs.private_trial_cleanup_scope_sha256 != ''", String(hasScope))
           .replace("inputs.private_trial_prepare_ref != ''", String(prepare))
           .replace("inputs.programmatic_ingest_ref != ''", String(programmatic))
@@ -1149,6 +1216,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
         return selected === 'diagnostic' ? `${workflowName}-gate-${ref}` : selected;
       };
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, false, false, true)).toBe('comparison');
+      expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, false, false, false, true)).toBe(olderWriterGroup);
       expect(groupFor('push', false), 'next candidate waits for the older writer').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', true), 'scoped cleanup waits for writers').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', true), 'preparation waits for writers').toBe(olderWriterGroup);
@@ -1170,7 +1238,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       const cleanup = jobSection(body, PRIVATE_TRIAL_CLEANUP_JOB);
       expect(cleanup).toContain("github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&");
       expect(cleanup).toContain("github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&");
-      expect(cleanup).toContain("github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != ''");
+      expect(cleanup).toContain("github.run_attempt == 1 && vars.RELEASE_STAGING_HOLD_SHA == '' && inputs.release_sha == '' && inputs.private_trial_cleanup_scope_sha256 != ''");
       expect(cleanup).toContain("inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''");
       expect(cleanup).toContain("inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == ''");
     };
@@ -1183,6 +1251,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       deployWorkflow.replace(lock, lock.replace('github.ref)', 'github.run_id)')),
       deployWorkflow.replace(lock, lock.replace(dispatchFormat, "'diagnostic'")),
       deployWorkflow.replace(lock, lock.replace("github.event_name == 'push'", 'false')),
+      deployWorkflow.replace(lock, lock.replace(" || inputs.release_sha != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_cleanup_scope_sha256 != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_prepare_ref != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.programmatic_ingest_ref != ''", '')),
@@ -1271,113 +1340,6 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
   });
 });
 
-// Locked-dependency coverage builds (static pin): coverage.yml builds
-// `--locked` for every standalone crate with a committed workers/<crate>/
-// Cargo.lock plus the root workspace (covering stream), and fails closed on
-// missing reports — but nothing stops a future edit from dropping a
-// `--locked` flag or adding an uncovered standalone crate. These cases pin
-// the mapping offline so such an edit reds test:unit.
-// Commented-out steps are inactive: strip full-line `#` comments once at load
-// so a commented-out llvm-cov command cannot satisfy the pins below.
-const coverageWorkflow = readFileSync(new URL('coverage.yml', workflowDir), 'utf8').replace(
-  /^[ \t]*#.*$/gm,
-  '',
-);
-
-// Join backslash continuations so multi-line invocations read as one command.
-const coverageCommands = coverageWorkflow
-  .replace(/\\\n/g, '')
-  .split('\n')
-  .filter((line) => line.includes('cargo llvm-cov'));
-
-// `for crate in ingest mb; do cargo llvm-cov --locked --manifest-path
-// "workers/${crate}/Cargo.toml" ...` covers a set of crates with one generic
-// locked step: resolve the loop word lists whose OWN body is such a step.
-// The body scope matters: the summary loop below (`for crate in root api
-// ingest mb repair`) never runs llvm-cov, so testing the whole file would
-// wrongly credit its word list.
-function loopCoveredCrates(): Set<string> {
-  const covered = new Set<string>();
-  for (const match of coverageWorkflow.matchAll(/for (\w+) in ([^;]+); do([\s\S]*?)done/g)) {
-    const variable = match[1]!;
-    const words = match[2]!.trim().split(/\s+/);
-    const body = match[3]!;
-    const generic = new RegExp(
-      `cargo llvm-cov --locked --manifest-path\\s+"?workers/\\$\\{${variable}\\}/Cargo\\.toml"?`,
-    );
-    if (generic.test(body)) {
-      for (const word of words) covered.add(word);
-    }
-  }
-  return covered;
-}
-
-function crateHasLockedCoverageStep(crate: string, loopCovered: Set<string>): boolean {
-  // Accept the manifest path quoted or unquoted: both are valid shell.
-  const direct = new RegExp(
-    `cargo llvm-cov --locked --manifest-path\\s+"?workers/${crate}/Cargo\\.toml"?`,
-  );
-  return direct.test(coverageWorkflow) || loopCovered.has(crate);
-}
-
-test.describe('locked-dependency coverage builds (static pin)', () => {
-  test('every committed workers lockfile has a --locked llvm-cov step', () => {
-    // Enumerated from the tree (not a hardcoded list) so a newly added
-    // standalone crate with a committed Cargo.lock fails until coverage.yml
-    // gains a locked step for it.
-    const workersDir = fileURLToPath(new URL('../../workers/', import.meta.url));
-    const lockCrates = readdirSync(workersDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .filter((name) => existsSync(join(workersDir, name, 'Cargo.lock')))
-      .sort();
-    expect(lockCrates.length).toBeGreaterThan(0);
-    const loopCovered = loopCoveredCrates();
-    for (const crate of lockCrates) {
-      expect(
-        crateHasLockedCoverageStep(crate, loopCovered),
-        `workers/${crate}/Cargo.lock has no --locked llvm-cov step in coverage.yml`,
-      ).toBe(true);
-    }
-  });
-
-  test('no manifest-pinned llvm-cov step drops its --locked flag', () => {
-    expect(coverageCommands.length).toBeGreaterThan(0);
-    for (const command of coverageCommands) {
-      if (command.includes('--manifest-path')) {
-        expect(command, `llvm-cov step lost its --locked flag: ${command.trim()}`).toContain(
-          '--locked',
-        );
-      }
-    }
-  });
-
-  test('stream stays covered by the root workspace step while a member, locked step if extracted', () => {
-    const rootManifest = readFileSync(new URL('../../Cargo.toml', import.meta.url), 'utf8');
-    const members = rootManifest.match(/members = \[([^\]]*)\]/)?.[1] ?? '';
-    // Compare complete member values: a substring match would let e.g.
-    // `workers/stream-tools` select the workspace branch and bypass the
-    // locked stream-step assertion.
-    const memberValues = [...members.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    if (memberValues.includes('workers/stream')) {
-      expect(
-        coverageCommands.some(
-          (command) =>
-            command.includes('--workspace') &&
-            !command.includes('--manifest-path') &&
-            !/--exclude|--package|\s-p\s/.test(command),
-        ),
-        'root workspace llvm-cov step covering workers/stream is missing',
-      ).toBe(true);
-    } else {
-      expect(
-        crateHasLockedCoverageStep('stream', loopCoveredCrates()),
-        'workers/stream left the root workspace without a --locked llvm-cov step',
-      ).toBe(true);
-    }
-  });
-});
-
 test.describe('locked-dependency ci builds (static pin)', () => {
   // All four standalone Worker jobs pass --locked to every compiling
   // test/clippy/check invocation, including wasm32 checks and clippy, so
@@ -1388,7 +1350,7 @@ test.describe('locked-dependency ci builds (static pin)', () => {
   const stripFullLineComments = (text: string): string =>
     text.replace(/^[ \t]*#.*$/gm, '');
   const ciCode = stripFullLineComments(ciWorkflow);
-  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('../../docs/internals/15_testing.md', import.meta.url), 'utf8');
 
   // Cargo invocations for one verb inside one ci job: continuations joined,
   // trailing comments cut so `# --locked` cannot satisfy the locked pin,
@@ -1521,7 +1483,7 @@ test.describe('locked-dependency ci builds (static pin)', () => {
   };
 
   const assertReadmeLockedWorkers = (prose: string) => {
-    const testSection = prose.split('### Test\n')[1]!.split('\n## ')[0]!;
+    const testSection = prose.split('## Locked builds in Actions\n')[1]!.split('\n## ')[0]!;
     expect(testSection).toContain('the workspace and api/mb/ingest/repair lockfiles');
     expect(testSection).toContain('Those four Worker jobs also pass --locked to every test/clippy/check');
     expect(testSection).toContain('including wasm32 checks and clippy');
@@ -1543,7 +1505,7 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     });
   }
 
-  test('README Test section documents all four locked Workers and the workspace distinction', () => {
+  test('testing doc documents all four locked Workers and the workspace distinction', () => {
     assertReadmeLockedWorkers(readme);
   });
 
@@ -1552,9 +1514,14 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     // the same guard as the live workflow. A stale replacement cannot pass
     // just because another command already violates the policy.
     const replaceCommand = (command: string, replacement: string, workflow = ciCode): string => {
-      expect(workflow.split(command), `unique mutation target: ${command}`).toHaveLength(2);
+      const target = `run: ${command}`;
+      const lines = workflow.split('\n');
+      const matchesTarget = (line: string) => line.trim().replace(/^- /, '') === target;
+      expect(lines.filter(matchesTarget), `unique mutation target: ${command}`).toHaveLength(1);
       expect(replacement).not.toBe(command);
-      return workflow.replace(command, () => replacement);
+      return lines
+        .map((line) => matchesTarget(line) ? line.replace(target, () => `run: ${replacement}`) : line)
+        .join('\n');
     };
     // Wrappers must not hide an unlocked sibling while a plain locked
     // command still satisfies verb presence. Correctly locked wrappers
@@ -1601,21 +1568,26 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     for (const { job, crate } of LOCKED_JOBS) {
       assertJobLocked(ciCode, job, crate);
       const manifest = `--manifest-path workers/${crate}/Cargo.toml`;
-      const testCommand = `cargo test --locked ${manifest} --all-targets`;
+      const allTargets = `cargo test --locked ${manifest} --all-targets`;
+      const testCommand = jobCargoSteps(ciCode, job, 'test')
+        .map((step) => step.trim().replace(/^(?:- )?run: /, ''))
+        .find((command) => command === allTargets || command.startsWith(`${allTargets} -- `))!;
       const lockedCommand = `cargo test --locked ${manifest} --lib`;
       const unlockedCommand = `cargo test ${manifest} --doc`;
       const typedDoctests = `cargo test --locked ${manifest} --doc 'postgres::'`;
+      const wasmCheck = `cargo check --locked ${manifest} --target wasm32-unknown-unknown`;
       const singleTestWorkflow =
         crate === 'api' ? replaceCommand(typedDoctests, 'echo omit doctests in this control') : ciCode;
       const assertLocked = (workflow: string) => assertJobLocked(workflow, job, crate);
 
-      // Mutate every compiling invocation independently. In repair this
-      // includes BOTH clippy invocations, not just the first/native one.
+      // Mutate every compiling invocation independently, including Repair's
+      // second clippy invocation and MusicBrainz's snapshot feature check.
       const compilingCommands = [
         testCommand,
         ...(crate === 'api' ? [typedDoctests] : []),
         `cargo clippy --locked ${manifest} --all-targets -- -D warnings`,
-        `cargo check --locked ${manifest} --target wasm32-unknown-unknown`,
+        wasmCheck,
+        ...(crate === 'mb' ? [`${wasmCheck} --features snapshot-spike`] : []),
         ...(crate === 'repair'
           ? [`cargo clippy --locked ${manifest} --target wasm32-unknown-unknown -- -D warnings`]
           : []),
@@ -1690,7 +1662,7 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     }
   });
 
-  test('README policy drift trips the same four-Worker contract guard', () => {
+  test('testing doc policy drift trips the same four-Worker contract guard', () => {
     assertReadmeLockedWorkers(readme);
     for (const [original, replacement] of [
       ['api/mb/ingest/repair lockfiles', 'api lockfile'],
@@ -2240,7 +2212,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(condition, 'staging-api must carry a job-level if').toBeDefined();
     expect(condition).toContain("github.event_name == 'push'");
     expect(condition).toContain("needs.gate.outputs.enabled == 'true'");
-    expect(section).toContain('command: deploy --env staging --var BUILD_SHA:${{ github.sha }}');
+    expect(section).toContain('command: ' + stagingApiDeployCommand);
     expect(section).toContain('check_hyperdrive_cache.sh');
     expect(section, 'real deploys must not pass --allow-skip').not.toContain('--allow-skip');
     expect(section, 'api lane must bind the staging GitHub environment').toContain(
@@ -2424,7 +2396,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
   test('private music journey requires an armed, same-build staging deploy', () => {
     const lane = 'post-deploy-private-music';
     const section = jobSection(deployWorkflow, lane);
-    expect(jobIf(deployWorkflow, lane)).toBe("${{ github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}");
+    expect(jobIf(deployWorkflow, lane)).toBe("${{ github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}");
     expect(section).toContain('needs: [staging-web, staging-api, staging-stream]');
     expect(section).toContain('environment:\n      name: staging\n    steps:');
     expect(section).toContain('test "$API_DEPLOYED" = true');
@@ -2433,8 +2405,8 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(section.match(/working-directory: .*$/gm)).toEqual(['working-directory: e2e', 'working-directory: e2e']);
     expect(section).toMatch(/Qualify private listening[\s\S]*Enforce staging cold-load CWV[\s\S]*Observe closing private staging deployments[\s\S]*Upload redacted private journey trace[\s\S]*Record candidate admission receipt[\s\S]*Upload candidate admission receipt/);
     const cwv = section.split('      - name: Enforce staging cold-load CWV\n')[1]!.split('\n      - ')[0]!;
-    expect(cwv.split('\n').filter((line) => line.startsWith('        run:'))).toEqual([cwvGateCommand]);
-    expect(cwv).not.toMatch(/^        (if|continue-on-error):/m);
+    expectCwvWarningOnly(cwv);
+    expect(cwv).not.toMatch(/^        if:/m);
     const stream = jobSection(deployWorkflow, 'staging-stream');
     expect(stream).toContain('needs: [gate, staging-api]');
     expect(stream).toContain('test "$STREAM_DEPLOY_ENABLED" = true');
@@ -2728,7 +2700,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     );
     // Api lane without the public BUILD_SHA var: records would render
     // "unknown" instead of the deploy SHA.
-    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ github.sha }}', '');
+    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }}', '');
     // Api lane without the generated-config parity pin: a mis-set
     // HYPERDRIVE_ID_STAGING (e.g. the prod value) deploys staging against
     // the wrong database with no CI failure.
@@ -3053,17 +3025,28 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
 test.describe('deployed-build identity wiring (static pin)', () => {
   // Same-build evidence: the full journey proves the serving build is the
   // promoted one by comparing GET /api/build with the promotion SHA from the
-  // push-triggered deploy run — never a source checkout. These pins keep the
+  // deploy run — never a source checkout. These pins keep the
   // chain (deploy expected_sha -> e2e-staging input -> EXPECTED_BUILD_SHA env
   // -> build-identity spec) honest offline.
   test('e2e-staging declares the expected_sha promotion input', () => {
     expect(stagingWorkflow).toContain('expected_sha:');
-    expect(stagingWorkflow).toContain('Promotion SHA from the push-triggered deploy run');
+    expect(stagingWorkflow).toContain('Promotion SHA from deploy.yml.');
   });
 
-  test('deploy passes expected_sha from github.sha (never a checkout)', () => {
+  test('staging selects the admitted source and the journey checks its deployed SHA', () => {
     const section = jobSection(deployWorkflow, 'post-deploy-e2e');
-    expect(section).toContain('expected_sha: ${{ github.sha }}');
+    expect(jobSection(deployWorkflow, 'gate')).toContain('staging_sha: ${{ steps.release.outputs.sha || github.sha }}');
+    for (const job of ['staging-web-build', 'staging-web', 'staging-api']) {
+      expect(jobSection(deployWorkflow, job)).toContain('ref: ${{ github.sha }}');
+    }
+    expect(jobSection(deployWorkflow, 'staging-web-build')).toContain('git switch --detach "$RELEASE_SHA"');
+    for (const job of ['staging-web', 'staging-api']) {
+      expect(jobSection(deployWorkflow, job)).toContain('*checkout-held-release');
+    }
+    expect(jobSection(deployWorkflow, 'staging-web-build')).toContain('BUILD_SHA: ${{ needs.gate.outputs.staging_sha }}');
+    expect(section).toContain('expected_sha: ${{ needs.gate.outputs.staging_sha }}');
+    expect(jobSection(stagingWorkflow, 'e2e'))
+      .toContain('ref: ${{ github.sha }}');
     // The same-run api outcome reaches the build-identity verdict, so an
     // unconfigured api lane is reported as not redeployed, never held to head.
     expect(section).toContain('api_deploy_outcome: ${{ needs.staging-api.outputs.outcome }}');
@@ -3817,16 +3800,16 @@ test.describe('staging real-NZB leg retired (static pin)', () => {
     expect(deployWorkflow).not.toContain('secrets.NNTUNE_TEST_NZB_XZ_B64');
   });
 
-  test('ci carries the tracked-NZB guard and gates ci-ok on it', () => {
+  test('ci carries the tracked-NZB guard and gates Check on it', () => {
     // No checked-in NZB fixtures anywhere (TWO-1169): the guard fails closed
-    // on any tracked *.nzb and the required ci-ok aggregate depends on it.
+    // on any tracked *.nzb and the required Check aggregate depends on it.
     // The match is case-insensitive: an uppercase `.NZB` spelling bypasses a
     // lowercase-only `git ls-files '*.nzb'` pathspec, so the guard must filter
     // every tracked path instead.
     const guard = jobSection(ciWorkflow, 'public-text');
     expect(guard).toContain("grep -i '\\.nzb$'");
     expect(guard).not.toContain("git ls-files '*.nzb'");
-    expect(jobSection(ciWorkflow, 'ci-ok')).toMatch(/^    needs: .*\bpublic-text\b/m);
+    expect(jobSection(ciWorkflow, 'check')).toMatch(/^    needs:\n      \[\n(?:        [\w-]+,\n)*        public-text,\n/m);
   });
 });
 

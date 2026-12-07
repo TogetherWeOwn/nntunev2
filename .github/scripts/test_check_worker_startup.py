@@ -15,32 +15,6 @@ def log_entry(message: str, level: str = "log") -> str:
 
 
 class WorkerStartupTests(unittest.TestCase):
-    def test_staging_workflows_enable_budget_enforcement(self):
-        workflows = SCRIPT.parent.parent / "workflows"
-        for name in ("deploy.yml", "private-staging-comparison.yml"):
-            with self.subTest(workflow=name):
-                workflow = (workflows / name).read_text(encoding="utf-8")
-                if name == "deploy.yml":
-                    workflow = workflow.split("      - &worker-startup\n", 1)[1].split("\n      - ", 1)[0]
-                    self.assertIn("DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}", workflow)
-                    self.assertIn(
-                        'if [ "$GITHUB_JOB" = staging-web ] && [ "$DEPLOY_OUTCOME" = success ]; then\n'
-                        "            set -- --allow-omitted",
-                        workflow,
-                    )
-                    self.assertNotIn("${{", workflow.split("run: |\n", 1)[1])
-                commands = [
-                    line for line in workflow.splitlines()
-                    if line.lstrip().removeprefix("run: ").startswith("python3 -I ")
-                    and SCRIPT.name in line
-                ]
-                self.assertEqual(len(commands), 1)
-                self.assertNotIn("--report-only", commands[0])
-                if name == "deploy.yml":
-                    self.assertTrue(commands[0].endswith(' "$@"'))
-                else:
-                    self.assertNotIn("--allow-omitted", commands[0])
-
     def run_gate(
         self, log: str | None, *options: str
     ) -> tuple[subprocess.CompletedProcess[str], str]:

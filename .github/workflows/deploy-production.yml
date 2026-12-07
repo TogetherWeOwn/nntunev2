@@ -17,7 +17,8 @@ name: deploy-production
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
 # - staging-evidence: application promotion after launch requires green
-#   exact-SHA CI (ci-ok), one attempt of the exact main push deploy run whose
+#   exact-SHA CI (Check, or ci-ok
+#   before the blueprint), one attempt of the held candidate's staging run whose
 #   Web and API deploys and full journey passed in order, no other staging
 #   writer since, and staging still serving the SHA (verify-release). The
 #   protected PRODUCTION_PROMOTE_ADMISSION selects it over the first-launch smoke
@@ -32,12 +33,11 @@ name: deploy-production
 #   stage gates against the production origin and proves the serving build
 #   is the promoted one (GET /api/build equals the deploy SHA).
 # - The deploy job records a promotion receipt (promotion.json, uploaded as
-#   the attempt-bound production-promotion-<sha>-<run>-<attempt> artifact)
-#   and the `release` job calls release.yml, which proves that receipt
-#   (ci/release-request.cjs + ci/release-promotion-proof.cjs) and tags the
-#   deployed commit with a CalVer version (vYYYY.MDD.P) through the shared
-#   TogetherWeOwn/.github calver releaser — the same wiring two-web-next
-#   uses. A re-promote of a tagged commit skips green without a tag.
+#   the attempt-bound production-promotion-<sha>-<run>-<attempt> artifact).
+#   Tagging is separate: after a promotion, dispatch release.yml with
+#   channel stable (or push a vYYYY.MMDD.N tag on the promoted commit). Its
+#   production job refuses unless production's /api/build already serves
+#   that commit.
 #
 # Secrets (names only): production-only Cloudflare credentials live in the
 # production Environment (PRODUCTION_CLOUDFLARE_API_TOKEN,
@@ -64,6 +64,9 @@ on:
       staging_restoration_run_id:
         description: "Same-SHA protected staging restoration run before the fresh release journey, if restored"
         required: false
+        type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
         type: string
       production_smoke_run_id:
         description: Same-SHA first-launch production smoke receipt
@@ -102,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ inputs.production_smoke_run_id != '' && '0' || '1' }}
+          fetch-depth: ${{ inputs.mode == 'promote' && '0' || '1' }}
           persist-credentials: false
       - name: Resolve and validate the promotion target
         id: target
@@ -150,14 +153,9 @@ jobs:
           elif [ "$DEPLOY_MODE" = promote ]; then
             [[ "${PRODUCTION_APP_PROMOTION_ENABLED:-}" == true && "$domain" == nntune.com ]] ||
               { echo '::error::Application promotion is disabled'; exit 1; }
-            test "$GITHUB_RUN_ATTEMPT" = 1
-            if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
-              test "$TRUSTED_MAIN" = true
-              git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
-              git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
-            else
-              test "$INPUT_SHA" = "$GITHUB_SHA"
-            fi
+            [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
+            git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
           elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
               { echo '::error::Bootstrap SHA must match the dispatched main commit'; exit 1; }
@@ -291,7 +289,7 @@ jobs:
           set -euo pipefail
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]] || { echo '::error::No single successful push CI run on the promotion SHA'; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
       # The incident reporter keys staging-evidence recovery on this step name, so a post-cutover
       # promote (no smoke run) verifies here too: verify-release, without the pre-launch receipt.
       - name: Verify candidate deployment and accepted journey receipt
@@ -303,6 +301,8 @@ jobs:
           PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
@@ -356,9 +356,27 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Deploy the validated dispatch SHA, never a newer main head.
-          ref: ${{ needs.preflight.outputs.sha }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Recheck staging writers after production approval
+        if: inputs.production_smoke_run_id == ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+        run: python3 -I ci/staging_admission.py recheck-release-writers
+      - name: Select the approved production commit
+        env:
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+          git switch --detach "$DEPLOY_SHA"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -733,19 +751,3 @@ jobs:
         if: inputs.mode == 'recover-public-edge'
         env: *edge-env
         run: node ci/production-public-edge.mjs restore
-
-  release:
-    name: release
-    if: inputs.mode == 'promote'
-    # Tag the commit that is now live and publish its notes (release.yml),
-    # only after the production deploy succeeds. preflight.outputs.sha is
-    # the promoted commit (DEPLOY_SHA), never main's tip.
-    needs: [preflight, deploy-production]
-    permissions:
-      actions: read # Read only this repository's promotion evidence.
-      contents: write # Create the tag and its GitHub Release.
-    uses: $/.github/workflows/release.yml
-    with:
-      sha: ${{ needs.preflight.outputs.sha }}
-      promotion_run_id: ${{ github.run_id }}
-      promotion_run_attempt: ${{ github.run_attempt }}

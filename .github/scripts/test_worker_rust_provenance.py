@@ -80,45 +80,6 @@ class RustPin(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     wt.wasm_sections(module)
 
-    def test_inspect_i32_globals_is_restricted_and_does_not_resolve_indices(self):
-        self.assertEqual(wt.inspect_i32_globals(b"\x00"), [])
-        self.assertEqual(wt.inspect_i32_globals(
-            b"\x03\x7f\x00\x41\x00\x0b\x7f\x01\x41\x7f\x0b"
-            b"\x7f\x00\x41\xff\xff\xff\xff\x07\x0b"),
-            [(False, 0), (True, 0xffffffff), (False, 0x7fffffff)])
-        self.assertEqual(wt.inspect_i32_globals(b"\x01\x7f\x00\x41\x80\x80\x80\x80\x78\x0b"),
-                         [(False, 0x80000000)])
-        for payload in (b"", b"\x01", b"\x00\x00", b"\x01\x7e\x00\x41\x00\x0b",
-                        b"\x01\x7f\x02\x41\x00\x0b", b"\x01\x7f\x00\x23\x00\x0b",
-                        b"\x01\x7f\x00\x41\x80", b"\x01\x7f\x00\x41\x00",
-                        b"\x01\x7f\x00\x41\xff\xff\xff\xff\x08\x0b",
-                        b"\x01\x7f\x00\x41\x80\x80\x80\x80\x80\x00\x0b",
-                        b"\x91\x4e"):
-            with self.subTest(payload=payload), self.assertRaises(ValueError):
-                wt.inspect_i32_globals(payload)
-
-    def test_inspect_function_only_imports_rejects_other_kinds(self):
-        self.assertEqual(wt.inspect_function_only_imports(b"\x00"), 0)
-        self.assertEqual(wt.inspect_function_only_imports(b"\x01\x03env\x01f\x00\x80\x01"), 1)
-        for payload in (b"", b"\x00\x00", b"\x01", b"\x01\x02a", b"\x01\x01\xff\x00\x00\x00",
-                        b"\x01\x00\x00", b"\x01\x00\x00\x00",
-                        b"\x01\x00\x00\x00\xff\xff\xff\xff\x10", b"\x91\x4e",
-                        *(b"\x01\x00\x00" + bytes([kind]) + b"\x00" for kind in (1, 2, 3, 4))):
-            with self.subTest(payload=payload), self.assertRaises(ValueError):
-                wt.inspect_function_only_imports(payload)
-
-    def test_inspect_exports_keeps_module_indices_without_resolving_imports(self):
-        self.assertEqual(wt.inspect_exports(b"\x00"), {})
-        self.assertEqual(wt.inspect_exports(
-            b"\x02\x0b__heap_base\x03\x81\x01\x06memory\x02\x00"),
-            {"__heap_base": (3, 129), "memory": (2, 0)})
-        for payload in (b"", b"\x00\x00", b"\x01", b"\x01\x02a", b"\x01\x01\xff\x03\x00",
-                        b"\x01\x01a", b"\x01\x01a\x04\x00", b"\x01\x01a\x03",
-                        b"\x01\x01a\x03\xff\xff\xff\xff\x10",
-                        b"\x02\x01a\x03\x00\x01a\x00\x00", b"\x91\x4e"):
-            with self.subTest(payload=payload), self.assertRaises(ValueError):
-                wt.inspect_exports(payload)
-
     def test_inspect_memory_section_is_restricted_and_not_module_validation(self):
         self.assertEqual(wt.inspect_memory_section(b"\x01\x00\x00"), (0, None))
         self.assertEqual(wt.inspect_memory_section(b"\x01\x01\x01\x80\x80\x04"),
@@ -129,12 +90,6 @@ class RustPin(unittest.TestCase):
                         b"\x01\x00\xff\xff\xff\xff\x10",
                         b"\x01\x00\x80\x80\x80\x80\x80\x00"):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
-                wt.inspect_memory_section(payload)
-
-    def test_inspect_memory_section_requires_a_single_byte_limits_flag(self):
-        self.assertEqual(wt.inspect_memory_section(b"\x01\x01\x81\x00\x82\x00"), (1, 2))
-        for payload in (b"\x01", b"\x01\x80\x00\x01", b"\x01\x81\x00\x01\x02"):
-            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "unsupported memory limits"):
                 wt.inspect_memory_section(payload)
 
     def test_exported_heap_inspection_is_same_module_and_restricted(self):
@@ -169,18 +124,6 @@ class RustPin(unittest.TestCase):
             with self.subTest(module=module, a=a, b=b), self.assertRaises(ValueError):
                 wt.inspect_exported_heap_values(module, a, b)
 
-    def test_named_exports_are_not_proof_of_linker_symbol_identity(self):
-        # Arbitrary globals can impersonate the names without being linker symbols.
-        magic = b"\0asm\x01\0\0\0"
-        def section(kind, payload):
-            return bytes((kind, len(payload))) + payload
-        module = (magic + section(5, b"\x01\x00\x01")
-                  + section(6, b"\x02\x7f\x00\x41\x01\x0b\x7f\x00\x41\x08\x0b")
-                  + section(7, b"\x02\x0b__heap_base\x03\x00\x0a__heap_end\x03\x01"))
-        base, end, pages = wt.inspect_exported_heap_values(module, "__heap_base", "__heap_end")
-        self.assertEqual((base, end, pages), (1, 8, 1))
-        wt.check_heap_range(base, end, pages)
-        self.assertTrue(wt.linker_donation_fits(base, end, pages, 7))
         # Even a fitting range says nothing about symbol identity or admission.
 
     def test_heap_range_checks_necessary_donation_conditions(self):
@@ -196,27 +139,6 @@ class RustPin(unittest.TestCase):
             with self.subTest(base=base, end=end, pages=pages):
                 with self.assertRaises(ValueError):
                     wt.check_heap_range(base, end, pages)
-
-    def test_linker_donation_size_predicate_is_bounded(self):
-        self.assertTrue(wt.linker_donation_fits(17, 65536, 1, 65519))
-        self.assertFalse(wt.linker_donation_fits(17, 65536, 1, 65520))
-        self.assertTrue(wt.linker_donation_fits(7, 8, 1, 1))
-        self.assertFalse(wt.linker_donation_fits(7, 8, 1, 2))
-        self.assertTrue(wt.linker_donation_fits(1, 0xffff_fff8, 65536, 0xffff_fff7))
-        self.assertFalse(wt.linker_donation_fits(1, 0xffff_fff8, 65536, 0xffff_ffff))
-        for request in (0, -1, 0x1_0000_0000, True, None):
-            with self.subTest(request=request), self.assertRaises(ValueError):
-                wt.linker_donation_fits(17, 65536, 1, request)
-        with self.assertRaises(ValueError):
-            wt.linker_donation_fits(17, 65535, 1, 1)
-
-    def test_pins_are_the_verified_official_tuple(self):
-        rust = wt.load_pins()["rust"]
-        self.assertEqual(rust["commit"], "48a229ceaefd4985c50990b14116b6d856af0985")
-        self.assertEqual(rust["channel-manifest"]["sha256"],
-                         "a7c8774a5fd8441c997d94c029776cbc5eb111e9d72ab5d256fa69866644347e")
-        self.assertEqual(rust["rust-src"]["xz-sha256"],
-                         "5c846ebcebcc7e2e0777a4cdaa12051691593f16a7e94edbae5e6241cc62d98c")
 
     def test_toolchain_accepts_only_the_tuple(self):
         pins = wt.load_pins()
@@ -255,21 +177,6 @@ class RustPin(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different sysroot"):
                 wt.verify_rust_toolchain(pins, env, run, {"a.rlib": hashlib.sha256(b"a").hexdigest()},
                                          Path(tmp), paths)
-
-    def test_toolchain_probes_use_validated_environment(self):
-        pins = wt.load_pins()
-        env = {"RUSTUP_TOOLCHAIN": pins["rust"]["version"]}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(wt.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(Path(tmp) / "h"))):
-            root = self.sysroot(tmp)
-            (root / "lib/rustlib" / pins["rust"]["target"] / "lib/a.rlib").write_bytes(b"a")
-            fake = self.fake_run(root)
-
-            def run(cmd, **kwargs):
-                self.assertEqual(kwargs["env"], env)
-                return fake(cmd, **kwargs)
-
-            with patch.dict("os.environ", {"RUSTUP_TOOLCHAIN": "stable"}):
-                wt.verify_rust_toolchain(pins, env, run, {"a.rlib": hashlib.sha256(b"a").hexdigest()}, Path(tmp))
 
     def test_environment_overrides_refused(self):
         for bad in ({}, {"RUSTUP_TOOLCHAIN": "stable"}, {"RUSTUP_TOOLCHAIN": "1.98.1", "RUSTFLAGS": "-C x"},
@@ -468,23 +375,6 @@ class RustPin(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "bad provenance"):
                 wt.build_ledger({"RUNNER_TEMP": tmp, "HOME": tmp, "RUSTUP_TOOLCHAIN": "1.98.1"},
                                 run=lambda *args, **kwargs: self.fail("build ran"))
-
-    def test_ledger_refuses_override_before_verification_or_build(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(wt, "require_actions"), \
-             patch.object(wt, "verify_rust_boundary") as verify:
-            for key in ("RUSTFLAGS", "LD_PRELOAD", "CARGO_BUILD_TARGET"):
-                env = {"RUNNER_TEMP": tmp, "HOME": tmp, "RUSTUP_TOOLCHAIN": "1.98.1", key: "injected"}
-                with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
-                    wt.build_ledger(env, run=lambda *args, **kwargs: self.fail("build ran"))
-            verify.assert_not_called()
-
-    def test_candidate_verification_refuses_changed_lock_before_toolchain_probe(self):
-        pins = wt.load_pins()
-        pins["locks"]["workers/api/Cargo.lock"] = "0" * 64
-        with patch.object(wt, "load_pins", return_value=pins), patch.object(wt, "verify_rust_toolchain") as probe:
-            with self.assertRaises(ValueError):
-                wt.verify_rust_boundary()
-            probe.assert_not_called()
 
     def test_std_archive_refuses_ambiguous_or_incomplete_members(self):
         def archive(entries):

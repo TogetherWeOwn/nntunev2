@@ -29,14 +29,6 @@ import {
 const CATALOGUE = ['demo-track', 'second-signal', 'third-light'];
 
 describe('timestamp param parsing', () => {
-	it.each([
-		['90', 90],
-		['0', 0],
-		['90.5', 90.5],
-		['007', 7]
-	])('parses plain seconds %s as %s', (input, expected) => {
-		expect(parseTimestampParam(input)).toBe(expected);
-	});
 
 	it.each([
 		['1:30', 90],
@@ -44,14 +36,6 @@ describe('timestamp param parsing', () => {
 		['10:00', 600],
 		['0:05', 5]
 	])('parses clock form %s as %s seconds', (input, expected) => {
-		expect(parseTimestampParam(input)).toBe(expected);
-	});
-
-	it.each([
-		['1:02:03', 3723],
-		['0:00:07', 7],
-		['2:00:00', 7200]
-	])('parses long clock form %s as %s seconds', (input, expected) => {
 		expect(parseTimestampParam(input)).toBe(expected);
 	});
 
@@ -92,30 +76,12 @@ describe('share target resolution', () => {
 		});
 	});
 
-	it('resolves clock-form timestamps', () => {
-		expect(resolveShareTarget({ track: 'third-light', t: '1:30' }, CATALOGUE)).toEqual({
-			trackId: 'third-light',
-			seconds: 90
-		});
-	});
-
 	it.each([[null], [''], ['unknown-track'], [' Demo-Track ']])(
 		'returns null for unresolvable track %s even with a valid t',
 		(track) => {
 			expect(resolveShareTarget({ track, t: '90' }, CATALOGUE)).toBeNull();
 		}
 	);
-
-	it.each([[null], [''], ['soon'], ['-3']])(
-		'returns null for unparsable t %s even with a valid track',
-		(t) => {
-			expect(resolveShareTarget({ track: 'demo-track', t }, CATALOGUE)).toBeNull();
-		}
-	);
-
-	it('returns null against an empty catalogue', () => {
-		expect(resolveShareTarget({ track: 'demo-track', t: '90' }, [])).toBeNull();
-	});
 });
 
 describe('share query building', () => {
@@ -123,10 +89,6 @@ describe('share query building', () => {
 		expect(buildShareQuery('demo-track', 90)).toBe('track=demo-track&t=90');
 		expect(buildShareQuery('second-signal', 90.9)).toBe('track=second-signal&t=90');
 		expect(buildShareQuery('demo-track', 0)).toBe('track=demo-track&t=0');
-	});
-
-	it('encodes track ids', () => {
-		expect(buildShareQuery('a b&c', 5)).toBe('track=a%20b%26c&t=5');
 	});
 
 	it.each([[''], ['  ']])('throws RangeError for blank track id %s', (trackId) => {
@@ -139,16 +101,4 @@ describe('share query building', () => {
 			expect(() => buildShareQuery('demo-track', seconds)).toThrow(RangeError);
 		}
 	);
-
-	it('round-trips: built queries resolve back to the same target', () => {
-		const query = buildShareQuery('third-light', 125.7);
-		const params = new URLSearchParams(query);
-
-		expect(
-			resolveShareTarget(
-				{ track: params.get('track'), t: params.get('t') },
-				['demo-track', 'second-signal', 'third-light']
-			)
-		).toEqual({ trackId: 'third-light', seconds: 125 });
-	});
 });

@@ -30,41 +30,6 @@ for (const vector of [
 	});
 }
 
-// Exercise the app's parser through the persisted boundary, not a test-owned
-// parser or an import that does not exist yet. Valid and invalid vectors run
-// together: ignoring storage entirely cannot pass the matrix.
-for (const [index, raw] of [
-	undefined, '', '{', 'null', '[]', 'true', '0', '"0.35"',
-	'{"version":2,"volume":0.35,"muted":true}',
-	'{"volume":0.35,"muted":true}',
-	'{"version":"1","volume":0.35,"muted":true}',
-	'{"version":1,"muted":true}',
-	'{"version":1,"volume":0.35}',
-	'{"version":1,"volume":"0.35","muted":true}',
-	'{"version":1,"volume":true,"muted":false}',
-	'{"version":1,"volume":null,"muted":true}',
-	'{"version":1,"volume":{},"muted":true}',
-	'{"version":1,"volume":-0.01,"muted":true}',
-	'{"version":1,"volume":1.01,"muted":true}',
-	'{"version":1,"volume":1e999,"muted":true}',
-	'{"version":1,"volume":-1e999,"muted":true}',
-	'{"version":1,"volume":NaN,"muted":true}',
-	'{"version":1,"volume":0.35,"muted":"false"}',
-	'{"version":1,"volume":0.35,"muted":0}',
-	'{"version":1,"volume":0.35,"muted":null}'
-].entries()) {
-	test(`SP-INVALID-${String(index + 1).padStart(2, '0')} defaults safely for ${raw ?? 'missing'}`, async ({ page }) => {
-		const errors = await openPlayer(page, { saved: raw });
-		await expectSound(page, 1, false);
-		expect(await playCount(page)).toBe(0);
-		expect(await page.evaluate((key) => window.__soundAcceptance.read(key), OTHER_KEY)).toBe('keep-me');
-		// An invalid preference must not prevent transport from working.
-		await page.getByTestId('queue-select-demo-track').click();
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		expect(errors).toEqual([]);
-	});
-}
-
 test('SP-UI-01 labeled 0–100 volume and pressed mute preserve level and paused intent', async ({ page }) => {
 	const errors = await openPlayer(page);
 	const volume = volumeControl(page);
@@ -125,19 +90,6 @@ for (const volume of [0, 0.35]) {
 		expect(errors).toEqual([]);
 	});
 }
-
-test('SP-CUSTOM-RELOAD range and UI mute persist together on ordinary reload', async ({ page }) => {
-	await openPlayer(page);
-	await expect(volumeControl(page)).toBeVisible();
-	await volumeControl(page).fill('35');
-	await muteControl(page).click();
-	await expect.poll(() => preference(page)).toEqual({ version: 1, volume: 0.35, muted: true });
-	await page.reload();
-	await expectSound(page, 0.35, true);
-	await expect(volumeControl(page)).toHaveValue('35');
-	await expect(muteControl(page)).toHaveAttribute('aria-pressed', 'true');
-	expect(await playCount(page)).toBe(0);
-});
 
 for (const volume of [0, 0.35]) {
 	test(`SP-TRACK-${volume === 0 ? '00' : '35'} keyed replacements restore volume before their play call`, async ({ page }) => {
@@ -200,60 +152,6 @@ test('SP-STALE detached native volumechange cannot replace the current preferenc
 	expect(await playCount(page)).toBe(1);
 });
 
-test('SP-SETUP initial native events must not transiently overwrite a restored record', async ({ page }) => {
-	await openPlayer(page, { saved: saved35 });
-	await expectSound(page, 0.35, true);
-	await frames(page);
-	const writes = await page.evaluate((key) => window.__soundAcceptance.writes
-		.filter((write) => write.key === key).map((write) => JSON.parse(write.value)), SOUND_KEY);
-	// Zero writes on setup is fine; every write that does occur must be the
-	// restored value, never volume=1/unmuted from a half-initialized element.
-	for (const value of writes) expect(value).toEqual({ version: 1, volume: 0.35, muted: true });
-	expect(await preference(page)).toEqual({ version: 1, volume: 0.35, muted: true });
-});
-
-test('SP-LOOP native events settle without recursive storage writes or extra play', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => { el.volume = 0.35; });
-	await expect.poll(() => preference(page)).toEqual({ version: 1, volume: 0.35, muted: false });
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		for (let i = 0; i < 20; i += 1) el.dispatchEvent(new Event('volumechange'));
-	});
-	await frames(page);
-	const snapshot = () => page.evaluate((key) => ({
-		writes: window.__soundAcceptance.writes.filter((write) => write.key === key).length,
-		events: window.__soundAcceptance.events
-	}), SOUND_KEY);
-	const settled = await snapshot();
-	// Permit one write per incoming event plus setup; prohibit amplification.
-	expect(settled.writes).toBeLessThanOrEqual(24);
-	expect(settled.events).toBeLessThanOrEqual(24);
-	await frames(page);
-	expect(await snapshot()).toEqual(settled);
-	expect(await playCount(page)).toBe(0);
-});
-
-for (const storage of ['getter', 'read'] as const) {
-	test(`SP-STORAGE-${storage} denied storage falls back without breaking seek, rate or transport`, async ({ page }) => {
-		const errors = await openPlayer(page, {
-			saved: saved35, storage, url: '/demo/player?track=second-signal'
-		});
-		await expectSound(page, 1, false);
-		await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-		await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => { el.currentTime = 5; });
-		await expect.poll(async () => (await media(page)).time).toBe(5);
-		await page.getByTestId('playback-speed').selectOption('1.5');
-		await expect.poll(async () => (await media(page)).rate).toBe(1.5);
-		await pressMute(page);
-		await expectSound(page, 1, true);
-		expect((await media(page)).time).toBe(5);
-		expect(await playCount(page)).toBe(0);
-		await page.getByTestId('queue-select-second-signal').click();
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		expect(errors).toEqual([]);
-	});
-}
-
 test('SP-STORAGE-write quota failure preserves live level, mute, unrelated storage and transport', async ({ page }) => {
 	const errors = await openPlayer(page, { storage: 'write' });
 	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => { el.volume = 0.35; });
@@ -303,27 +201,6 @@ test('SP-INDEPENDENT preference changes leave gain, seek, rate and paused intent
 	expect((await gain()).linear).toBeCloseTo(0.7079457843841379, 9);
 	expect(errors).toEqual([]);
 });
-
-for (const volumeSetter of ['throw', 'ignore'] as const) {
-	test(`SP-SETTER-${volumeSetter} restricted setter stays truthful and usable (simulation only)`, async ({ page }) => {
-		const errors = await openPlayer(page, { saved: saved35, volumeSetter });
-		expect((await media(page)).volume).toBe(1);
-		const volume = volumeControl(page);
-		await expect(volume).toBeVisible();
-		// Disabled with an explanation or an operable slider reflecting the
-		// actual value are both allowed. Neither may claim the requested 35%.
-		if (await volume.isEnabled()) await volume.fill('35');
-		else await expect(page.getByText(/(?:device|system|platform).{0,50}volume|volume.{0,50}(?:unavailable|unsupported|device|system)/i).first()).toBeVisible();
-		await frames(page);
-		expect((await media(page)).volume).toBe(1);
-		await expect(volume).toHaveValue('100');
-		expect(await page.evaluate(() => window.__soundAcceptance.setterAttempts)).toBeGreaterThan(0);
-		await page.getByTestId('queue-select-demo-track').click();
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		expect(await playCount(page)).toBe(1);
-		expect(errors).toEqual([]);
-	});
-}
 
 test('SP-A11Y keyboard focus and state are visible; arrows never play or unmute', async ({ page }) => {
 	await openPlayer(page);

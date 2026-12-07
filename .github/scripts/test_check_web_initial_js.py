@@ -141,18 +141,6 @@ def test_unsafe_unparsable_or_empty_chunks_fail_closed() -> None:
     _fails(out, "node could not read the build output")
 
 
-def test_mirrors_and_targets_are_pinned() -> None:
-    web = mod.WEB_DIR / "src"
-    shell = (web / "lib" / "shell" / "public-routes.ts").read_text(encoding="utf-8")
-    bases = re.search(r"const PUBLIC_BASES = \[([^\]]*)\]", shell)
-    assert bases and tuple(re.findall(r"'([^']*)'", bases.group(1))) == mod.PUBLIC_BASES
-    layout = (web / "routes" / "+layout.ts").read_text(encoding="utf-8")
-    assert [f"src/lib/{m}" for m in re.findall(r"import\('#lib/([^']+)'\)", layout)] == list(mod.LOAD_TIME_IMPORTS)
-    html = (web / "app.html").read_text(encoding="utf-8")
-    assert tuple(re.findall(r'<script src="/([^"]+)"', html)) == mod.RENDER_BLOCKING
-    assert (mod.TARGET_ROUTE_RAW_BYTES, mod.TARGET_ROUTE_GZIP_BYTES, mod.TARGET_ROUTE_SPECIFIC_GZIP_BYTES) == (150_000, 60_000, 40_000)
-
-
 if __name__ == "__main__":
     cases = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for case in cases:

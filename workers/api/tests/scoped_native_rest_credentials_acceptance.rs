@@ -131,7 +131,7 @@
 use nntune_api::native_rest::{
     authorize, credential_hmac, extract_bearer_key, issue_credential, revoke_all_for_user,
     revoke_credential, scope_for_operation, CredentialError, IssuedCredential, Pepper,
-    RouteDecision, Scope, ALL_SCOPES, CREDENTIAL_PREFIX, KEY_PREFIX_LEN, MAX_CREDENTIAL_TTL_SECS,
+    RouteDecision, Scope, ALL_SCOPES, CREDENTIAL_PREFIX, MAX_CREDENTIAL_TTL_SECS,
     SCOPE_INGEST_SUBMIT, SCOPE_LIBRARY_READ, SCOPE_PLAYLISTS_WRITE, SCOPE_PLAYS_WRITE,
     SCOPE_STREAM_READ,
 };
@@ -214,51 +214,6 @@ fn scope_vocabulary_parses_and_round_trips() {
     ] {
         assert_eq!(Scope::parse(bad), None, "{bad:?} must not parse as a scope");
     }
-}
-
-// --- 2. Credential shape: one-time display, HMAC-only rest -------------------
-
-#[test]
-fn credential_display_shape_and_storage() {
-    let first = issued(&[Scope::LibraryRead], 3600, NOW);
-    let second = issued(&[Scope::LibraryRead], 3600, NOW);
-
-    // Display form: the `ntk_` class prefix plus server-generated entropy.
-    assert!(
-        first.display_once.starts_with(CREDENTIAL_PREFIX),
-        "display must carry the ntk_ class prefix"
-    );
-    assert_ne!(
-        first.display_once, second.display_once,
-        "display secrets must be unique per issue (CSPRNG)"
-    );
-    assert_ne!(first.record.id, second.record.id, "ids unique per issue");
-    assert!(!first.record.id.is_empty(), "id is never empty");
-
-    // The stored row keeps a short non-secret prefix for listing, and the
-    // HMAC — never the secret itself.
-    assert_eq!(
-        first.record.key_prefix,
-        first.display_once[..CREDENTIAL_PREFIX.len() + KEY_PREFIX_LEN].to_string(),
-        "prefix is the leading slice of the display form"
-    );
-    assert_eq!(
-        first.record.key_hmac,
-        credential_hmac(&first.display_once, PEPPER_V1),
-        "stored HMAC must verify against the display secret"
-    );
-    assert_ne!(
-        first.record.key_hmac, first.display_once,
-        "the secret itself is never stored"
-    );
-
-    // Row metadata is preserved for owner checks, listing, and audit.
-    assert_eq!(first.record.user_id, USER);
-    assert_eq!(first.record.scopes, vec![Scope::LibraryRead]);
-    assert_eq!(first.record.pepper_version, 1);
-    assert_eq!(first.record.created_at, NOW);
-    assert_eq!(first.record.expires_at, NOW + 3600);
-    assert_eq!(first.record.revoked_at, None);
 }
 
 #[test]

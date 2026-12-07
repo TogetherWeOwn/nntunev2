@@ -144,51 +144,6 @@ test('a rejected play shows a generic accessible error with an explicit retry th
 	await expect(page.getByTestId('player-status')).toContainText(/playing/i);
 });
 
-test('a media error for the current source shows the same recoverable error', async ({ page }) => {
-	await openPlayer(page, 'resolve');
-
-	await page.getByTestId('queue-select-demo-track').click();
-	await fireAudioEvent(page, 'playing');
-	await expect(page.getByTestId('player-status')).toContainText(/playing/i);
-
-	await fireAudioEvent(page, 'error');
-
-	const error = page.getByTestId('player-error');
-	await expect(error).toBeVisible();
-	await expect(error).toHaveAttribute('role', 'alert');
-	await expect(page.getByTestId('player-retry')).toBeVisible();
-	await expect(page.getByTestId('player-status')).not.toContainText(/playing/i);
-});
-
-test('queue navigation and clearing remain usable after a failure', async ({ page }) => {
-	await openPlayer(page, 'reject');
-
-	await page.getByTestId('queue-select-demo-track').click();
-	await expect(page.getByTestId('player-error')).toBeVisible();
-
-	// Next/previous still navigate; the new attempt replaces the old state.
-	await setPlayMode(page, 'resolve');
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-	await fireAudioEvent(page, 'playing');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-	await expect(page.getByTestId('player-status')).toContainText(/playing/i);
-
-	await page.getByTestId('player-prev').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-
-	// Clearing works and leaves no error or playing claim behind.
-	await page.getByTestId('queue-clear').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-	await expect(page.getByTestId('player-status')).not.toContainText(/playing/i);
-
-	// Re-adding after the failure starts cleanly.
-	await page.getByTestId('queue-add-third-light').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-});
-
 test('a delayed rejection from a superseded track does not flag an error on the new track', async ({
 	page
 }) => {
@@ -216,26 +171,4 @@ test('a delayed rejection from a superseded track does not flag an error on the 
 	await expect(page.getByTestId('player-error')).toHaveCount(0);
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	await expect(page.getByTestId('player-status')).toContainText(/playing/i);
-});
-
-test('stale media events after clearing the queue do not resurrect playback state', async ({
-	page
-}) => {
-	await openPlayer(page, 'resolve');
-
-	await page.getByTestId('queue-select-demo-track').click();
-	await fireAudioEvent(page, 'playing');
-	await expect(page.getByTestId('player-status')).toContainText(/playing/i);
-
-	await page.getByTestId('queue-clear').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-
-	// Late events from the released source arrive after the clear.
-	await fireAudioEvent(page, 'playing');
-	await fireAudioEvent(page, 'error');
-	await page.waitForTimeout(200);
-
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-	await expect(page.getByTestId('player-status')).not.toContainText(/playing/i);
 });

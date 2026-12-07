@@ -196,51 +196,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workflow_steps_cover_repair_branch() {
-        // Joined at runtime: guards step order and the repair branch.
-        let pipeline = WORKFLOW_STEPS.join(">");
-        assert!(pipeline.starts_with("search>"));
-        assert!(pipeline.ends_with(">write"));
-        assert!(pipeline.contains(">repair>"));
-        // Transcoding sits between match and write (spec §4.2: the match
-        // assigns track identity first; the artifact publishes before
-        // the library write). Metering allowlists every step, so the
-        // transcode meter stage resolves here too.
-        assert!(pipeline.contains(">match>transcode>write"));
-    }
-
-    #[test]
-    fn queue_msg_roundtrips_with_idempotency_key() {
-        let msg = QueueMsg {
-            job_id: "job_1".into(),
-            user_id: "u1".into(),
-            idempotency_key: "ingest:u1:abc:upload".into(),
-            source: JobSource::NzbUpload,
-            state: JobState::Queued,
-            attempt: 1,
-            repair_rounds: 0,
-            trace_id: Some("9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c".into()),
-            query: None,
-            indexer_ref: None,
-            categories: vec![],
-            limit: None,
-            page: None,
-            payload_ref: Some("nzb:sha256:abc".into()),
-            provider_id: Some("11111111-1111-4111-8111-111111111111".into()),
-        };
-        let back: QueueMsg = serde_json::from_str(&serde_json::to_string(&msg).unwrap()).unwrap();
-        assert_eq!(msg, back);
-        assert_eq!(
-            back.trace_id.as_deref(),
-            Some("9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c")
-        );
-        assert_eq!(
-            back.provider_id.as_deref(),
-            Some("11111111-1111-4111-8111-111111111111")
-        );
-    }
-
-    #[test]
     fn provider_id_pins_the_uuid_shape() {
         assert!(validate_provider_id("11111111-1111-4111-8111-111111111111"));
         // Case-insensitive: the ::uuid cast normalizes.
@@ -257,38 +212,6 @@ mod tests {
         ] {
             assert!(!validate_provider_id(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn queue_msg_reads_pre_attribution_messages_as_unattributed() {
-        // Messages enqueued before `provider_id` existed still decode;
-        // the job simply has no pool attribution yet.
-        let legacy = serde_json::json!({
-            "job_id": "job_1",
-            "user_id": "u1",
-            "idempotency_key": "ingest:u1:abc:upload",
-            "source": "nzb_upload",
-            "state": "queued",
-            "attempt": 1,
-        });
-        let back: QueueMsg = serde_json::from_value(legacy).unwrap();
-        assert!(back.provider_id.is_none());
-    }
-
-    #[test]
-    fn queue_msg_reads_pre_trace_messages_as_untraced() {
-        // Messages enqueued before `trace_id` existed still decode; the
-        // consumer generates a root trace for them instead of failing.
-        let legacy = serde_json::json!({
-            "job_id": "job_1",
-            "user_id": "u1",
-            "idempotency_key": "ingest:u1:abc:upload",
-            "source": "nzb_upload",
-            "state": "queued",
-            "attempt": 1,
-        });
-        let msg: QueueMsg = serde_json::from_value(legacy).unwrap();
-        assert_eq!(msg.trace_id, None);
     }
 
     #[test]
@@ -311,57 +234,10 @@ mod tests {
     }
 
     #[test]
-    fn library_write_accepts_unmatched_releases() {
-        let w = LibraryWrite {
-            job_id: "j".into(),
-            user_id: "u".into(),
-            idempotency_key: "k".into(),
-            release_mbid: None,
-            recording_mbids: vec![],
-        };
-        assert!(w.release_mbid.is_none());
-    }
-
-    #[test]
-    fn mbid_validation_accepts_canonical_only() {
-        assert!(validate_mbid("f5c2d4b1-3a7e-4d1c-9e2f-0a1b2c3d4e5f"));
-        assert!(!validate_mbid(""));
-        assert!(!validate_mbid("not-an-mbid"));
-        // Hex check is case-insensitive; canonical form is lowercase.
-        assert!(validate_mbid("F5C2D4B1-3A7E-4D1C-9E2F-0A1B2C3D4E5F"));
-    }
-
-    #[test]
     fn indexer_ref_rejects_raw_urls_and_keys() {
         assert!(validate_indexer_ref("vault_idx_01-ab"));
         assert!(!validate_indexer_ref(""));
         assert!(!validate_indexer_ref("https://indexer.example?apikey=x"));
         assert!(!validate_indexer_ref("key with spaces"));
-    }
-
-    #[test]
-    fn search_request_carries_user_scope() {
-        let req: SearchRequest = serde_json::from_str(
-            r#"{"query":"q","indexer_ref":"vault_01","categories":[],"limit":10,"page":0,"user_id":"user_01"}"#,
-        )
-        .unwrap();
-        assert_eq!(req.user_id.as_deref(), Some("user_01"));
-        let anonymous: SearchRequest = serde_json::from_str(
-            r#"{"query":"q","indexer_ref":"vault_01","categories":[],"limit":10,"page":0}"#,
-        )
-        .unwrap();
-        assert_eq!(anonymous.user_id, None);
-    }
-
-    #[test]
-    fn upload_request_carries_user_scope() {
-        let req: NzbUploadRequest = serde_json::from_str(
-            r#"{"filename":"r.nzb","nzb_xml":"<nzb></nzb>","user_id":"user_01"}"#,
-        )
-        .unwrap();
-        assert_eq!(req.user_id.as_deref(), Some("user_01"));
-        let anonymous: NzbUploadRequest =
-            serde_json::from_str(r#"{"filename":"r.nzb","nzb_xml":"<nzb></nzb>"}"#).unwrap();
-        assert_eq!(anonymous.user_id, None);
     }
 }

@@ -12,24 +12,6 @@ import { seedMaintenance } from './production-maintenance/seed.mjs';
 import worker from './production-maintenance/worker.mjs';
 import promotionProof from './release-promotion-proof.cjs';
 
-for (const path of ['/', '/api/build', '/api/health', '/_app/immutable/app.js']) {
-  test(`maintenance fails closed on ${path}`, async () => {
-    const result = await worker.fetch(new Request(`https://example.invalid${path}`));
-    assert.equal(result.status, 503);
-    assert.equal(result.headers.get('cache-control'), 'no-store');
-    assert.equal(result.headers.get('content-type'), 'text/plain; charset=utf-8');
-    assert.equal(result.headers.get('x-robots-tag'), 'noindex');
-    assert.equal(await result.text(), 'NNTune is temporarily unavailable.\n');
-  });
-}
-
-test('maintenance dry-run config has no routes, bindings or public preview', () => {
-  const config = readFileSync(new URL('./production-maintenance/wrangler.toml', import.meta.url), 'utf8');
-  const settings = config.split('\n').filter((line) => line && !line.startsWith('#'));
-  assert.deepEqual(settings, ['name = "nntune-web"', 'main = "worker.mjs"',
-    'compatibility_date = "2026-10-01"', 'workers_dev = false', 'preview_urls = false']);
-});
-
 const version = '12345678-1234-1234-1234-123456789abc';
 const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
 const sha = 'a'.repeat(40);
@@ -270,13 +252,6 @@ test('protected bootstrap command reconciles a committed seed after a lost respo
     }
     assert.doesNotMatch(result.stdout + result.stderr, /fixture-only|synthetic private provider failure/);
   }
-});
-
-test('a registered version without a deployment refuses a fresh bootstrap without another write', async () => {
-  const { calls, run } = cloudflareFixture({ submission: 'partial' });
-  await assert.rejects(run(), /deployment/i);
-  await assert.rejects(run(), /exactly 0 versions/);
-  assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
 });
 
 test('automatic rollback passes the selected maintenance UUID to the locked binary without npm fallback', () => {

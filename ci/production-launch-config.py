@@ -23,6 +23,7 @@ UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
 MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
+ART_ORIGIN = "https://art.nntune.com"
 FULFILMENT_CRON = "*/5 * * * *"
 
 
@@ -152,6 +153,16 @@ def api_config(env, *, verified_hyperdrive_ids):
         if "HEADLESS_PLAYBACK" in variables:
             raise ValueError("MUSIC-P1 fixture needs headless playback off")
         variables["MUSIC_P1_FIXTURE_ENABLED"] = "1"
+    services = ([{"binding": "STREAM", "service": STREAM}]
+                if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else [])
+    if optional_arm(env, "ART_PRODUCTION_ENABLED"):
+        if not mirror_db:
+            raise ValueError("Production artwork needs the verified MusicBrainz mirror")
+        art_origin = env.get("PRODUCTION_ART_PUBLIC_ORIGIN") or ART_ORIGIN
+        if art_origin not in (ART_ORIGIN, STREAM_ORIGIN):
+            raise ValueError("Invalid production artwork origin")
+        variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
+        services.append({"binding": "ART_MB", "service": MB})
     if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
         variables["SUBSONIC_REST_ENABLED"] = "1"
     if fulfilment_arm or fixture_arm:
@@ -162,7 +173,9 @@ def api_config(env, *, verified_hyperdrive_ids):
         "name": API,
         "main": "build/worker/shim.mjs",
         "compatibility_date": "2026-10-01",
-        "compatibility_flags": ["enable_request_signal"],
+        # The production mailer and Stripe client use redirect "error", which needs fetch_redirect_error;
+        # the mail relay is a same-account workers.dev host, which needs global_fetch_strictly_public.
+        "compatibility_flags": ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"],
         "workers_dev": False,
         "preview_urls": False,
         "observability": {
@@ -175,8 +188,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
         "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
-        **({"services": [{"binding": "STREAM", "service": STREAM}]}
-           if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else {}),
+        **({"services": services} if services else {}),
     }
 
 

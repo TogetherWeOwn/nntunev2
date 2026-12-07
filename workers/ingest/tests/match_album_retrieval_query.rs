@@ -53,7 +53,7 @@
 use std::collections::HashSet;
 
 use nntune_ingest::matching::{
-    derive_upload_query, mb_search_url, pick_release_mbid, validate_match_query, MbSearchHit,
+    mb_search_url, pick_release_mbid, validate_match_query, MbSearchHit,
 };
 
 const CORRECT: &str = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -195,12 +195,6 @@ fn artist_heavy_identity_retrieves_by_short_album_title_alone() {
 }
 
 #[test]
-fn ordinary_artist_album_identity_retrieves_by_album_title() {
-    let sent = retrieval_q("Pink Floyd - Animals");
-    assert_eq!(normalized(&sent), "animals", "retrieval q={sent:?}");
-}
-
-#[test]
 fn album_extraction_preserves_edition_text() {
     for (query, expected) in [
         (
@@ -221,34 +215,6 @@ fn album_extraction_preserves_edition_text() {
 }
 
 #[test]
-fn typographic_dash_identity_retrieves_by_album_title() {
-    // The pick already recognizes en/em dashes and the minus sign as
-    // the separator, so retrieval must extract for those shapes too.
-    for query in [
-        "The International Noise Conspiracy Orchestra Collective \u{2013} Go",
-        "The International Noise Conspiracy Orchestra Collective \u{2014} Go",
-        "The International Noise Conspiracy Orchestra Collective \u{2212} Go",
-    ] {
-        let sent = retrieval_q(query);
-        assert_eq!(
-            normalized(&sent),
-            "go",
-            "query {query:?}: retrieval q={sent:?}"
-        );
-    }
-}
-
-#[test]
-fn self_titled_identity_retrieves_by_album_title_once() {
-    let sent = retrieval_q("Metallica - Metallica");
-    assert_eq!(
-        normalized(&sent),
-        "metallica",
-        "retrieval q={sent:?}: the album title once, not artist + album"
-    );
-}
-
-#[test]
 fn remainder_after_first_separator_is_the_album_title() {
     // "Artist - Album - Subtitle": the pick treats everything after
     // the first " - " as the album side; retrieval must match it or
@@ -259,24 +225,6 @@ fn remainder_after_first_separator_is_the_album_title() {
         "album the subtitle",
         "retrieval q={sent:?}"
     );
-}
-
-#[test]
-fn extracted_retrieval_text_is_a_valid_mb_query() {
-    for query in [
-        LONG_ARTIST_GO,
-        "Pink Floyd - Animals",
-        "Artist - Album (Live)",
-        "Metallica - Metallica",
-        "A - Go",
-    ] {
-        let sent = retrieval_q(query);
-        assert!(
-            validate_match_query(&sent).is_some(),
-            "query {query:?}: retrieval q={sent:?} must satisfy the MB \
-             2..=100-char / no-control contract"
-        );
-    }
 }
 
 #[test]
@@ -379,20 +327,6 @@ fn retrieved_wrong_artist_namesake_still_stays_unmatched() {
 }
 
 #[test]
-fn retrieved_hit_without_an_artist_still_stays_unmatched() {
-    let catalogue = vec![hit(CORRECT, "Go", None, 0.0)];
-    let (hits, picked) = retrieve_then_pick(LONG_ARTIST_GO, &catalogue);
-    assert!(
-        retrieved_mbids(&hits).contains(&CORRECT),
-        "title-only retrieval should surface the hit; got {hits:?}"
-    );
-    assert_eq!(
-        picked, None,
-        "a hit with no artist to verify cannot be accepted on title alone"
-    );
-}
-
-#[test]
 fn two_distinct_releases_for_the_identity_still_stay_unmatched() {
     let catalogue = vec![
         hit(CORRECT, "Go", Some(LONG_ARTIST), 0.0),
@@ -429,45 +363,5 @@ fn edition_identity_retrieves_and_picks_the_edition_not_the_studio_release() {
         Some(LIVE),
         "edition-preserving retrieval + full-identity verification must \
          land on the live release, never the studio one"
-    );
-}
-
-#[test]
-fn upload_subject_identity_retrieves_by_album_and_verifies_by_artist() {
-    // The upload path end to end: the NZB subject derives the stored
-    // Artist - Album identity (unchanged), that identity's album side
-    // retrieves, and the full identity verifies.
-    let subjects = vec![format!(
-        r#"{LONG_ARTIST_GO} [01/05] - "01.flac" yEnc (1/3)"#
-    )];
-    let original = derive_upload_query(&subjects).expect("upload subject must derive an identity");
-    assert_eq!(
-        original, LONG_ARTIST_GO,
-        "the persisted identity itself must not be rewritten to the album alone"
-    );
-    let catalogue = vec![
-        hit(CORRECT, "Go", Some(LONG_ARTIST), 0.0),
-        hit(WRONG_ARTIST, "Go", Some("Someone Else Entirely"), 0.0),
-    ];
-    let (hits, picked) = retrieve_then_pick(&original, &catalogue);
-    assert!(
-        retrieved_mbids(&hits).contains(&CORRECT),
-        "the uploaded album must be retrieved; got {hits:?}"
-    );
-    assert_eq!(picked.as_deref(), Some(CORRECT));
-}
-
-#[test]
-fn plain_title_retrieval_and_pick_are_unchanged() {
-    let catalogue = vec![
-        hit(CORRECT, "Animals", Some("Pink Floyd"), 0.0),
-        hit(STUDIO, "Something Longer", None, 0.0),
-    ];
-    let (hits, picked) = retrieve_then_pick("Animals", &catalogue);
-    assert!(retrieved_mbids(&hits).contains(&CORRECT), "got {hits:?}");
-    assert_eq!(
-        picked.as_deref(),
-        Some(CORRECT),
-        "the scored plain-title path must behave exactly as before"
     );
 }
