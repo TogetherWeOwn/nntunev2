@@ -2557,8 +2557,17 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
             .unwrap();
         assert_eq!(found, None, "{missing}");
     }
-    let store = keyset_store(&rows).await;
-    let other = store.mirror_track(&keyset_ids(12).1).await.unwrap();
+    // The test store hands out its one mirror client once, so each read needs its own store.
+    let other = keyset_store(&rows)
+        .await
+        .mirror_track(&keyset_ids(12).1)
+        .await
+        .unwrap();
     assert_eq!(other.map(|row| row.release_mbid), Some(keyset_ids(12).0));
-    assert_eq!(store.mirror_track(&keyset_ids(99).1).await.unwrap(), None);
+    let absent = keyset_store(&rows)
+        .await
+        .mirror_track(&keyset_ids(99).1)
+        .await
+        .unwrap();
+    assert_eq!(absent, None);
 }
