@@ -300,6 +300,25 @@ jobs:
           echo '::error::https://nntune.com/rest/ping does not return a Subsonic response'
           exit 1
 
+      # The public artwork path on the Stream host, so a browser or Discord can load an image without a
+      # session. It needs ART_PRODUCTION_ENABLED and PRODUCTION_ART_PUBLIC_ORIGIN=https://stream.nntune.com.
+      - name: Route /v1/art/* on the Stream host to the API and check it serves an image
+        if: env.ART_PRODUCTION_ENABLED == 'true' && env.PRODUCTION_ART_PUBLIC_ORIGIN == 'https://stream.nntune.com'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/production_subsonic_route.py 'stream.nntune.com/v1/art/*'
+          for i in 1 2 3 4 5 6; do
+            if curl -fsSI --max-time 15 https://stream.nntune.com/v1/art/placeholder | grep -qi '^content-type: image/png'; then
+              echo "Artwork is public on https://stream.nntune.com/v1/art (attempt $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo '::error::https://stream.nntune.com/v1/art/placeholder is not an image'
+          exit 1
+
   status:
     name: Publish the deploy / production status
     needs: [build, deploy]

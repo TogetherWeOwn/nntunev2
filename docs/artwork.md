@@ -35,8 +35,10 @@ ingest and playback phase selected, set `ART_PRODUCTION_ENABLED=true` in the
 protected Environment and pin `PRODUCTION_MB_WORKER_SHA` to the verified
 private Worker build. The API deploy checks that build and the reader before
 adding `ART_MB`. Provision proxied DNS for `art.nntune.com` with no origin
-service and no Access policy. `deploy-production.yml` does not run this step;
-publish `https://art.nntune.com/v1/art/*` manually at the serving API SHA
+service and no Access policy. With `PRODUCTION_ART_PUBLIC_ORIGIN` set to `https://stream.nntune.com`,
+`deploy-production.yml` publishes `stream.nntune.com/v1/art/*` itself and
+checks the placeholder image. For `https://art.nntune.com`, publish
+`https://art.nntune.com/v1/art/*` manually at the serving API SHA
 with `node ci/production-feature-arm.mjs art-route:arm`. It verifies both
 Worker versions and the anonymous PNG placeholder with HEAD.
 If the dedicated DNS record is unavailable, set `PRODUCTION_ART_PUBLIC_ORIGIN`
