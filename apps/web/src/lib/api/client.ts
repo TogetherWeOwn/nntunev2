@@ -358,6 +358,10 @@ export type CatalogueAlbumHit = { mbid: string; title: string; type: string | nu
 export type CatalogueTrackHit = { mbid: string; title: string; artist_mbid: string | null; artist: string | null; release_mbid: string | null;
 	release: string | null; year: number | null; duration_ms: number | null; art_url: string | null; available: boolean };
 export type CatalogueSearch = { query: string; artists: CatalogueArtistHit[]; albums: CatalogueAlbumHit[]; tracks: CatalogueTrackHit[] };
+export type CatalogueArtistPage = { artist: CatalogueArtistHit; albums: CatalogueAlbumHit[]; top_tracks: CatalogueTrackHit[] };
+export type CatalogueAlbumTrack = { mbid: string; title: string; medium_no: number; track_no: number; duration_ms: number | null;
+	artist: string | null; artist_mbid: string | null; release_mbid: string; available: boolean };
+export type CatalogueAlbumPage = { album: CatalogueAlbumHit & { release_mbid: string | null }; tracks: CatalogueAlbumTrack[] };
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
@@ -829,6 +833,23 @@ export class ApiClient {
 		if (status !== 200 || !Array.isArray(data?.artists) || !Array.isArray(data.albums) || !Array.isArray(data.tracks))
 			throw new ApiError(status, 'request_failed', 'Invalid search response', null, false);
 		return data as CatalogueSearch;
+	}
+
+	/** An artist page from the whole catalogue: albums and top tracks, each track flagged `available`. */
+	async catalogueArtist(mbid: string, signal: AbortSignal): Promise<CatalogueArtistPage> {
+		return this.cataloguePage<CatalogueArtistPage>(`/v1/artists/${mbid}`, mbid, signal, 'top_tracks');
+	}
+
+	/** An album (release group) page: the tracks of its representative release, each flagged `available`. */
+	async catalogueAlbum(mbid: string, signal: AbortSignal): Promise<CatalogueAlbumPage> {
+		return this.cataloguePage<CatalogueAlbumPage>(`/v1/release-groups/${mbid}`, mbid, signal, 'tracks');
+	}
+
+	private async cataloguePage<T extends Record<string, unknown>>(path: string, mbid: string, signal: AbortSignal, list: string): Promise<T> {
+		if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(mbid)) throw new TypeError('Invalid catalogue id');
+		const { data, status } = await this.requestWithStatus<T | null>(path, { method: 'GET', cache: 'no-store', redirect: 'error', signal });
+		if (status !== 200 || !Array.isArray(data?.[list])) throw new ApiError(status, 'request_failed', 'Invalid catalogue response', null, false);
+		return data as T;
 	}
 
 	/** Search mirror releases by title or artist. */

@@ -2425,6 +2425,13 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::catalogue_search::SearchResults, StoreError>> {
         async { Ok(Default::default()) }
     }
+    fn catalogue_page(
+        &self,
+        _kind: crate::catalogue_detail::Kind,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
+        async { Ok(None) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -5858,6 +5865,46 @@ where
         "albums": found.albums,
         "tracks": found.tracks,
     }))
+}
+
+/// `GET /v1/artists/{mbid}` and `GET /v1/release-groups/{mbid}`: a page from
+/// the whole catalogue, each track flagged playable or requestable. A
+/// malformed id is the same 404 as an unknown one.
+async fn catalogue_page<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::catalogue_detail::Kind;
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let kind = if req.path.starts_with("/v1/artists/") {
+        Kind::Artist
+    } else {
+        Kind::ReleaseGroup
+    };
+    let mbid = req.path.rsplit('/').next().unwrap_or_default();
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return not_found();
+    }
+    let page = match ctx.store.catalogue_page(kind, mbid).await {
+        Ok(Some(page)) => page,
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let recordings = page.recordings();
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
+        Ok(available) => catalogue_response(&page.render(&available)),
+        Err(_) => unavailable(),
+    }
 }
 
 /// Which recordings the caller can play: a service key reads the private
@@ -10503,6 +10550,17 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
+        ("GET", path)
+            if ["/v1/artists/", "/v1/release-groups/"]
+                .iter()
+                .any(|prefix| {
+                    path.strip_prefix(prefix)
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+                }) =>
+        {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_page(ctx, req, bearer)).await;
+        }
         ("GET", _) if bare_path == "/v1/search" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_search(ctx, req, bearer, query)).await;
@@ -11065,6 +11123,7 @@ pub(crate) mod tests {
         track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         search_results: RefCell<crate::catalogue_search::SearchResults>,
+        detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
@@ -13340,6 +13399,13 @@ pub(crate) mod tests {
             _: &crate::catalogue_search::SearchQuery,
         ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
             Ok(self.search_results.borrow().clone())
+        }
+        async fn catalogue_page(
+            &self,
+            _: crate::catalogue_detail::Kind,
+            _: &str,
+        ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
+            Ok(self.detail_page.borrow().clone())
         }
         async fn service_catalogue_tracks(
             &self,
@@ -22381,6 +22447,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/service_key_playback.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
     include!("../tests/fixtures/catalogue_search.rs");
+    include!("../tests/fixtures/catalogue_detail.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

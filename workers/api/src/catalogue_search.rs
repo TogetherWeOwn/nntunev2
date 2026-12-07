@@ -143,7 +143,7 @@ async fn tiered<T>(
         .map_err(|_| StoreError)
 }
 
-fn artist(row: &Row) -> Result<ArtistHit, Error> {
+pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {
     Ok(ArtistHit {
         mbid: row.try_get("mbid")?,
         name: row.try_get("name")?,
@@ -152,7 +152,7 @@ fn artist(row: &Row) -> Result<ArtistHit, Error> {
     })
 }
 
-fn album(row: &Row) -> Result<AlbumHit, Error> {
+pub(crate) fn album(row: &Row) -> Result<AlbumHit, Error> {
     let mbid: String = row.try_get("mbid")?;
     Ok(AlbumHit {
         art_url: format!("/v1/release-groups/{mbid}/art"),
