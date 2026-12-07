@@ -25,6 +25,9 @@ MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
 ART_ORIGIN = "https://art.nntune.com"
 FULFILMENT_CRON = "*/5 * * * *"
+# The tick pulls each lossless file twice (hash, then seal), so a 16-track album spends far more than the default
+# 30 s of CPU. A tick killed at the default limit never releases its 30-minute run lease and stalls the queue.
+FULFILMENT_CPU_MS = 300_000
 
 
 def checked(env, key, pattern):
@@ -188,6 +191,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
         "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
+        **({"limits": {"cpu_ms": FULFILMENT_CPU_MS}} if fulfilment_arm else {}),
         **({"services": services} if services else {}),
     }
 
