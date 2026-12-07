@@ -712,7 +712,18 @@ pub async fn create_on(
     let role: String = get(&user, "role")?;
     if !matches!(allowance, Allowance::Monthly { .. }) && !crate::admin::is_admin_role(Some(&role))
     {
-        return Ok(CreateOutcome::NotEligible);
+        // A service account's key files as itself with no monthly cap. The
+        // runtime role may read only user_id on this table (migration 0073).
+        let service = tx
+            .query_typed_opt(
+                "SELECT user_id FROM service_accounts WHERE user_id = $1",
+                &[(&user_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if service.is_none() {
+            return Ok(CreateOutcome::NotEligible);
+        }
     }
     tx.query_typed(
         TARGET_LOCK_SQL,
