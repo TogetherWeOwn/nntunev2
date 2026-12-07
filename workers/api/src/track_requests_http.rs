@@ -210,6 +210,70 @@ where
     }
 }
 
+async fn sweep_owner<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, user_id: &str)
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    // Best effort and throttled per member: a skipped or failed sweep
+    // leaves requests open until a later read or the admin queue sweeps;
+    // it never hides the caller's list.
+    if let Ok(Some(true)) = ctx
+        .store
+        .reserve_member_rate_limit(
+            user_id,
+            "track_requests.sweep",
+            SWEEPS_PER_MINUTE,
+            ctx.now,
+            60,
+        )
+        .await
+    {
+        let _ = ctx.store.sweep_track_requests(ctx.now, Some(user_id)).await;
+    }
+}
+
+/// The user's newest requests with their member-visible stage and fulfilment.
+async fn request_list<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+) -> Result<serde_json::Value, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let Ok(rows) = ctx.store.member_track_requests(user_id).await else {
+        return Err(internal());
+    };
+    // Members never see `revision`: its count would reveal moderation
+    // history. Only the admin queue carries it.
+    let mut requests = serde_json::json!(rows);
+    let mut progress = match ctx.store.owner_request_progress(user_id).await {
+        Ok(progress) => progress,
+        Err(_) => return Err(internal()),
+    };
+    let Ok(jobs) = ctx.store.member_request_job_states(user_id).await else {
+        return Err(internal());
+    };
+    for row in requests.as_array_mut().into_iter().flatten() {
+        row.as_object_mut().and_then(|row| row.remove("revision"));
+        let id = row["id"].as_str().unwrap_or_default();
+        let stage = tr::member_stage(
+            row["status"].as_str().unwrap_or_default(),
+            jobs.get(id).map(String::as_str),
+        );
+        row["progress"] = serde_json::json!(stage);
+        if let Some(item) = row["id"].as_str().and_then(|id| progress.remove(id)) {
+            row["fulfilment"] = item;
+        }
+    }
+    Ok(requests)
+}
+
 /// `GET /v1/me/track-requests` — eligibility, this month's quota, the
 /// caller's requests and the session binding the page's writes must echo.
 /// Ineligible callers still see their past requests.
@@ -228,25 +292,7 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    // Best effort and throttled per member: a skipped or failed sweep
-    // leaves requests open until a later read or the admin queue sweeps;
-    // it never hides the caller's list.
-    if let Ok(Some(true)) = ctx
-        .store
-        .reserve_member_rate_limit(
-            &claims.user_id,
-            "track_requests.sweep",
-            SWEEPS_PER_MINUTE,
-            ctx.now,
-            60,
-        )
-        .await
-    {
-        let _ = ctx
-            .store
-            .sweep_track_requests(ctx.now, Some(&claims.user_id))
-            .await;
-    }
+    sweep_owner(ctx, &claims.user_id).await;
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
@@ -261,31 +307,10 @@ where
             })
         }
     };
-    let Ok(rows) = ctx.store.member_track_requests(&claims.user_id).await else {
-        return internal();
+    let requests = match request_list(ctx, &claims.user_id).await {
+        Ok(requests) => requests,
+        Err(resp) => return resp,
     };
-    // Members never see `revision`: its count would reveal moderation
-    // history. Only the admin queue carries it.
-    let mut requests = serde_json::json!(rows);
-    let mut progress = match ctx.store.owner_request_progress(&claims.user_id).await {
-        Ok(progress) => progress,
-        Err(_) => return internal(),
-    };
-    let Ok(jobs) = ctx.store.member_request_job_states(&claims.user_id).await else {
-        return internal();
-    };
-    for row in requests.as_array_mut().into_iter().flatten() {
-        row.as_object_mut().and_then(|row| row.remove("revision"));
-        let id = row["id"].as_str().unwrap_or_default();
-        let stage = tr::member_stage(
-            row["status"].as_str().unwrap_or_default(),
-            jobs.get(id).map(String::as_str),
-        );
-        row["progress"] = serde_json::json!(stage);
-        if let Some(item) = row["id"].as_str().and_then(|id| progress.remove(id)) {
-            row["fulfilment"] = item;
-        }
-    }
     json_response(
         200,
         serde_json::json!({
@@ -537,12 +562,13 @@ pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) ->
     configured.len() >= SEED_KEY_MIN_LEN && bool::from(a.ct_eq(&b))
 }
 
-/// `POST /v1/internal/track-requests` — the seed feeder files a request
-/// as the configured owner, through the same queue the owner's page uses.
-/// Authenticated by the `REQUEST_SEED_KEY` Worker secret alone; a missing
-/// key setting, or a missing or wrong bearer, is the plain unknown-path
-/// 404. Repeats join the open request, so the call is idempotent.
-pub(super) async fn seed<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+/// The configured owner when the request carries the seed key. Anything
+/// else (no key setting, a wrong bearer, a non-admin or deleting owner) is
+/// the plain unknown-path 404.
+async fn seed_owner<'a, S, M, D, N>(
+    ctx: &'a Ctx<'_, S, M, D, N>,
+    req: &Request,
+) -> Result<&'a str, Response>
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -553,20 +579,37 @@ where
         ctx.cfg.track_requests_seed_key.as_deref(),
         ctx.cfg.track_requests_owner.as_deref(),
     ) else {
-        return not_found();
+        return Err(not_found());
     };
     if !seed_key_matches(key, req.authorization.as_deref()) {
-        return not_found();
+        return Err(not_found());
     }
     let admin = match ctx.store.user_role(owner).await {
         Ok(role) => crate::admin::is_admin_role(role.as_deref()),
-        Err(_) => return internal(),
+        Err(_) => return Err(internal()),
     };
     match ctx.store.account_deleting(owner).await {
-        Ok(false) if admin => {}
-        Ok(_) => return not_found(),
-        Err(_) => return internal(),
+        Ok(false) if admin => Ok(owner),
+        Ok(_) => Err(not_found()),
+        Err(_) => Err(internal()),
     }
+}
+
+/// `POST /v1/internal/track-requests` — the seed feeder files a request
+/// as the configured owner, through the same queue the owner's page uses.
+/// Authenticated by the `REQUEST_SEED_KEY` Worker secret alone. Repeats
+/// join the open request, so the call is idempotent.
+pub(super) async fn seed<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let owner = match seed_owner(ctx, req).await {
+        Ok(owner) => owner,
+        Err(resp) => return resp,
+    };
     let Some(body) = object_body::<CreateBody>(req) else {
         return validation_failed("invalid request");
     };
@@ -579,6 +622,26 @@ where
         Ok(Some(false)) => throttled(60),
         Ok(None) => not_found(),
         Err(_) => internal(),
+    }
+}
+
+/// `GET /v1/internal/track-requests` — the owner's newest requests with
+/// their stage and fulfilment, so the feeder can see which albums failed.
+pub(super) async fn seed_status<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let owner = match seed_owner(ctx, req).await {
+        Ok(owner) => owner,
+        Err(resp) => return resp,
+    };
+    sweep_owner(ctx, owner).await;
+    match request_list(ctx, owner).await {
+        Ok(requests) => json_response(200, serde_json::json!({ "requests": requests })),
+        Err(resp) => resp,
     }
 }
 

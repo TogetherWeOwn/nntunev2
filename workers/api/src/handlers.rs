@@ -10577,6 +10577,9 @@ where
         ("POST", requests::SEED_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::seed(ctx, req)).await
         }
+        ("GET", requests::SEED_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::seed_status(ctx, req)).await
+        }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::search(ctx, req, expected_session_binding)).await
         }
