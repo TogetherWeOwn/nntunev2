@@ -1618,6 +1618,11 @@ pub trait Store {
     fn account_deleting(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
         async { Ok(false) }
     }
+    /// Whether the user has a `service_accounts` row (migration 0072).
+    /// Fail-closed default; production and the test fake override it.
+    fn is_service_account(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Ok(false) }
+    }
     /// Whether the account was ever admitted past signup: it holds a
     /// passkey credential, a session row (current or revoked — a
     /// completed sign-in leaves one), the legacy vault marker, or a
@@ -9996,6 +10001,13 @@ fn options_preflight_served(path: &str, headless_playback: bool) -> bool {
     if path == "/v1/admin" || path.starts_with("/v1/admin/") {
         return false;
     }
+    // Served only by the flag-gated arm, so a dormant flag keeps them 404.
+    if matches!(
+        path,
+        track_requests_http::ME_PATH | track_requests_http::CREATE_PATH
+    ) {
+        return false;
+    }
     if is_known_path(path) {
         return true;
     }
@@ -10569,10 +10581,14 @@ where
             | requests::RETRY_PATH,
         ) if ctx.cfg.track_requests => preflight_response(),
         ("GET", requests::ME_PATH) if ctx.cfg.track_requests => {
-            heap_route(|| requests::me(ctx, req, expected_session_binding)).await
+            heap_route(|| requests::me(ctx, req, expected_session_binding, bearer_user.as_deref()))
+                .await
         }
         ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
-            heap_route(|| requests::create(ctx, req, expected_session_binding)).await
+            heap_route(|| {
+                requests::create(ctx, req, expected_session_binding, bearer_user.as_deref())
+            })
+            .await
         }
         ("POST", requests::SEED_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::seed(ctx, req)).await
@@ -10950,6 +10966,7 @@ pub(crate) mod tests {
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
+        service_accounts: RefCell<HashSet<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
         ever_paid_users: RefCell<HashSet<String>>,
@@ -13266,6 +13283,9 @@ pub(crate) mod tests {
                 .get(mbid)
                 .cloned()
                 .unwrap_or_default())
+        }
+        async fn is_service_account(&self, user_id: &str) -> Result<bool, StoreError> {
+            Ok(self.service_accounts.borrow().contains(user_id))
         }
         async fn account_deleting(&self, user_id: &str) -> Result<bool, StoreError> {
             if *self.fail_deleting_probe.borrow() {

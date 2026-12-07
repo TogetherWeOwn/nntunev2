@@ -92,6 +92,8 @@ ADR 0006; default issuance is `library:read` only:
   including play grants, heartbeats and ends (see the play-grant boundary below).
 - `ingest:submit` — ingest job submission (cost-bearing: plan-capped per
   ADR 0004).
+- `requests:write` — file and read the caller's own missing-track requests
+  (cost-bearing: each ask spends the account's request allowance, ADR 0018).
 
 **Route map is exhaustive and default-deny.** A bearer key is accepted only
 for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
@@ -104,7 +106,8 @@ eligible tracks in the caller's library. Playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
 `POST /v1/plays/{play_id}/end` require `stream:read` (ADR 0017);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires
-`ingest:submit`. Every other operation, including an unlisted method on a
+`ingest:submit`; `POST /v1/track-requests` and `GET /v1/me/track-requests`
+require `requests:write`. Every other operation, including an unlisted method on a
 listed route, is denied to bearer keys and must use session auth. In
 particular, `/v1/me`, `/v1/indexers`,
 `GET /v1/operations/{operation_id}`, library membership writes,

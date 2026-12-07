@@ -7606,6 +7606,24 @@ impl Store for PgStore {
         .await
     }
 
+    async fn is_service_account(&self, user_id: &str) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        "SELECT 1 FROM service_accounts WHERE user_id = $1",
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(!rows.is_empty())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn account_deleting(&self, user_id: &str) -> Result<bool, StoreError> {
         Self::bounded(
             async {
