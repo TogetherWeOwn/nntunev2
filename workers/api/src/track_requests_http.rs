@@ -578,7 +578,7 @@ pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) ->
 /// The configured owner when the request carries the seed key. Anything
 /// else (no key setting, a wrong bearer, a non-admin or deleting owner) is
 /// the plain unknown-path 404.
-async fn seed_owner<'a, S, M, D, N>(
+pub(super) async fn seed_owner<'a, S, M, D, N>(
     ctx: &'a Ctx<'_, S, M, D, N>,
     req: &Request,
 ) -> Result<&'a str, Response>
