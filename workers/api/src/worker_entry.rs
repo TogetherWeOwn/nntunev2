@@ -7347,6 +7347,31 @@ impl Store for PgStore {
         .await
     }
 
+    async fn catalogue_page(
+        &self,
+        kind: crate::catalogue_detail::Kind,
+        mbid: &str,
+    ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_detail::read(&tx, kind, mbid)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_page");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn service_catalogue_tracks(
         &self,
         user_id: &str,
@@ -9915,6 +9940,14 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/tracks/{mbid}".to_string()
+    } else if let Some(page) = ["/v1/artists/", "/v1/release-groups/"]
+        .into_iter()
+        .find(|prefix| {
+            bare.strip_prefix(prefix)
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        })
+    {
+        format!("{page}{{mbid}}")
     } else if crate::lyrics::read_track_id(bare).is_some() {
         "/v1/tracks/{track_id}/lyrics".to_string()
     } else if crate::lyrics::admin_track_id(bare).is_some() {
