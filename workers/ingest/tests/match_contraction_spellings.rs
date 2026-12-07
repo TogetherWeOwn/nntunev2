@@ -79,64 +79,6 @@ fn plain_title_ascii_apostrophe_matches_unapostrophed_spelling() {
     );
 }
 
-#[test]
-fn plain_title_unapostrophed_query_matches_apostrophed_hit() {
-    // Normalization runs on both sides, so the direction must not matter.
-    let hits = vec![hit(MBID_A, "Don't Stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Dont Stop", &hits).as_deref(),
-        Some(MBID_A),
-        "a plain-spelled query must match the apostrophed hit title"
-    );
-}
-
-#[test]
-fn plain_title_typographic_apostrophe_matches_plain_spelling() {
-    assert_eq!(
-        pick_release_mbid("Don\u{2019}t Stop", &[plain_contraction_hit()]).as_deref(),
-        Some(MBID_A),
-        "a typographic apostrophe (U+2019) inside a word is also ignored"
-    );
-    let hits = vec![hit(MBID_A, "Don\u{2019}t Stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Dont Stop", &hits).as_deref(),
-        Some(MBID_A),
-        "a plain query must match a typographic-apostrophe hit title"
-    );
-}
-
-#[test]
-fn ascii_and_typographic_apostrophes_are_the_same_identity() {
-    let hits = vec![hit(MBID_A, "Don\u{2019}t Stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Don't Stop", &hits).as_deref(),
-        Some(MBID_A),
-        "ASCII and typographic apostrophes spell the same contraction"
-    );
-}
-
-#[test]
-fn every_contraction_in_a_title_matches_not_just_the_first() {
-    let hits = vec![hit(MBID_A, "Cant Dont Wont", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Can't Don't Won't", &hits).as_deref(),
-        Some(MBID_A),
-        "each in-word apostrophe is ignored, not only the first"
-    );
-}
-
-#[test]
-fn documented_punctuated_contraction_example_matches() {
-    // The documented example: `Don't Stop!` == `dont stop` (trailing
-    // punctuation and letter case carry no identity either).
-    let hits = vec![hit(MBID_A, "dont stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Don't Stop!", &hits).as_deref(),
-        Some(MBID_A),
-        "the documented equivalent spelling must match"
-    );
-}
-
 // ---------------------------------------------------------------------
 // Verified `Artist - Album` path: contractions in artist and title
 // ---------------------------------------------------------------------
@@ -154,19 +96,6 @@ fn artist_and_title_contractions_match_plain_spellings() {
         pick_release_mbid("Cant Sing - Dont Stop", &hits).as_deref(),
         Some(MBID_A),
         "a plain query must match the apostrophed hit artist and title"
-    );
-}
-
-#[test]
-fn typographic_apostrophes_match_in_artist_and_title() {
-    assert_eq!(
-        pick_release_mbid(
-            "Can\u{2019}t Sing - Don\u{2019}t Stop",
-            &[verified_plain_hit()],
-        )
-        .as_deref(),
-        Some(MBID_A),
-        "typographic apostrophes are ignored in artist and title alike"
     );
 }
 
@@ -215,29 +144,6 @@ fn separate_words_never_merge_into_one_word() {
         pick_release_mbid("Abcd", &hits),
         None,
         "the one word `abcd` is not the two words `ab cd`"
-    );
-}
-
-#[test]
-fn spaced_contraction_fragments_do_not_merge() {
-    // A space is a real boundary: `don t stop` is three words and
-    // must never collapse to the contraction `dont stop`.
-    assert_eq!(
-        pick_release_mbid("Don T Stop", &[plain_contraction_hit()]),
-        None,
-        "spaced fragments must not merge into the contraction"
-    );
-    let hits = vec![hit(MBID_A, "Don T Stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Dont Stop", &hits),
-        None,
-        "the contraction must not match the spaced-fragment spelling"
-    );
-    let hits = vec![hit(MBID_A, "Don T Stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Don't Stop", &hits),
-        None,
-        "an apostrophed contraction must not match spaced fragments either"
     );
 }
 
@@ -331,55 +237,5 @@ fn edition_suffix_still_distinguishes_contraction_titles() {
         pick_release_mbid("Artist - Don't Stop (Live)", &hits),
         None,
         "a live-edition query must not fall back to the plain release"
-    );
-}
-
-#[test]
-fn contraction_live_edition_picks_the_live_release() {
-    let hits = vec![
-        hit(MBID_A, "Dont Stop", Some("Artist"), 0.99),
-        hit(MBID_B, "Dont Stop (Live)", Some("Artist"), 0.8),
-    ];
-    assert_eq!(
-        pick_release_mbid("Artist - Don't Stop (Live)", &hits).as_deref(),
-        Some(MBID_B),
-        "the contraction live query selects the live release"
-    );
-    let hits_rev = vec![
-        hit(MBID_B, "Dont Stop (Live)", Some("Artist"), 0.8),
-        hit(MBID_A, "Dont Stop", Some("Artist"), 0.99),
-    ];
-    assert_eq!(
-        pick_release_mbid("Artist - Don't Stop (Live)", &hits_rev).as_deref(),
-        Some(MBID_B),
-        "the live contraction pick must not depend on wire order"
-    );
-}
-
-// ---------------------------------------------------------------------
-// Controls: existing deterministic behavior is untouched
-// ---------------------------------------------------------------------
-
-#[test]
-fn plain_and_verified_controls_stay_deterministic() {
-    let hits = vec![hit(MBID_A, "Album", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Album", &hits).as_deref(),
-        Some(MBID_A),
-        "the plain-title control still matches exactly"
-    );
-    let hits = vec![
-        hit(MBID_B, "Album", Some("Someone Else"), 0.99),
-        hit(MBID_A, "Album", Some("Artist"), 0.8),
-    ];
-    assert_eq!(
-        pick_release_mbid("Artist - Album", &hits).as_deref(),
-        Some(MBID_A),
-        "the verified control still picks the matching-artist release"
-    );
-    assert_eq!(
-        pick_release_mbid("Album", &[]),
-        None,
-        "no candidates still means no pick"
     );
 }

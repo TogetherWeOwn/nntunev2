@@ -3,7 +3,7 @@ import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
-import { createBrowserPlaybackSession, type PrivateListeningState } from './browserPlaybackSession.js';
+import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection } from './mediaController.js';
 import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
@@ -14,13 +14,20 @@ type LibraryCommit = {
 	sources: LibrarySources;
 	isCurrent: () => boolean;
 };
+type PlaybackSession = ReturnType<typeof createBrowserPlaybackSession>;
+type PlaybackBinding = {
+	owner: AccountSession;
+	binding: string;
+	active?: PlaybackSession;
+	loading?: Promise<PlaybackSession | undefined>;
+};
 
 export function createPlayerController(
 	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: HTMLAudioElement, source: string) => boolean,
 	browserPlayback?: { fetchFn?: typeof fetch }
 ) {
 	const queue = createQueueController(initial);
-	let browserSession: ReturnType<typeof createBrowserPlaybackSession> | undefined;
+	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
 	// Retry keeps the media locator and attachment, and refreshes only this hint.
@@ -37,7 +44,7 @@ export function createPlayerController(
 		const previous = browserSession;
 		browserSession = undefined;
 		previous?.owner.signal.removeEventListener('abort', purgeAtAuthBoundary);
-		previous?.dispose();
+		previous?.active?.dispose();
 		setActiveGrant();
 		privateListening = undefined;
 	}
@@ -46,9 +53,29 @@ export function createPlayerController(
 			(browserSession?.owner === owner && browserSession.binding === binding)) return;
 		if (browserSession) purgeAtAuthBoundary();
 		if (destroyed || !owner.isCurrent()) return;
-		browserSession = createBrowserPlaybackSession(owner, binding, (state) => { privateListening = state; }, browserPlayback.fetchFn);
+		browserSession = { owner, binding };
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
+	}
+	function loadBrowserSession(entry: PlaybackBinding): Promise<PlaybackSession | undefined> {
+		return entry.loading ??= import('./browserPlaybackSession.js').then(({ createBrowserPlaybackSession }) => {
+			// A logout or rebinding can retire this owner while the chunk is loading.
+			if (browserSession !== entry || !entry.owner.isCurrent()) return;
+			return entry.active = createBrowserPlaybackSession(entry.owner, entry.binding, (state) => {
+				if (browserSession === entry) privateListening = state;
+			}, browserPlayback?.fetchFn);
+		}).catch(() => undefined).finally(() => { entry.loading = undefined; });
+	}
+	async function setPrivateListening(enabled: boolean): Promise<void> {
+		const entry = browserSession;
+		if (!entry || !privateListening || privateListening.pending) return;
+		if (entry.active) return entry.active.setPrivate(enabled);
+		privateListening = { ...privateListening, pending: true, feedback: '' };
+		const session = await loadBrowserSession(entry);
+		if (browserSession !== entry) return;
+		const pending = session?.setPrivate(enabled);
+		if (pending) return pending;
+		privateListening = { enabled: false, pending: false, feedback: 'Could not change private listening.' };
 	}
 	let queueAnnouncement = $state.raw<Readonly<{ text: string; version: number }>>({ text: '', version: 0 });
 	let destroyed = false;
@@ -72,11 +99,15 @@ export function createPlayerController(
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
 		grantExpired: (id) => activeGrant?.trackId === id && grantExpiry?.() === true,
-		prepare: browserPlayback ? (id, current, publish, { retry, retireSuperseded } = {}) => {
+		prepare: browserPlayback ? async (id, current, publish, { retry, retireSuperseded } = {}) => {
+			const entry = browserSession;
+			if (!entry) return false;
 			const before = activeGrant;
 			const playId = retry && before?.trackId === id ? before.playId : undefined;
-			if (retry && !playId) return Promise.resolve(false);
-			return browserSession?.open(id, current, (source) => {
+			if (retry && !playId) return false;
+			const session = entry.active ?? await loadBrowserSession(entry);
+			if (!session || browserSession !== entry || !current()) return false;
+			return session.open(id, current, (source) => {
 				if (retry) grantExpiry = source.expired;
 				publish(source);
 			}, playId,
@@ -90,7 +121,7 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				})) ?? Promise.resolve(false);
+				}));
 		} : undefined
 	}, matchesNative);
 
@@ -246,7 +277,7 @@ export function createPlayerController(
 	return {
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks,
 		streamFor, bindBrowserPlayback, get privateListening() { return privateListening; },
-		setPrivateListening: (enabled: boolean) => browserSession?.setPrivate(enabled),
+		setPrivateListening,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
 		commitQueue: (next: QueueState, kind: QueueCommitKind) => commitQueue(next, kind),

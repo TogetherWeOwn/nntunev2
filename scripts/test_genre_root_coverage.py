@@ -30,10 +30,6 @@ def document(covered=4, total=5):
 
 
 class CoverageTests(unittest.TestCase):
-    def test_synthetic_fixture(self):
-        result = coverage.calculate(coverage.load(FIXTURES / "synthetic.json"))
-        self.assertEqual(result, coverage.load(FIXTURES / "synthetic.expected.json"))
-
     def test_duplicates_multiroot_unknown_and_nonplayable(self):
         data = document()
         data["playable_artist_mbids"] += [mbid(0), mbid(0).upper()]

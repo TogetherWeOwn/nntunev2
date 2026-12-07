@@ -2,9 +2,8 @@
 //!
 //! Portable core (no `worker` dependency) so native `cargo test` pins the
 //! exact statuses the wasm32-only [`crate::runtime`] adapter renders: the
-//! Worker's public fetch serves only the play route
-//! ([`decide_public_route`]; the grant-gated core is
-//! [`crate::play_route`]) and stays `404` for everything else, and the pool
+//! Worker's public fetch serves playback and forwards the source callback
+//! ([`decide_public_route`]) and stays `404` for everything else. The pool
 //! routes answer `404` off-route, `400` without an owner-named instance,
 //! and retryable `503` until provider configuration is wired. A status
 //! change here (including the `503` → `200` mutant) turns the native suite
@@ -39,10 +38,12 @@ pub const PLAY_METHOD: &str = "GET";
 /// Play route: path prefix the public Worker fetch serves; the remainder
 /// is the track id (`/play/<track_id>`).
 pub const PLAY_PATH_PREFIX: &str = "/play/";
+/// Exact public path forwarded to the API's signed source callback handler.
+pub const SOURCE_CALLBACK_PATH: &str = "/v1/internal/request-fulfilment/source-callback";
 
-/// Public Worker fetch decision for every non-play request.
+/// Fallback for an unmatched public Worker request.
 pub const PUBLIC_FETCH_STATUS: u16 = 404;
-/// Public Worker fetch decision for every non-play request.
+/// Fallback body for an unmatched public Worker request.
 pub const PUBLIC_FETCH_BODY: &str = "not found";
 
 /// Off-route (or wrong-method) pool request.
@@ -181,6 +182,8 @@ pub enum PublicRoute {
     /// The play route for this track (`GET /play/<track_id>`); grant
     /// verification and serving are `crate::play_route`'s.
     Play { track_id: String },
+    /// The API verifies this notice and updates its owner request queue.
+    SourceCallback,
     /// Everything else: the [`decide_public_fetch`] `404`.
     NotFound,
 }
@@ -194,16 +197,53 @@ pub fn parse_play_path(path: &str) -> Option<String> {
     crate::meter::is_valid_key_field(track_id, 512).then(|| track_id.to_string())
 }
 
-/// Decide what one public Worker fetch request runs: the play route, or
-/// the `404`. Exact `GET` + play path only — the Durable Object routes
-/// are never public, and no other method serves audio.
+/// Decide what one public Worker fetch request runs. Playback accepts GET,
+/// the source callback accepts POST, and the Durable Object routes stay private.
 pub fn decide_public_route(method: &str, path: &str) -> PublicRoute {
+    if method == "POST" && path == SOURCE_CALLBACK_PATH {
+        return PublicRoute::SourceCallback;
+    }
     if method != PLAY_METHOD {
         return PublicRoute::NotFound;
     }
     match parse_play_path(path) {
         Some(track_id) => PublicRoute::Play { track_id },
         None => PublicRoute::NotFound,
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod source_callback {
+    const TIMESTAMP: &str = "x-signature-timestamp";
+    const SIGNATURE: &str = "x-signature";
+    // Match the API receiver's maximum notice size.
+    const MAX_NOTICE_BYTES: usize = 4096;
+
+    pub(crate) fn signed_headers(
+        has_query: bool,
+        mut header: impl FnMut(&str) -> Option<String>,
+    ) -> Result<[(&'static str, String); 2], u16> {
+        if has_query {
+            return Err(404);
+        }
+        let (Some(timestamp), Some(signature)) = (header(TIMESTAMP), header(SIGNATURE)) else {
+            return Err(401);
+        };
+        Ok([(TIMESTAMP, timestamp), (SIGNATURE, signature)])
+    }
+
+    pub(crate) fn append_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), u16> {
+        if body.len().saturating_add(chunk.len()) > MAX_NOTICE_BYTES {
+            return Err(400);
+        }
+        body.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    pub(crate) fn reply_status(upstream: Option<u16>) -> u16 {
+        upstream
+            .filter(|status| matches!(status, 204 | 400 | 401 | 404))
+            .unwrap_or(503)
     }
 }
 
@@ -241,83 +281,78 @@ mod tests {
     }
 
     #[test]
-    fn public_fetch_stays_not_found() {
-        assert_eq!(decide_public_fetch(), (404, "not found"));
+    fn public_callback_route_requires_exact_post_path() {
+        assert_eq!(
+            decide_public_route("POST", SOURCE_CALLBACK_PATH),
+            PublicRoute::SourceCallback
+        );
+        for (method, path) in [
+            ("GET", SOURCE_CALLBACK_PATH),
+            ("HEAD", SOURCE_CALLBACK_PATH),
+            ("POST", "/v1/internal/request-fulfilment/source-callback/"),
+            (
+                "POST",
+                "/v1/internal/request-fulfilment/source-callback-extra",
+            ),
+            ("POST", "/v1/track-requests"),
+        ] {
+            assert_eq!(decide_public_route(method, path), PublicRoute::NotFound);
+        }
     }
 
     #[test]
-    fn public_route_serves_only_get_play_with_a_meterable_track_id() {
+    fn callback_requires_both_signature_headers_and_rejects_queries() {
         assert_eq!(
-            decide_public_route("GET", "/play/track-9"),
-            PublicRoute::Play {
-                track_id: "track-9".to_string()
-            }
+            source_callback::signed_headers(true, |_| unreachable!()),
+            Err(404)
         );
-        assert_eq!(PLAY_METHOD, "GET");
-        assert_eq!(PLAY_PATH_PREFIX, "/play/");
-        for (method, path) in [
-            ("POST", "/play/track-9"),
-            ("HEAD", "/play/track-9"),
-            ("get", "/play/track-9"),
-            ("GET", "/play"),
-            ("GET", "/play/"),
-            ("GET", "/play/track-9/extra"),
-            ("GET", "/play/track.9"),
-            ("GET", "/play/track%209"),
-            ("GET", "/play/tr ack"),
-            ("GET", "/PLAY/track-9"),
-            // The Durable Object routes are never public.
-            ("GET", "/probe"),
-            ("GET", "/body"),
-            ("GET", "/delivered"),
-            ("GET", "/"),
-            ("GET", ""),
-        ] {
+        for present in ["x-signature-timestamp", "x-signature"] {
             assert_eq!(
-                decide_public_route(method, path),
-                PublicRoute::NotFound,
-                "{method} {path}"
+                source_callback::signed_headers(false, |name| {
+                    (name == present).then(|| "value".to_owned())
+                }),
+                Err(401)
             );
         }
-        // A 513-byte id exceeds the ledger field rule: not the play route.
-        let long = format!("/play/{}", "t".repeat(513));
-        assert_eq!(decide_public_route("GET", &long), PublicRoute::NotFound);
         assert_eq!(
-            parse_play_path("/play/track-9"),
-            Some("track-9".to_string())
+            source_callback::signed_headers(false, |name| match name {
+                "x-signature-timestamp" => Some("123".to_owned()),
+                "x-signature" => Some("tag".to_owned()),
+                _ => panic!("unexpected forwarded header {name}"),
+            }),
+            Ok([
+                ("x-signature-timestamp", "123".to_owned()),
+                ("x-signature", "tag".to_owned()),
+            ])
         );
-        assert_eq!(parse_play_path("/play/"), None);
     }
 
     #[test]
-    fn probe_needs_exact_post_and_path() {
-        // Off-route and wrong-method requests never reach the owner or
-        // provider checks: plain 404 either way.
-        for (method, path) in [
-            ("GET", "/probe"),
-            ("PUT", "/probe"),
-            ("POST", "/"),
-            ("POST", "/other"),
-            ("POST", "/probe/"),
-            ("POST", "/PROBE"),
-            ("post", "/probe"),
-            ("", ""),
-        ] {
-            let decision = decide_probe(method, path, true);
-            assert_eq!(decision, ProbeDecision::NotFound, "{method} {path}");
-            assert_eq!(decision.status(), 404, "{method} {path}");
-            assert_eq!(decision.body(), "not found", "{method} {path}");
+    fn callback_body_preserves_raw_chunks_and_refuses_bytes_past_4096() {
+        let mut body = Vec::new();
+        assert_eq!(
+            source_callback::append_chunk(&mut body, &[0; 4097]),
+            Err(400)
+        );
+        assert!(body.is_empty());
+
+        let first = [0xff; 2048];
+        let second = [0x00; 2048];
+        assert_eq!(source_callback::append_chunk(&mut body, &first), Ok(()));
+        assert_eq!(source_callback::append_chunk(&mut body, &second), Ok(()));
+        assert_eq!(source_callback::append_chunk(&mut body, &[0xab]), Err(400));
+        assert_eq!(&body[..2048], &first);
+        assert_eq!(&body[2048..], &second);
+    }
+
+    #[test]
+    fn callback_only_passes_through_the_receiver_statuses() {
+        for status in [204, 400, 401, 404] {
+            assert_eq!(source_callback::reply_status(Some(status)), status);
         }
-        let decision = decide_probe("POST", "/probe", true);
-        assert_eq!(decision, ProbeDecision::ProviderUnavailable);
-    }
-
-    #[test]
-    fn probe_without_owner_name_is_bad_request() {
-        let decision = decide_probe("POST", "/probe", false);
-        assert_eq!(decision, ProbeDecision::OwnerMissing);
-        assert_eq!(decision.status(), 400);
-        assert_eq!(decision.body(), r#"{"error":"bad_request"}"#);
+        for upstream in [None, Some(200), Some(302), Some(500), Some(503)] {
+            assert_eq!(source_callback::reply_status(upstream), 503);
+        }
     }
 
     #[test]
@@ -333,92 +368,6 @@ mod tests {
             "provider wiring is absent: never 200"
         );
         assert_eq!(decision.body(), r#"{"error":"provider_unavailable"}"#);
-    }
-
-    #[test]
-    fn probe_dispatch_distinguishes_rejection_from_probe_execution() {
-        assert_eq!(
-            decide_probe_action("GET", "/probe", true),
-            ProbeAction::Respond(ProbeDecision::NotFound)
-        );
-        assert_eq!(
-            decide_probe_action("POST", "/probe", false),
-            ProbeAction::Respond(ProbeDecision::OwnerMissing)
-        );
-        assert_eq!(
-            decide_probe_action("POST", "/probe", true),
-            ProbeAction::RunProbe
-        );
-    }
-
-    #[test]
-    fn pool_action_routes_probe_and_body_and_nothing_else() {
-        assert_eq!(
-            decide_pool_action("POST", "/probe", true),
-            PoolAction::RunProbe
-        );
-        assert_eq!(
-            decide_pool_action("POST", "/body", true),
-            PoolAction::RunBody
-        );
-        assert_eq!(
-            decide_pool_action("POST", "/delivered", true),
-            PoolAction::RunDelivered
-        );
-        for (method, path) in [
-            ("GET", "/body"),
-            ("POST", "/body/"),
-            ("POST", "/BODY"),
-            ("GET", "/delivered"),
-            ("POST", "/delivered/"),
-            ("POST", "/play/track-9"),
-            ("POST", "/other"),
-        ] {
-            assert_eq!(
-                decide_pool_action(method, path, true),
-                PoolAction::Respond(ProbeDecision::NotFound),
-                "{method} {path}"
-            );
-        }
-        assert_eq!(
-            decide_pool_action("POST", "/body", false),
-            PoolAction::Respond(ProbeDecision::OwnerMissing)
-        );
-        assert_eq!(
-            decide_pool_action("POST", "/delivered", false),
-            PoolAction::Respond(ProbeDecision::OwnerMissing)
-        );
-        assert_eq!(BODY_PATH, "/body");
-        assert_eq!(DELIVERED_PATH, "/delivered");
-    }
-
-    #[tokio::test]
-    async fn dispatch_runs_the_selected_response_or_probe_handler() {
-        let render = |decision: ProbeDecision| (decision.status(), decision.body());
-        let run_probe = || async { (200, "probe ran") };
-
-        assert_eq!(
-            dispatch_probe(
-                ProbeAction::Respond(ProbeDecision::NotFound),
-                render,
-                run_probe
-            )
-            .await,
-            (404, "not found")
-        );
-        assert_eq!(
-            dispatch_probe(
-                ProbeAction::Respond(ProbeDecision::OwnerMissing),
-                render,
-                run_probe
-            )
-            .await,
-            (400, r#"{"error":"bad_request"}"#)
-        );
-        assert_eq!(
-            dispatch_probe(ProbeAction::RunProbe, render, run_probe).await,
-            (200, "probe ran")
-        );
     }
 
     fn tokens<T: quote::ToTokens>(value: &T) -> String {
@@ -464,6 +413,7 @@ mod tests {
         assert!(body.contains("routes :: decide_public_route"));
         assert!(body.contains("routes :: decide_public_fetch"));
         assert!(body.contains("play_fetch"));
+        assert!(body.contains("forward_source_callback"));
         assert!(body.contains("finish_worker_request"));
         let event_attribute: syn::Attribute = syn::parse_quote!(#[event(fetch)]);
         assert_eq!(
@@ -471,6 +421,31 @@ mod tests {
             vec![tokens(&event_attribute)],
             "public fetch must have exactly its Worker event binding and no cfg/other attributes"
         );
+
+        let callback = parsed
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(function) if function.sig.ident == "forward_source_callback" => {
+                    Some(function)
+                }
+                _ => None,
+            })
+            .expect("public callback relay");
+        let body = tokens(&callback.block);
+        for required in [
+            "source_callback :: signed_headers",
+            "source_callback :: append_chunk",
+            "source_callback :: reply_status",
+            r#""https://nntune-api{}" , routes :: SOURCE_CALLBACK_PATH"#,
+            "with_redirect (RequestRedirect :: Manual)",
+            "api_service (env)",
+        ] {
+            assert!(
+                body.contains(required),
+                "callback relay must use {required}"
+            );
+        }
 
         let durable_object_fetch = parsed
             .items

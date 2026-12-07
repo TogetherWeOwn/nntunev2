@@ -191,8 +191,8 @@ def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):  # 
         raise ValueError("Successor migration refused by the shared runner")
 
 
-def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
-    root = Path(__file__).resolve().parents[2]
+def successor_target(env, now, query, *, root=None):
+    root = root or Path(__file__).resolve().parents[2]
     receipt = json.loads(env["PRODUCTION_DATABASE_ADMISSION"], object_pairs_hook=unique_fields)
     backup, window = receipt["backup"], receipt["window"]
     stamps = (backup["created_at"], backup["completed_at"], backup["expires_at"], window["start"], window["end"])
@@ -216,10 +216,163 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
     ):
         raise ValueError("Database admission, backup or window did not match the successor migration")
     url, connection = admitted_target(root, env, receipt, receipt["branch_id"], query)
+    return root, receipt, url, connection, deadline
+
+
+def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
+    root, receipt, url, connection, deadline = successor_target(env, now, query)
+    if receipt.get("phase", "app-migrate") != "app-migrate":
+        raise ValueError("Database admission is not for app-migrate")
     ledger_prefix(root, connection, query, complete=False)
     apply(root, env, url, deadline, now=now)
     admitted_target(root, env, receipt, receipt["branch_id"], query)
     ledger_prefix(root, connection, query, complete=True)
+
+
+# Provider and database clocks differ, and the promotion commits after its statement starts.
+BACKUP_COMMIT_MARGIN = 300
+
+
+def set_bootstrap_owner_role(connection, invite_hash, deadline, backup_at, *, restore=False, query=psql):
+    if (not re.fullmatch(r"[a-f0-9]{64}", invite_hash) or type(deadline) is not int
+            or type(backup_at) is not int):
+        raise ValueError("Invalid owner bootstrap authorization")
+    old_role, new_role = ("admin", "member") if restore else ("member", "admin")
+    # Restore must undo the effective promotion by this invite, taken before the restore's backup.
+    restored_guard = f"""
+          AND (SELECT a.details @> jsonb_build_object('old', 'member', 'new', 'admin',
+                         'via', 'protected-owner-bootstrap', 'invite_id', i.id) AND a.at + {BACKUP_COMMIT_MARGIN} < {backup_at}
+               FROM public.audit_log a
+               WHERE a.subject_user_id = u.id AND a.action = 'user.role_changed' AND a.ok
+               ORDER BY a.at DESC, a.id DESC LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM public.invite_codes child WHERE child.issued_by = u.id)
+    """ if restore else """
+          AND EXISTS (
+              SELECT 1 FROM public.webauthn_credentials w WHERE w.user_id = u.id FOR KEY SHARE
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM public.audit_log a
+              WHERE a.action = 'user.role_changed' AND a.details @> jsonb_build_object(
+                  'via', 'protected-owner-bootstrap', 'invite_id', i.id)
+          )
+    """
+    changed = query(connection, f"""
+        SET LOCAL lock_timeout = '2s';
+        SET LOCAL statement_timeout = '10s';
+        LOCK TABLE public.users, public.invite_codes IN SHARE ROW EXCLUSIVE MODE;
+        WITH changed AS (
+            UPDATE public.users u SET role = '{new_role}'
+            FROM public.invite_codes i
+            WHERE i.code_hash = '{invite_hash}' AND i.kind = 'admin'
+              AND i.issued_by IS NULL AND i.window_id IS NULL
+              AND i.used AND i.revoked_at IS NULL AND i.redeemed_at < i.expires_at
+              AND i.redeemed_by = u.id AND i.email = u.email
+              AND u.role = '{old_role}' AND u.deleting_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM public.users other WHERE other.role = 'admin' AND other.id <> u.id)
+              AND extract(epoch FROM clock_timestamp()) < {deadline}
+              {restored_guard}
+            RETURNING u.id, i.id AS invite_id
+        )
+        INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
+        SELECT id, 'user.role_changed', true, 'ops-bootstrap',
+               floor(extract(epoch FROM statement_timestamp()))::bigint, id,
+               jsonb_build_object('old', '{old_role}', 'new', '{new_role}', 'via', 'protected-owner-bootstrap',
+                                  'invite_id', invite_id)
+        FROM changed RETURNING 'ok';
+        DO $owner_window$
+        BEGIN
+            IF extract(epoch FROM clock_timestamp()) >= {deadline} THEN
+                RAISE EXCEPTION 'Protected owner bootstrap window ended';
+            END IF;
+        END
+        $owner_window$;
+    """, single_transaction=True)
+    if changed.strip() != "ok":
+        raise ValueError("Protected owner bootstrap preconditions refused")
+
+
+def bootstrap_owner(env, *, restore=False, now=time.time, query=psql):
+    root, receipt, _, connection, deadline = successor_target(env, now, query)
+    # The admission names its phase, so a promotion's backup window cannot authorize a restore.
+    if receipt.get("phase") != ("owner-bootstrap-restore" if restore else "owner-bootstrap"):
+        raise ValueError("Database admission is not for this owner phase")
+    ledger_prefix(root, connection, query, complete=True)
+    set_bootstrap_owner_role(connection, env["PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256"],
+                             deadline, receipt["backup"]["created_at"], restore=restore, query=query)
+
+
+def rotate_bootstrap_invite(env, *, now=time.time, query=psql):
+    phase = env["PHASE"]
+    if phase not in {"owner-invite-reissue", "owner-invite-revoke"}:
+        raise ValueError("Unknown owner invitation operation")
+    hashes = env["PRODUCTION_OWNER_INVITE_ROTATION_SHA256"]
+    if not re.fullmatch(r"[a-f0-9]{64}:[a-f0-9]{64}", hashes):
+        raise ValueError("Invalid owner invitation pins")
+    previous, replacement = hashes.split(":")
+    if previous == replacement:
+        raise ValueError("The replacement invitation must use a fresh code")
+    root, receipt, _, connection, deadline = successor_target(env, now, query)
+    if receipt.get("phase") != phase:
+        raise ValueError("Database admission is not for this invitation phase")
+    ledger_prefix(root, connection, query, complete=True)
+    oid = int(env["PRODUCTION_DATABASE_OID"])
+    operation = f"""
+        INSERT INTO public.invite_codes (code_hash, created_at, email, expires_at)
+        SELECT '{replacement}', at, owner_email, at + 86400
+        WHERE NOT EXISTS (SELECT FROM public.invite_codes WHERE code_hash = '{replacement}');
+        IF NOT EXISTS (
+            SELECT FROM public.invite_codes WHERE code_hash = '{replacement}' AND email = owner_email
+              AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL
+              AND expires_at > at AND NOT used AND revoked_at IS NULL
+              AND redeemed_at IS NULL AND redeemed_by IS NULL
+        ) THEN
+            RAISE EXCEPTION 'Replacement invitation unavailable';
+        END IF;
+    """ if phase == "owner-invite-reissue" else f"""
+        UPDATE public.invite_codes SET revoked_at = coalesce(revoked_at, at)
+        WHERE code_hash = '{replacement}' AND email = owner_email
+          AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL
+          AND NOT used AND redeemed_at IS NULL AND redeemed_by IS NULL;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Replacement invitation cannot be revoked';
+        END IF;
+    """
+    reissue_check = """
+        IF EXISTS (SELECT FROM public.users WHERE role = 'admin' OR lower(email) = lower(owner_email))
+           OR EXISTS (
+               SELECT FROM public.invite_codes WHERE lower(email) = lower(owner_email)
+                 AND code_hash <> replacement_hash AND NOT used AND revoked_at IS NULL AND expires_at > at
+           ) THEN
+            RAISE EXCEPTION 'Owner invitation is already available or enrolled';
+        END IF;
+    """ if phase == "owner-invite-reissue" else ""
+    query(connection, f"""
+        SET LOCAL lock_timeout = '2s';
+        SET LOCAL statement_timeout = '10s';
+        LOCK TABLE public.users, public.invite_codes IN SHARE ROW EXCLUSIVE MODE;
+        DO $owner_invite$
+        DECLARE
+            at bigint := floor(extract(epoch FROM clock_timestamp()))::bigint;
+            owner_email text;
+            replacement_hash constant text := '{replacement}';
+        BEGIN
+            IF current_database() <> '{DATABASE}' OR NOT EXISTS (
+                SELECT FROM pg_database WHERE datname=current_database() AND oid={oid}
+            ) OR at >= {deadline} THEN
+                RAISE EXCEPTION 'Owner invitation target or window refused';
+            END IF;
+            SELECT email INTO STRICT owner_email FROM public.invite_codes
+            WHERE code_hash = '{previous}' AND email IS NOT NULL
+              AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL AND expires_at <= at
+              AND NOT used AND redeemed_at IS NULL AND redeemed_by IS NULL AND revoked_at IS NULL;
+            {reissue_check}
+            {operation}
+            IF extract(epoch FROM clock_timestamp()) >= {deadline} THEN
+                RAISE EXCEPTION 'Owner invitation window ended';
+            END IF;
+        END
+        $owner_invite$;
+    """, single_transaction=True)
 
 
 if __name__ == "__main__":
@@ -235,6 +388,12 @@ if __name__ == "__main__":
             # Child of bounded_apply only: the admitted URL, all pending app files, in manifest order.
             root = Path(__file__).resolve().parents[2]
             apply_app(root, os.environ, os.environ[SECRET_ENV], apply_files)
+        elif sys.argv[1:] in (["owner-bootstrap"], ["owner-bootstrap-restore"]):
+            bootstrap_owner(os.environ, restore=sys.argv[1] == "owner-bootstrap-restore")
+            print("Protected owner role change and audit recorded.")
+        elif sys.argv[1:] == ["owner-invite"]:
+            rotate_bootstrap_invite(os.environ)
+            print("Protected owner invitation phase completed.")
         else:
             completed = migrate(os.environ)
             print(f"Production migration manifest applied or verified ({len(completed)} entries).")

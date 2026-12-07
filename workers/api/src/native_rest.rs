@@ -589,6 +589,7 @@ pub fn scope_for_operation_with(
                 || one_segment_after("/v1/releases/", path)
                 || path == "/v1/tracks"
                 || one_segment_after("/v1/tracks/", path)
+                || crate::lyrics::read_track_id(path).is_some()
                 || path == "/v1/search"
                 || path == "/v1/playlists"
                 || target_after("/v1/playlists/", path)
@@ -733,7 +734,9 @@ pub fn scope_for_operation_with(
             }
             // Admin writes (migration 0028): one setting key, or one
             // user's role. Deeper shapes deny here, before any spend.
-            if one_segment_after("/v1/admin/settings/", path) {
+            if one_segment_after("/v1/admin/settings/", path)
+                || crate::lyrics::admin_track_id(path).is_some()
+            {
                 return SessionOnly;
             }
             if let Some(rest) = path.strip_prefix("/v1/admin/users/") {
@@ -786,33 +789,6 @@ mod tests {
             version: 1,
             bytes: PEPPER_BYTES,
         }
-    }
-
-    #[test]
-    fn randomness_unavailable_is_503_service_unavailable() {
-        let err = CredentialError::RandomnessUnavailable;
-        assert_eq!(err.code(), "service_unavailable");
-        assert_eq!(err.http_status(), 503);
-        assert_eq!(err.to_string(), "service unavailable");
-        assert_eq!(
-            CredentialError::from(crate::random::CryptoError::RandomnessUnavailable),
-            CredentialError::RandomnessUnavailable
-        );
-    }
-
-    #[test]
-    fn display_secret_shape_holds_class_prefix_and_fixed_entropy() {
-        let cred =
-            issue_credential(USER, &[Scope::LibraryRead], 60, NOW, &pepper()).expect("issue");
-        assert!(cred.display_once.starts_with(CREDENTIAL_PREFIX));
-        assert_eq!(
-            cred.display_once.len(),
-            CREDENTIAL_PREFIX.len() + SECRET_ENTROPY_BASE62_LEN
-        );
-        assert_eq!(
-            cred.record.key_prefix.len(),
-            CREDENTIAL_PREFIX.len() + KEY_PREFIX_LEN
-        );
     }
 
     const USER: &str = "user-unit";

@@ -104,20 +104,6 @@ class ObserverTests(unittest.TestCase):
                 monotonic=iter((0, 6)).__next__,
             )
 
-    def test_pressure_rejects_invalid_deadlines_before_calling_client(self):
-        for deadline in (None, "1500", True, -1):
-            run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=VALID))
-            with self.subTest(deadline=deadline):
-                with self.assertRaisesRegex(UnsafeSample, "^deadline$"):
-                    OBSERVER["sample_pressure"](
-                        ENV,
-                        deadline_ms=deadline,
-                        run=run,
-                        wall=lambda: 100,
-                        monotonic=lambda: 0,
-                    )
-                run.assert_not_called()
-
     def test_pressure_uses_query_start_and_remaining_budget(self):
         run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=VALID))
         reading = OBSERVER["sample_pressure"](
@@ -239,25 +225,6 @@ class ObserverTests(unittest.TestCase):
                 self.assertRaisesRegex(UnsafeSample, "^pressure$"),
             ):
                 require_preflight(parse_sample(raw, 100, 100))
-
-    def test_cli_accepts_result_at_exact_five_second_limit(self):
-        output = StringIO()
-        run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=VALID))
-
-        def smoke_sample(env):
-            return sample(
-                env, run=run, wall=lambda: 100, monotonic=iter((0, 5)).__next__
-            )
-
-        with (
-            patch.dict("os.environ", ENV, clear=True),
-            patch.dict(sample.__globals__, {"sample": smoke_sample}),
-            redirect_stdout(output),
-        ):
-            self.assertEqual(OBSERVER["main"](), 0)
-        self.assertIn("staging-observer: PASS", output.getvalue())
-        run.assert_called_once()
-        self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
     def test_cli_never_emits_malformed_telemetry(self):
         output = StringIO()

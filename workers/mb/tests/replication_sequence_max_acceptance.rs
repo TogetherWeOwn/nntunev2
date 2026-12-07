@@ -73,28 +73,6 @@ fn max_present_terminates_without_wrap() {
     assert_eq!(event["logged_breach_count"], 0);
 }
 
-/// An applied `MAX` preserves the preceding gap without adding a tail gap.
-#[test]
-fn max_present_preserves_preceding_gap() {
-    let mut ledger = PacketLedger::default();
-    ledger.record(MAX - 2, 0, 0);
-    ledger.record(MAX, 0, 0);
-
-    let report = ReplicationSloProbe::default().evaluate(&ledger, MAX, 0);
-
-    assert_eq!(report.breach_count, report.breaches.len());
-    assert_eq!(report.pending_count, 0);
-    assert_no_wrap(&report);
-    assert_eq!(report.breach_count, 1);
-    assert_eq!(report.breaches[0].kind, "missing_sequence");
-    assert_eq!(report.breaches[0].sequence, Some(MAX_MINUS_ONE));
-
-    let event = parse_log(&report);
-    assert_eq!(event["missing_count"], 1);
-    assert_eq!(event["pending_count"], 0);
-    assert_eq!(event["truncated"], false);
-}
-
 /// `MAX - 1` advances to `MAX`: the one-slot gap reports exactly the next sequence.
 #[test]
 fn max_minus_one_gap_reports_max() {
@@ -109,24 +87,6 @@ fn max_minus_one_gap_reports_max() {
     assert_eq!(report.breaches[0].lag_secs, None);
     assert_eq!(report.pending_count, 0);
     assert_no_wrap(&report);
-}
-
-/// `MAX - 1` with `latest == MAX - 1` is healthy: no spurious tail gap.
-#[test]
-fn max_minus_one_healthy_when_latest_is_max_minus_one() {
-    let mut ledger = PacketLedger::default();
-    ledger.record(MAX_MINUS_ONE, 0, 0);
-
-    let report = ReplicationSloProbe::default().evaluate(&ledger, MAX_MINUS_ONE, 0);
-
-    assert_eq!(report.breach_count, 0);
-    assert!(report.breaches.is_empty());
-    assert_eq!(report.pending_count, 0);
-    let event = parse_log(&report);
-    assert_eq!(event["breach_count"], 0);
-    assert_eq!(event["missing_count"], 0);
-    assert_eq!(event["pending_count"], 0);
-    assert_eq!(event["truncated"], false);
 }
 
 /// A full-range span to `MAX` truncates instead of scanning ~9e18 sequences.

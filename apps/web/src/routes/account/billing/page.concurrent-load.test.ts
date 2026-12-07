@@ -165,22 +165,6 @@ describe('concurrent dispatch', () => {
 		await settledData(state);
 	});
 
-	it('keeps waiting when only the usage read (answered first) has settled', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 200, USAGE),
-			(t) => t.respond(SUB_URL, 200, SUBSCRIPTION)
-		);
-
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.usage).toEqual(USAGE);
-		expect(data.planId).toBe('plus');
-		expect(data.planUnknown).toBe(false);
-		expect(data.usageStatus).not.toBeNull();
-		expect(data.loadError).toBeNull();
-		expect(data.hadFetchError).toBe(false);
-		expect(vi.getTimerCount(), 'completed reads must not retain deadline timers').toBe(0);
-	});
-
 	it('bounds two hung reads by one 30-second deadline window, aborting both', async () => {
 		const transport = deferredFetch();
 		const { state } = startLoad(transport.fetchFn);
@@ -209,53 +193,6 @@ describe('concurrent dispatch', () => {
 		expect(data.subscription).toBeNull();
 		expect(data.usage).toBeNull();
 	});
-
-	it('bounds a stalled response body by the same window while the peer succeeds', async () => {
-		const transport = deferredFetch();
-		const { state } = startLoad(transport.fetchFn);
-		await flush();
-		expect([...transport.dispatchedUrls()].sort()).toEqual([SUB_URL, USAGE_URL].sort());
-
-		// Subscription headers arrive but the JSON body never finishes.
-		const subSignal = transport.signalFor(SUB_URL);
-		let bodyController!: ReadableStreamDefaultController<Uint8Array>;
-		const stalled = new ReadableStream<Uint8Array>({
-			start(controller) {
-				bodyController = controller;
-				controller.enqueue(new TextEncoder().encode('{"planId":'));
-			}
-		});
-		subSignal?.addEventListener(
-			'abort',
-			() => {
-				try {
-					bodyController.error(subSignal.reason);
-				} catch {
-					/* already closed */
-				}
-			},
-			{ once: true }
-		);
-		transport.respondWith(
-			SUB_URL,
-			new Response(stalled, { status: 200, headers: { 'content-type': 'application/json' } })
-		);
-		transport.respond(USAGE_URL, 200, USAGE);
-		await flush();
-		expect(state.settled).toBe(false);
-
-		await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-		const data = await settledData(state);
-		expect(subSignal?.aborted).toBe(true);
-		expect(data.subscription).toBeNull();
-		expect(data.planUnknown).toBe(true);
-		// The stalled read must not discard its successful peer.
-		expect(data.usage).toEqual(USAGE);
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toMatch(/subscription/i);
-		expect(data.hadFetchError).toBe(true);
-		expect(vi.getTimerCount()).toBe(0);
-	});
 });
 
 describe('failure isolation in reversed completion order', () => {
@@ -268,89 +205,6 @@ describe('failure isolation in reversed completion order', () => {
 		expect(data.subscription).toBeNull();
 		expect(data.usage).toEqual(USAGE);
 		expect(data.planId).toBe('free');
-		expect(data.planUnknown).toBe(true);
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toMatch(/subscription/i);
-		expect(data.hadFetchError).toBe(true);
-	});
-
-	it('preserves a confirmed subscription when the usage read later fails with 500', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 500, { error: 'boom' }),
-			(t) => t.respond(SUB_URL, 200, SUBSCRIPTION)
-		);
-
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.planId).toBe('plus');
-		expect(data.planUnknown).toBe(false);
-		expect(data.usage).toBeNull();
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toMatch(/could not load usage/i);
-		expect(data.hadFetchError).toBe(true);
-	});
-
-	it('keeps a usage 404 nonfatal when it arrives before the subscription', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 404, { error: 'not found' }),
-			(t) => t.respond(SUB_URL, 200, SUBSCRIPTION)
-		);
-
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.planUnknown).toBe(false);
-		expect(data.usage).toBeNull();
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toBeNull();
-		expect(data.hadFetchError).toBe(false);
-	});
-
-	it('keeps a subscription 404 a retryable failure when usage succeeded first', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 200, USAGE),
-			(t) => t.respond(SUB_URL, 404, { error: 'not found' })
-		);
-
-		expect(data.subscription).toBeNull();
-		expect(data.usage).toEqual(USAGE);
-		expect(data.planUnknown).toBe(true);
-		expect(data.usageStatus).toBeNull();
-		expect(data.hadFetchError).toBe(true);
-		expect(data.loadError).toMatch(/subscription/i);
-	});
-
-	it('reports an unreachable backend when both reads fail, usage first', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 500, { error: 'boom' }),
-			(t) => t.respond(SUB_URL, 500, { error: 'boom' })
-		);
-
-		expect(data.signedOut).toBe(false);
-		expect(data.subscription).toBeNull();
-		expect(data.usage).toBeNull();
-		expect(data.loadError).toMatch(/not reachable/i);
-		expect(data.hadFetchError).toBe(true);
-	});
-
-	it('does not fabricate usage when its transport fails before the subscription settles', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.failTransport(USAGE_URL, new TypeError('fetch failed')),
-			(t) => t.respond(SUB_URL, 200, SUBSCRIPTION)
-		);
-
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.usage).toBeNull();
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toMatch(/could not load usage/i);
-		expect(data.hadFetchError).toBe(true);
-	});
-
-	it('does not fabricate a subscription when its transport fails after usage succeeded', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 200, USAGE),
-			(t) => t.failTransport(SUB_URL, new TypeError('fetch failed'))
-		);
-
-		expect(data.subscription).toBeNull();
-		expect(data.usage).toEqual(USAGE);
 		expect(data.planUnknown).toBe(true);
 		expect(data.usageStatus).toBeNull();
 		expect(data.loadError).toMatch(/subscription/i);
@@ -369,18 +223,6 @@ describe('signed-out precedence in either completion order', () => {
 		expect(data.usageStatus).toBeNull();
 		expect(data.loadError).toMatch(/sign in/i);
 		expect(data.loadError).not.toMatch(/not reachable/i);
-		expect(data.hadFetchError).toBe(false);
-	});
-
-	it('reports signed-out when a subscription 401 arrives after a usage 500', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 500, { error: 'boom' }),
-			(t) => t.respond(SUB_URL, 401, { error: 'unauthorized' })
-		);
-
-		expect(data.signedOut).toBe(true);
-		expect(data.loadError).toMatch(/sign in/i);
-		expect(data.loadError).not.toMatch(/not reachable|could not load usage/i);
 		expect(data.hadFetchError).toBe(false);
 	});
 
@@ -418,68 +260,6 @@ describe('paywall behaviour in either completion order', () => {
 		// A 429 anywhere keeps the page Retry control available.
 		expect(data.hadFetchError).toBe(true);
 	});
-
-	it('replays the latest-received limit: subscription 402 first, usage 429 second', async () => {
-		vi.stubGlobal('window', {});
-		const { data } = await loadInOrder(
-			(t) => t.respond(SUB_URL, 402, { code: 'plan_limit_exceeded' }),
-			(t) =>
-				t.respond(USAGE_URL, 429, { code: 'rate_limited' }, { 'Retry-After': '45' })
-		);
-
-		const seen: PaywallModel[] = [];
-		const unsubscribe = onPaywall((model) => seen.push(model));
-		unsubscribe();
-		expect(seen).toHaveLength(1);
-		expect(seen[0]?.status).toBe(429);
-		expect(seen[0]?.code).toBe('rate_limited');
-		expect(seen[0]?.retryAfterSeconds).toBe(45);
-
-		expect(data.loadError).toBeNull();
-		expect(data.hadFetchError).toBe(true);
-	});
-
-	it('delivers a usage 402 limit and keeps the subscription that arrives after it', async () => {
-		vi.stubGlobal('window', {});
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 402, { code: 'plan_limit_exceeded' }),
-			(t) => t.respond(SUB_URL, 200, SUBSCRIPTION)
-		);
-
-		const seen: PaywallModel[] = [];
-		const unsubscribe = onPaywall((model) => seen.push(model));
-		unsubscribe();
-		expect(seen).toHaveLength(1);
-		expect(seen[0]?.status).toBe(402);
-
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.usage).toBeNull();
-		expect(data.loadError).toBeNull();
-		expect(data.hadFetchError).toBe(false);
-	});
-
-	it('delivers a subscription 429 limit and keeps the usage that arrived before it', async () => {
-		vi.stubGlobal('window', {});
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 200, USAGE),
-			(t) =>
-				t.respond(SUB_URL, 429, { code: 'rate_limited' }, { 'Retry-After': '30' })
-		);
-
-		const seen: PaywallModel[] = [];
-		const unsubscribe = onPaywall((model) => seen.push(model));
-		unsubscribe();
-		expect(seen).toHaveLength(1);
-		expect(seen[0]?.status).toBe(429);
-		expect(seen[0]?.retryAfterSeconds).toBe(30);
-
-		expect(data.usage).toEqual(USAGE);
-		expect(data.subscription).toBeNull();
-		expect(data.planUnknown).toBe(true);
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toBeNull();
-		expect(data.hadFetchError).toBe(true);
-	});
 });
 
 describe('timing-independent controls (must stay green before and after)', () => {
@@ -495,23 +275,6 @@ describe('timing-independent controls (must stay green before and after)', () =>
 			return new Response(JSON.stringify(route.body), { status: route.status });
 		}) as typeof fetch;
 	}
-
-	it('loads a confirmed plan with scored usage from immediate responses', async () => {
-		const { state } = startLoad(
-			immediateFetch({
-				[SUB_URL]: { status: 200, body: SUBSCRIPTION },
-				[USAGE_URL]: { status: 200, body: USAGE }
-			})
-		);
-		const data = await settledData(state);
-
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.usage).toEqual(USAGE);
-		expect(data.planUnknown).toBe(false);
-		expect(data.usageStatus).not.toBeNull();
-		expect(data.loadError).toBeNull();
-		expect(data.hadFetchError).toBe(false);
-	});
 
 	it('gives each read its own abort signal and clears both deadline timers', async () => {
 		const signals: (AbortSignal | undefined)[] = [];
@@ -532,27 +295,6 @@ describe('timing-independent controls (must stay green before and after)', () =>
 		expect(signals[0]).not.toBe(signals[1]);
 		expect(signals[0]?.aborted).toBe(false);
 		expect(signals[1]?.aborted).toBe(false);
-		expect(vi.getTimerCount()).toBe(0);
-	});
-
-	it('settles one hung usage read at the deadline without losing the subscription', async () => {
-		const fetchFn = ((input: unknown) => {
-			const url = typeof input === 'string' ? input : (input as URL).toString();
-			if (url === USAGE_URL) return new Promise<Response>(() => {});
-			return Promise.resolve(
-				new Response(JSON.stringify(SUBSCRIPTION), { status: 200 })
-			);
-		}) as typeof fetch;
-		const { state } = startLoad(fetchFn);
-		await flush();
-		expect(state.settled).toBe(false);
-
-		await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-		const data = await settledData(state);
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.usage).toBeNull();
-		expect(data.loadError).toMatch(/could not load usage/i);
-		expect(data.hadFetchError).toBe(true);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 

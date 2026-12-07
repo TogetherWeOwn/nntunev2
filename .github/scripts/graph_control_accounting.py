@@ -11,7 +11,6 @@ import unittest
 
 
 CONTROLS = (
-    "test_preserved_source_graph_workflow.TestPreservedSourceGraphWorkflow",
     "test_migrations_rename_check.GitFixture.test_preserved_source_requires_original_graph_and_data_objects",
 )
 

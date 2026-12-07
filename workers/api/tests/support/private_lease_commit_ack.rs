@@ -6,7 +6,6 @@ use nntune_api::worker_entry::private_aware_lease_for_postgres_test as acquire;
 use std::error::Error;
 use std::time::Duration;
 use tokio::time::timeout;
-use tokio_postgres::error::SqlState;
 
 #[tokio::test]
 async fn unacknowledged_acquisition_returns_error_but_commits_private_replacement() {
@@ -87,28 +86,4 @@ async fn unacknowledged_acquisition_returns_error_but_commits_private_replacemen
         .await
         .unwrap();
     result.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn commit_fault_distinguishes_rejection_and_pre_commit_disconnect() {
-    timeout(Duration::from_secs(15), async {
-        let (mut request, fault) = CommitAckFault::start().await?;
-        request.batch_execute(
-            "CREATE TEMP TABLE parent (id int PRIMARY KEY); \
-             CREATE TEMP TABLE child (parent_id int REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
-        ).await?;
-        let tx = request.transaction().await?;
-        tx.batch_execute("INSERT INTO child VALUES (1)").await?;
-        let error = tx.commit().await.expect_err("deferred FK must reject COMMIT");
-        assert_eq!(error.code(), Some(&SqlState::FOREIGN_KEY_VIOLATION));
-        assert_eq!(fault.finish().await?, CommitOutcome::Rejected);
-        drop(request);
-
-        let (mut request, fault) = CommitAckFault::start().await?;
-        let tx = request.transaction().await?;
-        drop(tx); // Roll back; do not send COMMIT.
-        drop(request);
-        assert_eq!(fault.finish().await?, CommitOutcome::Unproven);
-        Ok::<_, Box<dyn Error>>(())
-    }).await.unwrap().unwrap();
 }

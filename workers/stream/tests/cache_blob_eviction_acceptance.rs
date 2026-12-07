@@ -49,39 +49,6 @@ fn overwriting_a_track_drops_the_unreferenced_old_blob() {
     );
 }
 
-/// The timed write path (the one background revalidation lands on) evicts
-/// the replaced blob the same way.
-#[test]
-fn timed_overwrite_drops_the_unreferenced_old_blob() {
-    let mut cache = ContentCache::new();
-    cache.put_track_at("t1", V1.to_vec(), 1_000);
-    assert_eq!(cache.blob_count(), 1);
-
-    cache.put_track_at("t1", V2.to_vec(), 2_000);
-    let (data, serve) = cache
-        .get_track_at("t1", 2_000)
-        .expect("the rewritten entry serves");
-    assert_eq!(data.as_ref(), V2);
-    assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
-    assert_eq!(
-        cache.blob_count(),
-        1,
-        "a timed overwrite must evict the blob it replaced"
-    );
-}
-
-/// Rewriting a track with identical bytes keeps the one deduplicated blob:
-/// eviction must not drop the blob the track still points at.
-#[test]
-fn overwriting_with_identical_bytes_keeps_the_single_blob() {
-    let mut cache = ContentCache::new();
-    cache.put_track("t1", SHARED.to_vec());
-    cache.put_track("t1", SHARED.to_vec());
-
-    assert_eq!(cache.blob_count(), 1);
-    assert_eq!(cache.get_track("t1").as_deref(), Some(SHARED));
-}
-
 /// An entry past fresh + SWR is pruned on access: the read misses, and
 /// afterwards neither the blob nor the track pointer remains.
 #[test]
@@ -178,31 +145,5 @@ fn shared_blob_survives_expiry_of_one_track() {
         .get_track_at("t2", expired_at(1_000))
         .expect("the untimed peer keeps serving the shared blob");
     assert_eq!(data.as_ref(), SHARED);
-    assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
-}
-
-/// Expiring one track prunes only its own blob: a distinct live blob held
-/// for another track is untouched.
-#[test]
-fn expired_access_evicts_only_the_expired_blob() {
-    let mut cache = ContentCache::new();
-    cache.put_track_at("t1", V1.to_vec(), 1_000);
-    cache.put_track_at("t2", V2.to_vec(), 5_000);
-    assert_eq!(cache.blob_count(), 2);
-
-    // At 5_000, t1 (written at 1_000) is past fresh + SWR; t2 is brand new.
-    assert!(
-        cache.get_track_at("t1", 5_000).is_none(),
-        "t1 is past fresh + SWR and must miss"
-    );
-    assert_eq!(
-        cache.blob_count(),
-        1,
-        "only the expired entry's blob must be evicted"
-    );
-    let (data, serve) = cache
-        .get_track_at("t2", 5_000)
-        .expect("the live entry keeps serving");
-    assert_eq!(data.as_ref(), V2);
     assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
 }

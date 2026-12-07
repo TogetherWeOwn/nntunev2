@@ -1,4 +1,6 @@
 <script lang="ts">
+	import '../design/signed-in.css';
+	import Icon from '../design/Icon.svelte';
 	import { onMount, tick } from 'svelte';
 	import {
 		MAX_REVISION, PAGE_SIZE, STATUSES, readJob, readQueue, uploadMessage,
@@ -143,24 +145,24 @@
 	}
 </script>
 
-<main class="nt-wrap">
-	<h1>Catalogue ingest</h1>
-	<nav aria-label="Catalogue ingest">
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<h1 class="nt-workbench-title">Catalogue ingest</h1>
+	<nav class="nt-signed-tabs" aria-label="Catalogue ingest">
 		<a href="#flac-upload">Upload FLAC</a>
 		<a href="#ingest-review">Review jobs</a>
 	</nav>
 
 	<section aria-labelledby="flac-upload">
-		<h2 id="flac-upload">Upload FLAC</h2>
+		<h2 class="nt-workbench-heading" id="flac-upload">Upload FLAC</h2>
 		<form onsubmit={upload}>
 			<label for="flac-files">FLAC files</label>
 			<input id="flac-files" type="file" accept=".flac,audio/flac,audio/x-flac"
 				multiple required bind:this={picker} disabled={uploading} />
-			<button class="nt-button" type="submit" disabled={uploading}>Upload files</button>
+			<button class="nt-button" type="submit" disabled={uploading}><Icon name="upload" size={18} />Upload files</button>
 		</form>
 		<p role="status">{uploads.length ? `${completed} of ${uploads.length} files processed.` : ''}</p>
 		{#if uploads.length}
-			<ul aria-label="Upload results">
+			<ul class="nt-signed-list" role="list" aria-label="Upload results">
 				{#each uploads as { name, message }}
 					<li><bdi>{name}</bdi> · {message}</li>
 				{/each}
@@ -169,7 +171,7 @@
 	</section>
 
 	<section aria-labelledby="ingest-review">
-		<h2 id="ingest-review" tabindex="-1" bind:this={reviewHeading}>Review jobs</h2>
+		<h2 class="nt-workbench-heading" id="ingest-review" tabindex="-1" bind:this={reviewHeading}>Review jobs</h2>
 		<form onsubmit={(event) => { event.preventDefault(); void loadQueue(); }}>
 			<label for="review-filter">Status</label>
 			<select id="review-filter" bind:value={filter} disabled={busy}>
@@ -184,7 +186,7 @@
 		<p role="status">{notice || (queue ? `${queue.jobs.length} jobs on this page.` : '')}</p>
 		{#if busy}<p>Review request in progress…</p>{/if}
 		{#if queue}
-			<ul aria-label="Review queue">
+			<ul class="nt-signed-list" role="list" aria-label="Review queue">
 				{#each queue.jobs as row (row.job_id)}
 					<li>
 						<button class="nt-button nt-button--ghost" disabled={busy} onclick={() => openJob(row.job_id)}>

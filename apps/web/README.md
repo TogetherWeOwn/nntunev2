@@ -18,7 +18,7 @@ pnpm --dir apps/web dev
 
 Push the PR branch and open a draft PR while incomplete. GitHub Actions
 [CI](../../.github/workflows/ci.yml) runs Vitest and Svelte Check in `web-checks`
-alongside `web-build`, `web-e2e` and `web-a11y` under the `ci-ok` gate. Full frontend
+alongside `web-build` and `web-e2e` under the `ci-ok` gate. Full frontend
 suites/build verification belong there, not in a local CI mirror.
 
 Local tests are only for focused reproduction of one failing Actions test;
@@ -55,15 +55,13 @@ of scope here (tracked separately as Wasm enforcement). Before adding code
 that spends a visible share of the remaining headroom, follow the per-route
 splitting rules in [`docs/web-code-splitting-plan.md`](../../docs/web-code-splitting-plan.md).
 
-The total counts lazy chunks too. The `web-e2e` spec
-`tests/web-vitals.spec.ts` measures LCP, INP and CLS and the JS fetched on the
-preview build for representative routes and writes them to the job summary.
+The total counts lazy chunks too.
 
 ## Accessibility gate
 
 `tests/accessibility-axe.spec.ts` runs axe (`@axe-core/playwright`) over
 every route and fails on any serious or critical violation. It runs in CI
-as the `web-a11y` job and as part of the full Playwright suite. Use that
+in a `web-e2e` shard with the rest of the Playwright suite. Use that
 Actions job for the gate, not a local full-route scan. Minor/moderate
 findings are attached to the test report as warnings, not failures.
 

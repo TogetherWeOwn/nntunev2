@@ -1165,6 +1165,14 @@ fn seed_user(harness: &Harness) {
         created_at: NOW,
     }))
     .expect("seed user");
+    block_on(harness.store.insert_credential(&auth::PasskeyCredential {
+        cred_id_b64url: "mint-fixture-passkey".into(),
+        user_id: USER_ID.into(),
+        public_key: Vec::new(),
+        sign_count: 0,
+        registered_at: NOW,
+    }))
+    .expect("seed prior enrollment for magic-link sign-in");
 }
 
 fn magic_login(harness: &Harness) -> String {

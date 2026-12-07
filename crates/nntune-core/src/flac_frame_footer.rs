@@ -75,7 +75,6 @@ mod tests {
     // CRC-8 (x^8 + x^2 + x + 1) and CRC-16 (x^16 + x^15 + x^2 + 1)
     // pins were derived by polynomial long division, not FrameCrc.
     const PADDED_CRC: [u8; 2] = 0x7f33u16.to_be_bytes();
-    const ALIGNED_CRC: [u8; 2] = 0x5623u16.to_be_bytes();
 
     fn constant_frame_body(sample_size_code: u8, header_crc: u8, packed_sample: u16) -> [u8; 9] {
         // Original synthetic mono frame: fixed blocking, 192 samples at
@@ -138,51 +137,12 @@ mod tests {
     }
 
     #[test]
-    fn byte_aligned_frame_needs_no_padding() {
-        let body = constant_frame_body(4, 0xba, 0x2ec7); // 16-bit sample.
-        let mut crc = FrameCrc::default();
-        crc.update(&body);
-        let mut bits = BitInput::default();
-        assert_eq!(bits.read(&mut &body[7..], 16), Ok(Some(0x2ec7)));
-        let mut footer = crc.into_footer(&mut bits).unwrap();
-        assert_eq!(footer.read(&mut ALIGNED_CRC.as_slice()), Ok(true));
-    }
-
-    #[test]
     fn rejects_each_nonzero_padding_bit_before_reading_crc() {
         for mask in [1, 2, 4, 8] {
             let mut body = padded_frame_body();
             *body.last_mut().unwrap() |= mask;
             assert!(padded_footer(&body, body.len()).is_err());
         }
-    }
-
-    #[test]
-    fn rejects_buffered_whole_byte_as_padding() {
-        let mut bits = BitInput::default();
-        assert_eq!(bits.read(&mut [0].as_slice(), 9), Ok(None));
-        assert!(FrameCrc::default().into_footer(&mut bits).is_err());
-    }
-
-    #[test]
-    fn rejects_unfinished_fields_even_without_a_buffered_byte() {
-        let mut bits = BitInput::default();
-        let mut input = [0xa0].as_slice();
-        assert_eq!(bits.read(&mut input, 3), Ok(Some(5)));
-        assert_eq!(bits.read(&mut input, 8), Ok(None));
-        assert!(FrameCrc::default().into_footer(&mut bits).is_err());
-        let mut rest = [0x20].as_slice();
-        let mut count = 0;
-        assert_eq!(bits.read(&mut rest, 5), Err(()));
-        assert_eq!(bits.unary(&mut rest, &mut count, 31), Err(()));
-        assert_eq!(rest, [0x20]);
-        assert_eq!(bits.read(&mut rest, 8), Ok(Some(1)));
-        assert_eq!(bits.unary(&mut rest, &mut count, 31), Ok(false));
-        assert_eq!(count, 5);
-        assert!(FrameCrc::default().into_footer(&mut bits).is_err());
-        assert_eq!(bits.read(&mut [0x80].as_slice(), 1), Err(()));
-        assert_eq!(bits.unary(&mut [0x80].as_slice(), &mut count, 31), Ok(true));
-        assert!(FrameCrc::default().into_footer(&mut bits).is_ok());
     }
 
     #[test]

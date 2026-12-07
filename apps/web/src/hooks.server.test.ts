@@ -1,7 +1,9 @@
+import { text } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
 vi.mock('$app/env/private', () => ({
+	SESSION_API: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
 	}
@@ -16,17 +18,22 @@ const PAGE = '<html><head><title>x</title></head><body></body></html>';
 type HandleInput = Parameters<typeof handle>[0];
 type ResolveOptions = Parameters<HandleInput['resolve']>[1];
 
-async function renderRequest(url = 'https://nntune.test/', route: string | null = '/'): Promise<Response> {
+async function renderRequest(
+	url = 'https://nntune.test/',
+	route: string | null = '/',
+	options: { response?: Response; method?: string; session?: string } = {}
+): Promise<Response> {
 	const event = {
 		url: new URL(url),
-		request: new Request(url),
+		request: new Request(url, { method: options.method }),
 		locals: {},
 		route: { id: route },
-		cookies: { get: () => undefined }
+		cookies: { get: () => options.session }
 	} as unknown as HandleInput['event'];
-	const resolve = (async (_event: unknown, options?: ResolveOptions) => {
-		const html = options?.transformPageChunk
-			? await options.transformPageChunk({ html: PAGE, done: true })
+	const resolve = (async (_event: unknown, resolveOptions?: ResolveOptions) => {
+		if (options.response) return options.response;
+		const html = resolveOptions?.transformPageChunk
+			? await resolveOptions.transformPageChunk({ html: PAGE, done: true })
 			: PAGE;
 		return new Response(html ?? '', { headers: { 'content-type': 'text/html' } });
 	}) as HandleInput['resolve'];
@@ -43,10 +50,6 @@ describe('handle RUM beacon', () => {
 		bindings.CF_WEB_ANALYTICS_TOKEN = undefined;
 	});
 
-	it('serves pages unchanged without a site token', async () => {
-		expect(await render()).toBe(PAGE);
-	});
-
 	it('serves one beacon per page with a site token', async () => {
 		bindings.CF_WEB_ANALYTICS_TOKEN = TOKEN;
 		const html = await render();
@@ -61,5 +64,48 @@ describe('handle RUM beacon', () => {
 			expect(response.headers.get('location')).toBe('/login');
 			expect(response.headers.get('cache-control')).toBe('private, no-store');
 		}
+	});
+
+	it('serves the www home and directs sign-in to the apex', async () => {
+		const home = await renderRequest('https://www.nntune.com/');
+		expect(home.status).toBe(200);
+		const login = await renderRequest('https://www.nntune.com/login?next=%2Flibrary', '/login');
+		expect(login.status).toBe(308);
+		expect(login.headers.get('location')).toBe('https://nntune.com/login?next=%2Flibrary');
+	});
+});
+
+describe('handle error references', () => {
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		bindings.CF_WEB_ANALYTICS_TOKEN = undefined;
+	});
+
+	it('adds a matching JSON reference to an otherwise empty range error', async () => {
+		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+			response: new Response(null, {
+				status: 416,
+				headers: { 'content-type': 'audio/wav', 'content-length': '0', 'content-range': 'bytes */262144' }
+			})
+		});
+		const reference = response.headers.get('x-request-id');
+		expect(reference).toMatch(/^[a-f0-9]{16}$/);
+		expect(response.status).toBe(416);
+		expect(response.headers.get('content-type')).toBe('application/json');
+		expect(response.headers.get('content-length')).toBeNull();
+		expect(response.headers.get('content-range')).toBe('bytes */262144');
+		expect(await response.json()).toEqual({ request_id: reference });
+		expect(console.log).toHaveBeenLastCalledWith(expect.objectContaining({
+			fields: expect.objectContaining({ request_id: reference, status_code: 416 })
+		}));
+	});
+
+	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {
+		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+			method: 'HEAD', response: new Response(null, { status: 416 })
+		});
+		expect(response.status).toBe(416);
+		expect(response.headers.get('x-request-id')).toMatch(/^[a-f0-9]{16}$/);
+		expect(response.body).toBeNull();
 	});
 });

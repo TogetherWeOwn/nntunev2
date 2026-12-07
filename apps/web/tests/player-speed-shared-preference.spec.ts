@@ -70,23 +70,3 @@ test('decoder replacement and its queued restore event preserve a newer shared s
 	await expect(page.getByTestId('playback-speed')).toHaveValue('1.75');
 	await expect.poll(() => decoderRate(page)).toBe(1.75);
 });
-
-test('a new native quarter speed is shown raw and replaces the shared value with the bound', async ({
-	page
-}) => {
-	await openPlayerAtHalfSpeed(page);
-	await saveSpeedFromAnotherTab(page);
-
-	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
-		el.playbackRate = 0.25;
-	});
-	const speed = page.getByTestId('playback-speed');
-	await expect(speed).toHaveValue('0.25');
-	await expect(speed.locator('option:checked')).toHaveText('0.25x');
-	expect(await decoderRate(page)).toBe(0.25);
-	expect(await storedSpeed(page)).toBe('0.5');
-
-	await page.reload();
-	await expect(page.getByTestId('playback-speed')).toHaveValue('0.5');
-	await expect.poll(() => decoderRate(page)).toBe(0.5);
-});

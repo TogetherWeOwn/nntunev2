@@ -21,7 +21,9 @@ SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
+MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
+ART_ORIGIN = "https://art.nntune.com"
 FULFILMENT_CRON = "*/5 * * * *"
 
 
@@ -87,7 +89,19 @@ def first_launch_api_secrets(env):
         "SESSION_SECRET_BASE64": canonical_api_key(env, "SESSION_SECRET_BASE64"),
         "VAULT_KEK_BASE64": canonical_api_key(env, "VAULT_KEK_BASE64", exact_length=True),
         **mail,
+        **owner_bootstrap_secrets(env),
     }
+
+
+def owner_bootstrap_secrets(env):
+    owner = env.get("PRODUCTION_ACCESS_OWNER_EMAIL", "").strip().lower()
+    if not owner:
+        return {}
+    if (len(owner.encode()) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+", owner)
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in owner)
+            or "." not in owner.split("@")[1]):
+        raise ValueError("Production owner email is invalid")
+    return {"OWNER_BOOTSTRAP_EMAIL": owner}
 
 
 def api_config(env, *, verified_hyperdrive_ids):
@@ -135,6 +149,20 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and variables["PRIVATE_PLAYBACK_ENABLED"] == "true"):
             raise ValueError("Headless playback needs the ingest and playback arms")
         variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
+    if fixture_arm:
+        if "HEADLESS_PLAYBACK" in variables:
+            raise ValueError("MUSIC-P1 fixture needs headless playback off")
+        variables["MUSIC_P1_FIXTURE_ENABLED"] = "1"
+    services = ([{"binding": "STREAM", "service": STREAM}]
+                if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else [])
+    if optional_arm(env, "ART_PRODUCTION_ENABLED"):
+        if not mirror_db:
+            raise ValueError("Production artwork needs the verified MusicBrainz mirror")
+        art_origin = env.get("PRODUCTION_ART_PUBLIC_ORIGIN") or ART_ORIGIN
+        if art_origin not in (ART_ORIGIN, STREAM_ORIGIN):
+            raise ValueError("Invalid production artwork origin")
+        variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
+        services.append({"binding": "ART_MB", "service": MB})
     if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
         variables["SUBSONIC_REST_ENABLED"] = "1"
     if fulfilment_arm or fixture_arm:
@@ -145,7 +173,9 @@ def api_config(env, *, verified_hyperdrive_ids):
         "name": API,
         "main": "build/worker/shim.mjs",
         "compatibility_date": "2026-10-01",
-        "compatibility_flags": ["enable_request_signal"],
+        # The production mailer and Stripe client use redirect "error", which needs fetch_redirect_error;
+        # the mail relay is a same-account workers.dev host, which needs global_fetch_strictly_public.
+        "compatibility_flags": ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"],
         "workers_dev": False,
         "preview_urls": False,
         "observability": {
@@ -158,8 +188,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
         "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
-        **({"services": [{"binding": "STREAM", "service": STREAM}]}
-           if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else {}),
+        **({"services": services} if services else {}),
     }
 
 
@@ -181,6 +210,44 @@ def stream_config(env):
             variables["PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"] = "true"
         config["limits"] = {"subrequests": 132000}
     config["vars"] = variables
+    return config
+
+
+def mb_config(env, *, verified_hyperdrive_ids):
+    with (Path(__file__).resolve().parents[1] / ".github/scripts/binding_manifest.toml").open("rb") as source:
+        inventory = tomllib.load(source)
+    worker = next(entry for entry in inventory["worker"] if entry["name"] == "mb")
+    bindings = {binding["binding"]: binding for binding in worker["binding"]}
+    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}")}
+    config = {
+        "name": MB,
+        "main": "build/worker/shim.mjs",
+        "compatibility_date": "2026-10-01",
+        "workers_dev": False,
+        "preview_urls": False,
+        "observability": {
+            "enabled": True,
+            "head_sampling_rate": 1.0,
+            "redact_query_string": True,
+            "logs": {"enabled": True, "invocation_logs": True},
+            "traces": {"enabled": True},
+        },
+        "vars": variables,
+    }
+    if env.get("PHASE") == "mb-disarm" and not verified_hyperdrive_ids:
+        variables["MB_STAGING_DISABLED"] = "1"
+        return config
+    mirror = checked(env, "PRODUCTION_MB_HYPERDRIVE_ID", HYPERDRIVE_ID)
+    old_mirror = bindings["MB_DB"]
+    if (env.get("PHASE") != "mb-deploy" or list(verified_hyperdrive_ids) != [mirror]
+            or mirror in (old_mirror["staging"], old_mirror["prod"], env.get("PRODUCTION_API_HYPERDRIVE_ID"))):
+        raise ValueError("Production MusicBrainz needs a distinct verified Hyperdrive")
+    variables["ART_ENABLED"] = "1"
+    config.update(
+        hyperdrive=[{"binding": "MB_DB", "id": mirror}],
+        kv_namespaces=[{"binding": "MB_CACHE", "id": bindings["MB_CACHE"]["prod"]}],
+        r2_buckets=[{"binding": "ART_CACHE", "bucket_name": bindings["ART_CACHE"]["prod"]}],
+    )
     return config
 
 
@@ -324,6 +391,22 @@ def coarmed_storage(env, secrets):
         raise ValueError("Co-armed ingest and playback require distinct libraries")
 
 
+def music_fixture_plan(env, cohort):
+    raw = env.get("PRODUCTION_MUSIC_P1_FIXTURE_PLAN", "")
+    try:
+        plan = json.loads(raw) if len(raw.encode()) <= 4096 else None
+    except (UnicodeError, ValueError):
+        plan = None
+    now = int(time.time())
+    if not (isinstance(plan, dict) and set(plan) == {"owner", "expires_at", "tracks"}
+            and plan["owner"] == cohort["owner_user_id"]
+            and type(plan["expires_at"]) is int and now < plan["expires_at"] <= now + 1800
+            and plan["expires_at"] <= cohort["expires_at"]
+            and isinstance(plan["tracks"], list) and len(plan["tracks"]) == 2):
+        raise ValueError("MUSIC-P1 fixture plan is invalid")
+    return raw
+
+
 def kofra_secrets(env, worker, config):
     fields = {"ACCESS_KEY_ID": r"[a-zA-Z0-9]{1,128}", "SECRET_ACCESS_KEY": r"[!-~]{1,256}"}
     variables = config["vars"]
@@ -338,6 +421,8 @@ def kofra_secrets(env, worker, config):
         secrets.update(playback_secrets(env))
     if worker == "api" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
         secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
+        if variables.get("MUSIC_P1_FIXTURE_ENABLED") == "1":
+            secrets["MUSIC_P1_FIXTURE_PLAN"] = music_fixture_plan(env, json.loads(secrets["PRIVATE_LISTENING_COHORT"]))
         if "PROGRAMMATIC_INGEST_POLICY" in secrets:
             coarmed_storage(env, secrets)
     if not secrets:
@@ -379,7 +464,8 @@ def music_source_secrets(env):
     provider = checked(env, "PRODUCTION_MUSIC_SOURCE_BASE_URL",
                        r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     return {"MUSIC_SOURCE_BASE_URL": provider,
-            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}")}
+            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
+            "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
 
 
 def edge_plan(env):
@@ -400,15 +486,18 @@ def edge_plan(env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("api", "stream", "kofra-storage", "edge"))
+    parser.add_argument("target", choices=("api", "stream", "mb", "kofra-storage", "edge"))
     parser.add_argument("--verified-hyperdrive-id", action="append", default=[])
     parser.add_argument("--kofra-secrets-file", type=Path)
     parser.add_argument("--api-secrets-file", type=Path)
+    parser.add_argument("--owner-bootstrap-secrets-file", type=Path)
     args = parser.parse_args()
     targets = {"stream": stream_config, "kofra-storage": kofra_storage, "edge": edge_plan}
     try:
         if args.target == "api":
             result = api_config(os.environ, verified_hyperdrive_ids=args.verified_hyperdrive_id)
+        elif args.target == "mb":
+            result = mb_config(os.environ, verified_hyperdrive_ids=args.verified_hyperdrive_id)
         else:
             result = targets[args.target](os.environ)
         if args.api_secrets_file:
@@ -422,9 +511,19 @@ def main():
             if args.target not in ("api", "stream"):
                 raise ValueError("Kofra secrets require a Worker target")
             secrets = kofra_secrets(os.environ, args.target, result)
+            if args.target == "api":
+                secrets.update(owner_bootstrap_secrets(os.environ))
             os.umask(0o077)
             with args.kofra_secrets_file.open("x", encoding="ascii") as output:
                 json.dump(secrets, output)
+        if args.owner_bootstrap_secrets_file:
+            if args.target != "api":
+                raise ValueError("Owner bootstrap secrets require the API target")
+            secrets = owner_bootstrap_secrets(os.environ)
+            if secrets:
+                os.umask(0o077)
+                with args.owner_bootstrap_secrets_file.open("x", encoding="ascii") as output:
+                    json.dump(secrets, output)
     except ValueError as error:
         sys.exit(str(error))
     print(json.dumps(result, indent=2))

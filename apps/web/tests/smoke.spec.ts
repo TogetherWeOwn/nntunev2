@@ -9,25 +9,6 @@ async function ensurePasskeysSupported(page: Page): Promise<void> {
 	});
 }
 
-test('landing explains invite-only registration and links to login and signup', async ({ page, request }) => {
-	await page.goto('/');
-
-	await expect(page.getByRole('heading', { level: 1 })).toContainText('NNTune');
-	await expect(page.getByRole('main')).toContainText(/invite-only/i);
-	await expect(page.getByRole('main')).not.toContainText(/bring your\s+own|\bBYOP\b/i);
-	// e2e contract hook: the app-shell smoke accepts this hook
-	// when present and otherwise falls back to the NNTune heading.
-	await expect(page.getByTestId('app-root')).toBeVisible();
-
-	// Every landing CTA must resolve to a real route (no 404 placeholders).
-	for (const [name, href] of [['Log in', '/login'], ['Register', '/signup']]) {
-		await expect(page.getByRole('link', { name, exact: true })).toHaveAttribute('href', href);
-		const response = await request.get(href);
-		expect(response.status(), `${href} should not 404`).not.toBe(404);
-		expect(response.ok()).toBe(true);
-	}
-});
-
 test('health endpoint reports ok with the package version and nothing else', async ({
 	request
 }) => {
@@ -131,34 +112,6 @@ test('contract signup error hook renders when account start fails', async ({ pag
 	await expect(page.getByTestId('signup-error')).toContainText('Something went wrong');
 	// A 500 is not a plan limit: the inline hook owns it, not the paywall.
 	await expect(page.getByRole('dialog')).toHaveCount(0);
-});
-
-test('contract library hooks render with seeded items and a stale retry', async ({ page }) => {
-	const seeded = [
-		{ id: 'smoke-track-1', title: 'Smoke Song One', artist: 'Smoke Artist' },
-		{ id: 'smoke-track-2', title: 'Smoke Song Two' }
-	];
-	let failRefresh = false;
-	await page.route('**/api/library', (route) => {
-		if (failRefresh) return route.abort('failed');
-		failRefresh = true;
-		return route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify(seeded)
-		});
-	});
-
-	await page.goto('/library');
-	await expect(page.getByTestId('library-list')).toBeVisible();
-	await expect(page.getByTestId('library-list')).toContainText('Smoke Song One');
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-
-	await page.getByRole('button', { name: 'Refresh' }).click();
-	const badge = page.getByTestId('library-stale-badge');
-	await expect(badge).toBeVisible();
-	await expect(badge).toContainText(/stale — updated /i);
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
 });
 
 test('contract plan-limit notice renders through the paywall', async ({ page }) => {

@@ -95,3 +95,11 @@ test-results/
 # (manifests are committed; audio bytes never are — see
 # docs/fixture-audio-licences.md).
 /.fixture-cache/
+
+# Repo blueprint: logs, agent plans and local tool state
+*.log
+.env*
+!.env.example
+.logs/
+.plans/
+.t3

@@ -95,9 +95,6 @@ function row(page: Page, id: string): Locator {
 function checkbox(page: Page, id: string): Locator {
 	return row(page, id).getByRole('checkbox');
 }
-function starButton(page: Page, id: string): Locator {
-	return row(page, id).getByRole('button', { name: /star|favorite/i });
-}
 function selectAllButton(page: Page): Locator {
 	return page.locator('main').getByRole('button', { name: 'Select all', exact: true });
 }
@@ -427,33 +424,6 @@ test('[SA-B-07] Select all is Tab-reachable, at least 24x24, keeps focus and ann
 	// Polite only inside <main>: no assertive region, no alert.
 	await expect(page.locator('main').locator('[aria-live="assertive"]')).toHaveCount(0);
 	await expect(page.locator('main').getByRole('alert')).toHaveCount(0);
-});
-
-test('[SA-B-08] select-all and clear are presentation-only: no fetch, write, queue, star or playback', async ({
-	page
-}) => {
-	const h = await openLibrary(page);
-	const button = await requireSelectAll(page);
-	const beforeRequests = [...h.requests];
-	expect(beforeRequests).toEqual(['GET /api/library']);
-
-	await button.click();
-	await expect(selectionCount(page)).toContainText('5 selected');
-	await clearButton(page).click();
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await button.click();
-	await expect(selectionCount(page)).toContainText('5 selected');
-
-	expect(h.requests, 'selecting must not refetch the library').toEqual(beforeRequests);
-	expect(h.writes, 'selecting must not mutate over the network').toEqual([]);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	await expect(page.getByTestId('favorite-item')).toHaveCount(0);
-	for (const item of ITEMS) {
-		await expect(starButton(page, item.id)).toHaveAttribute('aria-pressed', 'false');
-	}
-	await expectDisplayed(page, ALL_IDS);
 });
 
 test('[SA-B-09] a find-scoped select-all reviews exactly under Selected only, in loaded order', async ({

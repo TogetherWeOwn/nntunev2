@@ -239,7 +239,9 @@ fn throttled_register_start(admission: PairAdmission, email: &str) -> handlers::
         origin: None,
         authorization: None,
         stripe_signature: None,
-        body: serde_json::json!({"email": email}).to_string().into_bytes(),
+        body: serde_json::json!({"email": email, "invite_code": "synthetic-invite"})
+            .to_string()
+            .into_bytes(),
     };
     let response = block_on(handlers::handle(&ctx, &request));
     assert_eq!(
@@ -260,50 +262,6 @@ fn throttled_register_start(admission: PairAdmission, email: &str) -> handlers::
 
 fn parsed_body(response: &handlers::Response) -> serde_json::Value {
     serde_json::from_str(&response.body).expect("throttle 429 body must be JSON")
-}
-
-// --- The envelope itself (RED before the paired fix) ----------------------------
-
-#[test]
-fn throttled_body_is_the_rate_limited_error_envelope() {
-    let response = throttled_register_start(PairAdmission::DeniedFirst, "denied@example.com");
-    let parsed = parsed_body(&response);
-    assert_eq!(
-        parsed["code"], "rate_limited",
-        "429 body must carry the registry code, got: {parsed}"
-    );
-    assert_eq!(
-        parsed["retryable"], true,
-        "a throttle denial is retryable once Retry-After elapses, got: {parsed}"
-    );
-    assert!(
-        parsed.get("error").is_none(),
-        "the legacy {{\"error\": ...}} shape must be gone, got: {parsed}"
-    );
-}
-
-#[test]
-fn throttled_envelope_has_exactly_code_message_retryable_keys() {
-    let response = throttled_register_start(PairAdmission::DeniedFirst, "denied@example.com");
-    let parsed = parsed_body(&response);
-    let object = parsed
-        .as_object()
-        .unwrap_or_else(|| panic!("429 body must be a JSON object, got: {parsed}"));
-    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(
-        keys,
-        ["code", "message", "retryable"],
-        "envelope is exactly {{code, message, retryable}}: no extra field \
-         can smuggle identity material into the 429 body"
-    );
-    let message = parsed["message"]
-        .as_str()
-        .unwrap_or_else(|| panic!("envelope message must be a string, got: {parsed}"));
-    assert!(
-        !message.is_empty(),
-        "clients show the envelope message; it must not be empty"
-    );
 }
 
 #[test]

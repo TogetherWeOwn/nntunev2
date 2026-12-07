@@ -132,7 +132,7 @@ a partial ZIP, and may require a separately reviewed streaming implementation.
 
 ## Exclusions and remaining integration gates
 
-The [AGENTS.md clean-room, YouTube and MetaBrainz guardrails](../AGENTS.md#clean-room-youtube-and-metabrainz-guardrails)
+The [clean-room, YouTube and MetaBrainz guardrails](guardrails.md)
 apply: no shared catalogue beyond allowed retained identity, media/NZB/cover art
 or locations, NC material, other users' records, secret/verifier fields, provider
 vault contents, request/webhook bodies or operational/transient tables. Source

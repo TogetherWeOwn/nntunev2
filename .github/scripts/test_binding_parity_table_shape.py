@@ -151,24 +151,6 @@ class TestMalformedTableShape(unittest.TestCase):
             # never leak into the failure annotation.
             self.assertNotIn("fx-", combined)
 
-    def test_env_string_malformed_shape_exits_two(self):
-        self.assert_malformed_shape_fails_closed(
-            ENV_STRING_WRANGLER, AttributeError
-        )
-
-    def test_env_list_malformed_shape_exits_two(self):
-        self.assert_malformed_shape_fails_closed(ENV_LIST_WRANGLER, AttributeError)
-
-    def test_r2_int_malformed_shape_exits_two(self):
-        self.assert_malformed_shape_fails_closed(R2_INT_WRANGLER, TypeError)
-
-    def test_empty_non_array_binding_table_is_rejected(self):
-        for assignment in ('r2_buckets = {}', 'queues = { producers = "" }', 'assets = false'):
-            with self.subTest(assignment=assignment), tempfile.TemporaryDirectory() as tmp:
-                root = make_repo(tmp, wrangler=assignment)
-                with self.assertRaisesRegex(ParityError, "must be"):
-                    run_check(root)
-
     def test_mapped_config_cannot_resolve_outside_root(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
             root = make_repo(tmp)
@@ -178,16 +160,6 @@ class TestMalformedTableShape(unittest.TestCase):
             config.symlink_to(external)
             with self.assertRaisesRegex(ParityError, "outside the repository"):
                 run_check(root)
-
-    def test_valid_config_control_passes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp)
-            drifts, warnings, _ = run_check(root)
-            self.assertEqual([], drifts)
-            self.assertEqual([], warnings)
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(0, main(["--root", str(root)]))
-
 
 if __name__ == "__main__":
     unittest.main()

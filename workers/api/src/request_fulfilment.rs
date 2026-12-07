@@ -2,11 +2,15 @@
 //! request walks queued → matching → (needs_review) → fetching → pulling →
 //! ingesting → playable | failed. Unsure matches wait for super-admin
 //! review. Dormant: [`FulfilmentSettings::default`] is disabled, and members
-//! cannot enqueue.
+//! enqueue only with `paid_member_requests` on.
 
 #[cfg(test)]
 mod dedupe_tests;
 mod deps;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod fair_share;
+#[cfg(test)]
+mod fair_share_tests;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod handoff;
@@ -30,6 +34,8 @@ mod mirror_postgres_tests;
 mod mirror_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod music_fixture;
 mod postgres;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod postgres_tests;
@@ -97,7 +103,7 @@ pub struct FulfilmentSettings {
     pub max_simultaneous: u32,
     /// Fetch the whole album when a single recording is requested.
     pub fetch_full_album: bool,
-    /// Reserved paid-member setting. Member enqueue is hard-disabled.
+    /// Members' requests may enqueue (fair-share admitted by the cron).
     pub paid_member_requests: bool,
     pub max_attempts: u32,
 }

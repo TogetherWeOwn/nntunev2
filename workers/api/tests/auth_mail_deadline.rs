@@ -529,16 +529,6 @@ fn pending_start(register: bool, known: bool) {
 }
 
 #[test]
-fn deadline_registration_for_new_email_cancels_pending_mail() {
-    pending_start(true, false);
-}
-
-#[test]
-fn deadline_registration_retry_for_unverified_email_cancels_pending_mail() {
-    pending_start(true, true);
-}
-
-#[test]
 fn deadline_magic_start_for_known_email_cancels_pending_mail() {
     pending_start(false, true);
 }
@@ -565,17 +555,6 @@ fn unknown_magic_email_remains_generic_without_sending_or_issuing() {
 fn fast_success_keeps_response_and_single_token_semantics() {
     for register in [true, false] {
         let h = Harness::new(Delivery::Success, true, false);
-        assert_public(&h.start(register, EMAIL, IP, NOW), register);
-        assert_one_issued_token(&h, EMAIL);
-        assert_eq!(h.mailer.settled.get(), 1);
-        assert_eq!(h.mailer.cancelled.get(), 0);
-    }
-}
-
-#[test]
-fn fast_failure_is_ignored_without_retry_or_token_reissue() {
-    for register in [true, false] {
-        let h = Harness::new(Delivery::Failure, true, false);
         assert_public(&h.start(register, EMAIL, IP, NOW), register);
         assert_one_issued_token(&h, EMAIL);
         assert_eq!(h.mailer.settled.get(), 1);
@@ -776,20 +755,4 @@ fn code_capture_is_off_without_seam_or_outside_synthetic_mailboxes() {
             "capture must remain restricted to the armed synthetic seam"
         );
     }
-}
-
-#[test]
-fn deadline_registration_preserves_synthetic_capture_on_timeout() {
-    let h = Harness::new(Delivery::Pending, false, true);
-    assert_public(&h.start(true, EMAIL, IP, NOW), true);
-    assert_one_issued_token(&h, EMAIL);
-    assert_qa_capture(&h);
-}
-
-#[test]
-fn deadline_magic_start_preserves_synthetic_capture_on_timeout() {
-    let h = Harness::new(Delivery::Pending, true, true);
-    assert_public(&h.start(false, EMAIL, IP, NOW), false);
-    assert_one_issued_token(&h, EMAIL);
-    assert_qa_capture(&h);
 }

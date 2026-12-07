@@ -231,6 +231,8 @@ fn assert_bounded(piece: &str, name: &str) {
         // Statement helpers are statement calls too: a client escaping
         // the seam into a helper is invisible to the driver markers.
         "claim_rate_limit_slot(",
+        "rate_limit_exhausted(",
+        "claim_open_rate_limit_slot(",
         "delete_expired_rate_limit_slots(",
     ] {
         assert!(
@@ -353,15 +355,12 @@ fn every_store_method_races_its_statements_through_the_shared_seam() {
                 .strip_suffix("lookup.resolve(&mutclient).await}")
                 .expect("lookup must end by handing off to the bounded expiry resolver");
             assert_bounded(lookup, name);
-            assert_eq!(
-                function_body(&source, "implInviteLookup{asyncfnresolve("),
-                concat!(
-                    "{matchself{Self::Active(row)=>invite_from_row(&row).map(Some),",
-                    "Self::Expired(id)=>{try_observe_invite_expiry(client,id).await;Ok(None)}",
-                    "Self::Refused=>Ok(None),}}",
-                ),
-                "the expiry resolver must await only the best-effort audit"
+            let resolver = function_body(&source, "implInviteLookup{asyncfnresolve(");
+            assert!(
+                resolver.contains("try_observe_invite_expiry(client,invite.id).await;"),
+                "the expiry resolver must hand its only awaited operation to the best-effort audit"
             );
+            assert_eq!(resolver.matches(".await").count(), 1);
             assert_bounded(
                 function_body(&source, "asyncfntry_observe_invite_expiry("),
                 "try_observe_invite_expiry",
@@ -421,10 +420,17 @@ fn rate_limit_pair_commits_both_claims_in_one_cancellation_safe_transaction() {
         .1;
     assert_eq!(
         in_transaction
-            .matches("claim_rate_limit_slot(&transaction,")
+            .matches("claim_open_rate_limit_slot(&transaction,")
             .count(),
         2,
         "both claims must run on the pair transaction handle"
+    );
+    assert_eq!(
+        in_transaction
+            .matches("rate_limit_exhausted(&transaction,")
+            .count(),
+        2,
+        "both exhausted counts must run on the pair transaction handle"
     );
     assert!(
         in_transaction.contains("delete_expired_rate_limit_slots(&transaction,"),
@@ -576,6 +582,7 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
         "credentials_for_user",
         "magic_by_hash",
         "invite_by_hash",
+        "owner_bootstrap_available",
         "insert_audit",
         "insert_magic",
         "record_qa_issued_code",
@@ -588,7 +595,8 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
         "reap_unverified_users_on",
         "prune_expired_challenges_on",
         "delete_expired_rate_limit_slots",
-        "claim_rate_limit_slot",
+        "rate_limit_exhausted",
+        "claim_open_rate_limit_slot",
         "complete_registration_on",
         "claim_single_use_on",
         "insert_credential_on",
@@ -598,9 +606,11 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
         assert!(
             body.contains(match *name {
                 "invite_by_hash" => "invite_by_hash_on(&client,code_hash).await",
+                "owner_bootstrap_available" => ".query_typed_one(",
+                "invite_by_hash_on" => ".query_typed_opt(",
                 _ => ".query_typed(",
             }),
-            "{name} must run its statements unnamed via query_typed"
+            "{name} must run its statements unnamed via a typed query"
         );
         for named in [
             ".query(",

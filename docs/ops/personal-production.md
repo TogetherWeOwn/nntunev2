@@ -29,6 +29,8 @@ and [binding inventory](../ops.md#hyperdrive-bindings).
 
 Run the [reader provisioning workflow](../../.github/workflows/production-mb-reader.yml)
 after the grant rollback rehearsal, exact-commit release review and writer handoff.
+It needs green CI and a passing staging deploy and full journey on that commit. The
+Web cold-load budget step is the only staging failure it tolerates.
 In the production Environment, pin `PRODUCTION_MB_READER_SHA`, the verified branch
 ID and database OID, and `PRODUCTION_MB_READER_WINDOW_END` before the next replay
 tick (Unix time). Load the mirror admin credentials, staging login, origin host
@@ -170,7 +172,9 @@ that dispatch.
    for `401` from the apex create route through the Access service token.
    The arm also requires a `403` when
    `PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER` names a library outside the
-   policy. `api-disarm` redeploys without the arm and expects `404`. Each phase
+   policy. `api-disarm` verifies that the serving version has neither the ingest
+   arm flag nor either ingest database binding. Its apex smoke checks Access
+   denial and the exact build on `GET /healthz`. Each phase
    checks the serving deployment, not the Wrangler exit code. If the new state
    is not confirmed, it restores the recorded prior version and requires that
    version at 100% on three consecutive reads.
@@ -196,7 +200,21 @@ endpoints. Reissue it with a new seed and policy through the same phases. After
 any database restore, disarm first, reconcile revoked credentials, and replace
 the media root and its `root_version` before arming again.
 
-This lane keeps MusicBrainz and Subsonic off; private playback follows
+This lane accepts an optional production MusicBrainz reader on either API
+phase. Set the verified `PRODUCTION_MB_HYPERDRIVE_ID`, `PRODUCTION_MB_DB_NAME`
+(`postgres`), `PRODUCTION_MB_BRANCH_ID`, and
+`PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT` (`5`) in the protected
+production Environment. Supply the verified origin and the provisioned SQL
+login `nntune_mb_production_reader.<branch-id>` as `PRODUCTION_MB_DB_HOST` and
+`PRODUCTION_MB_DB_LOGIN` secrets. Admission checks the exact mirror branch,
+dedicated origin, live uncached pool cap and verified TLS before the API deploy.
+Readback verifies the serving build, exact `MB_DB` binding and live
+Hyperdrive settings again. Verify authenticated catalogue reads after activation.
+To withdraw the binding, clear the Hyperdrive
+pin and redeploy the current API phase before revoking the login.
+Removing the mirror pin leaves the phase's existing playback settings in effect.
+
+This lane keeps Subsonic off; private playback follows
 [its own arm order](production-playback-arm.md). Disarm leaves the
 inert ingest secrets in place. Rotate the media root before any later rearm
 that follows a database restore.
@@ -231,9 +249,14 @@ The final smoke also requires the serving build SHA.
 
 Keep the owner as the sole allowed human while creating the first app account.
 The first-launch workflow keeps `PRODUCTION_INVITES_REQUIRED=true` and issues
-the bound owner invitation during the protected schema phase. Promote that
-account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion)
-under its own release admission.
+the bound owner invitation during the protected schema phase. The protected
+API deployment, including arm and disarm after cutover, binds the same mailbox
+as `OWNER_BOOTSTRAP_EMAIL` using the `PRODUCTION_ACCESS_OWNER_EMAIL` secret. With no
+admin in the database, enrollment consumes that issuerless invite, registers
+the passkey and grants the owner the admin role in one transaction. If the owner
+already registered without the bootstrap, use the
+[reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion).
+Keep Access in place until the live API is verified to require invites.
 
 Pin Web and API build IDs, sign in as the owner and load Library. When
 `PRODUCTION_SUBSONIC_ENABLED=true`, configure the dedicated pepper and the

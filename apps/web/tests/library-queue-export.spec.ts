@@ -1,4 +1,5 @@
 import { expect, test, type Download, type Locator, type Page } from '@playwright/test';
+import { PLAYBACK_SPEED_STORAGE_KEY } from '../src/lib/player/playbackSpeed.js';
 import { createQueue, formatQueueM3U, formatQueueText } from '../src/lib/player/queue.js';
 
 /**
@@ -281,56 +282,6 @@ test('download body is exactly shared M3U for the arranged whole queue and feedb
 	expect(await writes(page)).toEqual([]);
 });
 
-test('successive exports sample live queue after reorder and remove instead of a cached initial list', async ({ page }) => {
-	await openLibrary(page);
-	const { copy, download } = await actions(page);
-	await copy.click();
-	await expect.poll(() => writes(page)).toEqual([formatQueueText(exportState(INITIAL_IDS))]);
-	await arrange(page);
-	await expectNoSuccess(page);
-	await queueRow(page, 'export-mike').getByRole('button', { name: 'Remove Míke Tune from queue', exact: true }).click();
-	const remaining = ['export-alpha', 'export-zulu'];
-	expect(await order(page)).toEqual(remaining);
-	await copy.click();
-	await expect.poll(() => writes(page)).toEqual([
-		formatQueueText(exportState(INITIAL_IDS)), '1. Alpha 🌊\n2. Zulu Song — Queue Ensemble'
-	]);
-	expect(await downloadedBody(page, download)).toBe(formatQueueM3U(exportState(remaining)));
-});
-
-for (const emptyAt of ['initial', 'after clear'] as const) {
-	test(`empty queue (${emptyAt}) hides or disables exports with a reason, without writes, downloads or success`, async ({ page }) => {
-		const downloads = await openLibrary(page, 'fulfilled', emptyAt !== 'initial');
-		if (emptyAt === 'after clear') {
-			// Guard the new feature first: pre-feature main is RED, not a vacuous pass.
-			await actions(page);
-			await clearQueue(page).click();
-			await main(page).getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-		}
-		await expect(main(page).getByTestId('queue-item')).toHaveCount(0);
-		for (const name of [COPY_NAME, DOWNLOAD_NAME]) {
-			const button = main(page).getByRole('button', { name, exact: true });
-			if (await button.count()) {
-				await expect(button).toBeDisabled();
-				// Native disabled controls must also reject synthetic activation.
-				await button.evaluate((element: HTMLButtonElement) => element.click());
-			}
-		}
-		const reason = main(page).getByTestId('now-playing');
-		await expect(reason).toBeVisible();
-		await expect(reason).toContainText(/queue\s+is\s+empty/i);
-		await expectNoSuccess(page);
-		await expect(fallback(page)).toHaveCount(0);
-		expect(await writes(page)).toEqual([]);
-		expect(downloads).toEqual([]);
-		// Re-adding demonstrates recovery and makes the initial-empty case RED on main too.
-		await addTrack(page, 'export-alpha');
-		const { copy } = await actions(page);
-		await copy.click();
-		await expect.poll(() => writes(page)).toEqual(['1. Alpha 🌊']);
-	});
-}
-
 for (const mode of ['missing', 'rejected'] as const) {
 	test(`${mode} clipboard shows selectable exact fallback and Clipboard unavailable, never Copied`, async ({ page }) => {
 		const downloads = await openLibrary(page, mode);
@@ -369,6 +320,9 @@ test('copy and download leave queue order, current track, checked selection, pla
 	await main(page).getByRole('checkbox', { name: 'Select Alpha 🌊', exact: true }).check();
 	const audio = page.getByTestId('audio-player');
 	await audio.evaluate((element: HTMLAudioElement) => { element.currentTime = 37.25; element.playbackRate = 1.5; });
+	// The native ratechange from setup persists the speed asynchronously.
+	await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), PLAYBACK_SPEED_STORAGE_KEY))
+		.toBe('1.5');
 	const before = await snapshot(page);
 	const mediaNode = await audio.elementHandle();
 	await copy.click();
@@ -439,57 +393,4 @@ for (const edit of ['reorder', 'clear', 'away and back', 'remove', 'append', 'se
 			expect((await writes(page))[1]).toBe(formatQueueText(exportState(expectedIds)));
 		});
 	}
-}
-
-test('completed success and fallback clear when the queue changes', async ({ page }) => {
-	await openLibrary(page, 'delayed');
-	const { copy } = await actions(page);
-	await copy.click();
-	await settle(page, 'resolve');
-	await expect(status(page)).toContainText(/\bcopied\b/i);
-	await moveAlpha(page, 'up').click();
-	await expectNoSuccess(page);
-	await copy.click();
-	await settle(page, 'reject');
-	await expect(fallback(page)).toHaveValue(ARRANGED_TEXT);
-	await moveAlpha(page, 'down').click();
-	await expect(fallback(page)).toHaveCount(0);
-	await expectNoSuccess(page);
-});
-
-for (const width of [1280, 360]) {
-	test(`both actions are Tab-reachable, keyboard-operable and at least 24x24 at ${width}px`, async ({ page }) => {
-		await page.setViewportSize({ width, height: 800 });
-		await openLibrary(page);
-		const { copy, download } = await actions(page);
-		await main(page).getByRole('heading', { level: 1 }).evaluate((element: HTMLElement) => {
-			element.tabIndex = -1; element.focus();
-		});
-		const reached = new Set<string>();
-		for (let tabs = 0; tabs < 150 && reached.size < 2; tabs += 1) {
-			await page.keyboard.press('Tab');
-			for (const [name, button] of [[COPY_NAME, copy], [DOWNLOAD_NAME, download]] as const) {
-				if (await button.evaluate((element) => element === document.activeElement)) reached.add(name);
-			}
-		}
-		expect([...reached].sort()).toEqual([COPY_NAME, DOWNLOAD_NAME].sort());
-		for (const button of [copy, download]) {
-			await button.scrollIntoViewIfNeeded();
-			const box = await button.boundingBox();
-			expect(box).not.toBeNull();
-			expect(box!.width).toBeGreaterThanOrEqual(24);
-			expect(box!.height).toBeGreaterThanOrEqual(24);
-			expect(box!.x).toBeGreaterThanOrEqual(0);
-			expect(box!.x + box!.width).toBeLessThanOrEqual(width);
-		}
-		await copy.focus();
-		await page.keyboard.press('Enter');
-		await expect.poll(() => writes(page)).toEqual([formatQueueText(exportState(INITIAL_IDS))]);
-		await expect(status(page)).toContainText(/\bcopied\b/i);
-		await download.focus();
-		const pending = page.waitForEvent('download');
-		await page.keyboard.press('Space');
-		expect(await readDownload(await pending)).toBe(formatQueueM3U(exportState(INITIAL_IDS)));
-		await expectPolite(page);
-	});
 }

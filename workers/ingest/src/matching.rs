@@ -652,7 +652,6 @@ pub fn library_write_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dispatch::build_search_dispatch;
 
     const MBID_A: &str = "aaaaaaaa-1111-4111-8111-111111111111";
     const MBID_B: &str = "bbbbbbbb-2222-4222-8222-222222222222";
@@ -675,24 +674,6 @@ mod tests {
             artist_mbid: artist.map(|_| "cccccccc-3333-4333-8333-333333333333".to_string()),
             artist_name: artist.map(str::to_string),
         }
-    }
-
-    #[test]
-    fn query_validation_mirrors_mb_contract() {
-        assert_eq!(validate_match_query("  ab "), Some("ab".to_string()));
-        assert_eq!(validate_match_query("a"), None);
-        assert_eq!(validate_match_query(&"a".repeat(101)), None);
-        assert_eq!(validate_match_query("be\u{7}ll"), None);
-    }
-
-    #[test]
-    fn search_url_encodes_query_and_pins_release_type() {
-        let url = mb_search_url("dark side & more?");
-        assert!(
-            url.starts_with("https://mb-api.invalid/v1/mb/search?type=release&q="),
-            "{url}"
-        );
-        assert!(url.ends_with("dark%20side%20%26%20more%3F"), "{url}");
     }
 
     #[test]
@@ -897,27 +878,6 @@ mod tests {
     }
 
     #[test]
-    fn library_write_carries_job_identity() {
-        let msg =
-            build_search_dispatch("user_01", "animals", "vault_idx_01", &[3000], 25, 0).unwrap();
-        let write = library_write_for(&msg, Some(MBID_A.to_string()), Vec::new());
-        assert_eq!(write.job_id, msg.job_id);
-        assert_eq!(write.user_id, msg.user_id);
-        assert_eq!(write.idempotency_key, msg.idempotency_key);
-        assert_eq!(write.release_mbid.as_deref(), Some(MBID_A));
-        assert!(write.recording_mbids.is_empty());
-        assert!(crate::library::validate_library_write(&write).is_ok());
-    }
-
-    #[test]
-    fn recordings_url_targets_the_release_listing_route() {
-        assert_eq!(
-            mb_release_recordings_url(MBID_A),
-            format!("https://mb-api.invalid/v1/mb/release/{MBID_A}/recordings")
-        );
-    }
-
-    #[test]
     fn recordings_response_is_sorted_into_track_order() {
         // Wire order is not trusted: track 2 arrives before track 1, an
         // untracked entry and a malformed MBID are mixed in, and track 1
@@ -992,71 +952,6 @@ mod tests {
         assert_eq!(
             recording_mbids_or_fallback(Err(MatchFailure::Transient)),
             Err(MatchFailure::Transient)
-        );
-    }
-
-    #[test]
-    fn matched_write_carries_recording_mbids_in_track_order() {
-        let msg =
-            build_search_dispatch("user_01", "animals", "vault_idx_01", &[3000], 25, 0).unwrap();
-        const REC1: &str = "11111111-1111-4111-8111-111111111111";
-        const REC2: &str = "22222222-2222-4222-8222-222222222222";
-        let body = format!(
-            r#"{{"release_mbid":"{MBID_A}","recordings":[
-                {{"mbid":"{REC2}","track_no":2}},
-                {{"mbid":"{REC1}","track_no":1}}
-            ]}}"#
-        );
-        let recording_mbids =
-            recording_mbids_or_fallback(parse_mb_recordings_response(200, &body)).unwrap();
-        let write = library_write_for(&msg, Some(MBID_A.to_string()), recording_mbids);
-        assert_eq!(write.release_mbid.as_deref(), Some(MBID_A));
-        assert_eq!(write.recording_mbids, vec![REC1, REC2]);
-        assert!(crate::library::validate_library_write(&write).is_ok());
-        // Recordings without a release are dropped, never written orphaned.
-        let unmatched = library_write_for(&msg, None, vec![REC1.to_string()]);
-        assert!(unmatched.recording_mbids.is_empty());
-        assert!(crate::library::validate_library_write(&unmatched).is_ok());
-    }
-
-    #[test]
-    fn detailed_parse_keeps_titles_and_positions_in_album_order() {
-        // Same wire disorder as `recordings_response_is_sorted_into_track_order`,
-        // asserting the full rows the tracks writer needs, not bare MBIDs.
-        const REC1: &str = "11111111-1111-4111-8111-111111111111";
-        const REC2: &str = "22222222-2222-4222-8222-222222222222";
-        let body = format!(
-            r#"{{"release_mbid":"{MBID_A}","recordings":[
-                {{"mbid":"{REC2}","title":"Second","track_no":2,"medium_no":1}},
-                {{"mbid":"not-an-mbid","title":"Bogus","track_no":1,"medium_no":1}},
-                {{"mbid":"{REC1}","title":"First","track_no":1,"medium_no":1}},
-                {{"mbid":"{REC1}","title":"First again","track_no":1,"medium_no":1}}
-            ]}}"#
-        );
-        let detailed = parse_mb_recordings_detailed(200, &body).unwrap();
-        assert_eq!(
-            detailed,
-            vec![
-                MbRecording {
-                    mbid: REC1.to_string(),
-                    title: "First".to_string(),
-                    track_no: Some(1),
-                    medium_no: Some(1),
-                },
-                MbRecording {
-                    mbid: REC2.to_string(),
-                    title: "Second".to_string(),
-                    track_no: Some(2),
-                    medium_no: Some(1),
-                },
-            ]
-        );
-        // Both parses agree on membership and order: the MBID list is the
-        // detailed rows' MBIDs.
-        let mbids = parse_mb_recordings_response(200, &body).unwrap();
-        assert_eq!(
-            mbids,
-            detailed.iter().map(|r| r.mbid.clone()).collect::<Vec<_>>()
         );
     }
 

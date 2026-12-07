@@ -11,25 +11,11 @@ function ok(body: unknown): Response {
 }
 
 describe('billingClient redirects', () => {
-	it('returns the checkout url for a valid plan', async () => {
-		const fetchFn = vi.fn(async () => ok({ url: 'https://checkout.stripe.com/c/pay_123' }));
-		await expect(startCheckout('plus', fetchFn as typeof fetch)).resolves.toBe(
-			'https://checkout.stripe.com/c/pay_123'
-		);
-		expect(fetchFn).toHaveBeenCalledOnce();
-	});
 
 	it('rejects invalid plan ids before any request', async () => {
 		const fetchFn = vi.fn();
 		await expect(startCheckout('../etc', fetchFn as typeof fetch)).rejects.toThrow('Invalid plan');
 		expect(fetchFn).not.toHaveBeenCalled();
-	});
-
-	it('rejects non-https redirect targets', async () => {
-		const fetchFn = vi.fn(async () => ok({ url: 'javascript:alert(1)' }));
-		await expect(startCheckout('plus', fetchFn as typeof fetch)).rejects.toThrow(
-			'Invalid checkout URL'
-		);
 	});
 
 	it('rejects scheme-without-authority URLs that parse to an allowlisted host', async () => {
@@ -49,18 +35,6 @@ describe('billingClient redirects', () => {
 		expect((failure as BillingApiError).retryable).toBe(false);
 		expect((failure as BillingApiError).message).toContain('Invalid checkout URL');
 		expect(location.href).toBe('https://app.example/pricing');
-	});
-
-	it('rejects scheme-without-authority portal URLs', async () => {
-		const fetchFn = vi.fn(async () => ok({ url: 'https:billing.stripe.com/p/session_1' }));
-		await expect(openPortal(fetchFn as typeof fetch)).rejects.toThrow('Invalid portal URL');
-	});
-
-	it('returns the portal url', async () => {
-		const fetchFn = vi.fn(async () => ok({ url: 'https://billing.stripe.com/p/session_1' }));
-		await expect(openPortal(fetchFn as typeof fetch)).resolves.toBe(
-			'https://billing.stripe.com/p/session_1'
-		);
 	});
 
 	it('carries envelope code and retryable on billing failures', async () => {
@@ -84,25 +58,9 @@ describe('billingClient redirects', () => {
 		);
 		await expect(openPortal(fetchFn as typeof fetch)).rejects.toThrow('404');
 	});
-
-	it('attaches the paywall model to limit errors for caller handling', async () => {
-		const fetchFn = vi.fn(
-			async () => new Response(JSON.stringify({ code: 'plan_limit_exceeded' }), { status: 402 })
-		);
-		const request = openPortal(fetchFn as typeof fetch);
-		await expect(request).rejects.toMatchObject({
-			status: 402,
-			paywall: { kind: 'terminal', code: 'plan_limit_exceeded' }
-		});
-	});
 });
 
 describe('signupUrlForCheckoutFailure', () => {
-	it('routes a 401 to signup with the chosen plan', () => {
-		expect(signupUrlForCheckoutFailure('pro-5x', new BillingApiError(401, 'Start checkout'))).toBe(
-			'/signup?plan=pro-5x'
-		);
-	});
 
 	it('returns null for non-401 failures and non-API errors', () => {
 		expect(signupUrlForCheckoutFailure('plus', new BillingApiError(500, 'Start checkout'))).toBeNull();

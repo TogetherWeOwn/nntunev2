@@ -24,21 +24,15 @@ permissions:
   pull-requests: read # Read the PR file list to validate migration rename history.
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  # Never cancel: Dependabot used to fire two pull_request events ~1s apart at PR
-  # creation (opened, then edited) for the same head SHA, and cancelling the
-  # first leaves a permanent CANCELLED required check in the rollup next to
-  # its successful twin, which reads as a stuck PR. The job takes seconds,
-  # so queue the duplicate instead — `queue: max` so a third rapid event
-  # cannot cancel a still-pending run either (the default queue keeps only
-  # the newest pending run). Pinned by
-  # .github/scripts/test_ci_required_check_concurrency.py.
-  cancel-in-progress: false
-  queue: max
+  # The PR trigger excludes edited, so Dependabot metadata churn cannot cancel opened.
+  group: migrations-staging-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   migrations-staging:
     name: migrations-staging
+    outputs:
+      review_rules: ${{ steps.review-paths.outputs.required }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
       && github.run_attempt == 1
@@ -84,6 +78,23 @@ jobs:
           git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" cat-file blob \
             "$GITHUB_SHA^1:.github/scripts/migrations_base.py" |
             python3 -I - --root "$GITHUB_WORKSPACE/pr-data" >> "$GITHUB_OUTPUT"
+      - name: Select advisory review paths
+        id: review-paths
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ runner.temp }}
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          BASE_SHA: ${{ steps.commits.outputs.base_sha }}
+        # Select the scanner on a diff error as well as a matching path.
+        run: |
+          if git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" diff --quiet --no-ext-diff \
+            "$BASE_SHA" "$GITHUB_SHA" -- \
+            ':(glob)**/*.rs' ':(glob)**/*.py' ':(glob)**/*.ts' ':(glob)**/*.tsx' \
+            ':(glob)**/*.js' ':(glob)**/*.jsx' ':(glob)**/*.mjs' ':(glob)**/*.cjs' \
+            ':(glob)**/*.svelte' ':(glob)**/*.sh' ':(glob)**/*.bash' ':(glob)**/*.toml' \
+            '*.sql' ':(glob)**/*.yml' ':(glob)**/*.yaml'; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check out trusted checker
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -152,3 +163,16 @@ jobs:
             ${{ runner.temp }}/pr-metadata.json
             ${{ runner.temp }}/pr-files.json
             ${{ runner.temp }}/pr-validation.json
+
+  # Shadow scanner. Keep its verdict independent of the required lineage job.
+  review-rules:
+    needs: migrations-staging
+    if: >-
+      !cancelled() && (github.event_name == 'merge_group' ||
+        needs.migrations-staging.outputs.review_rules != 'false')
+    permissions:
+      contents: read
+    uses: TogetherWeOwn/.github/.github/workflows/review-rules.yml@13256cfbe1ce67607c28e5c5bb7b1133f2b16a71 # v0.14.1
+    with:
+      packs: rust,ts,security
+      mode: warn
