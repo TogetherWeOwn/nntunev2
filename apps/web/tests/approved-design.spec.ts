@@ -39,9 +39,9 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			await expect(favorite).toHaveAttribute('aria-pressed', 'false');
 			await expect(page.getByTestId('player-favorite-status')).toHaveText('Unstarred Northern Drift.');
 			await page.getByRole('button', { name: 'Back', exact: true }).click();
-			await page.getByRole('link', { name: 'View album', exact: true }).click();
+			await page.getByRole('link', { name: /Catalogue fixture album/ }).click();
 			await expect(page.getByRole('heading', { name: 'All albums' })).toBeVisible();
-			await expect(page.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Northern Drift');
+			await expect(page.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Catalogue fixture album');
 			await page.getByRole('searchbox', { name: 'Filter library' }).fill('Glass Harbor');
 			await page.getByRole('button', { name: 'Select', exact: true }).click();
 			await page.getByRole('checkbox', { name: 'Select Glass Harbor', exact: true }).check();
