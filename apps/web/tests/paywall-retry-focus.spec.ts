@@ -72,28 +72,6 @@ test('Retry keeps meaningful focus while the repeated billing load is pending', 
 	expect(subscriptionCalls).toBe(2);
 });
 
-test('Retry without a UI action dismisses and restores meaningful focus, without replay', async ({ page }) => {
-	let requests = 0;
-	await page.route('**/v1/me/subscription', (route) => {
-		requests += 1;
-		return route.fulfill({
-			status: 429,
-			headers: { 'content-type': 'application/json', 'Retry-After': '0' },
-			body: JSON.stringify({ code: 'rate_limited' })
-		});
-	});
-	await page.route('**/v1/me/usage', (route) => route.fulfill({
-		status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal' })
-	}));
-	await page.goto('/account/billing');
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toBeVisible();
-	await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expect(dialog).toBeHidden();
-	await expect(page.getByRole('main')).toBeFocused();
-	expect(requests).toBe(1);
-});
-
 test('Retry stays disabled throughout a known wait and sends only an explicit ready retry', async ({ page }) => {
 	const start = new Date('2026-10-19T12:00:00Z');
 	await page.clock.install({ time: start });

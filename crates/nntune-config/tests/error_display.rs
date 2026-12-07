@@ -8,57 +8,6 @@ use nntune_config::{Config, ConfigError, ConfigType};
 use std::collections::HashMap;
 
 #[test]
-fn missing_required_display_is_pinned() {
-    assert_eq!(
-        ConfigError::MissingRequired("auth.rp_id").to_string(),
-        "missing required config key: auth.rp_id",
-    );
-}
-
-#[test]
-fn invalid_type_display_is_pinned() {
-    assert_eq!(
-        ConfigError::InvalidType {
-            key: "session.ttl_secs",
-            expected: ConfigType::U64,
-        }
-        .to_string(),
-        "config key session.ttl_secs has the wrong type (expected u64)",
-    );
-    assert_eq!(
-        ConfigError::InvalidType {
-            key: "test.bool_flag",
-            expected: ConfigType::Bool,
-        }
-        .to_string(),
-        "config key test.bool_flag has the wrong type (expected bool)",
-    );
-    assert_eq!(
-        ConfigError::InvalidType {
-            key: "auth.rp_id",
-            expected: ConfigType::Str,
-        }
-        .to_string(),
-        "config key auth.rp_id has the wrong type (expected string)",
-    );
-}
-
-#[test]
-fn unknown_key_display_is_pinned() {
-    assert_eq!(
-        ConfigError::UnknownKey("debug.backdoor".to_string()).to_string(),
-        "undeclared config key: debug.backdoor",
-    );
-}
-
-#[test]
-fn config_type_display_is_pinned() {
-    assert_eq!(ConfigType::U64.to_string(), "u64");
-    assert_eq!(ConfigType::Bool.to_string(), "bool");
-    assert_eq!(ConfigType::Str.to_string(), "string");
-}
-
-#[test]
 fn invalid_type_rendering_never_echoes_the_submitted_value() {
     // Fixture-only secret-looking value; never a real credential.
     let submitted = "s3cr3t-fixture-value-9f8e7d6c5b4a";

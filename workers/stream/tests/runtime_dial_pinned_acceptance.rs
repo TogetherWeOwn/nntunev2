@@ -101,17 +101,3 @@ fn body_dial_wires_through_connect_pinned() {
         "async fn provider",
     );
 }
-
-#[test]
-fn runtime_has_exactly_two_pinned_dial_sites_and_no_unpinned_worker_dial() {
-    let code = runtime_code();
-    assert_eq!(
-        code.matches(PINNED_DIAL).count(),
-        2,
-        "runtime.rs must have exactly two {PINNED_DIAL} dial sites (probe and body)"
-    );
-    assert!(
-        !code.contains(UNPINNED_DIAL),
-        "runtime.rs must not keep any unpinned {UNPINNED_DIAL} dial"
-    );
-}

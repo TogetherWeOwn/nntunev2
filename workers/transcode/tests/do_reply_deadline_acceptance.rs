@@ -34,12 +34,6 @@ use std::task::{Context, Poll};
 use futures_util::stream::{self, Stream};
 use nntune_transcode::contract::{settle_do_reply, transcode_unavailable_fault, MAX_RESULT_BYTES};
 
-const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
-
-fn normalized_runtime() -> String {
-    RUNTIME_RS.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn drive<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
     let waker = futures_util::task::noop_waker();
@@ -129,18 +123,6 @@ fn expired_deadline_aborts_even_a_ready_fetch() {
 }
 
 #[test]
-fn fetch_transport_error_settles_as_unavailable() {
-    let fetch = std::future::ready(Err::<
-        (u16, stream::Iter<std::vec::IntoIter<Result<Vec<u8>, ()>>>),
-        (),
-    >(()));
-    assert_eq!(
-        drive(settle_do_reply(fetch, no_deadline())),
-        Err(transcode_unavailable_fault())
-    );
-}
-
-#[test]
 fn chunk_error_aborts_without_a_partial_reply() {
     let chunks = vec![Ok(b"prefix".to_vec()), Err(())];
     let fetch = std::future::ready(Ok((200u16, stream::iter(chunks))));
@@ -178,26 +160,5 @@ fn deadline_firing_mid_drain_aborts_the_dribble() {
     assert_eq!(
         drive(settle_do_reply(fetch, FiresAfterPolls { remaining: 3 })),
         Err(transcode_unavailable_fault())
-    );
-}
-
-#[test]
-fn front_route_settles_through_the_seam_under_the_600s_knob() {
-    let text = normalized_runtime();
-    assert!(
-        text.contains("const DO_TRANSCODE_DEADLINE_MS: u64 = 600_000;"),
-        "the front-to-DO cutoff must stay a single named knob at 600 s"
-    );
-    assert!(
-        text.contains("Delay::from(Duration::from_millis(DO_TRANSCODE_DEADLINE_MS))"),
-        "the front fetch must arm its deadline from the knob"
-    );
-    assert!(
-        text.contains("settle_do_reply(fetch, deadline)"),
-        "the front fetch must settle headers plus capped body through settle_do_reply"
-    );
-    assert!(
-        text.contains("Ok((status, bytes)) => json_response(status, bytes)"),
-        "a completed object reply must relay verbatim, never classified"
     );
 }

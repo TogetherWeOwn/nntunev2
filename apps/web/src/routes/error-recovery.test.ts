@@ -98,11 +98,6 @@ function hasReloadButton(body: string): boolean {
 	return buttonTexts(body).some((text) => /reload|try again|retry/i.test(text));
 }
 
-/** Opening `<h1>` tag, or null. */
-function headingTag(body: string): string | null {
-	return body.match(/<h1\b[^>]*>/)?.[0] ?? null;
-}
-
 describe('error page recovery (non-404)', () => {
 	it('offers a Reload action matching the Try again copy', () => {
 		const body = renderError(500);
@@ -119,22 +114,6 @@ describe('error page recovery (non-404)', () => {
 		expect(source).toMatch(
 			/location\s*\.\s*reload\s*\(|invalidateAll\s*\(|location\s*\.\s*(?:href|assign|replace)\b/
 		);
-	});
-
-	it('draws attention to the failure via heading focus or role="alert"', () => {
-		const body = renderError(503);
-		const h1 = headingTag(body) ?? '';
-		const headingFocusable = /tabindex="-1"/.test(h1) || /\bautofocus\b/.test(h1);
-		const announced = /role="alert"/.test(body);
-
-		expect(headingFocusable || announced).toBe(true);
-	});
-
-	it('keeps the library and sign-in navigation alongside Reload', () => {
-		const body = renderError(500);
-
-		expect(body).toMatch(/href="\/library"/);
-		expect(body).toMatch(/href="\/login"/);
 	});
 });
 

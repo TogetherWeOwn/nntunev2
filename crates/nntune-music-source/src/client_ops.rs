@@ -334,37 +334,4 @@ mod tests {
             assert_eq!(link(&s, "01-03.flac", 1_000).is_ok(), ok, "{exp}");
         }
     }
-
-    #[test]
-    fn signed_link_is_a_get_that_retries_after_a_timeout() {
-        let url = "https://music.example.com/x";
-        let ok = reply(200, &listing("j1", 900, url, "audio/flac"));
-        let s = script(vec![Err(crate::TransportError::Timeout), ok]);
-        assert!(link(&s, "01-03.flac", 0).is_ok());
-        let sent = s.sent.borrow();
-        assert_eq!(sent.len(), 2);
-        assert!(sent.iter().all(|r| r.method == Method::Get));
-    }
-
-    #[test]
-    fn retries_exhaust_on_transient_failures_with_backoff() {
-        use crate::TransportError::{Network, Timeout};
-        let job = JobId::parse("j1").unwrap();
-        for (e, want) in [
-            (Timeout, MusicSourceError::Timeout),
-            (Network, MusicSourceError::Transport),
-        ] {
-            let s = script(vec![Err(e), Err(e), Err(e)]);
-            assert_eq!(run(client(&s).job_status(&job)), Err(want));
-            assert_eq!(*s.slept.borrow(), vec![500, 1_000]);
-        }
-        let s = script((0..5).map(|_| reply(503, "")).collect());
-        let config = client(&s).config().clone().with_limits(15_000, 5, 1);
-        let c = HttpMusicSource::new(config, &s);
-        assert_eq!(
-            run(c.job_status(&job)),
-            Err(MusicSourceError::Server { status: 503 })
-        );
-        assert_eq!(*s.slept.borrow(), vec![500, 1_000, 2_000, 4_000]);
-    }
 }

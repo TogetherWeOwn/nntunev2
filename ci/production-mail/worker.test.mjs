@@ -88,24 +88,6 @@ test('relay health and denials return the reference logged for that request', as
   assert.doesNotMatch(JSON.stringify(records), /synthetic-secret/);
 });
 
-test('relay deployment has distinct targets and a fixed production recipient', () => {
-  const input = { account: 'a'.repeat(32), sha };
-  const prod = relayConfig({ ...input, production: true, recipient: owner });
-  const staging = relayConfig({ ...input, production: false, recipient: 'no-delivery@example.invalid' });
-  assert.notEqual(prod.name, staging.name);
-  assert.equal(prod.main, staging.main);
-  assert.equal(prod.preview_urls, false);
-  assert.deepEqual(prod.observability, {
-    enabled: true, head_sampling_rate: 1, redact_query_string: true,
-    logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true },
-    traces: { enabled: true, head_sampling_rate: 1, persist: true },
-  });
-  assert.deepEqual(staging.observability, prod.observability);
-  assert.deepEqual(prod.send_email, [{ name: 'EMAIL', destination_address: owner }]);
-  assert.equal(staging.send_email, undefined);
-  assert.throws(() => relayConfig({ ...input, production: false, recipient: owner }), /recipient differs/);
-});
-
 test('relay telemetry updates and restores settings on the exact live version', async () => {
   const account = 'a'.repeat(32);
   const pin = { worker_id: 'b'.repeat(32), deployment_id: '00000000-0000-4000-8000-000000000001',

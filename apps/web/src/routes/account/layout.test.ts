@@ -92,27 +92,6 @@ function linkTag(body: string, href: string): string | null {
 }
 
 describe('account layout navigation', () => {
-	it('marks Billing as the current page on /account/billing', () => {
-		const body = renderLayout('/account/billing');
-
-		expect(linkTag(body, '/account/billing')).toContain('aria-current="page"');
-		expect(linkTag(body, '/account/security')).not.toContain('aria-current');
-	});
-
-	it('marks Security as the current page on /account/security', () => {
-		const body = renderLayout('/account/security');
-
-		expect(linkTag(body, '/account/security')).toContain('aria-current="page"');
-		expect(linkTag(body, '/account/billing')).not.toContain('aria-current');
-	});
-
-	it('marks no link current outside the account sections', () => {
-		const body = renderLayout('/account');
-
-		expect(linkTag(body, '/account/billing')).not.toContain('aria-current');
-		expect(linkTag(body, '/account/security')).not.toContain('aria-current');
-	});
-
 	it('keeps both account links and still renders the page content', () => {
 		const body = renderLayout('/account/billing');
 

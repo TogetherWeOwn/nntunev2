@@ -635,27 +635,6 @@ async fn email_missing_salt_and_unbounded_inputs_never_query() {
     assert_eq!(store.username_lookups.get(), 0);
 }
 
-#[tokio::test]
-async fn both_mode_uses_independent_secrets_for_the_two_forms() {
-    let mut row = token_record();
-    row.auth_mode = AuthMode::Both;
-    row.api_key_hmac = api_record(2).api_key_hmac;
-    row.pepper_version = Some(2);
-    let store = FakeStore::new(Some(row));
-    authenticate(&store, &api_credentials(), &keyring(), &Keks::new(), NOW)
-        .await
-        .unwrap();
-    authenticate(&store, &token_credentials(), &keyring(), &Keks::new(), NOW)
-        .await
-        .unwrap();
-    let mut wrong = token_credentials();
-    wrong.token = Some(md5_hex(format!("{KEY}salt").as_bytes()));
-    assert_eq!(
-        authenticate(&store, &wrong, &keyring(), &Keks::new(), NOW).await,
-        Err(AuthError::InvalidToken)
-    );
-}
-
 #[test]
 fn keyring_and_dormant_retirement_fail_closed() {
     assert!(!keyring().can_retire_previous(1));

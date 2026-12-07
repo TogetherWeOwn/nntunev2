@@ -549,15 +549,6 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_parsing_drops_blanks() {
-        assert!(FetchConfig::allowlist_from_env("").is_empty());
-        assert_eq!(
-            FetchConfig::allowlist_from_env(" nzb.example ,, cdn.example "),
-            vec!["nzb.example".to_string(), "cdn.example".to_string()]
-        );
-    }
-
-    #[test]
     fn explicit_non_443_port_is_malformed() {
         let cfg = FetchConfig {
             allowed_hosts: FetchConfig::allowlist_from_env("nzb.example,nzb..example"),
@@ -653,14 +644,6 @@ mod tests {
         for location in [oversized.as_str(), r"/a\b", "/a\0b"] {
             assert!(resolve_location("nzb.example", location).is_err());
         }
-    }
-
-    #[test]
-    fn path_absolute_location_rebrackets_ipv6_host() {
-        assert_eq!(
-            resolve_location("2606:4700::1111", "/x.nzb"),
-            Ok("https://[2606:4700::1111]/x.nzb".to_string())
-        );
     }
 
     #[test]

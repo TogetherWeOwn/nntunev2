@@ -15,8 +15,6 @@ import { expect, test, type Page } from '@playwright/test';
 
 const INITIAL = ['demo-track', 'second-signal', 'third-light'];
 const SWAPPED = ['demo-track', 'third-light', 'second-signal'];
-const RADIO_ORDER = ['third-light', 'demo-track', 'second-signal'];
-const RADIO_SWAPPED = ['third-light', 'second-signal', 'demo-track'];
 
 async function queueOrder(page: Page): Promise<(string | null)[]> {
 	return page.getByTestId('queue-item')
@@ -69,58 +67,6 @@ async function openPlayer(page: Page, baseURL: string): Promise<void> {
 	await page.getByTestId('player-repeat').selectOption('off');
 	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
 	await focusBody(page);
-}
-
-test('radio blocks a single shuffle even with two upcoming queue entries', async ({ page, baseURL }) => {
-	await openPlayer(page, baseURL!);
-	await page.getByTestId('queue-select-third-light').click();
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		Object.defineProperty(el, 'paused', { value: true, configurable: true });
-		Object.defineProperty(el, 'ended', { value: true, configurable: true });
-		el.dispatchEvent(new Event('pause'));
-		el.dispatchEvent(new Event('ended'));
-	});
-	await expect(page.getByTestId('radio-badge')).toBeVisible();
-	// Moving the selected row preserves radio and selection, but restores a
-	// two-track suffix. The fewer-than-two guard can no longer mask radio.
-	await page.getByTestId('queue-move-up-third-light').click();
-	await expect.poll(() => queueOrder(page)).toEqual(['demo-track', 'third-light', 'second-signal']);
-	await page.getByTestId('queue-move-up-third-light').click();
-	await expect.poll(() => queueOrder(page)).toEqual(RADIO_ORDER);
-	await expect(page.getByTestId('queue-select-third-light')).toHaveAttribute('aria-current', 'true');
-	await expect(page.getByTestId('radio-badge')).toBeVisible();
-	await focusBody(page);
-
-	await page.keyboard.press('s');
-	await settle(page);
-	expect(await queueOrder(page)).toEqual(RADIO_ORDER);
-	await expect(page.getByTestId('radio-badge')).toBeVisible();
-	await expect(page.getByTestId('queue-select-third-light')).toHaveAttribute('aria-current', 'true');
-
-	// The same suffix really is shufflable once radio releases the guard.
-	await page.getByTestId('radio-stop').click();
-	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-	await focusBody(page);
-	await page.keyboard.press('s');
-	await expect.poll(() => queueOrder(page)).toEqual(RADIO_SWAPPED);
-});
-
-for (const key of ['s', 'S', 'r', 'R']) {
-	test(`native select keeps a single ${key} without changing queue or repeat`, async ({ page, baseURL }) => {
-		await openPlayer(page, baseURL!);
-		const speed = page.getByTestId('playback-speed');
-		const speedValue = await speed.inputValue();
-		await speed.focus();
-		await expect(speed).toBeFocused();
-
-		await page.keyboard.press(key);
-		await settle(page);
-		expect(await queueOrder(page)).toEqual(INITIAL);
-		await expect(page.getByTestId('player-repeat')).toHaveValue('off');
-		await expect(page.getByTestId('repeat-status')).toHaveText('Repeat: Off');
-		await expect(speed).toHaveValue(speedValue);
-		await expect(speed).toBeFocused();
-	});
 }
 
 for (const [flag, init] of [

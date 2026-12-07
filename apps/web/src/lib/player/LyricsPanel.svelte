@@ -8,6 +8,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
+	import Icon from '#lib/design/Icon.svelte';
 	import { activeLyricIndex, isLyricsTrackId, parseTrackLyrics, type Lyrics } from './lyrics.js';
 
 	let { trackId, lyrics, positionMs }: { trackId: string; lyrics: TrackLyrics | null; positionMs: number } = $props();
@@ -92,7 +93,7 @@
 
 {#if supported || hasLines}
 	<details bind:this={disclosure} ontoggle={(event) => { open = event.currentTarget.open; }}>
-		<summary>Lyrics</summary>
+		<summary><Icon name="list-music" size={17} /> Lyrics</summary>
 		{#if remote?.instrumental}
 			<p>Instrumental</p>
 		{:else if hasLines}
@@ -115,24 +116,34 @@
 	details {
 		max-inline-size: 65ch;
 		margin-block-start: var(--nt-space-3);
+		border: 1px solid var(--nt-border);
+		border-radius: .62rem;
+		background: var(--nt-bg-raised);
+		font-size: .83rem;
 	}
 	summary {
 		min-block-size: 3rem;
 		align-content: center;
+		padding-inline: .65rem;
+		font-weight: 700;
 		cursor: pointer;
 	}
+	summary :global(svg) { margin-inline: .2rem; vertical-align: middle; }
+	details[open] > summary { border-block-end: 1px solid var(--nt-border); }
 	ol {
 		list-style: none;
-		padding: 0;
+		padding: .55rem .65rem;
 		margin: 0;
 	}
+	p { margin: 0; padding: .55rem .65rem; }
 	li, .plain {
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+		color: var(--nt-fg-muted);
 	}
 	li[aria-current] {
+		color: var(--nt-accent);
 		font-weight: 700;
-		text-decoration: underline;
 	}
 	li + li {
 		margin-block-start: var(--nt-space-2);

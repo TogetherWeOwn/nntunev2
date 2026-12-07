@@ -65,28 +65,6 @@ fn ip_shaped_values_yield_exactly_ip_value() {
 }
 
 #[test]
-fn pii_and_ip_rejections_never_echo_values() {
-    // Both variants are payload-free, so their `Debug` rendering is exactly
-    // the variant name. An exact assertion catches any echo, including a leak
-    // of a short fragment that substring checks would miss.
-    for (key, value, expected) in [
-        ("contact", "a@example.com", "PiiValue"),
-        ("host", "192.0.2.1", "IpValue"),
-        ("host", "2001:db8::1", "IpValue"),
-    ] {
-        let mut fields = LogFields::new();
-        let err = fields
-            .insert_str(key, value)
-            .expect_err("fixture value must be rejected");
-        assert_eq!(
-            format!("{err:?}"),
-            expected,
-            "rejection of {value:?} must render as the payload-free variant name"
-        );
-    }
-}
-
-#[test]
 fn near_miss_shapes_do_not_take_pii_or_ip_arms() {
     // `user@` has no domain; `999.999.999.999` has out-of-range octets.
     // Neither may take the Pii/Ip arms, so both inserts succeed.

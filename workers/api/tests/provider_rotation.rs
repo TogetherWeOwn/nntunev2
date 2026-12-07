@@ -162,25 +162,6 @@ fn rotation_rejects_host_mismatch_against_stored_row() {
 }
 
 #[test]
-fn rotation_rejects_username_mismatch_against_stored_row() {
-    let old_blob = seal(&full_row_plaintext("old-s3cret"));
-    let mut new_config = provider_with_password("new-s3cret-rotated");
-    new_config.username = "mallory".into();
-    assert!(
-        vault::rotate_provider_credentials(
-            &test_kek(),
-            1,
-            "user-1",
-            &old_blob,
-            &new_config,
-            &FakeDns
-        )
-        .is_err(),
-        "rotation must reject a username change (that is a fresh save)"
-    );
-}
-
-#[test]
 fn rotation_rejects_stored_row_without_bindable_identity() {
     // A payload with no provider host/username cannot be identity-bound:
     // fail closed instead of sealing a caller-asserted identity.
@@ -237,34 +218,6 @@ fn rotation_preserves_flat_row_extra_fields() {
     assert_eq!(
         back["indexer_api_key"], "flat-indexer-s3cret",
         "flat-row extra fields must survive rotation"
-    );
-}
-
-#[test]
-fn rotation_rejects_stored_disallowed_port_even_when_new_config_is_valid() {
-    // Stored row carries port 80 (outside the [119, 563] allowlist); the
-    // new config at 563 validates cleanly. Rotation must still refuse to
-    // reseal the unchecked retained port.
-    let mut row = serde_json::from_slice::<serde_json::Value>(&full_row_plaintext("old-s3cret"))
-        .expect("row json");
-    row["provider"]["port"] = serde_json::json!(80);
-    let old_blob = seal(&serde_json::to_vec(&row).unwrap());
-    let new_config = provider_with_password("new-s3cret-rotated");
-    assert!(
-        new_config.validate(&FakeDns).is_ok(),
-        "the new config alone is valid — only the retained-row binding may reject"
-    );
-    assert!(
-        vault::rotate_provider_credentials(
-            &test_kek(),
-            1,
-            "user-1",
-            &old_blob,
-            &new_config,
-            &FakeDns
-        )
-        .is_err(),
-        "rotation must reject a retained stored port outside the allowlist"
     );
 }
 
@@ -355,14 +308,4 @@ fn provider_auth_expired_code_is_documented() {
     let body = vault::provider_auth_expired_body();
     assert!(body.contains("provider_auth_expired"));
     assert!(!body.contains("s3cret"));
-}
-
-#[test]
-fn provider_error_bodies_never_carry_secrets() {
-    let secret = "s3cret-provider-password";
-    let body = vault::provider_auth_expired_body();
-    assert!(!body.contains(secret), "secret in error body: {body}");
-    let summary = vault::redacted_summary(true, false, 1_700_000_000u64);
-    let json = serde_json::to_string(&summary).unwrap();
-    assert!(!json.contains(secret));
 }

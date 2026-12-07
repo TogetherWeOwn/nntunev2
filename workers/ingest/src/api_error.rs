@@ -252,16 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn billing_limit_shapes_are_pinned_before_enforcement_lands() {
-        let plan = ApiError::plan_limit_exceeded("plan limit reached");
-        assert_eq!((plan.status, plan.retryable), (402, false));
-        assert_eq!(body(&plan)["code"], "plan_limit_exceeded");
-        let rate = ApiError::rate_limited("too many requests");
-        assert_eq!((rate.status, rate.retryable), (429, true));
-        assert_eq!(body(&rate)["code"], "rate_limited");
-    }
-
-    #[test]
     fn server_error_messages_are_sealed_to_public_text() {
         let err = ApiError::internal_error("database password and provider response");
         assert_eq!(

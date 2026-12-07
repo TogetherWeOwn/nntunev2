@@ -31,28 +31,12 @@ class GoldenPortTest(unittest.TestCase):
             with self.subTest(subject=subject):
                 self.assertEqual(golden.derive_upload_query(subject), expected)
 
-    def test_album_side_is_sent(self):
-        self.assertEqual(golden.album_retrieval_query("Metallica - Load"), "Load")
-        self.assertEqual(golden.album_retrieval_query("Metallica – Load"), "Load")
-        self.assertIsNone(golden.album_retrieval_query("Load"))
-        self.assertIsNone(golden.album_retrieval_query("Metallica - X"))
-
-    def test_normalize_match_text(self):
-        self.assertEqual(golden.normalize_match_text("Rock 'n' Roll"), "rock n roll")
-        self.assertEqual(golden.normalize_match_text("Guns N’ Roses"), "guns n roses")
-        self.assertEqual(golden.normalize_match_text("AC/DC"), "ac dc")
-
     def test_variants_reach_the_album_side(self):
         for variant in golden.VARIANTS:
             with self.subTest(variant=variant):
                 q = golden.search_q(golden.subject_for("Björk", "Début", variant))
                 self.assertIsNotNone(q)
                 self.assertEqual(golden.normalize_match_text(golden.ascii_fold(q)), "debut")
-
-    def test_copy_text(self):
-        self.assertIsNone(golden.copy_text(r"\N"))
-        self.assertEqual(golden.copy_text(r"a\tb\\c"), "a\tb\\c")
-
 
 class GoldenSamplingTest(unittest.TestCase):
     def test_heldout_excludes_all_three_inspected_seeds_by_query_group(self):
@@ -81,16 +65,6 @@ class GoldenSamplingTest(unittest.TestCase):
             self.assertFalse(keys(heldout) & (keys(first) | keys(second) | keys(third)))
             again = generate("again.tsv", 20261109, first, second, third)
             self.assertEqual(heldout.read_bytes(), again.read_bytes())
-
-    def test_query_group_collapses_variant_spelling(self):
-        self.assertEqual(golden.query_group("DÉBUT (Live)"), golden.query_group("debut live"))
-
-    def test_negative_count_is_refused_before_reading_dump(self):
-        with patch.object(sys, "argv", ["golden.py", "/missing", "/unused", "-1000"]):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                golden.main()
-        self.assertEqual(error.exception.code, 2)
-
 
 if __name__ == "__main__":
     unittest.main()

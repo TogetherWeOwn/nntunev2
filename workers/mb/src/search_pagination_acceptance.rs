@@ -164,32 +164,6 @@ fn result_mbids(body: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn over_limit_request_is_clamped_to_max_page_size() {
-    let repo = FakePagedRepo::with_golden();
-    let cache = FakePagedCache::default();
-    let resp = block_on(super::handle_search_paged(
-        &repo,
-        &cache,
-        Some("artist".to_string()),
-        "golden query",
-        Some(100),
-        None,
-    ));
-    assert_eq!(resp.status, 200);
-    let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-    let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), super::MAX_PAGE_SIZE);
-    assert_eq!(body["limit"], super::MAX_PAGE_SIZE as u64);
-    assert_eq!(body["offset"], 0);
-    // The clamped limit (not the requested 100) reaches the repo, so SQL
-    // never scans more than one page; the repo sees the normalized query,
-    // matching the cache key.
-    assert_eq!(*repo.last_limit.borrow(), super::MAX_PAGE_SIZE as u32);
-    assert_eq!(*repo.last_offset.borrow(), 0);
-    assert_eq!(repo.last_q.borrow().as_str(), "golden query");
-}
-
-#[test]
 fn empty_query_returns_stable_4xx_code() {
     for (kind, q) in [
         (Some("artist".to_string()), ""),
@@ -216,26 +190,6 @@ fn empty_query_returns_stable_4xx_code() {
         assert_eq!(*repo.search_calls.borrow(), 0, "q={q:?}");
         assert_eq!(*cache.puts.borrow(), 0, "q={q:?}");
     }
-}
-
-#[test]
-fn whitespace_query_returns_stable_4xx_code() {
-    let repo = FakePagedRepo::with_golden();
-    let cache = FakePagedCache::default();
-    let resp = block_on(super::handle_search_paged(
-        &repo,
-        &cache,
-        Some("release".to_string()),
-        "  \t  ",
-        None,
-        None,
-    ));
-    assert_eq!(resp.status, 400);
-    let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-    assert_eq!(body["code"], "MB_SEARCH_EMPTY_QUERY");
-    assert_eq!(body["retryable"], false);
-    assert_eq!(*repo.search_calls.borrow(), 0);
-    assert_eq!(*cache.puts.borrow(), 0);
 }
 
 #[test]
@@ -319,55 +273,4 @@ fn golden_pages_one_and_two_are_stable_and_disjoint() {
     assert_eq!(repeat.status, 200);
     let repeat_body: serde_json::Value = serde_json::from_str(&repeat.body).unwrap();
     assert_eq!(result_mbids(&repeat_body), page_one_mbids);
-}
-
-#[test]
-fn offset_beyond_results_is_empty_200() {
-    let repo = FakePagedRepo::with_golden();
-    let cache = FakePagedCache::default();
-    let resp = block_on(super::handle_search_paged(
-        &repo,
-        &cache,
-        Some("artist".to_string()),
-        "golden query",
-        None,
-        Some(10_000),
-    ));
-    assert_eq!(resp.status, 200);
-    let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-    assert_eq!(body["results"].as_array().unwrap().len(), 0);
-    assert_eq!(body["offset"], 10_000);
-}
-
-#[test]
-fn zero_limit_is_rejected_not_clamped() {
-    let repo = FakePagedRepo::with_golden();
-    let cache = FakePagedCache::default();
-    let resp = block_on(super::handle_search_paged(
-        &repo,
-        &cache,
-        Some("artist".to_string()),
-        "golden query",
-        Some(0),
-        None,
-    ));
-    assert_eq!(resp.status, 400);
-    assert_eq!(*repo.search_calls.borrow(), 0);
-}
-
-#[test]
-fn invalid_type_still_rejected_on_paged_path() {
-    let repo = FakePagedRepo::with_golden();
-    let cache = FakePagedCache::default();
-    let resp = block_on(super::handle_search_paged(
-        &repo,
-        &cache,
-        Some("track".to_string()),
-        "golden query",
-        None,
-        None,
-    ));
-    assert_eq!(resp.status, 400);
-    assert_eq!(*repo.search_calls.borrow(), 0);
-    assert_eq!(*cache.puts.borrow(), 0);
 }

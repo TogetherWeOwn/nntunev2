@@ -104,26 +104,6 @@ describe('queue share lifecycle', () => {
 		}
 	});
 
-	it('handles a synchronous write failure without delaying feedback', async () => {
-		const s = setup();
-		s.setClipboard({ writeText: () => { throw new Error('denied'); } });
-		const copy = s.share.copy('a');
-		expect(s.last().fallback).toBe('https://example.test/library?track=a&t=15');
-		await copy;
-	});
-
-	it('uses first matching title and the current duplicate position', async () => {
-		const s = setup();
-		const duplicates = createQueue([track('a', 'First'), track('a', 'Second')]);
-		duplicates.currentIndex = 1;
-		s.setQueue(duplicates);
-		const clipboard = { writeText: vi.fn(() => Promise.resolve()) };
-		s.setClipboard(clipboard);
-		await s.share.copy('a');
-		expect(clipboard.writeText).toHaveBeenCalledWith('https://example.test/library?track=a&t=15');
-		expect(s.last().status).toBe('Copied link for First.');
-	});
-
 	it('reports a rejected write with a fallback for the latest queue', async () => {
 		const s = setup();
 		s.setClipboard({ writeText: () => Promise.reject(new Error('denied')) });

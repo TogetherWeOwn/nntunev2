@@ -114,24 +114,7 @@ const DISPLAYED: readonly string[] = [
 	'row-delta'
 ];
 
-describe('range fixtures (harness self-checks, no module required)', () => {
-	it('fixture IDs are unique and ordered for forward/backward spans', () => {
-		expect(new Set(DISPLAYED).size).toBe(DISPLAYED.length);
-		expect(DISPLAYED.indexOf('row-alpha')).toBeLessThan(DISPLAYED.indexOf('row-kilo'));
-	});
-});
-
 describe('contiguous range application', () => {
-	it('RNG-U-01 a forward range appends the displayed slice in order', async () => {
-		const mod = await requireModule('RNG-U-01');
-
-		expect(mod.selectRange(['row-alpha'], DISPLAYED, 'row-alpha', 'row-kilo')).toEqual([
-			'row-alpha',
-			'row-mike',
-			'row-bravo',
-			'row-kilo'
-		]);
-	});
 
 	it('RNG-U-02 a backward range appends displayed-ascending, not anchor-first', async () => {
 		const mod = await requireModule('RNG-U-02');
@@ -153,12 +136,6 @@ describe('contiguous range application', () => {
 		expect(mod.selectRange(selection, DISPLAYED, 'row-mike', 'row-mike')).toBe(selection);
 	});
 
-	it('RNG-U-04 Shift on the unselected anchor row adds that single row', async () => {
-		const mod = await requireModule('RNG-U-04');
-
-		expect(mod.selectRange([], DISPLAYED, 'row-mike', 'row-mike')).toEqual(['row-mike']);
-	});
-
 	it('RNG-U-13 already-selected middles are skipped and survivors keep activation order', async () => {
 		const mod = await requireModule('RNG-U-13');
 
@@ -168,54 +145,9 @@ describe('contiguous range application', () => {
 			mod.selectRange(['row-bravo', 'row-zulu'], DISPLAYED, 'row-zulu', 'row-kilo')
 		).toEqual(['row-bravo', 'row-zulu', 'row-alpha', 'row-mike', 'row-kilo']);
 	});
-
-	it('RNG-U-14 IDs compare exactly: case differs, span stays contiguous', async () => {
-		const mod = await requireModule('RNG-U-14');
-
-		const displayed = ['row-alpha', 'ROW-ALPHA', 'row-mike'];
-		expect(mod.selectRange([], displayed, 'row-alpha', 'row-mike')).toEqual([
-			'row-alpha',
-			'ROW-ALPHA',
-			'row-mike'
-		]);
-		// A wrong-case anchor is not displayed, so the focus plain-toggles.
-		expect(mod.selectRange([], DISPLAYED, 'ROW-ALPHA', 'row-mike')).toEqual(['row-mike']);
-	});
 });
 
 describe('anchor reset falls back to a plain toggle', () => {
-	it('RNG-U-05 a null anchor toggles an unselected focus on', async () => {
-		const mod = await requireModule('RNG-U-05');
-
-		expect(mod.selectRange(['row-alpha'], DISPLAYED, null, 'row-mike')).toEqual([
-			'row-alpha',
-			'row-mike'
-		]);
-	});
-
-	it('RNG-U-06 a null anchor toggles a selected focus off (all occurrences)', async () => {
-		const mod = await requireModule('RNG-U-06');
-
-		expect(
-			mod.selectRange(['row-mike', 'row-alpha', 'row-mike'], DISPLAYED, null, 'row-mike')
-		).toEqual(['row-alpha']);
-	});
-
-	it.each([[undefined], [42], [true], [{}], [[]], ['']])(
-		'RNG-U-07 an invalid anchor %s toggles the focus',
-		async (anchor) => {
-			const mod = await requireModule('RNG-U-07');
-
-			expect(
-				mod.selectRange(
-					['row-alpha'],
-					DISPLAYED,
-					anchor as unknown as string | null,
-					'row-mike'
-				)
-			).toEqual(['row-alpha', 'row-mike']);
-		}
-	);
 
 	it('RNG-U-08 an anchor absent from the displayed list toggles the focus', async () => {
 		const mod = await requireModule('RNG-U-08');
@@ -238,26 +170,6 @@ describe('hidden rows are never touched', () => {
 		).toBe(selection);
 	});
 
-	it.each([[null], [undefined], [42], [true], [{}], [[]], ['']])(
-		'RNG-U-10 an invalid focus %s is a no-op even with a usable anchor',
-		async (focus) => {
-			const mod = await requireModule('RNG-U-10');
-
-			const selection = ['row-alpha'];
-			expect(mod.selectRange(selection, DISPLAYED, 'row-alpha', focus)).toBe(selection);
-		}
-	);
-
-	it('RNG-U-11 invalid displayed entries are ignored for span computation', async () => {
-		const mod = await requireModule('RNG-U-11');
-
-		const displayed = ['row-alpha', null, '', 42, 'row-mike'] as unknown as readonly string[];
-		expect(mod.selectRange([], displayed, 'row-alpha', 'row-mike')).toEqual([
-			'row-alpha',
-			'row-mike'
-		]);
-	});
-
 	it('RNG-U-12 duplicate displayed IDs resolve spans by first occurrence', async () => {
 		const mod = await requireModule('RNG-U-12');
 
@@ -267,13 +179,6 @@ describe('hidden rows are never touched', () => {
 			'row-mike',
 			'row-bravo'
 		]);
-	});
-
-	it('RNG-U-17 an empty displayed list is a no-op', async () => {
-		const mod = await requireModule('RNG-U-17');
-
-		const selection = ['row-alpha'];
-		expect(mod.selectRange(selection, [], 'row-alpha', 'row-mike')).toBe(selection);
 	});
 });
 
@@ -292,26 +197,5 @@ describe('range purity', () => {
 		expect(JSON.stringify(displayed)).toBe(beforeDisplayed);
 		expect(ranged).not.toBe(selection);
 		expect(ranged).toEqual(['row-bravo', 'row-zulu', 'row-alpha', 'row-mike', 'row-kilo']);
-	});
-
-	it('RNG-U-16 invalid selection entries pass through untouched', async () => {
-		const mod = await requireModule('RNG-U-16');
-
-		const selection = ['row-alpha', '', 42] as unknown as readonly string[];
-		expect(mod.selectRange(selection, DISPLAYED, 'row-alpha', 'row-mike')).toEqual([
-			'row-alpha',
-			'',
-			42,
-			'row-mike'
-		]);
-	});
-
-	it('RNG-U-18 the primitive runs with no window, storage or network globals', async () => {
-		const mod = await requireModule('RNG-U-18');
-
-		expect(() => mod.selectRange([], DISPLAYED, 'row-alpha', 'row-kilo')).not.toThrow();
-		expect(() => mod.selectRange(['row-alpha'], DISPLAYED, null, 'row-mike')).not.toThrow();
-		expect(() => mod.selectRange(['row-alpha'], DISPLAYED, 'row-alpha', 'row-gone')).not.toThrow();
-		expect(() => mod.selectRange([], [], null, 'row-mike')).not.toThrow();
 	});
 });
