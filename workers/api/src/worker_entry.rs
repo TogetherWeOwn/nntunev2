@@ -3129,16 +3129,6 @@ fn catalogue_member_pair_from_row(
     })
 }
 
-/// Map one app-side member recording row (one release's recordings for the
-/// release detail's member-only track read) to the catalogue row.
-fn catalogue_member_recording_from_row(
-    row: &tokio_postgres::Row,
-) -> Result<crate::catalogue::MembershipReleaseRecordingRow, StoreError> {
-    Ok(crate::catalogue::MembershipReleaseRecordingRow {
-        recording_mbid: row.try_get("recording_mbid").map_err(|_| StoreError)?,
-    })
-}
-
 /// Map one release-detail track row (recording columns only; the release
 /// context joins in [`crate::catalogue::assemble_release_detail`]).
 fn catalogue_release_track_from_row(
@@ -7529,38 +7519,16 @@ impl Store for PgStore {
         .await
     }
 
-    /// Release detail, member-scoped: the app-side membership probe runs
-    /// first (case-insensitive, like the mirror's `::uuid` cast) and a
-    /// non-member id returns `None` before any mirror probe. The handler
-    /// answers 404 for `None`, so unknown and non-member releases stay
-    /// indistinguishable (no oracle).
     async fn catalogue_release(
         &self,
-        user_id: &str,
         mbid: &str,
     ) -> Result<Option<crate::catalogue::ReleaseDbRow>, StoreError> {
         Self::bounded(
             async {
-                let Some(key) = crate::catalogue::enrichment_key(mbid) else {
-                    return Ok(None);
-                };
-                let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
-                let member = client
-                    .query_typed(
-                        crate::catalogue::catalogue_release_membership_statement(),
-                        &[(&user_id, Type::TEXT), (&key, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_release")
-                    })?;
-                if member.is_empty() {
-                    return Ok(None);
-                }
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
+                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
+                // backends).
                 let rows = mirror
                     .query_typed(
                         crate::catalogue::release_read_statement(),
@@ -7582,66 +7550,19 @@ impl Store for PgStore {
         .await
     }
 
-    /// Release tracks, member-scoped: same gate as [`Self::catalogue_release`]
-    /// so the tracks read is self-sufficient — a non-member id yields the
-    /// empty list (the handler only reaches this read for a member release).
-    /// A member release yields only the caller's own recordings on it, in
-    /// album order: the read returns catalog ids, so each one resolves
-    /// through the caller's memberships (ADR 0006), and non-member
-    /// recordings on a partly owned release stay out.
     async fn catalogue_release_tracks(
         &self,
-        user_id: &str,
         mbid: &str,
     ) -> Result<Vec<crate::catalogue::ReleaseTrackDbRow>, StoreError> {
         Self::bounded(
             async {
-                let Some(key) = crate::catalogue::enrichment_key(mbid) else {
-                    return Ok(Vec::new());
-                };
-                let client = self.connect().await?;
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
-                let member = client
-                    .query_typed(
-                        crate::catalogue::catalogue_release_membership_statement(),
-                        &[(&user_id, Type::TEXT), (&key, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_release_tracks")
-                    })?;
-                if member.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let member = client
-                    .query_typed(
-                        crate::catalogue::catalogue_member_release_recordings_statement(),
-                        &[(&user_id, Type::TEXT), (&key, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_release_tracks")
-                    })?;
-                let member: Vec<crate::catalogue::MembershipReleaseRecordingRow> = member
-                    .iter()
-                    .map(catalogue_member_recording_from_row)
-                    .collect::<Result<_, _>>()?;
-                let member_recordings = crate::catalogue::member_recording_mbids(&member);
-                if member_recordings.is_empty() {
-                    return Ok(Vec::new());
-                }
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let limit = i64::from(crate::catalogue::CATALOGUE_RELEASE_TRACKS_MAX);
                 let rows = mirror
                     .query_typed(
                         crate::catalogue::release_tracks_statement(),
-                        &[
-                            (&mbid, Type::TEXT),
-                            (&member_recordings, Type::TEXT_ARRAY),
-                            (&limit, Type::INT8),
-                        ],
+                        &[(&mbid, Type::TEXT), (&limit, Type::INT8)],
                     )
                     .await
                     .map_err(|_| {
@@ -7666,6 +7587,30 @@ impl Store for PgStore {
                     .await
                     .map_err(|_| StoreError)?;
                 Ok(!rows.is_empty())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn mirror_track(
+        &self,
+        recording_mbid: &str,
+    ) -> Result<Option<crate::catalogue::TrackDbRow>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                let rows = mirror
+                    .query_typed(
+                        crate::catalogue::recording_occurrence_statement(),
+                        &[(&recording_mbid, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                    })?;
+                rows.first().map(catalogue_track_from_row).transpose()
             },
             TOTAL_TIMEOUT_MS,
         )
