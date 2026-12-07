@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
-	let { title, href, children }: { title: string; href?: string; children: Snippet } = $props();
+	let { title, href, controls, children }: { title: string; href?: string; controls?: Snippet; children: Snippet } = $props();
 	const id = $props.id();
 </script>
 
@@ -10,6 +10,7 @@
 		<h2 {id}>{title}</h2>
 		{#if href}<a {href} aria-label={`Show all ${title}`}>Show all</a>{/if}
 	</header>
+	{@render controls?.()}
 	<div class="row">{@render children()}</div>
 </section>
 
