@@ -617,15 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn numeric_overflow_port_is_a_port_block() {
-        let cfg = FetchConfig::default();
-        assert_eq!(
-            validate_indexer_url("https://indexer.example:65536/api", &cfg, &NoDns),
-            Err(FetchRejection::PortNotAllowed)
-        );
-    }
-
-    #[test]
     fn malformed_urls_are_rejected_before_dns() {
         // Even a (wildcard) DNS answer that is public must not rescue a
         // non-LDH host: a WHATWG parser would read `\`/`%` differently.

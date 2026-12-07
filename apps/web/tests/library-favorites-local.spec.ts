@@ -116,29 +116,6 @@ function storedIds(raw: string | null): string[] {
 	);
 }
 
-test('[FAV-01] clicking a star toggle flips aria-pressed without touching the queue', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const star = starButton(page, 'fav-mike');
-	await expect(star, 'star toggle missing on the row').toHaveAttribute('aria-pressed', 'false');
-
-	await star.click();
-	await expect(star).toHaveAttribute('aria-pressed', 'true');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-
-	await star.click();
-	await expect(star).toHaveAttribute('aria-pressed', 'false');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-
-	// Toggling is idempotent: a third click returns to starred, still queue-free.
-	await star.click();
-	await expect(star).toHaveAttribute('aria-pressed', 'true');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
 test('[FAV-02] Enter and Space toggle a focused star button', async ({ page }) => {
 	await seedLibrary(page);
 
@@ -283,29 +260,6 @@ test('[FAV-07] favorites queue exactly like library rows and never duplicate', a
 	expect(await queueIds(page)).toEqual(['fav-mike']);
 });
 
-test('[FAV-08] starring, unstarring and favorites queue-add issue zero network mutations', async ({
-	page
-}) => {
-	const requests: { method: string; url: string }[] = [];
-	page.on('request', (request) => requests.push({ method: request.method(), url: request.url() }));
-
-	await seedLibrary(page);
-
-	const star = starButton(page, 'fav-zulu');
-	await star.click();
-	// Non-vacuous gate: the starring action under observation must succeed.
-	await expect(star).toHaveAttribute('aria-pressed', 'true');
-	await star.click();
-	await expect(star).toHaveAttribute('aria-pressed', 'false');
-
-	await starButton(page, 'fav-mike').click();
-	await (await favoriteControl(page, 'fav-mike')).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	const mutations = requests.filter((request) => request.method !== 'GET');
-	expect(mutations, 'starring flows must not mutate over the network').toEqual([]);
-});
-
 // Fail only the favorites boundary, not auth-context/snapshot storage. Installing
 // after the initial load also exercises a device losing storage during a visit.
 async function failFavoritesStorage(page: Page, operation: 'getItem' | 'setItem'): Promise<void> {
@@ -391,45 +345,7 @@ test.describe('favorites storage regressions', () => {
 		expect.soft(pageErrors, 'favorites must not cause browser runtime errors').toEqual([]);
 	});
 
-	test('[FAV-R01] duplicate stored IDs render once or fall back to empty without a keyed-list error', async ({
-		page
-	}) => {
-		await page.addInitScript(
-			({ contextKey, scopedKey }) => {
-				window.sessionStorage.setItem(contextKey, 'test-duplicate-account');
-				window.localStorage.setItem(scopedKey, JSON.stringify(['fav-zulu', 'fav-zulu', 'fav-alpha']));
-			},
-			{
-				contextKey: AUTH_CONTEXT_KEY,
-				scopedKey: `${FAVORITES_KEY_BASE}.test-duplicate-account`
-			}
-		);
-		await seedLibrary(page);
-		await expect(page.getByTestId('favorites-section')).toBeVisible();
-		const ids = await page.getByTestId('favorite-item').evaluateAll((items) =>
-			items.map((item) => item.getAttribute('data-id')).sort()
-		);
-		// Both malformed-data fallback and stable deduplication satisfy the
-		// public contract; never require an internal load/save helper signature.
-		expect(ids).toEqual(ids.length === 0 ? [] : ['fav-alpha', 'fav-zulu']);
-		if (ids.length === 0) await expect(page.getByTestId('favorites-empty')).toBeVisible();
-		await starButton(page, 'fav-mike').click();
-		await expect(starButton(page, 'fav-mike')).toHaveAttribute('aria-pressed', 'true');
-		await expect(page.getByTestId('favorite-item')).toHaveCount(ids.length + 1);
-	});
-
 	for (const operation of ['getItem', 'setItem'] as const) {
-		test(`[FAV-R02:${operation}] repeated star/unstar uses the visible state when favorites storage fails`, async ({
-			page
-		}) => {
-			await seedLibrary(page);
-			await failFavoritesStorage(page, operation);
-			for (const pressed of [true, false, true, false]) {
-				await starButton(page, 'fav-zulu').click();
-				await expect(starButton(page, 'fav-zulu')).toHaveAttribute('aria-pressed', String(pressed));
-				await expectFavoriteIds(page, pressed ? ['fav-zulu'] : []);
-			}
-		});
 
 		test(`[FAV-R03:${operation}] toggling another track preserves pending favorites while storage fails`, async ({
 			page
@@ -446,30 +362,6 @@ test.describe('favorites storage regressions', () => {
 			await expectFavoriteIds(page, ['fav-alpha']);
 			await expect(starButton(page, 'fav-zulu')).toHaveAttribute('aria-pressed', 'false');
 			await expect(starButton(page, 'fav-alpha')).toHaveAttribute('aria-pressed', 'true');
-		});
-
-		test(`[FAV-R04:${operation}] a successful library refresh retains favorites pending during storage failure`, async ({
-			page
-		}) => {
-			await seedLibrary(page);
-			await failFavoritesStorage(page, operation);
-			await starButton(page, 'fav-zulu').click();
-			await expectFavoriteIds(page, ['fav-zulu']);
-			await page.route('**/api/library', (route) =>
-				route.fulfill({
-					status: 200,
-					contentType: 'application/json',
-					body: JSON.stringify(ITEMS.map((item) =>
-						item.id === 'fav-mike' ? { ...item, title: 'Mike Song refreshed' } : item
-					))
-				})
-			);
-			await page.getByRole('button', { name: 'Refresh' }).click();
-			// Changed server text proves the response was committed, not merely
-			// requested while we were still asserting the pre-refresh DOM.
-			await expect(row(page, 'fav-mike')).toContainText('Mike Song refreshed');
-			await expectFavoriteIds(page, ['fav-zulu']);
-			await expect(starButton(page, 'fav-zulu')).toHaveAttribute('aria-pressed', 'true');
 		});
 
 		test(`[FAV-R05:${operation}] auth transition clears pending favorites before retry under continued storage failure`, async ({

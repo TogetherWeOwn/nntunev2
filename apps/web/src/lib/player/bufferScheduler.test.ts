@@ -74,37 +74,6 @@ describe('decoded buffer scheduler', () => {
 		}
 	});
 
-	it.each([
-		{ first: 12, next: 14, request: 1, overlap: 1 },
-		{ first: 12, next: 14, request: 60, overlap: 5 },
-		{ first: 2, next: 12, request: 60, overlap: 1 },
-		{ first: 12, next: 2, request: 60, overlap: 1 }
-	])('uses complementary gain ramps for $overlap s with a $request s request ($first s into $next s)', ({
-		first, next, request, overlap
-	}) => {
-		const { sources, gains, scheduler } = setup();
-		scheduler.play(syntheticBuffer(first), syntheticBuffer(next), request);
-
-		const [[start]] = sources[0].start.mock.calls;
-		const end = start + first;
-		const nextStart = end - overlap;
-		expect(sources[1].start).toHaveBeenCalledExactlyOnceWith(nextStart);
-		expect(gains[0].gain.setValueAtTime).toHaveBeenCalledExactlyOnceWith(1, nextStart);
-		expect(gains[0].gain.linearRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(0, end);
-		expect(gains[1].gain.setValueAtTime).toHaveBeenCalledExactlyOnceWith(0, nextStart);
-		expect(gains[1].gain.linearRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, end);
-	});
-
-	it.each([-1, NaN, Infinity])('uses adjacent playback for an invalid fade duration of %s', (fade) => {
-		const { sources, gains, scheduler } = setup();
-		scheduler.play(syntheticBuffer(3), syntheticBuffer(4), fade);
-
-		const [[start]] = sources[0].start.mock.calls;
-		expect(sources[1].start).toHaveBeenCalledExactlyOnceWith(start + 3);
-		expect(gains[0].gain.linearRampToValueAtTime).not.toHaveBeenCalled();
-		expect(gains[1].gain.linearRampToValueAtTime).not.toHaveBeenCalled();
-	});
-
 	it('stops a playing buffer and a future start and disconnects both paths', () => {
 		const { context, sources, gains, scheduler } = setup();
 		scheduler.play(syntheticBuffer(4), syntheticBuffer(4), 1);

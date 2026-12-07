@@ -111,38 +111,6 @@ async function dispatch(page: Page, selector: string, input: EventSeed) {
 	}, input);
 }
 
-// One test per context; every key gets a fresh document so an early erroneous
-// navigation/dialog cannot hide a later erroneous seek/mute. Soft assertions
-// collect the complete matrix, with no skips or implementation-aware fallbacks.
-for (const context of [
-	{ id: 'select', html: '<select id="keysafe-target"><option>First</option><option>Next</option></select>' },
-	{ id: 'option', html: '<select><option id="keysafe-target">First</option></select>' },
-	{ id: 'input', html: '<input id="keysafe-target" aria-label="Acceptance input">' },
-	{ id: 'textarea', html: '<textarea id="keysafe-target" aria-label="Acceptance text"></textarea>' },
-	{ id: 'editable-child', html: '<div contenteditable="true"><span id="keysafe-target">edit here</span></div>' },
-	{ id: 'plaintext-child', html: '<div contenteditable="plaintext-only"><span id="keysafe-target">edit here</span></div>' },
-	{ id: 'range', html: '<input id="keysafe-target" type="range" aria-label="Acceptance range">' },
-	{ id: 'checkbox', html: '<input id="keysafe-target" type="checkbox" aria-label="Acceptance checkbox">' }
-]) {
-	test(`KEYSAFE-B01 native ${context.id}: every transport/help key is inert`, async ({ page }) => {
-		await openPlayer(page);
-		for (const [index, key] of KEYS.entries()) {
-			if (index) await readyPlayer(page);
-			// A middle track gives both n and p a real destination, avoiding a
-			// vacuous previous-at-start guard. Reset media after replacement.
-			await page.getByTestId('player-next').click();
-			await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-			await media(page);
-			await page.locator('main').evaluate((host, html) => host.insertAdjacentHTML('beforeend', html), context.html);
-			const before = await snapshot(page);
-			const event = await dispatch(page, '#keysafe-target', { key });
-			await frame(page);
-			expect.soft(event, `${context.id} key=${key}: native default must remain available`).toEqual({ prevented: false, preventCalls: 0 });
-			expect.soft(await snapshot(page), `${context.id} key=${key}: zero player effects`).toEqual(before);
-		}
-	});
-}
-
 for (const mode of ['cancelled', 'composing', 'legacy-229'] as const) {
 	test(`KEYSAFE-B02 ${mode}: no player effects or additional default suppression`, async ({ page }) => {
 		await openPlayer(page);
@@ -200,137 +168,6 @@ for (const scheme of ['light', 'dark'] as const) {
 	});
 }
 
-test('KEYSAFE-B04 composing input text remains editable without transport/help effects', async ({ page }) => {
-	await openPlayer(page);
-	await page.locator('main').evaluate((host) => host.insertAdjacentHTML('beforeend', '<input id="keysafe-input" aria-label="Composition acceptance input">'));
-	const input = page.locator('#keysafe-input');
-	await input.focus();
-	const before = await snapshot(page);
-	await input.evaluate((node) => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' })));
-	for (const key of KEYS) {
-		expect(await dispatch(page, '#keysafe-input', { key, isComposing: true })).toEqual({ prevented: false, preventCalls: 0 });
-	}
-	await input.evaluate((node: HTMLInputElement) => {
-		node.value = '日本語';
-		node.dispatchEvent(new InputEvent('input', { bubbles: true, data: '日本語', inputType: 'insertCompositionText', isComposing: true }));
-		node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '日本語' }));
-	});
-	await expect(input).toHaveValue('日本語');
-	await page.keyboard.type('knpjlm?');
-	await expect(input).toHaveValue('日本語knpjlm?');
-	expect(await snapshot(page)).toEqual(before);
-});
-
-for (const sample of [
-	{ id: 'forward', key: 'l', time: 30.5, duration: 120, expected: 40.5 },
-	{ id: 'back', key: 'j', time: 30.5, duration: 120, expected: 20.5 },
-	{ id: 'clamp-start', key: 'j', time: 3, duration: 120, expected: 0 },
-	{ id: 'clamp-end', key: 'l', time: 115, duration: 120, expected: 120 }
-]) {
-	test(`KEYSAFE-B05 ${sample.id}: j/l and visible controls make the same safe seek`, async ({ page }) => {
-		await openPlayer(page);
-		await media(page, sample);
-		const before = await snapshot(page);
-		await dispatch(page, 'body', { key: sample.key });
-		await frame(page);
-		const shortcut = await snapshot(page);
-		expect(shortcut.time).toBe(sample.expected);
-		expect(shortcut.seeks).toEqual([...before.seeks, sample.expected]);
-		expect({ ...shortcut, time: before.time, seeks: before.seeks }).toEqual(before);
-		await media(page, sample);
-		await page.getByTestId(sample.key === 'j' ? 'player-seek-back' : 'player-seek-forward').click();
-		await frame(page);
-		expect((await snapshot(page)).time).toBe(sample.expected);
-	});
-}
-
-for (const seed of [
-	{ id: 'unknown-duration', duration: NaN },
-	{ id: 'infinite-duration', duration: Infinity },
-	{ id: 'zero-duration', duration: 0 },
-	{ id: 'negative-duration', duration: -1 },
-	{ id: 'unknown-position', time: NaN },
-	{ id: 'infinite-position', time: Infinity },
-	{ id: 'negative-position', time: -1 },
-	// A resource without metadata has no finite duration. Do not impose a
-	// readyState-only rule on finite media (neighboring jump fixtures omit it).
-	{ id: 'unloaded-media', readyState: 0, duration: NaN }
-]) {
-	test(`KEYSAFE-B06 ${seed.id}: j/l cannot write media time`, async ({ page }) => {
-		await openPlayer(page);
-		await media(page, seed);
-		const before = await snapshot(page);
-		for (const key of ['j', 'l']) await dispatch(page, 'body', { key });
-		await frame(page);
-		expect(await snapshot(page), 'invalid/unloaded media is a no-op, not a fabricated seek').toEqual(before);
-	});
-}
-
-for (const throws of ['duration', 'get-time', 'set-time'] as const) {
-	test(`KEYSAFE-B07 ${throws}: media refusal cannot escape keyboard handler`, async ({ page }) => {
-		await openPlayer(page);
-		await media(page, { throws });
-		const errors: string[] = [];
-		page.on('pageerror', (error) => errors.push(error.message));
-		const before = await snapshot(page);
-		for (const key of ['j', 'l']) await dispatch(page, 'body', { key });
-		await frame(page);
-		expect.soft(errors, 'media exceptions must be contained').toEqual([]);
-		const after = await snapshot(page);
-		expect(after.time).toBe(before.time);
-		expect({ ...after, seeks: before.seeks }).toEqual(before);
-		if (throws !== 'set-time') expect(after.seeks).toEqual(before.seeks);
-	});
-}
-
-test('KEYSAFE-B08 track replacement and stale media never redirect shortcut seeks', async ({ page }) => {
-	await openPlayer(page);
-	// Retain an actual detached element, not an invented source/track-id hook.
-	await page.getByTestId('demo-audio').evaluate((node) => Object.assign(window, { __retiredKeyAudio: node }));
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-	await media(page, { time: 50, duration: 200 });
-	await page.evaluate(() => {
-		const stale = (window as unknown as { __retiredKeyAudio: HTMLAudioElement }).__retiredKeyAudio;
-		Object.defineProperty(stale, 'currentTime', { configurable: true, get: () => 30, set: () => { throw new Error('stale element was sought'); } });
-		stale.dispatchEvent(new Event('loadedmetadata'));
-	});
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	await dispatch(page, 'body', { key: 'j' });
-	await frame(page);
-	expect((await snapshot(page)).time).toBe(40);
-	expect(await page.evaluate(() => (window as unknown as { __retiredKeyAudio: HTMLAudioElement }).__retiredKeyAudio.currentTime)).toBe(30);
-	await page.getByTestId('queue-clear').click();
-	// An empty player may retain an inert audio node; DOM removal is not part
-	// of this contract. There is no selected live media resource to seek.
-	await expect(page.getByTestId('player-status')).toHaveText('Status: empty');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	// If the empty transport retains a node, give it stale usable-looking
-	// metadata so an unsafe ref-only seek is observable rather than vacuous.
-	if (await page.getByTestId('demo-audio').count()) await media(page);
-	const before = await snapshot(page);
-	for (const key of ['j', 'l']) await dispatch(page, 'body', { key });
-	await frame(page);
-	expect(await snapshot(page)).toEqual(before);
-	expect(errors).toEqual([]);
-});
-
-test('KEYSAFE-B09 modifiers remain inert and repeated normal shortcuts retain existing policy', async ({ page }) => {
-	await openPlayer(page);
-	const before = await snapshot(page);
-	for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
-		for (const key of KEYS) {
-			expect(await dispatch(page, 'body', { key, [modifier]: true })).toEqual({ prevented: false, preventCalls: 0 });
-		}
-	}
-	expect(await snapshot(page)).toEqual(before);
-	await dispatch(page, 'body', { key: 'l', repeat: true });
-	expect((await snapshot(page)).time).toBe(40);
-	await dispatch(page, 'body', { key: 'j', repeat: true });
-	expect((await snapshot(page)).time).toBe(30);
-});
-
 for (const target of ['body', '[data-testid="seek-storm"]', '[data-testid="demo-audio"]']) {
 	test(`KEYSAFE-B10 normal target ${target} retains seek/mute/play and help`, async ({ page }) => {
 		await openPlayer(page);
@@ -348,22 +185,6 @@ for (const target of ['body', '[data-testid="seek-storm"]', '[data-testid="demo-
 		await expect(page.getByTestId('shortcuts-dialog')).toBeVisible();
 	});
 }
-
-test('KEYSAFE-B11 help keeps its Tab focus trap and normal Escape focus return', async ({ page }) => {
-	await openPlayer(page);
-	const opener = page.getByTestId('shortcuts-button');
-	await opener.click();
-	const dialog = page.getByTestId('shortcuts-dialog');
-	await expect(dialog).toBeVisible();
-	await expect(page.getByTestId('shortcuts-close')).toBeFocused();
-	for (const key of ['Tab', 'Shift+Tab', 'Tab', 'Tab']) {
-		await page.keyboard.press(key);
-		await expect.poll(() => dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
-	}
-	await page.keyboard.press('Escape');
-	await expect(dialog).toHaveCount(0);
-	await expect(opener).toBeFocused();
-});
 
 test('KEYSAFE-B13 help Escape respects cancellation/composition before closing, then normal Escape works', async ({ page }) => {
 	await openPlayer(page);

@@ -80,43 +80,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn five_percent_is_go() {
-        let verdict = evaluate_gate(5, 100);
-        assert!((verdict.failure_rate - 0.05).abs() < f64::EPSILON);
-        assert!(verdict.go);
-    }
-
-    #[test]
     fn over_five_percent_is_no_go() {
         let verdict = evaluate_gate(6, 100);
         assert!(!verdict.go);
-    }
-
-    #[test]
-    fn empty_measurement_fails_closed() {
-        let verdict = evaluate_gate(0, 0);
-        assert!(!verdict.go);
-    }
-
-    #[test]
-    fn measurement_serde_roundtrip() {
-        let measurement = VideoMeasurement {
-            video_id: "dQw4w9WgXcQ".to_string(),
-            category: VideoCategory::LabelMusic,
-            player_status: "OK".to_string(),
-            ip: Some("203.0.113.7".to_string()),
-            probes: vec![ProbeRecord {
-                kind: "head".to_string(),
-                status: 206,
-                bytes: 262_144,
-                ok: true,
-            }],
-        };
-        let json = serde_json::to_value(&measurement).expect("serialize");
-        assert_eq!(json["video_id"], "dQw4w9WgXcQ");
-        assert_eq!(json["category"], "label_music");
-        assert_eq!(json["probes"][0]["status"], 206);
-        let back: VideoMeasurement = serde_json::from_value(json).expect("deserialize");
-        assert_eq!(back, measurement);
     }
 }

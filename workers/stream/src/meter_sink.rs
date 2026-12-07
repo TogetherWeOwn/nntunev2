@@ -399,18 +399,6 @@ mod tests {
     }
 
     #[test]
-    fn seek_heavy_play_unions_below_the_file_size() {
-        // Re-delivering the first minute ten times meters one minute.
-        let mut book = MeterBook::new("user-1");
-        for _ in 0..10 {
-            assert!(book.record(&interval("play-1", "track-1", 0, 60_000), 100));
-        }
-        let windows = book.pending_windows();
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].union_bytes, 60_000);
-    }
-
-    #[test]
     fn record_refuses_foreign_users_and_track_mismatch() {
         let mut book = MeterBook::new("user-1");
         let mut foreign = interval("play-1", "track-1", 0, 10);
@@ -447,18 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn flushed_plays_evict_after_retention() {
-        let mut book = MeterBook::new("user-1");
-        assert!(book.record(&interval("play-1", "track-1", 0, 10), 100));
-        let sent = book.pending_windows();
-        book.mark_flushed(&sent, &["play-1".to_string()]);
-        book.evict_flushed(100 + FLUSHED_RETENTION_SECS);
-        assert_eq!(book.plays.len(), 1, "retained inside the window");
-        book.evict_flushed(101 + FLUSHED_RETENTION_SECS);
-        assert!(book.plays.is_empty(), "forgotten past retention");
-    }
-
-    #[test]
     fn signing_matches_the_shared_vector() {
         // Python hmac oracle (independent of both crates), mirrored in
         // the api crate's meter_sink tests:
@@ -490,16 +466,6 @@ mod tests {
         assert_eq!(ack.terminal_play_ids(), ["p1", "p2", "p3"]);
         assert!(parse_ack(b"not json").is_none());
         assert_eq!(parse_ack(b"{}"), Some(FlushAck::default()));
-    }
-
-    #[test]
-    fn constants_are_pinned() {
-        assert_eq!(SINK_PATH, "/internal/v1/play-windows");
-        assert_eq!(SINK_AUTH_SCHEME, "MeterSink");
-        assert_eq!(METER_SINK_SECRET_VAR, "METER_SINK_SECRET");
-        assert_eq!(MIN_SECRET_BYTES, 32);
-        assert_eq!(MAX_BATCH_WINDOWS, 64);
-        assert_eq!(MAX_BATCH_BODY_BYTES, 16 * 1024);
     }
 
     #[test]

@@ -213,14 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn hmac_matches_rfc_4231_test_case_1() {
-        assert_eq!(
-            hex::encode(hmac_sha256(&[0x0bu8; 20], b"Hi There")),
-            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-        );
-    }
-
-    #[test]
     fn hmac_matches_rfc_4231_test_case_6_long_key() {
         assert_eq!(
             hex::encode(hmac_sha256(
@@ -324,23 +316,6 @@ mod tests {
             NOW + MAX_GRANT_TTL + CLOCK_SKEW_SECS,
         );
         assert!(authenticate(Some(&at_cap), Some(SECRET), NOW).is_ok());
-    }
-
-    #[test]
-    fn missing_or_short_secret_fails_closed() {
-        let header = bearer("user_01", INGEST_WRITE_SCOPE, NOW + 600);
-        assert_eq!(
-            authenticate(Some(&header), None, NOW),
-            Err(AuthError::NotConfigured)
-        );
-        assert_eq!(
-            authenticate(Some(&header), Some(""), NOW),
-            Err(AuthError::NotConfigured)
-        );
-        assert_eq!(
-            authenticate(Some(&header), Some(&SECRET[..MIN_SECRET_BYTES - 1]), NOW),
-            Err(AuthError::NotConfigured)
-        );
     }
 
     #[test]

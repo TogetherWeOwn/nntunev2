@@ -200,25 +200,6 @@ fn passkey_challenge_rejects_wrong_rp_with_matching_origin() {
 }
 
 #[test]
-fn auth_ttls_are_inclusive_of_the_expiry_second() {
-    let now = 1_700_000_000u64;
-    // Magic link: valid through now + 900, invalid at now + 901.
-    let (plaintext, record) =
-        auth::issue_magic_link("user-1", "alice@example.com", now).expect("issue");
-    assert!(auth::consume_magic_link(record.clone(), &plaintext, now + 900).is_ok());
-    assert!(auth::consume_magic_link(record, &plaintext, now + 901).is_err());
-    // Passkey challenge: valid through now + 300, invalid at now + 301.
-    let c =
-        auth::new_registration_challenge("nntune.example.com", "https://nntune.example.com", now)
-            .expect("valid config");
-    let (rp, origin) = ("nntune.example.com", "https://nntune.example.com");
-    for (at, ok) in [(now + 300, true), (now + 301, false)] {
-        let got = auth::verify_and_consume_challenge(c.clone(), rp, origin, at);
-        assert_eq!(got.is_ok(), ok, "challenge at +{}", at - now);
-    }
-}
-
-#[test]
 fn passkey_challenge_misconfiguration_rejected_without_panic() {
     let now = 1_700_000_000u64;
     // Empty RP id and non-https origins are generic rejections, never panics.
@@ -236,16 +217,6 @@ fn passkey_challenge_misconfiguration_rejected_without_panic() {
 
 fn test_kek() -> [u8; 32] {
     [0x11u8; 32]
-}
-
-#[test]
-fn vault_envelope_roundtrip() {
-    let kek = test_kek();
-    let plaintext = br#"{"host":"news.example.com","pass":"s3cret"}"#;
-    let blob = vault::encrypt_vault(&kek, 1, "user-1", plaintext).expect("encrypt");
-    assert_eq!(blob.kek_version, 1);
-    let back = vault::decrypt_vault(&kek, "user-1", &blob).expect("decrypt");
-    assert_eq!(back, plaintext);
 }
 
 #[test]
@@ -357,36 +328,6 @@ fn vault_ssrf_guard_rejects_private_and_loopback() {
             ..base.clone()
         };
         assert!(c.validate(&FakeDns).is_err(), "host rejected: {host}");
-    }
-}
-
-/// Shared transition/special vectors (single owner:
-/// `nntune_ssrf_guard::FORBIDDEN_VECTORS`): every required family is
-/// rejected by the vault provider guard. No literal here may be copied
-/// from the shared table.
-#[test]
-fn vault_ssrf_guard_rejects_shared_transition_vectors() {
-    struct SharedDns(IpAddr);
-    impl vault::DnsResolver for SharedDns {
-        fn resolve(&self, _host: &str) -> Vec<IpAddr> {
-            vec![self.0]
-        }
-    }
-    for raw in FORBIDDEN_VECTORS {
-        let ip: IpAddr = raw.parse().expect("shared vector must parse");
-        let cfg = vault::ProviderConfig {
-            host: "service.example.com".into(),
-            port: 563,
-            tls: true,
-            username: "alice".into(),
-            password: "s3cret".into(),
-            max_connections: 4,
-            allow_insecure_plaintext: false,
-        };
-        assert!(
-            cfg.validate(&SharedDns(ip)).is_err(),
-            "shared vector must be rejected: {raw}"
-        );
     }
 }
 

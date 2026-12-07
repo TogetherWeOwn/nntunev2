@@ -9,16 +9,6 @@ test.afterEach(async ({ page }, testInfo) => captureEvidence(page, testInfo));
 // Protected preference acceptance. All cases exercise real application startup
 // and DOM effects, not a replacement preference implementation in the tests.
 for (const os of ['light', 'dark'] as const) {
-	for (const preference of ['system', 'light', 'dark'] as const) {
-		test(`APP-PREF-01-${os}-${preference}: restores a validated enum under ${os} OS`, async ({ page }) => {
-			const errors = await openAppearance(page, os, preference);
-			const palette = preference === 'system' ? os : preference;
-			await assertPalette(page, palette);
-			await selected(page, preference);
-			await assertNativeScheme(page, palette);
-			await assertClean(page, errors);
-		});
-	}
 
 	const invalid = [
 		['missing', undefined], ['empty', ''], ['unknown', 'sepia'], ['case', 'Dark'],

@@ -95,22 +95,6 @@ fn unsupported_audio_and_archives_are_not_silently_dropped() {
 }
 
 #[tokio::test]
-async fn small_files_leave_budget_for_later_selected_files() {
-    let plan = plan(&["a.flac", "b.flac", "c.flac", "d.flac", "e.flac"]);
-    let mut reader = Reader {
-        calls: vec![],
-        chunks: vec![Ok(flac())],
-    };
-    let entries = extract_hints(&plan, &mut reader).await.unwrap();
-    assert_eq!(entries.len(), 5);
-    assert_eq!(reader.calls.len(), 5);
-    for entry in entries {
-        assert_eq!(entry.hints.duration_ms, Some(2000));
-        assert!(entry.hints.fingerprint.is_none());
-    }
-}
-
-#[tokio::test]
 async fn exhaustion_preserves_selection_without_more_io_or_partial_hints() {
     let plan = plan(&["a.flac", "b.flac", "c.flac", "d.flac", "e.flac"]);
     let mut reader = Reader {

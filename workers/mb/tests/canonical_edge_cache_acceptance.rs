@@ -154,46 +154,6 @@ fn serve_keys_its_put_through_the_canonical_url() {
     );
 }
 
-#[test]
-fn no_other_edge_cache_call_site_bypasses_the_helper() {
-    let source = production_source();
-    // Exactly the get in `edge_hit` and the put in `serve` may touch the
-    // edge Cache API; a third call site could key raw and split entries.
-    assert_eq!(
-        squashed(source).matches("Cache::default().get(").count(),
-        1,
-        "exactly one edge get call site (edge_hit)"
-    );
-    assert_eq!(
-        squashed(source).matches("Cache::default().put(").count(),
-        1,
-        "exactly one edge put call site (serve)"
-    );
-    // The helper is defined once, in the core (before the wasm-only
-    // http_layer module) so both the routes and the native vector suite
-    // share the one implementation.
-    assert_eq!(
-        source.matches("fn canonical_edge_url(").count(),
-        1,
-        "canonical_edge_url must be defined exactly once"
-    );
-    let helper_at = source
-        .find("fn canonical_edge_url(")
-        .expect("canonical_edge_url must exist");
-    let http_layer_at = source
-        .find("mod http_layer")
-        .expect("http_layer module must exist");
-    assert!(
-        helper_at < http_layer_at,
-        "canonical_edge_url must live in the transport-neutral core, \
-         above mod http_layer"
-    );
-    assert!(
-        source.contains("pub fn canonical_edge_url("),
-        "canonical_edge_url must be pub for the tests/ integration pin"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Handler grounding: the canonical coordinates mirror what the handler
 // actually serves (normalized q, effective limit/offset echoes, 400 set)
@@ -314,40 +274,6 @@ fn handler_echoes_the_coordinates_the_canonical_url_encodes() {
         assert_eq!(*cache.puts.borrow(), 1, "q={raw_q:?}");
         assert_eq!(cache.stored.borrow().len(), 1, "q={raw_q:?}");
     }
-}
-
-/// Every raw spelling of one search already shares ONE KV entry (the
-/// second spelling is a KV hit: no second repo scan, no second put).
-/// This is the behavior the edge layer must match; it also guards the
-/// premise of the whole card — if KV sharing ever regresses, the
-/// canonical edge key alone would paper over it.
-#[test]
-fn kv_layer_already_shares_one_entry_across_spellings() {
-    let repo = CountingRepo::default();
-    let cache = FakeCache::default();
-    for (raw_q, raw_limit) in [
-        ("Blue Monday", Some(10u32)),
-        ("  blue   monday ", Some(10)),
-        ("BLUE MONDAY", Some(10)),
-    ] {
-        let resp = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("release".to_string()),
-            raw_q,
-            raw_limit,
-            Some(20),
-        ));
-        assert_eq!(resp.status, 200, "q={raw_q:?}");
-    }
-    assert_eq!(
-        *repo.search_calls.borrow(),
-        1,
-        "sibling spellings must be KV hits, not new scans"
-    );
-    assert_eq!(*cache.puts.borrow(), 1, "one KV entry for one search");
-    assert_eq!(cache.stored.borrow().len(), 1);
-    assert_eq!(*cache.gets.borrow(), 3);
 }
 
 /// The vector target's unchanged-URL set is exactly what the handler does

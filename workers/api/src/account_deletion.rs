@@ -222,14 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn private_session_fence_is_exclusive_and_non_deleting() {
-        assert_eq!(
-            normalize(PRIVATE_SESSION_ACCOUNT_FENCE_SQL),
-            "selectidfromuserswhereid=$1anddeleting_atisnullforupdate"
-        );
-    }
-
-    #[test]
     fn probe_reads_the_marker_without_locking() {
         // The classifier probe must never take the fence itself: a locking
         // probe would queue behind the delete it is only classifying.

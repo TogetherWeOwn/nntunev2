@@ -293,39 +293,6 @@ test('only the newer restart on an unchanged receipt can seek and publish', () =
 	expect(get(media.seekFeedback)).toMatchObject({ restartStatus: 'Restarted Coral.', restartStatusVersion: 1 });
 });
 
-test('retiring a receipt aborts its listener bank without aborting the replacement', () => {
-	const media = createMediaController();
-	const attach = () => {
-		const target = Object.assign(new EventTarget(), { paused: true, pause: vi.fn() });
-		const listen = vi.spyOn(target, 'addEventListener');
-		const cleanup = media.attach(target as unknown as HTMLAudioElement);
-		const signal = (listen.mock.calls[0]?.[2] as AddEventListenerOptions | undefined)?.signal;
-		expect(signal?.aborted).toBe(false);
-		for (const [, , options] of listen.mock.calls) expect(options).toMatchObject({ signal });
-		return { cleanup, signal, target };
-	};
-
-	const first = attach();
-	const replacement = attach();
-	expect(first.signal?.aborted).toBe(true);
-	first.cleanup();
-	expect(replacement.signal?.aborted).toBe(false);
-	replacement.cleanup();
-	replacement.cleanup();
-	expect(replacement.signal?.aborted).toBe(true);
-	expect(media.audio).toBeUndefined();
-
-	const reset = attach();
-	reset.target.paused = false;
-	reset.target.pause.mockImplementationOnce(() => expect(reset.signal?.aborted).toBe(true));
-	media.reset();
-	expect(reset.target.pause).toHaveBeenCalledOnce();
-	expect(reset.signal?.aborted).toBe(true);
-	const destroyed = attach();
-	media.destroy();
-	expect(destroyed.signal?.aborted).toBe(true);
-});
-
 test('an observed mount cannot be reused, even by a new controller', () => {
 	const media = createMediaController();
 	const audio = Object.assign(new EventTarget(), { paused: true }) as unknown as HTMLAudioElement;

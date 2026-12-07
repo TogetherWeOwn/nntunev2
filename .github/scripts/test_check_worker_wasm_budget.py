@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -278,6 +279,58 @@ class MainTests(unittest.TestCase):
             rows = collect_rows(Path(tmp), skip_build=True)
             self.assertEqual(len(rows), len(WORKERS))
             self.assertTrue(all("status" in row for row in rows))
+
+
+class MeasureModeTests(unittest.TestCase):
+    def run_main(self, root: Path, *args: str) -> tuple[int, str]:
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf), patch("check_worker_wasm_budget.build_worker") as build:
+            code = main(["--root", str(root), *args])
+        build.assert_not_called()
+        return code, buf.getvalue()
+
+    def test_named_modules_only_pass_under_budget(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "build").mkdir()
+            (root / "build/index_bg.wasm").write_bytes(b"\x00asm" + b"\x00" * 64)
+            code, out = self.run_main(root, "--measure", "api=build/index_bg.wasm")
+            self.assertEqual(code, 0)
+            self.assertIn("| `api` | 68 B |", out)
+            self.assertNotIn("`mb`", out)
+
+    def test_over_budget_and_missing_modules_fail(self):
+        import random
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.joinpath("a.wasm").write_bytes(random.Random(7).randbytes(4096))
+            code, out = self.run_main(root, "--measure", "api=a.wasm", "--budget", "100")
+            self.assertEqual(code, 1)
+            self.assertIn("exceeds budget", out)
+            code, out = self.run_main(root, "--measure", "mb=absent.wasm")
+            self.assertEqual(code, 1)
+            self.assertIn("missing artifact", out)
+
+    def test_rejects_unknown_duplicate_and_malformed_entries(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+
+        bad = (["--measure", "web=a.wasm"], ["--measure", "api=a.wasm", "--measure", "api=b.wasm"],
+               ["--measure", "api"], ["--measure", "api=a.wasm", "--skip-build"])
+        with tempfile.TemporaryDirectory() as tmp:
+            for args in bad:
+                with self.subTest(args=args), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as raised:
+                        self.run_main(Path(tmp), *args)
+                    self.assertEqual(raised.exception.code, 2)
 
 
 class SummarizeFailureEdgeTests(unittest.TestCase):

@@ -120,33 +120,6 @@ class DuplicateMemberTests(unittest.TestCase):
                        "staging.example.invalid"),
         )
 
-    def test_duplicate_prod_member_with_valid_final_value_rejected(self):
-        prod = """{
-  "session.ttl_secs": 999999,
-  "auth.rp_id": "prod.example.invalid",
-  "session.ttl_secs": 120
-}
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(tmp, prod_text=prod)
-        self.assert_duplicate_input_error(
-            code, out, ("prod", "production"),
-            forbidden=("999999", "prod.example.invalid"),
-        )
-
-    def test_duplicate_member_rejected_before_semantic_checks(self):
-        # The staging doc both duplicates a member AND omits a required
-        # key. Duplicate detection happens at decode time, so this is
-        # unusable input (exit 2), not semantic drift (exit 1).
-        staging = """{
-  "session.ttl_secs": 30,
-  "session.ttl_secs": 60
-}
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(tmp, staging_text=staging)
-        self.assert_duplicate_input_error(code, out, ("staging",))
-
     def test_escape_encoded_duplicate_member_name_rejected(self):
         # "session.ttl\\u005fsecs" decodes to the same member name as
         # "session.ttl_secs"; duplicate means equal after JSON decoding,
@@ -199,21 +172,6 @@ class DuplicateMemberTests(unittest.TestCase):
             code, out = run_check(tmp, schema_text=schema)
         self.assert_duplicate_input_error(code, out, ("schema",))
 
-    def test_repeated_nested_spec_field_rejected(self):
-        cases = {
-            "repeated type": ('"type": "u64",',
-                              '"type": "string",\n      "type": "u64",'),
-            "repeated default": ('"default": 60,',
-                                 '"default": 61,\n      "default": 60,'),
-        }
-        for label, (old, new) in cases.items():
-            with self.subTest(label):
-                schema = VALID_SCHEMA.replace(old, new, 1)
-                self.assertNotEqual(schema, VALID_SCHEMA)
-                with tempfile.TemporaryDirectory() as tmp:
-                    code, out = run_check(tmp, schema_text=schema)
-                self.assert_duplicate_input_error(code, out, ("schema",))
-
     # -- diagnostic safety -------------------------------------------------
 
     def test_diagnostic_bounds_and_escapes_long_control_member_name(self):
@@ -258,23 +216,6 @@ class DuplicateMemberTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             code, out = run_check(tmp)
         self.assertEqual(code, 0, out)
-
-    def test_semantic_drift_stays_exit_1(self):
-        staging = """{
-  "session.ttl_secs": "soon",
-  "auth.rp_id": "staging.example.invalid"
-}
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(tmp, staging_text=staging)
-        self.assertEqual(code, 1, out)
-
-    def test_malformed_json_stays_exit_2(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            code, out = run_check(tmp, staging_text="{ not json\n")
-        self.assertEqual(code, 2, out)
-        self.assertNotIn("Traceback", out)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

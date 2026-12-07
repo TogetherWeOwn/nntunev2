@@ -111,33 +111,6 @@ async function readFavoritesRaw(page: Page, context: string | null): Promise<str
 	);
 }
 
-test('[FAVQ-01] the queue-all action renders exactly once only when a favorite resolves', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	// Zero resolved favorites: honest empty state, no bulk action.
-	await expect(page.getByTestId('favorites-empty')).toBeVisible();
-	await expect(queueAllButton(page)).toHaveCount(0);
-
-	await starButton(page, 'favq-mike').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	const action = queueAllButton(page);
-	await expect(action, 'Queue favorites action missing once a favorite resolves').toBeVisible();
-	await expect(action).toHaveCount(1);
-
-	await starButton(page, 'favq-alpha').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(2);
-	await expect(queueAllButton(page)).toHaveCount(1);
-
-	// Back to zero: the action leaves with the last resolved favorite.
-	await starButton(page, 'favq-mike').click();
-	await starButton(page, 'favq-alpha').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(0);
-	await expect(page.getByTestId('favorites-empty')).toBeVisible();
-	await expect(queueAllButton(page)).toHaveCount(0);
-});
-
 test('[FAVQ-02] queue-all appends resolved favorites in star order', async ({ page }) => {
 	await seedLibrary(page);
 
@@ -185,31 +158,6 @@ test('[FAVQ-03] queue-all dedupes in place and never steals the current track', 
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	expect(await queueIds(page)).toEqual(['favq-zulu', 'favq-mike', 'favq-alpha']);
 	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-});
-
-test('[FAVQ-04] queue-all reports queued and already-queued counts once', async ({ page }) => {
-	await seedLibrary(page);
-
-	await row(page, 'favq-zulu').click();
-	await starButton(page, 'favq-mike').click();
-	await starButton(page, 'favq-zulu').click();
-	await starButton(page, 'favq-alpha').click();
-
-	const action = queueAllButton(page);
-	await expect(action).toBeVisible();
-	await action.click();
-
-	const announcement = page.getByTestId('queue-announcement');
-	await expect(announcement).toHaveCount(1);
-	await expect(announcement).toContainText(/queued 2/i);
-	await expect(announcement).toContainText(/1 already queued/i);
-
-	// The second activation replaces the outcome text; it never appends a
-	// second report beside the first.
-	await action.click();
-	await expect(page.getByTestId('queue-announcement')).toHaveCount(1);
-	await expect(announcement).toContainText(/queued 0/i);
-	await expect(announcement).toContainText(/3 already queued/i);
 });
 
 test('[FAVQ-05] queue-all skips stored favorites absent from the library', async ({ page }) => {

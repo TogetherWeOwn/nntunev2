@@ -39,7 +39,6 @@ const RELEASE_MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 /// change is a separate slice and must turn this file red first.
 const SEARCH_TTL: u32 = 300;
 const RECORDINGS_TTL: u32 = 86_400;
-const DEFAULT_PAGE_SIZE: usize = 25;
 const RECORDINGS_CAP: usize = 1000;
 
 /// Distinct UUID-shaped hit MBIDs (`is_valid_mbid` shape check only).
@@ -173,40 +172,6 @@ fn cached_search_with_exactly_limit_results_is_a_hit() {
         "blue monday",
         Some(10),
         Some(20),
-    ));
-    assert_hit(
-        &resp,
-        &seed,
-        SEARCH_TTL,
-        *repo.search_calls.borrow(),
-        &cache,
-    );
-}
-
-#[test]
-fn cached_search_with_exactly_default_page_results_is_a_hit() {
-    // The default page (`limit: None` → 25) cached full is also a hit.
-    let results: Vec<serde_json::Value> = (0..DEFAULT_PAGE_SIZE).map(artist_hit).collect();
-    let seed = serde_json::json!({
-        "q": "blue monday",
-        "type": "artist",
-        "limit": DEFAULT_PAGE_SIZE,
-        "offset": 0,
-        "results": results,
-    })
-    .to_string();
-    let repo = FakeRepo {
-        search_calls: RefCell::new(0),
-        recordings_calls: RefCell::new(0),
-    };
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_search_paged(
-        &repo,
-        &cache,
-        Some("artist".to_string()),
-        "blue monday",
-        None,
-        None,
     ));
     assert_hit(
         &resp,

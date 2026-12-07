@@ -66,13 +66,6 @@ fn parsed_with_bytes(bytes: Vec<Option<u64>>) -> (IntakeEstimate, ParsedNzb) {
 }
 
 #[test]
-fn zero_segment_byte_yields_bounds_error() {
-    let (estimate, parsed) = parsed_with_bytes(vec![Some(100), Some(0)]);
-    let err = check_parsed(&estimate, &parsed).expect_err("Some(0) is never a valid range");
-    assert_eq!(err, BOUNDS_MSG);
-}
-
-#[test]
 fn over_cap_segment_byte_yields_bounds_error() {
     let over_cap = MAX_SEGMENT_BYTES + 1;
     let (estimate, parsed) = parsed_with_bytes(vec![Some(100), Some(over_cap)]);

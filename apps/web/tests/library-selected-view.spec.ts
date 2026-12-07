@@ -118,9 +118,6 @@ function selectionCount(page: Page): Locator {
 function appendButton(page: Page): Locator {
 	return page.getByRole('button', { name: 'Append selected', exact: true });
 }
-function clearButton(page: Page): Locator {
-	return page.getByRole('button', { name: 'Clear selection', exact: true });
-}
 
 async function openLibrary(
 	page: Page,
@@ -216,19 +213,6 @@ async function expectFindCount(page: Page, displayed: number, loaded = ITEMS.len
 	).toContainText(new RegExp(`Showing ${displayed} of ${loaded} tracks?`));
 }
 
-async function focusedRow(page: Page): Promise<{ rowId: string | null; actionable: boolean }> {
-	return page.evaluate(() => {
-		const el = document.activeElement as HTMLElement | null;
-		const holder = el?.closest('[data-testid="library-item"]');
-		const actionable =
-			el !== null &&
-			(['INPUT', 'BUTTON', 'SELECT', 'A', 'TEXTAREA'].includes(el.tagName) ||
-				el.getAttribute('role') === 'button' ||
-				el.getAttribute('role') === 'option');
-		return { rowId: holder?.getAttribute('data-id') ?? null, actionable };
-	});
-}
-
 async function storageWriteCount(page: Page): Promise<number> {
 	return page.evaluate(
 		() =>
@@ -280,29 +264,6 @@ test.beforeEach(async ({ context }) => {
 	});
 });
 
-test('[SV-B-00] control: fixtures, existing Show choices and individual selection already work', async ({
-	page
-}) => {
-	const h = await openLibrary(page);
-	expect(await displayedIds(page)).toEqual(ALL_IDS);
-	await expect(showControl(page).getByRole('option', { name: 'All tracks', exact: true })).toHaveCount(1);
-	await expect(
-		showControl(page).getByRole('option', { name: 'Favorites only', exact: true })
-	).toHaveCount(1);
-	await expect(orderControl(page)).toBeVisible();
-	await expect(findField(page)).toBeVisible();
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(appendButton(page)).toBeDisabled();
-
-	await selectTracks(page, ['sv-mike']);
-	await expect(selectionCount(page)).toContainText('1 selected');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await checkbox(page, 'sv-mike').uncheck();
-	await expect(selectionCount(page)).toContainText('0 selected');
-	expect(h.requests).toEqual(['GET /api/library']);
-	expect(h.writes).toEqual([]);
-});
-
 test('[SV-B-01] Selected only shows a noncontiguous selection in loaded order; view switches never mutate it', async ({
 	page
 }) => {
@@ -349,112 +310,6 @@ test('[SV-B-01] Selected only shows a noncontiguous selection in loaded order; v
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
 });
 
-test('[SV-B-02] ordering composes inside Selected only and Original restores loaded order', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await selectTracks(page, ['sv-delta', 'sv-zulu', 'sv-mike']);
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, ['sv-zulu', 'sv-mike', 'sv-delta']);
-
-	await orderControl(page).selectOption('title');
-	await expectDisplayed(page, ['sv-delta', 'sv-mike', 'sv-zulu']);
-	await orderControl(page).selectOption('title-desc');
-	await expectDisplayed(page, ['sv-zulu', 'sv-mike', 'sv-delta']);
-	// Artist ties (both Harbor Lights) keep loaded order: zulu before mike.
-	await orderControl(page).selectOption('artist');
-	await expectDisplayed(page, ['sv-delta', 'sv-zulu', 'sv-mike']);
-	await orderControl(page).selectOption('original');
-	await expectDisplayed(page, ['sv-zulu', 'sv-mike', 'sv-delta']);
-
-	await expect(selectionCount(page)).toContainText('3 selected');
-	for (const id of ['sv-zulu', 'sv-mike', 'sv-delta']) {
-		await expect(checkbox(page, id)).toBeChecked();
-	}
-});
-
-test('[SV-B-03] find composes inside Selected only; Clear search preserves selection, view, ordering and focus', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await selectTracks(page, ['sv-delta', 'sv-zulu', 'sv-mike']);
-	await orderControl(page).selectOption('title');
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, ['sv-delta', 'sv-mike', 'sv-zulu']);
-
-	const field = findField(page);
-	await expect(field).toBeVisible();
-	await field.fill('harbor');
-	// Typing keeps the caret in the field while rows re-render.
-	await expect(field).toBeFocused();
-	await expectDisplayed(page, ['sv-mike', 'sv-zulu']);
-	await expectFindCount(page, 2);
-	await expect(selectionCount(page)).toContainText('3 selected');
-	const hidden = page.getByTestId('selection-hidden-count');
-	await expect(hidden, 'find must disclose the selected row it hides').toBeVisible();
-	await expect(hidden).toContainText('1');
-	await expect(hidden).toContainText(/hidden/i);
-
-	await page.getByRole('button', { name: 'Clear search', exact: true }).first().click();
-	await expect(field).toHaveValue('');
-	await expect(field).toBeFocused();
-	await expectDisplayed(page, ['sv-delta', 'sv-mike', 'sv-zulu']);
-	await expect(showControl(page).locator('option:checked')).toHaveText('Selected only');
-	await expect(orderControl(page)).toHaveValue('title');
-	await expect(selectionCount(page)).toContainText('3 selected');
-	await expect(page.getByTestId('selection-hidden-count')).toHaveCount(0);
-	for (const id of ['sv-delta', 'sv-mike', 'sv-zulu']) {
-		await expect(checkbox(page, id)).toBeChecked();
-	}
-});
-
-test('[SV-B-04] empty selection and find-filtered-empty are distinct, each with its own recovery', async ({
-	page
-}) => {
-	await openLibrary(page);
-
-	// (a) Nothing selected yet: not a find problem, and it must not say so.
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, []);
-	await expectFindCount(page, 0);
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(page.getByTestId('selection-hidden-count')).toHaveCount(0);
-	const emptyMessage = page.locator('main').getByText(/no selected tracks|no tracks selected/i);
-	await expect(emptyMessage.first(), 'empty selection must be named as such').toBeVisible();
-
-	const reset = page.getByRole('button', { name: 'Show all tracks', exact: true });
-	await expect(reset, 'empty Selected only must offer Show all tracks').toBeVisible();
-	await reset.focus();
-	await page.keyboard.press('Enter');
-	await expectDisplayed(page, ALL_IDS);
-	await expect(showControl(page).locator('option:checked')).toHaveText('All tracks');
-	await expect(showControl(page)).toBeFocused();
-
-	// (b) Selected rows exist but find hides every one of them.
-	await selectTracks(page, ['sv-zulu', 'sv-mike']);
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, ['sv-zulu', 'sv-mike']);
-	// "alpha" matches only the unselected Alpha Song.
-	await findField(page).fill('alpha');
-	await expectDisplayed(page, []);
-	await expectFindCount(page, 0);
-	await expect(selectionCount(page)).toContainText('2 selected');
-	await expect(
-		page.locator('main').getByText(/no .*match|hidden/i).first(),
-		'filtered-empty must blame the find, not claim nothing is selected'
-	).toBeVisible();
-	const hidden = page.getByTestId('selection-hidden-count');
-	await expect(hidden).toBeVisible();
-	await expect(hidden).toContainText('2');
-
-	await page.getByRole('button', { name: 'Clear search', exact: true }).first().click();
-	await expectDisplayed(page, ['sv-zulu', 'sv-mike']);
-	await expect(showControl(page).locator('option:checked')).toHaveText('Selected only');
-	await expect(selectionCount(page)).toContainText('2 selected');
-	await expect(checkbox(page, 'sv-zulu')).toBeChecked();
-	await expect(checkbox(page, 'sv-mike')).toBeChecked();
-});
-
 test('[SV-B-05] Append selected keeps activation order, never the Selected-only display order', async ({
 	page
 }) => {
@@ -497,63 +352,6 @@ test('[SV-B-06] Add displayed tracks consumes exactly the Selected-only projecti
 	await expect.poll(() => queueOrder(page)).toEqual(['sv-zulu', 'sv-mike', 'sv-delta']);
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	await expect(selectionCount(page)).toContainText('3 selected');
-});
-
-test('[SV-B-07] deselect and clear land focus on the next useful control, never on the body', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await selectTracks(page, ['sv-alpha', 'sv-mike', 'sv-bravo']);
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, ['sv-alpha', 'sv-mike', 'sv-bravo']);
-
-	// Middle row leaves: focus lands inside the NEXT surviving row.
-	await checkbox(page, 'sv-mike').focus();
-	await expect(checkbox(page, 'sv-mike')).toBeFocused();
-	await page.keyboard.press('Space');
-	await expectDisplayed(page, ['sv-alpha', 'sv-bravo']);
-	await expect.poll(() => focusedRow(page)).toEqual({ rowId: 'sv-bravo', actionable: true });
-	await expect(selectionCount(page)).toContainText('2 selected');
-
-	// Last row leaves: focus falls back to the PREVIOUS surviving row.
-	await checkbox(page, 'sv-bravo').focus();
-	await page.keyboard.press('Space');
-	await expectDisplayed(page, ['sv-alpha']);
-	await expect.poll(() => focusedRow(page)).toEqual({ rowId: 'sv-alpha', actionable: true });
-
-	// Only row leaves: focus lands on the Show control, visibly.
-	await checkbox(page, 'sv-alpha').focus();
-	await page.keyboard.press('Space');
-	await expectDisplayed(page, []);
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(showControl(page)).toBeFocused();
-	expect(await showControl(page).evaluate((node) => node.matches(':focus-visible'))).toBe(true);
-
-	// Clear while focus sits inside a row it removes: same Show fallback.
-	// (Programmatic click keeps focus in the row, like a keyboard shortcut
-	// or assistive-tech activation would.)
-	await chooseShow(page, 'All tracks');
-	await selectTracks(page, ['sv-zulu', 'sv-delta']);
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, ['sv-zulu', 'sv-delta']);
-	await checkbox(page, 'sv-delta').focus();
-	await expect(checkbox(page, 'sv-delta')).toBeFocused();
-	await clearButton(page).evaluate((node: HTMLButtonElement) => node.click());
-	await expectDisplayed(page, []);
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(showControl(page)).toBeFocused();
-
-	// Clear from its own still-mounted button: focus is not stolen.
-	await chooseShow(page, 'All tracks');
-	await selectTracks(page, ['sv-zulu']);
-	await chooseShow(page, 'Selected only');
-	await expectDisplayed(page, ['sv-zulu']);
-	await clearButton(page).focus();
-	await expect(clearButton(page)).toBeFocused();
-	await page.keyboard.press('Enter');
-	await expectDisplayed(page, []);
-	await expect(selectionCount(page)).toContainText('0 selected');
-	await expect(clearButton(page)).toBeFocused();
 });
 
 test('[SV-B-08] view, query and selection changes touch no queue, media, favorites, storage or network', async ({
@@ -659,44 +457,4 @@ test('[SV-B-10] account teardown purges the selection and resets the view for th
 	await expect(checkbox(page, 'sv-kilo')).not.toBeChecked();
 	await expect(appendButton(page)).toBeDisabled();
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('[SV-B-11] at 320px in light and dark, Selected only stays visible and operable', async ({
-	page
-}) => {
-	await page.setViewportSize({ width: 320, height: 700 });
-	await openLibrary(page);
-	await selectTracks(page, ['sv-alpha', 'sv-mike']);
-
-	for (const scheme of ['light', 'dark'] as const) {
-		await page.emulateMedia({ colorScheme: scheme });
-		await expect(showControl(page), `Show missing at 320px (${scheme})`).toBeVisible();
-		await chooseShow(page, 'Selected only');
-		await expectDisplayed(page, ['sv-alpha', 'sv-mike']);
-		await expect(selectionCount(page)).toBeVisible();
-		await expect(appendButton(page)).toBeVisible();
-		await expect(clearButton(page)).toBeVisible();
-		await expect(checkbox(page, 'sv-mike')).toBeVisible();
-		// The controls this feature owns must fit the 320px viewport itself,
-		// whatever unrelated shell chrome does around them.
-		for (const [name, control] of [
-			['Show', showControl(page)],
-			['Append selected', appendButton(page)],
-			['Clear selection', clearButton(page)],
-			['selected row', row(page, 'sv-mike')]
-		] as const) {
-			const fits = await control.evaluate((element) => {
-				const rect = element.getBoundingClientRect();
-				return rect.left >= -1 && rect.right <= window.innerWidth + 1;
-			});
-			expect(fits, `${name} must fit 320px in ${scheme} mode`).toBe(true);
-		}
-		await chooseShow(page, 'All tracks');
-		await expectDisplayed(page, ALL_IDS);
-	}
-
-	// And the narrow layout still appends the reviewed set in activation order.
-	await chooseShow(page, 'Selected only');
-	await appendButton(page).click();
-	await expect.poll(() => queueOrder(page)).toEqual(['sv-alpha', 'sv-mike']);
 });

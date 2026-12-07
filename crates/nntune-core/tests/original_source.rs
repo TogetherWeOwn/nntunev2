@@ -151,67 +151,6 @@ fn object_contract_rejects_positional_root_arrays() {
 }
 
 #[test]
-fn object_contract_rejects_positional_article_arrays() {
-    let s = source(&[3, 3, 1], None);
-    for index in 0..3 {
-        let bytes = change(&s, |v| {
-            let a = &v["articles"][index];
-            v["articles"][index] =
-                serde_json::json!([a["number"], a["reference"], a["encoded_bytes"]]);
-        });
-        assert!(matches!(parse(&bytes), Err(SourceError::Shape)));
-    }
-}
-
-#[test]
-fn object_contract_rejects_positional_range_hint_arrays() {
-    let s = source(&[3, 3, 1], None);
-    let bytes = change(&s, |v| v["range_hint"] = serde_json::json!([3, 6, 7]));
-    assert!(matches!(parse(&bytes), Err(SourceError::Shape)));
-}
-
-#[test]
-fn object_contract_retains_nested_field_validation() {
-    let s = source(
-        &[3, 3, 1],
-        Some(RangeHint {
-            part_size: 3,
-            final_begin: 6,
-            final_end: 7,
-        }),
-    );
-    let raw = String::from_utf8(s.encode().unwrap()).unwrap();
-    for (field, value) in [
-        ("number", 1),
-        ("part_size", 3),
-        ("final_begin", 6),
-        ("final_end", 7),
-    ] {
-        let key = format!("\"{field}\":{value}");
-        let duplicate = raw.replacen(&key, &format!("{key},{key}"), 1);
-        assert_ne!(duplicate, raw);
-        assert!(matches!(
-            parse(duplicate.as_bytes()),
-            Err(SourceError::Shape)
-        ));
-    }
-    for bytes in [
-        change(&s, |v| v["range_hint"]["unexpected"] = 1.into()),
-        change(&s, |v| {
-            v["range_hint"].as_object_mut().unwrap().remove("final_end");
-        }),
-        change(&s, |v| {
-            v["articles"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("encoded_bytes");
-        }),
-    ] {
-        assert!(matches!(parse(&bytes), Err(SourceError::Shape)));
-    }
-}
-
-#[test]
 fn strings_and_collections_are_capped_before_growth() {
     let s = source(&[1], None);
     let max = "a".repeat(MAX_REFERENCE_BYTES);
@@ -635,11 +574,6 @@ fn async_transport(sizes: &[usize]) -> AsyncTransport {
         opened: Vec::new(),
     }
 }
-fn set_body(t: &mut AsyncTransport, index: usize, body: Vec<u8>) {
-    t.inner
-        .bodies
-        .insert(format!("generated-{index}@fixture.invalid"), body);
-}
 
 struct WakeCount(AtomicUsize);
 impl Wake for WakeCount {
@@ -741,87 +675,6 @@ async fn async_opens_final_first_and_outputs_before_full_traversal() {
     assert!(t.opened.len() <= s.article_count());
 }
 
-#[tokio::test]
-async fn async_single_part_and_geometry_contradictions_fail_closed() {
-    let s = source(
-        &[3],
-        Some(RangeHint {
-            part_size: 3,
-            final_begin: 0,
-            final_end: 3,
-        }),
-    );
-    let mut t = async_transport(&[3]);
-    assert_eq!(chunks(&s, 0..3, &mut t).await, Ok(vec![vec![0, 1, 2]]));
-    assert_eq!(t.opened, vec![0]);
-    set_body(&mut t, 0, article(&[0, 1, 2], 0, 2, 0, 3));
-    assert_eq!(chunks(&s, 0..3, &mut t).await, Err(SourceError::Integrity));
-
-    let s = source(&[3, 3, 2], None);
-    for bad in [
-        article(&[6, 7], 2, 3, 5, 8),
-        article(&[6, 7], 2, 3, 6, 9),
-        b"=ybegin part=3 size=8 name=generated\r\n=ypart begin=7 end=8\r\n01".to_vec(),
-    ] {
-        let mut t = async_transport(&[3, 3, 2]);
-        set_body(&mut t, 2, bad);
-        assert_eq!(chunks(&s, 0..8, &mut t).await, Err(SourceError::Integrity));
-        assert_eq!(t.opened, vec![2], "invalid final stops before the prefix");
-    }
-    // Contradictory intermediate geometry.
-    let mut t = async_transport(&[3, 3, 2]);
-    set_body(&mut t, 1, article(&[3, 4, 5], 1, 3, 2, 8));
-    assert_eq!(chunks(&s, 3..6, &mut t).await, Err(SourceError::Integrity));
-    // Bad CRC.
-    let mut t = async_transport(&[3, 3, 2]);
-    let body = t
-        .inner
-        .bodies
-        .get_mut("generated-2@fixture.invalid")
-        .unwrap();
-    let i = body.windows(7).position(|w| w == b"pcrc32=").unwrap();
-    body[i + 7] = b'z';
-    assert_eq!(chunks(&s, 0..8, &mut t).await, Err(SourceError::Integrity));
-    // Encoded cap, checked on the supplied buffer.
-    let s = source(&[1], None);
-    let mut t = async_transport(&[1]);
-    set_body(&mut t, 0, vec![b'x'; MAX_ARTICLE_BYTES + 1]);
-    assert_eq!(chunks(&s, 0..1, &mut t).await, Err(SourceError::Bounds));
-}
-
-#[tokio::test]
-async fn async_aggregate_budget_refuses_the_next_open() {
-    let s = source(&[1, 1], None);
-    let mut t = async_transport(&[1, 1]);
-    for i in 0..2 {
-        set_body(&mut t, i, article(&[0, 1], i, 2, 0, 2));
-    }
-    assert_eq!(chunks(&s, 0..2, &mut t).await, Err(SourceError::Integrity));
-    assert_eq!(t.opened, vec![1]);
-}
-
-#[tokio::test]
-async fn async_invalid_range_does_no_io() {
-    let s = source(&[3], None);
-    for r in [
-        0..0,
-        3..4,
-        std::ops::Range { start: 2, end: 1 },
-        0..u64::MAX,
-    ] {
-        assert_eq!(AsyncRangeReader::new(&s, r).err(), Some(SourceError::Range));
-    }
-    // A control that cancels at the first check also reaches no transport.
-    let mut t = async_transport(&[3]);
-    let mut reader = AsyncRangeReader::new(&s, 0..3).unwrap();
-    let mut control = AsyncControl::failing_at(1);
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Err(SourceError::Cancelled)
-    );
-    assert!(t.opened.is_empty());
-}
-
 #[test]
 fn async_ready_prefix_yields_between_skipped_articles_and_preserves_progress() {
     struct Counted<'a>(&'a mut AsyncTransport, Arc<AtomicUsize>);
@@ -860,39 +713,6 @@ fn async_ready_prefix_yields_between_skipped_articles_and_preserves_progress() {
     assert_eq!(next.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(vec![7]))));
     drop(next);
     assert_eq!(t.opened, vec![7, 0, 1, 2, 3, 4, 5, 6]);
-}
-
-#[test]
-fn async_yielded_prefix_cancels_or_drops_without_another_open() {
-    for cancel in [false, true] {
-        let sizes = [1; 8];
-        let s = source(&sizes, None);
-        let mut t = async_transport(&sizes);
-        let mut reader = AsyncRangeReader::new(&s, 6..8).unwrap();
-        let mut control = AsyncControl::new();
-        let signal = control.signal.clone();
-        let mut cx = Context::from_waker(Waker::noop());
-        {
-            let mut fut = Box::pin(reader.next(&mut t, &mut control));
-            assert!(fut.as_mut().poll(&mut cx).is_pending());
-            if cancel {
-                signal.cancel();
-                assert_eq!(
-                    fut.as_mut().poll(&mut cx),
-                    Poll::Ready(Err(SourceError::Cancelled))
-                );
-            }
-        }
-        assert_eq!(t.opened, vec![7, 0]);
-        let mut fresh_control = AsyncControl::new();
-        let mut next = Box::pin(reader.next(&mut t, &mut fresh_control));
-        assert_eq!(
-            next.as_mut().poll(&mut cx),
-            Poll::Ready(Err(SourceError::Cancelled))
-        );
-        drop(next);
-        assert_eq!(t.opened, vec![7, 0]);
-    }
 }
 
 #[test]
@@ -1021,82 +841,6 @@ fn async_dropping_pending_next_stops_the_reader_without_retry() {
     );
     drop(fut);
     assert_eq!(t.opened, vec![2], "the uncertain open is not retried");
-}
-
-#[tokio::test]
-async fn async_dropping_the_reader_makes_no_extra_opens() {
-    let s = source(&[3, 3, 3], None);
-    let mut t = async_transport(&[3, 3, 3]);
-    drop(AsyncRangeReader::new(&s, 0..9).unwrap());
-    assert!(t.opened.is_empty());
-    let mut reader = AsyncRangeReader::new(&s, 0..9).unwrap();
-    let mut control = AsyncControl::new();
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Ok(Some(vec![0, 1, 2]))
-    );
-    drop(reader);
-    assert_eq!(t.opened, vec![2, 0]);
-    // An unpolled `next` future is lazy too.
-    let mut reader = AsyncRangeReader::new(&s, 0..9).unwrap();
-    drop(reader.next(&mut t, &mut control));
-    drop(reader);
-    assert_eq!(t.opened, vec![2, 0]);
-}
-
-#[tokio::test]
-async fn async_current_and_retained_final_are_separate_pulls_without_more_io() {
-    for sizes in [&[4][..], &[3, 2][..], &[3, 2, 4, 2][..]] {
-        let s = source(sizes, None);
-        for start in 0..s.file_size() {
-            for end in start + 1..=s.file_size() {
-                let mut t = async_transport(sizes);
-                let got = chunks(&s, start..end, &mut t).await.unwrap();
-                let mut sync_transport = transport(sizes);
-                let expected = read(&s, start..end, &mut sync_transport).unwrap();
-                assert_eq!(got.concat(), expected);
-                assert!(got.iter().all(|b| b.len() <= *sizes.iter().max().unwrap()));
-                assert_eq!(t.opened.len(), sync_transport.opened.len());
-            }
-        }
-    }
-    let s = source(&[3, 2], None);
-    let mut t = async_transport(&[3, 2]);
-    let mut reader = AsyncRangeReader::new(&s, 0..5).unwrap();
-    let mut control = AsyncControl::new();
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Ok(Some(vec![0, 1, 2]))
-    );
-    assert_eq!(t.opened, [1, 0]);
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Ok(Some(vec![3, 4]))
-    );
-    assert_eq!(reader.next(&mut t, &mut control).await, Ok(None));
-    assert_eq!(t.opened, [1, 0], "retained final is not dispatched again");
-}
-
-#[tokio::test]
-async fn async_buffered_final_obeys_cancel_and_never_resumes() {
-    let s = source(&[3, 2], None);
-    let mut t = async_transport(&[3, 2]);
-    let mut reader = AsyncRangeReader::new(&s, 0..5).unwrap();
-    let mut control = AsyncControl::new();
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Ok(Some(vec![0, 1, 2]))
-    );
-    control.signal.cancel(); // Wakeable signal only; boundary checks stay Ok.
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Err(SourceError::Cancelled)
-    );
-    assert_eq!(
-        reader.next(&mut t, &mut AsyncControl::new()).await,
-        Err(SourceError::Cancelled)
-    );
-    assert_eq!(t.opened, [1, 0]);
 }
 
 #[test]

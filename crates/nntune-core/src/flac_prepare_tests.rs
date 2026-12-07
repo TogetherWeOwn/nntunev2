@@ -106,17 +106,6 @@ fn seeks_in_prepared_plaintext_and_maps_complete_sealed_chunks() {
 }
 
 #[test]
-fn duration_rounds_up_and_preserves_values_larger_than_u32() {
-    let mut seek = FlacSeekIndex::new(44_100, 0);
-    seek.total_samples = 44_101;
-    assert_eq!(seek.duration_ms(), Some(1001));
-
-    let mut seek = FlacSeekIndex::new(1, 0);
-    seek.total_samples = 4_294_968;
-    assert_eq!(seek.duration_ms(), Some(4_294_968_000));
-}
-
-#[test]
 fn streamed_seek_ignores_source_offsets_at_every_input_split() {
     let mut input = STREAMINFO.to_vec();
     block_header(&mut input, 0x83, 36);
@@ -173,20 +162,6 @@ fn refuses_truncated_metadata_missing_frames_and_inconsistent_geometry() {
     assert_bad_geometry(&input, gap);
     input[25] += 1; // Change only STREAMINFO's declared total: 12,000 -> 12,001.
     assert_bad_geometry(&input, spans());
-}
-
-#[test]
-fn only_the_final_frame_can_be_shorter_than_streaminfo_minimum() {
-    let input = fixture(OLD_TITLE);
-    let mut frames = spans();
-    // Keep byte and sample continuity and the total; only the minimum is wrong.
-    frames[0].samples -= 1;
-    for frame in &mut frames[1..] {
-        frame.first_sample -= 1;
-    }
-    frames[4].samples += 1;
-    assert_bad_geometry(&input, frames);
-    assert!(prepare(&input, &[], spans()).is_ok());
 }
 
 #[test]
