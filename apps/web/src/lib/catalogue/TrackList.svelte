@@ -4,10 +4,12 @@
 	import type { CatalogueTrack } from './client.js';
 	import RequestButton from './RequestButton.svelte';
 
-	let { tracks, playingId = null, onplay, label, album = false }: {
+	let { tracks, playingId = null, onplay, label, album = false, onremove }: {
 		tracks: readonly CatalogueTrack[]; playingId?: string | null; onplay: (index: number) => void; label: string;
 		/** Album table: a sticky column header, disc subheaders on multi-disc releases, and rows numbered by track number. */
 		album?: boolean;
+		/** Playlist rows: the action cell holds Remove instead of Request, and tracks that cannot play are dimmed. */
+		onremove?: (track: CatalogueTrack) => void;
 	} = $props();
 	const multiDisc = $derived(album && new Set(tracks.map((track) => track.medium_no)).size > 1);
 </script>
@@ -22,7 +24,7 @@
 		{#if multiDisc && track.medium_no !== tracks[index - 1]?.medium_no}
 			<li class="disc"><Icon name="disc-3" size={16} />Disc {track.medium_no ?? 1}</li>
 		{/if}
-		<li class="row" class:playing aria-current={playing ? 'true' : undefined}>
+		<li class="row" class:playing class:dim={onremove && !track.available} aria-current={playing ? 'true' : undefined}>
 			<span class="index">
 				{#if track.available}
 					<button type="button" class="start" aria-label={`${number}. Play ${track.title}`} onclick={() => onplay(index)}>
@@ -38,7 +40,9 @@
 				{#if track.artist}<span class="artist">{track.artist}</span>{/if}
 			</span>
 			<span class="action">
-				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+				{#if onremove}
+					<button type="button" class="remove" aria-label={`Remove ${track.title} from playlist`} onclick={() => onremove(track)}><Icon name="x" size={16} /></button>
+				{:else if !track.available}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
 			</span>
 			<span class="duration">{formatTrackDuration(track.duration_ms)}</span>
 		</li>
@@ -69,6 +73,9 @@
 	.title, .artist { min-block-size: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.title { font-size: var(--nt-text-base); line-height: var(--nt-leading-base); }
 	.playing .title { color: var(--nt-accent); }
+	.dim :is(.index, .text) { opacity: 0.5; }
+	.row button.remove { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--nt-fg-muted); cursor: pointer; }
+	.row button.remove:hover { background: var(--nt-surface-tint-hover); color: var(--nt-fg); }
 	.artist { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); line-height: var(--nt-leading-sm); }
 	.duration { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; text-align: end; }
 	@media (max-width: 30rem) { .head, .row { grid-template-columns: 2rem 1fr auto 2.75rem; gap: var(--nt-space-px-8); padding-inline: var(--nt-space-px-8); } }

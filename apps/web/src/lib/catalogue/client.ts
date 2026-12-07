@@ -1,3 +1,4 @@
+import { ApiError } from '../api/errors.js';
 import { catalogueArt } from '../library/art.js';
 
 export type CatalogueArtist = { mbid: string; name: string; type: string | null; country: string | null };
@@ -101,6 +102,29 @@ export async function readArtist(client: Reader, mbid: string, signal: AbortSign
 export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal) {
 	if (!id(mbid)) throw new TypeError('Invalid album MBID');
 	return parseAlbum(await client.get(`/v1/release-groups/${mbid}`, undefined, signal));
+}
+
+/** A member's own row carries no `available` flag; a mirror fallback sets it. Unknown and non-member ids are one 404. */
+export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	if (!id(mbid)) return null;
+	try {
+		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
+		return row && track({ available: true, ...row });
+	} catch (cause) {
+		if (cause instanceof ApiError && cause.status === 404) return null;
+		throw cause;
+	}
+}
+
+/** Fills `cache` for every id it lacks, a few requests at a time; null marks an id that cannot be resolved. */
+export async function readTracks(client: Reader, ids: readonly string[], signal: AbortSignal, cache = new Map<string, CatalogueTrack | null>()) {
+	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
+	let next = 0;
+	const lane = async () => {
+		for (let mbid = todo[next++]; mbid; mbid = todo[next++]) cache.set(mbid, await readTrack(client, mbid, signal));
+	};
+	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
+	return cache;
 }
 
 /** `size` goes through the same art routes the library uses. */

@@ -13,6 +13,7 @@
 	import { selectedRowRecoveryIds } from './selectedRowRecovery.js';
 	import { memberAlbums } from '#lib/library/member-albums.js';
 	import Icon from '#lib/design/Icon.svelte';
+	import CreatePlaylistDialog, { openCreatePlaylist } from '#lib/library/CreatePlaylistDialog.svelte';
 	import type { CollectionFilter } from '#lib/library/collections.js';
 	import {
 		browserStorage,
@@ -1812,6 +1813,8 @@
 			</button>
 		</header>
 	{:else}<h1>Library</h1>{/if}
+	<div class="new-playlist"><button class="nt-button nt-button--ghost" type="button" onclick={openCreatePlaylist}><Icon name="plus" size={18} /> Create playlist</button></div>
+	<CreatePlaylistDialog />
 	{#if PUBLIC_BROWSER_PLAYBACK}
 		<div class="private-listening">
 			<button class="nt-button nt-button--ghost" class:unavailable={!player.privateListening}
@@ -2488,6 +2491,7 @@
 	.library-page h1:not(.nt-workbench-title) { font-size: clamp(1.8rem, 1.4rem + 2vi, 2.9rem); margin-block: var(--nt-space-4); }
 	.private-listening button { display: block; }
 	.private-listening .unavailable { visibility: hidden; }
+	.new-playlist { margin-block-end: .85rem; }
 	.album-page-heading { display: flex; justify-content: space-between; align-items: end; gap: .75rem; margin-block-end: 1.25rem; }
 	.album-page-heading p { margin: .42rem 0 0; color: var(--nt-fg-muted); font-size: .88rem; }
 	.queue-toggle {
