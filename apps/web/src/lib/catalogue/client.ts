@@ -19,6 +19,7 @@ export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; 
 export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export const isMbid = (value: string) => MBID.test(value);
 const ROW_LIMIT = 500;
 type Json = Record<string, unknown>;
 

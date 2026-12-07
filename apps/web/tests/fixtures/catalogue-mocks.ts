@@ -30,6 +30,16 @@ export const tracks = albums.flatMap((album, a) => [0, 1].map((slot) => {
 	};
 }));
 
+/** An artist with no image and nothing playable: every track needs a Request. */
+export const bareArtist = { mbid: mbid(1, 90), name: 'Quiet Harbor', type: 'Person', country: null };
+const bareAlbums = [['Album', 'Slow Water', 2023], ['Single', 'Pier Lights', 2024]].map(([type, title, year], n) => ({
+	mbid: mbid(2, 90 + n), title, type, year, art_url: `/v1/release-groups/${mbid(2, 90 + n)}/art`
+}));
+const bareTracks = ['Slow Water', 'Pier Lights', 'Salt', 'Fog Signal', 'Low Bell', 'Last Ferry', 'Harbor Hum'].map((title, n) => ({
+	mbid: mbid(4, 90 + n), title, artist_mbid: bareArtist.mbid, artist: bareArtist.name, release_mbid: null, release: null, year: 2023,
+	duration_ms: (150 + n * 11) * 1000, art_url: null, available: false
+}));
+
 const strip = <T extends { image?: string }>({ image: _image, ...row }: T) => row;
 const binding = `${'a'.repeat(42)}A`;
 
@@ -51,6 +61,8 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				tracks: type && type !== 'track' ? [] : tracks.filter((row) => hit(row.title) || hit(row.artist)).map(strip)
 			});
 		}
+		if (parts[3] === bareArtist.mbid && parts[4] === 'image') return json(route, { error: 'not found' }, 404);
+		if (parts[3] === bareArtist.mbid) return json(route, { artist: bareArtist, albums: bareAlbums, top_tracks: bareTracks });
 		if (parts[2] === 'artists' && parts[4] === 'image') return route.fulfill({ path: art(artists.find((row) => row.mbid === parts[3])?.image ?? 'north'), contentType: 'image/webp' });
 		if (parts[2] === 'artists') {
 			const artist = artists.find((row) => row.mbid === parts[3]);
