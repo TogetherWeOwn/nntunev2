@@ -276,11 +276,11 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   `apps/web/tests/pwa-manifest.spec.ts` unit pin is not staging evidence),
   `e2e/tests/served-routes.spec.ts:67` "GET /api/demo/artwork is denied to
   a guest (401)",
-  `e2e/tests/served-routes.spec.ts:108` "GET /onboarding/provider and
+  `e2e/tests/served-routes.spec.ts:83` "GET /onboarding/provider and
   /onboarding/byop resolve to not-found (404)" (user provider setup is
   retired — the legacy redirect entry point and the wizard both resolve to
   the app 404, never a credential form), and
-  `e2e/tests/served-routes.spec.ts:153` "GET /pricing sends a guest to /login".
+  `e2e/tests/served-routes.spec.ts:128` "GET /pricing sends a signed-out visitor to the sign-in page".
   All four probes carry the Access pair only (never an account session) with
   names-only diagnostics, and the paths live in `e2e/helpers/contract.ts`
   (`manifest`, `demoArtwork`, `onboardingProvider`, `pricing`), so a rename
