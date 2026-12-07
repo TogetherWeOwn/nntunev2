@@ -1670,9 +1670,12 @@ Production rechecks the hold and intervening workflow writers after Environment 
    releasing the revert through these same steps.
    `production-feature-arm` dispatches from current main and passes the qualified `sha`: any
    ancestor of the dispatch commit with one green push `ci-ok` and unchanged workflow bytes.
-   `app-migrate`, `api-arm` and `api-disarm` also need the staging admission; `stream-arm`,
-   `stream-disarm`, `mb-deploy`, `mb-disarm`, `music-fixture-scope` and `music-fixture-admit`
-   need only the green `ci-ok`. Every other phase keeps requiring the dispatched main head.
+   `app-migrate`, `api-arm`, `api-disarm`, `stream-arm`, `stream-disarm`, `mb-deploy`,
+   `mb-disarm`, `music-fixture-scope` and `music-fixture-admit` need only that green `ci-ok`;
+   the lane no longer verifies staging admission (owner order 2026-12-07), and the
+   `staging_restoration_run_id` and `staging_release_run_id` inputs are ignored. Staging still
+   runs the release through `deploy.yml`, but no production phase waits on it. Every other
+   phase keeps requiring the dispatched main head.
    Nothing locks main; each phase builds the approved commit.
 3. **Web**: set `PRODUCTION_MIGRATED_SHA` to the same SHA and
    `PRODUCTION_PROMOTE_ADMISSION` to `post-cutover` in the production

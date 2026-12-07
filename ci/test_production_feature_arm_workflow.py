@@ -75,33 +75,25 @@ def deploy_script(prefix="Deploy the API arm state", job="production"):
 
 
 class FeatureArmCredentialScopeTest(unittest.TestCase):
-    def test_release_phases_require_trusted_staging_evidence(self):
-        jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-        self.assertEqual(jobs["preflight"]["outputs"]["verify_staging"],
-                         """${{ contains(fromJSON('["app-migrate","api-arm","api-disarm"]'), inputs.phase) }}""")
-        job = jobs["staging-evidence"]
-        self.assertEqual((job["needs"], job["if"]), ("preflight", "needs.preflight.outputs.verify_staging == 'true'"))
-        self.assertEqual(job["environment"], {"name": "staging", "deployment": False})
-        checkout, verify = job["steps"]
-        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
-        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})
-        self.assertEqual(verify["run"], "python3 -I ci/staging_admission.py verify-release")
-        self.assertEqual(verify["env"].get("DEPLOY_SHA"), "${{ inputs.sha }}")
-        self.assertEqual(verify["env"].get("DEPLOY_MODE"), "promote")
-        self.assertEqual(verify["env"].get("RELEASE_STAGING_HOLD_SHA"), "${{ vars.RELEASE_STAGING_HOLD_SHA }}")
-        self.assertEqual(verify["env"].get("STAGING_RELEASE_RUN_ID"), "${{ inputs.staging_release_run_id }}")
+    def test_release_phases_need_only_preflight_and_secret_scope(self):
+        # Owner order 2026-12-07: no production phase waits on staging evidence; CI-green and workflow-bytes stay in preflight.
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        jobs = workflow["jobs"]
+        self.assertNotIn("staging-evidence", jobs)
+        self.assertNotIn("outputs", jobs["preflight"])
+        self.assertNotIn("staging_admission.py", WORKFLOW.read_text())
         production = jobs["production"]
-        self.assertEqual(production["needs"], ["preflight", "secret-scope", "staging-evidence"])
-        self.assertIn("needs.preflight.result == 'success' && needs.secret-scope.result == 'success'", production["if"])
-        self.assertIn("needs.staging-evidence.result == 'success'", production["if"])
-        trusted_checkout, recheck, candidate_checkout = production["steps"][1:4]
+        self.assertEqual(production["needs"], ["preflight", "secret-scope"])
+        self.assertEqual(production["if"], "!cancelled() && needs.preflight.result == 'success' && needs.secret-scope.result == 'success'")
+        trusted_checkout, candidate_checkout = production["steps"][1:3]
         self.assertEqual(trusted_checkout["with"]["ref"], "${{ github.sha }}")
-        self.assertEqual(recheck["run"], "python3 -I ci/staging_admission.py recheck-release-writers")
         self.assertIn('git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"', candidate_checkout["run"])
         self.assertIn('git switch --detach "$DEPLOY_SHA"', candidate_checkout["run"])
         self.assertEqual(jobs["recover"]["steps"][1], candidate_checkout)
-        self.assertIn("needs.preflight.outputs.verify_staging == 'false' && needs.staging-evidence.result == 'skipped'",
-                      production["if"])
+        preflight = next(s for s in jobs["preflight"]["steps"] if s.get("name", "").startswith("Require an exact protected main"))["run"]
+        self.assertIn("git merge-base --is-ancestor", preflight)
+        self.assertIn("-- .github/workflows/production-feature-arm.yml", preflight)
+        self.assertIn("ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA", preflight)
 
     def test_mb_verify_builds_the_approved_commit_not_the_main_head(self):
         # A held ancestor runs the MB phases, so the checkout must be the approved commit rather than main's head.
