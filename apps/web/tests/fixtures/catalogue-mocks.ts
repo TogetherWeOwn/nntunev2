@@ -46,7 +46,7 @@ const binding = `${'a'.repeat(42)}A`;
 /** Mocks the catalogue routes, their art and the track-request calls behind the Request button. */
 export async function installCatalogueMocks(page: Page): Promise<void> {
 	const json = (route: import('@playwright/test').Route, body: unknown, status = 200) => route.fulfill({ status, json: body });
-	await page.route((url) => /^\/v1\/(search|artists\/|release-groups\/|releases\/[^/]+\/art|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
+	await page.route((url) => /^\/v1\/(search|artists\/|release-groups\/|releases\/[^/]+\/art|tracks\/|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
 		const parts = pathname.split('/');
@@ -82,6 +82,10 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				album: strip(album),
 				tracks: tracks.filter((row) => row.release_mbid === album.release_mbid).map(({ art_url: _a, release: _r, year: _y, ...row }) => row)
 			});
+		}
+		if (parts[2] === 'tracks') {
+			const { available, ...member } = tracks.find((row) => row.mbid === parts[3]) ?? { available: false };
+			return available ? json(route, member) : json(route, { error: 'not found' }, 404);
 		}
 		if (parts[2] === 'releases') return route.fulfill({ path: art(albums.find((row) => row.release_mbid === parts[3])?.image ?? 'north'), contentType: 'image/webp' });
 		if (pathname === '/v1/me/likes/session') return json(route, { session_binding: binding });

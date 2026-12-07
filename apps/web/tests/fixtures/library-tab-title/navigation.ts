@@ -4,3 +4,5 @@ import { onMount } from 'svelte';
 export function afterNavigate(callback: () => void): void {
 	onMount(callback);
 }
+
+export async function goto(): Promise<void> {}

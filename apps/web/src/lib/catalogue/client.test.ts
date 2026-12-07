@@ -1,5 +1,6 @@
+import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
-import { artPath, artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, searchCatalogue } from './client.js';
+import { artPath, artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readTrack, readTracks, searchCatalogue } from './client.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -53,5 +54,36 @@ describe('catalogue client', () => {
 		const get = vi.fn();
 		await expect(readAlbum({ get }, '../x', new AbortController().signal)).rejects.toThrow(TypeError);
 		expect(get).not.toHaveBeenCalled();
+	});
+});
+
+describe('reading tracks by id', () => {
+	const found = (mbid: string) => ({ mbid, title: `T ${mbid[0]}`, release_mbid: A, release: 'R', art_url: `/v1/releases/${A}/art` });
+	it('reads a member row as available and treats a 404 or a bad id as unresolved', async () => {
+		const get = vi.fn(async (path: string) => {
+			if (path.endsWith(C)) throw new ApiError(404, 'not_found', 'x', null, false);
+			return found(path.slice(-36));
+		});
+		expect(await readTrack({ get } as never, A, new AbortController().signal)).toMatchObject({ mbid: A, available: true, art_url: `/v1/releases/${A}/art` });
+		expect(await readTrack({ get } as never, C, new AbortController().signal)).toBeNull();
+		expect(await readTrack({ get } as never, 'nope', new AbortController().signal)).toBeNull();
+		expect(get).toHaveBeenCalledTimes(2);
+	});
+
+	it('caps concurrency, skips cached ids and fetches each id once', async () => {
+		const ids = Array.from({ length: 9 }, (_, n) => `${n}0000000-0000-4000-8000-000000000000`);
+		let live = 0, peak = 0;
+		const get = vi.fn(async (path: string) => {
+			peak = Math.max(peak, ++live);
+			await new Promise((resolve) => setTimeout(resolve));
+			live--;
+			return found(path.slice(-36));
+		});
+		const cache = new Map();
+		await readTracks({ get } as never, [...ids, ...ids], new AbortController().signal, cache);
+		await readTracks({ get } as never, ids, new AbortController().signal, cache);
+		expect(get).toHaveBeenCalledTimes(9);
+		expect(peak).toBe(4);
+		expect(cache.size).toBe(9);
 	});
 });

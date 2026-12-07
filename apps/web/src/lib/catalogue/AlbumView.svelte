@@ -11,7 +11,7 @@
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { artistImagePath, artPath, readAlbum, type AlbumDetail } from './client.js';
-	import { playTracks } from './play.js';
+	import { playTracks, shuffled, span } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import TrackList from './TrackList.svelte';
 
@@ -51,20 +51,7 @@
 		}
 	}
 
-	const span = (ms: number) => {
-		const minutes = Math.max(1, Math.round(ms / 60000));
-		return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
-	};
 	const titleSize = (title: string) => (title.length > 40 ? 'long' : title.length > 20 ? 'medium' : 'short');
-
-	function shuffled<T>(rows: readonly T[]) {
-		const order = [...rows];
-		for (let i = order.length - 1; i > 0; i--) {
-			const j = Math.floor(Math.random() * (i + 1));
-			[order[i], order[j]] = [order[j]!, order[i]!];
-		}
-		return order;
-	}
 </script>
 
 <svelte:head>
