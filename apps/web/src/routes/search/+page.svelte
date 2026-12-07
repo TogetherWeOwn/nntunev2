@@ -3,134 +3,231 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
-	import {
-		browserStorage,
-		invalidateLibraryCache,
-		libraryItemKey,
-		type LibraryItem
-	} from '#lib/library/cache.js';
-	import { filterLibraryItems } from '#lib/library/filter.js';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { onDestroy, onMount } from 'svelte';
+	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { observeAccountSession } from '#lib/auth-fence.js';
+	import { artistImagePath, artPath, searchCatalogue, type CatalogueTrack, type SearchResults } from '#lib/catalogue/client.js';
+	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import { playTracks } from '#lib/catalogue/play.js';
+	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
+	import Shelf from '#lib/catalogue/Shelf.svelte';
+	import { browserStorage, invalidateLibraryCache } from '#lib/library/cache.js';
+	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
-	import { displayArtist, displayTitle } from '#lib/library/order.js';
+	import { loadRecentFinds, recordRecentFind, saveRecentFinds } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
+	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
-	// Search filters only the visitor's own library rows: the same
-	// title/artist matching as the library find field, over the same
-	// refresh state machine (loading, sign-in, error, unavailable).
-	let items = $state<LibraryItem[]>([]);
-	let loading = $state(true);
-	let loadError = $state<string | null>(null);
-	let libraryUnavailable = $state(false);
+	const tabs: { id: Tab; label: string; api?: 'track' | 'artist' | 'album' }[] = [
+		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
+		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }
+	];
+	const QUERY_MIN = 2, QUERY_MAX = 100, DEBOUNCE_MS = 250;
+
+	const player = getAppPlayer();
+	const local = browserStorage('local');
+	let session = $state.raw<ReturnType<typeof browserStorage>>(null);
+	let recents = $state<readonly string[]>([]);
 	let requiresSignIn = $state(false);
+	let browse = $state.raw<{ albums: Collection[]; artists: Collection[] } | 'error'>();
 
 	const refresher = createLibraryRefresher({
 		sessionStorage: () => browserStorage('session'),
 		invalidateLibraryCache,
-		onStateChange: (state) => {
-			items = state.items;
-			loading = state.loading;
-			loadError = state.loadError;
-			libraryUnavailable = state.libraryUnavailable;
+		onStateChange: (state, update) => {
 			requiresSignIn = state.requiresSignIn;
+			if (update.authBoundary) {
+				session = null;
+				recents = [];
+				browse = undefined;
+			}
+			void update.runIfCurrent?.(() => {
+				session = update.storageScope ?? null;
+				recents = loadRecentFinds(session, local);
+			});
 		}
 	});
-
 	onMount(() => mountLibraryRefresher(refresher));
 
-	// The applied query lives in the URL (`?q=`) so the top-bar search and
-	// this page share one destination. The draft is the field's text; submit
-	// applies it by navigating. An external navigation (the top bar) syncs
-	// the draft — typing never touches the URL, so it never clobbers input.
 	const applied = $derived(page.url.searchParams.get('q') ?? '');
+	const tab = $derived(tabs.find(({ id }) => id === page.url.searchParams.get('type')) ?? tabs[0]);
+	const query = $derived(applied.trim().slice(0, QUERY_MAX));
+	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
+
 	let draft = $state('');
+	let committed = '';
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		if (applied === committed || timer) return;
+		draft = committed = applied;
+	});
+	function commit(push: boolean) {
+		clearTimeout(timer);
+		timer = undefined;
+		const next = draft.trim();
+		if (next === query) return;
+		committed = draft;
+		void goto(next ? tabHref(tab.id, next) : '/search', { replace: !push, reset: false });
+	}
+	const typing = () => { clearTimeout(timer); timer = setTimeout(() => commit(false), DEBOUNCE_MS); };
+	onDestroy(() => clearTimeout(timer));
+
+	let shown = $state.raw<{ tab: Tab; results: SearchResults }>();
+	let phase = $state<'idle' | 'loading' | 'error' | 'sign-in'>('idle');
+	let reference = $state<string>();
+	let attempt = $state(0);
+	const account = observeAccountSession(() => { shown = browse = undefined; });
+	onDestroy(account.dispose);
+
+	async function read<T>(signal: AbortSignal, run: (client: ApiClient) => Promise<T>): Promise<T | undefined> {
+		const owner = await account.capture();
+		if (!owner || signal.aborted) return;
+		const value = await run(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }));
+		return signal.aborted ? undefined : value;
+	}
 
 	$effect(() => {
-		draft = applied;
+		const [q, active] = [query, tab];
+		void attempt;
+		if (q.length < QUERY_MIN) return void (phase = 'idle');
+		const controller = new AbortController();
+		const { signal } = controller;
+		phase = 'loading';
+		reference = undefined;
+		read(signal, (client) => searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10)).then((results) => {
+			if (signal.aborted) return;
+			if (!results) return void (phase = 'sign-in');
+			shown = { tab: active.id, results };
+			phase = 'idle';
+			const next = recordRecentFind(recents, q);
+			if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
+		}, (cause: unknown) => {
+			if (signal.aborted) return;
+			phase = cause instanceof ApiError && cause.status === 401 ? 'sign-in' : 'error';
+			reference = cause instanceof ApiError ? cause.requestId : undefined;
+		});
+		return () => controller.abort();
 	});
 
-	const trimmed = $derived(applied.trim());
-	const results = $derived(filterLibraryItems(items, trimmed));
-	const statusMessage = $derived.by(() => {
-		if (loading) return 'Loading your library…';
-		if (requiresSignIn || loadError || libraryUnavailable || trimmed.length === 0) return '';
-		const count = results.length;
-		if (count === 0) return `No results for “${trimmed}”.`;
-		return `${count} ${count === 1 ? 'result' : 'results'} for “${trimmed}”.`;
+	$effect(() => {
+		if (query || !session || browse) return;
+		const controller = new AbortController();
+		const { signal } = controller;
+		read(signal, (client) => loadCollections(client, 'all')).then((rows) => {
+			if (rows) browse = { albums: rows.filter((row) => row.kind === 'Album'), artists: rows.filter((row) => row.kind === 'Artist') };
+		}, () => { if (!signal.aborted) browse = 'error'; });
+		return () => controller.abort();
 	});
 
-	function onSubmit(event: SubmitEvent): void {
-		event.preventDefault();
-		const query = draft.trim();
-		goto(query ? `/search?q=${encodeURIComponent(query)}` : '/search');
-	}
+	const view = $derived(shown?.tab === tab.id ? shown.results : undefined);
+	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
+	const status = $derived(
+		query.length === 0 ? '' : query.length < QUERY_MIN ? 'Keep typing: search needs at least 2 characters.'
+			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
+	);
+	const playingId = $derived(player.selection.track?.id ?? null);
+	const play = (tracks: readonly CatalogueTrack[], index: number) => void playTracks(player, tracks, index);
+	const libraryEmpty = $derived(browse && browse !== 'error' && !browse.albums.length && !browse.artists.length);
 </script>
 
 <svelte:head>
-	<title>Search — NNTune</title>
+	<title>{query ? `${query} — Search — NNTune` : 'Search — NNTune'}</title>
 </svelte:head>
 
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
+<main class="nt-workbench-page nt-signed-page search" id="main-content">
 	<h1 class="nt-workbench-title">Search</h1>
 
-	<form class="search-form" role="search" aria-labelledby="library-search-label" onsubmit={onSubmit}>
-		<label id="library-search-label" for="search-field">Search your library</label>
-		<input
-			id="search-field"
-			name="q"
-			type="search"
-			autocomplete="off"
-			bind:value={draft}
-		/>
-		<button class="nt-button" type="submit"><Icon name="search" size={18} />Search</button>
+	<form role="search" aria-label="Search the catalogue" onsubmit={(event) => { event.preventDefault(); commit(true); }}>
+		<Icon name="search" size={20} />
+		<input name="q" type="search" aria-label="Search songs, artists and albums" placeholder="What do you want to play?" maxlength={QUERY_MAX}
+			autocomplete="off" bind:value={draft} oninput={typing} />
 	</form>
 
-	<p role="status" aria-atomic="true" class:nt-visually-hidden={!statusMessage}
-		class:nt-signed-empty={!loading && !!statusMessage && results.length === 0}>{statusMessage}</p>
-	{#if !loading}
-		{#if requiresSignIn}
-			<p>
-				Sign in to search your library. <a href="/login">Sign in</a>
-			</p>
-		{:else if loadError}
-			<div role="alert">
-				<p>Could not load your library: {loadError}</p>
-				<button type="button" onclick={() => refresher.refresh()}>Retry</button>
+	<p role="status" aria-atomic="true" class="nt-visually-hidden">{status}</p>
+
+	{#if query}
+		<nav class="chips" aria-label="Result type">
+			{#each tabs as { id, label } (id)}
+				<a href={tabHref(id)} aria-current={id === tab.id ? 'page' : undefined}>{label}</a>
+			{/each}
+		</nav>
+	{/if}
+
+	{#if phase === 'sign-in' || requiresSignIn}
+		<p>Sign in to search the catalogue. <a href="/login">Sign in</a></p>
+	{:else if phase === 'error'}
+		<div role="alert" class="notice">
+			<p>Search isn’t available right now.{#if reference} <ErrorReference {reference} />{/if}</p>
+			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
+		</div>
+	{:else if view && query.length >= QUERY_MIN}
+		<div class="results" aria-busy={phase === 'loading'}>
+			{#if total}
+				<SearchResultsView results={view} tab={tab.id} {tabHref} {playingId} onplay={play} />
+			{:else}
+				<div class="notice empty">
+					<p><strong>No {tab.id === 'all' ? 'results' : tab.label.toLowerCase()} for “{query}”</strong></p>
+					<p>Check the spelling or try fewer or different words.</p>
+				</div>
+			{/if}
+		</div>
+	{:else if !query}
+		{#if recents.length}
+			<div class="recents" role="group" aria-labelledby="recent-searches">
+				<header>
+					<h2 id="recent-searches">Recent searches</h2>
+					<button type="button" onclick={() => saveRecentFinds(session, local, (recents = []))}>Clear</button>
+				</header>
+				<ul role="list">
+					{#each recents as recent (recent)}<li><a href={tabHref('all', recent)}><Icon name="search" size={16} />{recent}</a></li>{/each}
+				</ul>
 			</div>
-		{:else if libraryUnavailable}
-			<p class="nt-signed-empty">Your library is not available yet.</p>
-		{:else if trimmed.length === 0}
-			<p class="nt-signed-empty">Type above to search your library by title or artist.</p>
-		{:else if results.length > 0}
-			<ul class="nt-signed-list" role="list">
-				{#each results as item (libraryItemKey(item))}
-					<li><strong>{displayTitle(item)}</strong>{displayArtist(item) ? ` — ${displayArtist(item)}` : ''}</li>
-				{/each}
-			</ul>
+		{/if}
+		{#if browse && browse !== 'error'}
+			{#if browse.albums.length}
+				<Shelf title="Albums in your library" href="/library">
+					{#each browse.albums.slice(0, 12) as album (album.id)}
+						<MediaCard title={album.title} lines={[album.creator]} art={artPath(album.artPath, 250)}
+							href={`/library?${new URLSearchParams({ album: album.title })}`} />
+					{/each}
+				</Shelf>
+			{/if}
+			{#if browse.artists.length}
+				<Shelf title="Artists in your library">
+					{#each browse.artists.slice(0, 12) as artist (artist.id)}
+						<MediaCard title={artist.title} lines={['Artist']} art={artistImagePath(artist.id, 250)} href={`/artist/${artist.id}`} round />
+					{/each}
+				</Shelf>
+			{/if}
+		{/if}
+		{#if libraryEmpty}
+			<p class="nt-signed-empty">Nothing in your library yet. Search above for something to play, or <a href="/requests">request music</a>.</p>
 		{/if}
 	{/if}
 </main>
 
 <style>
-	.search-form {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		gap: var(--nt-space-2);
-		max-inline-size: 32rem;
-	}
-	.search-form label {
-		grid-column: 1 / -1;
-		font-weight: var(--nt-weight-strong);
-	}
-	.nt-visually-hidden {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		margin: -1px;
-		padding: 0;
-		overflow: hidden;
-		clip-path: inset(50%);
-		white-space: nowrap;
-		border: 0;
-	}
+	.search { display: grid; gap: var(--nt-space-px-24); align-content: start; }
+	.search > :global(*) { margin-block: 0; }
+	form { display: flex; align-items: center; gap: var(--nt-space-px-12); max-inline-size: 30rem; padding-inline: var(--nt-space-px-16); border: 1px solid transparent; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg-muted); }
+	form:hover { background: var(--nt-surface-tint-hover); }
+	form:focus-within { border-color: var(--nt-fg); }
+	.search form input { flex: 1; min-inline-size: 0; min-block-size: var(--nt-control); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--nt-fg); font: inherit; outline: none; }
+	.chips { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+	.chips a { display: inline-grid; align-items: center; min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); font-size: var(--nt-text-sm); text-decoration: none; }
+	.chips a:hover { background: var(--nt-surface-tint-hover); }
+	.chips a[aria-current] { background: var(--nt-fg); color: var(--nt-bg); }
+	.results { display: grid; gap: var(--nt-space-px-32); }
+	.results[aria-busy='true'] { opacity: 0.6; }
+	.empty { padding-block: var(--nt-space-px-32); text-align: center; }
+	.empty strong { font-size: var(--nt-text-xl); }
+	.empty p:last-child { color: var(--nt-fg-muted); }
+	.recents header { display: flex; align-items: baseline; justify-content: space-between; }
+	.recents h2 { margin: 0; font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-strong); }
+	.recents button { padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
+	.recents ul { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); margin: var(--nt-space-px-8) 0 0; padding: 0; list-style: none; }
+	.recents a { display: inline-flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); text-decoration: none; }
+	.recents a:hover { background: var(--nt-surface-tint-hover); }
 </style>

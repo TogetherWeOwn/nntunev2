@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 
@@ -55,6 +56,7 @@ async function mockApi(page: Page, route: string) {
 	await page.route('**/api/library', (r) =>
 		r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(library) })
 	);
+	if (route === '/search') await installCatalogueMocks(page);
 }
 
 async function expectNoSeriousOrCriticalViolations(page: Page, route: string) {
@@ -86,7 +88,7 @@ async function visit(page: Page, route: string) {
 	await mockApi(page, route);
 	// Search renders results only for an applied query; drive the populated
 	// state through the URL the top-bar search and the page share (?q=).
-	const url = route === '/search' ? '/search?q=mango' : route;
+	const url = route === '/search' ? '/search?q=Fjord' : route;
 	if (route === '/library/liked') {
 		// Liked projects stored favorites onto the library rows; seed a
 		// fixed auth context so the remove controls render populated.
