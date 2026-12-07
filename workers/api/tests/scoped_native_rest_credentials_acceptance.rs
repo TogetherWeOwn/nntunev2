@@ -21,7 +21,7 @@
 //! - Scope vocabulary: `pub const SCOPE_LIBRARY_READ: &str = "library:read";`
 //!   `SCOPE_PLAYLISTS_WRITE = "playlists:write"`, `SCOPE_PLAYS_WRITE =
 //!   "plays:write"`, `SCOPE_STREAM_READ = "stream:read"`, `SCOPE_INGEST_SUBMIT
-//!   = "ingest:submit"`, plus `pub const ALL_SCOPES: [&str; 5]` in that
+//!   = "ingest:submit"`, plus `pub const ALL_SCOPES: [&str; 6]` in that
 //!   order. `pub enum Scope { LibraryRead, PlaylistsWrite, PlaysWrite,
 //!   StreamRead, IngestSubmit }` (`Debug + Clone + Copy + PartialEq + Eq +
 //!   Hash`) with `as_str() -> &'static str` and `parse(&str) ->
@@ -176,7 +176,8 @@ fn scope_vocabulary_parses_and_round_trips() {
             "playlists:write",
             "plays:write",
             "stream:read",
-            "ingest:submit"
+            "ingest:submit",
+            "requests:write"
         ],
         "ADR 0010 vocabulary, in order"
     );
@@ -192,6 +193,7 @@ fn scope_vocabulary_parses_and_round_trips() {
         ("plays:write", Scope::PlaysWrite),
         ("stream:read", Scope::StreamRead),
         ("ingest:submit", Scope::IngestSubmit),
+        ("requests:write", Scope::RequestsWrite),
     ] {
         assert_eq!(Scope::parse(text), Some(scope), "must parse {text}");
         assert_eq!(scope.as_str(), text, "must render back to {text}");
@@ -520,6 +522,7 @@ fn canonical_route(scope: Scope) -> (&'static str, &'static str) {
         Scope::PlaysWrite => ("POST", "/v1/plays"),
         Scope::StreamRead => ("GET", "/v1/stream"),
         Scope::IngestSubmit => ("POST", "/v1/ingest"),
+        Scope::RequestsWrite => ("POST", "/v1/track-requests"),
     }
 }
 
@@ -531,6 +534,7 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
         Scope::PlaysWrite,
         Scope::StreamRead,
         Scope::IngestSubmit,
+        Scope::RequestsWrite,
     ];
     for held in scopes {
         let cred = issued(&[held], 3600, NOW);

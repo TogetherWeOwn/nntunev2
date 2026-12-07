@@ -12,7 +12,9 @@ it on.
 
 ## Switch
 
-The API Worker var `TRACK_REQUESTS_ENABLED` must be exactly `"1"`. Any
+The API Worker var `TRACK_REQUESTS_ENABLED` or `REQUEST_FULFILMENT_ENABLED`
+must be exactly `"1"` (production sets the latter with the fulfilment arm),
+and the `REQUEST_FULFILMENT_OWNER_ID` secret must name the owner. Any
 other value, or no value, leaves every route below answering a normally
 sized request with the plain unknown-path 404 before authentication or any
 database read. A body over the shared body limit is refused before route
@@ -65,10 +67,12 @@ requests for fulfilment at most four times a minute.
 
 ## Routes
 
-Member routes require a cookie session. A presented bearer gets the
-404, and mutations require the exact Origin.
+Member routes require a cookie session, and mutations require the exact
+Origin. A presented bearer gets the 404, except on create and the member
+list, which also take a `requests:write` key
+([service keys](#service-keys)).
 
-Every route, member and admin, read or write, requires the
+Every cookie route, member and admin, read or write, requires the
 `x-nntune-session-binding` header. The page gets it first from
 `GET /v1/me/likes/session`; the summary and both admin reads also return
 it as `session_binding`. A missing binding, or one from a session that was
@@ -116,6 +120,27 @@ Admin writes carry the revision the page last saw. Every status change,
 including the automatic fulfilment sweep, and every plan write bumps the
 revision, so a stale tab gets `409 conflict` instead of undoing a newer
 change.
+
+### Service keys
+
+`POST /v1/track-requests` and `GET /v1/me/track-requests` also answer an
+`ntk_` key with the `requests:write` scope (ADR 0010). They run exactly as
+for a cookie member, as the key's own user: the request counts against that
+user's allowance and adds that user as a supporter of the target, even when
+someone else's request is already open. Asking again is the same
+`already_requested` no-op. A key needs no Origin or session binding, and the
+list's `session_binding` is `null`. Poll a request by its `kind` and `mbid`:
+`status` is `open`, `fulfilled` or `declined`, and `progress` is the member
+stage.
+
+Eligibility is the cookie rule, with one addition. A service account (a
+`service_accounts` row) may file whatever the owner gate or paid mode, with
+no monthly cap: its internal plan carries no request quota. Calls stay
+limited to 20 creates a minute, and the fulfilment queue's source budget
+bounds the work. A key on any other account follows the cookie rules, so
+under the owner gate it gets the 404. Search, release and retry stay
+cookie-only. Mint the key on the service account's session with
+`requests:write`; keys minted before this scope existed lack it.
 
 ### Seed feeder route
 

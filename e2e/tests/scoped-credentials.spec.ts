@@ -40,6 +40,7 @@ const SCOPES = [
   'plays:write',
   'stream:read',
   'ingest:submit',
+  'requests:write',
 ] as const;
 
 type Scope = (typeof SCOPES)[number];
@@ -51,6 +52,7 @@ const CANONICAL_ROUTE: Record<Scope, { method: 'GET' | 'POST'; path: string }> =
   'plays:write': { method: 'POST', path: '/v1/plays' },
   'stream:read': { method: 'GET', path: '/v1/stream' },
   'ingest:submit': { method: 'POST', path: '/v1/ingest' },
+  'requests:write': { method: 'POST', path: '/v1/track-requests' },
 };
 
 /** Routes no bearer credential may ever reach (session-only per ADR 0010). */
@@ -346,6 +348,7 @@ test.describe('credential contract table (offline, no staging)', () => {
       'plays:write',
       'stream:read',
       'ingest:submit',
+      'requests:write',
     ]);
   });
 

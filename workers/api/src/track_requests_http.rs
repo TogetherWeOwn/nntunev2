@@ -3,9 +3,9 @@
 //! Dispatch reaches these handlers only while `Config::track_requests` is
 //! on; off, every path below is the plain unknown-path 404. Member routes
 //! are cookie-session only (a presented bearer is the plain 404, like the
-//! listen-history controls) and are absent from the bearer scope map.
-//! Admin routes reuse `authenticate_admin`, so the admin namespace stays
-//! non-enumerable.
+//! listen-history controls), except create and the member list, which also
+//! take a `requests:write` key. Admin routes reuse `authenticate_admin`, so
+//! the admin namespace stays non-enumerable.
 
 use super::*;
 use crate::track_requests::{
@@ -100,40 +100,52 @@ fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
     admin && config.track_requests_owner.as_deref() == Some(user_id)
 }
 
-/// Session member plus their allowance (`None` = not eligible). Every
-/// route checks the role first, then requires the page's session binding.
+/// The caller's id, their session (`None` for a key) and their allowance
+/// (`None` = not eligible). `bearer` is the user of a key the scope gate
+/// already admitted. Every route checks the role first, then requires the
+/// page's session binding of a cookie caller. A service account files as
+/// itself with no monthly cap: its internal plan carries no request quota.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     mutation: bool,
     expected: Option<&str>,
-) -> Result<(SessionClaims, Option<Allowance>), Response>
+    bearer: Option<&str>,
+) -> Result<(String, Option<SessionClaims>, Option<Allowance>), Response>
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
-    if req.authorization.is_some() {
+    let (user_id, claims) = match bearer {
+        Some(user_id) => (user_id.to_owned(), None),
+        None if req.authorization.is_some() => return Err(not_found()),
+        None => {
+            let (claims, _) = ctx.authenticate(req, mutation).await?;
+            (claims.user_id.clone(), Some(claims))
+        }
+    };
+    let role = ctx.store.user_role(&user_id).await;
+    let admin = crate::admin::is_admin_role(role.map_err(|_| internal())?.as_deref());
+    let service = bearer.is_some()
+        && ctx
+            .store
+            .is_service_account(&user_id)
+            .await
+            .map_err(|_| internal())?;
+    if !service && !owner_matches(ctx.cfg, &user_id, admin) {
         return Err(not_found());
     }
-    let (claims, _) = ctx.authenticate(req, mutation).await?;
-    let role = ctx
-        .store
-        .user_role(&claims.user_id)
-        .await
-        .map_err(|_| internal())?;
-    let admin = crate::admin::is_admin_role(role.as_deref());
-    if !owner_matches(ctx.cfg, &claims.user_id, admin) {
-        return Err(not_found());
+    if let Some(claims) = &claims {
+        require_session_binding(claims, expected)?;
     }
-    require_session_binding(&claims, expected)?;
-    if admin {
-        return Ok((claims, Some(Allowance::Unlimited)));
+    if admin || service {
+        return Ok((user_id, claims, Some(Allowance::Unlimited)));
     }
     let subscription = ctx
         .store
-        .live_subscription(&claims.user_id)
+        .live_subscription(&user_id)
         .await
         .map_err(|_| internal())?;
     let effective = crate::billing::resolve_effective_plan(
@@ -141,14 +153,15 @@ where
         i64::try_from(ctx.now).unwrap_or(i64::MAX),
     );
     if !effective.entitled {
-        return Ok((claims, None));
+        return Ok((user_id, claims, None));
     }
     let features = ctx
         .store
         .track_request_plan_features()
         .await
         .map_err(|_| internal())?;
-    Ok((claims, tr::allowance(false, &effective, &features)))
+    let allowance = tr::allowance(false, &effective, &features);
+    Ok((user_id, claims, allowance))
 }
 
 /// Spent units, the spendable limit (`None`: unlimited) and the window
@@ -183,7 +196,8 @@ async fn eligible_post<S, M, D, N, T>(
     scope: &str,
     per_minute: u64,
     expected: Option<&str>,
-) -> Result<(SessionClaims, Allowance, T), Response>
+    bearer: Option<&str>,
+) -> Result<(String, Allowance, T), Response>
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -191,8 +205,8 @@ where
     N: AsyncDns,
     T: for<'de> Deserialize<'de>,
 {
-    let (claims, allowance) = member(ctx, req, true, expected).await?;
-    let deleting = ctx.store.account_deleting(&claims.user_id).await;
+    let (user_id, _, allowance) = member(ctx, req, true, expected, bearer).await?;
+    let deleting = ctx.store.account_deleting(&user_id).await;
     if deleting.map_err(|_| internal())? {
         return Err(account_deleting_response());
     }
@@ -200,10 +214,10 @@ where
     let body = object_body::<T>(req).ok_or_else(|| validation_failed("invalid request"))?;
     match ctx
         .store
-        .reserve_member_rate_limit(&claims.user_id, scope, per_minute, ctx.now, 60)
+        .reserve_member_rate_limit(&user_id, scope, per_minute, ctx.now, 60)
         .await
     {
-        Ok(Some(true)) => Ok((claims, allowance, body)),
+        Ok(Some(true)) => Ok((user_id, allowance, body)),
         Ok(Some(false)) => Err(throttled(60)),
         Ok(None) => Err(account_deleting_response()),
         Err(_) => Err(internal()),
@@ -281,6 +295,7 @@ pub(super) async fn me<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     expected: Option<&str>,
+    bearer: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -288,16 +303,15 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, allowance) = match member(ctx, req, false, expected).await {
-        Ok(pair) => pair,
+    let (user_id, claims, allowance) = match member(ctx, req, false, expected, bearer).await {
+        Ok(parts) => parts,
         Err(resp) => return resp,
     };
-    sweep_owner(ctx, &claims.user_id).await;
+    sweep_owner(ctx, &user_id).await;
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
-            let (used, limit, resets_at) = match spend_state(ctx, &claims.user_id, allowance).await
-            {
+            let (used, limit, resets_at) = match spend_state(ctx, &user_id, allowance).await {
                 Ok(state) => state,
                 Err(resp) => return resp,
             };
@@ -307,7 +321,7 @@ where
             })
         }
     };
-    let requests = match request_list(ctx, &claims.user_id).await {
+    let requests = match request_list(ctx, &user_id).await {
         Ok(requests) => requests,
         Err(resp) => return resp,
     };
@@ -317,7 +331,7 @@ where
             "eligible": allowance.is_some(),
             "quota": quota,
             "requests": requests,
-            "session_binding": session_binding(&claims),
+            "session_binding": claims.as_ref().map(session_binding),
         }),
     )
 }
@@ -340,6 +354,7 @@ where
         "track_requests.search",
         SEARCHES_PER_MINUTE,
         expected,
+        None,
     )
     .await
     {
@@ -368,12 +383,13 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _, body): (_, _, ReleaseBody) = match eligible_post(
+    let (user_id, _, body): (_, _, ReleaseBody) = match eligible_post(
         ctx,
         req,
         "track_requests.search",
         SEARCHES_PER_MINUTE,
         expected,
+        None,
     )
     .await
     {
@@ -395,11 +411,7 @@ where
             targets.push(target);
         }
     }
-    let states = match ctx
-        .store
-        .track_request_states(&claims.user_id, &targets)
-        .await
-    {
+    let states = match ctx.store.track_request_states(&user_id, &targets).await {
         Ok(states) => states,
         Err(_) => return internal(),
     };
@@ -445,12 +457,14 @@ where
 }
 
 /// `POST /v1/track-requests` — request a recording or release, or join
-/// its open request. Quota is enforced in the store transaction. Requires
-/// the session binding the summary read returned.
+/// its open request. Quota is enforced in the store transaction. A cookie
+/// caller needs the session binding the summary read returned; a
+/// `requests:write` key needs none.
 pub(super) async fn create<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     expected: Option<&str>,
+    bearer: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -458,26 +472,25 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, allowance, body): (_, _, CreateBody) = match eligible_post(
+    let (user_id, allowance, body): (_, _, CreateBody) = match eligible_post(
         ctx,
         req,
         "track_requests.create",
         CREATES_PER_MINUTE,
         expected,
+        bearer,
     )
     .await
     {
         Ok(parts) => parts,
         Err(resp) => return resp,
     };
-    let owner = ctx.cfg.track_requests_owner.as_deref();
-    let allowance =
-        if owner.is_some() && (!ctx.cfg.track_requests_paid || owner == Some(&claims.user_id)) {
-            Allowance::OwnerOnly
-        } else {
-            allowance
-        };
-    queue_request(ctx, &claims.user_id, allowance, &body).await
+    let allowance = if ctx.cfg.track_requests_owner.as_deref() == Some(user_id.as_str()) {
+        Allowance::OwnerOnly
+    } else {
+        allowance
+    };
+    queue_request(ctx, &user_id, allowance, &body).await
 }
 
 /// Resolves the target in the mirror and files `user_id`'s request, or
@@ -660,12 +673,13 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
     if ctx.cfg.track_requests_owner.is_none() {
         return not_found();
     }
-    let (claims, _, body): (_, _, RetryBody) = match eligible_post(
+    let (user_id, _, body): (_, _, RetryBody) = match eligible_post(
         ctx,
         req,
         "track_requests.retry",
         CREATES_PER_MINUTE,
         expected,
+        None,
     )
     .await
     {
@@ -673,7 +687,7 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
         Err(resp) => return resp,
     };
     // Paid members pass the owner gate; retry stays the owner's alone.
-    if ctx.cfg.track_requests_owner.as_deref() != Some(claims.user_id.as_str()) {
+    if ctx.cfg.track_requests_owner.as_deref() != Some(user_id.as_str()) {
         return not_found();
     }
     if !valid_request_id(&body.id) || i64::try_from(body.expected_version).is_err() {
@@ -681,7 +695,7 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
     }
     match ctx
         .store
-        .retry_owner_request(&claims.user_id, &body.id, body.expected_version, ctx.now)
+        .retry_owner_request(&user_id, &body.id, body.expected_version, ctx.now)
         .await
     {
         Ok(true) => json_response(200, serde_json::json!({"state": "queued"})),

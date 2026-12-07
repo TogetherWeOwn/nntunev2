@@ -876,3 +876,56 @@ fn seed_status_lists_the_owner_requests_for_the_key_only() {
     assert!(requests[0].get("revision").is_none());
     assert_eq!(requests[0]["progress"], "queued");
 }
+
+fn key_call(h: &Harness, key: &str, method: &str, path: &str, payload: Option<serde_json::Value>) -> Response {
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        cookie: None,
+        origin: None,
+        authorization: Some(format!("Bearer {key}")),
+        stripe_signature: None,
+        body: payload.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+    };
+    block_on(handle(&h.ctx(), &req))
+}
+
+fn mint_key(h: &Harness, cookie: &str, scope: &str) -> String {
+    let minted = mint_call(h, cookie, json!({"scopes": [scope], "ttl_secs": 3600}));
+    assert_eq!(minted.status, 201, "{}", minted.body);
+    mint_secret(&body(&minted))
+}
+
+#[test]
+fn a_service_key_files_and_reads_requests_as_its_own_account() {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    let owner = seed_admin(&h, "owner", "owner@example.test");
+    seed_user(&h, "bot", "bot@example.test");
+    seed_user(&h, "plain", "plain@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let bot_cookie = magic_login(&h, "bot@example.test");
+    let plain_cookie = magic_login(&h, "plain@example.test");
+    let key = mint_key(&h, &bot_cookie, "requests:write");
+    let plain_key = mint_key(&h, &plain_cookie, "requests:write");
+    let read_key = mint_key(&h, &bot_cookie, "library:read");
+    let ask = json!({"kind": "recording", "mbid": SONG_A});
+
+    assert_eq!(ask_bound(&h, &owner, Some(&binding_of(&h, &owner)), "recording", SONG_A).status, 201);
+    let joined = key_call(&h, &key, "POST", "/v1/track-requests", Some(ask.clone()));
+    assert_eq!((joined.status, body(&joined)["outcome"].clone()), (200, json!("joined")), "{}", joined.body);
+    let again = key_call(&h, &key, "POST", "/v1/track-requests", Some(ask.clone()));
+    assert_eq!((again.status, body(&again)["outcome"].clone()), (200, json!("already_requested")));
+    assert_eq!(h.store.track_supporters.borrow().iter().filter(|s| s.1 == "bot").count(), 1);
+
+    let listed = body(&key_call(&h, &key, "GET", "/v1/me/track-requests", None));
+    assert_eq!(listed["session_binding"], serde_json::Value::Null);
+    assert_eq!(listed["requests"][0]["mbid"], SONG_A);
+    assert_eq!(listed["requests"][0]["progress"], "queued");
+
+    // The scope, the account kind and the owner gate still apply.
+    assert_eq!(key_call(&h, &read_key, "POST", "/v1/track-requests", Some(ask.clone())).status, 403);
+    assert_eq!(key_call(&h, &plain_key, "POST", "/v1/track-requests", Some(ask)).status, 404);
+    assert_eq!(key_call(&h, &key, "POST", "/v1/track-requests/search", Some(json!({"query": "fixture"}))).status, 404);
+}
