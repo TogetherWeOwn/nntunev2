@@ -19,9 +19,14 @@ whatever its size: a release (full album) is 1 and each recording is 1.
 When `REQUEST_FULFILMENT_FULL_ALBUM` makes the queue fetch a whole album
 for one recording, the member still pays only for the recording.
 Supporting someone else's open request for the same target costs that
-member one unit too. Asking again for a request you already support is
-free. The quota resets at the start of each UTC month. A request whose
-fetch failed, or whose match awaits a review no one will give, cannot be
+member one unit too, and each such member is counted as a requester of
+the one pool entry for that target (amended 2026-12-06, owner order: a
+request always uses the requester's allowance, with no duplicate skip).
+Asking again for a request you already support is a no-op: it is not
+charged again or counted twice, because a member is one requester per
+target. A target already in the library cannot be requested (409
+`already available`; the UI shows Play). The quota resets at the start
+of each UTC month. A request whose fetch failed, or whose match awaits a review no one will give, cannot be
 joined: the asker is told the song could not be found and pays nothing.
 The unit is spent when the request is made, so admission later serves it
 even if the member's plan has since lapsed.
@@ -35,13 +40,19 @@ ready.
 counts as `not_found`. No status, error or
 label names the music source.
 
-**Fair share.** The five-minute cron admits open requests into the job
-queue. Each request counts against its first supporter who is not
-scheduled for deletion. Each admission goes to the member with the fewest
-unfinished jobs, and ties go to the oldest waiting request
-(`request_fulfilment::fair_share::pick`). A member alone may use the whole
-budget, but a heavy backlog never delays another member's next request by
-more than the short pipeline below.
+**Admission order.** The five-minute cron admits open requests into the
+job queue (`request_fulfilment::postgres::member_admissions`). Order is
+requester count descending, then oldest `created_at` first. A requester is
+a supporter not scheduled for deletion; a request with none is skipped.
+This replaces the earlier per-member fair share (amended 2026-12-06,
+owner order). Trade-offs, accepted: a light member's single-requester
+request can wait behind older requests from a heavy member (bounded by
+that member's monthly quota) and behind any request that more members have
+asked for; a steady flow of multi-requester requests can delay
+single-requester ones. Each ask costs a unit, so pushing a request ahead
+is paid and bounded. The short pipeline below bounds the backlog behind
+the slots. The cron counts requesters per open request each tick, which is
+cheap while the open pool is small.
 
 **Global budget.** The source key's cap is the budget, read from Worker
 vars, not code:
@@ -59,8 +70,8 @@ the cap at the source is then a variable change and a redeploy.
 
 ## Consequences
 
-- Admission, not the tick order, carries fairness: the tick keeps its
-  priority-then-age order, and the pipeline it sees stays short.
+- Admission, not the tick order, carries demand ordering: the tick keeps
+  its priority-then-age order, and the pipeline it sees stays short.
 - The auto-popular feed keeps its own cap and lower priority.
 - Admin routes, unlimited requests and retry stay with the configured
   owner; other admins get the member's 404. The owner cannot join a

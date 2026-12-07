@@ -103,7 +103,7 @@ pub struct FulfilmentSettings {
     pub max_simultaneous: u32,
     /// Fetch the whole album when a single recording is requested.
     pub fetch_full_album: bool,
-    /// Members' requests may enqueue (fair-share admitted by the cron).
+    /// Members' requests may enqueue (admitted by the cron, most requesters first).
     pub paid_member_requests: bool,
     pub max_attempts: u32,
 }
