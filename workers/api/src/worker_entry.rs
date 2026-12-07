@@ -1858,6 +1858,7 @@ impl PgStore {
 
     /// Prepare an exact-target fold and commit it through the owned transaction.
     /// The callback must exhaust the paid invoice list and each line list.
+    /// Before enabling, apply `.in_mode(cfg.stripe_livemode)` to the loaded input.
     #[allow(dead_code)] // Off-route until the release caller is enabled.
     async fn reconcile_owned_subscription(
         &self,
@@ -1888,6 +1889,8 @@ impl PgStore {
         Ok(outcome)
     }
 
+    // Before enabling, apply `.in_mode(cfg.stripe_livemode)` and compare the
+    // subscription's livemode with the configured mode, not `false`.
     #[allow(dead_code)] // Caller activation is a separate slice.
     async fn reconcile_locked_subscription(
         &self,
