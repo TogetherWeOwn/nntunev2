@@ -757,6 +757,28 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap(),
         CreateOutcome::NotEligible
     );
+    // A service account may present it: it has no cap and no plan.
+    client
+        .batch_execute(
+            "INSERT INTO users (id, email, created_at) VALUES ('tr-service', 'tr-service@example.test', 1); \
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('tr-service', 1);",
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        create_on(
+            &mut client,
+            "tr-service",
+            &song_a,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-svc"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::NotEligible
+    );
     client
         .batch_execute(&format!(
             "UPDATE users SET deleting_at = now() WHERE id = '{ADMIN}'"
