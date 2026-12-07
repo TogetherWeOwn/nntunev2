@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
-const track = { id: 'keys-coral', title: 'Keys Coral', streamUrl: '/api/demo/audio?track=coral' };
+const track = { id: 'keys-coral', title: 'Keys Coral', streamUrl: libraryAudioUrl('keys-coral') };
 const audio = (page: Page) => page.getByTestId('audio-player');
 const help = (page: Page) => page.getByTestId('shortcuts-button');
 const status = (page: Page) => page.getByRole('region', { name: 'Player', exact: true }).getByRole('status');
@@ -9,6 +10,7 @@ const keyPasses = (page: Page, key: string) => page.evaluate((key) => document.a
 	new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
 ), key);
 async function openLibrary(page: Page) {
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track] }));
 	await page.goto(`/library?track=${track.id}&t=12`);
 	await expect(page.locator('#library-density')).toBeAttached();

@@ -178,7 +178,7 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         false => Ok(Vec::new()),
     };
     let members = members.map_err(|_| "fulfilment_queue_unavailable")?;
-    // Member mode admits the owner's requests by fair share too.
+    // Member mode admits the owner's requests by demand too.
     let requests = app
         .query_typed(
             "SELECT r.id, r.target_kind, r.target_mbid FROM public.track_requests r

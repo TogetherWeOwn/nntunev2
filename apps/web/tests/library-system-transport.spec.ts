@@ -3,6 +3,7 @@ import { expectedSyntheticBody } from '../../../e2e/helpers/demo-audio.js';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, serveRangedAudio, test as signedInTest } from './helpers/private-music-fixture.js';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 type Probe = {
 	handlers: Record<string, (() => void) | null>;
@@ -15,7 +16,7 @@ declare global {
 
 const coral = {
 	id: 'system-coral', title: 'System Coral', artist: 'Fixture Artist', release: 'Fixture Album',
-	streamUrl: '/api/demo/audio?track=coral'
+	streamUrl: libraryAudioUrl('system-coral')
 };
 
 async function recordSystemControls(page: Page) {
@@ -39,6 +40,7 @@ async function rememberSystemControls(page: Page) {
 }
 
 async function openWithSystemControls(page: Page, items = [coral]) {
+	await mockLibraryAudio(page);
 	await recordSystemControls(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
 	await page.goto(`/library?track=${coral.id}&t=2`);
@@ -54,7 +56,7 @@ const systemAction = (page: Page, action: 'play' | 'pause' | 'nexttrack' | 'prev
 	page.evaluate((key) => window.__librarySystemTransport.handlers[key]!(), action);
 
 test('system Previous and Next navigate the persistent queue without autoplay', async ({ page }) => {
-	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: '/api/demo/audio?track=second-signal' };
+	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: libraryAudioUrl('system-second') };
 	await openWithSystemControls(page, [coral, second]);
 	await page.getByTestId('library-item').and(page.locator(`[data-id="${second.id}"]`)).click();
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
@@ -103,7 +105,7 @@ test('system Previous and Next navigate the persistent queue without autoplay', 
 });
 
 test('system Next resolves a bulk-added source and keeps the live decoder for an unavailable slot', async ({ page }) => {
-	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: '/api/demo/audio?track=second-signal' };
+	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: libraryAudioUrl('system-second') };
 	const unavailable = { ...coral, id: 'system-unavailable', title: 'System Unavailable', streamUrl: '' };
 	await openWithSystemControls(page, [coral, second, unavailable]);
 	await page.getByRole('button', { name: 'Add displayed tracks to queue', exact: true }).click();

@@ -106,6 +106,7 @@ fn remote(id: &str, item: &str, status: &str, invoices: &[(&str, &str)]) -> Remo
 
 fn input(row: Option<LiveRow>) -> ReconcileInput {
     ReconcileInput {
+        livemode: false,
         stripe_customer_id: Some("cus_worker_fault".into()),
         live: row,
         bindings: vec![PriceBinding {

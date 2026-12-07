@@ -3,6 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 	import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { createQueueShare } from '#lib/player/queueShare.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
@@ -10,7 +11,6 @@
 	import { createFavoritesExport } from './favoritesExport.js';
 	import { projectInteractionIds, survivingInteractionIds } from './interactionSelection.js';
 	import { selectedRowRecoveryIds } from './selectedRowRecovery.js';
-	import TrackRows from './TrackRows.svelte';
 	import { memberAlbums } from '#lib/library/member-albums.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import type { CollectionFilter } from '#lib/library/collections.js';
@@ -217,6 +217,17 @@
 				: selectSelectedItems(orderedItems, selectedIds)
 	);
 	const visibleItems = $derived(filterLibraryItems(displayedItems, findQuery, findScope));
+	let loadedTrackRows = $state.raw<typeof TrackRowsComponent>();
+	let trackListFailed = $state(false);
+	$effect(() => {
+		if (!showingTracks || !visibleItems.length || loadedTrackRows) return;
+		trackListFailed = false;
+		let current = true;
+		void import('./TrackRows.svelte').then(({ default: rows }) => {
+			if (current) loadedTrackRows = rows;
+		}, () => { if (current) trackListFailed = true; });
+		return () => { current = false; };
+	});
 	// Visit-local presentation only; SSR and each account start with the flat list.
 	let groupByArtist = $state(false);
 	const artistGroups = $derived(groupByArtist ? groupLibraryItems(visibleItems) : []);
@@ -1766,6 +1777,13 @@
 	});
 </script>
 
+<script module lang="ts">
+	import type TrackRowsComponent from './TrackRows.svelte';
+
+	// Keep rows available to server renders that already have a listing.
+	const serverTrackRows = import.meta.env.SSR ? (await import('./TrackRows.svelte')).default : undefined;
+</script>
+
 <svelte:head>
 	<title>{tabTitle}</title>
 	<meta name="description" content="Your NNTune library, available even when the API is down." />
@@ -1783,14 +1801,15 @@
 			</button>
 		</header>
 	{:else}<h1>Library</h1>{/if}
-	{#if player.privateListening}
-		<button class="nt-button nt-button--ghost" type="button" aria-pressed={player.privateListening.enabled}
-			aria-disabled={player.privateListening.pending}
-			onclick={() => { if (!player.privateListening?.pending) void player.setPrivateListening(!player.privateListening?.enabled); }}>Private listening</button>
-		<p aria-live="polite">{player.privateListening.feedback}</p>
+	{#if PUBLIC_BROWSER_PLAYBACK}
+		<div class="private-listening">
+			<button class="nt-button nt-button--ghost" class:unavailable={!player.privateListening}
+				type="button" disabled={!player.privateListening} aria-pressed={player.privateListening?.enabled}
+				aria-disabled={player.privateListening?.pending}
+				onclick={() => { if (player.privateListening && !player.privateListening.pending) void player.setPrivateListening(!player.privateListening.enabled); }}>Private listening</button>
+			<p aria-live="polite" class:nt-visually-hidden={!player.privateListening?.feedback}>{player.privateListening?.feedback ?? ''}</p>
+		</div>
 	{/if}
-	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
-
 	{#if !memberAlbumView}<div class="nt-library-toolbar">
 		<div class="nt-library-density">
 			<label for="library-density">Density</label>
@@ -2268,7 +2287,9 @@
 			{:else}
 			<!-- svelte-ignore a11y_no_static_element_interactions: list-scoped shortcuts preserve all native controls and do not add a tab stop. -->
 			<div data-testid="library-list" bind:this={libraryList} onkeydown={libraryListKey}>
-				{#if groupByArtist}
+				{#if trackListFailed && visibleItems.length}
+					<p role="alert">Could not load the track list. Reload to try again.</p>
+				{:else if groupByArtist}
 					{#each artistGroups as group (group.key)}
 						<div class="nt-artist-group">
 							<h2>{group.label}</h2>
@@ -2291,7 +2312,7 @@
 			{#if current || offset === Number(queue.currentIndex >= 0)}<p class="nt-workbench-eyebrow">{current ? 'Now playing' : 'Up next'}</p>{/if}
 			<button class="queue-preview" class:current aria-current={current ? 'true' : undefined}
 				type="button" onclick={() => void playQueuedTrack(track.id)}>
-				<Artwork src={track.artworkUrl ?? libraryArt(items.find(({ id }) => id === track.id) ?? {}, 250)} />
+				<Artwork class="nt-queue-preview-art" src={track.artworkUrl ?? libraryArt(items.find(({ id }) => id === track.id) ?? {}, 250)} />
 				<span class="nt-cover-card-text"><strong>{displayTitle(track)}</strong><small>{track.artist}</small></span>
 			</button>
 		{:else}<p>Queue is empty</p>{/each}
@@ -2380,6 +2401,7 @@
 			{staleAt || (!showingTracks && libraryUnavailable) ? 'Retry' : 'Refresh'}
 		</button>
 	{/if}
+	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
 
 	{#if initialListingSettled}
 		<!-- The listing grows above Usage on first load. Mount Usage at its
@@ -2418,18 +2440,23 @@
 {/if}
 
 {#snippet trackRows(tracks: LibraryItem[])}
-	<TrackRows
-		{tracks} {queuedIds} {selectedIds} {favoriteIds} {likeControls}
-		onrowclick={libraryRowClick}
-		onselectionclick={libraryCheckboxClick}
-		onselectionchange={libraryCheckboxChange}
-		ontrackdragstart={startLibraryTrackDrag}
-		ontrackdragend={() => { draggedLibraryItem = null; }}
-		ontrackplay={(track) => selectTrack(track.id, track)}
-		ontrackmenu={openTrackMenu}
-		oncopylink={(track) => void copyTrackLink(track.id, track)}
-		ontogglefavorite={toggleFavorite}
-	/>
+	{@const TrackRows = loadedTrackRows ?? serverTrackRows}
+	{#if TrackRows}
+		<TrackRows
+			{tracks} {queuedIds} {selectedIds} {favoriteIds} {likeControls}
+			onrowclick={libraryRowClick}
+			onselectionclick={libraryCheckboxClick}
+			onselectionchange={libraryCheckboxChange}
+			ontrackdragstart={startLibraryTrackDrag}
+			ontrackdragend={() => { draggedLibraryItem = null; }}
+			ontrackplay={(track) => selectTrack(track.id, track)}
+			ontrackmenu={openTrackMenu}
+			oncopylink={(track) => void copyTrackLink(track.id, track)}
+			ontogglefavorite={toggleFavorite}
+		/>
+	{:else if tracks.length}
+		<div class="nt-track-list-placeholder" aria-hidden="true" style:--nt-track-count={tracks.length}></div>
+	{/if}
 {/snippet}
 
 <style>
@@ -2438,10 +2465,12 @@
 	.queue-preview { display: flex; align-items: center; gap: .52rem; inline-size: 100%; padding: .42rem; border: 1px solid transparent; border-radius: .51rem; background: transparent; color: var(--nt-fg); text-align: start; cursor: pointer; }
 	.queue-preview.current { background: var(--nt-accent-tint); border-color: color-mix(in srgb, var(--nt-accent) 25%, var(--nt-border)); }
 	.queue-preview:hover { background: var(--nt-surface-hover); }
-	.queue-preview :global(img) { inline-size: 2rem; aspect-ratio: 1; border-radius: .35rem; }
+	.queue-preview :global(.nt-queue-preview-art) { flex: 0 0 2rem; inline-size: 2rem; block-size: 2rem; object-fit: cover; border-radius: .35rem; }
 	.queue-preview .nt-cover-card-text { min-inline-size: 0; padding: 0; }
 	.library-page { inline-size: 100%; }
 	.library-page h1:not(.nt-workbench-title) { font-size: clamp(1.8rem, 1.4rem + 2vi, 2.9rem); margin-block: var(--nt-space-4); }
+	.private-listening button { display: block; }
+	.private-listening .unavailable { visibility: hidden; }
 	.album-page-heading { display: flex; justify-content: space-between; align-items: end; gap: .75rem; margin-block-end: 1.25rem; }
 	.album-page-heading p { margin: .42rem 0 0; color: var(--nt-fg-muted); font-size: .88rem; }
 	.queue-toggle {
@@ -2497,6 +2526,15 @@
 	}
 	main, :global(.nt-library-queue) {
 		--nt-library-row-padding: 0.25rem;
+	}
+	.library-page { --nt-library-track-content-height: 3rem; }
+	.nt-track-list-placeholder {
+		--nt-track-row-height: calc(var(--nt-library-track-content-height) + 2 * var(--nt-library-row-padding));
+		margin-block: 1em;
+		min-block-size: calc(var(--nt-track-row-height) * var(--nt-track-count));
+		background: repeating-linear-gradient(to bottom, transparent 0 .4rem,
+			var(--nt-bg-raised) .4rem calc(var(--nt-track-row-height) - .4rem),
+			transparent calc(var(--nt-track-row-height) - .4rem) var(--nt-track-row-height));
 	}
 	main[data-density='compact'], :global(.nt-library-queue[data-density='compact']) {
 		--nt-library-row-padding: 0;

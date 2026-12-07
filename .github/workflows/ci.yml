@@ -656,6 +656,8 @@ jobs:
         run: python3 -B .github/scripts/test_paid_invite_acceptance.py -v
       - name: Rehearse paid invite clock readback on disposable loopback
         run: python3 -B .github/scripts/test_paid_invite_clock.py -v
+      - name: Check the Stripe portal and webhook verifier
+        run: python3 -B .github/scripts/test_stripe_portal_webhook_verify.py -v
       - name: Install Rust stable
         run: |
           rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy --target wasm32-unknown-unknown
@@ -1015,6 +1017,7 @@ jobs:
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
@@ -1023,11 +1026,12 @@ jobs:
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
           inventory="$(cargo test "${args[@]}" -- --list)"
           for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio \
-            concurrent_spends_serialize_on_user_and_target_locks; do
+            concurrent_spends_serialize_on_user_and_target_locks \
+            quota_follows_billing_period_refunds_declines_and_serializes; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
           grep -F 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"

@@ -44,6 +44,7 @@ test('cold-load probe records gzip and real browser vitals', async ({ page }) =>
   });
   const gzip = (body: string) => gzipSync(body, { level: 9 }).byteLength;
   expect(sample).toMatchObject({ pageGzip: gzip(html) + gzip(script) + gzip(plans) + gzip(media), jsGzip: gzip(script) });
+  expect(sample.byType).toMatchObject({ document: gzip(html), script: gzip(script) });
   expect(sample.LCP).toBeGreaterThan(0);
   expect(sample.INP).toBeGreaterThanOrEqual(32);
   expect(sample.CLS).toBe(0);

@@ -9,6 +9,26 @@ use crate::{
     worker_entry::{playback_privacy_mark, query_playback_lease_row},
 };
 
+/// Stream's receipt, asserting that the lease route gives the same answer.
+async fn stream_receipt(
+    service: &PrivatePlayback<'_>,
+    reader: &Client,
+    grant: &str,
+    scope: BrowserScope<'_>,
+    now: impl Fn() -> SystemTime + Copy,
+) -> Option<PrivateReceipt> {
+    let receipt = service
+        .load_for_stream(reader, grant, scope, now, false, false)
+        .await
+        .unwrap();
+    let live = service
+        .stream_lease_live(reader, grant, scope, now, false, false)
+        .await
+        .unwrap();
+    assert_eq!(live, receipt.is_some());
+    receipt
+}
+
 pub(super) async fn receipt_retries(
     reader: &mut Client,
     writer: &Client,
@@ -103,19 +123,15 @@ pub(super) async fn receipt_retries(
     let original = browser.relay();
     assert_eq!(mark_count().await, before + 1);
     let grant = original.grant.token.as_str();
-    let receipt = service
-        .load_for_stream(reader, grant, scope, SystemTime::now, false, false)
+    let receipt = stream_receipt(service, reader, grant, scope, SystemTime::now)
         .await
-        .unwrap()
         .unwrap();
     let cutoff = original.lease.expires_at;
     assert_eq!(cutoff, original.lease.continuation_deadline);
     let after_native_ttl = started + Duration::from_secs(crate::playback::LEASE_TTL_SECS + 1);
     assert!(UNIX_EPOCH + Duration::from_secs(cutoff) > after_native_ttl);
-    let retained = service
-        .load_for_stream(reader, grant, scope, || after_native_ttl, false, false)
+    let retained = stream_receipt(service, reader, grant, scope, || after_native_ttl)
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(retained.relay().lease, original.lease);
     let root = crate::storage_digest_read::custody::PlaybackRoot {
@@ -136,11 +152,11 @@ pub(super) async fn receipt_retries(
     assert!(!snapshot.page_hashes.is_empty());
     assert!(snapshot.usable_until_unix <= cutoff);
     let wrong_grant = format!("{grant}x");
-    assert!(service
-        .load_for_stream(reader, &wrong_grant, scope, SystemTime::now, false, false)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        stream_receipt(service, reader, &wrong_grant, scope, SystemTime::now)
+            .await
+            .is_none()
+    );
     let replay = open(reader, claims, &input, scope).await.unwrap();
     assert_eq!(replay.relay().lease, original.lease);
     assert!(replay.relay().grant.token == original.grant.token);
@@ -248,10 +264,8 @@ pub(super) async fn receipt_retries(
             "{state}"
         );
         assert!(
-            service
-                .load_for_stream(reader, grant, scope, || started, false, false)
+            stream_receipt(service, reader, grant, scope, || started)
                 .await
-                .unwrap()
                 .is_none(),
             "{state}"
         );
@@ -271,10 +285,8 @@ pub(super) async fn receipt_retries(
     assert_eq!(renewed.lease.epoch, original.lease.epoch + 1);
     assert!(renewed.grant.exp_unix > cutoff);
     assert!(renewed.grant.exp_unix <= claims.expires_at);
-    assert!(service
-        .load_for_stream(reader, grant, scope, || started, false, false)
+    assert!(stream_receipt(service, reader, grant, scope, || started)
         .await
-        .unwrap()
         .is_none());
     let replayed = service
         .open_browser(reader, claims, &input, scope, || expiry)
@@ -288,10 +300,8 @@ pub(super) async fn receipt_retries(
         .unwrap()
         .unwrap();
     assert_eq!(loaded.relay().lease, renewed.lease);
-    let streamed = service
-        .load_for_stream(reader, &renewed.grant.token, scope, || expiry, false, false)
+    let streamed = stream_receipt(service, reader, &renewed.grant.token, scope, || expiry)
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(streamed.relay().lease, renewed.lease);
     let expired_again = UNIX_EPOCH + Duration::from_secs(renewed.lease.expires_at);

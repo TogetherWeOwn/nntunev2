@@ -1,48 +1,30 @@
 <script lang="ts">
-	import type { ComponentProps, Snippet } from 'svelte';
+	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import Artwork from './Artwork.svelte';
 	import FormatBadge, { sourceIsFlac } from './FormatBadge.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
-	import NativeAudio from './NativeAudio.svelte';
+	import { getAppPlayer } from './appPlayerContext.js';
 	import PlayerSeek from './PlayerSeek.svelte';
 	import PlayerTransport from './PlayerTransport.svelte';
 	import type { PlaybackStatus } from './mediaController.js';
-	import type { QueueState, Track } from './queue.js';
-	import type { JumpDirection } from './relativeJump.js';
 
 	let {
-		currentTrack, mediaRevision, streamUrl, attachNativeAudio,
-		playbackStatus, playCurrent, pauseCurrent, retryCurrent,
-		seekState, seek,
-		restartCanSeek, restartStatus, restartStatusVersion, restartCurrentTrack,
-		favoriteAction, sticky = false, expanded = false, openNowPlaying, queue, previous, next, playQueued,
-		jumpStatus, jumpStatusVersion, jumpRelative, volumeControls
-	}: ComponentProps<typeof NativeAudio> & {
+		decoder, favoriteAction, sticky = false, expanded = false, openNowPlaying, volumeControls
+	}: {
+		decoder: Snippet;
 		volumeControls: Snippet<['controls' | 'status']>;
-		currentTrack: Track | null;
-		queue: QueueState;
-		previous: () => void;
-		next: () => void;
-		playQueued: (id: string) => void;
 		openNowPlaying?: (event: MouseEvent) => void;
-		seekState: ComponentProps<typeof PlayerSeek>['state'];
-		seek: ComponentProps<typeof PlayerSeek>['seek'];
-		playbackStatus: PlaybackStatus;
-		playCurrent: () => Promise<void>;
-		pauseCurrent: () => void;
-		retryCurrent: () => Promise<void>;
-		restartCanSeek: boolean;
-		restartStatus: string;
-		restartStatusVersion: number;
-		restartCurrentTrack: () => void;
-		jumpStatus: string;
-		jumpStatusVersion: number;
-		jumpRelative: (direction: JumpDirection) => void;
 		favoriteAction?: Snippet<[statusOnly: boolean]>;
 		sticky?: boolean;
 		expanded?: boolean;
 	} = $props();
+	const player = getAppPlayer();
+	const { queue, media, playQueued } = player;
+	const { absoluteSeek: seekState, seek, seekFeedback, restart: restartCurrentTrack, jump: jumpRelative } = media;
+	const { track: currentTrack, streamUrl } = $derived(player.selection);
+	const playbackStatus = $derived(player.transportStatus);
+	const { restartCanSeek, restartStatus, restartStatusVersion, jumpStatus, jumpStatusVersion } = $derived($seekFeedback);
 	let drawer = $state<HTMLDialogElement>();
 	let queueOpen = $state(false);
 	let queueTrigger = $state<HTMLButtonElement>();
@@ -116,9 +98,8 @@
 		{/if}
 		{#if !expanded}
 			<div class="nt-player-primary">
-				<PlayerTransport {playbackStatus} {playCurrent} {pauseCurrent} {retryCurrent} compact={sticky}
-					{previous} {next} hasNext={queue.currentIndex < queue.tracks.length - 1} />
-				{#key seekState.attachment}<PlayerSeek state={seekState} {seek} compact={sticky} />{/key}
+				<PlayerTransport compact={sticky} />
+				{#key $seekState.attachment}<PlayerSeek state={$seekState} {seek} compact={sticky} />{/key}
 			</div>
 		{/if}
 		<div class="nt-player-actions">
@@ -157,7 +138,7 @@
 		</div>
 	</div>
 	<div class="nt-player-extras">
-		{#if streamUrl}<NativeAudio {mediaRevision} {streamUrl} {attachNativeAudio} />{/if}
+		{@render decoder()}
 		<button class="nt-button nt-button--ghost nt-library-restart" type="button"
 			data-testid="library-restart" disabled={!restartCanSeek}
 			aria-describedby={restartCanSeek ? undefined : 'library-restart-hint'} onclick={restartCurrentTrack}>
@@ -166,10 +147,10 @@
 		{#if !expanded}{@render favoriteAction?.(false)}{/if}
 		{@render favoriteAction?.(true)}
 	</div>
-	{#key seekState.attachment}
+	{#key $seekState.attachment}
 		<p class="nt-seek-feedback" aria-live="polite" aria-atomic="true">
-			{#if seekState.seeking}<span aria-hidden="true">Seeking… </span>{/if}
-			{#key seekState.feedbackVersion}{#if seekState.feedback}<span>{seekState.feedback}</span>{/if}{/key}
+			{#if $seekState.seeking}<span aria-hidden="true">Seeking… </span>{/if}
+			{#key $seekState.feedbackVersion}{#if $seekState.feedback}<span>{$seekState.feedback}</span>{/if}{/key}
 		</p>
 	{/key}
 	{@render statusLines()}
@@ -187,9 +168,9 @@
 			</form>
 		</header>
 		<ol hidden={!queueOpen}>
-			{#each queueOpen ? queue.tracks : [] as track, index (track.id)}
+			{#each queueOpen ? $queue.tracks : [] as track, index (track.id)}
 				<li>
-					<button class="nt-button nt-button--ghost" type="button" aria-current={index === queue.currentIndex ? 'true' : undefined}
+					<button class="nt-button nt-button--ghost" type="button" aria-current={index === $queue.currentIndex ? 'true' : undefined}
 						onclick={() => playQueued(track.id)}>
 						<strong>{displayTitle(track)}</strong>
 						{#if displayArtist(track)}<small>{displayArtist(track)}</small>{/if}

@@ -5,15 +5,26 @@ pub(crate) const LAYOUT: &str = "
         WHERE n.nspname = 'mb_pruned' AND c.relname = 'mb_cutover_active' AND c.relkind = 'r'
     )";
 
-pub(crate) const LIBRARY_RECORDINGS: &str = "
-    SELECT mbid::text AS recording_mbid, title AS recording_title, duration_ms
-    FROM mb_pruned.mb_recording_lookup($1::uuid[])";
-
-pub(crate) const LIBRARY_TRACKS: &str = "
-    SELECT r.release_mbid::text, t.recording_mbid::text, t.medium_no, t.track_no
+pub(crate) const LIBRARY_ENRICHMENT: &str = "
+    WITH releases AS (
+        SELECT r.mbid::text AS release_mbid, r.title AS release_title,
+               r.artist_mbid::text AS artist_mbid, a.name AS artist_name
+        FROM mb_pruned.mb_release_lookup($1::uuid[]) r
+        LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true)
+    SELECT 'recording' AS kind, mbid::text AS recording_mbid,
+           title AS recording_title, duration_ms, NULL::text AS release_mbid,
+           NULL::smallint AS medium_no, NULL::smallint AS track_no,
+           NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name
+    FROM mb_pruned.mb_recording_lookup($2::uuid[])
+    UNION ALL
+    SELECT 'track', t.recording_mbid::text, NULL, NULL, r.release_mbid::text,
+           t.medium_no, t.track_no, NULL, NULL, NULL
     FROM unnest($1::uuid[]) AS r(release_mbid)
     CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(r.release_mbid) t
-    WHERE t.recording_mbid = ANY($2::uuid[])";
+    WHERE t.recording_mbid = ANY($2::uuid[])
+    UNION ALL
+    SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,
+           release_title, artist_mbid, artist_name FROM releases";
 
 pub(crate) const LIBRARY_RELEASES: &str = "
     SELECT r.mbid::text AS release_mbid, r.title AS release_title,

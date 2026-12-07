@@ -2,7 +2,7 @@
 
 The [fulfilment queue](request-fulfilment-staging.md) serves the configured admin owner.
 With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
-under the policies below, and the queue admits their requests by fair share
+under the policies below, and the queue admits their requests by demand
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
 
 Members on an entitled paid plan, and the configured admin owner, can request a MusicBrainz

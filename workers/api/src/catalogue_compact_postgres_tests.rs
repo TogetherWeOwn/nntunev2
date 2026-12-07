@@ -47,9 +47,7 @@ async fn compact_statements_answer_from_the_packed_mirror() {
     }
     let cases: Vec<(&str, Vec<Param>, usize)> = vec![
         (LAYOUT, vec![], 1),
-        (LIBRARY_RECORDINGS, vec![ids(&recs)], 1),
-        (LIBRARY_TRACKS, vec![ids(&both), ids(&recs)], 3),
-        (LIBRARY_RELEASES, vec![ids(&both)], 2),
+        (LIBRARY_ENRICHMENT, vec![ids(&both), ids(&recs)], 6),
         (ARTISTS, vec![ids(&both), int8(&ten)], 1),
         (RELEASES, vec![ids(&both), int8(&ten)], 2),
         (RECORDING_DURATION, vec![text(&REC)], 1),

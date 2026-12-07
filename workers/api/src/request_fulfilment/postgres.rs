@@ -129,18 +129,10 @@ pub(crate) async fn retry_owner_request(
     Ok(db(pg.execute_typed(&sql, &params).await)? == 1)
 }
 
-/// The supporter a request is charged to for fair share: its first
-/// supporter not scheduled for deletion. `{}` is the request id column.
-#[cfg(any(
-    all(test, feature = "postgres-tests"),
-    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
-))]
-const FIRST_SUPPORTER: &str = "(SELECT s.user_id FROM track_request_supporters s \
-     JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
-     WHERE s.request_id = {} ORDER BY s.requested_at, s.user_id LIMIT 1)";
-
-/// Open member requests to enqueue now, fair-share picked within the
-/// source budget, oldest first per member.
+/// Open member requests to enqueue now, within the source budget: most
+/// requesters first, then oldest. A requester is a supporter not scheduled
+/// for deletion; a request left with none is skipped. The pool has one row
+/// per target (partial unique index), so the count is that row's demand.
 #[cfg(any(
     all(test, feature = "postgres-tests"),
     all(target_arch = "wasm32", feature = "encrypted-upload-caller")
@@ -150,7 +142,6 @@ pub(crate) async fn member_admissions(
     budget: super::fair_share::SourceBudget,
     now: i64,
 ) -> Res<Vec<(String, Target)>> {
-    use super::fair_share::{pick, Waiting};
     const UNFINISHED: &str = "state NOT IN ('needs_review', 'playable', 'failed')";
     let hour = now.saturating_sub(3600);
     let totals = format!(
@@ -163,58 +154,28 @@ pub(crate) async fn member_admissions(
     if room == 0 {
         return Ok(Vec::new());
     }
-    let first = |column| FIRST_SUPPORTER.replace("{}", column);
-    let load_sql = format!(
-        "SELECT f.member, count(*) FROM fulfilment_job_requests m \
-         JOIN fulfilment_jobs j ON j.request_id = m.job_id AND j.{UNFINISHED} \
-         CROSS JOIN LATERAL (SELECT {} AS member) f WHERE f.member IS NOT NULL GROUP BY 1",
-        first("m.request_id")
-    );
-    let mut load = std::collections::HashMap::new();
-    for row in db(pg.query_typed(&load_sql, &[]).await)? {
-        load.insert(
-            db(row.try_get(0))?,
-            db(u32::try_from(db(row.try_get::<_, i64>(1))?))?,
-        );
-    }
-    let waiting_sql = format!(
-        "SELECT id, target_kind, target_mbid, created_at, member FROM ( \
-           SELECT r.*, f.member, row_number() OVER (PARTITION BY f.member \
-             ORDER BY r.created_at, r.id) AS n FROM track_requests r \
-           CROSS JOIN LATERAL (SELECT {} AS member) f \
-           WHERE r.status = 'open' AND f.member IS NOT NULL AND NOT EXISTS \
-             (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id)) w \
-         WHERE n <= $1",
-        first("r.id")
-    );
-    let per_member = i64::from(room);
-    let rows = db(pg
-        .query_typed(&waiting_sql, &[(&per_member, Type::INT8)])
-        .await)?;
-    let mut targets = std::collections::HashMap::new();
-    let mut waiting = Vec::with_capacity(rows.len());
+    let waiting_sql = "SELECT r.id, r.target_kind, r.target_mbid FROM track_requests r \
+         CROSS JOIN LATERAL (SELECT count(*) AS requesters FROM track_request_supporters s \
+           JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL \
+           WHERE s.request_id = r.id) c \
+         WHERE r.status = 'open' AND c.requesters > 0 AND NOT EXISTS \
+           (SELECT FROM fulfilment_job_requests m WHERE m.request_id = r.id) \
+         ORDER BY c.requesters DESC, r.created_at, r.id LIMIT $1";
+    let limit = i64::from(room);
+    let rows = db(pg.query_typed(waiting_sql, &[(&limit, Type::INT8)]).await)?;
+    let mut admitted = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: String = db(row.try_get(0))?;
         let kind: String = db(row.try_get(1))?;
         let kind = db(serde_json::from_value(serde_json::Value::String(kind)))?;
-        targets.insert(
-            id.clone(),
+        admitted.push((
+            db(row.try_get(0))?,
             Target {
                 kind,
                 mbid: db(row.try_get(2))?,
             },
-        );
-        let (created_at, member) = (db(row.try_get(3))?, db(row.try_get(4))?);
-        waiting.push(Waiting {
-            request_id: id,
-            member,
-            created_at,
-        });
+        ));
     }
-    Ok(pick(waiting, &load, room)
-        .into_iter()
-        .filter_map(|w| targets.remove(&w.request_id).map(|t| (w.request_id, t)))
-        .collect())
+    Ok(admitted)
 }
 
 /// Inserts `job`, or (on `update`) replaces it on the same target.

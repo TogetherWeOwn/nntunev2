@@ -81,6 +81,36 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     let owner = session(ISSUER).await;
     let unrelated = session(OTHER_MEMBER).await;
     let outsider = session("catalogue-other").await;
+    let owner_id = ctx.authenticate(&owner, false).await.unwrap().0.session_id;
+    let outsider_id = ctx.authenticate(&outsider, false).await.unwrap().0.session_id;
+    let revoked = session(ISSUER).await;
+    let revoked_id = ctx.authenticate(&revoked, false).await.unwrap().0.session_id;
+    store.revoke_session(&revoked_id).await.unwrap();
+    for (id, signed_user, allowed) in [
+        (&owner_id, ISSUER, true),
+        (&outsider_id, "catalogue-other", false),
+        (&outsider_id, ISSUER, false),
+        (&revoked_id, ISSUER, false),
+    ] {
+        let access = store
+            .session_with_private_access(id, signed_user, policy)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&access.record.id, id);
+        assert_eq!(access.allowed.unwrap(), allowed);
+    }
+    assert!(store
+        .session_with_private_access("missing-session", ISSUER, policy)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(catalogue_caller(&ctx, &owner, None).await.unwrap(), ISSUER);
+    let tracks = Request {
+        path: "/v1/tracks?limit=1".into(),
+        ..outsider.clone()
+    };
+    assert_eq!(handle(&ctx, &tracks).await.status, 403);
     let playback_preflight = async |req: &Request, correct_binding: bool| {
         let (claims, _) = ctx.authenticate(req, false).await.unwrap();
         let binding = session_binding(&claims);
@@ -352,10 +382,16 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .unwrap()
         .is_none());
     let load = async |enabled| {
-        service
+        let receipt = service
             .load_for_stream(&writer, grant, scope, SystemTime::now, enabled, false)
             .await
-            .unwrap()
+            .unwrap();
+        let live = service
+            .stream_lease_live(&writer, grant, scope, SystemTime::now, enabled, false)
+            .await
+            .unwrap();
+        assert_eq!(live, receipt.is_some());
+        receipt
     };
     assert!(load(false).await.is_none());
     assert_eq!(&load(true).await.unwrap().relay().lease, lease);

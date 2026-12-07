@@ -405,7 +405,7 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
 }
 
 #[tokio::test]
-async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
+async fn member_admission_orders_by_live_requesters_then_age_within_the_budget() {
     // Its own database: admission counts every human job.
     let database = "nntune_member_fulfilment_ci";
     let mbid = |n: usize| format!("b0b00000-0000-4000-8000-0000000000{n:02}");
@@ -418,7 +418,7 @@ async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
         ("a1", "fs-a"),
         ("a2", "fs-a"),
         ("a3", "fs-a"),
-        ("b1", "fs-gone fs-b"),
+        ("b1", "fs-gone fs-b fs-a"),
     ];
     let requests = requests
         .into_iter()
@@ -458,14 +458,14 @@ async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
             picked.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
         }
     };
-    // b1 is fs-b's (first live supporter), so it waits behind fs-a's second
-    // request; the deleting supporter's own request and the mapped bq never
-    // come back.
-    assert_eq!(admitted(8, 600, NOW + 7200).await, ["a1", "a2", "b1", "a3"]);
+    // b1 has two live requesters (the deleting one does not count), so it
+    // goes first; the single-requester rows follow oldest first. The
+    // deleting supporter's own request and the mapped bq never come back.
+    assert_eq!(admitted(8, 600, NOW + 7200).await, ["b1", "a1", "a2", "a3"]);
     // The unfinished job uses one of a slot's two places, at any hour.
-    assert_eq!(admitted(1, 600, NOW + 7200).await, ["a1"]);
+    assert_eq!(admitted(1, 600, NOW + 7200).await, ["b1"]);
     // The rolling hour counts the job admitted at NOW, then lets it go.
-    assert_eq!(admitted(8, 2, NOW + 1).await, ["a1"]);
+    assert_eq!(admitted(8, 2, NOW + 1).await, ["b1"]);
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
-    assert_eq!(admitted(8, 1, NOW + 3600).await, ["a1"]);
+    assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
 }
