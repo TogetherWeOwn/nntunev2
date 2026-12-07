@@ -48,9 +48,9 @@ class MigratePending(unittest.TestCase):
         self.assertEqual(calls[:applied].count(production_migrate.LEDGER_ROWS), 1)
         self.assertEqual(calls[applied + 1:].count(production_migrate.LEDGER_ROWS), 1)
 
-    def test_already_complete_ledger_still_applies_and_reverifies(self):
+    def test_already_complete_ledger_applies_nothing(self):
         calls = self.run_pending(environment(), rows=(LEDGER, LEDGER))
-        self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 1)
+        self.assertEqual(sum(1 for call in calls if isinstance(call, tuple) and call[0] == "apply"), 0)
 
     def test_refuses_a_writable_or_short_ledger_before_applying(self):
         for label, before, guard in (
