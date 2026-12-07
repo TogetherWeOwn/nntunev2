@@ -89,7 +89,7 @@ async function seedLibrary(page: Page, items: unknown[] = ITEMS): Promise<void> 
 			body: JSON.stringify(items)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 }
 
@@ -236,7 +236,7 @@ test('LIBROWS-08: refresh reconciles badges, pressed state and count with the ne
 			body: JSON.stringify(payload.current)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expect(page.getByTestId('library-track-count')).toHaveText('3 tracks');
 

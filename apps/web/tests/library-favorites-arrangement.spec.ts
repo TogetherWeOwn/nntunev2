@@ -47,7 +47,7 @@ async function open(page: Page, ids: string[], items = ITEMS): Promise<void> {
 	await page.route('**/api/library', (route) => route.fulfill({
 		status: 200, contentType: 'application/json', body: JSON.stringify(items)
 	}));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 	await expect(section(page)).toBeVisible();
 	await expectIds(page, ids.filter((id) => items.some((item) => item.id === id)));

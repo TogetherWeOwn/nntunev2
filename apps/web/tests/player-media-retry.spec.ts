@@ -6,7 +6,7 @@ const coralMedia = `**${coral.streamUrl}`;
 
 async function openPlayer(page: Page) {
 	await page.route('**/api/library', (route) => route.fulfill({ json: [coral, moss] }));
-	await page.goto(`/library?track=${coral.id}&t=2`);
+	await page.goto(`/library/tracks?track=${coral.id}&t=2`);
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = player.getByTestId('audio-player');
 	await expect(audio).toBeVisible();

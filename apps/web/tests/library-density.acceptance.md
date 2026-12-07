@@ -9,7 +9,7 @@ separate knowingly-red test PR. No production source/config was changed.
 
 Preserve these files; implement the app, not replacement test behavior:
 
-- `src/routes/library/density.acceptance.test.ts` — real library-page SSR
+- `src/routes/library/tracks/density.acceptance.test.ts` — real library-page SSR
   (established refresher-snapshot pattern; existing default export).
 - `tests/library-density.acceptance.spec.ts` — browser geometry, keyboard,
   persistence, storage-refusal and cross-view cases.
@@ -71,7 +71,7 @@ throwing `localStorage` getter passes trivially.
 
 ```sh
 pnpm --dir apps/web install --frozen-lockfile --prod=false
-pnpm --dir apps/web test src/routes/library/density.acceptance.test.ts
+pnpm --dir apps/web test src/routes/library/tracks/density.acceptance.test.ts
 pnpm --dir apps/web test src/routes/appearance.acceptance.test.ts
 pnpm --dir apps/web check
 CI=1 pnpm --dir apps/web exec playwright test tests/library-density.acceptance.spec.ts --workers=1

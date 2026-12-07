@@ -21,7 +21,7 @@ test('Albums shows a bounded favorites shelf for the current library', async ({ 
 	}, favorites.map(({ id }) => id));
 	await page.route('**/api/library', (route) => route.fulfill({ json: favorites }));
 	await page.route('**/v1/releases', (route) => route.fulfill({ json: [cafe] }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	const { choose } = controls(page);
 	const showFavorites = page.getByRole('link', { name: 'Show favorites', exact: true });
@@ -44,7 +44,7 @@ test('retries collection reads and renders single, empty and sign-in states', as
 	let requests = 0;
 	await page.route('**/v1/releases', (route) => route.fulfill(++requests === 1 ? { status: 503, json: {} } : { json: [single] }));
 	await page.route('**/v1/artists', (route) => route.fulfill({ json: [{ mbid: mbid(1), name: 'North' }] }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	const { choose, region } = controls(page);
 	await choose('Albums');
 	await expect(region.getByRole('alert')).toContainText('Could not load');
@@ -65,7 +65,7 @@ for (const boundary of [401, 403, 'cross-tab', 'filter'] as const) {
 		const tracksStatus = Promise.withResolvers<number>();
 		await page.route('**/api/library', async (route) => route.fulfill({ status: typeof boundary === 'number' ? await tracksStatus.promise : 200, json: [] }));
 		await page.route('**/v1/artists', (route) => route.fulfill({ json: [{ mbid: mbid(1), name: 'North' }] }));
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		const late = await page.evaluateHandle(() => {
 			const result = Promise.withResolvers<Response>(), original = window.fetch;
 			let signal: AbortSignal | null | undefined;

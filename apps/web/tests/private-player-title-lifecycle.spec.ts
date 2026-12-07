@@ -16,6 +16,7 @@ test('invited Library keeps its selection title through native pause and restore
 
 	const homeTitle = 'Home — NNTune';
 	const searchTitle = 'Search — NNTune';
+	const libraryTitle = 'Your Library — NNTune';
 	const selectedTitle = 'Selected: Fixture tone — Library — NNTune';
 	const rail = page.getByTestId('shell-rail');
 	const libraryLink = rail.getByRole('link', { name: 'Your Library', exact: true });
@@ -29,6 +30,7 @@ test('invited Library keeps its selection title through native pause and restore
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 	await expect(page).toHaveTitle(homeTitle);
 	await libraryLink.click();
+	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 	await expect(page).toHaveURL(origin + library.path);
 	await expect(page).toHaveTitle('Library — NNTune');
 	await row.click();
@@ -75,7 +77,7 @@ test('invited Library keeps its selection title through native pause and restore
 	expect(playbackTitles.filter((title) => title !== selectedTitle)).toEqual([]);
 	await native.dispose();
 
-	// Each destination has a different title from the one Library captured on entry.
+	// Each destination has a different title from the one Library captured on entry (the Your Library page).
 	const leaveLibrary = async (name: string, path: string, priorTitle: string, destinationTitle: string, heading: string | RegExp = name) => {
 		await writes.evaluate((titles) => { titles.length = 0; });
 		await rail.getByRole('link', { name, exact: true }).click();
@@ -87,11 +89,12 @@ test('invited Library keeps its selection title through native pause and restore
 		expect(titles.indexOf(priorTitle)).toBeLessThan(titles.indexOf(destinationTitle));
 	};
 
-	await leaveLibrary('Search', '/search', homeTitle, searchTitle);
+	await leaveLibrary('Search', '/search', libraryTitle, searchTitle);
 	await libraryLink.click();
+	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 	await expect(page).toHaveURL(origin + library.path);
 	await expect(row).toBeVisible();
 	await expect(page).toHaveTitle(selectedTitle);
-	await leaveLibrary('Home', '/home', searchTitle, homeTitle, /^Good (morning|afternoon|evening)$/);
+	await leaveLibrary('Home', '/home', libraryTitle, homeTitle, /^Good (morning|afternoon|evening)$/);
 	await writes.dispose();
 });

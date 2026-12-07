@@ -25,13 +25,13 @@ test('phone mini player and full-screen player', async ({ page }) => {
 		await page.mouse.move(0, 0);
 		await page.screenshot({ path: `${dir}/${screen}-phone.png` });
 	};
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByTestId('library-list').waitFor();
 	await shoot('mini-idle-library');
 	await visit(page, '/home');
 	await shoot('mini-idle-home');
 	const primary = page.getByRole('navigation', { name: 'Primary', exact: true });
-	await primary.getByRole('link', { name: 'Your Library', exact: true }).click();
+	await page.goto('/library/tracks?view=albums');
 	await prepareApprovedDesignPlayback(page);
 	await shoot('mini-library');
 	await visit(page, '/home');

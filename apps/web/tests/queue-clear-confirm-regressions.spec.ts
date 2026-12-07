@@ -48,7 +48,7 @@ async function flush(page: Page): Promise<void> {
 
 async function library(page: Page, items: Item[] = ITEMS): Promise<void> {
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 }
 
@@ -66,7 +66,7 @@ async function expectLiveRecovery(target: Locator): Promise<void> {
 }
 
 /** Resolve refresh explicitly; no sleeps or overlapping requests at teardown. */
-async function gatedLibrary(page: Page, initial: Item[], refreshed: Item[], url = '/library', leaveShareUnconsumed = false) {
+async function gatedLibrary(page: Page, initial: Item[], refreshed: Item[], url = '/library/tracks', leaveShareUnconsumed = false) {
 	let requests = 0;
 	let release!: () => void;
 	let releaseInitial!: () => void;
@@ -84,7 +84,7 @@ async function gatedLibrary(page: Page, initial: Item[], refreshed: Item[], url 
 			await expect.poll(() => requests).toBe(1);
 			// Leave the share URL via a real link BEFORE the first library result.
 			// Its history entry has never been resolved/consumed against any items.
-			await sameRouteLink(page, '/library');
+			await sameRouteLink(page, '/library/tracks');
 		}
 	} finally {
 		releaseInitial();
@@ -125,7 +125,7 @@ test('QCR-01 batched prune and unconsumed Back share cannot reuse all-clear cons
 	await nativeAudio(page);
 	const a = { id: 'consent-a', title: 'Original A', streamUrl: '/test-audio/consent-a' };
 	const b = { id: 'consent-b', title: 'Replacement B', streamUrl: '/test-audio/consent-b' };
-	const load = await gatedLibrary(page, [a], [b], '/library?track=consent-b&t=0', true);
+	const load = await gatedLibrary(page, [a], [b], '/library/tracks?track=consent-b&t=0', true);
 	try {
 		await enqueue(page, [a]);
 		await page.evaluate(() => { document.documentElement.dataset.consentDocument = 'original'; });
@@ -134,7 +134,7 @@ test('QCR-01 batched prune and unconsumed Back share cannot reuse all-clear cons
 		const staleYes = await yes(page).elementHandle();
 		await load.start();
 		await page.goBack();
-		await expect(page).toHaveURL(/\/library\?track=consent-b&t=0$/);
+		await expect(page).toHaveURL(/\/library\/tracks\?track=consent-b&t=0$/);
 		await expect(page.locator('html')).toHaveAttribute('data-consent-document', 'original');
 		expect(await order(page)).toEqual(['consent-a']);
 		await load.finish();

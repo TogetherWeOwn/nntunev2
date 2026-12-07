@@ -234,7 +234,7 @@ async function seedLibrary(
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload.current) })
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	return { requests, errors };
 }
@@ -255,7 +255,7 @@ async function expectNoPlayback(page: Page, harness: Harness): Promise<void> {
 	expect(await probeState(page)).toEqual({ media: [], positions: [], sources: [] });
 	await expect(page.locator('audio')).toHaveCount(0);
 	expect(harness.requests).toEqual([
-		expect.stringMatching(/^GET \/library\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/),
+		expect.stringMatching(/^GET \/library\/tracks\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/),
 		'GET /api/library'
 	]);
 	expect(harness.errors).toEqual([]);

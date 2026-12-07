@@ -36,7 +36,7 @@ for (const surface of ['library', 'demo'] as const) {
 			if (url.pathname === '/api/demo/audio') return;
 			return route.continue();
 		});
-		await page.goto(surface === 'library' ? '/library' : '/demo/player');
+		await page.goto(surface === 'library' ? '/library/tracks' : '/demo/player');
 		if (surface === 'library') {
 			for (const track of tracks) {
 				await page.locator(`[data-testid="library-item"][data-id="${track.id}"]`).click();

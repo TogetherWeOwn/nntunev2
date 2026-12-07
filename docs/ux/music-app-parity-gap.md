@@ -28,7 +28,7 @@ Your Library is what the member saved: albums, artists, playlists and Liked Song
 
 - The sidebar shows it as a compact list with artwork, filter chips (Playlists, Albums, Artists) and a sort control. This is the primary surface.
 - `/library` is the same list expanded to the full main view, with a grid or list toggle. It holds saved items only.
-- The track workbench features that survive (bulk select, export) move to the Liked Songs and playlist pages, where a member expects them. The rest is retired.
+- The track workbench (bulk select, favorites ordering, queue export, track likes) moved whole to `/library/tracks`, linked from a Track tools section on `/library`. Moving its surviving features to the Liked Songs and playlist pages, and retiring the rest, is a later step.
 - Home stays recommendations and recents. Library never shows recommendation shelves.
 
 Saved albums, followed artists and playlists have no server routes yet, so they are device-local to start, scoped per account the way favorites already are.

@@ -108,7 +108,7 @@ test('Library renders the real API state for a fresh account', async ({ page }) 
         response.url() === `${baseURL}${API.library}` && response.request().method() === 'GET',
       { timeout: 30_000 },
     ),
-    page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 }),
+    page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 }),
   ]);
   const rows = catalogueLibraryRows(await readCatalogueJson(response), sharedPublished);
   expect(isDeepStrictEqual(rows, expected), 'browser Library must receive the same account rows as the versioned API').toBe(true);

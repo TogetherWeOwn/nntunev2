@@ -12,7 +12,7 @@ const stored = (page: Page) => page.evaluate((key) => localStorage.getItem(key),
 async function openLibrary(page: Page) {
 	await page.route('**/api/library', (route) => route.fulfill({ json: tracks }));
 	await page.route('**/test-audio/**', () => {});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 }
 

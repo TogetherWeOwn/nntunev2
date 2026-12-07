@@ -8,7 +8,7 @@ import { withIsolatedViteFixture } from './vite-fixture.helpers.js';
  * LIBNOWPLAY — native library player identity acceptance, tests-only handoff.
  *
  * Protected: this spec + tests/fixtures/library-now-playing/*.
- * Builder-owned implementation: src/routes/library/+page.svelte and, if needed,
+ * Builder-owned implementation: src/routes/library/tracks/+page.svelte and, if needed,
  * src/lib/player/PlayerQueue.svelte / other src/lib/player/*.ts. Existing suites
  * remain unchanged. Continue the handoff branch; open a combined GREEN PR only.
  *
@@ -46,7 +46,7 @@ import { withIsolatedViteFixture } from './vite-fixture.helpers.js';
  * path, progress chatter and narrow-screen overflow/low contrast.
  */
 
-const routePath = decodeURIComponent(new URL('../src/routes/library/+page.svelte', import.meta.url).pathname);
+const routePath = decodeURIComponent(new URL('../src/routes/library/tracks/+page.svelte', import.meta.url).pathname);
 const webRoot = decodeURIComponent(new URL('../', import.meta.url).pathname);
 const test = base.extend<{ libraryPage: Page }, { libraryOrigin: string }>({
 	libraryOrigin: [async ({}, use) => {
