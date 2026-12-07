@@ -96,8 +96,9 @@ pub(super) async fn exercise(
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].0, track);
     assert_eq!(page[0].1.recording_mbid, recording);
+    let wanted = [recording];
     assert_eq!(
-        catalogue(writer, bot, BOT_KEY, Some(&[recording]), None, Some(1)).await,
+        catalogue(writer, bot, BOT_KEY, Some(&wanted[..]), None, Some(1)).await,
         page
     );
     let cursor = crate::catalogue::TrackCursor::after(&page[0].1).unwrap();
