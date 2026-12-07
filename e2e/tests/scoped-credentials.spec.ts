@@ -20,7 +20,7 @@ import {
 // scope-matrix denials by name, header-only transport, names-only
 // diagnostics.
 //
-// NO file-level skip here by design (see demo-audio-contract.spec.ts): the
+// NO file-level skip here by design: the
 // offline describe pins the contract table on every PR (via
 // `npm run test:unit`) with no staging, while each live test skips green
 // when STAGING_BASE_URL is unset and fails closed once it is configured.
