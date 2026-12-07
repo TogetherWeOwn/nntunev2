@@ -28,8 +28,9 @@
 	const showLiked = $derived(!filter || filter === 'playlist');
 
 	// The account context appears after sign-in and on the first Library visit.
-	function refresh() {
-		saved.reload();
+	function refresh(external = false) {
+		if (external) saved.reload();
+		else saved.sync();
 		likedCount = loadFavorites(browserStorage('session'), browserStorage('local')).length;
 	}
 
@@ -43,11 +44,11 @@
 		menu = null;
 	}
 
-	afterNavigate(refresh);
+	afterNavigate(() => refresh());
 	onMount(() => {
 		prefs = readLibraryPrefs(browserStorage('local'));
 		const onStorage = (event: StorageEvent) => {
-			if (event.key?.startsWith(LIBRARY_SAVED_KEY) || event.key?.startsWith(LIBRARY_FAVORITES_KEY)) refresh();
+			if (event.key?.startsWith(LIBRARY_SAVED_KEY) || event.key?.startsWith(LIBRARY_FAVORITES_KEY)) refresh(true);
 		};
 		window.addEventListener('storage', onStorage);
 		return () => window.removeEventListener('storage', onStorage);
