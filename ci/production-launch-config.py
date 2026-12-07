@@ -165,8 +165,8 @@ def api_config(env, *, verified_hyperdrive_ids):
             raise ValueError("Invalid production artwork origin")
         variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
         services.append({"binding": "ART_MB", "service": MB})
-    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
-        variables["SUBSONIC_REST_ENABLED"] = "1"
+    # Rendered both ways: a deploy drops live vars it omits, so "0" is how Subsonic is switched back off.
+    variables["SUBSONIC_REST_ENABLED"] = "1" if switch(env, "PRODUCTION_SUBSONIC_ENABLED") else "0"
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
