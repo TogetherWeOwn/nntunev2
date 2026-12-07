@@ -44,7 +44,7 @@ const SENTINEL_URL = "https://SENTINEL-host.example.invalid/x?key=SENTINEL-QUERY
 const SENTINEL_NEWLINE = "SENTINEL-LINE1\nSENTINEL-LINE2";
 const SENTINEL_CTRL = "SENTINEL-CTRL\u0007END";
 
-const HTML_MARKERS = "NNTune Get started sign up plan pricing Sign in";
+const HTML_MARKERS = "NNTune Get started sign up Sign in";
 
 function happyBody(path) {
   if (path === "/api/health") return { type: "json", body: { ok: true, version: "1" } };
@@ -215,7 +215,7 @@ describe("bounded response reads", () => {
   it("fails an HTML body over the ceiling sent chunked, marker first", async () => {
     await withFixture(
       {
-        "/pricing": (req, res) => {
+        "/login": (req, res) => {
           res.writeHead(200, { "content-type": "text/html" });
           res.write(HTML_MARKERS);
           for (let sent = HTML_MARKERS.length; sent < HTML_CAP + 65536; sent += 65536) {
@@ -376,7 +376,7 @@ describe("secret-safe diagnostics", () => {
     try {
       const { lines, log } = captureLog();
       const failures = await smoke("http://127.0.0.1:9", { log, timeoutMs: 2_000 });
-      assert.ok(failures >= 7, "every route must fail when fetch throws");
+      assert.ok(failures >= 6, "every route must fail when fetch throws");
       assertNoSentinelInLines(lines, "exception-message");
       for (const path of ["/api/health", "/api/ready", "/api/build", "/", "/login"]) {
         assert.ok(lines.some((l) => l.includes(path)), `diagnostic must name ${path}`);
@@ -409,8 +409,8 @@ describe("retained contract", () => {
       const { lines, log } = captureLog();
       const failures = await smoke(base, { log, timeoutMs: 2_000, expectedSha: GOOD_SHA });
       assert.equal(failures, 0, lines.join("\n"));
-      assert.equal(hits.length, 7, "single attempt: exactly one hit per route");
-      assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+      assert.equal(hits.length, 6, "single attempt: exactly one hit per route");
+      assert.equal(new Set(hits.map((h) => h.path)).size, 6);
     });
   });
 
@@ -420,7 +420,7 @@ describe("retained contract", () => {
       const { log } = captureLog();
       const failures = await smoke(base, { log, timeoutMs: 2_000, versionOverride: override });
       assert.equal(failures, 0);
-      assert.equal(hits.length, 7);
+      assert.equal(hits.length, 6);
       for (const hit of hits) {
         assert.equal(
           hit.headers["cloudflare-workers-version-overrides"],
@@ -534,8 +534,8 @@ describe("HTTP response guards", () => {
           const failures = await smoke(base, { log, timeoutMs: 2_000 });
           assert.equal(failures, 1, `only ${path}'s HTTP 500 must fail: ${lines.join("\n")}`);
           assert.ok(!lines.some((l) => l.startsWith("smoke ok")), lines.join("\n"));
-          assert.equal(hits.length, 7, "every route must still be attempted once");
-          assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+          assert.equal(hits.length, 6, "every route must still be attempted once");
+          assert.equal(new Set(hits.map((h) => h.path)).size, 6);
         },
       );
     });
@@ -579,8 +579,8 @@ describe("HTTP response guards", () => {
           assert.equal(hits.filter((h) => h.path === alias).length, 0, `${alias} must never be fetched`);
           assert.equal(failures, 1, `only ${path}'s redirect must fail: ${lines.join("\n")}`);
           assert.ok(!lines.some((l) => l.startsWith("smoke ok")), lines.join("\n"));
-          assert.equal(hits.length, 7, "every original route must still be attempted once");
-          assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+          assert.equal(hits.length, 6, "every original route must still be attempted once");
+          assert.equal(new Set(hits.map((h) => h.path)).size, 6);
         },
       );
     });
@@ -600,8 +600,8 @@ describe("HTTP response guards", () => {
         const failures = await smoke(base, { log, timeoutMs: 2_000 });
         assert.equal(failures, 1, `only /login's missing marker must fail: ${lines.join("\n")}`);
         assert.ok(!lines.some((l) => l.startsWith("smoke ok")), lines.join("\n"));
-        assert.equal(hits.length, 7, "every route must still be attempted once");
-        assert.equal(new Set(hits.map((h) => h.path)).size, 7);
+        assert.equal(hits.length, 6, "every route must still be attempted once");
+        assert.equal(new Set(hits.map((h) => h.path)).size, 6);
       },
     );
   });

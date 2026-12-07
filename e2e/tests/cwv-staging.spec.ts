@@ -16,13 +16,6 @@ const publicRoutes = [
   }],
   ['/login', 'Sign in', typeInEmail],
   ['/signup', 'Get started', typeInEmail],
-  ['/pricing', 'Plans and pricing', changeAppearance],
-  ['/demo/player', 'Player resilience demo', async (page: Page) => {
-    const radio = page.getByRole('checkbox', { name: 'Continue with radio when queue ends', exact: true });
-    await expect(radio).toBeChecked(controlTimeout);
-    await radio.click(controlTimeout);
-    await expect(radio).not.toBeChecked(controlTimeout);
-  }],
 ] as const;
 const memberRoutes = [
   ['/home', 'Home', openAccountMenu],

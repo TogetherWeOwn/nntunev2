@@ -82,7 +82,7 @@ describe('handle error references', () => {
 	});
 
 	it('adds a matching JSON reference to an otherwise empty range error', async () => {
-		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+		const response = await renderRequest('https://nntune.com/api/health', '/api/health', {
 			response: new Response(null, {
 				status: 416,
 				headers: { 'content-type': 'audio/wav', 'content-length': '0', 'content-range': 'bytes */262144' }
@@ -101,7 +101,7 @@ describe('handle error references', () => {
 	});
 
 	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {
-		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+		const response = await renderRequest('https://nntune.com/api/health', '/api/health', {
 			method: 'HEAD', response: new Response(null, { status: 416 })
 		});
 		expect(response.status).toBe(416);

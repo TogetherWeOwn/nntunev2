@@ -75,7 +75,6 @@
 		<h2 class="nt-workbench-heading" id="settings-about-heading">About NNTune</h2>
 		<p>Version {APP_VERSION}{isBuildShaKnown(BUILD_SHA) ? ` · build ${BUILD_SHA.slice(0, 7)}` : ''}</p>
 		<LyricsRemovalNotice />
-		<p><a href="/#lyrics-terms">Lyrics terms</a></p>
 
 		{#if validationErrors.length > 0}
 			<p role="alert">Attribution data is unavailable.</p>

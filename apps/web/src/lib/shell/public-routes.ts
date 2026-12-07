@@ -11,3 +11,16 @@ export function matchesBoundary(pathname: string, base: string): boolean {
 export function isPublicPath(pathname: string): boolean {
 	return pathname === '/' || PUBLIC_BASES.some((base) => matchesBoundary(pathname, base));
 }
+
+// The only routes a signed-out visitor can load, by SvelteKit route id. Every
+// other route is member-only until listed here. Unlike isPublicPath, which only
+// picks the slim shell chrome, this list gates access. The /api entries stay
+// open for deploy smoke and release checks.
+export const GUEST_ROUTES = [
+	'/', '/login', '/signup', '/auth/magic', '/manifest.webmanifest', '/.well-known/security.txt',
+	'/api/build', '/api/health', '/api/ready'
+] as const;
+
+export function isGuestRoute(routeId: string | null): boolean {
+	return GUEST_ROUTES.some((route) => route === routeId);
+}

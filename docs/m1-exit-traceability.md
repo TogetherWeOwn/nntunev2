@@ -109,14 +109,10 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   below playback in the journey serial, FIXMEd so it can never fail or skip
   a later step, with Media Session last in that serial and the isolated
   plan-limit group after it.
-- Staging demo-audio contract (`e2e/tests/demo-audio-contract.spec.ts:65`
-  "default track serves the full vendored body as audio/wav" and `:102`
-  "?track=second-signal is salted; unknown ?track= serves the default stream") is fixture support for
-  row 4's pinned synthetic WAV, not an M1 exit step: it proves staging
-  serves the vendored deterministic body (never mis-routed R2 or library
-  bytes) at the no-auth demo-audio route, with the formula itself pinned
-  offline in the same file (`:23`, run in `test:unit`). Live legs skip
-  green without staging and fail closed once configured.
+- The demo-audio contract (`e2e/tests/demo-audio-contract.spec.ts`) is fixture
+  support for row 4's pinned synthetic WAV, not an M1 exit step. The formula
+  is pinned offline in that file and runs in `test:unit`; the demo route is
+  member-only, so there is no sessionless live leg.
 - Returning-user login magic link (`e2e/tests/login-magic-link.spec.ts:46`
   "returning user signs in with an emailed magic link and lands on the library",
   `:118` "login shows the same generic sent state for an unknown address",
@@ -264,32 +260,27 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
   and fail closed once
   configured. Worker hardening, not journey coverage.
 - `e2e/tests/demo-media-sessionless.spec.ts` checks that sessionless
-  `GET /api/demo/audio` serves synthetic bytes with 200 and 206 for Range.
+  `GET /api/demo/audio` is denied with 401.
   The anonymous `/library` browser probe requires the signed-out gate or a
   same-origin sign-in page, with zero Library items and lists. Offline fixtures
   reject unrelated routes, Access walls, generic empty states and rendered rows.
   The separate Worker probe above requires `/api/library` to return the
   generic 401 without a session binding. These are route contract checks.
 - `e2e/tests/demo-audio-contract.spec.ts` pins the synthetic demo-audio
-  contract both offline and live: `e2e/tests/demo-audio-contract.spec.ts:24`
-  "default body is a 256 KiB deterministic WAV" plus the sample-formula
-  and track-salt pins (offline, run on every PR via `test:unit` with no
-  staging), and `e2e/tests/demo-audio-contract.spec.ts:65` "default track
-  serves the full vendored body as audio/wav" (staging leg, Access pair
-  only, never an account session), which proves staging serves the exact
-  vendored bytes at the no-auth demo-audio route — never mis-routed R2 or
-  library bytes. Demo hardening, not journey coverage.
+  contract offline: `:24` "default body is a 256 KiB deterministic WAV" plus
+  the sample-formula and track-salt pins, run on every PR via `test:unit` with
+  no staging. Demo hardening, not journey coverage.
 - `e2e/tests/served-routes.spec.ts` pins served web routes that otherwise
   have no staging spec: `e2e/tests/served-routes.spec.ts:31` "GET
   /manifest.webmanifest serves application/manifest+json" (the
   `apps/web/tests/pwa-manifest.spec.ts` unit pin is not staging evidence),
-  `e2e/tests/served-routes.spec.ts:67` "GET /api/demo/artwork serves
-  image/svg+xml with immutable caching",
+  `e2e/tests/served-routes.spec.ts:67` "GET /api/demo/artwork is denied to
+  a guest (401)",
   `e2e/tests/served-routes.spec.ts:108` "GET /onboarding/provider and
   /onboarding/byop resolve to not-found (404)" (user provider setup is
   retired — the legacy redirect entry point and the wizard both resolve to
   the app 404, never a credential form), and
-  `e2e/tests/served-routes.spec.ts:153` "GET /pricing serves the plans page".
+  `e2e/tests/served-routes.spec.ts:153` "GET /pricing sends a guest to /login".
   All four probes carry the Access pair only (never an account session) with
   names-only diagnostics, and the paths live in `e2e/helpers/contract.ts`
   (`manifest`, `demoArtwork`, `onboardingProvider`, `pricing`), so a rename
