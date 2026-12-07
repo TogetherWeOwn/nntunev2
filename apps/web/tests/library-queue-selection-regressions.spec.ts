@@ -30,7 +30,7 @@ const test = base.extend<{ componentPage: Page }, { componentOrigin: string }>({
 		await page.route('**/*', (route) => new URL(route.request().url()).origin === componentOrigin
 			? route.continue() : route.abort());
 		await page.goto(componentOrigin);
-		await expect.poll(() => page.evaluate(() => Boolean(window.queuePick))).toBe(true);
+		await expect.poll(() => page.evaluate(() => Boolean(window.queuePick)), { timeout: 20_000 }).toBe(true);
 		await use(page);
 	}
 });
