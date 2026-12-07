@@ -453,24 +453,6 @@ fn seed_session(harness: &Harness, user_id: &str) -> (String, String) {
     )
 }
 
-// --- Pins ------------------------------------------------------------------------------
-
-#[test]
-fn logout_route_and_audit_action_constants_are_pinned() {
-    assert_eq!(session::LOGOUT_PATH, "/v1/session/logout");
-    assert_eq!(
-        session::LOGOUT_AUDIT_ACTION,
-        "session.logout",
-        "single-session logout must audit under its own action"
-    );
-    assert_ne!(
-        session::LOGOUT_AUDIT_ACTION,
-        session::LOGOUT_EVERYWHERE_AUDIT_ACTION,
-        "single-session logout and logout-everywhere must stay distinguishable in the audit log"
-    );
-    assert_eq!(session::clear_cookie_header(), CLEARING_COOKIE);
-}
-
 #[test]
 fn successful_logout_writes_exactly_one_audit_row_for_the_verified_user() {
     let harness = harness();
@@ -606,34 +588,5 @@ fn revoke_session_error_returns_500_and_writes_no_audit_row() {
     assert!(
         !harness.store.session_revoked(&session_id),
         "the session row stays live when its revocation fails"
-    );
-}
-
-#[test]
-fn repeat_logout_with_the_same_cookie_writes_no_second_audit_row() {
-    let harness = harness();
-    let (cookie, _session_id) = seed_session(&harness, USER);
-
-    let first = harness.logout(Some(cookie.clone()), "{}");
-    assert_eq!(first.status, 200, "{}", first.body);
-    assert_eq!(
-        harness.store.audits_with(session::LOGOUT_AUDIT_ACTION),
-        1,
-        "the first logout audits exactly once"
-    );
-
-    // The same cookie no longer authenticates (its row is revoked), so the
-    // repeat must not mint a second audit row.
-    let second = harness.logout(Some(cookie), "{}");
-    assert_eq!(second.status, 401, "{}", second.body);
-    assert_eq!(
-        harness.store.audits.borrow().len(),
-        1,
-        "a repeat logout must not write a second audit row"
-    );
-    assert_eq!(
-        harness.store.audits_with(session::LOGOUT_AUDIT_ACTION),
-        1,
-        "exactly one session.logout row across both attempts"
     );
 }

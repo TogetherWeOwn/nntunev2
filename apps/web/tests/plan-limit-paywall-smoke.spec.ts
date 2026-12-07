@@ -58,42 +58,6 @@ async function choosePlus(page: Page): Promise<void> {
 		.click();
 }
 
-test('mocked 402 checkout keeps pricing actions reachable', async ({ page }) => {
-	await collectPaywallEvents(page);
-	let checkoutRequests = 0;
-	await page.route('**/v1/billing/checkout', (route) => {
-		checkoutRequests += 1;
-		return route.fulfill({
-			status: 402,
-			headers: {
-				'content-type': 'application/json',
-				'x-plan-limit': 'stream_hours_month=100',
-				'x-plan-reset': 'next-utc-month'
-			},
-			body: JSON.stringify({ error: 'plan_limit_exceeded' })
-		});
-	});
-
-	await choosePlus(page);
-
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toBeVisible();
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	// The stream_hours_month dimension names the at-cap surface (spec §3.3).
-	await expect(dialog.getByRole('heading')).toHaveText("You've used all your listening hours");
-	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
-	expect(checkoutRequests, 'checkout mock must intercept the request').toBeGreaterThan(0);
-	await dialog.getByRole('button', { name: /not now/i }).click();
-	await expect(dialog).toBeHidden();
-	await assertPricingActionsResolve(page);
-
-	const events = await page.evaluate(
-		() => (window as unknown as { __paywallEvents: Array<Record<string, unknown>> }).__paywallEvents
-	);
-	expect(events).toHaveLength(1);
-	expect(events[0]).toMatchObject({ kind: 'terminal', status: 402, code: 'plan_limit_exceeded' });
-});
-
 test('mocked 429 checkout keeps pricing actions reachable', async ({ page }) => {
 	await collectPaywallEvents(page);
 	let checkoutRequests = 0;

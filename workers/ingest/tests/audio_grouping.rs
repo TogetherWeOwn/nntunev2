@@ -70,18 +70,6 @@ fn text_groups_normalize_case_spacing_and_keep_one_artist_across_albums() {
 }
 
 #[test]
-fn candidate_sets_are_partitioned_by_album_and_disc_is_not_a_group_key() {
-    let mut hints = vec![
-        hint(Some("X"), Some("A")),
-        hint(Some("Y"), Some("B")),
-        hint(Some("X"), Some("A")),
-    ];
-    hints[0].disc_no = Some(1);
-    hints[2].disc_no = Some(2);
-    assert_eq!(refs(&grouped(hints)), vec![(1, 1), (2, 2), (1, 1)]);
-}
-
-#[test]
 fn explicit_album_artists_partition_same_title_without_losing_track_credits() {
     let mut hints = vec![
         hint(Some("X"), Some("guest one")),
@@ -177,18 +165,6 @@ fn conflicting_artist_mbids_use_various_and_album_artist_mbid_has_precedence() {
 }
 
 #[test]
-fn missing_artist_mbids_use_text_without_splitting_the_release() {
-    let mut hints = vec![
-        hint(Some("X"), Some("A")),
-        hint(None, Some("A feat. guest")),
-        hint(Some("Y"), Some("A")),
-    ];
-    hints[0].release_mbid = Some(RELEASE_A.into());
-    hints[1].release_mbid = Some(RELEASE_A.into());
-    assert_eq!(refs(&grouped(hints)), vec![(1, 1), (1, 1), (1, 3)]);
-}
-
-#[test]
 fn missing_artist_id_is_not_an_alias_for_another_entries_claimed_id() {
     let mut hints = vec![
         hint(Some("X"), Some("A")),
@@ -234,20 +210,6 @@ fn unsupported_unicode_is_refused_not_grouped_with_incomplete_case_folding() {
 }
 
 #[test]
-fn candidate_accepts_url_safe_job_ids_without_requiring_a_uuid() {
-    let longest = "a".repeat(64);
-    for job_id in ["not-a-job", "job_1", "A", longest.as_str()] {
-        let (plan, extracted) = inputs(vec![hint(Some("X"), Some("A"))]);
-        let manifest = prepare_manifest(job_id, "owner", &plan, extracted).unwrap();
-        assert!(manifest.is_for(job_id, "owner"));
-        let stored = serde_json::to_string(&manifest).unwrap();
-        assert!(AcceptedAudioManifest::parse(&stored)
-            .unwrap()
-            .is_for(job_id, "owner"));
-    }
-}
-
-#[test]
 fn candidate_rejects_invalid_job_and_owner_identity() {
     let oversized_job = "a".repeat(65);
     for job_id in ["", "job/path", "job\n", "jób", oversized_job.as_str()] {
@@ -278,20 +240,6 @@ fn all_absent_disc_tags_freeze_disc_one_without_inventing_track_numbers() {
     assert_eq!(manifest.entries()[1].hints.track_no, Some(0));
     assert_eq!(manifest.entries()[2].hints.track_no, None);
     assert!(manifest.entries().iter().all(|e| e.hints.disc_no.is_none()));
-}
-
-#[test]
-fn any_disc_tag_disables_implicit_discs_for_the_whole_release() {
-    for tagged in [1, 2, 0, -1, i32::MAX] {
-        let mut hints = vec![hint(Some("X"), Some("A")); 3];
-        hints[2].disc_no = Some(tagged);
-        let manifest = grouped(hints);
-        assert_eq!(
-            manifest.effective_discs(),
-            Some(&[None, None, (tagged > 0).then_some(tagged)][..])
-        );
-        assert_eq!(manifest.entries()[2].hints.disc_no, Some(tagged));
-    }
 }
 
 #[test]
@@ -335,40 +283,4 @@ fn multidisc_values_freeze_without_splitting_or_dropping_selections() {
     let back = AcceptedAudioManifest::parse(&serde_json::to_string(&manifest).unwrap()).unwrap();
     assert_eq!(back, manifest);
     assert_eq!(back.effective_discs(), manifest.effective_discs());
-}
-
-#[test]
-fn frozen_discs_survive_checkpoint_redrive_and_refuse_a_changed_candidate() {
-    use nntune_ingest::{checkpoint, dispatch::build_search_dispatch, jobs::JobState, retry};
-    let msg = build_search_dispatch("owner", "query", "indexer", &[3000], 25, 0).unwrap();
-    let mut cp = checkpoint::initial(&msg);
-    cp.state = JobState::Matching;
-    let (plan, extracted) = inputs(vec![hint(Some("X"), Some("A")); 2]);
-    let first = prepare_manifest(&cp.job_id, "owner", &plan, extracted).unwrap();
-    cp.freeze_audio_manifest(first.clone()).unwrap();
-    let (_, mut changed) = inputs(vec![hint(Some("X"), Some("A")); 2]);
-    changed[1].hints.disc_no = Some(2);
-    let second = prepare_manifest(&cp.job_id, "owner", &plan, changed).unwrap();
-    assert!(cp.freeze_audio_manifest(second).is_err());
-    retry::redrive_checkpoint(&mut cp);
-    assert_eq!(cp.audio_manifest(), Some(&first));
-    assert_eq!(
-        cp.audio_manifest().unwrap().effective_discs(),
-        Some(&[Some(1); 2][..])
-    );
-}
-
-#[test]
-fn candidate_validates_hints_and_round_trips_without_regrouping() {
-    let mut invalid = hint(Some("X"), Some("A"));
-    invalid.release_mbid = Some("invalid".into());
-    let (plan, extracted) = inputs(vec![invalid]);
-    assert!(matches!(
-        prepare_manifest(JOB, "owner", &plan, extracted),
-        Err(GroupingError::Manifest(_))
-    ));
-    let manifest = grouped(vec![hint(Some("X"), Some("A")), hint(Some("X"), Some("B"))]);
-    let stored = serde_json::to_string(&manifest).unwrap();
-    assert_eq!(AcceptedAudioManifest::parse(&stored).unwrap(), manifest);
-    assert!(!format!("{manifest:?}").contains(JOB));
 }

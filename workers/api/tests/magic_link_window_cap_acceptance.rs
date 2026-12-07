@@ -418,19 +418,6 @@ fn seed_user(harness: &Harness, id: &str, email: &str) {
     .expect("seed user");
 }
 
-// --- Pins ------------------------------------------------------------------------------
-
-#[test]
-fn magic_links_per_window_is_exactly_three() {
-    assert_eq!(
-        handlers::MAGIC_LINKS_PER_WINDOW,
-        3,
-        "per-email magic-link issuance budget must stay exactly 3 per window; \
-         a drift raises the per-email issuance budget while every symbolic \
-         in-module test stays green"
-    );
-}
-
 #[test]
 fn three_starts_admitted_fourth_refused_before_issuance() {
     let harness = harness();

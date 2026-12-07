@@ -122,7 +122,9 @@ def workflow_commands(text, worker, sha):
     deploy = step_text(job, f"Deploy {worker} to staging")
     m = re.search(r"^          command: (deploy .*)$", deploy, re.M)
     check(m, f"missing upload command for {worker}")
-    command = m.group(1).replace("${{ github.sha }}", sha)
+    # The dry run checks staging's upload of the CI commit.
+    sha_source = "${{ needs.gate.outputs.staging_sha }}" if worker == "api" else "${{ github.sha }}"
+    command = m.group(1).replace(f"BUILD_SHA:{sha_source}", f"BUILD_SHA:{sha}")
     # The credential-free fixtures omit both optional staging secret files.
     # Do not evaluate any other expression.
     if suffix := {"api": API_SECRET_SUFFIX, "stream": STREAM_SECRET_SUFFIX}.get(worker):
@@ -425,8 +427,9 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         preflight = step_text(gate, "Validate private staging trial settings")
         armed_push = ("(github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || "
                       "vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != ''))")
-        preflight_if = "        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || " + armed_push + " }}"
-        checkout_if = "        if: ${{ github.event_name == 'workflow_dispatch' || " + armed_push + " }}"
+        not_skipping = "        if: ${{ steps.hold.outputs.skip != 'true' && ("
+        preflight_if = not_skipping + "steps.prepare.outputs.mode == 'bootstrap' || " + armed_push + ") }}"
+        checkout_if = not_skipping + "github.event_name == 'workflow_dispatch' || " + armed_push + ") }}"
         checkout = re.search(r"^      - uses: actions/checkout@[^\n]*\n(.*?)(?=^      - |\Z)", gate, re.M | re.S)
         check(preflight_if in preflight.splitlines(), "trial preflight must run for bootstrap and armed pushes")
         check(checkout and checkout_if in checkout.group(1).splitlines()

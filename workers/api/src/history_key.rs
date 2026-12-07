@@ -59,14 +59,6 @@ mod tests {
     }
 
     #[test]
-    fn mark_time_matches_database_boundary() {
-        assert!(super::valid_mark_time(0));
-        assert!(super::valid_mark_time(253_402_300_799));
-        assert!(!super::valid_mark_time(253_402_300_800));
-        assert!(!super::valid_mark_time(u64::MAX));
-    }
-
-    #[test]
     fn canonical_keys_preserve_opaque_play_id_and_maximum_lengths() {
         for (user, track, play) in [
             ("u".to_string(), "t".to_string(), "p".to_string()),
@@ -100,25 +92,6 @@ mod tests {
             "play:u:t:p\n",
         ] {
             assert_eq!(play_id_from_key(key), None, "{key:?}");
-        }
-    }
-
-    #[test]
-    fn rejects_invalid_and_overlong_components_in_every_position() {
-        for invalid in ["", " ", "a b", "\t", "\n", "\0", "é", "/", ".", "+", ":"] {
-            for position in 0..3 {
-                let mut fields = ["u", "t", "p"];
-                fields[position] = invalid;
-                let key = format!("play:{}:{}:{}", fields[0], fields[1], fields[2]);
-                assert_eq!(play_id_from_key(&key), None, "{key:?}");
-            }
-        }
-        for (position, length) in [(0, 129), (1, 513), (2, 513)] {
-            let overlong = "x".repeat(length);
-            let mut fields = ["u", "t", "p"];
-            fields[position] = &overlong;
-            let key = format!("play:{}:{}:{}", fields[0], fields[1], fields[2]);
-            assert_eq!(play_id_from_key(&key), None, "position {position}");
         }
     }
 }

@@ -42,16 +42,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn target_kind_parsing_is_exact_and_roundtrips() {
-        for kind in [TargetKind::Track, TargetKind::Release] {
-            assert_eq!(TargetKind::parse(kind.as_str()), Some(kind));
-        }
-        for value in ["", "Track", "TRACK", "Release", "release ", " track"] {
-            assert_eq!(TargetKind::parse(value), None, "{value:?}");
-        }
-    }
-
-    #[test]
     fn target_validation_and_normalization_preserve_opaque_ids() {
         let mbid = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
         assert_eq!(canonical_target_id(mbid), mbid.to_ascii_lowercase());

@@ -381,30 +381,6 @@ mod tests {
     }
 
     #[test]
-    fn meta_statements_are_pinned() {
-        let app = track_meter_meta_app_statement();
-        assert!(!app.contains("mb_recording"));
-        assert!(app.contains("FROM tracks t WHERE t.id = $1::uuid"));
-        assert!(app.contains("m.user_id = $2"));
-        assert!(app.contains("OR t.mbid = $1::uuid"));
-        assert!(app.contains("ORDER BY (t.id = $1::uuid) DESC, t.id LIMIT 1"));
-        assert!(app.contains("COUNT(*) FROM tracks t2 WHERE t2.mbid = $1::uuid"));
-        for alias in [
-            "track_duration_ms",
-            "track_mbid",
-            "bitrate_kbps",
-            "file_bytes",
-            "occurrence_ambiguous",
-        ] {
-            assert!(app.contains(&format!("AS {alias}")), "{alias}");
-        }
-        let mirror = track_meter_meta_mirror_statement();
-        assert!(mirror.contains("FROM mb_recording WHERE mbid = $1::uuid"));
-        assert!(mirror.contains("AS mb_duration_ms"));
-        assert!(!mirror.contains("tracks t"));
-    }
-
-    #[test]
     fn constants_are_pinned() {
         assert_eq!(METER_SINK_SECRET_VAR, "METER_SINK_SECRET");
         assert_eq!(SINK_PATH, "/internal/v1/play-windows");

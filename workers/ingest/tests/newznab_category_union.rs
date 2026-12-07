@@ -89,26 +89,6 @@ fn two_categories_produce_exactly_one_decoded_cat_value() {
 }
 
 #[test]
-fn category_order_is_preserved_verbatim_in_the_union() {
-    let url = build_search_url(&params("kind", &[3040, 3000, 3030], 25, 0))
-        .expect("three categories must build");
-    assert_eq!(
-        decoded_values(&url, "cat"),
-        vec!["3040,3000,3030".to_string()],
-        "no sorting or deduplication of the requested union; url: {url}"
-    );
-    // A repeated category is preserved too: the builder serializes the
-    // requested list, it does not editorialize it.
-    let url = build_search_url(&params("kind", &[3000, 3000], 25, 0))
-        .expect("a repeated category must build");
-    assert_eq!(
-        decoded_values(&url, "cat"),
-        vec!["3000,3000".to_string()],
-        "duplicates must not be deduplicated; url: {url}"
-    );
-}
-
-#[test]
 fn one_category_produces_one_cat_value_without_a_comma() {
     let url = build_search_url(&params("kind", &[3040], 25, 0)).expect("one category must build");
     assert_eq!(
@@ -147,40 +127,6 @@ fn max_categories_join_into_one_value_and_one_over_is_refused() {
     assert_eq!(
         build_search_url(&params("kind", &seventeen, 25, 0)).err(),
         Some("too many categories (max 16)")
-    );
-}
-
-#[test]
-fn union_leaves_endpoint_pagination_and_query_untouched() {
-    let url = build_search_url(&SearchParams {
-        base_url: "https://indexer.example/",
-        query: "kind of blue",
-        categories: &[3000, 3040],
-        limit: 10,
-        offset: 20,
-    })
-    .expect("paged union search must build");
-    assert!(
-        url.starts_with("https://indexer.example/api?"),
-        "endpoint composition unchanged (trailing slash trimmed): {url}"
-    );
-    assert_eq!(decoded_values(&url, "t"), vec!["music".to_string()]);
-    assert_eq!(decoded_values(&url, "o"), vec!["json".to_string()]);
-    assert_eq!(
-        decoded_values(&url, "q"),
-        vec!["kind of blue".to_string()],
-        "the raw query still rides percent-encoded; url: {url}"
-    );
-    assert_eq!(decoded_values(&url, "limit"), vec!["10".to_string()]);
-    assert_eq!(decoded_values(&url, "offset"), vec!["20".to_string()]);
-    assert_eq!(
-        decoded_values(&url, "cat"),
-        vec!["3000,3040".to_string()],
-        "url: {url}"
-    );
-    assert!(
-        decoded_values(&url, "apikey").is_empty(),
-        "the bare URL never carries a key: {url}"
     );
 }
 

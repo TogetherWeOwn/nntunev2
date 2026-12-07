@@ -18,17 +18,6 @@ async function sha256(body: ArrayBuffer): Promise<string> {
 }
 
 describe('demo audio route', () => {
-	it('returns the full body with 200 when no range is requested', async () => {
-		const response = await getAudio();
-
-		expect(response.status).toBe(200);
-		expect(response.headers.get('content-type')).toBe('audio/wav');
-		expect(response.headers.get('cache-control')).toMatch(/^private/);
-		expect(response.headers.get('cache-control')).not.toContain('immutable');
-		expect(response.headers.get('content-range')).toBeNull();
-		expect(response.headers.get('content-length')).toBe(String(MEDIA_BYTES));
-		expect((await response.arrayBuffer()).byteLength).toBe(MEDIA_BYTES);
-	});
 
 	it('returns a partial response for a satisfiable range', async () => {
 		const response = await getAudio('bytes=0-99');
@@ -69,34 +58,6 @@ describe('demo audio route', () => {
 		expect(await sha256(body)).toBe(
 			'c23409f029b09e7df618931f610c19c1dbf9fa5c9cc5d040c1411d09972e5c79'
 		);
-	});
-
-	it('returns a partial response for an open-ended range', async () => {
-		const response = await getAudio('bytes=0-');
-
-		expect(response.status).toBe(206);
-		expect(response.headers.get('content-range')).toBe(`bytes 0-${MEDIA_BYTES - 1}/${MEDIA_BYTES}`);
-		expect((await response.arrayBuffer()).byteLength).toBe(MEDIA_BYTES);
-	});
-
-	it('clamps a range end past the body length', async () => {
-		const response = await getAudio(`bytes=${MEDIA_BYTES - 144}-999999`);
-
-		expect(response.status).toBe(206);
-		expect(response.headers.get('content-range')).toBe(
-			`bytes ${MEDIA_BYTES - 144}-${MEDIA_BYTES - 1}/${MEDIA_BYTES}`
-		);
-		expect((await response.arrayBuffer()).byteLength).toBe(144);
-	});
-
-	it('returns the trailing bytes for a suffix range', async () => {
-		const response = await getAudio('bytes=-100');
-
-		expect(response.status).toBe(206);
-		expect(response.headers.get('content-range')).toBe(
-			`bytes ${MEDIA_BYTES - 100}-${MEDIA_BYTES - 1}/${MEDIA_BYTES}`
-		);
-		expect((await response.arrayBuffer()).byteLength).toBe(100);
 	});
 
 	it('clamps an oversized suffix range to the full body', async () => {

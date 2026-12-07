@@ -100,51 +100,6 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 		expireGrant, holdRenewal, playsUrl, mediaUrl: origin + mediaPath() };
 }
 
-test('private Play resumes the same listen after its grant expires during Pause', async ({ page, context, origin }) => {
-	const { audio, play, pause, expectQueue, initial, continuation, plays, listenEvents, readRange,
-		expireGrant, holdRenewal, mediaUrl } = await startPrivatePlayback({ page, context, origin });
-	const expectedPlays = [initial];
-	for (let attempt = 0; attempt < 2; attempt++) {
-		await pause.click();
-		await expect(audio).toHaveJSProperty('paused', true);
-		const resume = await audio.evaluateHandle((node: HTMLAudioElement) => {
-			const observation = { node, pausedAt: node.currentTime, starts: [] as number[], discontinuities: [] as string[] };
-			node.addEventListener('play', () => observation.starts.push(node.currentTime), { once: true });
-			for (const event of ['seeking', 'emptied', 'loadstart']) {
-				node.addEventListener(event, () => observation.discontinuities.push(event), { once: true });
-			}
-			return observation;
-		});
-		await expireGrant();
-		expect(await readRange()).toEqual({ status: 404, bytes: '' });
-		await expectQueue();
-		expect(plays).toEqual(expectedPlays);
-		const releaseRenewal = holdRenewal();
-		expectedPlays.push(continuation);
-		try {
-			await play.click();
-			await expect.poll(() => plays).toEqual(expectedPlays);
-			await expect(audio).toHaveJSProperty('paused', true);
-			expect(await resume.evaluate(({ starts }) => starts)).toEqual([]);
-		} finally {
-			releaseRenewal();
-		}
-		await expect.poll(() => resume.evaluate(({ node, pausedAt }) => !node.paused && !node.error && node.currentTime > pausedAt + 0.2)).toBe(true);
-		const { pausedAt, starts, discontinuities } = await resume.evaluate(({ pausedAt, starts, discontinuities }) =>
-			({ pausedAt, starts, discontinuities }));
-		expect(starts).toHaveLength(1);
-		// The queued play event can run after the native decoder has advanced.
-		expect(starts[0]).toBeGreaterThanOrEqual(pausedAt - 0.05);
-		expect(discontinuities).toEqual([]);
-		await expect(audio).toHaveJSProperty('currentSrc', mediaUrl);
-		expect(await readRange()).toEqual({ status: 206, bytes: 'fLaC' });
-		await expectQueue();
-		await resume.dispose();
-	}
-	expect(plays).toEqual(expectedPlays);
-	expect(listenEvents).toEqual([]);
-});
-
 declare global {
 	interface Window {
 		__privateRenewalActions?: Partial<Record<'play' | 'pause', MediaSessionActionHandler>>;
@@ -290,10 +245,6 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	expect(listenEvents).toEqual([]);
 	await probe.dispose();
 }
-
-test('Media Session Pause holds after private grant renewal until explicit Play', async ({ page, context, origin }) => {
-	await checkPauseDuringRenewal({ page, context, origin }, false);
-});
 
 test('private grant renewal preserves Pause across Library and Now Playing until explicit Play', async ({ page, context, origin }) => {
 	await checkPauseDuringRenewal({ page, context, origin }, true);

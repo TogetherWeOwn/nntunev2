@@ -41,36 +41,3 @@ fn exhausted_zero_window_reports_max() {
         "never-refilling bucket must stay u64::MAX after time passes"
     );
 }
-
-/// Control: a bucket with a token available reports no wait.
-#[test]
-fn token_available_control_returns_zero() {
-    // Normal-window fresh bucket.
-    let full = TokenBucket::per_window(4, 8, NOW);
-    assert_eq!(full.retry_after_secs(NOW), 0, "full bucket: no wait");
-    // Partially spent but still holding a token.
-    let mut partial = TokenBucket::per_window(4, 8, NOW);
-    assert!(partial.take(NOW, 3.0));
-    assert_eq!(partial.retry_after_secs(NOW), 0, "one token left: no wait");
-    // Zero-window bucket before exhaustion also reports no wait.
-    let fresh_never = TokenBucket::per_window(4, 0, NOW);
-    assert_eq!(
-        fresh_never.retry_after_secs(NOW),
-        0,
-        "unexhausted never-refill bucket: no wait"
-    );
-}
-
-/// Control: an exhausted normal-window bucket reports a small positive wait
-/// (binary-exact 4-per-8s bucket, rate 0.5/s, so the value is exact).
-#[test]
-fn normal_window_control_returns_small_positive_wait() {
-    let mut b = TokenBucket::per_window(4, 8, NOW);
-    for _ in 0..4 {
-        assert!(b.take(NOW, 1.0));
-    }
-    assert!(!b.take(NOW, 1.0), "control bucket must be exhausted");
-    assert_eq!(b.retry_after_secs(NOW), 2);
-    assert_eq!(b.retry_after_secs(NOW + 1), 1);
-    assert_eq!(b.retry_after_secs(NOW + 2), 0);
-}

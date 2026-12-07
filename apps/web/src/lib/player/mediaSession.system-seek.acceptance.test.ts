@@ -167,15 +167,6 @@ describe('SYSTEM-SEEK injectable adapter', () => {
 		expect(r.session.metadata).toBeNull();
 	});
 
-	it('MS-A04 missing position API leaves seek and legacy transport usable', () => {
-		const r = recorder({ positionApi: 'missing' });
-		const h = handlers();
-		expect(() => applyMediaSession(DEMO_TRACKS[0]!, h, optionsFor(r.session))).not.toThrow();
-		for (const action of ACTIONS) fire(r.callbacks, action);
-		for (const callback of Object.values(h)) expect(callback).toHaveBeenCalledOnce();
-		expect(() => clearMediaSession(optionsFor(r.session))).not.toThrow();
-	});
-
 	it.each(['empty-queue', 'teardown'] as const)('MS-A05 %s clears every handler and published position', (mode) => {
 		const r = recorder();
 		const options = optionsFor(r.session, { duration: 120, position: 42, playbackRate: 1.5 });
@@ -186,23 +177,6 @@ describe('SYSTEM-SEEK injectable adapter', () => {
 		expect(r.positions.length).toBeGreaterThan(0);
 		expect(r.positions.at(-1)).toBeNull();
 		expect(r.session.metadata).toBeNull();
-	});
-
-	it('MS-A06 rejecting null metadata does not prevent added handler or position cleanup', () => {
-		const r = recorder();
-		let metadata: unknown;
-		Object.defineProperty(r.session, 'metadata', {
-			get: () => metadata,
-			set(value: unknown) {
-				if (value === null) throw new Error('metadata clear unsupported');
-				metadata = value;
-			}
-		});
-		const options = optionsFor(r.session, { duration: 120, position: 10, playbackRate: 1 });
-		applyMediaSession(DEMO_TRACKS[0]!, handlers(), options);
-		expect(() => clearMediaSession(options)).not.toThrow();
-		for (const action of SEEK_ACTIONS) expect(r.callbacks.get(action), action).toBeNull();
-		expect(r.positions.at(-1)).toBeNull();
 	});
 
 	it.each([

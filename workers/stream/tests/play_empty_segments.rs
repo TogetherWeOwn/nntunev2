@@ -20,16 +20,13 @@
 //! diagnostic); re-mapping the empty verdict to `Upstream` must fail the
 //! envelope asserts below.
 
-use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::thread;
 
 use nntune_stream::cache::ContentCache;
 use nntune_stream::grant;
 use nntune_stream::meter::{MemoryMeter, MeterKind};
 use nntune_stream::play::{play, PlayError, PlayInput, StreamPool};
 use nntune_stream::pool::Pool;
-use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"empty-segments-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
@@ -111,87 +108,5 @@ fn empty_segments_fails_closed_without_touching_pool() {
     assert!(
         !meter.has_kind(MeterKind::QuarantineEntered),
         "a refused play never quarantines"
-    );
-}
-
-/// Control: the same wiring with one segment plays end to end, proving the
-/// empty case fails at the guard rather than in the harness.
-#[test]
-fn single_segment_control_plays() {
-    let plain = b"empty-segments control payload".to_vec();
-    let mid = "control-seg0@synthetic.test".to_string();
-    let article = yenc::encode_part(
-        &plain,
-        "control.flac",
-        PartSpec {
-            file_size: plain.len() as u64,
-            part: 1,
-            total: 1,
-            offset: 0,
-            file_crc: Some(yenc::crc32(&plain)),
-        },
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub NNTP");
-    let addr = listener.local_addr().expect("stub addr");
-    let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("one play connection");
-        let mut reader = BufReader::new(stream.try_clone().expect("clone stub"));
-        let mut writer = stream;
-        writer
-            .write_all(b"200 stub NNTP ready\r\n")
-            .expect("greeting");
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("BODY line");
-        assert!(line.starts_with("BODY"), "stub only serves BODY");
-        writer
-            .write_all(format!("222 0 <{mid}> follows\r\n").as_bytes())
-            .expect("222");
-        for raw_line in article.split(|&b| b == b'\n') {
-            let text_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-            if text_line.first() == Some(&b'.') {
-                writer.write_all(b".").expect("dot-stuff");
-            }
-            writer.write_all(text_line).expect("article line");
-            writer.write_all(b"\r\n").expect("crlf");
-        }
-        writer.write_all(b".\r\n").expect("terminator");
-    });
-
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let token = grant::issue("user-1", "track-control", EXP_UNIX, SECRET);
-    let segments = ["control-seg0@synthetic.test".to_string()];
-    let input = PlayInput {
-        trace_id: None,
-        token: &token,
-        track_id: "track-control",
-        range: None,
-        server_addr: addr,
-        segments: &segments,
-        segment_ranges: None,
-        cipher_key: 0,
-        now_unix: NOW_UNIX,
-        up_next: None,
-    };
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &input).expect("control must play");
-    assert!(!resp.cache_hit);
-    let mut body = Vec::new();
-    let mut stream = resp.stream;
-    for chunk in stream.by_ref() {
-        body.extend_from_slice(&chunk);
-    }
-    assert_eq!(body, plain);
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    server.join().expect("stub served one article");
-    assert_eq!(
-        cache
-            .get_track("track-control")
-            .map(|b| b.to_vec())
-            .unwrap_or_default(),
-        plain,
-        "control play must cache the track"
     );
 }

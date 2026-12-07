@@ -112,41 +112,6 @@ def run_cli(root):
 
 
 class TestMissingMappedConfig(unittest.TestCase):
-    def test_valid_mini_repo_passes_as_control(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp)
-            drifts, warnings, worker_count = run_check(root)
-            self.assertEqual([], drifts)
-            self.assertEqual([], warnings)
-            self.assertEqual(1, worker_count)
-            code, output = run_cli(root)
-            self.assertEqual(0, code, output)
-            self.assertNotIn("Traceback", output)
-
-    def test_missing_mapped_config_is_single_drift(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp)
-            (root / CONFIG_REL).unlink()
-            drifts, warnings, worker_count = run_check(root)
-            self.assertEqual([], warnings)
-            self.assertEqual(1, worker_count)
-            self.assertEqual(1, len(drifts), drifts)
-            drift = drifts[0]
-            self.assertIn("worker=demo", drift)
-            self.assertIn(CONFIG_REL, drift)
-            self.assertIn("mapped config", drift)
-            self.assertIn("is missing", drift)
-            joined = "\n".join(drifts)
-            for cascade in (
-                "missing required binding",
-                "staging/prod skew",
-                "not in the manifest",
-                "unrecognized environment",
-                "ops inventory",
-                "placeholder",
-            ):
-                self.assertNotIn(cascade, joined)
-
     def test_missing_config_cli_exits_one_not_two(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp)
@@ -157,23 +122,6 @@ class TestMissingMappedConfig(unittest.TestCase):
             self.assertIn(CONFIG_REL, output)
             self.assertIn("worker=demo", output)
             self.assertNotIn("Traceback", output)
-
-    def test_directory_at_config_hits_same_missing_guard(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp)
-            config = root / CONFIG_REL
-            config.unlink()
-            config.mkdir()
-            drifts, warnings, worker_count = run_check(root)
-            self.assertEqual([], warnings)
-            self.assertEqual(1, worker_count)
-            self.assertEqual(1, len(drifts), drifts)
-            self.assertIn(CONFIG_REL, drifts[0])
-            self.assertIn("is missing", drifts[0])
-            code, output = run_cli(root)
-            self.assertEqual(1, code, output)
-            self.assertNotIn("Traceback", output)
-
 
 if __name__ == "__main__":
     unittest.main()

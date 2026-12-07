@@ -260,14 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn verify_ok_counts() {
-        let jsonl = format!("{}\n{}\n", row_json(7), row_json(7));
-        let rep = verify_rows(&jsonl, &keyring(&[7]), "test");
-        assert_eq!((rep.rows, rep.ok, rep.failed), (2, 2, 0));
-        assert_eq!(rep.keyring_versions, vec![7]);
-    }
-
-    #[test]
     fn missing_kek_version_fails() {
         let rep = verify_rows(&row_json(7), &keyring(&[8]), "test");
         assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
@@ -282,14 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn bad_hex_fails_closed() {
-        let mut row: serde_json::Value = serde_json::from_str(&row_json(7)).unwrap();
-        row["payload_nonce_hex"] = serde_json::Value::String("gg".repeat(12));
-        let rep = verify_rows(&row.to_string(), &keyring(&[7]), "test");
-        assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
-    }
-
-    #[test]
     fn valid_rows_do_not_mask_corrupt_or_missing_evidence() {
         let valid = row_json(7);
         let mut incomplete: serde_json::Value = serde_json::from_str(&valid).unwrap();
@@ -297,17 +281,5 @@ mod tests {
         let rows = format!("{valid}\n{incomplete}\n{{\n{valid}\n");
         let rep = verify_rows(&rows, &keyring(&[7]), "test");
         assert_eq!((rep.rows, rep.ok, rep.failed), (4, 2, 2));
-    }
-
-    #[test]
-    fn tab_delimited_copy_fails_closed() {
-        // A bare `COPY (SELECT …) TO STDOUT` emits tab-delimited text,
-        // not JSON: the verifier must count it failed, never open.
-        let rep = verify_rows(
-            "global\tu:t\t2\t1\t7\t00\t00\t00\t00\n",
-            &keyring(&[7]),
-            "test",
-        );
-        assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
     }
 }

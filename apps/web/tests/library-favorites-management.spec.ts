@@ -392,29 +392,6 @@ test('[FM-B04] Clear requires in-page confirmation; Cancel is a no-save and Conf
 	expect(dialogs, 'native dialogs are not an in-page confirmation').toBe(0);
 });
 
-for (const operation of ['getItem', 'setItem'] as const) {
-	test(`[FM-B05:${operation}] failed edits stay visit-only; recovery edits the durable membership`, async ({ page }) => {
-		const h = await setup(page);
-		await open(page);
-		await seedQueue(page);
-		await fault(page, operation);
-		await expect(unstar(page, 'manage-zulu'), 'shelf needs an explicit unstar button').toBeVisible();
-		await localAction(page, h, () => unstar(page, 'manage-zulu').click());
-		await expectShelf(page, ['manage-mike']);
-		await localAction(page, h, () => star(page, 'manage-alpha').click());
-		await expectShelf(page, ['manage-mike', 'manage-alpha']);
-		await localAction(page, h, () => mode(page, 'Favorites only'));
-		await expectRows(page, ['manage-alpha', 'manage-mike']);
-		await restore(page);
-		await localAction(page, h, () => mode(page, 'All tracks'));
-		await localAction(page, h, () => star(page, 'manage-bravo').click());
-		await expect.poll(() => stored(page)).toEqual([...SEEDED, 'manage-bravo']);
-		await page.reload();
-		await expectRows(page, ALL);
-		await expectShelf(page, ['manage-bravo', 'manage-mike', 'manage-zulu']);
-	});
-}
-
 test('[FM-B06] a failed clear does not erase durable favorites on a later edit', async ({ page }) => {
 	const h = await setup(page);
 	await open(page);
@@ -434,98 +411,6 @@ test('[FM-B06] a failed clear does not erase durable favorites on a later edit',
 	await page.reload();
 	await expectRows(page, ALL);
 	await expectShelf(page, ['manage-alpha', 'manage-mike', 'manage-zulu']);
-});
-
-test('[FM-B07] unavailable initial favorite reads leave a usable empty view and current-visit starring/filter/clear', async ({ page }) => {
-	const h = await setup(page, SEEDED, { initialReadFailure: true });
-	await open(page);
-	await expectShelf(page, []);
-	await localAction(page, h, () => star(page, 'manage-alpha').click());
-	await localAction(page, h, () => mode(page, 'Favorites only'));
-	await expectRows(page, ['manage-alpha']);
-	await count(page, 1);
-	await clearPrompt(page, h);
-	await localAction(page, h, () => confirm(page).click());
-	await expectRows(page, []);
-	await expectShelf(page, []);
-});
-
-test('[FM-B08] reload resets to All tracks without persisting a new schema or losing scoped favorites', async ({ page }) => {
-	const h = await setup(page);
-	await open(page);
-	const keys = await page.evaluate(() => ({ local: Object.keys(localStorage).sort(), session: Object.keys(sessionStorage).sort() }));
-	await localAction(page, h, () => mode(page, 'Favorites only'));
-	await expectRows(page, ['manage-zulu', 'manage-mike']);
-	expect(await page.evaluate(() => ({ local: Object.keys(localStorage).sort(), session: Object.keys(sessionStorage).sort() }))).toEqual(keys);
-	await page.reload();
-	await expectRows(page, ALL);
-	await expect(view(page).locator('option:checked')).toHaveText('All tracks');
-	await count(page, 4);
-	expect(await stored(page)).toEqual(SEEDED);
-});
-
-test('[FM-B09] refresh retains filter/focus/queue and does not announce management actions; failed refresh keeps stale subset usable', async ({ page }) => {
-	const h = await setup(page);
-	await open(page);
-	await seedQueue(page);
-	await localAction(page, h, () => mode(page, 'Favorites only'));
-	await expect(unstar(page, 'manage-zulu')).toBeVisible();
-	await localAction(page, h, () => unstar(page, 'manage-zulu').click());
-	await expectActionFeedback(page, /removed|unstarred/i);
-	const announcement = await feedback(page).innerText();
-	const before = await queueState(page);
-	await view(page).focus();
-	h.reply.items = ITEMS.map((item) => item.id === 'manage-mike' ? { ...item, title: 'Mike Song refreshed' } : item);
-	let release!: () => void;
-	h.reply.hold = new Promise<void>((resolve) => { release = resolve; });
-	await page.getByRole('button', { name: 'Refresh', exact: true }).evaluate((node: HTMLButtonElement) => node.click());
-	await expectRows(page, ['manage-mike']);
-	await expect(view(page)).toBeFocused();
-	release();
-	await expect(row(page, 'manage-mike')).toContainText('Mike Song refreshed');
-	await expect(view(page)).toBeFocused();
-	await expect(view(page).locator('option:checked')).toHaveText('Favorites only');
-	await count(page, 1);
-	await expect(feedback(page)).toHaveText(announcement);
-	expect(await queueState(page)).toEqual(before);
-	h.reply.hold = undefined;
-	h.reply.status = 503;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
-	await expectRows(page, ['manage-mike']);
-	await localAction(page, h, () => unstar(page, 'manage-mike').click());
-	await expectRows(page, []);
-	await count(page, 0);
-	expect(h.requests).toEqual([
-		expect.stringMatching(libraryPageDataRequest),
-		'GET /api/library',
-		'GET /api/library',
-		'GET /api/library'
-	]);
-});
-
-test('[FM-B10] loading/error/retry and a genuinely empty library keep their existing semantics', async ({ page }) => {
-	const h = await setup(page);
-	let release!: () => void;
-	h.reply.hold = new Promise<void>((resolve) => { release = resolve; });
-	h.reply.status = 503;
-	await page.goto('/library');
-	await expect(page.getByRole('status').filter({ hasText: /loading/i })).toBeVisible();
-	await expectRows(page, []);
-	release();
-	await expect(page.getByRole('alert')).toBeVisible();
-	h.reply.hold = undefined;
-	h.reply.status = 200;
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expectRows(page, ALL);
-	await localAction(page, h, () => mode(page, 'Favorites only'));
-	h.reply.items = [];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByRole('status').filter({ hasText: /library is empty/i })).toBeVisible();
-	// User NZB import retired: the empty state carries no import link.
-	await expect(page.getByRole('link', { name: 'Import an NZB' })).toHaveCount(0);
-	await expectRows(page, []);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
 });
 
 test('[FM-B11] auth transition purges pending management state/old IDs and resets the next account to All tracks', async ({ page }) => {

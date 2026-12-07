@@ -58,7 +58,7 @@ This inventory is not a claim that all distribution obligations are discharged.
   manifests remain authoritative and unchanged; this contract references rather
   than replaces them.
 
-Follow [AGENTS.md — Clean-room, YouTube and MetaBrainz guardrails](../AGENTS.md#clean-room-youtube-and-metabrainz-guardrails).
+Follow [Clean-room, YouTube and MetaBrainz guardrails](guardrails.md).
 
 REA angle: reuse our shipped manifests, font licence record and original icon
 provenance; no external product analysis or assets are needed.

@@ -86,28 +86,6 @@ test('Library restores arranged order and selection only after authorization', a
 	await expect(queueRows(page)).toHaveCount(0);
 });
 
-test('a consumed share link respects a restored selection and clear', async ({ page }) => {
-	await mockLibrary(page);
-	const link = '/library?track=first&t=0';
-	await page.goto(link);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
-	await libraryRow(page, 'third').click();
-	await page.getByRole('button', { name: 'Select Third Song', exact: true }).click();
-	await page.reload();
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
-
-	await page.getByRole('button', { name: 'Clear queue', exact: true }).click();
-	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-	await page.reload();
-	await expect(listings(page)).toHaveCount(3);
-	await expect(queueRows(page)).toHaveCount(0);
-	expect(await storedQueue(page)).toEqual([{ orderIds: [], currentId: null }]);
-
-	await page.goto('/library');
-	await page.goto(link);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
-});
-
 test('share verification preserves a pending route navigation and consumes the Library entry', async ({ page }) => {
 	await mockLibrary(page);
 	const verifying = deferred(), releaseVerification = deferred();

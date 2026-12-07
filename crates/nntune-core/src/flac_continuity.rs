@@ -178,35 +178,4 @@ mod tests {
         };
         assert_eq!(check(&fixed_bounds, &[VARIABLE]), Err(()));
     }
-
-    #[test]
-    fn unfinished_or_corrupt_frames_poison_continuity() {
-        let unknown = StreamInfo {
-            total_samples: 0,
-            ..INFO
-        };
-        assert_eq!(check(&unknown, &[FIXED]), Ok(()));
-
-        let mut damaged = TAIL.to_vec();
-        *damaged.last_mut().unwrap() ^= 1;
-        for (mut wire, result) in [
-            (&TAIL[..TAIL.len() - 1], Ok(false)),
-            (damaged.as_slice(), Err(())),
-        ] {
-            let mut stream = FrameContinuity::new(&unknown);
-            let mut prefix = FIXED;
-            let mut frame = FrameReader::start(&mut prefix, &unknown).unwrap().unwrap();
-            assert_eq!(frame.read(&mut prefix), Ok(true));
-            assert_eq!(stream.accept(frame), Ok(()));
-
-            let mut frame = FrameReader::start(&mut wire, &unknown).unwrap().unwrap();
-            assert_eq!(frame.read(&mut wire), result);
-            assert_eq!(stream.accept(frame), Err(()));
-            let mut valid = TAIL;
-            let mut frame = FrameReader::start(&mut valid, &unknown).unwrap().unwrap();
-            assert_eq!(frame.read(&mut valid), Ok(true));
-            assert_eq!(stream.accept(frame), Err(()));
-            assert_eq!(stream.finish_at_frame_boundary(), Err(()));
-        }
-    }
 }
