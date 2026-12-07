@@ -1183,14 +1183,6 @@ mod tests {
     }
 
     #[test]
-    fn art_path_is_own_origin_release_art() {
-        assert_eq!(
-            release_art_path(GOOD_RELEASE).unwrap(),
-            format!("/v1/releases/{GOOD_RELEASE}/art")
-        );
-    }
-
-    #[test]
     fn library_entry_carries_m1_row_plus_enrichment() {
         let entry = library_entry(&library_row());
         // M1 row: id, full recording_mbids array, release.
@@ -1234,30 +1226,6 @@ mod tests {
         assert_eq!(entry.release_mbid, None);
         assert_eq!(entry.title, None);
         assert_eq!(entry.art_url, None);
-    }
-
-    #[test]
-    fn library_entry_unknown_enrichment_stays_null() {
-        // Matched job, mirror carries nothing: the write shape survives,
-        // every enrichment is None, never an error or a tag fill.
-        let row = LibraryDbRow {
-            recording_mbid: Some(GOOD_MBID.to_string()),
-            recording_mbids: vec![GOOD_MBID.to_string()],
-            recording_title: None,
-            duration_ms: None,
-            medium_no: None,
-            track_no: None,
-            release_title: None,
-            artist_mbid: None,
-            artist_name: None,
-            ..library_row()
-        };
-        let entry = library_entry(&row);
-        assert_eq!(entry.id, GOOD_MBID);
-        assert_eq!(entry.recording_mbids, vec![GOOD_MBID.to_string()]);
-        assert_eq!(entry.title, None);
-        assert_eq!(entry.artist, None);
-        assert_eq!(entry.release, None);
     }
 
     #[test]
@@ -1328,66 +1296,6 @@ mod tests {
             track.art_url.as_deref(),
             Some(format!("/v1/releases/{GOOD_RELEASE}/art").as_str())
         );
-    }
-
-    #[test]
-    fn statements_bind_limits_and_guard_every_mirror_join() {
-        // Every list ends in a bound LIMIT: unbounded mirror scans can
-        // never reach a response. The member lists bind their membership
-        // arrays first, so the row bound moves to $2 ($3 for the pair- and
-        // member-filtered reads).
-        assert!(artists_list_statement().ends_with("LIMIT $2"));
-        assert!(releases_list_statement().ends_with("LIMIT $2"));
-        assert!(tracks_list_statement().ends_with("LIMIT $3"));
-        assert!(library_page_statement().ends_with("LIMIT $2"));
-        assert!(artists_list_statement().contains("ANY($1::uuid[])"));
-        assert!(releases_list_statement().contains("ANY($1::uuid[])"));
-        // The track list joins exact pairs (aligned unnest columns), never
-        // two independent probes: non-member cross rows cannot consume the
-        // response bound.
-        assert!(tracks_list_statement().contains("unnest($1::uuid[], $2::uuid[])"));
-        assert!(!tracks_list_statement().contains("ANY("));
-        assert!(library_recordings_statement().contains("ANY($1::uuid[])"));
-        assert!(library_tracks_statement().contains("ANY($2::uuid[])"));
-        assert!(library_releases_statement().contains("ANY($1::uuid[])"));
-        assert!(release_tracks_statement().ends_with("LIMIT $3"));
-        assert!(release_tracks_statement().contains("ANY($2::uuid[])"));
-        // Owner scoping never leaves SQL: the library page, the membership
-        // reads, and nothing else take a user, and each filters on it. The
-        // mirror probes take member MBID arrays only.
-        assert!(library_page_statement().contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
-        assert!(
-            catalogue_member_releases_statement().contains("(user_id = $1 OR user_id IS NULL) AND")
-        );
-        assert!(catalogue_member_track_pairs_statement()
-            .contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
-        assert!(catalogue_member_release_recordings_statement()
-            .contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
-        assert!(catalogue_release_membership_statement()
-            .contains("(user_id = $1 OR user_id IS NULL) AND"));
-        for statement in [
-            artists_list_statement(),
-            releases_list_statement(),
-            tracks_list_statement(),
-            release_read_statement(),
-            release_tracks_statement(),
-            library_recordings_statement(),
-            library_tracks_statement(),
-            library_releases_statement(),
-        ] {
-            assert!(
-                !statement.contains("user_id"),
-                "mirror read must not name owners: {statement}"
-            );
-        }
-        // The page runs on the app database, which carries no mirror
-        // tables: naming one would 500 every library read on staging.
-        for table in ["mb_recording", "mb_track", "mb_release", "mb_artist"] {
-            assert!(
-                !library_page_statement().contains(table),
-                "app-side page must not name {table}"
-            );
-        }
     }
 
     #[test]

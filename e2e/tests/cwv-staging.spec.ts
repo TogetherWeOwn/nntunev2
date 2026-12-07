@@ -1,21 +1,33 @@
-import { test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type APIResponse, type Browser, type Page, type Request } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
 import { stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage, requireApiAccount, tryMintTestAccount, waitForHydration } from '../helpers/accounts.js';
 import { assertServingBuildMatchesPromotion } from '../helpers/build-identity-live.js';
-import { cwvTargets, emptyCwvSample, measureColdPage } from '../helpers/cwv.js';
+import { cwvSampleResult, cwvTargets, emptyCwvSample, isDemoAudioPreload, measureColdPage } from '../helpers/cwv.js';
+
+const controlTimeout = { timeout: 5_000 };
 
 const publicRoutes = [
-  ['/', 'NNTune'],
-  ['/login', 'Sign in'],
-  ['/signup', 'Get started'],
-  ['/pricing', 'Plans and pricing'],
-  ['/demo/player', 'Player resilience demo'],
+  ['/', 'NNTune', async (page: Page) => {
+    // The landing page only has links. Exercise keyboard navigation in its
+    // account actions while keeping this document alive for Event Timing.
+    await page.getByRole('link', { name: 'Register', exact: true }).press('Shift+Tab', controlTimeout);
+    await expect(page.getByRole('link', { name: 'Log in', exact: true })).toBeFocused(controlTimeout);
+  }],
+  ['/login', 'Sign in', typeInEmail],
+  ['/signup', 'Get started', typeInEmail],
+  ['/pricing', 'Plans and pricing', changeAppearance],
+  ['/demo/player', 'Player resilience demo', async (page: Page) => {
+    const radio = page.getByRole('checkbox', { name: 'Continue with radio when queue ends', exact: true });
+    await expect(radio).toBeChecked(controlTimeout);
+    await radio.click(controlTimeout);
+    await expect(radio).not.toBeChecked(controlTimeout);
+  }],
 ] as const;
 const memberRoutes = [
-  ['/home', 'Home'],
-  ['/library', 'Library'],
-  ['/now-playing', 'Now Playing'],
+  ['/home', 'Home', openAccountMenu],
+  ['/library', 'Library', openAccountMenu],
+  ['/now-playing', 'Now Playing', changeAppearance],
 ] as const;
 
 async function useColdPage<T>(browser: Browser, probe: (page: Page) => Promise<T>): Promise<T> {
@@ -27,43 +39,47 @@ async function useColdPage<T>(browser: Browser, probe: (page: Page) => Promise<T
   }
 }
 
-async function exerciseControl(page: Page, member: boolean) {
-  if (member) {
-    await page.getByRole('button', { name: 'Account menu' }).click({ timeout: 5_000 });
-    await page.getByRole('menuitem', { name: 'Settings' }).waitFor({ timeout: 5_000 });
-  } else {
-    const appearance = page.getByRole('combobox', { name: 'Appearance' });
-    await appearance.press('End', { timeout: 5_000 });
-    await page.locator('html[data-appearance="dark"]').waitFor({ state: 'attached', timeout: 5_000 });
-  }
+async function typeInEmail(page: Page) {
+  const email = page.getByRole('textbox', { name: 'Email', exact: true });
+  await email.press('a', controlTimeout);
+  await expect(email).toHaveValue('a', controlTimeout);
 }
 
-test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request }) => {
-  const baseURL = stagingBaseUrl('skip', 'cwv');
-  if (!baseURL) {
-    test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy)');
-    return;
-  }
+async function changeAppearance(page: Page) {
+  const appearance = page.getByRole('combobox', { name: 'Appearance', exact: true });
+  await appearance.press('ArrowDown', controlTimeout);
+  await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light', controlTimeout);
+}
+
+async function openAccountMenu(page: Page) {
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click(controlTimeout);
+  await expect(page.getByRole('menuitem', { name: 'Settings', exact: true })).toBeVisible(controlTimeout);
+}
+
+test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser, request }) => {
+  const baseURL = stagingBaseUrl('fail-closed', 'cwv');
+  if (!baseURL) throw new Error('Staging CWV requires a configured base URL.');
   test.setTimeout(10 * 60_000);
 
   const publish = (line: string) => {
     console.log(line);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
   };
-  publish('\n## Staging cold-load CWV (report only)\n');
+  publish('\n## Staging cold-load CWV budgets\n');
   const servingBuild = () => assertServingBuildMatchesPromotion(request, baseURL, 'cwv', () => {}).catch(() => null);
   const opening = await servingBuild();
   if (!opening) {
     publish('Sample unavailable. The opening build identity check did not pass.');
-    return;
+    throw new Error('Staging CWV requires a verified opening build.');
   }
   publish('Use these rows as a baseline only when the closing web build verification appears.\n');
   publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
   publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
 
   const account = await tryMintTestAccount(request, baseURL).catch(() => null);
+  let withinTargets = true;
   for (const [member, routes] of [[false, publicRoutes], [true, memberRoutes]] as const) {
-    for (const [path, heading] of routes) {
+    for (const [path, heading, interact] of routes) {
       const sample = await test.step(`measure ${path}`, async () => {
         const unavailable = emptyCwvSample();
         try {
@@ -73,26 +89,39 @@ test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request 
           }
           unavailable.stage = 'navigation';
           return await useColdPage(browser, async (page) => {
-            await applyAccountToPage(page, member ? account : null, baseURL);
-            return measureColdPage(page, `${baseURL}${path}`, async () => {
+            const url = new URL(`${baseURL}${path}`);
+            const proxyResponses = new WeakMap<Request, APIResponse>();
+            await applyAccountToPage(page, member ? account : null, baseURL, async (_request, response, browserRequest) => {
+              if (isDemoAudioPreload(browserRequest, url)) proxyResponses.set(browserRequest, response);
+            });
+            return measureColdPage(page, url.href, async () => {
               await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor({ timeout: 5_000 });
               await waitForHydration(page, 'cwv');
-            }, () => exerciseControl(page, member));
+            }, () => interact(page), proxyResponses);
           });
         } catch {
           // Account/browser errors can contain credential-bearing state.
           return unavailable;
         }
       });
-      const metrics = [sample.pageGzip, sample.jsGzip, sample.LCP, sample.INP, sample.CLS];
-      const over = Object.entries(cwvTargets).some(([name, limit]) => (sample[name as keyof typeof cwvTargets] ?? -1) > limit);
-      const result = metrics.some((value) => value === null)
-        ? `incomplete (${sample.stage})` : over ? 'over target' : 'within targets';
-      publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${result} |`);
+      const inp = sample.stage === 'no interactive control' ? sample.stage : sample.INP;
+      const metrics = [sample.pageGzip, sample.jsGzip, sample.LCP, inp, sample.CLS];
+      const result = cwvSampleResult(sample);
+      withinTargets &&= result === 'within targets';
+      const label = result === 'incomplete' ? `${result} (${sample.stage})` : result;
+      publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${label} |`);
+      if (result !== 'within targets') {
+        const over = Object.entries(cwvTargets).filter(([name, limit]) => (sample[name as keyof typeof cwvTargets] ?? Infinity) > limit)
+          .map(([name, limit]) => `${name} ${sample[name as keyof typeof cwvTargets] ?? 'unavailable'} over budget ${limit}`);
+        console.log(`::warning title=CWV cold-load::${path} ${over.length ? over.join(', ') : label}`);
+      }
     }
   }
 
-  publish(await servingBuild() === opening
-    ? `\nServing web build verified before and after collection: \`${opening}\`.`
-    : '\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');
+  if (await servingBuild() !== opening) {
+    publish('\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');
+    throw new Error('Staging CWV requires a verified closing build.');
+  }
+  publish(`\nServing web build verified before and after collection: \`${opening}\`.`);
+  if (!withinTargets) throw new Error('Staging CWV requires a complete, within-budget sample for every route.');
 });

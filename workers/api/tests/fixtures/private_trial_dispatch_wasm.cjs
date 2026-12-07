@@ -295,6 +295,97 @@ test('private trial requires every staging arm before reading its bounded body',
   assert.equal(over.bodyUsed, false);
 });
 
+test('production music fixture gates its upload before publication', async () => {
+  const database = 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci';
+  assert.equal(process.env.GITHUB_ACTIONS, 'true');
+  assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+  assert.equal(process.env.DATABASE_URL, database);
+  const apex = 'https://nntune.com';
+  const key = Buffer.alloc(32, 67);
+  const now = Math.floor(Date.now() / 1000);
+  const expires = now + 300;
+  const id = (n) => `f2610000-0000-4000-8000-0000000000${n}`;
+  const plan = {
+    owner: 'music-owner', expires_at: expires,
+    tracks: [1, 2].map((n) => ({
+      recording: id(10 + n), release: id(13), disc: 1, track: n,
+      title: 'Synthetic tone', artist: 'Synthetic artist', album: 'Synthetic album',
+    })),
+  };
+  const cohort = {
+    owner_user_id: plan.owner, invite_ids: [1], expires_at: expires,
+    library_scope: { environment_id: id(14), library_id: id(15) },
+  };
+  class Hyperdrive {
+    host = '127.0.0.1';
+    port = 5432;
+    connectionString = `${database}?sslmode=disable`;
+  }
+  const env = {
+    HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'nntune.com', RP_ORIGIN: apex,
+    SESSION_SECRET_BASE64: key.toString('base64url'), VAULT_KEK_BASE64: key.toString('base64url'),
+    VAULT_KEK_VERSION: '1', HYPERDRIVE: new Hyperdrive(),
+    MUSIC_P1_FIXTURE_ENABLED: '1', MUSIC_P1_FIXTURE_PLAN: JSON.stringify(plan),
+    PRIVATE_LISTENING_COHORT: JSON.stringify(cohort),
+  };
+  const upload = ({ method = 'POST', url = apex, cookie, body = new Uint8Array(byteLimit) } = {}) =>
+    new Request(`${url}/v1/admin/music-fixture/upload`, {
+      method,
+      headers: { origin: apex, ...(cookie ? { cookie } : {}),
+        ...(method === 'POST' ? { 'content-length': String(body.length) } : {}) },
+      ...(method === 'POST' ? { body } : {}),
+    });
+  for (const [label, variables, requestOptions] of [
+    ['flag off', { MUSIC_P1_FIXTURE_ENABLED: '0' }],
+    ['URL off apex', {}, { url: origin }],
+    ['configured origin off apex', { RP_ID: 'staging.nntune.com', RP_ORIGIN: origin }],
+    ['wrong method', {}, { method: 'GET' }],
+    ['headless on', { HEADLESS_PLAYBACK: 'true' }],
+    ['fulfilment on', { REQUEST_FULFILMENT_ENABLED: '1' }],
+    ['invalid plan', { MUSIC_P1_FIXTURE_PLAN: '{' }],
+    ['expired plan', { MUSIC_P1_FIXTURE_PLAN: JSON.stringify({ ...plan, expires_at: now - 1 }) }],
+  ]) {
+    const request = upload(requestOptions);
+    assert.equal((await dispatch(request, { ...env, ...variables })).status, 404, label);
+    assert.equal(request.bodyUsed, false, label);
+  }
+  const { MUSIC_P1_FIXTURE_PLAN: _missing, ...withoutPlan } = env;
+  const unplanned = upload();
+  assert.equal((await dispatch(unplanned, withoutPlan)).status, 404);
+  assert.equal(unplanned.bodyUsed, false);
+
+  execFileSync('psql', [`${database}?hostaddr=127.0.0.1`, '-Xwq', '-v', 'ON_ERROR_STOP=1', '-c', `
+    INSERT INTO public.users (id, email, role, created_at) VALUES
+      ('music-owner', 'music-owner@example.test', 'admin', ${now}),
+      ('music-other', 'music-other@example.test', 'admin', ${now});
+    INSERT INTO public.sessions (id, user_id, created_at, expires_at) VALUES
+      ('music-fresh', 'music-owner', ${now}, ${expires}),
+      ('music-stale', 'music-owner', ${now - 601}, ${expires}),
+      ('music-unrelated', 'music-other', ${now}, ${expires});
+  `], { env: { PATH: process.env.PATH } });
+  const session = (session_id, user_id, created_at = now) => {
+    const payload = Buffer.from(JSON.stringify({
+      session_id, user_id, created_at, issued_at: created_at, expires_at: expires, rotation_counter: 0,
+    })).toString('base64url');
+    const signature = createHmac('sha256', key).update(payload).digest('base64url');
+    return `__Host-nntune-session=${payload}.${signature}`;
+  };
+  const owner = session('music-fresh', plan.owner);
+  const call = (cookie, selected = cohort, body) => dispatch(upload({ cookie, body }), {
+    ...env, PRIVATE_LISTENING_COHORT: JSON.stringify(selected),
+  });
+  assert.equal((await call()).status, 404);
+  assert.equal((await call(session('music-unrelated', 'music-other'))).status, 404);
+  assert.equal((await call(session('music-stale', plan.owner, now - 601))).status, 401);
+  const { library_scope: _scope, ...unscoped } = cohort;
+  for (const selected of [unscoped, { ...cohort, expires_at: now - 1 },
+    { ...cohort, invite_ids: [] }, { ...cohort, owner_user_id: 'music-other' }]) {
+    assert.equal((await call(owner, selected)).status, 404);
+  }
+  assert.equal((await call(owner)).status, 400, 'fixture-sized body with the wrong digest');
+  assert.equal((await call(owner, cohort, new Uint8Array(byteLimit + 1))).status, 400, 'body over the cap');
+});
+
 test('the database identity probe requires the disarmed mode, exact staging URL and runner bearer', async () => {
   const env = identityEnv('all');
   const call = (overrides = {}, method, bearer, url) =>

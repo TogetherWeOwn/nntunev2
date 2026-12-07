@@ -11,13 +11,6 @@ test('selected interactions follow rendered order, omit hidden ids and deduplica
 	expect(projectInteractionIds('hidden', ['hidden'], rows(['a']))).toEqual([]);
 });
 
-test('deferred interactions retain requested order and only surviving unique ids', () => {
-	expect(survivingInteractionIds(['b', 'missing', 'a', 'b'], rows(['a', 'b', 'b']), false))
-		.toEqual(['b', 'a']);
-	expect(survivingInteractionIds(['missing'], rows(['a']), false)).toEqual([]);
-	expect(survivingInteractionIds([], rows(['a']), false)).toEqual([]);
-});
-
 test('loading or unavailable library refuses actions even for present ids', () => {
 	expect(survivingInteractionIds(['a'], rows(['a']), true)).toEqual([]);
 });

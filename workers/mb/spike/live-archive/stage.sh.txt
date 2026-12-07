@@ -48,7 +48,7 @@ workers_dev = true
 preview_urls = false
 
 [build]
-command = "worker-build --release -- --locked"
+command = "worker-build --release -- --locked --features snapshot-spike"
 
 [vars]
 MB_BACKEND = "r2snapshot"

@@ -75,6 +75,7 @@ emit the code.
 | code | HTTP status | retryable | owning worker | meaning |
 | --- | --- | --- | --- | --- |
 | `unauthorized` | 401 | false | api, ingest, stream | Missing, invalid, or expired credentials/session/grant. Deliberately generic: never says which check failed. |
+| `invalid_invite` | 401 | false | api | Signup requires a valid invite. |
 | `reauth_required` | 401 | false | api | Session is valid for ordinary operations but too old for a vault credential change; complete a fresh authentication proof. |
 | `provider_auth_expired` | 401 | false | api, stream | Provider credentials expired; prompts inline credential refresh rather than signing the user out. |
 | `plan_limit_exceeded` | 402 | false | api, ingest, stream | The plan quota (monthly stream hours; the fixed daily ingest guard) is exhausted; upgrade or wait for the period reset. Defined ahead of server-side enforcement so clients can build the upgrade path now. |
@@ -304,8 +305,7 @@ code, status, or retryable drift):
   `workers/stream/src/routes.rs:29-107`, pool fetch in
   `workers/stream/src/runtime.rs:79-206`, consumed by `classify_reply` in
   `workers/ingest/src/pool_probe.rs:69-99` and `classify_body_reply` in
-  `workers/ingest/src/pool_body.rs:83-118`, pinned by
-  `workers/stream/tests/pool_error_wire_codes.rs` (served set ⊆ pool table).
+  `workers/ingest/src/pool_body.rs:83-118`.
 
 ## Adding a code
 

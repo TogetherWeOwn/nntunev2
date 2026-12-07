@@ -1,0 +1,214 @@
+"""Provision and smoke a disposable NNTune Web and API deployment."""
+
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+from http.client import HTTPException
+from pathlib import Path
+from urllib import error, request
+
+from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
+from nntune_test_site_sweep import (
+    FIXTURE_NAMES, MARKER, SUBSONIC_FIXTURE_NAMES, NNTuneCloudflare, assert_absent, connect, sweep,
+)
+from staging_apply import load_entries
+
+FIXTURE = Path('fixtures/synthetic-flac/private-staging')
+TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
+
+
+def site_settings(key, sha, subdomain):
+    if not re.fullmatch(r'[a-z0-9]{1,32}', key) or not re.fullmatch(r'[a-f0-9]{40}', sha):
+        raise ValueError('invalid site key or source SHA')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', subdomain):
+        raise ValueError('invalid Workers subdomain')
+    name = f'ts-nntunev2-{key}'
+    host = f'{name}-web.{subdomain}.workers.dev'
+    return {
+        'name': f'{name}-app', 'compatibility_date': '2026-10-01',
+        'compatibility_flags': ['nodejs_als'], 'workers_dev': False, 'preview_urls': False, 'routes': [],
+        'assets': {'binding': 'ASSETS', 'run_worker_first': True},
+        'vars': {'BUILD_SHA': sha, 'RP_ID': host, 'RP_ORIGIN': f'https://{host}',
+                 'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1'},
+        'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
+    }
+
+
+def fixture_objects():
+    manifest = json.loads((FIXTURE / 'manifest.json').read_text())
+    if {entry['file']: entry['bytes'] for entry in manifest['tracks']} != TONES:
+        raise ValueError('fixture manifest differs from the expected fixture set')
+    for entry in manifest['tracks']:
+        name = entry['file']
+        with (FIXTURE / name).open('rb') as asset:
+            data = asset.read(TONES[name] + 1)
+        if len(data) != TONES[name] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+            raise ValueError('fixture bytes do not match the manifest')
+        yield name, data
+
+
+def seed_database(site, password, seed=None):
+    db = f'{site}-db'
+    runtime = f'{site}-runtime'
+    marker = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
+    connect().query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
+        CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
+        COMMENT ON DATABASE "{db}" IS '{marker}';
+        REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
+        BEGIN;
+        CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 6;
+        COMMENT ON ROLE "{runtime}" IS '{marker}';
+        GRANT "{runtime}" TO CURRENT_USER WITH INHERIT TRUE, SET FALSE;
+        COMMIT;
+        GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
+        ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
+    ''')
+    admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
+    owner = {**admin, 'PGDATABASE': db}
+    psql(owner, f'''{ddl_sql(db)}
+        GRANT CREATE ON SCHEMA public TO "{runtime}";
+        GRANT SELECT ON public.schema_migrations TO "{runtime}";
+    ''', single_transaction=True)
+    branch_suffix = admin['PGUSER'].partition('.')[2]
+    if branch_suffix and not re.fullmatch(r'[a-z0-9]+', branch_suffix):
+        raise ValueError('invalid database branch suffix')
+    username = runtime + (f'.{branch_suffix}' if branch_suffix else '')
+    application = {**owner, 'PGUSER': username, 'PGPASSWORD': password}
+    if psql(application, """SELECT count(*) FROM pg_database WHERE datallowconn
+            AND datname IN ('nntunev2_staging', 'nntunev2_production')
+            AND has_database_privilege(datname, 'CONNECT');""").strip() != '0':
+        raise ValueError('site runtime can connect to a shared database')
+    for entry in load_entries(Path('.')):
+        if entry['target'] != 'app':
+            continue
+        data = (Path('migrations') / entry['file']).read_bytes()
+        if hashlib.sha256(data).hexdigest() != entry['sha256']:
+            raise ValueError('migration checksum mismatch')
+        psql(application, transaction_body(data.decode()), single_transaction=True)
+        psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
+    if seed is not None:
+        seed(application, site)
+    psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
+    return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
+            'scheme': 'postgres', 'user': username, 'password': password}
+
+
+def api(cloud, method, path, body=None, content_type='application/json'):
+    status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
+    if status not in (200, 201, 204) or payload.get('success') is False:
+        raise RuntimeError(f'{method} test-site provider operation failed ({status})')
+    return payload.get('result')
+
+
+def deploy(key, sha, subdomain, artifact, mode='baseline'):
+    config = site_settings(key, sha, subdomain)
+    site = config['name'].removesuffix('-app')
+    work = Path(artifact).resolve()
+    app = work / 'bundle/app.js'
+    if not app.is_file() or not (work / 'assets').is_dir() or any(p.is_symlink() for p in work.rglob('*')):
+        raise ValueError('incomplete or unsafe test-site artifact')
+    config['main'] = str(app)
+    config['assets']['directory'] = str(work / 'assets')
+    seed = os.environ['TEST_SITE_KEY_SEED']
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
+        raise ValueError('test-site key seed is missing or malformed')
+    key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
+    cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
+    fixtures = list(fixture_objects())
+    if mode == 'subsonic':
+        from test_site_subsonic import Trial
+        if not (work / 'stream/worker/shim.mjs').is_file():
+            raise ValueError('Stream artifact is absent')
+        with tempfile.TemporaryDirectory(prefix='nntune-subsonic-') as scratch:
+            trial = Trial(work, Path(scratch), dict(fixtures)['tone-a.flac'])
+            trial.seal(FIXTURE / 'tone-a.flac')
+        fixtures.extend(zip(SUBSONIC_FIXTURE_NAMES, (trial.media, trial.page, trial.cover), strict=True))
+        assert_absent(site, cloud, connect())
+        (Path(os.environ['RUNNER_TEMP']) / 'subsonic-test-site-owned').touch(exist_ok=False)
+    elif mode == 'baseline':
+        trial = None
+    else:
+        raise ValueError('Unknown test-site mode')
+    origin = seed_database(site, secrets.token_urlsafe(32), trial.seed if trial else None)
+    id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
+              'origin': origin, 'caching': {'disabled': True}, 'origin_connection_limit': 5})['id']
+    if not re.fullmatch(r'[a-f0-9]{32}', id_):
+        raise RuntimeError('Hyperdrive identity unavailable')
+    drive = api(cloud, 'GET', f'hyperdrive/configs/{id_}')
+    if not drive['caching']['disabled'] or drive['origin']['database'] != f'{site}-db':
+        raise RuntimeError('Hyperdrive isolation readback failed')
+    config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
+    api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
+    for name, data in fixtures:
+        kind = 'audio/flac' if name in TONES else 'application/octet-stream'
+        api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, kind)
+    api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
+    api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
+
+    api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
+    if trial:
+        trial.bind(site, config, api_secrets, publish)
+    publish(config, api_secrets)
+    publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
+             'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
+             'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
+    smoke('https://' + config['vars']['RP_ID'], key, sha)
+    if trial:
+        trial.run(config['vars']['RP_ID'], key, sha)
+
+
+def publish(config, secrets_, *, bundle=False):
+    env = {name: os.environ[name] for name in ('PATH', 'GITHUB_WORKSPACE', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')}
+    env['WRANGLER_SEND_METRICS'] = 'false'
+    with tempfile.TemporaryDirectory(prefix='nntune-test-site-') as tmp:
+        config_path, secrets_path = Path(tmp) / 'wrangler.json', Path(tmp) / 'secrets.json'
+        config_path.write_text(json.dumps(config))
+        with os.fdopen(os.open(secrets_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            json.dump(secrets_, stream)
+        args = ['ci/locked-wrangler/npx', 'wrangler', 'deploy', '--config', str(config_path),
+                '--secrets-file', str(secrets_path)]
+        if not bundle:
+            args.append('--no-bundle')
+        subprocess.run(args, check=True, env=env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def smoke(url, key, sha):
+    class NoRedirect(request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = request.build_opener(NoRedirect())
+    for path in ('/healthz', '/', '/__testsite/fixtures'):
+        probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
+        with opener.open(probe, timeout=20) as response:
+            if response.url != probe.full_url or response.status != 200:
+                raise ValueError('unexpected smoke response')
+            data = response.read(256 * 1024 + 1)
+        if path == '/healthz' and json.loads(data) != {'ok': True, 'build_sha': sha}:
+            raise ValueError('wrong API build SHA')
+        if path == '/' and b'<html' not in data.lower():
+            raise ValueError('Web shell is missing')
+        if path == '/__testsite/fixtures' and json.loads(data) != TONES:
+            raise ValueError('fixture readback differs')
+    try:
+        opener.open(url + '/healthz', timeout=20).close()
+    except error.HTTPError as exc:
+        if exc.code == 404:
+            print(f'SMOKE PASS {url} {sha}')
+            return
+    raise ValueError('test-site key gate is missing')
+
+
+if __name__ == '__main__':
+    try:
+        deploy(*sys.argv[1:])
+    except (ApplyError, HTTPException, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        sys.exit('test-site deploy or smoke failed; provider details redacted')

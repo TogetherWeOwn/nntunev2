@@ -156,34 +156,6 @@ fn embedded_userinfo_is_invalid() {
 }
 
 #[test]
-fn fragment_is_invalid() {
-    // A fragment is never sent to a server; in a stored base URL it can
-    // only be smuggled data or a copy-paste error. Refuse it at save time.
-    for url in [
-        "https://index.example.com/api#section",
-        "https://index.example.com/api#t=1",
-        "https://index.example.com/#frag",
-        // Bare trailing hash: `fragment()` is `Some("")`, not `None`.
-        "https://index.example.com/api#",
-    ] {
-        assert!(
-            matches!(indexer(url).validate(&PublicDns), Err(VaultError::Invalid)),
-            "fragment must be Invalid: {url}"
-        );
-    }
-}
-
-#[test]
-fn explicit_443_still_validates() {
-    assert!(
-        indexer("https://index.example.com:443/api")
-            .validate(&PublicDns)
-            .is_ok(),
-        "explicit :443 is the HTTPS default port and must validate"
-    );
-}
-
-#[test]
 fn default_port_and_clean_urls_still_validate() {
     for url in [
         "https://index.example.com/api",

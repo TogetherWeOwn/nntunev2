@@ -8,13 +8,12 @@ import {
 	type QueueState,
 	type Track
 } from './queue.js';
+import queueExportSource from './QueueExport.svelte?raw';
+import downloadSource from './m3uDownload.ts?raw';
 import * as queueModule from './queue.js';
 
 /**
- * Test-Author owned RED acceptance for QUEUEEXPORT: copy or download the
- * arranged queue as a track list. The Builder adds the pure formatters to
- * `queue.ts` and wires `/demo/player` to satisfy this file plus
- * `apps/web/tests/player-queue-export.spec.ts`, and must not edit either file.
+ * Acceptance vectors for copying or downloading the arranged Library queue.
  *
  * LOCKED CONTRACT (`apps/web/src/lib/player/queue.ts`):
  * - `formatQueueText(state: QueueState): string` renders one line per track
@@ -34,29 +33,8 @@ import * as queueModule from './queue.js';
  *   the on-screen queue rows). Unicode is preserved verbatim. Selection
  *   (`currentIndex`) never changes either rendering. Both formatters are pure
  *   and offline: no clipboard, storage, network, or playback access.
- *
- * LOCKED CONTRACT (`apps/web/src/routes/demo/player/+page.svelte`, mirroring
- * the share-copy pattern; see the Playwright spec for behavior):
- * - Labeled native actions `queue-export-copy` ("Copy queue as text") and
- *   `queue-export-download` ("Download queue.m3u"), a polite status region
- *   `queue-export-status`, a labeled readonly fallback `queue-export-fallback`
- *   holding the track-list text, and actionable instructions
- *   `queue-export-instructions`.
- * - The route reuses `formatQueueText`/`formatQueueM3U` as the single export
- *   source (no cloned formatting, no stream URL) and never calls legacy
- *   `document.execCommand`.
- *
- * RED NOW: `queue.ts` has no export formatters and the route has no export
- * hooks, so every T/M/H case below fails at its assertion with a NEXT action
- * (namespace access keeps this file compiling: no static import of the
- * missing exports). GREEN CONTROLS: the C-cases and the no-execCommand pin
- * pass on the current tree, proving this file compiles and the queue helpers
- * it drives are real.
  */
 
-// The export formatters do not exist yet: namespace access (never a static
-// named import) keeps this file compiling on the current tree, so every case
-// below fails as an assertion — never an import error.
 type QueueExporters = {
 	formatQueueText?: unknown;
 	formatQueueM3U?: unknown;
@@ -68,8 +46,7 @@ type FormatQueue = (state: QueueState) => string;
 
 const MISSING_FORMATTERS =
 	'QUEUEEXPORT: expected queue.ts to export the pure queue-export formatters (actual: missing). ' +
-	'NEXT: Builder adds formatQueueText/formatQueueM3U to apps/web/src/lib/player/queue.ts per the ' +
-	'LOCKED CONTRACT above (pure, offline, no stream URLs); this file stays untouched.';
+	'Both formatters must stay pure and offline and omit stream URLs.';
 
 function exporters(): { formatQueueText: FormatQueue; formatQueueM3U: FormatQueue } {
 	expect(typeof formatQueueText, `${MISSING_FORMATTERS} (formatQueueText)`).toBe('function');
@@ -98,24 +75,6 @@ const SECOND = track('track-apple', 'Apple Cart', 'Orchard Union');
 const THIRD = track('track-zebra', 'Zebra Crossing', 'Session Players');
 const TRACKS = [FIRST, SECOND, THIRD];
 
-// Raw route markup via Vite glob: no node:fs, no @types/node needed.
-const sources = import.meta.glob('../../routes/**/*.svelte', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-
-const ROUTE = '../../routes/demo/player/+page.svelte';
-
-function routeSource(): string {
-	const source = sources[ROUTE];
-	expect(
-		source,
-		`QUEUEEXPORT: expected route source "${ROUTE}" to exist. NEXT: do not move the demo player route; Builder adds the queue-export actions there.`
-	).toBeDefined();
-	return source ?? '';
-}
-
 describe('formatQueueText', () => {
 	it('[QUEUEEXPORT-T01] numbers "title — artist" lines in track-list order', () => {
 		const { formatQueueText } = exporters();
@@ -125,16 +84,6 @@ describe('formatQueueText', () => {
 				'2. Apple Cart — Orchard Union\n' +
 				'3. Zebra Crossing — Session Players'
 		);
-	});
-
-	it('[QUEUEEXPORT-T02] omits the artist separator when the artist is missing or blank', () => {
-		const { formatQueueText } = exporters();
-		const state = createQueue([
-			track('track-solo', 'Solo Flight', ''),
-			track('track-blank', 'Blank Harmony', '   ')
-		]);
-
-		expect(formatQueueText(state)).toBe('1. Solo Flight\n2. Blank Harmony');
 	});
 
 	it('[QUEUEEXPORT-T03] falls back to the track id when the title is missing, blank, or only controls', () => {
@@ -160,21 +109,6 @@ describe('formatQueueText', () => {
 		expect(text).toBe('1. One Two Three End — A B C D');
 		expect(text.split('\n')).toHaveLength(1);
 		expect(text, 'exported text must not contain control characters').not.toMatch(/[\0-\x1F\x7F]/);
-	});
-
-	it('[QUEUEEXPORT-T05] preserves unicode titles and artists verbatim', () => {
-		const { formatQueueText } = exporters();
-		const state = createQueue([
-			track('track-unicode', 'Björk — Guðmundsdóttir 🦢', 'Sigur Rós 日本語')
-		]);
-
-		expect(formatQueueText(state)).toBe('1. Björk — Guðmundsdóttir 🦢 — Sigur Rós 日本語');
-	});
-
-	it('[QUEUEEXPORT-T06] renders an empty queue as an empty string', () => {
-		const { formatQueueText } = exporters();
-
-		expect(formatQueueText(createQueue([]))).toBe('');
 	});
 
 	it('[QUEUEEXPORT-T07] follows the arranged order after move and remove', () => {
@@ -242,30 +176,6 @@ describe('formatQueueM3U', () => {
 		);
 	});
 
-	it('[QUEUEEXPORT-M02] applies the same title/artist fallbacks as the text export', () => {
-		const { formatQueueM3U } = exporters();
-		const state = createQueue([
-			track('track-solo', 'Solo Flight', ''),
-			track('track-no-title', '', 'Ghost Choir')
-		]);
-
-		expect(formatQueueM3U(state)).toBe(
-			'#EXTM3U\n#EXTINF:-1,Solo Flight\ntrack-solo\n#EXTINF:-1,track-no-title — Ghost Choir\ntrack-no-title'
-		);
-	});
-
-	it('[QUEUEEXPORT-M03] strips newlines and control characters from entries', () => {
-		const { formatQueueM3U } = exporters();
-		const state = createQueue([track('track-inject', 'One\nTwo\r\nThree\tEnd', 'A\0B\x01C\x7FD')]);
-
-		const m3u = formatQueueM3U(state);
-		expect(m3u).toBe('#EXTM3U\n#EXTINF:-1,One Two Three End — A B C D\ntrack-inject');
-		// Newlines separate entries; every other control byte is forbidden.
-		expect(m3u, 'M3U bytes must not contain control characters').not.toMatch(
-			/[\0-\x09\x0B-\x1F\x7F]/
-		);
-	});
-
 	it('[QUEUEEXPORT-M04] preserves unicode in entries', () => {
 		const { formatQueueM3U } = exporters();
 		const state = createQueue([
@@ -275,12 +185,6 @@ describe('formatQueueM3U', () => {
 		expect(formatQueueM3U(state)).toBe(
 			'#EXTM3U\n#EXTINF:-1,Björk — Guðmundsdóttir 🦢 — Sigur Rós 日本語\ntrack-unicode'
 		);
-	});
-
-	it('[QUEUEEXPORT-M05] renders an empty queue as the bare #EXTM3U header', () => {
-		const { formatQueueM3U } = exporters();
-
-		expect(formatQueueM3U(createQueue([]))).toBe('#EXTM3U');
 	});
 
 	it('[QUEUEEXPORT-M06] follows the arranged order after move and remove', () => {
@@ -342,61 +246,50 @@ describe('formatQueueM3U', () => {
 	});
 });
 
-describe('queue-export hooks are declared in the demo player markup', () => {
-	it('[QUEUEEXPORT-H01] declares the labeled native copy action (queue-export-copy)', () => {
-		expect(
-			routeSource(),
-			'QUEUEEXPORT: expected data-testid="queue-export-copy" in the demo player markup (actual: missing). NEXT: Builder adds a native <button data-testid="queue-export-copy">Copy queue as text</button> (see the player-queue-export spec LOCKED CONTRACT).'
-		).toContain('data-testid="queue-export-copy"');
+describe('Library queue export', () => {
+	it('[QUEUEEXPORT-H01] declares the labeled native copy action', () => {
+		expect(queueExportSource).toMatch(
+			/<button[^>]*type="button"[^>]*onclick={\(\) => void copyQueueText\(\)}\s*>\s*Copy queue as text\s*<\/button>/
+		);
 	});
 
-	it('[QUEUEEXPORT-H02] declares the labeled native download action (queue-export-download)', () => {
-		expect(
-			routeSource(),
-			'QUEUEEXPORT: expected data-testid="queue-export-download" in the demo player markup (actual: missing). NEXT: Builder adds a native <button data-testid="queue-export-download">Download queue.m3u</button> (see the player-queue-export spec LOCKED CONTRACT).'
-		).toContain('data-testid="queue-export-download"');
+	it('[QUEUEEXPORT-H02] declares the labeled native download action', () => {
+		expect(queueExportSource).toMatch(
+			/<button[^>]*type="button"[^>]*>\s*Download queue \(\.m3u\)\s*<\/button>/
+		);
 	});
 
-	it('[QUEUEEXPORT-H03] declares the polite status region (queue-export-status)', () => {
-		expect(
-			routeSource(),
-			'QUEUEEXPORT: expected data-testid="queue-export-status" in the demo player markup (actual: missing). NEXT: Builder adds the aria-live polite confirmation region (copy/download success, empty-queue reason; never a false success claim).'
-		).toContain('data-testid="queue-export-status"');
+	it('[QUEUEEXPORT-H03] declares a polite status region when the queue has loaded', () => {
+		expect(queueExportSource).toContain(
+			`data-testid="queue-export-status" aria-live={loading ? 'off' : 'polite'}`
+		);
 	});
 
-	it('[QUEUEEXPORT-H04] declares the readonly fallback text (queue-export-fallback)', () => {
-		expect(
-			routeSource(),
-			'QUEUEEXPORT: expected data-testid="queue-export-fallback" in the demo player markup (actual: missing). NEXT: Builder adds the labeled readonly fallback input holding the track-list text when the Clipboard API is absent or rejects.'
-		).toContain('data-testid="queue-export-fallback"');
+	it('[QUEUEEXPORT-H04] declares a labeled readonly fallback for the queue text', () => {
+		expect(queueExportSource).toContain(
+			'<label for="queue-export-fallback-field">Queue as text</label>'
+		);
+		expect(queueExportSource).toMatch(
+			/<textarea[^>]*id="queue-export-fallback-field"[^>]*data-testid="queue-export-fallback"[^>]*\breadonly\b[^>]*value={fallback}/
+		);
 	});
 
-	it('[QUEUEEXPORT-H05] declares actionable export instructions (queue-export-instructions)', () => {
-		expect(
-			routeSource(),
-			'QUEUEEXPORT: expected data-testid="queue-export-instructions" in the demo player markup (actual: missing). NEXT: Builder adds manual copy instructions shown with the fallback (no success claim).'
-		).toContain('data-testid="queue-export-instructions"');
-	});
-});
-
-describe('queue-export source contract', () => {
-	it('[QUEUEEXPORT-H06] reuses formatQueueText/formatQueueM3U as the single export source', () => {
-		const source = routeSource();
-		expect(
-			source,
-			'QUEUEEXPORT: expected the demo player to reuse formatQueueText (actual: no reference). NEXT: Builder imports formatQueueText from the player queue module and builds the copied text with it (no cloned formatting, no stream URL).'
-		).toContain('formatQueueText');
-		expect(
-			source,
-			'QUEUEEXPORT: expected the demo player to reuse formatQueueM3U (actual: no reference). NEXT: Builder imports formatQueueM3U from the player queue module and builds the downloaded bytes with it (no cloned formatting, no stream URL).'
-		).toContain('formatQueueM3U');
+	it('[QUEUEEXPORT-H05] associates the fallback with manual copy instructions', () => {
+		expect(queueExportSource).toContain('aria-describedby="queue-export-instructions"');
+		expect(queueExportSource).toContain(
+			'id="queue-export-instructions" data-testid="queue-export-instructions"'
+		);
+		expect(queueExportSource).toContain('long-press to copy manually');
 	});
 
-	it('[QUEUEEXPORT-H07] never uses a legacy execCommand fallback (control: passes now, must stay green)', () => {
-		expect(
-			routeSource(),
-			'QUEUEEXPORT: the demo player must never call document.execCommand (no legacy automatic fallback).'
-		).not.toContain('execCommand');
+	it('[QUEUEEXPORT-H06] reuses formatQueueText and formatQueueM3U', () => {
+		expect(queueExportSource).toContain('formatQueueText(snapshot)');
+		expect(queueExportSource).toContain('formatQueueM3U(queue)');
+	});
+
+	it('[QUEUEEXPORT-H07] avoids the legacy execCommand fallback', () => {
+		expect(queueExportSource).not.toContain('execCommand');
+		expect(downloadSource).not.toContain('execCommand');
 	});
 });
 

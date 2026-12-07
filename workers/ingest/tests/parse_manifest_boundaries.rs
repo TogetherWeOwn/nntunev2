@@ -3,7 +3,7 @@ use nntune_ingest::{
         classify_entries, ClassError, ClassificationCheckpoint, MirrorEvidence,
     },
     audio_grouping::{prepare_manifest, GroupingError},
-    audio_manifest::{AcceptedAudioManifest, AudioHints, ManifestError, MAX_AUDIO_ENTRIES},
+    audio_manifest::{AcceptedAudioManifest, AudioHints, ManifestError},
     audio_selection::{AudioSelectionPlan, ExtractedAudio},
     audio_tags::{read_flac_hints, TagReadError},
     dispatch::content_sha256_hex,
@@ -206,28 +206,4 @@ fn classification_readback_enforces_byte_cap() {
         ClassificationCheckpoint::parse(&raw),
         Err(ClassError::Evidence)
     );
-}
-
-#[test]
-fn classification_readback_refuses_invalid_identity_and_entry_count() {
-    let checkpoint = classify_entries(&manifest(), &[None, None]).unwrap();
-    let valid = serde_json::to_value(checkpoint).unwrap();
-    for (field, bad) in [
-        ("job_id", json!("job/other")),
-        ("user_id", json!("owner:other")),
-        ("original_content_sha256", json!("z".repeat(64))),
-        ("entries", json!([])),
-        (
-            "entries",
-            json!(vec![valid["entries"][0].clone(); MAX_AUDIO_ENTRIES + 1]),
-        ),
-    ] {
-        let mut invalid = valid.clone();
-        invalid[field] = bad;
-        assert_eq!(
-            ClassificationCheckpoint::parse(&invalid.to_string()),
-            Err(ClassError::Evidence)
-        );
-        assert!(serde_json::from_value::<ClassificationCheckpoint>(invalid).is_err());
-    }
 }

@@ -1,7 +1,7 @@
 //! Workers runtime entry (wasm32 only): the public play fetch and the
 //! per-user `NntpPool` Durable Object with its internal routes.
 //!
-//! - The Worker's public `fetch` serves only `GET /play/{track_id}`
+//! - The Worker's public `fetch` serves `GET /play/{track_id}`
 //!   ([`crate::play_route`]): the signed play grant is verified before any
 //!   source is touched. Older grants serve ranges from the R2 popularity
 //!   cache (`AUDIO_CACHE`). Private v4 grants serve encrypted ranges only
@@ -11,9 +11,9 @@
 //!   miss answers `502 upstream_unavailable`: the wasm NNTP play adapter
 //!   lands with the operator provider wiring in the follow-up card (the
 //!   portable adapter over [`crate::play`] is fixture-proven natively);
-//!   everything else is a `404`. The same follow-up owns grant-rejection
-//!   meter signals on this path: the wasm fetch has no `Meter` sink yet,
-//!   so an authenticated rejection here emits nothing, where the
+//!   everything else except the signed source callback is a `404`. The same
+//!   follow-up owns grant-rejection meter signals on this path. The wasm fetch
+//!   has no `Meter` sink yet, so an authenticated rejection emits nothing, where the
 //!   portable core emits exactly one signal (see [`crate::play_route`]).
 //! - `POST /probe` on the Durable Object runs one ingest probe batch
 //!   ([`crate::probe`]); `POST /body` fetches one article body
@@ -42,7 +42,7 @@ use nntune_core::transports::WorkerTransport;
 use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{
     durable_object, event, js_sys, ByteStream, Context, Date, Delay, DurableObject, Env, Fetcher,
-    Headers, Method, Range, Request, RequestInit, Response, Result, State,
+    Headers, Method, Range, Request, RequestInit, RequestRedirect, Response, Result, State,
 };
 
 use crate::api_error::ApiError;
@@ -90,8 +90,7 @@ const METER_CONTINUE_DELAY_MS: i64 = 1_000;
 /// pointer and is never buffered whole.
 const MAX_POINTER_BYTES: u64 = 256;
 
-/// The Worker's own route: the public play fetch; every other request is a
-/// 404 (the Durable Object routes have no public path).
+/// Public playback and the exact source callback forwarded to the API.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let start_ms = Date::now().as_millis();
@@ -112,6 +111,10 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             "GET /play/{track_id}",
             play_fetch(req, env, ctx, &track_id, &trace_id).await,
         ),
+        PublicRoute::SourceCallback => (
+            routes::SOURCE_CALLBACK_PATH,
+            forward_source_callback(req, &env).await,
+        ),
         PublicRoute::NotFound => {
             let (status, body) = routes::decide_public_fetch();
             let reference = nntune_logging::request_reference(&trace_id).unwrap_or_default();
@@ -123,6 +126,48 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     };
     let response = response.or_else(|_| api_error_response(&ApiError::internal_error(), None))?;
     finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)
+}
+
+/// Pass the original signed bytes to the private API service binding.
+async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response> {
+    let signed_headers =
+        match routes::source_callback::signed_headers(req.url()?.query().is_some(), |name| {
+            req.headers().get(name).ok().flatten()
+        }) {
+            Ok(signature) => signature,
+            Err(status) => return Ok(Response::empty()?.with_status(status)),
+        };
+    let headers = Headers::new();
+    headers.set("content-type", "application/json")?;
+    for (name, value) in signed_headers {
+        headers.set(name, &value)?;
+    }
+    let Ok(mut stream) = req.stream() else {
+        return Ok(Response::empty()?.with_status(400));
+    };
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return Ok(Response::empty()?.with_status(400));
+        };
+        if let Err(status) = routes::source_callback::append_chunk(&mut body, &chunk) {
+            return Ok(Response::empty()?.with_status(status));
+        }
+    }
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(headers)
+        .with_redirect(RequestRedirect::Manual)
+        .with_body(Some(js_sys::Uint8Array::from(body.as_slice()).into()));
+    let url = format!("https://nntune-api{}", routes::SOURCE_CALLBACK_PATH);
+    let request = Request::new_with_init(&url, &init)?;
+    let Ok(api) = api_service(env) else {
+        return Ok(Response::empty()?.with_status(503));
+    };
+    let response = api.fetch_request(request).await;
+    let status =
+        routes::source_callback::reply_status(response.as_ref().ok().map(Response::status_code));
+    Ok(Response::empty()?.with_status(status))
 }
 
 /// Authorize one `GET /play/{track_id}`, select the source for its grant,

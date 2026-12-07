@@ -41,6 +41,7 @@ fn receipt(track_id: &str, digest: &str, epoch: u64, exp: u64) -> BrowserReceipt
     BrowserReceipt {
         user_id: MEMBER.into(),
         session_binding: "synthetic-session".into(),
+        recording_mbid: None,
         lease: LeaseRow {
             session_id: "catalogue-tab".into(),
             track_id: track_id.into(),
@@ -157,6 +158,11 @@ async fn resolves_only_the_committed_scoped_publication() {
     let resolved = query(&mut reader, &signed, &pins)
         .await
         .expect("committed publication");
+    let beyond_lease = receipt(track, digest, 1, exp + 1);
+    assert!(
+        query(&mut reader, &beyond_lease, &pins).await.is_none(),
+        "a successful publication lookup cannot authorize a grant beyond the lease"
+    );
     assert_eq!(resolved.target.reference, id("track_id"));
     assert_eq!(resolved.target.object, id("object_id"));
     assert!(matches!(resolved.locator.binding(), S3Binding::VersionId(v) if v == pins.version));
@@ -355,9 +361,36 @@ async fn resolves_only_the_committed_scoped_publication() {
             .is_none());
     }
     reader.batch_execute("ROLLBACK").await.unwrap();
+    // Resolve pipelines its snapshot reads and SET LOCAL. Each outcome must
+    // leave the pooled connection idle with its session settings intact.
+    let session_state = async |db: &Client| {
+        let show = async |setting| {
+            db.query_one(&format!("SHOW {setting}"), &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        };
+        (
+            show("transaction_isolation").await,
+            show("statement_timeout").await,
+        )
+    };
+    let idle = session_state(&reader).await;
     let resolved = resolve(&mut reader, configured, token, current)
         .await
         .unwrap();
+    assert_eq!(session_state(&reader).await, idle);
+    // A custody mismatch drops the final snapshot after SET LOCAL.
+    let wrong_root = custody::PlaybackRoot {
+        secret: &[18; 32],
+        ..root
+    };
+    assert!(service(configured)
+        .resolve(&mut reader, &issued, token, &wrong_root, || current)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(session_state(&reader).await, idle);
     assert_eq!(resolved.read.pins().media_version, original_pins.version);
     browser_cases::receipt_retries(
         &mut reader,
@@ -384,6 +417,7 @@ async fn resolves_only_the_committed_scoped_publication() {
         }
         let playback = resolve(&mut reader, configured, token, current).await;
         assert_eq!(playback.is_some(), state == "race", "{state}");
+        assert_eq!(session_state(&reader).await, idle, "{state}");
     }
 }
 

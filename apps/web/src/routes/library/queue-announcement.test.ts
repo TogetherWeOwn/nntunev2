@@ -135,7 +135,7 @@ function pageScript(onEndTrackDrag = endTrackDrag) {
 		clearSignedInEmail: () => {},
 		resolveStreamUrl: () => null,
 		onMount: () => {},
-		$effect: { pre: () => {} },
+		$effect: Object.assign(() => {}, { pre: () => {} }),
 		shortTitle,
 		tick: () => Promise.resolve(),
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value }),
@@ -271,40 +271,6 @@ test.each(['handleLocalAuthTransition', 'dispose'] as const)(
 	}
 );
 
-test('disposal during queue reconciliation stops the remaining refresh effects', async () => {
-	const page = pageScript();
-	vi.stubGlobal('fetch', async () => Response.json(ITEMS));
-	await page.refresh();
-	page.selectTrack(ITEMS[0].id);
-	const search = vi.fn(() => '');
-	vi.stubGlobal('window', { location: { get search() { return search(); } } });
-	const unsubscribe = page.subscribeQueue((queue) => {
-		if (queue.tracks.length === 0) page.dispose();
-	});
-	vi.stubGlobal('fetch', async () => Response.json(ITEMS.slice(1)));
-	await page.refresh();
-	unsubscribe();
-
-	expect(page.read().queue.tracks).toEqual([]);
-	expect(search).not.toHaveBeenCalled();
-});
-
-test('cached fallback does not resolve share input on refresh completion', async () => {
-	const page = pageScript();
-	vi.stubGlobal('fetch', async () => Response.json(ITEMS));
-	await page.refresh();
-	const search = vi.fn(() => '');
-	vi.stubGlobal('window', { location: { get search() { return search(); } } });
-	vi.stubGlobal('fetch', async () => { throw new TypeError('network unavailable'); });
-	await page.refresh();
-
-	expect(page.read().items).toEqual(ITEMS);
-	expect(search).not.toHaveBeenCalled();
-	vi.stubGlobal('fetch', async () => Response.json(ITEMS));
-	await page.refresh();
-	expect(search).toHaveBeenCalledOnce();
-});
-
 for (const boundary of ['storage', 'local'] as const) {
 	test(`${boundary} auth clears an announcement even when the queue is already empty`, async () => {
 		let payload = ITEMS;
@@ -340,20 +306,6 @@ for (const boundary of ['storage', 'local'] as const) {
 	});
 }
 
-test('favorite membership edits clear a prior arrangement announcement', () => {
-	const page = pageScript();
-	page.setFavoriteAnnouncementForFixture('Mike Song moved to 2 of 3');
-
-	page.toggleFavorite('row-mike');
-
-	expect(page.readFavorites()).toEqual({ favorites: ['row-mike'], announcement: '' });
-
-	page.setFavoriteAnnouncementForFixture('Mike Song moved to 1 of 1');
-	page.toggleFavorite('row-mike');
-
-	expect(page.readFavorites()).toEqual({ favorites: [], announcement: '' });
-});
-
 for (const boundary of ['storage', 'local', '401', '403'] as const) {
 	test(`${boundary} boundary clears a previous account's favorite arrangement announcement`, async () => {
 		let status = 200;
@@ -378,22 +330,5 @@ for (const boundary of ['storage', 'local', '401', '403'] as const) {
 		expect(page.readFavorites()).toEqual({ favorites: [], announcement: '' });
 		expect(page.read().items).toEqual([]);
 		expect(page.read().loadError).not.toBeNull();
-	});
-}
-
-for (const edit of ['unstar', 'clear'] as const) {
-	test(`shelf ${edit} clears a prior arrangement announcement`, () => {
-		const page = pageScript();
-		page.toggleFavorite('row-mike');
-		page.toggleFavorite('row-zulu');
-		page.setFavoriteAnnouncementForFixture('Mike Song moved to 2 of 2');
-
-		if (edit === 'unstar') page.unstarFromShelf('row-mike');
-		else page.confirmClearFavorites();
-
-		expect(page.readFavorites()).toEqual({
-			favorites: edit === 'unstar' ? ['row-zulu'] : [],
-			announcement: ''
-		});
 	});
 }

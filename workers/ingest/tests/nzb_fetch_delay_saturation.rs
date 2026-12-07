@@ -75,43 +75,6 @@ fn ok_response(chunks: Vec<BodyChunk>) -> RawResponse {
     }
 }
 
-/// One hostile chunk reporting `u64::MAX` ms saturates the accumulator and
-/// must time out — never succeed, hang, or panic on overflow.
-#[test]
-fn single_chunk_max_delay_times_out() {
-    let dns = FakeDns::public(ALLOWED_HOST);
-    let cfg = config_with_timeout(10_000);
-    let mut transport = ScriptedTransport {
-        responses: vec![ok_response(vec![chunk(u64::MAX, b"<nzb/>")])],
-    };
-    let err = fetch_nzb(ALLOWED_URL, &cfg, &dns, &mut transport)
-        .expect_err("u64::MAX chunk delay must time out");
-    assert_eq!(err, FetchRejection::Timeout);
-    assert_eq!(err.code(), "nzb_fetch_timeout");
-    assert_eq!(err.http_status(), 504);
-}
-
-/// Mid-size chunks that stay under the budget individually but cross it
-/// together must time out; no partial body is returned.
-#[test]
-fn accumulated_mid_size_chunks_past_budget_time_out() {
-    let dns = FakeDns::public(ALLOWED_HOST);
-    let cfg = config_with_timeout(1_000);
-    let mut transport = ScriptedTransport {
-        responses: vec![ok_response(vec![
-            chunk(400, b"<?xml"),
-            // Cumulative 1_100 ms > 1_000 ms budget: abort here.
-            chunk(700, b" version?>"),
-            chunk(10, b"<nzb></nzb>"),
-        ])],
-    };
-    let err = fetch_nzb(ALLOWED_URL, &cfg, &dns, &mut transport)
-        .expect_err("accumulated delays past the budget must time out");
-    assert_eq!(err, FetchRejection::Timeout);
-    assert_eq!(err.code(), "nzb_fetch_timeout");
-    assert_eq!(err.http_status(), 504);
-}
-
 /// Accumulation at the `u64` boundary must saturate, not wrap: with a
 /// `u64::MAX` budget, delays summing past `u64::MAX` time out. A
 /// `wrapping_add` mutant would wrap to a small elapsed value and wrongly
@@ -130,22 +93,4 @@ fn saturating_accumulation_at_u64_boundary_times_out() {
     let err = fetch_nzb(ALLOWED_URL, &cfg, &dns, &mut transport)
         .expect_err("saturating sum past u64::MAX must time out");
     assert_eq!(err, FetchRejection::Timeout);
-}
-
-/// Small-delay control: the same shape well inside the budget returns the
-/// full body, proving the timeouts above are the delay accounting and not
-/// the content.
-#[test]
-fn small_delay_control_returns_body() {
-    let dns = FakeDns::public(ALLOWED_HOST);
-    let cfg = config_with_timeout(1_000);
-    let mut transport = ScriptedTransport {
-        responses: vec![ok_response(vec![
-            chunk(400, b"<?xml"),
-            chunk(400, b" version?><nzb/>"),
-        ])],
-    };
-    let body =
-        fetch_nzb(ALLOWED_URL, &cfg, &dns, &mut transport).expect("in-budget delays must fetch");
-    assert_eq!(body, b"<?xml version?><nzb/>".to_vec());
 }

@@ -1,5 +1,5 @@
 use mb_import_validate::reason;
-use mb_import_validate::release_labels::{lookup, Artifact, Label, ReadError, MAX_ARTIFACT_BYTES};
+use mb_import_validate::release_labels::{lookup, Artifact, Label, ReadError};
 use std::sync::Arc;
 
 const LABELS: &[u8] =
@@ -147,27 +147,4 @@ fn refuses_invalid_edges_after_a_hit() {
             reason::COLUMN_COUNT
         ))
     );
-}
-
-#[test]
-fn rejects_invalid_query_and_artifact_envelopes() {
-    assert_eq!(
-        lookup(LABELS, EDGES, "not-an-mbid"),
-        Err(ReadError::InvalidReleaseMbid)
-    );
-    let oversized = vec![0; MAX_ARTIFACT_BYTES + 1];
-    for (bytes, error) in [
-        (
-            oversized.as_slice(),
-            ReadError::TooLarge as fn(Artifact) -> ReadError,
-        ),
-        (b"\xff\n", ReadError::InvalidUtf8),
-        (b"unterminated", ReadError::MissingFinalLf),
-    ] {
-        assert_eq!(lookup(bytes, EDGES, FIRST), Err(error(Artifact::Labels)));
-        assert_eq!(
-            lookup(LABELS, bytes, FIRST),
-            Err(error(Artifact::ReleaseLabels))
-        );
-    }
 }

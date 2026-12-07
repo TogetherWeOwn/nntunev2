@@ -144,12 +144,18 @@ at the handoff.
 1. Open an owner-issued single-use staging invite to prefill the code.
    Follow [signup arrival](../e2e/tests/signup-arrival.spec.ts) for email-code
    and passkey handling. Confirm a second redemption refuses.
-2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Confirm
-   `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test credentials and a
-   test portal. Verify that the configured portal exists in the same Stripe
+2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Arm staging with
+   [`PAID_BILLING_STAGING_ENABLED`](ops.md#paid-billing-staging-stripe-test-mode),
+   then confirm `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test
+   credentials and a test portal. Verify that the configured portal exists in the same Stripe
    test account with period-end cancellation and subscription changes disabled.
    Verify `plan_prices` against the provider account, currency, amount, interval
-   and usage type. Admit only `POST /v1/billing/webhook` via the Access exception.
+   and usage type: capture `GET /v1/account` and each
+   `GET /v1/prices/{id}?expand[]=currency_options` with the same staging test key
+   (that shared key is the only account-to-price link), outside the repo, then apply the output of
+   `NNTUNE_PLAN_PRICES_SEED=1 python3 .github/scripts/plan_prices_seed.py < evidence.json > seed.sql`
+   with `psql -X -f seed.sql` (it refuses repoints, a second selectable price and
+   plan drift, and rolls back on any refusal). Admit only `POST /v1/billing/webhook` via the Access exception.
    Use a `2024-12-18.acacia` test destination for the three events below.
    Check invalid signatures and checkout refusal without a portal.
 3. Deliver `checkout.session.completed` after checkout. Verify a replay

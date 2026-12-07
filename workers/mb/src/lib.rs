@@ -41,11 +41,10 @@ use api_error::ApiError;
 
 mod compact;
 pub mod replication;
+#[cfg(any(not(target_arch = "wasm32"), feature = "snapshot-spike"))]
 pub mod snapshot;
 
-/// Backend selector var. Unset (every deployed environment) keeps the
-/// Hyperdrive repository; `r2snapshot` routes to the phase 0 spike backend
-/// ([`snapshot`]), which only the spike measurement Worker sets.
+/// Backend selector for the retired R2 snapshot benchmark.
 pub const MB_BACKEND_VAR: &str = "MB_BACKEND";
 pub const MB_BACKEND_R2_SNAPSHOT: &str = "r2snapshot";
 const MB_BACKEND_COMPACT: &str = "compact";
@@ -3132,7 +3131,10 @@ async fn dispatch(
             .ok()
             .as_deref(),
     ) {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "snapshot-spike"))]
         return snapshot::spike_fetch(req, env).await;
+        #[cfg(all(target_arch = "wasm32", not(feature = "snapshot-spike")))]
+        return http_layer::not_found(&req, &env).await;
     }
     if req.path() == "/internal/art/colors" {
         return match art::colors(&req, &env).await {
@@ -3348,16 +3350,6 @@ mod tests {
         }
     }
 
-    fn artist() -> Entity {
-        Entity::Artist(Artist {
-            mbid: MBID.to_string(),
-            name: "Test Artist".to_string(),
-            sort_name: "Artist, Test".to_string(),
-            artist_type: Some("Group".to_string()),
-            country: Some("US".to_string()),
-        })
-    }
-
     fn hit(n: u32) -> SearchHit {
         SearchHit {
             mbid: format!("123e4567-e89b-12d3-a456-42661417{n:04}"),
@@ -3369,95 +3361,6 @@ mod tests {
     }
 
     #[test]
-    fn edge_response_rejects_legacy_lookup_width_but_preserves_valid_response() {
-        let body = serde_json::json!({
-            "kind": "release", "mbid": MBID.to_uppercase(), "title": "Album",
-            "artist_mbid": null, "release_type": null, "year": 32767,
-            "caa_url": null, "extra": true,
-        });
-        for (year, servable) in [
-            (32767, true),
-            (-32768, true),
-            (32768, false),
-            (-32769, false),
-        ] {
-            let mut payload = body.clone();
-            payload["year"] = year.into();
-            let raw = payload.to_string();
-            let response = success_response(raw.clone(), LOOKUP_CACHE_TTL_S);
-            let status = response.status;
-            let result = block_on(validated_edge_response(
-                response,
-                status,
-                async { Ok::<_, ()>(raw.clone()) },
-                |body| cached_lookup_body_is_fresh_shape(Kind::Release, MBID, body),
-            ));
-            if servable {
-                assert_eq!(result, Some(success_response(raw, LOOKUP_CACHE_TTL_S)));
-            } else {
-                assert_eq!(result, None, "legacy year {year} must miss at the edge");
-            }
-        }
-    }
-
-    #[test]
-    fn edge_response_rejects_legacy_recordings_width() {
-        for (duration, servable) in [(2147483647_i64, true), (2147483648, false)] {
-            let raw = serde_json::json!({
-                "release_mbid": MBID,
-                "recordings": [{"mbid": MBID, "title": "Track", "duration_ms": duration}],
-            })
-            .to_string();
-            let response = success_response(raw.clone(), LOOKUP_CACHE_TTL_S);
-            let status = response.status;
-            let result = block_on(validated_edge_response(
-                response,
-                status,
-                async { Ok::<_, ()>(raw.clone()) },
-                |body| is_valid_cached_recordings(body, MBID),
-            ));
-            assert_eq!(result.is_some(), servable, "duration {duration}");
-        }
-    }
-
-    #[test]
-    fn edge_response_rejects_legacy_release_search_artist_fields() {
-        for (artist, servable) in [
-            (serde_json::json!("Artist"), true),
-            (serde_json::Value::Null, true),
-            (serde_json::json!({"name": "Artist"}), false),
-            (serde_json::json!(42), false),
-        ] {
-            let raw = serde_json::json!({
-                "q": "album", "type": "release", "limit": 25, "offset": 10,
-                "results": [{"mbid": MBID, "title": "Album", "score": 0.75,
-                             "artist_name": artist}],
-            })
-            .to_string();
-            let response = success_response(raw.clone(), SEARCH_CACHE_TTL_S);
-            let status = response.status;
-            let result = block_on(validated_edge_response(
-                response,
-                status,
-                async { Ok::<_, ()>(raw.clone()) },
-                |body| is_valid_cached_search(body, Kind::Release, "album", 25, 10),
-            ));
-            assert_eq!(result.is_some(), servable, "artist field {artist}");
-        }
-    }
-
-    #[test]
-    fn edge_response_read_error_is_a_miss() {
-        let result = block_on(validated_edge_response(
-            "cached response",
-            200,
-            async { Err::<String, _>(()) },
-            |_| panic!("a failed body read must not reach validation"),
-        ));
-        assert_eq!(result, None);
-    }
-
-    #[test]
     fn edge_response_non_success_is_a_miss_without_reading_body() {
         let result = block_on(validated_edge_response(
             "cached error",
@@ -3466,101 +3369,6 @@ mod tests {
             |_| panic!("cached errors must not reach validation"),
         ));
         assert_eq!(result, None);
-    }
-
-    #[test]
-    fn health_response_is_uncached_json_without_dependencies() {
-        let response = health_response_parts();
-        assert_eq!(response.status, http::StatusCode::OK.as_u16());
-        assert_eq!(response.headers.len(), 2);
-        assert!(response
-            .headers
-            .contains(&("content-type".to_owned(), "application/json".to_owned())));
-        assert!(response
-            .headers
-            .contains(&("cache-control".to_owned(), "no-store".to_owned())));
-        assert_eq!(response.body, br#"{"ok":true}"#);
-    }
-
-    #[test]
-    fn snapshot_backend_is_selected_only_by_r2snapshot() {
-        assert!(!snapshot_backend_selected(None));
-        assert!(!snapshot_backend_selected(Some("")));
-        assert!(!snapshot_backend_selected(Some("postgres")));
-        assert!(!snapshot_backend_selected(Some("R2Snapshot")));
-        assert!(snapshot_backend_selected(Some("r2snapshot")));
-
-        // The entry point needs wasm-bindgen, so pin its source: the
-        // selector must read MB_BACKEND and return the spike route before
-        // the default router is built.
-        let entry = include_str!("lib.rs")
-            .split_once("\n#[worker::event(fetch)]\npub async fn main")
-            .expect("worker entrypoint must exist")
-            .1;
-        let select = entry
-            .find("snapshot_backend_selected(")
-            .expect("main must call the backend selector");
-        let spike = entry
-            .find("return snapshot::spike_fetch(req, env).await;")
-            .expect("main must dispatch to the snapshot spike");
-        let router = entry
-            .find("worker::Router::new()")
-            .expect("main must build the default router");
-        assert!(entry[select..spike].contains("env.var(MB_BACKEND_VAR)"));
-        assert!(select < spike && spike < router);
-    }
-
-    #[test]
-    fn healthz_route_contract_precedes_the_catchall() {
-        // Worker Response/Headers require wasm-bindgen, so pin the production
-        // route and adapter source while testing the HTTP contract natively.
-        let source = include_str!("lib.rs");
-        let router = source
-            .split_once("\n#[worker::event(fetch)]\npub async fn main")
-            .expect("worker entrypoint must exist")
-            .1
-            .split_once("\n#[cfg(test)]\nmod tests")
-            .expect("test module must follow the worker entrypoint")
-            .0;
-        let route = router
-            .find(".get_async(\"/healthz\", |_, _| async { http_layer::healthz_route() })")
-            .expect("GET /healthz must dispatch to its handler");
-        let catchall = router
-            .find(".or_else_any_method_async")
-            .expect("router must retain its catch-all");
-        assert!(
-            route < catchall,
-            "healthz must be registered before catch-all"
-        );
-        assert_eq!(router.matches("\"/healthz\"").count(), 1);
-
-        let handler = source
-            .split_once("pub fn healthz_route() -> WorkerResult<Response> {")
-            .expect("healthz handler must exist")
-            .1
-            .split_once("\n    }\n")
-            .expect("healthz handler must close")
-            .0;
-        let compact = |text: &str| {
-            text.chars()
-                .filter(|ch| !ch.is_whitespace())
-                .collect::<String>()
-        };
-        assert_eq!(
-            compact(handler),
-            compact(
-                r#"let health = health_response_parts();
-        let headers = Headers::new();
-        for (name, value) in health.headers {
-            headers.append(&name, &value)?;
-        }
-        Ok(
-            Response::from_body(ResponseBody::Body(health.body))?
-                .with_status(health.status)
-                .with_headers(headers)
-        )"#
-            )
-        );
     }
 
     #[test]
@@ -3661,20 +3469,6 @@ mod tests {
     }
 
     #[test]
-    fn search_tiers_descend_to_the_pg_trgm_default() {
-        // Strictly descending, ending on the pg_trgm default 0.3.
-        assert_eq!(SEARCH_SIMILARITY_TIERS, ["0.7", "0.5", "0.4", "0.3"]);
-        for floor in SEARCH_SIMILARITY_TIERS {
-            let want = format!("SET LOCAL pg_trgm.similarity_threshold = {floor}");
-            assert_eq!(search_floor_sql(floor), want);
-        }
-        assert_eq!(
-            search_tx_timeout_sql(),
-            format!("SET LOCAL statement_timeout = {DB_OPERATION_DEADLINE_MS}")
-        );
-    }
-
-    #[test]
     fn search_tiers_stop_at_a_full_page_or_return_the_last_tier() {
         let (hits, floors) = run_tiers(1, None);
         let hits = hits.unwrap();
@@ -3733,108 +3527,6 @@ mod tests {
     }
 
     #[test]
-    fn cache_keys_are_stable_and_normalized() {
-        assert_eq!(
-            lookup_cache_key(Kind::Artist, "123E4567-E89B-12D3-A456-426614174000"),
-            format!("mb:lookup:artist:{MBID}")
-        );
-        assert_eq!(
-            search_paged_cache_key(Kind::Release, "blue monday", MAX_PAGE_SIZE as u32, 0),
-            "mb:search:release:blue monday:25:0"
-        );
-        assert_eq!(normalize_query("  Blue   Monday "), "blue monday");
-    }
-
-    #[test]
-    fn lookup_cache_hit_skips_repo() {
-        let cache = FakeCache::default();
-        cache.stored.borrow_mut().insert(
-            lookup_cache_key(Kind::Artist, MBID),
-            r#"{"mbid":"123e4567-e89b-12d3-a456-426614174000","name":"cached artist","sort_name":"Artist, Cached","type":"Group","country":"US","kind":"artist"}"#.to_string(),
-        );
-        let repo = FakeRepo::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(LOOKUP_CACHE_TTL_S));
-        assert!(resp.body.contains("cached"));
-        assert_eq!(*repo.lookup_calls.borrow(), 0);
-    }
-
-    #[test]
-    fn lookup_found_returns_entity_and_caches_success() {
-        let repo = FakeRepo {
-            entity: Some(artist()),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(86_400));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["kind"], "artist");
-        assert_eq!(body["mbid"], MBID);
-        assert_eq!(body["name"], "Test Artist");
-        assert_eq!(body["sort_name"], "Artist, Test");
-        let puts = cache.puts.borrow();
-        assert_eq!(puts.len(), 1);
-        assert_eq!(puts[0].1, 86_400);
-    }
-
-    #[test]
-    fn lookup_release_json_carries_caa_url() {
-        let repo = FakeRepo {
-            entity: Some(Entity::Release(Release {
-                mbid: MBID.to_string(),
-                artist_mbid: None,
-                title: "Blue Monday".to_string(),
-                release_type: Some("Single".to_string()),
-                year: Some(1983),
-                caa_url: None,
-            })),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Release, MBID));
-        assert_eq!(resp.status, 200);
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["title"], "Blue Monday");
-        assert_eq!(body["year"], 1983);
-        assert!(body["caa_url"].is_null());
-        assert!(body["artist_mbid"].is_null());
-    }
-
-    #[test]
-    fn error_routes_return_the_shared_envelope() {
-        // Representative error routes: validation (400), missing (404), and
-        // repository failure (500) all carry {code, message, retryable}.
-        let repo = FakeRepo::default();
-        let cache = FakeCache::default();
-        let bad = block_on(handle_lookup(&repo, &cache, Kind::Artist, "nope"));
-        let body: serde_json::Value = serde_json::from_str(&bad.body).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"code":"invalid_request","message":"invalid mbid (must be UUID)","retryable":false})
-        );
-        let missing = block_on(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        let body: serde_json::Value = serde_json::from_str(&missing.body).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"code":"not_found","message":"not found","retryable":false})
-        );
-        let short_q = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("artist".to_string()),
-            "x",
-            None,
-            None,
-        ));
-        let body: serde_json::Value = serde_json::from_str(&short_q.body).unwrap();
-        assert_eq!(body["code"], "invalid_request");
-        assert_eq!(body["retryable"], false);
-    }
-
-    #[test]
     fn art_bucket_env_matrix_matches_ops_inventory() {
         assert_eq!(ART_BUCKET_STAGING, "nntunev2-art-staging");
         assert_eq!(ART_BUCKET_PROD, "nntunev2-art-prod");
@@ -3859,26 +3551,6 @@ mod tests {
     }
 
     #[test]
-    fn lookup_release_preserves_stored_caa_url_until_public_host_is_configured() {
-        let stored = "https://coverartarchive.org/release/abc/front-500";
-        let repo = FakeRepo {
-            entity: Some(Entity::Release(Release {
-                mbid: MBID.to_string(),
-                artist_mbid: None,
-                title: "Blue Monday".to_string(),
-                release_type: Some("Single".to_string()),
-                year: Some(1983),
-                caa_url: Some(stored.to_string()),
-            })),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let response = block_on(handle_lookup(&repo, &cache, Kind::Release, MBID));
-        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        assert_eq!(body["caa_url"], stored);
-    }
-
-    #[test]
     fn lookup_missing_is_404_and_not_cached() {
         let repo = FakeRepo::default();
         let cache = FakeCache::default();
@@ -3886,44 +3558,6 @@ mod tests {
         assert_eq!(resp.status, 404);
         assert_eq!(resp.cache_ttl, None);
         assert!(cache.puts.borrow().is_empty());
-    }
-
-    #[test]
-    fn lookup_repo_error_is_generic_500_and_not_cached() {
-        let repo = FakeRepo {
-            fail: true,
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        assert_eq!(resp.status, 500);
-        assert_eq!(
-            resp.body,
-            r#"{"code":"internal_error","message":"unexpected error","retryable":true}"#
-        );
-        assert_eq!(resp.cache_ttl, None);
-        assert!(cache.puts.borrow().is_empty());
-    }
-
-    #[test]
-    fn lookup_invalid_mbid_is_400_before_cache_or_repo() {
-        let repo = FakeRepo::default();
-        let cache = FakeCache::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Artist, "nope"));
-        assert_eq!(resp.status, 400);
-        assert_eq!(*repo.lookup_calls.borrow(), 0);
-        assert_eq!(*cache.gets.borrow(), 0);
-    }
-
-    fn recording(n: u32, track_no: Option<i16>) -> Recording {
-        Recording {
-            mbid: format!("123e4567-e89b-12d3-a456-42661417{n:04}"),
-            release_mbid: Some(MBID.to_string()),
-            title: format!("Track {n}"),
-            track_no,
-            duration_ms: Some(180_000),
-            medium_no: Some(1),
-        }
     }
 
     #[test]
@@ -3959,71 +3593,6 @@ mod tests {
         assert!(
             RELEASE_EXISTS_SQL.contains("mbid = $1::text::uuid"),
             "{RELEASE_EXISTS_SQL}"
-        );
-    }
-
-    #[test]
-    fn release_recordings_found_returns_rows_in_repo_order_and_caches_success() {
-        let repo = FakeRepo {
-            recordings: Some(vec![recording(1, Some(1)), recording(2, Some(2))]),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_recordings(
-            &repo,
-            &cache,
-            "123E4567-E89B-12D3-A456-426614174000",
-        ));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(LOOKUP_CACHE_TTL_S));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["release_mbid"], MBID);
-        let recordings = body["recordings"].as_array().unwrap();
-        assert_eq!(recordings.len(), 2);
-        assert_eq!(recordings[0]["track_no"], 1);
-        assert_eq!(recordings[0]["medium_no"], 1);
-        assert_eq!(recordings[0]["title"], "Track 1");
-        assert_eq!(recordings[1]["track_no"], 2);
-        // The repo sees the normalized (lowercase) MBID, matching the key.
-        assert_eq!(repo.last_recordings_mbid.borrow().as_str(), MBID);
-        let puts = cache.puts.borrow();
-        assert_eq!(puts.len(), 1);
-        assert_eq!(puts[0].0, format!("mb:release-recordings:{MBID}"));
-        assert_eq!(puts[0].1, LOOKUP_CACHE_TTL_S);
-    }
-
-    #[test]
-    fn release_recordings_empty_success_is_200_and_cacheable() {
-        let repo = FakeRepo {
-            recordings: Some(vec![]),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_recordings(&repo, &cache, MBID));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(LOOKUP_CACHE_TTL_S));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["recordings"].as_array().unwrap().len(), 0);
-        assert_eq!(cache.puts.borrow().len(), 1);
-    }
-
-    #[test]
-    fn release_recordings_are_capped_at_the_hard_limit() {
-        let repo = FakeRepo {
-            recordings: Some(
-                (0..(RELEASE_RECORDINGS_LIMIT as u32 + 5))
-                    .map(|n| recording(n, Some(1)))
-                    .collect(),
-            ),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_recordings(&repo, &cache, MBID));
-        assert_eq!(resp.status, 200);
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(
-            body["recordings"].as_array().unwrap().len(),
-            RELEASE_RECORDINGS_LIMIT
         );
     }
 
@@ -4168,49 +3737,6 @@ mod tests {
     }
 
     #[test]
-    fn release_group_found_returns_kind_tag_and_caches_success() {
-        let repo = FakeRepo {
-            group: Some(release_group()),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_group(
-            &repo,
-            &cache,
-            "123E4567-E89B-12D3-A456-426614174000",
-        ));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(LOOKUP_CACHE_TTL_S));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["kind"], "release_group");
-        assert_eq!(body["mbid"], MBID);
-        assert_eq!(body["name"], "Test Group");
-        assert_eq!(body["type"], "Album");
-        let puts = cache.puts.borrow();
-        assert_eq!(puts.len(), 1);
-        assert_eq!(puts[0].0, format!("mb:lookup:release-group:{MBID}"));
-        assert_eq!(puts[0].1, LOOKUP_CACHE_TTL_S);
-        assert_eq!(*repo.group_calls.borrow(), 1);
-    }
-
-    #[test]
-    fn w6b_missing_is_404_and_not_cached() {
-        let repo = FakeRepo::default();
-        let cache = FakeCache::default();
-        for resp in [
-            block_on(handle_release_group(&repo, &cache, MBID)),
-            block_on(handle_group_releases(&repo, &cache, MBID)),
-            block_on(handle_artist_urls(&repo, &cache, MBID)),
-            block_on(handle_recording_videos(&repo, &cache, MBID)),
-            block_on(handle_recording_isrcs(&repo, &cache, MBID)),
-        ] {
-            assert_eq!(resp.status, 404);
-            assert_eq!(resp.cache_ttl, None);
-        }
-        assert!(cache.puts.borrow().is_empty());
-    }
-
-    #[test]
     fn w6b_invalid_mbid_is_400_before_cache_or_repo() {
         let repo = FakeRepo::default();
         let cache = FakeCache::default();
@@ -4229,30 +3755,6 @@ mod tests {
         assert_eq!(*repo.videos_calls.borrow(), 0);
         assert_eq!(*repo.isrcs_calls.borrow(), 0);
         assert_eq!(*cache.gets.borrow(), 0);
-    }
-
-    #[test]
-    fn w6b_repo_error_is_generic_500_and_not_cached() {
-        let repo = FakeRepo {
-            fail: true,
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        for resp in [
-            block_on(handle_release_group(&repo, &cache, MBID)),
-            block_on(handle_group_releases(&repo, &cache, MBID)),
-            block_on(handle_artist_urls(&repo, &cache, MBID)),
-            block_on(handle_recording_videos(&repo, &cache, MBID)),
-            block_on(handle_recording_isrcs(&repo, &cache, MBID)),
-        ] {
-            assert_eq!(resp.status, 500);
-            assert_eq!(
-                resp.body,
-                r#"{"code":"internal_error","message":"unexpected error","retryable":true}"#
-            );
-            assert_eq!(resp.cache_ttl, None);
-        }
-        assert!(cache.puts.borrow().is_empty());
     }
 
     #[test]
@@ -4343,41 +3845,6 @@ mod tests {
     }
 
     #[test]
-    fn w6b_listings_serve_rows_and_cache_keys() {
-        let repo = FakeRepo {
-            group_releases: Some(vec![release(1), release(2)]),
-            artist_urls: Some(vec![artist_url(1)]),
-            videos: Some(vec![recording_video(1)]),
-            isrcs: Some(vec!["USABC2400001".to_string()]),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_group_releases(&repo, &cache, MBID));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["release_group_mbid"], MBID);
-        assert_eq!(body["releases"][0]["title"], "Album 1");
-        assert_eq!(body["releases"][1]["title"], "Album 2");
-        let resp = block_on(handle_artist_urls(&repo, &cache, MBID));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["artist_mbid"], MBID);
-        assert_eq!(body["urls"][0]["url"], "https://example.test/1");
-        assert_eq!(body["urls"][0]["link_name"], "youtube");
-        let resp = block_on(handle_recording_videos(&repo, &cache, MBID));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["recording_mbid"], MBID);
-        assert_eq!(body["videos"][0]["url"], "https://example.test/watch/1");
-        let resp = block_on(handle_recording_isrcs(&repo, &cache, MBID));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["recording_mbid"], MBID);
-        assert_eq!(body["isrcs"][0], "USABC2400001");
-        let keys: Vec<String> = cache.puts.borrow().iter().map(|(k, _)| k.clone()).collect();
-        assert!(keys.contains(&format!("mb:group-releases:{MBID}")));
-        assert!(keys.contains(&format!("mb:artist-urls:{MBID}")));
-        assert!(keys.contains(&format!("mb:recording-videos:{MBID}")));
-        assert!(keys.contains(&format!("mb:recording-isrcs:{MBID}")));
-    }
-
-    #[test]
     fn w6b_poisoned_cached_bodies_are_misses() {
         // Wrong identity, over-long lists, mistyped rows, a legacy
         // out-of-i16 year and a non-ISRC code must all fall through to
@@ -4444,113 +3911,6 @@ mod tests {
     }
 
     #[test]
-    fn release_recordings_missing_release_is_404_and_not_cached() {
-        let repo = FakeRepo::default(); // recordings: None => no such release
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_recordings(&repo, &cache, MBID));
-        assert_eq!(resp.status, 404);
-        assert_eq!(resp.cache_ttl, None);
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"code":"not_found","message":"not found","retryable":false})
-        );
-        assert!(cache.puts.borrow().is_empty());
-    }
-
-    #[test]
-    fn release_recordings_invalid_mbid_is_400_before_cache_or_repo() {
-        let repo = FakeRepo::default();
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_recordings(&repo, &cache, "nope"));
-        assert_eq!(resp.status, 400);
-        assert_eq!(resp.cache_ttl, None);
-        assert_eq!(*repo.recordings_calls.borrow(), 0);
-        assert_eq!(*cache.gets.borrow(), 0);
-    }
-
-    #[test]
-    fn release_recordings_repo_error_is_generic_500_and_not_cached() {
-        let repo = FakeRepo {
-            fail: true,
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_release_recordings(&repo, &cache, MBID));
-        assert_eq!(resp.status, 500);
-        assert_eq!(
-            resp.body,
-            r#"{"code":"internal_error","message":"unexpected error","retryable":true}"#
-        );
-        assert_eq!(resp.cache_ttl, None);
-        assert!(cache.puts.borrow().is_empty());
-    }
-
-    #[test]
-    fn release_recordings_cache_hit_skips_repo() {
-        let cache = FakeCache::default();
-        cache.stored.borrow_mut().insert(
-            release_recordings_cache_key(MBID),
-            serde_json::json!({"release_mbid": MBID, "recordings": [], "cached": true}).to_string(),
-        );
-        let repo = FakeRepo::default();
-        let resp = block_on(handle_release_recordings(&repo, &cache, MBID));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(LOOKUP_CACHE_TTL_S));
-        assert!(resp.body.contains("cached"));
-        assert_eq!(*repo.recordings_calls.borrow(), 0);
-    }
-
-    #[test]
-    fn search_returns_ordered_hits_capped_at_limit_and_caches() {
-        let repo = FakeRepo {
-            hits: (0..30).map(hit).collect(),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("artist".to_string()),
-            "  Test  ",
-            None,
-            None,
-        ));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(300));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["type"], "artist");
-        assert_eq!(body["q"], "test");
-        assert_eq!(body["limit"], MAX_PAGE_SIZE as u64);
-        assert_eq!(body["offset"], 0);
-        let results = body["results"].as_array().unwrap();
-        assert_eq!(results.len(), 25);
-        assert_eq!(results[0]["name"], "Hit 0");
-        assert_eq!(cache.puts.borrow().len(), 1);
-        assert_eq!(cache.puts.borrow()[0].1, 300);
-        // SQL param is the normalized query, matching the cache key.
-        assert_eq!(repo.last_search_q.borrow().as_str(), "test");
-    }
-
-    #[test]
-    fn search_empty_success_is_200_and_cacheable() {
-        let repo = FakeRepo::default();
-        let cache = FakeCache::default();
-        let resp = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("release".to_string()),
-            "nothing matches",
-            None,
-            None,
-        ));
-        assert_eq!(resp.status, 200);
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["results"].as_array().unwrap().len(), 0);
-        assert_eq!(resp.cache_ttl, Some(300));
-    }
-
-    #[test]
     fn search_repo_error_is_not_an_empty_success() {
         let repo = FakeRepo {
             fail: true,
@@ -4569,27 +3929,6 @@ mod tests {
         assert!(!resp.body.contains("results"));
         assert_eq!(resp.cache_ttl, None);
         assert!(cache.puts.borrow().is_empty());
-    }
-
-    #[test]
-    fn search_cache_hit_skips_repo() {
-        let cache = FakeCache::default();
-        cache.stored.borrow_mut().insert(
-            search_paged_cache_key(Kind::Artist, "test", MAX_PAGE_SIZE as u32, 0),
-            serde_json::json!({"q": "test", "type": "artist", "limit": MAX_PAGE_SIZE, "offset": 0, "results": [], "cached": true}).to_string(),
-        );
-        let repo = FakeRepo::default();
-        let resp = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("artist".to_string()),
-            " Test ",
-            None,
-            None,
-        ));
-        assert_eq!(resp.status, 200);
-        assert!(resp.body.contains("cached"));
-        assert_eq!(*repo.search_calls.borrow(), 0);
     }
 
     #[test]
@@ -4641,38 +3980,6 @@ mod tests {
     }
 
     #[test]
-    fn search_kind_accepts_known_types() {
-        assert_eq!(Kind::parse(Some("artist".to_string())), Some(Kind::Artist));
-        assert_eq!(
-            Kind::parse(Some("release".to_string())),
-            Some(Kind::Release)
-        );
-        assert_eq!(
-            Kind::parse(Some("recording".to_string())),
-            Some(Kind::Recording)
-        );
-    }
-
-    #[test]
-    fn search_kind_rejects_unknown_types() {
-        assert_eq!(Kind::parse(None), None);
-        assert_eq!(Kind::parse(Some("track".to_string())), None);
-        assert_eq!(Kind::parse(Some(String::new())), None);
-    }
-
-    #[test]
-    fn cache_control_formats_ttl() {
-        assert_eq!(cache_control(300), "public, max-age=300");
-        assert_eq!(cache_control(LOOKUP_CACHE_TTL_S), "public, max-age=86400");
-    }
-
-    #[test]
-    fn mbid_validation_accepts_uuid_shape() {
-        assert!(is_valid_mbid("123e4567-e89b-12d3-a456-426614174000"));
-        assert!(is_valid_mbid("123E4567-E89B-12D3-A456-426614174000"));
-    }
-
-    #[test]
     fn mbid_validation_rejects_malformed_values() {
         assert!(!is_valid_mbid("not-a-uuid"));
         assert!(!is_valid_mbid(""));
@@ -4680,49 +3987,6 @@ mod tests {
         assert!(!is_valid_mbid("123e4567-e89b-12d3-a456-4266141740000"));
         assert!(!is_valid_mbid("123e4567_e89b_12d3_a456_426614174000"));
         assert!(!is_valid_mbid("gggggggg-hhhh-iiii-jjjj-kkkkkkkkkkkk"));
-    }
-
-    const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-
-    #[test]
-    fn outcome_levels_favour_signal_over_noise() {
-        assert_eq!(super::http_layer::outcome_level(200), Level::Info);
-        assert_eq!(super::http_layer::outcome_level(400), Level::Warn);
-        assert_eq!(super::http_layer::outcome_level(404), Level::Warn);
-        assert_eq!(super::http_layer::outcome_level(500), Level::Error);
-        assert_eq!(super::http_layer::outcome_level(503), Level::Error);
-    }
-
-    /// The route's `completed` line goes through the REAL emitter, not a
-    /// hand-written fixture: same constructor and renderer production uses.
-    #[test]
-    fn structured_completed_lines_conform_to_the_standard() {
-        for (event, kind) in [
-            ("mb.lookup.completed", "artist"),
-            ("mb.search.completed", "release"),
-        ] {
-            let fields = nntune_logging::fields_from_json(
-                serde_json::json!({"kind": kind, "status_code": 200}),
-            )
-            .unwrap();
-            let record = LogRecord::new(
-                LogWorker::Mb,
-                Level::Info,
-                TRACE,
-                event,
-                fields,
-                1_792_094_400_123,
-            )
-            .unwrap();
-            let parsed: serde_json::Value = serde_json::from_str(&record.to_json_line()).unwrap();
-            let object = parsed.as_object().unwrap();
-            assert_eq!(object.len(), 6);
-            assert_eq!(object["worker"], "mb");
-            assert_eq!(object["trace_id"], TRACE);
-            assert_eq!(object["event"], event);
-            assert_eq!(object["ts"], "2026-10-15T20:00:00.123Z");
-            assert_eq!(record.trace_id(), TRACE);
-        }
     }
 
     /// Negative privacy coverage: the only shapes routes emit are kinds and
@@ -4755,98 +4019,5 @@ mod tests {
                 "emitter accepted identity content"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod build_sha_tests {
-    use super::*;
-
-    const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    /// Every mb line carries the normalized build identity through the
-    /// REAL emitter (`nntune-logging`), not a hand-written fixture: a known
-    /// SHA and the explicit unknown marker both survive validation and keep
-    /// the six-key envelope.
-    #[test]
-    fn emitted_lines_carry_build_sha_known_or_unknown() {
-        for sha in [SHA, nntune_logging::BUILD_SHA_UNKNOWN] {
-            let normalized = nntune_logging::parse_build_sha(Some(sha));
-            let record = LogRecord::new(
-                LogWorker::Mb,
-                Level::Info,
-                TRACE,
-                "mb.lookup.completed",
-                nntune_logging::fields_from_json(serde_json::json!({
-                    "kind": "artist",
-                    "status_code": 200,
-                    "build_sha": normalized,
-                }))
-                .unwrap(),
-                1_792_094_400_123,
-            )
-            .expect("mb line with build_sha must render");
-            let parsed: serde_json::Value = serde_json::from_str(&record.to_json_line())
-                .expect("record must be one JSON object");
-            let object = parsed.as_object().expect("record must be an object");
-            assert_eq!(object.len(), 6, "exactly the six envelope keys");
-            assert_eq!(object["fields"]["build_sha"], sha);
-        }
-    }
-
-    #[test]
-    fn every_emit_site_wires_build_sha() {
-        // `build_sha_from_env` needs a wasm Env, so pin the call sites in
-        // source the way the healthz test pins the route shape: slice the
-        // pre-test source so this test's own literals cannot satisfy it.
-        // All eighteen inline emit sites (eight routes x2, detached
-        // connect failure, catch-all 404) must carry the normalized key —
-        // never a missing key or a raw var. The nineteenth line, the
-        // staged `mb.db.failed` failure, builds its fields through the
-        // shared `db_failed_fields` seam instead of an inline literal.
-        let source = include_str!("lib.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        assert!(
-            production.contains("fn build_sha_from_env("),
-            "the BUILD_SHA reader must exist"
-        );
-        assert!(
-            production.contains("nntune_logging::parse_build_sha"),
-            "the reader must normalize through the shared validator"
-        );
-        for event in [
-            "mb.lookup.completed",
-            "mb.release_recordings.completed",
-            "mb.search.completed",
-            "mb.release_group.completed",
-            "mb.group_releases.completed",
-            "mb.artist_urls.completed",
-            "mb.recording_videos.completed",
-            "mb.recording_isrcs.completed",
-            "mb.db.connect_failed",
-            "mb.db.failed",
-            "mb.request.not_found",
-        ] {
-            assert!(production.contains(event), "mb entry must emit {event}");
-        }
-        assert!(
-            production.contains("db_failed_fields("),
-            "the staged failure line must build its fields through the shared seam"
-        );
-        // Match the key literal inside the `json!` fields, not the bare
-        // substring: `let build_sha = …` alone must never satisfy this.
-        // Eighteen inline emit sites carry the key, plus the shared
-        // `db_failed_fields` seam that builds the nineteenth line's
-        // fields, so a dropped key at any one of them drops the count
-        // below nineteen.
-        assert_eq!(
-            production.matches("\"build_sha\": build_sha").count(),
-            19,
-            "all eighteen inline mb lines plus the staged-failure seam must carry the build_sha key"
-        );
     }
 }

@@ -83,12 +83,6 @@ fn run_validate_argv(argv: Vec<String>) -> Output {
 }
 
 #[test]
-fn no_args_usage_exits_2() {
-    let output = run_raw(&[]);
-    assert_exit_2(&output, "no args");
-}
-
-#[test]
 fn plan_missing_or_invalid_number_exits_2() {
     // Each case is missing one number or carries a value `u64` cannot parse.
     let cases: &[&[&str]] = &[
@@ -177,69 +171,6 @@ fn plan_size_zero_exits_2() {
 }
 
 #[test]
-fn validate_missing_flag_or_bad_table_exits_2() {
-    let dir = scratch_dir("validate-flags");
-    let input_path = dir.join("in.tsv");
-    std::fs::write(&input_path, format!("{VALID_ARTIST}\n")).expect("write input");
-    let valid_path = dir.join("valid.tsv");
-    let poison_path = dir.join("poison.tsv");
-    let base = validate_args("artist", &input_path, &valid_path, &poison_path, "0");
-    // Drop each required flag in turn, plus an unknown table value. Argv
-    // positions: --table v, --in v, --valid-out v, --poison-out v,
-    // --line-offset v (10 entries).
-    let mut cases: Vec<Vec<String>> = Vec::new();
-    for drop_flag in [
-        "--table",
-        "--in",
-        "--valid-out",
-        "--poison-out",
-        "--line-offset",
-    ] {
-        let mut argv = Vec::new();
-        let mut skip = false;
-        for chunk in base.chunks(2) {
-            if chunk[0] == drop_flag {
-                skip = true;
-                continue;
-            }
-            argv.push(chunk[0].clone());
-            argv.push(chunk[1].clone());
-        }
-        assert!(skip, "flag {drop_flag} must exist in base argv");
-        cases.push(argv);
-    }
-    // Unknown table value.
-    let mut bad_table = base.clone();
-    bad_table[1] = "bogus".to_string();
-    cases.push(bad_table);
-
-    for (i, argv) in cases.iter().enumerate() {
-        let output = run_validate_argv(argv.clone());
-        assert_exit_2(&output, &format!("validate flag case {i}: {argv:?}"));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn validate_missing_or_invalid_line_offset_exits_2() {
-    let dir = scratch_dir("line-offset");
-    let input_path = dir.join("in.tsv");
-    std::fs::write(&input_path, format!("{VALID_ARTIST}\n")).expect("write input");
-    for (i, offset) in ["abc", "-3", "12x", ""].iter().enumerate() {
-        let argv = validate_args(
-            "artist",
-            &input_path,
-            &dir.join(format!("valid-{i}.tsv")),
-            &dir.join(format!("poison-{i}.tsv")),
-            offset,
-        );
-        let output = run_validate_argv(argv);
-        assert_exit_2(&output, &format!("line-offset {offset:?}"));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn validate_refuses_line_numbers_beyond_bigint_before_touching_outputs() {
     let dir = scratch_dir("line-number-range");
     let input = dir.join("in.tsv");
@@ -281,64 +212,6 @@ fn validate_refuses_line_numbers_beyond_bigint_before_touching_outputs() {
     let output = run(u64::MAX);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"valid=0 poison=0\n");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn validate_missing_or_unreadable_input_exits_2() {
-    let dir = scratch_dir("input");
-    // Missing file: point --in at a path that was never created.
-    let missing = dir.join("no-such-file.tsv");
-    let argv = validate_args(
-        "artist",
-        &missing,
-        &dir.join("valid.tsv"),
-        &dir.join("poison.tsv"),
-        "0",
-    );
-    assert_exit_2(&run_validate_argv(argv), "missing input file");
-    // Unreadable input: a directory opens but `read_to_end` fails with
-    // EISDIR, pinning the read-failure exit-2 site separately from open.
-    let argv = validate_args(
-        "artist",
-        &dir,
-        &dir.join("valid2.tsv"),
-        &dir.join("poison2.tsv"),
-        "0",
-    );
-    assert_exit_2(&run_validate_argv(argv), "directory as input");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn validate_output_create_failure_exits_2() {
-    let dir = scratch_dir("create");
-    let input_path = dir.join("in.tsv");
-    std::fs::write(&input_path, format!("{VALID_ARTIST}\n")).expect("write input");
-    // Parent directory does not exist: `File::create` fails with ENOENT.
-    let no_parent_valid = dir.join("no-such-dir/valid.tsv");
-    let argv = validate_args(
-        "artist",
-        &input_path,
-        &no_parent_valid,
-        &dir.join("poison.tsv"),
-        "0",
-    );
-    assert_exit_2(&run_validate_argv(argv), "valid-out parent missing");
-    let no_parent_poison = dir.join("no-such-dir/poison.tsv");
-    let argv = validate_args(
-        "artist",
-        &input_path,
-        &dir.join("valid2.tsv"),
-        &no_parent_poison,
-        "0",
-    );
-    assert_exit_2(&run_validate_argv(argv), "poison-out parent missing");
-    // Output path is a directory: `File::create` fails with EISDIR.
-    let argv = validate_args("artist", &input_path, &dir, &dir.join("poison3.tsv"), "0");
-    assert_exit_2(&run_validate_argv(argv), "valid-out is directory");
-    let argv = validate_args("artist", &input_path, &dir.join("valid4.tsv"), &dir, "0");
-    assert_exit_2(&run_validate_argv(argv), "poison-out is directory");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

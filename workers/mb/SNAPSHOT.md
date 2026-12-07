@@ -3,6 +3,7 @@
 **Historical experiment: NO-GO, not adopted.** The live benchmark is
 retired. Ordinary `workers/mb` deployments use the Hyperdrive repository;
 nothing here changes the `/v1/mb/*` contract or production configuration.
+The experimental Wasm backend requires `--features snapshot-spike`.
 
 The question: can an immutable snapshot of the curated CC0 subset in R2,
 read through `SnapshotRepo` (`src/snapshot.rs`) behind the existing

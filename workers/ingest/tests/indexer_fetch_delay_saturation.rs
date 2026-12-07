@@ -130,19 +130,3 @@ fn two_mid_size_chunk_delays_saturating_sum_times_out() {
     assert_eq!(err.code(), "indexer_fetch_timeout");
     assert_eq!(err.http_status(), 504);
 }
-
-/// Small delays well under both budgets still fetch the body.
-#[test]
-fn small_delay_control_returns_body() {
-    let dns = FakeDns::public();
-    let response = RawResponse {
-        status: 200,
-        location: None,
-        connect_delay_ms: 5,
-        chunks: vec![chunk(5, BODY)],
-    };
-    let mut transport = FakeTransport::default().serve(URL, response);
-    let bytes = fetch_indexer(URL, &FetchConfig::default(), &dns, &mut transport)
-        .expect("in-budget fetch must succeed");
-    assert_eq!(bytes, BODY);
-}

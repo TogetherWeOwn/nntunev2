@@ -4,10 +4,10 @@
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY, type LibraryItem } from '#lib/library/cache.js';
-	import { displayTitle } from '#lib/library/order.js';
+	import HomeTrackRow from './HomeTrackRow.svelte';
 	import { createRecentListensReader, type RecentListensView } from './recent-listens.js';
 
-	let { items }: { items: readonly LibraryItem[] } = $props();
+	let { items, trackHref }: { items: readonly LibraryItem[]; trackHref: (item: LibraryItem) => string } = $props();
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	const eventLabel = { start: 'Playback started', complete: 'Playback completed', skip: 'Playback skipped' };
 	let view = $state<RecentListensView>({ kind: 'loading' });
@@ -37,7 +37,7 @@
 <svelte:document onvisibilitychange={reader.checkCurrent} />
 
 <section aria-labelledby="home-listens-heading">
-	<h2 id="home-listens-heading">Recent listens</h2>
+	<h2 class="nt-workbench-heading" id="home-listens-heading">Recent listens</h2>
 	{#if view.kind === 'loading'}
 		<p role="status">Loading listening history…</p>
 	{:else if view.kind === 'empty'}
@@ -54,15 +54,15 @@
 		</p>
 		<button type="button" onclick={load}>Retry loading listening history</button>
 	{:else if view.kind === 'ready'}
-		<ul role="list">
+		<ul class="home-track-list" role="list">
 			{#each view.events as event (event.key)}
 				{@const item = items.find(({ id }) => id === event.track)}
 				<li>
-					{#if item}<strong>{displayTitle(item)}</strong>{/if}
-					<span>
-						{eventLabel[event.event]}{#if !item}{' · Track reference: '}<bdi>{event.track}</bdi>{/if}
-					</span>
-					<time datetime={event.recordedAt.toISOString()}>{dateFormat.format(event.recordedAt)}</time>
+					{#if item}<HomeTrackRow {item} href={trackHref(item)} />{/if}
+					<div class="event">
+						<span>{eventLabel[event.event]}{#if !item}{' · Track reference: '}<bdi>{event.track}</bdi>{/if}</span>
+						<time datetime={event.recordedAt.toISOString()}>{dateFormat.format(event.recordedAt)}</time>
+					</div>
 				</li>
 			{/each}
 		</ul>
@@ -70,15 +70,15 @@
 </section>
 
 <style>
-	h2 { font-size: 1.2rem; margin-block: var(--nt-space-4) var(--nt-space-2); }
-	ul { list-style: none; margin: 0; padding: 0; }
-	li {
-		display: grid;
-		gap: var(--nt-space-1);
-		padding: var(--nt-space-2);
-		border-block-end: 1px solid var(--nt-border);
-		background: var(--nt-bg-raised);
+	h2 { margin-block: 0 .7rem; }
+	.event {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: .25rem .55rem;
+		padding: .2rem .62rem .38rem;
 		overflow-wrap: anywhere;
+		color: var(--nt-fg-muted);
+		font-size: .72rem;
 	}
-	time { color: var(--nt-fg-muted); font-size: .85rem; }
 </style>

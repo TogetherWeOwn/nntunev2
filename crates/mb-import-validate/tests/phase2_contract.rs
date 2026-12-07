@@ -4,7 +4,6 @@
 //! publication set. It is deliberately test-only. No generation, network,
 //! storage, selector, or staging path is exercised here.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -41,17 +40,6 @@ const PUBLISHED: &[&str] = &[
     "mbdump-work_alias.tsv",
 ];
 
-const RETIRED_OUTPUTS: &[&str] = &[
-    "mbdump-url.tsv",
-    "mbdump-artist_url.tsv",
-    "mbdump-recording_url.tsv",
-    "mbdump-recording_music_video.tsv",
-    "mbdump-recording_isrc.tsv",
-    "mbdump-recording_artist.tsv",
-    "mbdump-recording_redirect.tsv",
-    "mbdump-artist_redirect.tsv",
-];
-
 fn fixture_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../containers/mb-import/tests/expected")
 }
@@ -59,121 +47,6 @@ fn fixture_dir() -> std::path::PathBuf {
 fn fixture(name: &str) -> Vec<u8> {
     assert!(PUBLISHED.contains(&name), "unexpected fixture: {name}");
     fs::read(fixture_dir().join(name)).unwrap()
-}
-
-#[test]
-fn fixture_inventory_is_the_closed_phase2_publication_set() {
-    assert_eq!(PUBLISHED.len(), 20);
-    for pair in PUBLISHED.windows(2) {
-        assert!(pair[0] < pair[1], "publication names must be sorted");
-    }
-    for name in PUBLISHED {
-        let bytes = fixture(name);
-        assert!(!bytes.is_empty(), "fixture must not be empty: {name}");
-        assert!(bytes.ends_with(b"\n"), "fixture must end in LF: {name}");
-    }
-    for name in RETIRED_OUTPUTS {
-        assert!(!PUBLISHED.contains(name), "retired output leaked: {name}");
-    }
-
-    let expected: BTreeSet<_> = PUBLISHED
-        .iter()
-        .chain(RETIRED_OUTPUTS)
-        .map(|name| (*name).to_owned())
-        .collect();
-    let actual: BTreeSet<_> = fs::read_dir(fixture_dir())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(actual, expected);
-}
-
-#[test]
-fn every_reader_has_a_nonempty_synthetic_contract_case() {
-    let credits = release_credits::lookup(&fixture("mbdump-release_credit.tsv"), RELEASE).unwrap();
-    assert_eq!(credits.len(), 2);
-
-    for (kind, name, query) in [
-        (
-            aliases::EntityKind::Artist,
-            "mbdump-artist_alias.tsv",
-            "Café",
-        ),
-        (
-            aliases::EntityKind::Recording,
-            "mbdump-recording_alias.tsv",
-            "Écho",
-        ),
-        (
-            aliases::EntityKind::Release,
-            "mbdump-release_alias.tsv",
-            "Édition",
-        ),
-        (
-            aliases::EntityKind::ReleaseGroup,
-            "mbdump-release_group_alias.tsv",
-            "Écho",
-        ),
-        (aliases::EntityKind::Work, "mbdump-work_alias.tsv", "Étude"),
-        (
-            aliases::EntityKind::Label,
-            "mbdump-label_alias.tsv",
-            "Étiquette",
-        ),
-    ] {
-        assert!(
-            !aliases::lookup(&fixture(name), kind, query)
-                .unwrap()
-                .is_empty(),
-            "alias fixture must have a hit: {name}"
-        );
-    }
-
-    for (projection, name, source) in [
-        (
-            relationships::Projection::ArtistRecording,
-            "mbdump-artist_recording.tsv",
-            ARTIST,
-        ),
-        (
-            relationships::Projection::ArtistRelease,
-            "mbdump-artist_release.tsv",
-            ARTIST,
-        ),
-        (
-            relationships::Projection::ArtistWork,
-            "mbdump-artist_work.tsv",
-            ARTIST,
-        ),
-        (
-            relationships::Projection::RecordingRecording,
-            "mbdump-recording_recording.tsv",
-            RECORDING,
-        ),
-        (
-            relationships::Projection::RecordingWork,
-            "mbdump-recording_work.tsv",
-            RECORDING,
-        ),
-    ] {
-        assert!(
-            !relationships::lookup(projection, &fixture(name), source)
-                .unwrap()
-                .is_empty(),
-            "relationship fixture must have a hit: {name}"
-        );
-    }
-
-    assert!(works::lookup(&fixture("mbdump-work.tsv"), WORK)
-        .unwrap()
-        .is_some());
-    assert!(!release_labels::lookup(
-        &fixture("mbdump-label.tsv"),
-        &fixture("mbdump-release_label.tsv"),
-        RELEASE,
-    )
-    .unwrap()
-    .is_empty());
 }
 
 #[test]

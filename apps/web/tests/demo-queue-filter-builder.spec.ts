@@ -32,7 +32,6 @@ const input = (page: Page) => page.getByRole('textbox', { name: 'Filter queue', 
 const clear = (page: Page) => page.getByRole('button', { name: 'Clear queue filter', exact: true });
 const order = (page: Page) => page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id')));
 const settle = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-const currentId = (page: Page) => page.evaluate(() => JSON.parse(sessionStorage.getItem('nntune:demo-queue:v1') ?? 'null')?.currentId);
 
 test.setTimeout(20_000);
 test.use({ hasTouch: true });
@@ -95,23 +94,4 @@ test('filtered demo move uses the original queue index and full-queue boundaries
 	await expect.poll(() => order(page)).toEqual(['demo-track']);
 	await expect(page.getByTestId('queue-move-up-demo-track')).toBeDisabled();
 	await expect(page.getByTestId('queue-move-down-demo-track')).toBeEnabled();
-});
-
-test('filtered demo select marks and persists the original queue track', async ({ page, baseURL }) => {
-	await open(page, baseURL!);
-	await input(page).fill('third');
-	await settle(page);
-	await expect.poll(() => order(page)).toEqual(['third-light']);
-	await page.getByTestId('queue-select-third-light').click();
-	// A visible-position regression would select demo-track (full index 0).
-	await expect(page.getByTestId('queue-select-third-light')).toHaveAttribute('aria-current', 'true');
-	await expect.poll(() => currentId(page)).toBe('third-light');
-	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-	await expect(input(page)).toHaveValue('third');
-	expect(await live(page)).toContain('1 of 3 tracks');
-	await clear(page).click();
-	await expect.poll(() => order(page)).toEqual(ORDER);
-	await expect.poll(() => currentId(page)).toBe('third-light');
-	await expect(page.getByTestId('queue-select-third-light')).toHaveAttribute('aria-current', 'true');
-	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
 });

@@ -6,6 +6,7 @@
 	import type { TrackLikeControls } from '../library/track-like-controls.js';
 	import { pruneSelection, selectRange, selectAllDisplayed, toggleSelected } from '../library/selection.js';
 	import ShuffleUpcoming from './ShuffleUpcoming.svelte';
+	import QueueFilter from './QueueFilter.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { pointerQueueDrag } from '../interactions/pointer-queue-drag.js';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
@@ -748,7 +749,7 @@
 	panel itself never mutates state.
 -->
 {#if oninsert || onreorder}
-	<h2 tabindex="-1" bind:this={menuHeading}>Queue</h2>
+	<h2 tabindex="-1" data-queue-heading bind:this={menuHeading}>Queue</h2>
 {/if}
 <p data-testid="now-playing" role={liveRegions ? 'status' : undefined}>
 	{#if current}
@@ -800,15 +801,7 @@
 	never reorders, reselects, persists or fetches anything; the
 	orientation summary above always describes the full queue.
 -->
-<div class="queue-filter">
-	<label for="queue-filter-input">Filter queue</label>
-	<input id="queue-filter-input" type="search" bind:value={filterQuery} onkeydown={(event) => {
-		if (event.key !== 'Escape' || !filterQuery || event.isComposing) return;
-		event.preventDefault();
-		filterQuery = '';
-	}} />
-	<button type="button" onclick={() => (filterQuery = '')}>Clear queue filter</button>
-</div>
+<QueueFilter bind:filterQuery />
 
 <p data-testid="queue-filter-count" role={liveRegions ? 'status' : undefined}>
 	{visibleEntries.length} of {trackCount} tracks
@@ -1077,40 +1070,6 @@
 	}
 	:global(html[data-track-dragging]) .drop-before { box-shadow: 0 -2px var(--nt-accent); }
 	:global(html[data-track-dragging]) .drop-after { box-shadow: 0 2px var(--nt-accent); }
-
-	.queue-filter {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--nt-space-2);
-	}
-
-	.queue-filter input {
-		flex: 1 1 12rem;
-		min-width: 0;
-		max-width: 100%;
-		min-height: 2.75rem;
-		padding: var(--nt-space-2) var(--nt-space-3);
-		font: inherit;
-		color: var(--nt-fg);
-		background: var(--nt-bg-raised);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-	}
-
-	/* Visible keyboard focus ring even where the app stylesheet is absent
-	 * (mounted test parent); the app's own :focus-visible agrees with this. */
-	.queue-filter input:focus-visible {
-		outline: 2px solid var(--nt-accent);
-		outline-offset: 2px;
-	}
-
-	/* Touch-sized clear action matching the input row. */
-	.queue-filter button {
-		min-height: 2.75rem;
-		padding: var(--nt-space-2) var(--nt-space-3);
-		font: inherit;
-	}
 
 	.queue-star {
 		min-width: 2.75rem;

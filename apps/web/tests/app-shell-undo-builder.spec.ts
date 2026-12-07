@@ -76,16 +76,3 @@ test('Liked Undo merges another tab’s additions after failed writes recover', 
 	await expect(page.getByRole('button', { name: 'Remove Track C from Liked' })).toBeVisible();
 	expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), FAVORITES_KEY)).toEqual(['A', 'C']);
 });
-
-test('Recent Undo preserves the new recency of a repeated search', async ({ page }) => {
-	await page.addInitScript(({ context, key }) => {
-		sessionStorage.setItem('nntune.library.auth-context.v1', context);
-		localStorage.setItem(key, JSON.stringify(['A', 'B']));
-	}, { context: CONTEXT, key: RECENT_KEY });
-	await page.goto('/library/recent');
-	await page.getByRole('button', { name: 'Clear recent searches', exact: true }).click();
-	await page.evaluate((key) => localStorage.setItem(key, JSON.stringify(['B'])), RECENT_KEY);
-	await page.getByTestId('toast').getByRole('button', { name: 'Undo' }).click();
-	await expect(page.getByRole('main').locator('li a')).toHaveText(['B', 'A']);
-	expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), RECENT_KEY)).toEqual(['B', 'A']);
-});

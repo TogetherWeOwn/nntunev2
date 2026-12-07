@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
 	import {
 		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX,
@@ -197,12 +198,12 @@
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Track requests</title></svelte:head>
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Track requests</h1>
+<main class="nt-workbench-page nt-signed-page">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Track requests</h1>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if queue}
 		<section aria-labelledby="queue-heading">
-			<h2 id="queue-heading">Queue</h2>
+			<h2 class="nt-workbench-heading" id="queue-heading">Queue</h2>
 			<p>Open requests come first, most supported first. A request is fulfilled automatically when its music reaches the shared library.</p>
 			<div role="status">{busy && !busy.startsWith('plan:') ? 'Saving…' : notice}</div>
 			{#if queueError}<p role="alert">{queueError}</p>{/if}
@@ -239,13 +240,13 @@
 					</table>
 				</div>
 			{:else}
-				<p>No requests yet.</p>
+				<p class="nt-signed-empty">No requests yet.</p>
 			{/if}
 		</section>
 
 		{#if plans.length}
 			<section aria-labelledby="plans-heading">
-				<h2 id="plans-heading">Plan features</h2>
+				<h2 class="nt-workbench-heading" id="plans-heading">Plan features</h2>
 				<p>Each paid plan can turn track requests on and set a monthly quota. Save each plan separately.</p>
 				{#if plansError}<p role="alert">{plansError}</p>{/if}
 				{#each plans as plan (plan.plan_id)}
@@ -283,7 +284,6 @@
 </main>
 
 <style>
-	section { border-top: 1px solid var(--nt-border); padding-block: var(--nt-space-3); margin-top: var(--nt-space-3); }
 	form { max-width: 32rem; padding-block: var(--nt-space-2); }
 	fieldset { border: 1px solid var(--nt-border); border-radius: var(--nt-radius); padding: var(--nt-space-3); }
 	legend { font-weight: 600; text-transform: capitalize; padding-inline: var(--nt-space-1); }
@@ -304,7 +304,6 @@
 	}
 	button { font-weight: 600; }
 	button[aria-disabled='true'] { opacity: 0.65; }
-	.table { overflow-x: auto; }
 	table { border-collapse: collapse; width: 100%; }
 	th, td { text-align: start; padding: var(--nt-space-2); border-bottom: 1px solid var(--nt-border); white-space: nowrap; }
 	tbody th { font-weight: 400; }

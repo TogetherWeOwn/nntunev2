@@ -2,7 +2,7 @@
 # Put the recorded prior version back on a production Worker and prove it on three consecutive reads,
 # 20 seconds apart, restoring up to three times whenever something else serves. A single read is not
 # proof, because Wrangler can publish late after a timeout or a cancelled job.
-# Usage: production-restore-prior.sh nntune-api|nntune-stream
+# Usage: production-restore-prior.sh nntune-api|nntune-stream|nntune-mb-production
 # Env: DEPLOY_TOKEN (Wrangler only), PRIOR_VERSION, RUNNER_TEMP and the provider read env.
 set -uo pipefail
 worker="$1" deploy_token="$DEPLOY_TOKEN"
@@ -10,6 +10,7 @@ unset DEPLOY_TOKEN
 case "$worker" in
   nntune-api) mode=prior field=API_VERSION ;;
   nntune-stream) mode=prior-stream field=STREAM_VERSION ;;
+  nntune-mb-production) mode=prior-mb field=MB_VERSION ;;
   *) exit 2 ;;
 esac
 interval="${RECONCILE_INTERVAL:-20}"

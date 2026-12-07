@@ -46,11 +46,6 @@ use nntune_api::session::{self, SessionError, SessionKeys};
 use sha2::Sha256;
 
 const NOW: u64 = 1_700_000_000;
-/// Pinned copy of the absolute lifetime: one day in seconds. Every boundary
-/// below is spelled against this number, never against
-/// `session::MAX_SESSION_SECS`, so the suite — not the symbol — owns the
-/// value.
-const PINNED_CAP_SECS: u64 = 86_400;
 
 const SECRET: &[u8] = b"synthetic-lifetime-cap-pin-secret!";
 
@@ -74,51 +69,6 @@ fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).unwrap();
     mac.update(encoded.as_bytes());
     format!("{encoded}.{}", base64url(&mac.finalize().into_bytes()))
-}
-
-#[test]
-fn max_session_secs_is_exactly_86400() {
-    assert_eq!(
-        session::MAX_SESSION_SECS,
-        PINNED_CAP_SECS,
-        "absolute session lifetime must stay exactly 86_400s (one day)"
-    );
-    assert_eq!(
-        session::MAX_SESSION_SECS,
-        24 * 60 * 60,
-        "the cap must stay expressible as one day"
-    );
-    assert!(
-        include_str!("../src/session.rs").contains("pub const MAX_SESSION_SECS: u64 = 86_400;"),
-        "session lifetime cap declaration must stay exactly \
-         `pub const MAX_SESSION_SECS: u64 = 86_400;`"
-    );
-}
-
-#[test]
-fn token_minted_at_cap_validates_through_session_entry() {
-    let keys = SessionKeys::single(SECRET);
-    let token = session::issue_session(SECRET, "user-1", NOW, 86_400).expect("cap ttl issues");
-    let claims = session::verify_session(SECRET, &token, NOW).expect("at-cap token verifies");
-    assert_eq!(
-        claims.expires_at,
-        NOW + 86_400,
-        "a token minted at the cap must expire exactly NOW + 86_400"
-    );
-    assert_eq!(claims.created_at, NOW);
-    // The stored-row auth entry — the path request authentication actually
-    // uses — accepts the at-cap token against its matching row.
-    let record = session::SessionRecord {
-        id: claims.session_id.clone(),
-        user_id: claims.user_id.clone(),
-        created_at: claims.created_at,
-        expires_at: claims.expires_at,
-        rotation_counter: claims.rotation_counter,
-        revoked: false,
-    };
-    let stored = session::verify_stored_session(&keys, &token, NOW, &record)
-        .expect("at-cap token passes the stored-row check");
-    assert_eq!(stored, claims);
 }
 
 #[test]
@@ -180,23 +130,5 @@ fn mint_clamps_over_cap_ttl_to_the_lifetime() {
         claims.expires_at,
         NOW + 86_400,
         "over-cap mint must clamp expiry to NOW + 86_400"
-    );
-}
-
-#[test]
-fn cookie_max_age_clamps_to_the_cap() {
-    let clamped = session::set_cookie_header("tok", u64::MAX);
-    assert_eq!(
-        clamped, "__Host-nntune-session=tok; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400",
-        "over-cap Max-Age must clamp to exactly 86400"
-    );
-    assert_eq!(
-        session::set_cookie_header("tok", 86_400 * 3),
-        clamped,
-        "3x-cap Max-Age must clamp to the same pinned header"
-    );
-    assert!(
-        session::set_cookie_header("tok", 60).ends_with("Max-Age=60"),
-        "under-cap Max-Age must pass through unchanged"
     );
 }

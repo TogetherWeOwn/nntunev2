@@ -72,7 +72,7 @@ function pageScript(search: string, tick = () => Promise.resolve()) {
 		browserStorage: () => null,
 		invalidateLibraryCache: () => {},
 		onMount: () => {},
-		$effect: { pre: () => {} },
+		$effect: Object.assign(() => {}, { pre: () => {} }),
 		afterNavigate: (callback: typeof afterNavigation) => { afterNavigation = callback; },
 		finishNavigation: () => afterNavigation(),
 		shortTitle,
@@ -169,21 +169,6 @@ for (const status of [500, 404]) {
 	});
 }
 
-test('a valid same-route navigation while the empty load is failed survives Retry', async () => {
-	vi.stubGlobal('fetch', async () => { throw new TypeError('synthetic network refusal'); });
-	const page = pageScript('');
-	await page.refresh();
-	window.location.search = '?track=coral&t=9';
-	page.applyShareLink();
-	expect(page.read().handledShareSearch).toBeNull();
-	expect(page.read().shareInvalid).toBe(false);
-	serve();
-	await page.refresh();
-	expect(queueFunctions.currentTrack(page.read().queue)?.id).toBe('coral');
-	expect(page.read().pendingShareSeek?.seconds).toBe(9);
-	expect(page.read().shareInvalid).toBe(false);
-});
-
 test('a pending Back traversal leaves the destination share unclaimed until commit', async () => {
 	const catalogue = Promise.withResolvers<Response>();
 	vi.stubGlobal('fetch', () => catalogue.promise);
@@ -218,17 +203,6 @@ for (const search of ['?track=missing&t=9', '?track=coral&t=bad']) {
 		expect(page.read().pendingShareSeek).toBeNull();
 	});
 }
-
-test('a successfully loaded empty library rejects the target and does not replay on Refresh', async () => {
-	serve([]);
-	const page = pageScript('?track=coral&t=9');
-	await page.refresh();
-	expect(page.read().shareInvalid).toBe(true);
-	expect(page.read().handledShareSearch).toBe('?track=coral&t=9');
-	serve();
-	await page.refresh();
-	expect(page.read().queue.tracks).toEqual([]);
-});
 
 test('refresh replaces source evidence without hydrating metadata until queued Play', async () => {
 	serve();

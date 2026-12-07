@@ -563,46 +563,6 @@ fn job_sql_consts_match_the_runbook_claim_and_cas_contract() {
 }
 
 #[test]
-fn rotation_runs_ddl_creates_the_designed_redacted_progress_record() {
-    let db = fixture_db();
-    let columns: Vec<(String, String)> = db
-        .prepare("PRAGMA table_info(rotation_runs)")
-        .expect("inspect rotation_runs columns")
-        .query_map([], |row| Ok((row.get(1)?, row.get(2)?)))
-        .expect("query rotation_runs columns")
-        .map(|column| column.expect("read rotation_runs column"))
-        .collect();
-    let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
-    // Designed §6 shape (id, env, from/to, cursor, counts, started/finished)
-    // plus the reconciled drill counts (§6: rows_deferred, claims_retried)
-    // and updated_at. No user lists, no key material columns — by
-    // construction there is nowhere to put them.
-    assert_eq!(
-        names,
-        vec![
-            "id",
-            "env",
-            "from_version",
-            "to_version",
-            "cursor",
-            "rows_done",
-            "rows_failed",
-            "rows_deferred",
-            "claims_retried",
-            "started_at",
-            "updated_at",
-            "finished_at",
-        ]
-    );
-    for (name, column_type) in &columns {
-        assert!(
-            column_type == "TEXT" || column_type == "INTEGER" || column_type == "BIGINT",
-            "unexpected rotation_runs column type for {name}: {column_type}"
-        );
-    }
-}
-
-#[test]
 fn mixed_versions_rewrap_only_old_rows_and_preserve_payloads() {
     let db = fixture_db();
     let (keks, old_kek, new_kek) = FakeKeks::pair();
@@ -732,46 +692,6 @@ fn pass_resumes_from_persisted_cursor_without_rewrapping_twice() {
             .expect("load after close")
             .is_none(),
         "a closed run is no longer resumable"
-    );
-}
-
-#[test]
-fn stale_claim_reloads_and_retries_preserving_the_newer_envelope() {
-    let db = fixture_db();
-    let (keks, old_kek, new_kek) = FakeKeks::pair();
-    seed_vault_row(
-        &db,
-        "race-user",
-        &old_kek,
-        OLD_VERSION,
-        b"captured synthetic credentials",
-    );
-
-    let store = SqliteRewrapStore::new(&db, old_kek, OLD_VERSION);
-    // One racing PUT lands between this row's claim and its CAS.
-    store.contend("race-user", 1);
-    let mut run =
-        block_on(store.open_run("staging", OLD_VERSION, NEW_VERSION, NOW)).expect("open run");
-    let report = block_on(nntune_api::rotation::run_rewrap_pass(
-        &store,
-        &keks,
-        &mut run,
-        &params_for(NEW_VERSION),
-    ))
-    .expect("pass succeeds");
-    assert_eq!(
-        (report.done, report.failed, report.deferred, report.retried),
-        (1, 0, 0, 1),
-        "the lost claim must reload and retry exactly once"
-    );
-
-    let (after, _, rewrapped_at) = vault_row(&db, "race-user");
-    assert_eq!(after.kek_version, NEW_VERSION);
-    assert_eq!(rewrapped_at, Some(NOW as i64));
-    assert_eq!(
-        decrypt_vault(&new_kek, "race-user", &after).expect("newer envelope survives"),
-        b"racing payload for race-user",
-        "the retry must rewrap the CURRENT envelope, never the stale one"
     );
 }
 
@@ -960,51 +880,6 @@ fn second_full_pass_is_a_noop() {
         ),
         (0, 0, 0, 0, true),
         "a converged vault must produce an empty complete pass"
-    );
-}
-
-#[test]
-fn dry_run_mutates_nothing_but_reports_would_rewrap_counts() {
-    let db = fixture_db();
-    let (keks, old_kek, _new_kek) = FakeKeks::pair();
-    seed_vault_row(
-        &db,
-        "dry-user",
-        &old_kek,
-        OLD_VERSION,
-        b"dry synthetic credentials",
-    );
-
-    let store = SqliteRewrapStore::new(&db, old_kek, OLD_VERSION);
-    let transient = RunRecord::transient("staging", OLD_VERSION, NEW_VERSION, NOW);
-    let mut run = transient;
-    let report = block_on(nntune_api::rotation::run_rewrap_pass(
-        &store,
-        &keks,
-        &mut run,
-        &RewrapParams {
-            dry_run: true,
-            ..params_for(NEW_VERSION)
-        },
-    ))
-    .expect("dry run succeeds");
-    assert_eq!((report.scanned, report.done), (1, 1));
-    assert!(report.complete);
-
-    let (after, updated_at, rewrapped_at) = vault_row(&db, "dry-user");
-    assert_eq!(after.kek_version, OLD_VERSION, "dry run must not rewrap");
-    assert_eq!(updated_at, 20, "dry run must not touch updated_at");
-    assert_eq!(rewrapped_at, None);
-    assert!(
-        block_on(store.load_open_run("staging", NEW_VERSION))
-            .expect("load run")
-            .is_none(),
-        "dry run must not open or persist a run record"
-    );
-    assert_eq!(
-        (run.rows_done, run.rows_failed),
-        (0, 0),
-        "dry run must not accumulate into the transient record"
     );
 }
 

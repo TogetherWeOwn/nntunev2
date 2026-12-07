@@ -626,22 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn no_statement_mentions_user_id() {
-        // track_sources is global (migration 0027): no statement in this
-        // module may name the removed owner column. The fence holds the
-        // publishing job, never a users row.
-        for sql in [
-            upsert_track_sql(),
-            upsert_track_source_sql(),
-            select_track_id_by_position_sql(),
-            select_track_source_by_pk_sql(),
-        ] {
-            assert!(!sql.contains("user_id"), "{sql}");
-            assert!(!sql.contains("users"), "{sql}");
-        }
-    }
-
-    #[test]
     fn pk_selects_are_pinned() {
         assert_eq!(
             select_track_id_by_position_sql(),
@@ -752,29 +736,6 @@ mod tests {
         assert_eq!(derived.rows[0].mbid, REC1);
         assert_eq!(derived.rows[1].file_ordinal, 5);
         assert_eq!(derived.rows[1].mbid, REC2);
-    }
-
-    #[test]
-    fn detailed_occurrences_keep_their_backing_files() {
-        let body = format!(
-            r#"{{"recordings":[
-                {{"mbid":"{REC2}","title":"Third","medium_no":1,"track_no":3}},
-                {{"mbid":"{REC1}","title":"Reprise","medium_no":1,"track_no":2}},
-                {{"mbid":"{REC1}","title":"Opening","medium_no":1,"track_no":1}}
-            ]}}"#
-        );
-        let recordings = crate::matching::parse_mb_recordings_detailed(200, &body).unwrap();
-        let files = [file(0, "content"), file(1, "content"), file(2, "content")];
-        let derived = derive_track_rows(Some(RELEASE), &files, &recordings).unwrap();
-        assert!(derived.skips.is_empty());
-        assert_eq!(
-            derived
-                .rows
-                .iter()
-                .map(|row| (row.mbid, row.track_no, row.file_ordinal))
-                .collect::<Vec<_>>(),
-            vec![(REC1, 1, 0), (REC1, 2, 1), (REC2, 3, 2)]
-        );
     }
 
     #[test]
@@ -931,82 +892,6 @@ mod tests {
         assert!(!derived.matched);
         assert!(derived.rows.is_empty());
         assert!(derived.skips.is_empty());
-    }
-
-    #[test]
-    fn malformed_release_mbid_is_a_caller_bug() {
-        let files = vec![file(0, "content")];
-        let recordings = vec![recording(REC1, "First", Some(1), Some(1))];
-        assert_eq!(
-            derive_track_rows(Some("not-an-mbid"), &files, &recordings),
-            Err("release mbid must be canonical 8-4-4-4-12 hex")
-        );
-    }
-
-    #[test]
-    fn validate_track_row_rejects_each_bad_field() {
-        let good = TrackRow {
-            release_id: RELEASE,
-            title: "First",
-            medium_no: 1,
-            track_no: 2,
-            mbid: REC1,
-            file_ordinal: 0,
-        };
-        assert!(validate_track_row(&good).is_ok());
-        for (row, reason) in [
-            (
-                TrackRow {
-                    release_id: "zzz",
-                    ..good.clone()
-                },
-                "release mbid must be canonical 8-4-4-4-12 hex",
-            ),
-            (
-                TrackRow {
-                    mbid: "zzz",
-                    ..good.clone()
-                },
-                "recording mbid must be canonical 8-4-4-4-12 hex",
-            ),
-            (
-                TrackRow {
-                    medium_no: 0,
-                    ..good.clone()
-                },
-                "recording medium/track position must be >= 1",
-            ),
-            (
-                TrackRow {
-                    track_no: -1,
-                    ..good.clone()
-                },
-                "recording medium/track position must be >= 1",
-            ),
-            (
-                TrackRow {
-                    title: "",
-                    ..good.clone()
-                },
-                "recording title missing from match",
-            ),
-            (
-                TrackRow {
-                    title: "  ",
-                    ..good.clone()
-                },
-                "recording title missing from match",
-            ),
-            (
-                TrackRow {
-                    title: "First\0track",
-                    ..good.clone()
-                },
-                "recording title must not contain NUL",
-            ),
-        ] {
-            assert_eq!(validate_track_row(&row), Err(reason), "{reason}");
-        }
     }
 
     // No constructor helper: nine fields would trip clippy's

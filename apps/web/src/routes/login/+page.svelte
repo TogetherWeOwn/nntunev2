@@ -1,15 +1,18 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { ApiError } from '#lib/api/errors.js';
 	import { stashSignedInEmail } from '#lib/signed-in-email.js';
 	import { serializePublicKeyCredential, toRequestOptions } from '#lib/webauthn.js';
 
-	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 	// Teardown is permanent even when a transport or authenticator ignores abort.
 	const attempt = new AbortController();
 	onDestroy(() => attempt.abort());
+	let hydrated = $state(false);
+	onMount(() => {
+		hydrated = true;
+	});
 	let emailInput = $state<HTMLInputElement>();
 
 	let email = $state('');
@@ -26,8 +29,12 @@
 		event.preventDefault();
 		if (attempt.signal.aborted || status === 'sending') return;
 		status = 'sending';
+		const attemptedEmail = email.trim();
 		try {
-			await client.requestMagicLink(email.trim(), attempt.signal);
+			const { ApiClient } = await import('#lib/api/client.js');
+			if (attempt.signal.aborted) return;
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
+			await client.requestMagicLink(attemptedEmail, attempt.signal);
 			if (attempt.signal.aborted) return;
 			// Generic either way: the API never reveals which emails exist.
 			status = 'sent';
@@ -63,6 +70,9 @@
 		}
 		passkeyStatus = 'working';
 		try {
+			const { ApiClient } = await import('#lib/api/client.js');
+			if (attempt.signal.aborted) return;
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			// Email-first login: the API answers the same shape for known
 			// and unknown addresses (never an oracle) with an empty
 			// allow-list, and the browser offers any local credential.
@@ -143,7 +153,7 @@
 			type="button"
 			aria-describedby="passkey-instructions"
 			onclick={signInWithPasskey}
-			disabled={passkeyStatus === 'working'}
+			disabled={!hydrated || passkeyStatus === 'working'}
 		>
 			Sign in with passkey
 		</button>
@@ -179,7 +189,11 @@
 					disabled={status === 'sending' || passkeyStatus === 'working'}
 				/>
 			</label>
-			<button class="nt-button nt-button--ghost" type="submit" disabled={status === 'sending'}>
+			<button
+				class="nt-button nt-button--ghost"
+				type="submit"
+				disabled={!hydrated || status === 'sending'}
+			>
 				{status === 'sending' ? 'Sending…' : 'Email me a sign-in link'}
 			</button>
 		</form>

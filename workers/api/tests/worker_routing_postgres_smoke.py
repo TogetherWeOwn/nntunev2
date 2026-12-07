@@ -38,7 +38,7 @@ spec.loader.exec_module(fixture)
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = ROOT / "workers/api/build/worker/shim.mjs"
 MANIFEST = ROOT / "migrations/manifest.toml"
-WRANGLER_VERSION = "4.162.0"
+WRANGLER_VERSION = "4.170.0"
 RP_ID = "example.test"
 ORIGIN = f"https://{RP_ID}"
 IDENT = re.compile(r"[A-Za-z0-9_]+")
@@ -89,7 +89,7 @@ compatibility_date = "2026-10-01"
 RP_ID = "{RP_ID}"
 RP_ORIGIN = "{ORIGIN}"
 BUILD_SHA = "{sha}"
-INVITES_REQUIRED = "1"
+# Omit INVITES_REQUIRED to verify that the release Worker enforces invites by default.
 # Local stand-in only: the real Hyperdrive cache gate is not exercised here.
 HYPERDRIVE_CACHING_DISABLED = "1"
 {vars_block}
@@ -269,9 +269,19 @@ def legacy_vault_cutover(base, q):
 
     finish("smoke-stale", 401)
     q("UPDATE magic_link_tokens SET expires_at = 2 WHERE user_id = 'smoke-stale';")
+    signup = base + "/v1/auth/passkey/register/start"
+    request = {"email": "cleanup-trigger@example.test"}
+    status, cookie, body = http("POST", signup, json.dumps(request).encode(), headers, response_header="set-cookie")
+    check(status == 401 and not cookie and json.loads(body).get("code") == "invalid_invite",
+          "release Worker must reject signup without an invite")
+    invite = secrets.token_urlsafe(16)
+    q("""
+        INSERT INTO users (id, email, created_at, role) VALUES ('smoke-owner', 'owner@example.test', 1, 'admin');
+        INSERT INTO invite_codes (code_hash, issued_by, kind, email, created_at, expires_at)
+        VALUES (:'hash', 'smoke-owner', 'admin', :'email', :now, :now + 600);
+    """, hash=hashlib.sha256(invite.encode()).hexdigest(), email=request["email"], now=int(time.time()))
     # Run cleanup before issuing the marker account any token or session.
-    status, _, _ = http("POST", base + "/v1/auth/passkey/register/start",
-                        b'{"email":"cleanup-trigger@example.test"}', headers)
+    status, _, _ = http("POST", signup, json.dumps({**request, "invite_code": invite}).encode(), headers)
     check(status == 200, f"register start for cleanup: got {status}, want 200")
     ids = q("SELECT id FROM users WHERE id IN ('smoke-marker', 'smoke-stale') ORDER BY id;")
     check(ids == "smoke-marker", "cleanup must preserve the marker-only user and reap the stale signup")

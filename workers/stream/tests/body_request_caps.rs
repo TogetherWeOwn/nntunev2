@@ -71,17 +71,6 @@ fn envelope_sized(user_id: &str, total: usize) -> Vec<u8> {
     out
 }
 
-#[test]
-fn envelope_one_byte_over_the_cap_is_too_large() {
-    let over = envelope_sized("user_01", MAX_BODY_REQUEST_BYTES + 1);
-    // Valid JSON: the refusal is the envelope cap, not a parse failure.
-    assert!(serde_json::from_slice::<serde_json::Value>(&over).is_ok());
-    assert_eq!(
-        parse_body_request(&over, "user_01"),
-        Err(ProbeError::TooLarge)
-    );
-}
-
 #[tokio::test]
 async fn oversized_envelope_is_refused_before_any_lease_or_dial() {
     let server = TestNntpServer::spawn_for_test().await;

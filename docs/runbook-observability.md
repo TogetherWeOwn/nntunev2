@@ -94,12 +94,16 @@ combined monthly ingestion and compare it with the 6 GB planning share.
 
 ## Production HTTP 5xx alerts
 
-Two HTTP 5xx responses from a Worker within 60 seconds page ops Discord, with a five-minute per-Worker cooldown.
-Run `proof` on green `main` with the staging `OPS_ALERT_WEBHOOK_URL` in the [protected workflow](../.github/workflows/production-worker-5xx-alert.yml). It checks attachment retention through redeploy, Discord acceptance and cleanup. After failed cleanup, use [test-site-sweep](../.github/workflows/test-site-sweep.yml) with `only: ts-nntunev2-cx5xx` before a fresh proof.
+The first HTTP 5xx response from a Worker pages ops Discord. Further responses from that Worker have a five-minute cooldown.
+Run `proof` on green `main` with the staging `OPS_ALERT_WEBHOOK_URL` in the [protected workflow](../.github/workflows/production-worker-5xx-alert.yml). It checks attachment retention through redeploy, Discord acceptance after one 503 and cleanup. After failed cleanup, use [test-site-sweep](../.github/workflows/test-site-sweep.yml) with `only: ts-nntunev2-cx5xx` before a fresh staging proof.
 
-Arm after release approval and confirmation of zero incremental Cloudflare cost. Set `PRODUCTION_5XX_ALERT_SHA` to the approved SHA and provision the protected production secrets `PRODUCTION_5XX_ALERT_API_TOKEN` (Workers Scripts Write), `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `OPS_ALERT_WEBHOOK_URL`. Dispatch `arm` and verify attachments. After each production Worker deployment, read back its Tail settings and account for any newly deployed ingest or MusicBrainz Worker. Restore drifted coverage through the protected release process.
+Before arming, confirm release approval and estimate incremental cost from production invocation volume. Tail Workers are billed for CPU time. The consumer examines every invocation and calls the Durable Object only for HTTP 5xx responses. Include potential Durable Object overage in the estimate and flag projected spend above the approved project threshold. Keep Tail coverage unsampled so the first failure reaches Discord.
 
-For rollback, dispatch `disarm`. If the shared production lock cancels the queued run, dispatch it again and verify detachment. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
+Set `PRODUCTION_5XX_ALERT_SHA` to the approved SHA and provision the protected production secrets `PRODUCTION_5XX_ALERT_API_TOKEN` (Workers Scripts Write), `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `OPS_ALERT_WEBHOOK_URL`. Dispatch `arm` and verify attachments on API, Web, Stream, Dropbox and the mail relay. The same run attaches a disposable, bearer-protected workers.dev probe to the production consumer, sends one 503, verifies a fresh Discord acceptance receipt and deletes the probe. Record the run and receipt in the release log. A proof failure triggers rollback. Leave five minutes between production proof attempts for the probe's cooldown to expire.
+
+After each production Worker deployment, read back its Tail settings and account for any newly deployed ingest or MusicBrainz Worker. Restore drifted coverage through the protected release process. For the baseline and post-release watch, filter Workers Logs to invocation records (`$metadata.type = cf-worker-event`). Record the readback interval, total HTTP responses and HTTP 5xx count for each Worker. An idle Worker has no response evidence for that interval.
+
+For rollback, dispatch `disarm`. It detaches the production Workers and verifies that the owned production probe is gone. If the shared production lock cancels the queued run, dispatch it again and verify both outcomes. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
 
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 
@@ -152,7 +156,7 @@ The generated config disables consumer observability/logs/invocation logs/traces
 workers.dev and preview URLs; it has no routes and only the `v1` SQLite
 `ErrorRateAlerts` migration. Verification lists every namespace page, matches the
 binding's namespace ID/class/script, and rejects unexpected bindings or enabled
-logging. The required `tail-projection` CI job executes the same freeze guard and
+logging. The required `release-checks` CI job executes the same freeze guard and
 offline rejection fixtures. The verifier prints IDs and binding names, not values.
 A verification failure happens **after deployment**: it does not automatically
 undo a serving version. Do not rerun a failed deployment as a diagnostic shortcut.

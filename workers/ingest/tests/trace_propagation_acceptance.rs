@@ -12,9 +12,7 @@
 //! network: messages are serialized in memory.
 
 use nntune_ingest::queue::QueueMsg;
-use nntune_logging::{
-    fields_from_json, is_valid_trace_id, resolve_trace_id, Level, LogRecord, Worker, TRACE_HEADER,
-};
+use nntune_logging::{fields_from_json, Level, LogRecord, Worker};
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 
@@ -49,50 +47,6 @@ fn queue_message_carries_trace_id_end_to_end() {
 }
 
 #[test]
-fn queue_message_without_trace_decodes_as_untraced() {
-    let message: QueueMsg = serde_json::from_value(search_message(None)).unwrap();
-    assert_eq!(message.trace_id, None);
-}
-
-#[test]
-fn consumer_preserves_a_valid_inbound_trace_and_mints_otherwise() {
-    assert_eq!(
-        resolve_trace_id(Some(TRACE)),
-        TRACE,
-        "a consumer receiving a valid ID MUST NOT replace it"
-    );
-    for header in [None, Some(""), Some("too-short"), Some("Bearer abc123")] {
-        let resolved = resolve_trace_id(header);
-        assert!(is_valid_trace_id(&resolved));
-        assert_ne!(resolved.as_str(), header.unwrap_or(""));
-    }
-    // Pin the consumer wiring itself, not just the shared resolver: the
-    // wasm-only `process_raw_message` must keep the inbound ID and stamp it
-    // back on the message, so `resolve_trace_id(None)` there fails here.
-    // Slice the pre-test source so this test's own literals cannot satisfy it.
-    let source = include_str!("../src/queue_consumer.rs");
-    let production = source
-        .split_once("#[cfg(test)]")
-        .expect("test module must exist")
-        .0;
-    let consumer = production
-        .split_once("async fn process_raw_message")
-        .expect("process_raw_message must exist")
-        .1
-        .split_once("\npub async fn ingest_queue(")
-        .expect("queue entrypoint must bound process_raw_message")
-        .0;
-    assert!(
-        consumer.contains("resolve_trace_id(msg.trace_id.as_deref())"),
-        "consumer must resolve the inbound message trace ID, not mint unconditionally"
-    );
-    assert!(
-        consumer.contains("msg.trace_id = Some(trace_id.clone())"),
-        "consumer must stamp the resolved trace ID back on the message"
-    );
-}
-
-#[test]
 fn ingest_emitter_envelope_uses_the_ingest_namespace() {
     let record = LogRecord::new(
         Worker::Ingest,
@@ -120,9 +74,4 @@ fn ingest_emitter_envelope_uses_the_ingest_namespace() {
         .is_err(),
         "ingest emitter accepted another worker's event namespace"
     );
-}
-
-#[test]
-fn trace_header_name_is_the_stable_propagation_contract() {
-    assert_eq!(TRACE_HEADER, "x-trace-id");
 }

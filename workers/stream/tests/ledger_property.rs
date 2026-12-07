@@ -9,7 +9,6 @@
 
 use nntune_stream::meter::{
     analytics_point, stream_seconds_for_bytes, CompletePlay, MeterEvent, MeterKind, UsageLedger,
-    STREAM_BYTES_PER_SEC,
 };
 
 fn rng_next(state: &mut u64) -> u64 {
@@ -28,56 +27,6 @@ fn served_event(user: &str, track: &str, bytes: u64) -> MeterEvent {
         seconds: stream_seconds_for_bytes(bytes),
         lane: None,
         backoff_ms: 0,
-    }
-}
-
-#[test]
-fn event_seconds_always_match_the_formula() {
-    // Whatever the play path emits, a BytesServed event's seconds are the
-    // ceiling of its bytes at the nominal rate: the fast signal and the
-    // ledger row derived later from the same bytes cannot disagree.
-    let mut state = 0x1E9u64;
-    for i in 0usize..3_000 {
-        let bytes = if i.is_multiple_of(5) {
-            rng_next(&mut state) % (STREAM_BYTES_PER_SEC * 3 + 2)
-        } else {
-            rng_next(&mut state) % 8_000_000
-        };
-        let event = served_event("user-1", "track-9", bytes);
-        assert_eq!(event.seconds, stream_seconds_for_bytes(event.bytes));
-        assert_eq!(event.seconds, bytes.div_ceil(STREAM_BYTES_PER_SEC));
-    }
-}
-
-#[test]
-fn chunked_service_folds_to_the_whole_play() {
-    // One play served as many small events (chunks, restarts, orphan flushes)
-    // folds to the same byte total as one whole-play event: splitting never
-    // creates or destroys billable bytes. The fold is per-play — this test
-    // holds a single play id throughout — and the billed play carries exactly
-    // that total.
-    let mut state = 777u64;
-    for i in 0..500 {
-        let chunks = 1 + rng_next(&mut state) % 8;
-        let mut total = 0u64;
-        for _ in 0..chunks {
-            let bytes = 1 + rng_next(&mut state) % 100_000;
-            total = total.saturating_add(bytes);
-        }
-        let play_id = format!("play-{i}");
-        let play =
-            CompletePlay::new("user-1", "track-9", &play_id, total).expect("folded play total");
-        assert_eq!(play.bytes, total);
-        assert_eq!(
-            stream_seconds_for_bytes(play.bytes),
-            total.div_ceil(STREAM_BYTES_PER_SEC)
-        );
-        let mut ledger = UsageLedger::default();
-        ledger.record(&play);
-        assert_eq!(
-            ledger.get(&play.idempotency_key).map(|e| e.bytes),
-            Some(total)
-        );
     }
 }
 

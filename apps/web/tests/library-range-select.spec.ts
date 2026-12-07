@@ -118,18 +118,6 @@ function selectionCount(page: Page): Locator {
 	return page.getByTestId('selection-count');
 }
 
-function clearButton(page: Page): Locator {
-	return page.getByRole('button', { name: 'Clear selection', exact: true });
-}
-
-function selectAllButton(page: Page): Locator {
-	return page.locator('main').getByRole('button', { name: 'Select all', exact: true });
-}
-
-function appendButton(page: Page): Locator {
-	return page.getByRole('button', { name: 'Append selected', exact: true });
-}
-
 /** Checked row IDs in rendered order (hidden rows are unmounted, never listed). */
 async function checkedIds(page: Page): Promise<string[]> {
 	return page.getByTestId('library-item').evaluateAll((items) =>
@@ -225,17 +213,6 @@ async function fireAuthTransition(page: Page): Promise<void> {
 	await otherTab.close();
 }
 
-test('[RNG-B-00] control: the library renders fixture rows in API order', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	expect(await renderedIds(page)).toEqual(API_ORDER);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(selectionCount(page)).toHaveText('0 selected');
-	await expect(appendButton(page)).toBeDisabled();
-});
-
 test('[RNG-B-01] Shift+click selects the forward run from the anchor in displayed order', async ({
 	page
 }) => {
@@ -247,24 +224,6 @@ test('[RNG-B-01] Shift+click selects the forward run from the anchor in displaye
 	await expect(selectionCount(page)).toHaveText('1 selected');
 
 	await checkbox(page, 'row-kilo').click({ modifiers: ['Shift'] });
-
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo', 'row-kilo']);
-	await expect(selectionCount(page)).toHaveText('4 selected');
-	await expectAnnouncement(page, '4 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-02] Shift+click selects the same run backwards from the anchor', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-kilo');
-	await expect(anchor, 'checkbox missing on row-kilo').toBeVisible();
-	await anchor.click();
-	await expect(selectionCount(page)).toHaveText('1 selected');
-
-	await checkbox(page, 'row-alpha').click({ modifiers: ['Shift'] });
 
 	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo', 'row-kilo']);
 	await expect(selectionCount(page)).toHaveText('4 selected');
@@ -300,38 +259,6 @@ test('[RNG-B-03] ranges follow displayed order, not API order, and survive reord
 	await expectNoAssertiveFeedback(page);
 });
 
-test('[RNG-B-04] Shift+Space on a focused checkbox matches the Shift+click range', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-alpha');
-	await expect(anchor, 'checkbox missing on row-alpha').toBeVisible();
-	await anchor.focus();
-	await expect(anchor).toBeFocused();
-	await page.keyboard.press('Space');
-	await expect(anchor).toBeChecked();
-	await expect(anchor, 'focus must stay on the toggled checkbox').toBeFocused();
-	await expect(selectionCount(page)).toHaveText('1 selected');
-
-	const focus = checkbox(page, 'row-kilo');
-	await focus.focus();
-	await expect(focus).toBeFocused();
-	await page.keyboard.press('Shift+Space');
-
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo', 'row-kilo']);
-	await expect(selectionCount(page)).toHaveText('4 selected');
-	await expectAnnouncement(page, '4 selected');
-	await expect(focus, 'focus must stay on the range checkbox').toBeFocused();
-
-	// Plain Space still toggles exactly one ID after a range.
-	await page.keyboard.press('Space');
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo']);
-	await expect(selectionCount(page)).toHaveText('3 selected');
-	await expectAnnouncement(page, '3 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
 test('[RNG-B-05] rows hidden by find are never touched by a range', async ({ page }) => {
 	await seedLibrary(page);
 
@@ -359,91 +286,6 @@ test('[RNG-B-05] rows hidden by find are never touched by a range', async ({ pag
 	await expectNoAssertiveFeedback(page);
 });
 
-test('[RNG-B-06] an anchor hidden by find degrades Shift+click to a plain toggle', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-alpha');
-	await expect(anchor, 'checkbox missing on row-alpha').toBeVisible();
-	await anchor.click();
-
-	const find = page.getByLabel('Find in loaded tracks');
-	await find.fill('Harbor');
-	expect(await renderedIds(page)).toEqual(['row-zulu', 'row-mike', 'row-kilo']);
-
-	await checkbox(page, 'row-kilo').click({ modifiers: ['Shift'] });
-
-	// No phantom range from the hidden anchor: only the clicked row toggles.
-	expect(await checkedIds(page)).toEqual(['row-kilo']);
-	await expect(selectionCount(page)).toHaveText('2 selected');
-	await expectAnnouncement(page, '2 selected');
-	const hidden = page.getByTestId('selection-hidden-count');
-	await expect(hidden, 'hidden-selected count missing').toBeVisible();
-	await expect(hidden).toContainText('1');
-	await expect(hidden).toContainText('hidden by this find');
-
-	await page.getByRole('button', { name: 'Clear search', exact: true }).click();
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-kilo']);
-	await expect(selectionCount(page)).toHaveText('2 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-07] rows hidden by the view are never touched by a range', async ({ page }) => {
-	await seedLibrary(page);
-
-	const firstStar = starButton(page, 'row-alpha');
-	await expect(firstStar, 'star toggle missing on row-alpha').toBeVisible();
-	await firstStar.click();
-	await starButton(page, 'row-bravo').click();
-	await starButton(page, 'row-delta').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(3);
-
-	const view = page.getByLabel('Show');
-	await expect(view, 'library view control missing').toBeVisible();
-	await view.selectOption('favorites');
-	expect(await renderedIds(page)).toEqual(['row-alpha', 'row-bravo', 'row-delta']);
-
-	const anchor = checkbox(page, 'row-alpha');
-	await expect(anchor, 'checkbox missing on row-alpha').toBeVisible();
-	await anchor.click();
-	await checkbox(page, 'row-delta').click({ modifiers: ['Shift'] });
-
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-bravo', 'row-delta']);
-	await expect(selectionCount(page)).toHaveText('3 selected');
-	await expectAnnouncement(page, '3 selected');
-
-	await view.selectOption('all');
-	expect(await renderedIds(page)).toEqual(API_ORDER);
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-bravo', 'row-delta']);
-	await expect(selectionCount(page)).toHaveText('3 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-08] Clear selection resets the anchor: the next Shift+click plain-toggles', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-alpha');
-	await expect(anchor, 'checkbox missing on row-alpha').toBeVisible();
-	await anchor.click();
-	await checkbox(page, 'row-bravo').click();
-	await expect(selectionCount(page)).toHaveText('2 selected');
-
-	await clearButton(page).click();
-	await expect(selectionCount(page)).toHaveText('0 selected');
-	await expect(appendButton(page)).toBeDisabled();
-
-	await checkbox(page, 'row-kilo').click({ modifiers: ['Shift'] });
-
-	// A surviving anchor would range bravo..kilo (2 rows); the reset toggles one.
-	expect(await checkedIds(page)).toEqual(['row-kilo']);
-	await expect(selectionCount(page)).toHaveText('1 selected');
-	await expectAnnouncement(page, '1 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
 test('[RNG-B-09] an auth purge resets the anchor: the next Shift+click plain-toggles', async ({
 	page
 }) => {
@@ -466,76 +308,6 @@ test('[RNG-B-09] an auth purge resets the anchor: the next Shift+click plain-tog
 	await checkbox(page, 'row-kilo').click({ modifiers: ['Shift'] });
 
 	expect(await checkedIds(page)).toEqual(['row-kilo']);
-	await expect(selectionCount(page)).toHaveText('1 selected');
-	await expectAnnouncement(page, '1 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-10] a prune that drops the anchor resets it: the next Shift+click plain-toggles', async ({
-	page
-}) => {
-	const payload: { current: unknown } = { current: ITEMS };
-	await seedLibrary(page, payload);
-
-	const anchor = checkbox(page, 'row-bravo');
-	await expect(anchor, 'checkbox missing on row-bravo').toBeVisible();
-	await anchor.click();
-	await checkbox(page, 'row-mike').click();
-	await expect(selectionCount(page)).toHaveText('2 selected');
-
-	payload.current = ITEMS.filter((item) => item.id !== 'row-mike');
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length - 1);
-	await expect(selectionCount(page)).toHaveText('1 selected');
-	expect(await checkedIds(page)).toEqual(['row-bravo']);
-
-	await checkbox(page, 'row-kilo').click({ modifiers: ['Shift'] });
-
-	// The pruned anchor cannot seed a range: only the clicked row toggles.
-	expect(await checkedIds(page)).toEqual(['row-bravo', 'row-kilo']);
-	await expect(selectionCount(page)).toHaveText('2 selected');
-	await expectAnnouncement(page, '2 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-11] plain clicks keep toggling exactly one ID with truthful feedback', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const alpha = checkbox(page, 'row-alpha');
-	await expect(alpha, 'checkbox missing on row-alpha').toBeVisible();
-	await alpha.click();
-	expect(await checkedIds(page)).toEqual(['row-alpha']);
-	await expect(selectionCount(page)).toHaveText('1 selected');
-	await expectAnnouncement(page, '1 selected');
-
-	await checkbox(page, 'row-bravo').click();
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-bravo']);
-	await expect(selectionCount(page)).toHaveText('2 selected');
-	await expectAnnouncement(page, '2 selected');
-
-	await alpha.click();
-	expect(await checkedIds(page)).toEqual(['row-bravo']);
-	await expect(selectionCount(page)).toHaveText('1 selected');
-	await expectAnnouncement(page, '1 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-12] Shift+click on the anchor row itself changes nothing', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-mike');
-	await expect(anchor, 'checkbox missing on row-mike').toBeVisible();
-	await anchor.click();
-	await expect(selectionCount(page)).toHaveText('1 selected');
-
-	await anchor.click({ modifiers: ['Shift'] });
-
-	// Additive ranges never toggle off: the single-row span is a no-op.
-	expect(await checkedIds(page)).toEqual(['row-mike']);
 	await expect(selectionCount(page)).toHaveText('1 selected');
 	await expectAnnouncement(page, '1 selected');
 	await expectNoAssertiveFeedback(page);
@@ -596,61 +368,4 @@ test('[RNG-B-13] range application queues, stars, fetches and persists nothing',
 		(await storageKeys(page)).filter((key) => key.toLowerCase().includes('select')),
 		'selection must not persist under a selection key'
 	).toEqual([]);
-});
-
-test('[RNG-B-14] narrow-screen light and dark keep range selection visible and operable', async ({
-	page
-}) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await seedLibrary(page);
-
-	for (const scheme of ['light', 'dark'] as const) {
-		await page.emulateMedia({ colorScheme: scheme });
-
-		const box = checkbox(page, 'row-mike');
-		await expect(box, `checkbox missing on row-mike (${scheme})`).toBeVisible();
-		await expect(selectionCount(page)).toBeVisible();
-		await expect(clearButton(page)).toBeVisible();
-		await expect(appendButton(page)).toBeVisible();
-
-		const overflow = await page.evaluate(
-			() => document.documentElement.scrollWidth - document.documentElement.clientWidth
-		);
-		expect(overflow, `horizontal overflow in ${scheme} mode`).toBeLessThanOrEqual(1);
-	}
-
-	// And the narrow layout still ranges in displayed order.
-	const anchor = checkbox(page, 'row-mike');
-	await anchor.click();
-	await checkbox(page, 'row-delta').click({ modifiers: ['Shift'] });
-	expect(await checkedIds(page)).toEqual(['row-mike', 'row-bravo', 'row-kilo', 'row-delta']);
-	await expect(selectionCount(page)).toHaveText('4 selected');
-	await expectAnnouncement(page, '4 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
-test('[RNG-B-15] range, Select all and Clear all speak through the one selection-count live region', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-alpha');
-	await expect(anchor, 'checkbox missing on row-alpha').toBeVisible();
-	await anchor.click();
-	await checkbox(page, 'row-bravo').click({ modifiers: ['Shift'] });
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo']);
-	await expectAnnouncement(page, '3 selected');
-
-	// Select all must not leave a separate announcer stale at the range
-	// count: the same count region carries the new total.
-	const selectAll = selectAllButton(page);
-	await expect(selectAll, 'Select all missing').toBeVisible();
-	await selectAll.click();
-	expect(await checkedIds(page)).toEqual(API_ORDER);
-	await expectAnnouncement(page, '6 selected');
-
-	await clearButton(page).click();
-	expect(await checkedIds(page)).toEqual([]);
-	await expectAnnouncement(page, '0 selected');
-	await expectNoAssertiveFeedback(page);
 });

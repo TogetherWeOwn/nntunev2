@@ -68,38 +68,13 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                             )
         self.assertGreater(installations, 0, "no canonical Worker tool installs found")
 
-    def test_deploy_tool_installs_restore_but_never_save_the_main_tool_cache(self):
-        # Exact fields of the restore that pairs with #2470's main-only save.
-        restore = {
-            "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
-            "path": "${{ runner.temp }}/worker-tools-target",
-            "key": "worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}",
-        }
-        field = re.compile(r"^ +(?:- )?(uses|path|key): (.*)$", re.M)
-        condition = re.compile(r"^        if: .*$", re.M)
-        restores = 0
+    def test_deploy_tool_installs_use_a_clean_build_directory(self):
         for name in ("deploy.yml", "staging-trial-provider-preflight.yml"):
             text = (ROOT / ".github/workflows" / name).read_text()
-            # Release paths only read this cache: no combined or save action at
-            # all, whatever the YAML quoting of the reference.
-            uses = re.findall(r"""^[ -]*uses:[ \t]*["']?([^"'\s#]+)""", text, re.M)
-            self.assertFalse([ref for ref in uses if ref.lower().startswith(("actions/cache@", "actions/cache/save@"))])
-            self.assertNotIn("CARGO_TARGET_DIR", text)
-            installs = 0
-            for section in WORKFLOW.split_jobs(text).values():
-                items = WORKFLOW.split_steps(section)
-                for index, step in enumerate(items):
-                    if "worker_tools.py install" not in step:
-                        continue
-                    installs += 1
-                    with self.subTest(workflow=name, step=index + 1):
-                        previous = items[index - 1]
-                        self.assertEqual(dict(field.findall(previous)), restore)
-                        self.assertEqual(condition.findall(previous), condition.findall(step))
-            self.assertEqual(text.count("worker-tools-target"), installs)
-            self.assertEqual(text.count("actions/cache/restore@"), installs)
-            restores += installs
-        self.assertEqual(restores, 6)
+            with self.subTest(workflow=name):
+                self.assertIn("worker_tools.py install", text)
+                self.assertNotIn("worker-tools-target", text)
+                self.assertNotIn("CARGO_TARGET_DIR", text)
 
     def test_api_wrangler_example_requires_query_redaction(self):
         example = (ROOT / "workers/api/wrangler.toml.example").read_text()
@@ -361,6 +336,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotEqual(changed, workflow)
         with self.assertRaisesRegex(UPLOAD.Failure, "unexpected staging secret upload expression"):
             UPLOAD.workflow_commands(changed, "api", sha)
+        unpinned = workflow.replace("BUILD_SHA:${{ needs.gate.outputs.staging_sha }}", "BUILD_SHA:${{ github.sha }}")
+        with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression in upload command"):
+            UPLOAD.workflow_commands(unpinned, "api", sha)
 
     def assert_scoped_staging_s3_credentials(self, legacy):
         env = legacy | {
@@ -770,11 +748,40 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertGreater(section.index('git diff --exit-code -- Cargo.lock'), section.index(BUILD))
         self.assertIn("worker_tools.py check-build", section)
         self.assertIn("set -euo pipefail", section)
-        self.assertIn("worker-release-builds", job(text, "ci-ok"))
+        self.assertIn("worker-release-builds", job(text, "check"))
         self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", section)
         self.assertIn("--config.minimumReleaseAge=4320", section)
         self.assertIn("check_worker_upload.py --wrangler", section)
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
+
+    def test_rebalanced_fixtures_use_separate_outputs_and_keep_bundle_checks(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        workflow_steps = workflow["jobs"]["worker-release-builds"]["steps"]
+        items = {step.get("name"): step for step in workflow_steps}
+        exclusion = items["Exclude owned transport test entry points from release Wasm"]
+        self.assertEqual("matrix.leg == 'bundles'", exclusion["if"])
+        for contents, expected in ((b"\x00asm", 0), (b"\x00asm\x00owned-drive-ok:5", 1), (None, 1)):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as root:
+                bundle = Path(root) / "workers/api/build/index_bg.wasm"
+                if contents is not None:
+                    bundle.parent.mkdir(parents=True)
+                    bundle.write_bytes(contents)
+                result = subprocess.run(
+                    ["bash", "-e", "-c", exclusion["run"]], cwd=root, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+        owned = items["Exercise owned transport in a separate test Worker"]
+        boundary = items["Qualify the staging S3 boundary with disposable containers"]
+        self.assertEqual("matrix.leg == 'boundary'", owned["if"])
+        self.assertEqual(owned["if"], boundary["if"])
+        self.assertLess(workflow_steps.index(boundary), workflow_steps.index(owned))
+        self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned["run"])
+        self.assertIn('OWNED_TEST_BUNDLE="$bundle"', owned["run"])
+        self.assertNotIn("workers/api/build", owned["run"])
+        sealed = items["Exercise fresh ledger build through sealed consumer (compatibility only)"]
+        self.assertEqual("matrix.leg == 'trial'", sealed["if"])
 
     def test_first_launch_smoke_builds_use_matching_profiles(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
@@ -801,6 +808,27 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn(BUILD, items[stream_build])
         self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', items[stream_build])
 
+    def test_feature_arm_stream_build_uses_the_stream_profile(self):
+        workflow = (ROOT / ".github/workflows/production-feature-arm.yml").read_text()
+        items = steps(job(workflow, "production"))
+        install, = [step for step in items if "Prepare pinned Stream tools" in step]
+        build, = [step for step in items if "Build Stream with canonical tools" in step]
+        self.assertIn("worker_tools.py install stream\n", install)
+        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', build)
+        for step in (install, build):
+            self.assertIn("if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'\n", step)
+
+    def test_test_site_stream_build_uses_the_stream_profile(self):
+        workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
+        items = steps(job(workflow, "build"))
+        install, = [step for step in items if "Prepare pinned Stream tools" in step]
+        build, = [step for step in items if "Build Stream and the synthetic fixture sealer" in step]
+        self.assertLess(items.index(install), items.index(build))
+        self.assertIn("worker_tools.py install stream\n", install + "\n")
+        self.assertIn('check-build "$RUNNER_TEMP/test-site-stream.log" stream', build)
+        for step in (install, build):
+            self.assertIn("inputs.mode == 'subsonic'", step)
+
     def test_first_launch_smoke_recovery_has_separate_authority(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
         preflight = job(workflow, "preflight")
@@ -820,23 +848,34 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotIn("PRODUCTION_ACCESS_", recovery)
 
     def test_wrangler_dry_runs_use_matching_profiles(self):
-        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
-        items = steps(ci)
-        transcode = next(i for i, s in enumerate(items) if "working-directory: workers/transcode" in s)
-        prepare = next(i for i, s in enumerate(items) if "worker_tools.py install stream" in s)
-        smoke = next(i for i, s in enumerate(items) if "Exercise concurrent Rust span identity in real workerd" in s)
-        build = items[prepare + 1]
-        self.assertLess(smoke, transcode)
-        self.assertLess(transcode, prepare)
-        for step in (items[transcode], build):
-            self.assertIn("deploy --dry-run --containers-rollout=none", step)
-            self.assertIn('test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"', step)
-            self.assertIn("worker-build --version", step)
-            self.assertIn("worker_tools.py check-build", step)
-        self.assertIn("for worker in stream repair; do", build)
-        self.assertIn('check-build "$RUNNER_TEMP/worker-$worker.log" "$worker"', build)
-        self.assertIn("git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock", build)
-        self.assertIn("check_worker_upload.py --wrangler", items[prepare + 2])
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        workflow_steps = workflow["jobs"]["worker-release-builds"]["steps"]
+        items = {step.get("name"): step for step in workflow_steps}
+        transcode = items["Build Transcode through Wrangler dry-run"]
+        prepare = items["Prepare pinned Stream and Repair tools"]
+        build = items["Build Stream or Repair through Wrangler dry-run"]
+        upload = items["Dry-run generated staging upload configs without rebuilding"]
+        smoke = items["Exercise concurrent Rust span identity in real workerd"]
+        relay = items["Exercise the Subsonic playback relay through the release Worker"]
+        self.assertEqual("matrix.leg == 's3'", relay["if"])
+        self.assertEqual("matrix.leg == 'bundles' || matrix.leg == 's3'", prepare["if"])
+        self.assertEqual(prepare["if"], build["if"])
+        self.assertEqual("matrix.leg == 'bundles'", upload["if"])
+        self.assertEqual("${{ matrix.leg == 's3' && 'repair' || 'stream' }}", build["env"]["WORKER"])
+        self.assertIn("worker_tools.py install stream", prepare["run"])
+        for earlier, later in ((smoke, transcode), (relay, prepare), (prepare, build), (build, upload)):
+            self.assertLess(workflow_steps.index(earlier), workflow_steps.index(later))
+        for step in (transcode, build):
+            self.assertIn("deploy --dry-run --containers-rollout=none", step["run"])
+            self.assertIn('test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"', step["run"])
+            self.assertIn("worker-build --version", step["run"])
+            self.assertIn("worker_tools.py check-build", step["run"])
+        self.assertIn('cd "workers/$WORKER"', build["run"])
+        self.assertIn('check-build "$RUNNER_TEMP/worker-$WORKER.log" "$WORKER"', build["run"])
+        self.assertIn("git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock", build["run"])
+        self.assertIn("check_worker_upload.py --wrangler", upload["run"])
 
     def test_fixture_compiler_cache_is_scoped_to_disposable_builds(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
@@ -853,6 +892,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         setup = next(step for step in items if "id: fixture-compiler\n" in step)
         self.assertIn("if: matrix.leg != 'bundles'", setup)
         self.assertLess(setup.index("sha256sum --check"), setup.index("tar -xzf"))
+        self.assertIn("install -m 755 .github/scripts/fixture-rustc-wrapper.sh", setup)
+        self.assertIn(r"wrapper=%s/fixture-rustc-wrapper\ncompiler=%s/sccache\n", setup)
         restore = next(step for step in items if "id: fixture-compiler-cache" in step)
         save = next(step for step in items if "Save Wasm fixture compiler outputs" in step)
         self.assertIn("uses: actions/cache/restore@", restore)
@@ -865,15 +906,31 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main' &&", save)
         self.assertIn("github.ref_protected &&", save)
 
-    def test_trial_cleanup_installs_locked_wrangler(self):
-        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
-        items = steps(ci)
-        install = next(i for i, step in enumerate(items) if "Install locked upload CLI" in step)
-        cleanup = next(i for i, step in enumerate(items) if "private_trial_cleanup_runner.cjs" in step)
-        self.assertIn("NEEDS_WRANGLER: ${{ matrix.leg != 'boundary' }}", ci)
-        self.assertIn("if: env.NEEDS_WRANGLER == 'true'", items[install])
-        self.assertIn("if: matrix.leg == 'trial'", items[cleanup])
-        self.assertLess(install, cleanup)
+    def test_postgres_worker_fixtures_install_locked_wrangler(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        worker_job = workflow["jobs"]["worker-release-builds"]
+        workflow_steps = worker_job["steps"]
+        bootstrap = next(step for step in workflow_steps if step.get("id") == "pnpm-setup")
+        install = next(
+            step for step in workflow_steps if step.get("name") == "Install locked upload CLI without lifecycle scripts"
+        )
+        self.assertNotIn("if", bootstrap)
+        self.assertNotIn("if", install)
+        self.assertLess(workflow_steps.index(bootstrap), workflow_steps.index(install))
+        self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", install["run"])
+        postgres = worker_job["services"]["postgres"]
+        self.assertEqual(
+            "${{ contains(fromJSON('[\"bundles\",\"s3\",\"boundary\",\"trial\"]'), matrix.leg)",
+            postgres["image"].split(" && ", 1)[0],
+        )
+        self.assertEqual(["5432:5432"], postgres["ports"])
+        self.assertEqual("nntune_ci", postgres["env"]["POSTGRES_DB"])
+        for script, leg in (("private_trial_cleanup_runner.cjs", "trial"), ("owned_socket_worker_smoke.py", "boundary")):
+            fixture = next(step for step in workflow_steps if script in step.get("run", ""))
+            self.assertEqual(f"matrix.leg == '{leg}'", fixture["if"])
+            self.assertLess(workflow_steps.index(install), workflow_steps.index(fixture))
 
     def test_candidate_upload_uses_verified_preparation_outputs(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")

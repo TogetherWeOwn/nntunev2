@@ -1,83 +1,35 @@
-## What changed
-
--
-
-## Why
-
--
-
-## How tested
-
-<!-- Describe the test plan and observations available when authoring this PR.
-Post later exact-head CI results and independent reviews in the PR conversation
-using scripts/post_pr_evidence.py (see CONTRIBUTING.md). Update Attestation when
-its claims, test mappings or risk change. -->
-
-- [ ] ≤ ~400 counted lines, or a split plan / `Size justification:` line
-  (see `CONTRIBUTING.md`)
-- [ ] Manual / staging notes (if applicable):
-
-## Staging migration
-
-<!-- Required if this PR adds or changes migrations/*.sql (docs/ops.md, "Staging migrations").
-Apply to staging before merge with .github/scripts/apply_migration.py (it records the
-schema_migrations row; the staging gate verifies staging against the manifest, not this
-text). State the apply state here for reviewers, e.g.:
-Staging migration: 0026_example.sql — applied YYYY-MM-DD by <who>
-Staging migration: pending (blocked on <ticket>)
-If this PR renames a migration staging already has, the rename must be byte-identical
-(filename only, not even the header) and its manifest entry needs
-renamed_from = [{ file = "<old>", sha256 = "<same sha>" }] (migrations-staging checks).
-Otherwise delete this section. -->
-
-## Attestation
-
-<!-- SHADOW / WARN only. Fill every field; retain the exact heading/field/bullet syntax.
-Use .github/review-tiers.yml and CONTRIBUTING.md to choose the tier.
-T0 covers sensitive or unclassified paths and critical behavior.
-T1 covers classified ordinary paths, including docs.
-Review both sides of renames and all deletions. The highest floor applies.
-Declare T0 for critical behavior even in an ordinary path, including public endpoints,
-untrusted input parsing, tenant isolation, or weakened or deleted tests, snapshots or gates.
-
-Claims: one behavior claim per C-number. For docs, state the documentation-only claim.
-Tests: one line per claim/test mapping; repository-relative path, optional ::test_name.
-Every claimed test file must be added/modified/renamed in this PR, not removed or merely present
-elsewhere in the repository. Inline tests in source files are allowed. Existing unchanged tests
-belong in Verification, not this field. Duplicate mapping lines for multiple tests/claims.
-failed_before=yes|no|not-run describes what you actually observed. No invented red-before proof.
-proof= names the command/result/mutant or other evidence; never executes from this text.
-For documentation-only changes, use: - none | reason=Documentation-only, with no behavior change.
-State the verification performed in How tested.
-The validator checks shape and changed-file references, NOT test execution or truth of claims.
-
-High-risk checklist: keep D1-D8. Replace each placeholder with evidence or
-not-applicable plus a concrete reason. For T0 all boxes must be checked; never blindly check them.
-Use plain one-line text (no | delimiter inside test fields). Keep attestation unfenced and visible.
+<!--
+Read CONTRIBUTING.md before opening a PR. Review capacity is limited, and meeting
+the requirements does not guarantee review or merging. Solve one underlying problem.
+The same requirements apply to drafts. Draft status does not defer triage or closure.
+Use a conventional commit title in plain language, such as "fix(api): reject empty playlist names".
 -->
 
-risk_tier: <T0|T1>
+## Problem
 
-### Claims
+<!-- Explain the problem in a sentence or two. Include expected behavior and
+reproduction steps or environment where relevant. -->
 
-- C1: <behavior guaranteed by this change>
+## Change
 
-### Tests
+<!-- Explain how this fixes the problem. If it spans components or clients,
+explain why those changes are needed for the same fix. Split independent fixes. -->
 
-- C1 | test=<path/to/test_file>::<test_name> | failed_before=not-run | proof=<command and observed result>
+## Scope
 
-### High-risk checklist
+<!-- Link the issue or discussion this PR resolves. For a small fix of an obvious
+problem, say why it needs no issue. -->
 
-- [ ] D1: <secret sinks, redaction and log/artifact exposure>
-- [ ] D2: <authentication, authorization and cross-principal/oracle cases>
-- [ ] D3: <migrations, grants, restore, erasure and state integrity>
-- [ ] D4: <input bounds, query limits, retries and resource caps>
-- [ ] D5: <concurrency, lost writes, replay and single-use effects>
-- [ ] D6: <pinned dependencies/actions and test/guard wiring>
-- [ ] D7: <failure propagation, non-empty evidence and honest verdicts>
-- [ ] D8: <malformed shapes, Unicode, parsing and host validation>
+## Verification
 
-## Secrets affirmation
+<!-- Describe the focused tests or manual checks you ran and the observed results
+for the changed behavior. Ephemeral repro output or before/after captures satisfy
+verification when a narrow fix does not warrant a permanent CI test ("Tests kept: none"
+is fine). State anything you could not check. "Tests pass" alone is insufficient;
+broad repo-wide checks are not required.
 
-- [ ] No secrets/credentials in code, fixtures, logs, or screenshots
-- [ ] Fixtures use synthetic creds only (or N/A if no fixtures)
+For UI changes, include clear before/after screenshots. Include a short recording
+when motion, timing, transitions, or interaction details are needed to demonstrate
+the change. Upload evidence to GitHub and embed or link it here. Never commit PR-only assets. -->
+
+<!-- If you used an agent, end with the model and harness that did the work. -->

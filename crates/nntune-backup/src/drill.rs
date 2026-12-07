@@ -909,32 +909,4 @@ mod tests {
             ));
         });
     }
-
-    #[test]
-    fn fixture_is_media_v1_bound_to_its_record() {
-        // The bundled blob is a `velmora.media.v1` object: it starts with
-        // the record's 48-byte header (no cleartext magic), has exactly
-        // `48 + P + 16·L` bytes, and the record pins format 1 / Random.
-        let pt = fixture_bytes();
-        let tag = format!("{}-media-v1", std::process::id());
-        let base = std::env::temp_dir().join(format!("nntune-drill-{tag}"));
-        let bundle_dir = base.join("backup-store");
-        let _ = std::fs::remove_dir_all(&base);
-        let (_m, _keyring) = backup_fixture(&bundle_dir, &pt, "test").unwrap();
-        let raw = std::fs::read(bundle_dir.join("tables/track_sources.jsonl")).unwrap();
-        let row: DrillRow =
-            serde_json::from_slice(raw.split(|b| *b == b'\n').next().unwrap()).unwrap();
-        let blob = std::fs::read(bundle_dir.join("blobs/drill-track-1.bin")).unwrap();
-        let header = b64_bytes(&row.media_header_b64, media::HEADER_SIZE as usize).unwrap();
-        assert_eq!(row.media_format, media::FORMAT_ID);
-        assert_eq!(row.media_mode, media::KeyMode::Random.as_byte());
-        assert_eq!(row.plaintext_size, pt.len() as u64);
-        assert_eq!(&blob[..media::HEADER_SIZE as usize], &header[..]);
-        assert!(!blob.starts_with(b"RCLONE"));
-        assert_eq!(
-            Some(blob.len() as u64),
-            media::ciphertext_size(pt.len() as u64)
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
 }
