@@ -350,8 +350,11 @@ test.describe('credential contract table (offline, no staging)', () => {
   });
 
   test('every scope has a canonical bearer route; session-only set is disjoint', () => {
+    const bearerRoutes = new Set(
+      Object.values(CANONICAL_ROUTE).map((r) => `${r.method} ${r.path}`),
+    );
+    expect(bearerRoutes.size).toBe(SCOPES.length);
     const bearerPaths = new Set(Object.values(CANONICAL_ROUTE).map((r) => r.path));
-    expect(bearerPaths.size).toBe(SCOPES.length);
     for (const path of SESSION_ONLY_PATHS) {
       expect(bearerPaths.has(path), `${path} must not double as a bearer route`).toBe(false);
     }
