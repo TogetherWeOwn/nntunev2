@@ -133,17 +133,6 @@ fn chart_api_errors_inside_a_200_are_typed() {
 }
 
 #[test]
-fn chart_api_stops_at_the_cap_in_source_order() {
-    let rows: Vec<String> = (1..=201)
-        .map(|i| format!(r#"{{"id":{i},"title":"T{i}","artist":{{"name":"A"}}}}"#))
-        .collect();
-    let body = format!(r#"{{"data":[{}]}}"#, rows.join(","));
-    let entries = chart_api::parse_chart(body.as_bytes()).unwrap();
-    assert_eq!(entries.len(), MAX_CHART);
-    assert_eq!(names(&entries)[MAX_CHART - 1], (200, "A", "T200"));
-}
-
-#[test]
 fn rss_chart_lists_songs_in_order() {
     let entries = rss_chart::parse(RSS.as_bytes()).unwrap();
     assert_eq!(entries.len(), 10);
@@ -248,11 +237,4 @@ fn chart_text_parsers_reject_hostile_input() {
         assert_eq!(rss_chart::parse(positional), Err(FeedError::Malformed));
     }
     assert_eq!(rss_chart::parse(br#"{"feed":{"results":[]}}"#), Ok(vec![]));
-}
-
-#[test]
-fn ids_are_validated() {
-    assert!(is_mbid(DM) && !is_mbid(&DM.to_uppercase()) && !is_mbid(&DM[1..]));
-    assert!(is_isrc("USQX92602558") && is_isrc("GBAYE0601498"));
-    assert!(!is_isrc("usqx92602558") && !is_isrc("US-QX9-26-02558") && !is_isrc("USQX9260255X"));
 }

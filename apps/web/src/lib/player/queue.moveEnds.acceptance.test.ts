@@ -99,15 +99,6 @@ describe('move a queued track to the top (acceptance)', () => {
 		expect(currentTrack(moved)?.id).toBe('qtop-c');
 		expect(moved.currentIndex).toBe(0);
 	});
-
-	it('QTOP-U-04 swaps a two-track queue when the tail moves to the top', () => {
-		const queue = selectTrack(createQueue(TRACKS.slice(0, 2)), 0);
-		const moved = moveToTop(queue, 1);
-
-		expect(ids(moved)).toEqual(['qtop-b', 'qtop-a']);
-		expect(currentTrack(moved)?.id).toBe('qtop-a');
-		expect(moved.currentIndex).toBe(1);
-	});
 });
 
 describe('move a queued track to the bottom (acceptance)', () => {

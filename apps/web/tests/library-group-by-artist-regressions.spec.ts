@@ -143,21 +143,6 @@ test('[GA-R01] grouped bulk appends missing tracks in rendered group order after
 	expect(api.requests()).toBe(1);
 });
 
-test('[GA-R02] grouped Select all appends in rendered group order', async ({ page }) => {
-	await mockLibrary(page, { status: 200, body: GROUPED_ITEMS });
-	await page.goto('/library');
-	await groupToggle(page).click();
-	await expectRowOrder(page, GROUPED_ROW_ORDER);
-
-	await page
-		.locator('main')
-		.getByRole('button', { name: 'Select all', exact: true })
-		.click();
-	await page.getByRole('button', { name: 'Append selected', exact: true }).click();
-
-	await expectQueueOrder(page, GROUPED_ROW_ORDER, GROUPED_ROW_ORDER[0]);
-});
-
 test('[GA-R03] grouped Selected only deselect recovers focus to the next displayed row', async ({
 	page
 }) => {

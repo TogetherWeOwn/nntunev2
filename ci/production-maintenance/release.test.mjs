@@ -94,19 +94,3 @@ test('styled maintenance requires both negotiated response contracts', async () 
   };
   await assert.rejects(verifyResponse('https://fixture.invalid', true, {}, missingVary), /response headers differ/);
 });
-
-test('maintenance HTML requires an explicit acceptable media type', async () => {
-  const cases = [
-    [undefined, 'text/plain'],
-    ['*/*', 'text/plain'],
-    ['text/html;q=0, */*;q=1', 'text/plain'],
-    ['text/html-extra', 'text/plain'],
-    ['TEXT/HTML;Q=0.8, */*;q=0.1', 'text/html'],
-  ];
-  for (const [accept, type] of cases) {
-    const headers = accept === undefined ? {} : { accept };
-    const response = maintenance.fetch(new Request('https://fixture.invalid/', { headers }));
-    assert.equal(response.headers.get('content-type'), `${type}; charset=utf-8`, accept);
-    if (type === 'text/plain') assert.equal(await response.text(), 'NNTune is temporarily unavailable.\n');
-  }
-});

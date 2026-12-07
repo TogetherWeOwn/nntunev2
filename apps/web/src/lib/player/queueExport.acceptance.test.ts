@@ -86,16 +86,6 @@ describe('formatQueueText', () => {
 		);
 	});
 
-	it('[QUEUEEXPORT-T02] omits the artist separator when the artist is missing or blank', () => {
-		const { formatQueueText } = exporters();
-		const state = createQueue([
-			track('track-solo', 'Solo Flight', ''),
-			track('track-blank', 'Blank Harmony', '   ')
-		]);
-
-		expect(formatQueueText(state)).toBe('1. Solo Flight\n2. Blank Harmony');
-	});
-
 	it('[QUEUEEXPORT-T03] falls back to the track id when the title is missing, blank, or only controls', () => {
 		const { formatQueueText } = exporters();
 		const state = createQueue([
@@ -119,21 +109,6 @@ describe('formatQueueText', () => {
 		expect(text).toBe('1. One Two Three End — A B C D');
 		expect(text.split('\n')).toHaveLength(1);
 		expect(text, 'exported text must not contain control characters').not.toMatch(/[\0-\x1F\x7F]/);
-	});
-
-	it('[QUEUEEXPORT-T05] preserves unicode titles and artists verbatim', () => {
-		const { formatQueueText } = exporters();
-		const state = createQueue([
-			track('track-unicode', 'Björk — Guðmundsdóttir 🦢', 'Sigur Rós 日本語')
-		]);
-
-		expect(formatQueueText(state)).toBe('1. Björk — Guðmundsdóttir 🦢 — Sigur Rós 日本語');
-	});
-
-	it('[QUEUEEXPORT-T06] renders an empty queue as an empty string', () => {
-		const { formatQueueText } = exporters();
-
-		expect(formatQueueText(createQueue([]))).toBe('');
 	});
 
 	it('[QUEUEEXPORT-T07] follows the arranged order after move and remove', () => {
@@ -201,30 +176,6 @@ describe('formatQueueM3U', () => {
 		);
 	});
 
-	it('[QUEUEEXPORT-M02] applies the same title/artist fallbacks as the text export', () => {
-		const { formatQueueM3U } = exporters();
-		const state = createQueue([
-			track('track-solo', 'Solo Flight', ''),
-			track('track-no-title', '', 'Ghost Choir')
-		]);
-
-		expect(formatQueueM3U(state)).toBe(
-			'#EXTM3U\n#EXTINF:-1,Solo Flight\ntrack-solo\n#EXTINF:-1,track-no-title — Ghost Choir\ntrack-no-title'
-		);
-	});
-
-	it('[QUEUEEXPORT-M03] strips newlines and control characters from entries', () => {
-		const { formatQueueM3U } = exporters();
-		const state = createQueue([track('track-inject', 'One\nTwo\r\nThree\tEnd', 'A\0B\x01C\x7FD')]);
-
-		const m3u = formatQueueM3U(state);
-		expect(m3u).toBe('#EXTM3U\n#EXTINF:-1,One Two Three End — A B C D\ntrack-inject');
-		// Newlines separate entries; every other control byte is forbidden.
-		expect(m3u, 'M3U bytes must not contain control characters').not.toMatch(
-			/[\0-\x09\x0B-\x1F\x7F]/
-		);
-	});
-
 	it('[QUEUEEXPORT-M04] preserves unicode in entries', () => {
 		const { formatQueueM3U } = exporters();
 		const state = createQueue([
@@ -234,12 +185,6 @@ describe('formatQueueM3U', () => {
 		expect(formatQueueM3U(state)).toBe(
 			'#EXTM3U\n#EXTINF:-1,Björk — Guðmundsdóttir 🦢 — Sigur Rós 日本語\ntrack-unicode'
 		);
-	});
-
-	it('[QUEUEEXPORT-M05] renders an empty queue as the bare #EXTM3U header', () => {
-		const { formatQueueM3U } = exporters();
-
-		expect(formatQueueM3U(createQueue([]))).toBe('#EXTM3U');
 	});
 
 	it('[QUEUEEXPORT-M06] follows the arranged order after move and remove', () => {

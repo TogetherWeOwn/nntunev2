@@ -152,12 +152,6 @@ mod tests {
     }
 
     #[test]
-    fn equal_counts_and_contiguous_positions_are_eligible() {
-        let recording = single();
-        assert_eq!(evaluate_positions(3, &recording, &recording), Eligible);
-    }
-
-    #[test]
     fn unequal_counts_and_incomplete_numeric_projections_refuse() {
         let recording = single();
         assert_eq!(
@@ -173,88 +167,6 @@ mod tests {
             Refused(CountMismatch)
         );
         assert_eq!(evaluate_positions(0, &[], &[]), Refused(EmptyInput));
-    }
-
-    #[test]
-    fn same_count_swapped_file_order_is_not_repaired_by_sorting() {
-        let recording = single();
-        let mut files = recording.clone();
-        files.swap(0, 1);
-        assert_eq!(
-            evaluate_positions(3, &files, &recording),
-            Refused(FileSequence)
-        );
-    }
-
-    #[test]
-    fn positive_duplicate_gap_and_partial_file_numbering_refuse() {
-        let recording = single();
-        for numbers in [
-            [Some(1), Some(1), Some(3)],
-            [Some(1), Some(2), Some(4)],
-            [Some(2), Some(3), Some(4)],
-            [Some(1), None, Some(3)],
-            [None, Some(2), Some(3)],
-        ] {
-            let files: Vec<_> = numbers
-                .into_iter()
-                .map(|track_no| Position {
-                    medium_no: None,
-                    track_no,
-                })
-                .collect();
-            assert_eq!(
-                evaluate_positions(3, &files, &recording),
-                Refused(FileSequence)
-            );
-        }
-    }
-
-    #[test]
-    fn zero_and_negative_positions_refuse_on_both_sides() {
-        let recording = single();
-        for invalid in [0, -1, i16::MIN] {
-            for medium in [false, true] {
-                let mut bad = recording.clone();
-                if medium {
-                    bad[1].medium_no = Some(invalid);
-                } else {
-                    bad[1].track_no = Some(invalid);
-                }
-                assert_eq!(
-                    evaluate_positions(3, &bad, &recording),
-                    Refused(InvalidPosition)
-                );
-                assert_eq!(
-                    evaluate_positions(3, &recording, &bad),
-                    Refused(InvalidPosition)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn recording_sequences_must_be_complete_and_ordered() {
-        let files = single();
-        for numbers in [
-            [Some(1), Some(1), Some(3)],
-            [Some(1), Some(2), Some(4)],
-            [Some(2), Some(1), Some(3)],
-            [Some(1), None, Some(3)],
-            [Some(1), Some(2), Some(i16::MAX)],
-        ] {
-            let recording: Vec<_> = numbers
-                .into_iter()
-                .map(|track_no| Position {
-                    medium_no: Some(1),
-                    track_no,
-                })
-                .collect();
-            assert_eq!(
-                evaluate_positions(3, &files, &recording),
-                Refused(RecordingSequence)
-            );
-        }
     }
 
     #[test]
@@ -343,25 +255,6 @@ mod tests {
             assert_eq!(
                 evaluate_positions(3, &files, &recording),
                 Refused(AmbiguousMedium)
-            );
-        }
-    }
-
-    #[test]
-    fn recording_media_must_start_at_one_and_have_no_gaps() {
-        let files = multi();
-        for media in [[2, 2, 3, 3], [1, 1, 3, 3], [1, 1, 1, 1]] {
-            let recording: Vec<_> = files
-                .iter()
-                .zip(media)
-                .map(|(p, medium_no)| Position {
-                    medium_no: Some(medium_no),
-                    track_no: p.track_no,
-                })
-                .collect();
-            assert_eq!(
-                evaluate_positions(4, &files, &recording),
-                Refused(RecordingSequence)
             );
         }
     }

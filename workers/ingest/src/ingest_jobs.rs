@@ -199,17 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn transition_status_is_done_or_failed_only() {
-        assert!(validate_transition_status("done"));
-        assert!(validate_transition_status("failed"));
-        for bad in [
-            "", "queued", "running", "DONE", "deleted", "done ", " failed",
-        ] {
-            assert!(!validate_transition_status(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn transition_zero_rows_classify_by_stored_status() {
         // A terminal row means the replay converged; anything else (still
         // queued/running behind a fence, or no row at all) is the

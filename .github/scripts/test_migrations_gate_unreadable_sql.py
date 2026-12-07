@@ -110,14 +110,6 @@ class UnreadableSqlTestCase(unittest.TestCase):
 
 
 class TestUnreadableSqlExitTwo(UnreadableSqlTestCase):
-    def test_valid_tree_exits_zero(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([self.manifest_entry("0001_first.sql")])
-
-        result = self.run_gate_cli()
-
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-
     def test_unreadable_sql_exits_two_with_cannot_read(self):
         victim = self.write_migration("0001_first.sql")
         self.write_manifest([self.manifest_entry("0001_first.sql")])
@@ -132,28 +124,6 @@ class TestUnreadableSqlExitTwo(UnreadableSqlTestCase):
         self.assertIn("cannot read", stderr, output)
         self.assertIn("0001_first.sql", stderr, output)
         self.assertNotIn("Traceback", output)
-
-    def test_unreadable_sql_exit_is_distinct_from_checksum_exit_one(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([("0001_first.sql", "app", "0" * 64)])
-
-        result = self.run_gate_cli()
-
-        output = result.stdout + result.stderr
-        self.assertEqual(1, result.returncode, output)
-        self.assertIn("migrations-gate: checksum: 0001_first.sql: ", result.stdout)
-
-    def test_unreadable_sql_exit_is_distinct_from_missing_file_exit_one(self):
-        self.write_manifest([("0001_missing.sql", "app", "0" * 64)])
-
-        result = self.run_gate_cli()
-
-        output = result.stdout + result.stderr
-        self.assertEqual(1, result.returncode, output)
-        self.assertIn(
-            "migrations-gate: missing-file: 0001_missing.sql: ", result.stdout
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

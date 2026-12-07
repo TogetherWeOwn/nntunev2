@@ -1994,7 +1994,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'push' || (needs.gate.outputs.release_sha != '' && needs.staging-api.outputs.deployed == 'true' && needs.staging-api.outputs.source_sha == needs.gate.outputs.release_sha)) && needs.staging-web.result == 'success' && needs.staging-api.result == 'success' && vars.PRIVATE_MUSIC_STAGING_JOURNEY != 'true' }}
     permissions:
       contents: read
-    uses: $/.github/workflows/e2e-staging.yml
+    uses: ./.github/workflows/e2e-staging.yml
     with:
       post_deploy: true
       expected_sha: ${{ needs.gate.outputs.staging_sha }}

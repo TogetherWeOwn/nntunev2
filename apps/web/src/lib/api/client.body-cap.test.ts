@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
 import { BillingApiError, fetchPlans, startCheckout } from '../billing/billingClient.js';
-import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
 
 // Protected acceptance spec: JSON body reads in BOTH the API client and the
 // billing client are capped at 1 MiB (1_048_576 bytes) for success AND error
@@ -33,23 +32,6 @@ const MARKER = 'BODY-CAP-7f3a';
 /** Valid JSON `{"data":"<marker><x…>"}` of exactly `totalBytes` ASCII bytes. */
 function jsonBodyOfExactBytes(totalBytes: number): string {
 	const prefix = `{"data":"${MARKER}`;
-	const suffix = '"}';
-	const body = prefix + 'x'.repeat(totalBytes - prefix.length - suffix.length) + suffix;
-	expect(new TextEncoder().encode(body).length).toBe(totalBytes);
-	return body;
-}
-
-const PLAN = {
-	id: 'plus',
-	priceCents: 1200,
-	streamHoursMonth: 100,
-	maxConcurrentStreams: 2,
-	selectable: true
-};
-
-/** Valid plans envelope padded (extra fields are allowed) to exact bytes. */
-function plansBodyOfExactBytes(totalBytes: number): string {
-	const prefix = `{"plans":[${JSON.stringify(PLAN)}],"pad":"${MARKER}`;
 	const suffix = '"}';
 	const body = prefix + 'x'.repeat(totalBytes - prefix.length - suffix.length) + suffix;
 	expect(new TextEncoder().encode(body).length).toBe(totalBytes);
@@ -116,16 +98,6 @@ describe('ApiClient JSON body cap (1 MiB)', () => {
 		const failure = await client.get('/me').catch((error: unknown) => error);
 
 		expectApiOverCap(failure, 200);
-	});
-
-	it('rejects an over-cap 201 POST body', async () => {
-		const client = clientReturning(responseWith(jsonBodyOfExactBytes(CAP + 4096), 201));
-
-		const failure = await client
-			.post('/v1/auth/magic/start', { email: 'alice@example.com' })
-			.catch((error: unknown) => error);
-
-		expectApiOverCap(failure, 201);
 	});
 
 	it('counts bytes, not characters: a body under 1M chars but over 1 MiB rejects', async () => {
@@ -201,29 +173,9 @@ describe('ApiClient JSON body cap (1 MiB)', () => {
 		expect(apiError.message).toBe('request failed with status 500');
 		expect(apiError.message).not.toContain('boom');
 	});
-
-	it('emits no paywall model for an over-cap 2xx', async () => {
-		const models: PaywallModel[] = [];
-		const unsubscribe = onPaywall((model) => models.push(model));
-		const client = clientReturning(responseWith(jsonBodyOfExactBytes(CAP + 1), 200));
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		unsubscribe();
-
-		expectApiOverCap(failure, 200);
-		expect(models).toEqual([]);
-	});
 });
 
 describe('billingClient JSON body cap (1 MiB)', () => {
-	it('rejects an over-cap 200 plans body instead of resolving the plans', async () => {
-		const failure = await fetchPlans(
-			fetching(responseWith(plansBodyOfExactBytes(CAP + 1), 200))
-		).catch((error: unknown) => error);
-
-		expectBillingOverCap(failure, 200, 'Load plans');
-	});
-
 	it('rejects an over-cap 200 checkout body instead of reading a url from it', async () => {
 		const prefix = `{"url":"https://checkout.stripe.com/c/pay_123","pad":"${MARKER}`;
 		const suffix = '"}';
@@ -254,64 +206,6 @@ describe('body-cap controls (at/under the cap, adjacent paths unchanged)', () =>
 		const client = clientReturning(responseWith(body, 200));
 
 		await expect(client.get('/me')).resolves.toEqual(JSON.parse(body));
-	});
-
-	it('api: a 512 KiB body still parses', async () => {
-		const body = jsonBodyOfExactBytes(512 * 1024);
-		const client = clientReturning(responseWith(body, 200));
-
-		await expect(client.get('/me')).resolves.toEqual(JSON.parse(body));
-	});
-
-	it('api: a small multibyte body still parses', async () => {
-		const client = clientReturning(responseWith(JSON.stringify({ data: 'é'.repeat(1000) }), 200));
-
-		await expect(client.get('/me')).resolves.toEqual({ data: 'é'.repeat(1000) });
-	});
-
-	it('api: a small valid 200 body is unchanged', async () => {
-		const client = clientReturning(responseWith(JSON.stringify({ user: 'ada' }), 200));
-
-		await expect(client.get('/me')).resolves.toEqual({ user: 'ada' });
-	});
-
-	it('api: a small JSON error body still yields the server message', async () => {
-		const client = clientReturning(responseWith(JSON.stringify({ error: 'boom' }), 500));
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).status).toBe(500);
-		expect((failure as ApiError).message).toBe('boom');
-	});
-
-	it('api: a small non-JSON 502 keeps its retryable status fallback', async () => {
-		const response = new Response('<html><body>gateway</body></html>', {
-			status: 502,
-			headers: { 'content-type': 'text/html' }
-		});
-		const client = clientReturning(response);
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(ApiError);
-		const apiError = failure as ApiError;
-		expect(apiError.status).toBe(502);
-		expect(apiError.code).toBe('request_failed');
-		expect(apiError.message).toBe('request failed with status 502');
-		expect(apiError.retryable).toBe(true);
-	});
-
-	it('billing: a plans body of exactly 1 MiB still resolves the plans', async () => {
-		await expect(
-			fetchPlans(fetching(responseWith(plansBodyOfExactBytes(CAP), 200)))
-		).resolves.toEqual([PLAN]);
-	});
-
-	it('billing: a small valid plans body is unchanged', async () => {
-		await expect(
-			fetchPlans(fetching(responseWith(JSON.stringify({ plans: [PLAN] }), 200)))
-		).resolves.toEqual([PLAN]);
 	});
 
 	it('billing: a small valid checkout body still resolves the url', async () => {

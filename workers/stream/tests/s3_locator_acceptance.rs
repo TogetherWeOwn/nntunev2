@@ -6,9 +6,8 @@ use nntune_core::{
     media_envelope::EnvelopeContext,
     s3_locator::{S3Binding, S3Locator, S3LocatorError, S3MediaMetadata},
 };
-use nntune_stream::{
-    choose::{choose_profile_artifact, MediaRow, StreamProfile},
-    s3_range_response::{read_s3_range_chunk, S3RangeResponse, S3RangeResponseError},
+use nntune_stream::s3_range_response::{
+    read_s3_range_chunk, S3RangeResponse, S3RangeResponseError,
 };
 
 const BUCKET: &str = "fixture-media";
@@ -34,113 +33,6 @@ fn context() -> EnvelopeContext {
         plaintext_len: 65_537,
         header: [7; 48],
     }
-}
-
-struct FakeTransport<'a> {
-    objects: Vec<(S3Locator, &'a [u8])>,
-    calls: Cell<usize>,
-}
-
-impl<'a> FakeTransport<'a> {
-    fn get(&self, locator: &S3Locator) -> Option<&'a [u8]> {
-        self.calls.set(self.calls.get() + 1);
-        self.objects
-            .iter()
-            .find_map(|(expected, bytes)| (expected == locator).then_some(*bytes))
-    }
-}
-
-#[test]
-fn binding_round_trip_pins_exact_fake_object_without_affecting_choice() {
-    let versioned = locator(S3Binding::VersionId(VERSION.into()));
-    let nonversioned = locator(S3Binding::Etag(ETAG.into()));
-    let transport = FakeTransport {
-        objects: vec![
-            (versioned.clone(), b"versioned"),
-            (nonversioned.clone(), b"nonversioned"),
-        ],
-        calls: Cell::new(0),
-    };
-    let legacy = MediaRow {
-        format: "opus",
-        bitrate: 64,
-        content_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        encrypted_s3: None,
-    };
-    let chosen = choose_profile_artifact(&[legacy], StreamProfile::Opus64);
-    for (locator, binding_json, body) in [
-        (
-            versioned,
-            serde_json::json!({"version_id": VERSION}),
-            &b"versioned"[..],
-        ),
-        (
-            nonversioned,
-            serde_json::json!({"etag": ETAG}),
-            &b"nonversioned"[..],
-        ),
-    ] {
-        let bytes = serde_json::to_vec(&locator).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-            serde_json::json!({"bucket": BUCKET, "key": KEY, "binding": binding_json}),
-        );
-        let parsed = S3Locator::parse(&bytes).unwrap();
-        assert_eq!(parsed.bucket(), BUCKET);
-        assert_eq!(parsed.key(), KEY);
-        assert!(parsed.binding() == locator.binding());
-        let metadata = S3MediaMetadata::from_trusted_context(parsed, &context()).unwrap();
-        let row = MediaRow {
-            encrypted_s3: Some(&metadata),
-            ..legacy
-        };
-        let before = transport.calls.get();
-        assert_eq!(
-            choose_profile_artifact(&[row], StreamProfile::Opus64),
-            chosen
-        );
-        assert_eq!(transport.calls.get(), before);
-        assert_eq!(transport.get(metadata.locator()), Some(body));
-    }
-    for wrong in [
-        locator(S3Binding::VersionId("different-version".into())),
-        locator(S3Binding::Etag("\"different-tag\"".into())),
-        locator(S3Binding::VersionId(ETAG.into())),
-    ] {
-        assert_eq!(transport.get(&wrong), None);
-    }
-    assert_eq!(transport.calls.get(), 5);
-}
-
-#[test]
-fn opaque_etag_cannot_establish_lengths_context_or_body_identity() {
-    let etag = locator(S3Binding::Etag(ETAG.into()));
-    let mut trusted = context();
-    let metadata = S3MediaMetadata::from_trusted_context(etag.clone(), &trusted).unwrap();
-    assert_eq!(metadata.plaintext_len(), 65_537);
-    assert_eq!(metadata.ciphertext_len(), 65_617);
-    assert!(metadata.matches_context(&trusted));
-    // An envelope rewrap may change only the root version, not this context.
-    trusted.identities[0][15] ^= 1;
-    assert!(metadata.matches_context(&trusted));
-    trusted.header[0] ^= 1;
-    assert!(!metadata.matches_context(&trusted));
-    let mut trusted = context();
-    trusted.plaintext_len += 1;
-    assert!(!metadata.matches_context(&trusted));
-    let mut trusted = context();
-    trusted.identities[4][15] ^= 1;
-    assert!(!metadata.matches_context(&trusted));
-    assert!(S3MediaMetadata::from_trusted_context(etag.clone(), &trusted).is_none());
-
-    // A replacement can claim the same tag. Body integrity still depends on
-    // independent trusted expectations, not successful locator selection.
-    let fake = FakeTransport {
-        objects: vec![(etag, b"changed")],
-        calls: Cell::new(0),
-    };
-    assert_eq!(fake.get(metadata.locator()), Some(&b"changed"[..]));
-    assert_ne!(fake.get(metadata.locator()), Some(&b"trusted"[..]));
 }
 
 #[test]

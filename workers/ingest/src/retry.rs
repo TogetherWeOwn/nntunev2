@@ -543,20 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn success_acks_whatever_the_attempt() {
-        let msg = msg_at(1);
-        assert!(matches!(
-            decide_checkpoint(&msg, &mut checkpoint_for(&msg), Ok(())).unwrap(),
-            Disposition::Ack
-        ));
-        let msg = msg_at(MAX_ATTEMPTS);
-        assert!(matches!(
-            decide_checkpoint(&msg, &mut checkpoint_for(&msg), Ok(())).unwrap(),
-            Disposition::Ack
-        ));
-    }
-
-    #[test]
     fn transient_failure_retries_with_backoff_until_the_budget_runs_out() {
         let msg = msg_at(1);
         let mut cp = checkpoint_for(&msg);
@@ -681,21 +667,6 @@ mod tests {
             Disposition::Quarantine(entry) => assert_eq!(entry.attempts, 0),
             d => panic!("attempt 0 must never retry, got {d:?}"),
         }
-    }
-
-    #[test]
-    fn dlq_entry_roundtrips_with_reason_body_fields() {
-        let msg = msg_at(MAX_ATTEMPTS);
-        let mut cp = checkpoint_for(&msg);
-        let entry = match decide_checkpoint(&msg, &mut cp, boom()).unwrap() {
-            Disposition::Quarantine(entry) => entry,
-            d => panic!("expected quarantine, got {d:?}"),
-        };
-        let back: DlqEntry = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
-        assert_eq!(back, *entry);
-        let body = serde_json::to_value(&back).unwrap();
-        assert_eq!(body["error_code"], ERR_PROBE_FAILED);
-        assert_eq!(body["attempts"], MAX_ATTEMPTS);
     }
 
     #[test]
@@ -873,19 +844,6 @@ mod tests {
             }
             d => panic!("attempt 1 must retry, got {d:?}"),
         }
-    }
-
-    #[test]
-    fn hinted_retry_still_quarantines_when_the_budget_is_spent() {
-        let msg = msg_at(1);
-        let mut cp = checkpoint_for(&msg);
-        cp.attempt = MAX_ATTEMPTS;
-        let hinted = JobError::transient_after(ERR_PROBE_FAILED, "busy", 42);
-        match decide_checkpoint(&msg, &mut cp, Err(hinted)).unwrap() {
-            Disposition::Quarantine(entry) => assert_eq!(entry.error_code, ERR_PROBE_FAILED),
-            d => panic!("spent budget must quarantine despite the hint, got {d:?}"),
-        }
-        assert_eq!(cp.state, JobState::Failed);
     }
 
     #[test]

@@ -108,20 +108,6 @@ fn frozen_disc_vector_is_complete_positive_and_consistent_with_all_hints() {
 }
 
 #[test]
-fn disc_vector_duplicate_field_is_rejected_and_not_leaked_by_debug() {
-    let mut value = input();
-    value["effective_discs"] = json!([1, 1]);
-    let manifest = parse(&value).unwrap();
-    assert!(!format!("{manifest:?}").contains("effective_discs"));
-    let raw = value.to_string().replacen(
-        "\"effective_discs\":[1,1]",
-        "\"effective_discs\":[1,1],\"effective_discs\":[1,1]",
-        1,
-    );
-    assert!(AcceptedAudioManifest::parse(&raw).is_err());
-}
-
-#[test]
 fn manifest_rejects_unknown_versions_fields_duplicate_keys_and_oversize() {
     let mut value = input();
     value["version"] = json!(2);

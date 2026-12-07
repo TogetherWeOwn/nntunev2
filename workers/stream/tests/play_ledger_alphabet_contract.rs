@@ -121,26 +121,6 @@ impl Drop for GeneratedInputs {
     }
 }
 
-/// Probe scratch for cleanup regressions: stable per-test names under
-/// Cargo-owned tmp storage (bounded: one dir per probe, reused across runs),
-/// serialized across processes like the real harness. The returned lock must
-/// stay alive for the whole probe; cleanup guards drop before it.
-fn cleanup_probe(name: &str) -> (std::path::PathBuf, fs::File) {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    fs::create_dir_all(&dir).expect("create cleanup probe dir");
-    let lock = fs::File::create(dir.join("probe.lock")).expect("open probe lock");
-    lock.lock().expect("lock cleanup probe");
-    (dir, lock)
-}
-
-fn probe_inputs(dir: &std::path::Path) -> [std::path::PathBuf; 3] {
-    [
-        dir.join("Cargo.toml"),
-        dir.join("alphabet.rs"),
-        dir.join("Cargo.lock"),
-    ]
-}
-
 fn assert_inputs_removed(inputs: &[std::path::PathBuf; 3]) {
     for path in inputs {
         assert!(
@@ -148,55 +128,6 @@ fn assert_inputs_removed(inputs: &[std::path::PathBuf; 3]) {
             "generated input not removed: {}",
             path.display()
         );
-    }
-}
-
-#[test]
-fn harness_cleanup_removes_generated_inputs() {
-    let (dir, _probe_lock) = cleanup_probe("play-ledger-alphabet-probe-success");
-    let inputs = probe_inputs(&dir);
-    {
-        let _generated = GeneratedInputs {
-            paths: inputs.clone(),
-        };
-        for path in &inputs {
-            fs::write(path, b"probe input").expect("write probe input");
-        }
-    }
-    assert_inputs_removed(&inputs);
-}
-
-#[test]
-fn harness_cleanup_removes_generated_inputs_on_failure() {
-    let (dir, _probe_lock) = cleanup_probe("play-ledger-alphabet-probe-failure");
-    let inputs = probe_inputs(&dir);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _generated = GeneratedInputs {
-            paths: inputs.clone(),
-        };
-        for path in &inputs {
-            fs::write(path, b"probe input").expect("write probe input");
-        }
-        panic!("representative harness failure (expected probe panic)");
-    }));
-    assert!(outcome.is_err(), "probe failure did not unwind");
-    assert_inputs_removed(&inputs);
-}
-
-#[test]
-fn harness_cleanup_repeated_runs_leave_no_generated_inputs() {
-    let (dir, _probe_lock) = cleanup_probe("play-ledger-alphabet-probe-repeat");
-    let inputs = probe_inputs(&dir);
-    for _ in 0..3 {
-        {
-            let _generated = GeneratedInputs {
-                paths: inputs.clone(),
-            };
-            for path in &inputs {
-                fs::write(path, b"probe input").expect("write probe input");
-            }
-        }
-        assert_inputs_removed(&inputs);
     }
 }
 

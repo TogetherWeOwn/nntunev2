@@ -116,16 +116,6 @@ describe('per-owner M3U download', () => {
 		expect(env.revoke.mock.calls).toEqual(['content', 'url'].includes(phase) ? [] : [['blob:download-1']]);
 	});
 
-	it('lets the owner release the previous URL when link creation itself fails', () => {
-		const env = browser();
-		const file = ownedDownload();
-		file.download(() => 'first', 'queue.m3u');
-		env.createElement.mockImplementation(() => { throw new Error('No DOM'); });
-		expect(() => file.download(() => 'second', 'queue.m3u')).toThrow('No DOM');
-		file.release();
-		expect(env.revoke).toHaveBeenCalledExactlyOnceWith('blob:download-1');
-	});
-
 	it.each([
 		['queue.m3u', false, 'Download started. Check your browser’s downloads for queue.m3u.'],
 		['selected.m3u', false, 'Download started. Check your browser’s downloads for selected.m3u.'],

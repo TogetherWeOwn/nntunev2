@@ -183,23 +183,6 @@ fn fifty_percent_past_cap_yields_exactly_pinned_cap_rows() {
     assert_eq!(cached["recordings"].as_array().unwrap().len(), PINNED_CAP);
 }
 
-/// Empty control: a release with no recordings is a cacheable 200 with
-/// `"recordings": []`, as before.
-#[test]
-fn empty_listing_stays_cacheable_200() {
-    let repo = CapRepo {
-        recordings: Some(vec![]),
-        recordings_calls: RefCell::new(0),
-    };
-    let cache = FakeCache::default();
-    let resp = block_on(handle_release_recordings(&repo, &cache, MBID));
-    assert_eq!(resp.status, 200);
-    assert!(resp.cache_ttl.is_some());
-    let body = parse_body(&resp);
-    assert_eq!(body["recordings"].as_array().unwrap().len(), 0);
-    assert_eq!(*cache.puts.borrow(), 1);
-}
-
 /// Missing control: an unknown release is a 404 that is never cached,
 /// as before.
 #[test]

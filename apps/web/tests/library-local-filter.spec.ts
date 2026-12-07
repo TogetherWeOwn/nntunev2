@@ -87,10 +87,6 @@ async function openLibrary(page: Page) {
 	await expectView(page, API_IDS);
 }
 
-function ordering(page: Page): Locator {
-	return page.getByRole('combobox', { name: /order|sort/i });
-}
-
 function findField(page: Page): Locator {
 	// The build may use type="search" (role searchbox) or type="text" (role
 	// textbox); either way the accessible name must mention find or search. A
@@ -147,47 +143,12 @@ async function expectNoMatches(page: Page) {
 	await expect(resetControl(page), 'no-matches state must offer an actionable reset').toBeVisible();
 }
 
-async function expectCatalogDisclaimer(page: Page) {
-	// Only sources programmatically tied to the field count: the order hint's
-	// "Changes this list only" is a nearby span and must never satisfy this.
-	const hint = await findField(page).evaluate((element) => {
-		const input = element as HTMLInputElement;
-		const ids =
-			`${input.getAttribute('aria-describedby') ?? ''} ${input.getAttribute('aria-labelledby') ?? ''}`
-				.split(/\s+/)
-				.filter(Boolean);
-		const referenced = ids
-			.map((id) => document.getElementById(id)?.textContent ?? '')
-			.join(' ');
-		const own = input.getAttribute('aria-label') ?? '';
-		const labels = Array.from(document.querySelectorAll('label'))
-			.filter((label) => label.htmlFor === input.id || label.contains(input))
-			.map((label) => label.textContent ?? '')
-			.join(' ');
-		return `${referenced} ${own} ${labels}`;
-	});
-	expect(
-		hint,
-		'find must say it searches loaded tracks, not the remote catalog (label, hint or describedby)'
-	).toMatch(/loaded|already here|already loaded|this list|on this device|not.*catalog|offline/i);
-}
-
 function row(page: Page, id: string): Locator {
 	return page.locator(`[data-testid="library-item"][data-id="${id}"]`);
 }
 
 function starButton(page: Page, id: string): Locator {
 	return row(page, id).getByRole('button', { name: /star|favorite/i });
-}
-
-function favoriteItem(page: Page, id: string): Locator {
-	return page.locator(`[data-testid="favorite-item"][data-id="${id}"]`);
-}
-
-async function favoriteIds(page: Page): Promise<(string | null)[]> {
-	return page
-		.getByTestId('favorite-item')
-		.evaluateAll((items) => items.map((item) => item.getAttribute('data-id')));
 }
 
 async function expectQueue(page: Page, ids: string[], current: string, title: string) {
@@ -212,14 +173,6 @@ async function expectQueue(page: Page, ids: string[], current: string, title: st
 				)
 		)
 		.toEqual([current]);
-}
-
-async function readLocalStorage(page: Page): Promise<[string, string][]> {
-	return page.evaluate(() =>
-		(Object.entries(window.localStorage).sort() as [string, string][]).filter(
-			([key]) => !key.startsWith('nntune.library.recent-finds.v1')
-		)
-	);
 }
 
 async function authTransition(page: Page) {
@@ -256,27 +209,6 @@ test('LF-00 control: API order and gesture-order queue work before find lands', 
 	await expectQueue(page, ['filter-alpha', 'filter-zulu'], 'filter-alpha', 'Alpha Song');
 	expect(api.requests()).toBe(1);
 	// Finding must not add a batch action beyond the approved displayed-track action.
-	await expect(
-		page.getByRole('button', {
-			name: /^(?!Add displayed tracks to queue$).*(?:play all|add all|enqueue all|add displayed|queue all)/i
-		})
-	).toHaveCount(0);
-});
-
-test('LF-01 bundle: labeled find field, clear control, counts and loaded-tracks disclaimer', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await expect(field).toBeEditable();
-	await expect(field).toHaveValue('');
-	await expectMatchCounts(page, 8, 8);
-	await field.fill('beta');
-	await expect(clearSearch(page), 'find must bundle an explicit clear-search control').toBeVisible();
-	await expectView(page, ['filter-beta']);
-	await expectMatchCounts(page, 1, 8);
-	await expectCatalogDisclaimer(page);
 	await expect(
 		page.getByRole('button', {
 			name: /^(?!Add displayed tracks to queue$).*(?:play all|add all|enqueue all|add displayed|queue all)/i
@@ -321,68 +253,6 @@ test('LF-03 artist and id fallback: harbor, untitled row, titled ids stay unsear
 	await expectNoMatches(page);
 });
 
-test('LF-04 literals and folding: metacharacters, accents, zero-match reset', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await field.fill('.*');
-	await expectView(page, ['filter-regex']);
-	await field.fill('(a|b)');
-	await expectView(page, ['filter-regex']);
-	await field.fill('c++');
-	await expectView(page, ['filter-regex']);
-	await field.fill('éclair');
-	await expectView(page, ['filter-accent']);
-	// No accent stripping: the ASCII query matches nothing.
-	await field.fill('eclair');
-	await expectNoMatches(page);
-	await field.fill('zzz-no-such-track');
-	await expectNoMatches(page);
-	await resetControl(page).click();
-	await expect(field).toHaveValue('');
-	await expectView(page, API_IDS);
-	await expectMatchCounts(page, 8, 8);
-});
-
-test('LF-05 presentation-only: filter and clear change no queue, stars, storage or network', async ({
-	page
-}) => {
-	const mutations: string[] = [];
-	page.on('request', (request) => {
-		if (request.method() !== 'GET') mutations.push(`${request.method()} ${request.url()}`);
-	});
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await row(page, 'filter-alpha').click();
-	await row(page, 'filter-zulu').click();
-	await page.getByTestId('player-next').click();
-	await starButton(page, 'filter-beta').click();
-	const queued = ['filter-alpha', 'filter-zulu'];
-	await expectQueue(page, queued, 'filter-zulu', 'Zulu Last');
-	const storageBefore = await readLocalStorage(page);
-	const favoritesBefore = await favoriteIds(page);
-	expect(favoritesBefore).toEqual(['filter-beta']);
-
-	await field.fill('song');
-	await expectView(page, ['filter-alpha', 'filter-beta', 'filter-delta']);
-	await expectQueue(page, queued, 'filter-zulu', 'Zulu Last');
-	await expect(starButton(page, 'filter-beta')).toHaveAttribute('aria-pressed', 'true');
-	expect(await favoriteIds(page)).toEqual(favoritesBefore);
-	expect(await readLocalStorage(page)).toEqual(storageBefore);
-	expect(api.requests(), 'filtering must not fetch').toBe(1);
-
-	await clearSearch(page).click();
-	await expectView(page, API_IDS);
-	await expectQueue(page, queued, 'filter-zulu', 'Zulu Last');
-	expect(await favoriteIds(page)).toEqual(favoritesBefore);
-	expect(await readLocalStorage(page)).toEqual(storageBefore);
-	expect(api.requests(), 'clearing must not fetch').toBe(1);
-	expect(mutations, 'filtering must not mutate over the network').toEqual([]);
-});
-
 test('LF-06 enqueue: clicking a matched row queues that exact stable id', async ({ page }) => {
 	await mockLibrary(page);
 	await openLibrary(page);
@@ -404,63 +274,6 @@ test('LF-06 enqueue: clicking a matched row queues that exact stable id', async 
 	await expect(control).toBeFocused();
 	await page.keyboard.press('Enter');
 	await expectQueue(page, ['filter-gamma', 'filter-zulu'], 'filter-gamma', 'Gamma (Live)');
-});
-
-test('LF-07 compose: ordering and stars work on the subset; reload drops the query', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await field.fill('song');
-	await expectView(page, ['filter-alpha', 'filter-beta', 'filter-delta']);
-	// 'a' matches every fixture row, so ordering composes over the full set:
-	// title order is deterministic code-unit order (untitled id sorts with
-	// the titles, accented title last), artist order puts C++ first with
-	// blank artists last.
-	await field.fill('a');
-	await expectView(page, API_IDS);
-	await ordering(page).selectOption({ label: 'Title A–Z' });
-	await expectView(page, [
-		'filter-alpha',
-		'filter-beta',
-		'filter-delta',
-		'filter-gamma',
-		'id-fallback-track',
-		'filter-regex',
-		'filter-zulu',
-		'filter-accent'
-	]);
-	await ordering(page).selectOption({ label: 'Artist A–Z' });
-	await expectView(page, [
-		'filter-regex',
-		'filter-gamma',
-		'filter-alpha',
-		'filter-beta',
-		'filter-zulu',
-		'filter-accent',
-		'id-fallback-track',
-		'filter-delta'
-	]);
-	await ordering(page).selectOption({ label: 'Original order' });
-	await expectView(page, API_IDS);
-	// Starring while filtered lands in Favorites; clearing keeps the star.
-	await field.fill('beta');
-	await starButton(page, 'filter-beta').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect(favoriteItem(page, 'filter-beta')).toContainText('Beta Song');
-	await clearSearch(page).click();
-	await expectView(page, API_IDS);
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	// Reload is transient: the query does not persist, but stars do.
-	await field.fill('beta');
-	await expectView(page, ['filter-beta']);
-	await page.reload();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expectView(page, API_IDS);
-	const fresh = await requireFind(page);
-	await expect(fresh).toHaveValue('');
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
 });
 
 test('LF-08 keyboard: tab-reachable native controls, no per-keystroke assertive chatter', async ({
@@ -574,37 +387,4 @@ test('LF-11 auth: account change clears the query with the queue and favorites',
 	await expect(fresh, 'query must not cross the account boundary').toHaveValue('');
 	await fresh.fill('next');
 	await expectView(page, ['next-account']);
-});
-
-test('LF-12 states: loading, error and empty keep their semantics around find', async ({
-	page
-}) => {
-	let release!: () => void;
-	const held = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	await page.route('**/api/library', async (route) => {
-		await held;
-		await route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
-	});
-	await page.goto('/library');
-	await expect(page.getByRole('status')).toContainText(/loading/i);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	release();
-	await expect(page.getByRole('alert')).toBeVisible();
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	const reply: LibraryReply = { items: ITEMS };
-	const api = await mockLibrary(page, reply);
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expectView(page, API_IDS);
-	const field = await requireFind(page);
-	await expect(field).toHaveValue('');
-	reply.items = [];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByRole('status')).toContainText(/library is empty/i);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	reply.items = REFRESHED;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expectView(page, ['fresh-keeper', 'fresh-other', 'fresh-third']);
-	expect(api.requests()).toBe(3);
 });

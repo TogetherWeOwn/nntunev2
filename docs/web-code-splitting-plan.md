@@ -73,8 +73,6 @@ own vendor and shared chunk placement.
 
 The cold-load targets are 150,000 B raw and 60,000 B gzip per route, with
 40,000 B gzip for route-specific code.
-`apps/web/tests/web-vitals.spec.ts` measures LCP, INP, CLS and the JS fetched
-on the preview build, advisory on a miss and failing on a missing measurement.
 After the split, the cold browser runs measured the following JS, gzipped
 through startup network idle. [Route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145189147818)
 

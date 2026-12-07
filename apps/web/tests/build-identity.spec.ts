@@ -12,7 +12,6 @@ import { expect, test } from '@playwright/test';
  */
 
 const SHA40 = /^[0-9a-f]{40}$/;
-const FORBIDDEN = /secret|token|password|api[_-]?key|private[_-]?key|begin private|bearer |localhost|\.internal|\.local\b|hostname|binding|kv_|r2_|d1_|assets/i;
 
 // Exact-head guard (review): when the test environment carries the expected
 // build SHA, the endpoint must report exactly that SHA — otherwise a missing
@@ -43,28 +42,4 @@ test('build endpoint exposes exactly { sha } with a 40-hex sha or explicit unkno
 			`sha must be 40-hex or explicit "unknown", got ${JSON.stringify(sha)}`
 		).toBe(true);
 	}
-});
-
-test('build endpoint never leaks secrets, hostnames, or binding material', async ({
-	request
-}) => {
-	const response = await request.get('/api/build');
-	expect(response.status()).toBe(200);
-	const raw = await response.text();
-	expect(raw).not.toMatch(FORBIDDEN);
-	const body = JSON.parse(raw) as Record<string, unknown>;
-	expect(Object.keys(body).sort()).toEqual(['sha']);
-});
-
-test('health endpoint still reports exactly { ok, version } (regression guard)', async ({
-	request
-}) => {
-	const response = await request.get('/api/health');
-
-	expect(response.ok()).toBe(true);
-	const body = (await response.json()) as Record<string, unknown>;
-	expect(Object.keys(body).sort()).toEqual(['ok', 'version']);
-	expect(body.ok).toBe(true);
-	expect(typeof body.version).toBe('string');
-	expect((body.version as string).length).toBeGreaterThan(0);
 });

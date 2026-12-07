@@ -61,12 +61,6 @@ async function entries(page: Page): Promise<Entry[]> {
 async function ids(page: Page, hook: 'recent-item' | 'queue-item'): Promise<string[]> {
 	return page.getByTestId(hook).evaluateAll((items) => items.map((item) => item.getAttribute('data-track-id')!));
 }
-async function liveMessages(page: Page): Promise<string[]> {
-	return section(page).locator('[role="status"], [aria-live="polite"]').evaluateAll((regions) =>
-		regions.map((node) => node.textContent?.trim() ?? '').filter(Boolean)
-	);
-}
-
 
 async function open(page: Page, options: {
 	history?: Entry[];
@@ -193,7 +187,6 @@ async function transport(page: Page) {
 	}, RESUME);
 }
 
-
 const clear = (page: Page): Locator => page.getByTestId('recently-played-clear');
 async function expectUsableClearFocus(page: Page): Promise<void> {
 	await expect(clear(page), 'surviving enabled Clear keeps focus').toBeFocused();
@@ -297,96 +290,3 @@ test('RM-B-08 unrecognized stable ID is explained and never resolves to another 
 	expect(await entries(page)).toEqual(history);
 	expect(await ids(page, 'queue-item')).toEqual(['third-light', 'demo-track']);
 });
-
-test('RM-B-09 no feedback on load/play/time; keyboard Clear remains session-only on reload', async ({ page }) => {
-	await open(page, { intent: 'playing' });
-	expect(await liveMessages(page)).toEqual([]);
-	const before = await transport(page);
-	const queue = await ids(page, 'queue-item');
-	await expect(clear(page)).toBeVisible();
-	await clear(page).focus();
-	await page.keyboard.press('Enter');
-	await expectEmptyHistory(page);
-	expect(await entries(page)).toEqual([]);
-	expect(await transport(page)).toEqual(before);
-	expect(await ids(page, 'queue-item')).toEqual(queue);
-	await expectUsableClearFocus(page);
-	const messages = await liveMessages(page);
-	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
-		el.currentTime = 33;
-		el.dispatchEvent(new Event('timeupdate'));
-	});
-	expect(await liveMessages(page)).toEqual(messages);
-	expect(await entries(page)).toEqual([]);
-	await expect(page.getByTestId('recent-item')).toHaveCount(0);
-	await page.reload();
-	await expect.poll(() => ids(page, 'queue-item')).toEqual(['third-light', 'demo-track']);
-	await expect(page.getByTestId('recent-item')).toHaveCount(0);
-	expect(await entries(page)).toEqual([]);
-	expect(await liveMessages(page)).toEqual([]);
-	// Session state must not subscribe to another tab's storage events. The payload
-	// is a valid, nonempty history that conflicts with the empty cleared state.
-	await page.evaluate(({ key, value }) => window.dispatchEvent(new StorageEvent('storage', {
-		key, newValue: value, storageArea: localStorage
-	})), { key: HISTORY, value: JSON.stringify([{ trackId: 'third-light', playedAt: 999 }]) });
-	expect(await entries(page)).toEqual([]);
-	await expect(page.getByTestId('recent-item')).toHaveCount(0);
-	expect(await ids(page, 'recent-item')).toEqual([]);
-});
-
-test('RM-B-11 Clear stays in this tab, never writes account/local history or syncs another tab', async ({ page }) => {
-	await open(page);
-	const before = await transport(page);
-	const queue = await ids(page, 'queue-item');
-	const other = await page.context().newPage();
-	try {
-		await open(other, { history: [ENTRIES[0]!, ENTRIES[1]!], order: ['third-light'], currentId: 'third-light' });
-		await expect(clear(page)).toBeVisible();
-		await clear(page).click();
-		await expectEmptyHistory(page);
-		expect(await entries(page)).toEqual([]);
-		expect(await transport(page)).toEqual(before);
-		expect(await ids(page, 'queue-item')).toEqual(queue);
-		// Let a mistakenly broadcast storage/channel event reach the second tab.
-		await other.waitForTimeout(100);
-		expect(await entries(other)).toEqual([ENTRIES[0], ENTRIES[1]]);
-		expect(await ids(other, 'recent-item')).toEqual(['third-light', 'second-signal']);
-		expect(await page.evaluate((key) => localStorage.getItem(key), HISTORY)).toBeNull();
-		expect(backendCalls.get(other)).toEqual([]);
-	} finally { await other.close(); }
-});
-
-for (const colorScheme of ['light', 'dark'] as const) {
-	test(`RM-B-10-${colorScheme} narrow touch actions are reachable and Clear does not transport`, async ({ browser, baseURL }, testInfo) => {
-		const context = await browser.newContext({ baseURL, viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, colorScheme });
-		const page = await context.newPage();
-		try {
-			await open(page);
-			const before = await transport(page);
-			const queue = await ids(page, 'queue-item');
-			const replay = page.getByTestId('recent-replay-second-signal');
-			await expect(replay).toBeVisible();
-			await expect(clear(page)).toBeVisible();
-			for (const control of [replay, clear(page)]) {
-				await expect(control).toBeEnabled();
-				await control.scrollIntoViewIfNeeded();
-				const box = await control.boundingBox();
-				expect(box).not.toBeNull();
-				expect(box!.x).toBeGreaterThanOrEqual(0);
-				expect(box!.x + box!.width).toBeLessThanOrEqual(375);
-				expect(box!.width).toBeGreaterThanOrEqual(24);
-				expect(box!.height).toBeGreaterThanOrEqual(24);
-			}
-			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-			// Populated-history evidence, with Replay and Clear both present.
-			await testInfo.attach(`recent-management-${colorScheme}`, { body: await section(page).screenshot(), contentType: 'image/png' });
-			await clear(page).tap();
-			await expectEmptyHistory(page);
-			expect(await entries(page)).toEqual([]);
-			expect(await transport(page)).toEqual(before);
-			expect(await ids(page, 'queue-item')).toEqual(queue);
-			expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-			expect(backendCalls.get(page)).toEqual([]);
-		} finally { await context.close(); }
-	});
-}

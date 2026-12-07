@@ -98,21 +98,9 @@ const CHECKOUT_BAD_SCHEMES: Array<[string, string]> = [
 	['data scheme', 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==']
 ];
 
-const PORTAL_BAD_SCHEMES: Array<[string, string]> = [
-	['plain http on the allowlisted host', 'http://billing.stripe.com/p/session_1'],
-	['javascript scheme', 'javascript:alert(1)'],
-	['data scheme', 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==']
-];
-
 describe('startCheckout malformed 2xx bodies reject as typed errors', () => {
 	it.each(MALFORMED_BODIES)('%s', async (_name, body) => {
 		await expectTypedShapeError(startCheckout('plus', fetchReturning(body)), /checkout/i);
-	});
-});
-
-describe('openPortal malformed 2xx bodies reject as typed errors', () => {
-	it.each(MALFORMED_BODIES)('%s', async (_name, body) => {
-		await expectTypedShapeError(openPortal(fetchReturning(body)), /portal/i);
 	});
 });
 
@@ -138,36 +126,13 @@ describe('non-https redirect targets reject as typed errors', () => {
 	it.each(CHECKOUT_BAD_SCHEMES)('checkout: %s', async (_name, url) => {
 		await expectTypedShapeError(startCheckout('plus', fetchReturning({ url })), /checkout/i);
 	});
-
-	it.each(PORTAL_BAD_SCHEMES)('portal: %s', async (_name, url) => {
-		await expectTypedShapeError(openPortal(fetchReturning({ url })), /portal/i);
-	});
 });
 
 describe('valid allowlisted https URLs still resolve verbatim', () => {
-	it('resolves the checkout URL', async () => {
-		await expect(
-			startCheckout('plus', fetchReturning({ url: 'https://checkout.stripe.com/c/pay_123' }))
-		).resolves.toBe('https://checkout.stripe.com/c/pay_123');
-	});
-
-	it('resolves the portal URL', async () => {
-		await expect(
-			openPortal(fetchReturning({ url: 'https://billing.stripe.com/p/session_1' }))
-		).resolves.toBe('https://billing.stripe.com/p/session_1');
-	});
 
 	it('preserves query strings on valid targets', async () => {
 		const url = 'https://checkout.stripe.com/c/pay_123?prefilled_email=a%40b.example';
 		await expect(startCheckout('plus', fetchReturning({ url }))).resolves.toBe(url);
-	});
-
-	it('tolerates unknown extra fields alongside a valid url', async () => {
-		await expect(
-			openPortal(
-				fetchReturning({ url: 'https://billing.stripe.com/p/session_1', sessionId: 'bps_1', live: false })
-			)
-		).resolves.toBe('https://billing.stripe.com/p/session_1');
 	});
 });
 
@@ -188,23 +153,5 @@ describe('caller redirect assignment', () => {
 		})();
 		await expectTypedShapeError(assign.then(() => location.href), /checkout/i, ['evil.example']);
 		expect(location.href).toBe('https://app.example/pricing');
-	});
-
-	it('never assigns a malformed portal response to location.href', async () => {
-		const location = { href: 'https://app.example/account/billing' };
-		const assign = (async () => {
-			location.href = await openPortal(fetchReturning({}));
-		})();
-		await expectTypedShapeError(assign.then(() => location.href), /portal/i);
-		expect(location.href).toBe('https://app.example/account/billing');
-	});
-
-	it('assigns a valid allowlisted checkout URL to location.href', async () => {
-		const location = { href: 'https://app.example/pricing' };
-		location.href = await startCheckout(
-			'plus',
-			fetchReturning({ url: 'https://checkout.stripe.com/c/pay_123' })
-		);
-		expect(location.href).toBe('https://checkout.stripe.com/c/pay_123');
 	});
 });

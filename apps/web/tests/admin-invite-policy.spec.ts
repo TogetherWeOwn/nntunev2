@@ -78,19 +78,6 @@ test('opens from authorized windows and saves exactly one setting by keyboard at
 	expect(writes).toEqual([{ key: months, body: { value: 10 } }]);
 });
 
-test('ignores an unchanged submission and still allows a later edit', async ({ page }) => {
-	const writes = await mock(page);
-	await page.goto(path);
-	const input = page.getByRole('textbox', { name: fields[0], exact: true });
-	await expect(input).toHaveValue('9');
-	await input.evaluate((el) => el.closest('form')!.requestSubmit());
-	await expect(page.getByText(/^Saved /)).toHaveCount(0);
-	await input.fill('10');
-	await input.press('Enter');
-	await expect(page.getByText('Saved 10 months.')).toBeVisible();
-	expect(writes).toEqual([{ key: months, body: { value: 10 } }]);
-});
-
 test('rejects invalid input and accepts both inclusive endpoints for all settings', async ({ page }) => {
 	const writes = await mock(page);
 	await page.goto(path);

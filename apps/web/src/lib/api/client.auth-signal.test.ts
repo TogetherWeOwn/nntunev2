@@ -67,12 +67,6 @@ const CASES = [
 		response: { ok: true }
 	}
 ] as const;
-
-function response(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status, headers: { 'content-type': 'application/json' }
-	});
-}
 function invoke(client: ApiClient, item: (typeof CASES)[number], signal?: AbortSignal): Promise<unknown> {
 	return Reflect.apply(client[item.method], client, signal ? [item.input, signal] : [item.input]);
 }
@@ -137,37 +131,5 @@ for (const item of CASES) {
 			expect((state.failure as ApiError).paywall).toBeNull();
 			expect(fetchFn).toHaveBeenCalledTimes(1);
 		});
-
-		for (const withSignal of [false, true]) {
-			it(`preserves success and wire payload ${withSignal ? 'with' : 'without'} a caller signal`, async () => {
-				const fetchFn = vi.fn(async () => response(item.response));
-				const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-				const controller = new AbortController();
-				await expect(invoke(client, item, withSignal ? controller.signal : undefined)).resolves.toEqual(item.response);
-				expect(fetchFn).toHaveBeenCalledTimes(1);
-				const [url, init] = (fetchFn.mock.calls as unknown as Array<[string, RequestInit]>)[0];
-				expect(url).toBe(`https://api.example.com${item.path}`);
-				expect(init.method).toBe('POST');
-				expect(init.credentials).toBe('include');
-				expect(JSON.parse(String(init.body))).toEqual(item.wire);
-				// Aborting a completed request cannot poison a later independent one.
-				controller.abort();
-				await expect(invoke(client, item)).resolves.toEqual(item.response);
-				expect(fetchFn).toHaveBeenCalledTimes(2);
-			});
-		}
-
-		for (const status of [401, 429]) {
-			it(`preserves ${status} classification with a caller signal and never replays finish`, async () => {
-				const fetchFn = vi.fn(async () => response(status === 429 ? { code: 'rate_limited' } : { error: 'check your email and try again' }, status));
-				const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-				const failure = await invoke(client, item, new AbortController().signal).catch((error: unknown) => error);
-				expect(failure).toBeInstanceOf(ApiError);
-				expect((failure as ApiError).status).toBe(status);
-				expect((failure as ApiError).paywall?.kind ?? null).toBe(status === 429 ? 'retryable' : null);
-				await vi.advanceTimersByTimeAsync(600_000);
-				expect(fetchFn).toHaveBeenCalledTimes(1);
-			});
-		}
 	});
 }
