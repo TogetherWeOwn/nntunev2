@@ -40,7 +40,6 @@
 	} from '#lib/library/recent-finds.js';
 	import { moveFavoriteId, type FavoriteMoveDirection } from '#lib/library/favorites-order.js';
 	import { createLibraryRefresher, type LibraryRefreshUpdate } from '#lib/library/refresh.js';
-	import { createLibraryTrackLikes } from '#lib/library/library-track-likes.svelte.js';
 	import { SNOOZE_DAYS } from '#lib/library/taste.js';
 	import {
 		displayArtist,
@@ -75,7 +74,6 @@
 	import type ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
-	import QueueExport from '#lib/player/QueueExport.svelte';
 	import {
 		addTrack,
 		clearUpcoming,
@@ -106,7 +104,13 @@
 	let libraryTypeGroup: HTMLDivElement | undefined = $state();
 	let collectionReceipt = $state<LibraryRefreshUpdate['runIfCurrent']>();
 	let collectionAccount = $state.raw<LibraryRefreshUpdate['accountSession']>();
-	let accountTrackLikes = $state.raw<ReturnType<typeof createLibraryTrackLikes>>();
+	type TrackLikesModule = typeof import('#lib/library/library-track-likes.svelte.js');
+	let accountTrackLikes = $state.raw<ReturnType<TrackLikesModule['createLibraryTrackLikes']>>();
+	let trackLikesModule: TrackLikesModule | undefined;
+	let trackLikesLoading: Promise<void> | undefined;
+	// Likes are fetched after the listing, so their code loads after first paint.
+	const loadTrackLikes = () => (trackLikesLoading ??= import('#lib/library/library-track-likes.svelte.js')
+		.then((module) => { trackLikesModule = module; }));
 	const likeControls = (id: string) => accountTrackLikes?.controls(id);
 	const showRecovery = $derived(showingTracks || !collectionReceipt);
 
@@ -453,11 +457,17 @@
 			const revoked = authBoundary && !state.verificationSuspended;
 			if (sessionBinding && runIfCurrent) {
 				// The menu snapshots checked preferences; retire it with the verified controls.
-				accountTrackLikes ??= createLibraryTrackLikes(() => { trackMenu = null; });
-				void accountTrackLikes.publish(receipt, state.items);
+				const publish = () => {
+					accountTrackLikes ??= trackLikesModule?.createLibraryTrackLikes(() => { trackMenu = null; });
+					void accountTrackLikes?.publish(receipt, state.items);
+				};
+				if (trackLikesModule) publish();
+				else void loadTrackLikes().then(publish, () => {});
 			} else if (revoked) accountTrackLikes?.clear();
-			else if (state.loading) accountTrackLikes?.beginRefresh();
-			else accountTrackLikes?.retire();
+			else if (state.loading) {
+				accountTrackLikes?.beginRefresh();
+				void loadTrackLikes().catch(() => {});
+			} else accountTrackLikes?.retire();
 			// Refreshed/auth-boundary snapshots invalidate captured intents.
 			trackMenu = null;
 			endTrackDrag();
@@ -2387,7 +2397,13 @@
 			<p data-testid="queue-confirm-feedback" aria-live={!loading ? 'polite' : undefined}></p>
 		{/if}
 		{@render queueShareFeedback()}
-		{#if showQueue}<QueueExport {queue} authGeneration={queueExportAuthGeneration} {loading} />{/if}
+		{#if showQueue}
+			{#await import('#lib/player/QueueExport.svelte') then { default: QueueExport }}
+				<QueueExport {queue} authGeneration={queueExportAuthGeneration} {loading} />
+			{:catch}
+				<p role="alert">Could not load queue export.</p>
+			{/await}
+		{/if}
 	</LibraryQueueHost>
 
 	{#if (!loading && !loadError) || items.length > 0}
