@@ -357,11 +357,13 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     // startup — unprovisioned paths fail closed per-request (the webhook
     // 500s so Stripe retries it; purchases refuse without a Stripe call)
     // while every other route keeps serving. A staged bearer must be a
-    // test-mode key: `sk_live_` or any other shape refuses the whole
-    // startup before any traffic is served. Blank reads as absent.
+    // key for the expected mode (`sk_test_` unless `STRIPE_LIVEMODE=1`
+    // selects `sk_live_`): the other prefix or any other shape refuses the
+    // whole startup before any traffic is served. Blank reads as absent.
     let stripe_secret = env_string(env, "STRIPE_SECRET_KEY");
+    let livemode = stripe_livemode(|name| env_string(env, name));
     if let Some(key) = stripe_secret.as_deref() {
-        if !crate::stripe::valid_secret_key(key) {
+        if !crate::stripe::valid_secret_key_for(key, livemode) {
             return None;
         }
     }
@@ -418,11 +420,21 @@ fn track_requests_paid(enabled: bool, lookup: impl Fn(&str) -> Option<String>) -
     enabled && lookup("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
 }
 
+/// The Stripe mode this worker serves: live only on an exact
+/// `STRIPE_LIVEMODE=1`; unset, blank or any other value stays test mode.
+/// No workflow or deploy file sets it, and the bearer prefix is validated
+/// against it at startup, so a misread value refuses the key rather than
+/// widening admission.
+fn stripe_livemode(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    lookup("STRIPE_LIVEMODE").as_deref() == Some("1")
+}
+
 fn apply_paid_billing_config(
     mut config: Config,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Config {
     config.paid_invite_billing = lookup("PAID_INVITE_BILLING").as_deref() == Some("1");
+    config.stripe_livemode = stripe_livemode(&lookup);
     if config.paid_billing_enabled() {
         config.stripe_portal_configuration = lookup("STRIPE_PORTAL_CONFIGURATION").filter(|id| {
             id.strip_prefix("bpc_").is_some_and(|suffix| {
@@ -2102,6 +2114,7 @@ impl PgStore {
             .collect::<Result<Vec<_>, tokio_postgres::Error>>()
             .map_err(|_| StoreError)?;
         Ok(billing::ReconcileInput {
+            livemode: false,
             stripe_customer_id,
             live,
             bindings,
@@ -11061,6 +11074,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stripe_livemode_is_live_only_on_an_exact_one() {
+        let with = |v: Option<&'static str>| stripe_livemode(move |_| v.map(str::to_string));
+        assert!(with(Some("1")));
+        for v in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("1 "),
+            Some("01"),
+        ] {
+            assert!(!with(v), "{v:?} must stay test mode");
+        }
+    }
+
+    #[test]
     fn production_mail_relay_url_requires_a_credential_free_send_endpoint() {
         let url = "https://nntune-mail-relay.example-account.workers.dev/send";
         assert!(production_mail_relay_url(url));
@@ -12884,8 +12913,9 @@ mod tests {
             "config_from_env must read the Stripe bearer secret"
         );
         assert!(
-            body.contains("valid_secret_key(key)"),
-            "config_from_env must validate the staged bearer through the test-mode gate"
+            body.contains("valid_secret_key_for(key, livemode)")
+                && body.contains("stripe_livemode(|name| env_string(env, name))"),
+            "config_from_env must validate the staged bearer against the expected Stripe mode"
         );
         assert!(
             body.contains("return None"),

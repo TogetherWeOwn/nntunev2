@@ -88,7 +88,16 @@ pub const STRIPE_SIGNATURE_HEADER: &str = "stripe-signature";
 /// empty, or blank shapes) is refused — at config load, never per
 /// request — so a live key can never be staged into serving traffic.
 pub fn valid_secret_key(key: &str) -> bool {
-    key.starts_with("sk_test_") && key.len() > "sk_test_".len()
+    valid_secret_key_for(key, false)
+}
+
+/// The mode-explicit form of [`valid_secret_key`]: `livemode == false`
+/// accepts only `sk_test_`, `livemode == true` only `sk_live_`. The key
+/// prefix must always agree with the worker's expected mode, so a test key
+/// can never be staged into a live worker nor a live key into a test one.
+pub fn valid_secret_key_for(key: &str, livemode: bool) -> bool {
+    let prefix = if livemode { "sk_live_" } else { "sk_test_" };
+    key.starts_with(prefix) && key.len() > prefix.len()
 }
 
 // --- Form encoding --------------------------------------------------------------
@@ -965,6 +974,17 @@ mod tests {
         assert!(!valid_secret_key(""));
         assert!(!valid_secret_key("rk_test_anything"));
         assert!(!valid_secret_key("Bearer sk_test_abc"));
+        assert!(valid_secret_key_for(&format!("sk_live_{doc_suffix}"), true));
+        assert!(!valid_secret_key_for(
+            &format!("sk_test_{doc_suffix}"),
+            true
+        ));
+        assert!(!valid_secret_key_for(
+            &format!("sk_live_{doc_suffix}"),
+            false
+        ));
+        assert!(!valid_secret_key_for("sk_live_", true));
+        assert!(!valid_secret_key_for("rk_live_anything", true));
     }
 
     // --- Request builders ----------------------------------------------------
