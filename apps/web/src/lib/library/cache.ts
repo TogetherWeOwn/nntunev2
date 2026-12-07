@@ -45,6 +45,8 @@ export const LIBRARY_SESSION_BINDING_KEY = 'nntune.library.session-binding.v1';
  * and legacy-base-key handling as favorites (see `recent-finds.ts`).
  */
 export const LIBRARY_RECENT_FINDS_KEY = 'nntune.library.recent-finds.v1';
+/** Base key for device-local saved albums, artists and playlists (see `saved.svelte.ts`). */
+export const LIBRARY_SAVED_KEY = 'nntune.library.saved.v1';
 
 function libraryContext(session: SnapshotStorage | null): string | null {
 	try { return session?.getItem(LIBRARY_AUTH_CONTEXT_KEY) || null; } catch { return null; }
@@ -337,15 +339,19 @@ export function resumeFavoritesPurges(): void {
 }
 
 /**
- * Drop legacy favorites and recent finds at the auth boundary; values are
+ * Drop legacy favorites, recent finds and saved items at the auth boundary; values are
  * removed, never parsed, so a corrupt value is cleared without error.
  */
 function clearFavoritesKeys(storage: SnapshotStorage | null, context: string | null): void {
 	if (!storage) return;
 	try {
 		storage.removeItem(LIBRARY_FAVORITES_KEY);
-		if (context) storage.removeItem(`${LIBRARY_RECENT_FINDS_KEY}.${context}`);
+		if (context) {
+			storage.removeItem(`${LIBRARY_RECENT_FINDS_KEY}.${context}`);
+			storage.removeItem(`${LIBRARY_SAVED_KEY}.${context}`);
+		}
 		storage.removeItem(LIBRARY_RECENT_FINDS_KEY);
+		storage.removeItem(LIBRARY_SAVED_KEY);
 	} catch {
 		// Best effort; a key without its auth context is never read.
 	}

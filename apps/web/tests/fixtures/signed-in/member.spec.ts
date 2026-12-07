@@ -8,6 +8,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		test.setTimeout(60_000);
 		await page.setViewportSize({ width, height });
 		await page.emulateMedia({ colorScheme });
+		await page.addInitScript(() => matchMedia('(prefers-color-scheme: light)').matches && localStorage.setItem('nntune:appearance:v1', 'system'));
 		await page.clock.setFixedTime(new Date('2029-12-15T12:00:00Z'));
 		await mockVisualApi(page);
 
@@ -62,16 +63,26 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await page.goto('/settings');
 		await expectVisual(page, main.getByRole('region', { name: 'Your Library' }), `settings-${name}`);
 
+		const found = {
+			query: 'quay', albums: [],
+			artists: [{ mbid: '10000000-0000-4000-8000-000000000001', name: 'North Quay', type: 'Group', country: 'GB' }],
+			tracks: library.map(({ title, artist }, index) => ({
+				mbid: `40000000-0000-4000-8000-00000000000${index + 1}`, title, artist, duration_ms: 200_000 + index * 20_000, available: index === 0
+			}))
+		};
+		await page.route('**/v1/search*', (route) => route.fulfill({
+			json: new URL(route.request().url()).searchParams.get('q') === 'quay' ? found : { ...found, artists: [], tracks: [] }
+		}));
 		await page.goto('/search?q=quay');
 		await expect(main.getByText('Harbor Lights')).toBeVisible();
 		await expectVisual(page, main, `search-results-${name}`);
 
 		await main.getByRole('searchbox').fill('Nothing here');
-		await main.getByRole('button', { name: 'Search', exact: true }).click();
-		await expect(main.getByRole('status')).toHaveText('No results for “Nothing here”.');
+		await main.getByRole('searchbox').press('Enter');
+		await expect(main.getByText('No results for “Nothing here”')).toBeVisible();
 		await expectVisual(page, main, `search-empty-${name}`);
 
-		await page.route('**/api/library', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+		await page.route('**/v1/search*', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
 		await page.reload();
 		await expect(main.getByRole('alert')).toBeVisible();
 		await expectVisual(page, main, `search-error-${name}`);

@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { deliver, webhookEndpoint } from './runtime.mjs';
+import { scheduledCanary } from './music-canary.mjs';
+export { MusicCanary } from './music-canary.mjs';
 
 const PRODUCTION_WORKERS = new Set([
   'nntune-api', 'nntune-web', 'nntune-stream', 'nntune-ingest',
@@ -33,6 +35,7 @@ export default {
       ctx.waitUntil(env.BURSTS.getByName(script).observe(script));
     }
   },
+  scheduled: scheduledCanary,
   fetch() {
     return new Response(null, { status: 404 });
   },

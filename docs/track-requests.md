@@ -1,8 +1,8 @@
 # Missing-track requests
 
-The [fulfilment queue](request-fulfilment-staging.md) serves the configured admin owner.
+The fulfilment queue serves the configured admin owner.
 With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
-under the policies below, and the queue admits their requests by fair share
+under the policies below, and the queue admits their requests by demand
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
 
 Members on an entitled paid plan, and the configured admin owner, can request a MusicBrainz
@@ -12,7 +12,9 @@ it on.
 
 ## Switch
 
-The API Worker var `TRACK_REQUESTS_ENABLED` must be exactly `"1"`. Any
+The API Worker var `TRACK_REQUESTS_ENABLED` or `REQUEST_FULFILMENT_ENABLED`
+must be exactly `"1"` (production sets the latter with the fulfilment arm),
+and the `REQUEST_FULFILMENT_OWNER_ID` secret must name the owner. Any
 other value, or no value, leaves every route below answering a normally
 sized request with the plain unknown-path 404 before authentication or any
 database read. A body over the shared body limit is refused before route
@@ -27,9 +29,8 @@ Switch-on order:
    only.
 2. Confirm the MusicBrainz mirror binding serves the target environment,
    then merge a reviewed PR that adds `TRACK_REQUESTS_ENABLED = "1"` to the
-   generated `[env.staging.vars]` block in `.github/workflows/deploy.yml`
-   (at production time, the reviewed production API Wrangler config). Never
-   set it in the dashboard: the next deploy replaces dashboard vars.
+   production API's `[vars]` in `workers/api/wrangler.toml`. Never set it in
+   the dashboard: the next deploy replaces dashboard vars.
 3. Confirm `GET /v1/admin/plan-features` shows every paid tier
    `enabled: false`.
 4. Enable tiers one by one with `PUT /v1/admin/plan-features/{plan}/track_requests`
@@ -66,10 +67,12 @@ requests for fulfilment at most four times a minute.
 
 ## Routes
 
-Member routes require a cookie session. A presented bearer gets the
-404, and mutations require the exact Origin.
+Member routes require a cookie session, and mutations require the exact
+Origin. A presented bearer gets the 404, except on create and the member
+list, which also take a `requests:write` key
+([service keys](#service-keys)).
 
-Every route, member and admin, read or write, requires the
+Every cookie route, member and admin, read or write, requires the
 `x-nntune-session-binding` header. The page gets it first from
 `GET /v1/me/likes/session`; the summary and both admin reads also return
 it as `session_binding`. A missing binding, or one from a session that was
@@ -118,6 +121,39 @@ including the automatic fulfilment sweep, and every plan write bumps the
 revision, so a stale tab gets `409 conflict` instead of undoing a newer
 change.
 
+### Service keys
+
+`POST /v1/track-requests` and `GET /v1/me/track-requests` also answer an
+`ntk_` key with the `requests:write` scope (ADR 0010). They run exactly as
+for a cookie member, as the key's own user: the request counts against that
+user's allowance and adds that user as a supporter of the target, even when
+someone else's request is already open. Asking again is the same
+`already_requested` no-op. A key needs no Origin or session binding, and the
+list's `session_binding` is `null`. Poll a request by its `kind` and `mbid`:
+`status` is `open`, `fulfilled` or `declined`, and `progress` is the member
+stage.
+
+Eligibility is the cookie rule, with one addition. A service account (a
+`service_accounts` row) may file whatever the owner gate or paid mode, with
+no monthly cap: its internal plan carries no request quota. Calls stay
+limited to 20 creates a minute, and the fulfilment queue's source budget
+bounds the work. A key on any other account follows the cookie rules, so
+under the owner gate it gets the 404. Search, release and retry stay
+cookie-only. Mint the key on the service account's session with
+`requests:write`; keys minted before this scope existed lack it.
+
+### Seed feeder route
+
+`POST /v1/internal/track-requests` takes `{"kind", "mbid"}` like the owner's
+request and files it as the configured owner in the same queue, so the same
+cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
+(a Worker secret of at least 32 characters, from the production Environment
+secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
+or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
+open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. Revoke or rotate it by
+setting the Environment secret to a new value and re-arming. Deleting it does not
+clear the Worker secret, because Wrangler keeps secrets across deploys.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`
@@ -144,8 +180,8 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
 
-Staging arms it only when the repository variable
-`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`: the deploy adds the
-var and both secrets from the protected `staging` environment, or fails.
+Production arms it only when the repository variable
+`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
+adds the var and both secrets from the `production` Environment, or fails.
 Switch-off: unset the variable and redeploy, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.

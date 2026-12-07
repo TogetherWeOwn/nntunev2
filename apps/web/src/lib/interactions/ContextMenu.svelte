@@ -193,8 +193,9 @@
 		const focusOutside = (event: FocusEvent) => {
 			if (event.target instanceof Node && !menu.contains(event.target)) close(false);
 		};
-		const scrollX = window.scrollX;
-		const scrollY = window.scrollY;
+		const scrolled = (node: Node) => node instanceof Element ? `${node.scrollLeft},${node.scrollTop}` : `${window.scrollX},${window.scrollY}`;
+		const opened = new Map<Node, string>([[document, scrolled(document)]]);
+		for (let node = invoker.parentElement; node; node = node.parentElement) opened.set(node, scrolled(node));
 		const scroll = (event: Event) => {
 			if (event.target instanceof Node && menu.contains(event.target)) {
 				if (event.target === menu && menu.scrollTop !== menuScrollTop) {
@@ -205,7 +206,7 @@
 			}
 			// A click can scroll its invoker before this listener mounts, with
 			// delivery deferred until the next frame. That is not a new scroll.
-			if (event.target === document && window.scrollX === scrollX && window.scrollY === scrollY) return;
+			if (event.target instanceof Node && opened.get(event.target) === scrolled(event.target)) return;
 			close();
 		};
 		// The root owns dismissal for the whole DOM-contained menu tree.

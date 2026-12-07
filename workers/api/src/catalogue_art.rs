@@ -243,10 +243,13 @@ where
         Err(error) => return refuse(error),
     };
     let policy = ctx.cfg.private_listening.as_ref();
-    match authorized_target(ctx.store, &user, policy, target, false).await {
-        Ok(true) => {}
-        Ok(false) => return refuse(handlers::not_found()),
-        Err(_) => return refuse(handlers::unavailable()),
+    // Album pages cover the whole catalogue, so group art is not member-scoped.
+    if target.kind != Kind::Group {
+        match authorized_target(ctx.store, &user, policy, target, false).await {
+            Ok(true) => {}
+            Ok(false) => return refuse(handlers::not_found()),
+            Err(_) => return refuse(handlers::unavailable()),
+        }
     }
     let mode = if credit { "&credit=1" } else { "" };
     let upstream = fetch(env, target, size, mode).await;

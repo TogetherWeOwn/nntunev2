@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const tracks = [
-	{ id: 'coral', title: `Coral ${'É'.repeat(60)}`, streamUrl: '/api/demo/audio?track=coral' },
+	{ id: 'coral', title: `Coral ${'É'.repeat(60)}`, streamUrl: libraryAudioUrl('coral') },
 	{ id: 'moss', title: 'Moss' },
 	{ id: 'fern', title: 'Fern' }
 ];
@@ -13,6 +14,7 @@ const queued = (page: Page) => page.getByTestId('queue-item');
 const order = (page: Page) => queued(page).evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id')));
 
 async function seed(page: Page, pauseRefresh?: Promise<void>): Promise<void> {
+	await mockLibraryAudio(page);
 	let requests = 0;
 	await page.route('**/api/library', async (route) => {
 		if (requests++ > 0) await pauseRefresh;
@@ -106,7 +108,8 @@ for (const view of ['Tracks', 'Albums', 'outside the panel'] as const) {
 		await keyboardOpen(page);
 		await home.click();
 		await expect(page).toHaveURL(/\/home$/);
-		await expect(panel(page)).toHaveCount(0);
+		// The open queue follows the member: the shell panel replaces Library's own.
+		await expect(panel(page).getByRole('heading', { name: 'Queue', exact: true })).toBeVisible();
 		await expect(next(page)).toHaveCount(0);
 	});
 }

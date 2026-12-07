@@ -11,7 +11,7 @@
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
-	import { currentTrack, shuffleUpcoming } from '#lib/player/queue.js';
+	import { shuffleUpcoming } from '#lib/player/queue.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 
 	// A loader can supply verified local cues for the current queue entry.
@@ -20,17 +20,16 @@
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
 	const { queue, media } = player;
-	const { absoluteSeek, playbackStatus, repeat, speed, sleepTimer } = media;
+	const { absoluteSeek, repeat, speed, sleepTimer } = media;
 	const speedState = speed.state;
-	const track = $derived(currentTrack($queue));
-	const streamUrl = $derived(player.streamFor(track));
-	const hasPlaybackControls = $derived(Boolean(track && (streamUrl || player.privateListening)));
+	const { track, streamUrl, canPlay } = $derived(player.selection);
 	const lossless = $derived(sourceIsFlac(streamUrl));
+	const paused = $derived(player.transportStatus === 'paused');
 	const artist = $derived(track ? displayArtist(track) : null);
 	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
 	$effect(() => {
-		if (!hasPlaybackControls || controls) return;
+		if (!canPlay || controls) return;
 		controlsUnavailable = false;
 		let active = true;
 		void import('#lib/player/appPlayerControls.js').then(
@@ -122,7 +121,7 @@
 	<header class="expanded-header">
 		{#if page.state.nowPlayingFromMini === true}
 			<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>
-				<Icon name="arrow-left" size={16} /> Back
+				<span class="back-arrow"><Icon name="arrow-left" size={16} /></span><span class="back-chevron"><Icon name="chevron-down" size={20} /></span> <span class="back-label">Back</span>
 			</button>
 		{:else}
 			<a class="nt-button nt-button--ghost route-button" href="/library">Your Library</a>
@@ -150,7 +149,7 @@
 	{#if track}
 		<PlaybackView {track}>
 			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
-				<figure class="artwork">
+				<figure class="artwork" class:paused>
 					<Artwork src={track.artworkUrl} />
 					{#if track.album || lossless}<figcaption><span>{track.album ?? ''}</span>{#if lossless}<FormatBadge label="LOSSLESS FLAC" />{/if}</figcaption>{/if}
 				</figure>
@@ -163,17 +162,14 @@
 								{#if artist}<strong>{artist}</strong>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
 							</p>
 						{/if}
-						{#if hasPlaybackControls && controls}
+						{#if canPlay && controls}
 							<div class="favorite"><controls.ExpandedTrackFavorite /></div>
 						{/if}
 					</div>
-					{#if hasPlaybackControls}
+					{#if canPlay}
 						<div class="expanded-controls" data-testid="expanded-controls">
 							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
-							<PlayerTransport playbackStatus={streamUrl ? $playbackStatus : 'paused'}
-								playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent} retryCurrent={media.retryCurrent}
-								previous={media.previousFromTransport} next={() => media.nextFromQueue('system')}
-								hasNext={$queue.currentIndex < $queue.tracks.length - 1} compact large>
+							<PlayerTransport compact large>
 								{#snippet before()}
 									<button class="nt-player-icon" type="button" aria-label="Shuffle upcoming" title="Shuffle upcoming"
 										disabled={$queue.tracks.length - $queue.currentIndex < 3}
@@ -206,6 +202,7 @@
 					{#key track.id}
 						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} />
 					{/key}
+					<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
 				</div>
 			</div>
 		</PlaybackView>
@@ -312,18 +309,47 @@
 		.artwork figcaption { display: none; }
 		.track-details { margin-block: 1.12rem 0; }
 	}
+	.queue-link, .back-chevron { display: none; }
+	@media (width < 50rem) {
+		.queue-link {
+			display: inline-flex;
+			align-items: center;
+			gap: .5rem;
+			min-block-size: 2.75rem;
+			margin-block-start: var(--nt-space-2);
+			padding-inline: .9rem;
+			border: 1px solid var(--nt-border);
+			border-radius: .62rem;
+			background: var(--nt-bg-raised);
+			color: var(--nt-fg);
+			font-weight: 700;
+			text-decoration: none;
+		}
+	}
 	@media (width <= 40rem) {
-		.expanded-header { min-block-size: 3.45rem; padding-inline: .55rem; }
-		.expanded-header h1 { font-size: .89rem; }
+		.expanded-header { min-block-size: 3.5rem; padding-inline: .25rem; }
+		.expanded-header h1 { font-size: .875rem; }
 		.route-button { min-block-size: 2.35rem; padding-inline: .5rem; }
+		.back-arrow { display: none; }
+		.back-chevron { display: contents; }
+		.back-label { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+		.expanded-header > button.route-button:first-child { inline-size: 3rem; justify-content: center; border: 0; background: transparent; }
 		.focus-actions { gap: .2rem; }
 		.fullscreen-control span { display: none; }
-		.artwork :global(img) { border-radius: .8rem; }
-		.track-heading h2 { font-size: 2.28rem; }
+		.media-view { padding-inline: var(--nt-space-4); }
+		.artwork { inline-size: 100%; max-inline-size: 26rem; transition: transform .3s cubic-bezier(.3, 0, 0, 1); }
+		.artwork.paused { transform: scale(.85); }
+		.artwork :global(img) { border-radius: .625rem; }
+		.track-details { display: flex; flex-direction: column; }
+		.expanded-controls { display: contents; }
+		.expanded-controls :global(.nt-player-seek) { order: 1; margin-block-start: var(--nt-space-3); }
+		.expanded-controls :global(.nt-player-transport) { order: 2; margin: .5rem 0 var(--nt-space-3); --nt-player-icon-size: 2.75rem; }
+		.expanded-controls :global(.nt-player-transport .play-pause) { --nt-player-icon-size: 4rem; }
+		.track-details > :global(details), .queue-link { order: 3; }
+		.playback-settings { order: 4; margin-block-start: var(--nt-space-3); }
 		.track-heading .nt-workbench-eyebrow { margin-block-end: .3rem; font-size: .62rem; }
-		.artist { margin-block-start: .26rem; font-size: .83rem; }
-		.expanded-controls { margin-block-start: .5rem; }
-		.expanded-controls :global(.nt-player-transport) { margin: .48rem 0 .66rem; }
+		.track-heading h2 { font-size: 1.25rem; font-weight: 700; letter-spacing: 0; }
+		.artist { margin-block-start: .26rem; font-size: .875rem; }
 		.playback-settings > :global(div:has(> select)), .playback-settings > section { padding: .32rem .45rem; }
 	}
 </style>

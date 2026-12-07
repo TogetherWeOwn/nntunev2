@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Apply one migration and record it in ``public.schema_migrations``.
 
-This is the migrator path for staging and production (docs/ops.md,
-"Staging migrations"). It refuses to apply a file whose bytes do not
+This is the migrator path for production (docs/ops.md, "Migrations"). It refuses to apply a file whose bytes do not
 match ``migrations/manifest.toml`` (current name+sha, or a
 ``renamed_from`` original when applying a pre-merge branch file), and
 runs the already-applied check, the migration and the tracking insert
@@ -45,7 +44,7 @@ import urllib.parse
 
 import migration_history
 
-# The tracking table's rows are deploy proof for the staging gate, so
+# The tracking table's rows are deploy proof for the production schema gate, so
 # its write privileges are pinned here. The dated backfill generator
 # freezes its historical DDL separately. No role other than
 # the table owner (the migrator role that creates it) may hold a write
@@ -54,7 +53,7 @@ import migration_history
 # tracking row, and it never appears in ``relacl``) — whatever the
 # database's default privileges granted at CREATE time. The revoke
 # pass runs on every DDL execution, so a later stray GRANT is removed
-# by the next apply; the staging gate also fails closed while such a
+# by the next apply; the schema gate also fails closed while such a
 # grant exists. Read privileges are untouched. Qualify runner-owned
 # routines, catalogs, types and operators: migrations deliberately put public first.
 DDL = """CREATE TABLE IF NOT EXISTS public.schema_migrations (
@@ -505,7 +504,7 @@ def connection_env(database_url):
     if set(query) - {"sslmode", "sslrootcert"} or len(query.get("sslmode", [])) > 1:
         raise ApplyError("DATABASE_URL carries unsupported connection options")
     # libpq's `sslrootcert=system` is honoured by pinning the system CA
-    # bundle, exactly as the staging gate does; any other root cert is
+    # bundle, exactly as the schema gate does; any other root cert is
     # an arbitrary trust anchor and refuses.
     if query.get("sslrootcert", ["system"]) != ["system"]:
         raise ApplyError("DATABASE_URL sslrootcert must be system when present")

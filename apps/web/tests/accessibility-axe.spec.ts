@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 
@@ -55,6 +56,7 @@ async function mockApi(page: Page, route: string) {
 	await page.route('**/api/library', (r) =>
 		r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(library) })
 	);
+	if (route === '/search') await installCatalogueMocks(page);
 }
 
 async function expectNoSeriousOrCriticalViolations(page: Page, route: string) {
@@ -86,7 +88,7 @@ async function visit(page: Page, route: string) {
 	await mockApi(page, route);
 	// Search renders results only for an applied query; drive the populated
 	// state through the URL the top-bar search and the page share (?q=).
-	const url = route === '/search' ? '/search?q=mango' : route;
+	const url = route === '/search' ? '/search?q=Fjord' : route;
 	if (route === '/library/liked') {
 		// Liked projects stored favorites onto the library rows; seed a
 		// fixed auth context so the remove controls render populated.
@@ -162,14 +164,18 @@ invitedLibraryTest.describe('Library player', () => {
 			await expect(audio).toHaveJSProperty('paused', true);
 			await expect(play).toBeVisible();
 			const seek = player.getByRole('slider', { name: 'Seek', exact: true });
-			await expect(seek).toBeVisible();
-			await expect(seek).toBeEnabled();
+			// The phone mini player shows a progress line; seek and volume live in the full player there.
+			if (viewport.width >= 800) {
+				await expect(seek).toBeVisible();
+				await expect(seek).toBeEnabled();
+			}
 			await expect(player.getByRole('button', { name: 'Restart current track', exact: true })).toBeVisible();
 			await expect(player.getByRole('button', { name: 'Back 10 seconds', exact: true })).toBeVisible();
 			await expect(player.getByRole('button', { name: 'Forward 10 seconds', exact: true })).toBeVisible();
-			if (viewport.width < 800) await player.getByRole('button', { name: 'Volume and mute' }).click();
-			await expect(player.getByRole('slider', { name: /^Volume \d+%$/ })).toBeVisible();
-			await expect(player.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
+			if (viewport.width >= 800) {
+				await expect(player.getByRole('slider', { name: /^Volume \d+%$/ })).toBeVisible();
+				await expect(player.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
+			}
 			await expect(page.getByRole('combobox', { name: 'Playback speed', exact: true })).toBeVisible();
 			const timer = page.getByRole('region', { name: 'Sleep timer', exact: true });
 			await expect(timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)', exact: true })).toBeVisible();

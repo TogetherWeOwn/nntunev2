@@ -22,7 +22,7 @@ Fail-closed by construction:
   is a table row AND a nonzero exit -- never a warning-only row;
 * CI runs ``--measure`` steps inside the ``worker-release-builds`` legs that
   already build each module (no ``continue-on-error``; that job is a
-  required member of ``ci-ok``), so a red, cancelled, or skipped budget
+  needed job of the required ``Check``), so a red, cancelled, or skipped budget
   step fails the build.
 
 Usage:

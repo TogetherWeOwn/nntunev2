@@ -1,18 +1,20 @@
 # Integrated staging Tail alert runtime
 
 `runtime.mjs` connects the real projector, error-window reducer and verdict
-renderer through a Tail handler and the `ErrorRateAlerts` Durable Object.
-The [staging deploy lane](../../.github/workflows/deploy-alerts-staging.yml) derives
-a temporary config from [`wrangler.toml.example`](wrangler.toml.example), which
-remains an inactive local-only example. A qualifying push to `main` deploys only
-`nntune-alerts-staging` when existing CI credentials are configured. This does not
-attach Tail or provision the webhook secret; an existing `OPS_ALERT_WEBHOOK_URL`
-is preserved and accepted only as a `secret_text` binding. Consumer logs/traces,
-workers.dev and preview URLs stay off; no routes or cron are configured.
-**Neither source nor a merged lane is proof of deployed or delivering monitoring.**
-Check the actual deploy and verify results, not a skipped credential gate.
-Existing producer deploy settings are unchanged. Health-red helpers below remain
-unconnected; this runtime is not a health probe, synthetic or auto-rollback.
+renderer through a Tail handler and the `ErrorRateAlerts` Durable Object,
+deriving a temporary config from
+[`wrangler.toml.example`](wrangler.toml.example), which remains an inactive
+local-only example. Its deploy lane (`deploy-alerts-staging.yml`) and the
+`nntune-api-staging` producer it watches (`PRODUCER_SCRIPT_NAME` below) were
+both retired with the staging environment (owner decision, 2026-12-07); this
+runtime currently has no deploy lane and no live producer. Production 5xx
+alerting is the separate, manually dispatched
+[`production-worker-5xx-alert.yml`](../../.github/workflows/production-worker-5xx-alert.yml)
+and `.github/scripts/worker_5xx_alerts.py`, not this Tail runtime. Reconcile
+this Worker's role (repoint it at a production producer, or retire it) before
+relying on anything below.
+Health-red helpers below remain unconnected; this runtime is not a health
+probe, synthetic or auto-rollback.
 
 ## Runtime contract
 

@@ -178,7 +178,12 @@ least-privilege credential.
   `scrobble`, plus `getMusicDirectory`/`getAlbumList2`/`getIndexes` and any
   directory/list/index call where it lists catalog rows — resolves ids only
   through the caller's own `library_tracks` memberships. A non-member id
-  returns 404 (native) or Subsonic error 70; search returns only member rows.
+  returns Subsonic error 70 or a native 404. By owner decision (2026-12-07)
+  `/v1/search`, `GET /v1/releases/{mbid}` and `GET /v1/tracks/{recording_mbid}`
+  instead read the whole MusicBrainz mirror for any member or service key and
+  flag each recording `available` (true only when the caller's ledger or
+  private publication holds it); ids the mirror lacks stay 404. Lists,
+  playback, streaming and writes stay member-scoped.
   Public playlists (`is_public=TRUE`) are metadata-only for non-owners: name
   and entry count only, never embedded track rows, catalog ids, tags,
   `coverart:` ids, or legacy `items` (ADR 0002 §6 narrows the merged

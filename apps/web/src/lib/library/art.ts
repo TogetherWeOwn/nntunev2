@@ -1,10 +1,11 @@
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
-export function catalogueArt(kind: 'release' | 'artist', id: unknown, value: unknown): string | null {
+export function catalogueArt(kind: 'release' | 'release-group' | 'artist', id: unknown, value: unknown): string | null {
 	if (typeof id !== 'string' || !MBID.test(id)) return null;
-	const path = kind === 'release' ? `/v1/releases/${id}/art` : `/v1/artists/${id}/image`;
+	const path = kind === 'artist' ? `/v1/artists/${id}/image` : `/v1/${kind === 'release' ? 'releases' : 'release-groups'}/${id}/art`;
 	if (path === value) return path;
-	if (typeof value !== 'string' || !URL.canParse(value)) return null;
+	// The CDN only serves release and artist art.
+	if (kind === 'release-group' || typeof value !== 'string' || !URL.canParse(value)) return null;
 	const url = new URL(value);
 	const trusted = ['https://art.nntune.com', 'https://stream.nntune.com', 'https://stream-staging.nntune.com']
 		.includes(url.origin);

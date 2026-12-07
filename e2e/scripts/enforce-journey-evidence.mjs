@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Journey evidence gate for the staging E2E workflow (`.github/workflows/e2e-staging.yml`).
+ * Journey evidence gate for this Playwright journey, run after the full
+ * journey by whoever deploys and verifies a target (production or a preview).
  *
  * A Playwright run that skips every journey still exits 0, so "staging passed"
  * would mean nothing. This gate parses the junit evidence the run produced and

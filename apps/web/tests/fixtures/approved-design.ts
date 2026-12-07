@@ -51,6 +51,7 @@ const rows = catalogue.map(([id, title, artist, duration, year], index) => {
 
 export async function installApprovedDesignFixture(page: Page): Promise<void> {
 	await page.addInitScript((trackId) => {
+		if (matchMedia('(prefers-color-scheme: light)').matches) localStorage.setItem('nntune:appearance:v1', 'system');
 		const context = 'approved-design-fixture';
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
 		localStorage.setItem(`nntune.library.favorites.v1.${context}`, JSON.stringify([trackId, 'bloom']));

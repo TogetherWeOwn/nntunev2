@@ -376,3 +376,13 @@ sha256 = "97eb8c7ad6e2695a4423e66dbf660c3bb2374ce8174f4b538b48661164af86dc"
 file = "0074_lrclib_lyrics.sql"
 target = "app"
 sha256 = "2417b128eb11d6f393dde815b93d982a27d713fc9c87ba8cc0630b766dac24eb"
+
+[[migration]]
+file = "0075_request_quota_unlimited.sql"
+target = "app"
+sha256 = "55f1ed13c47ee976c4ddfb450f9e815ce6bb5302c6ce04984a614265d38dc6c8"
+
+[[migration]]
+file = "0076_production_playback_lock_execute.sql"
+target = "app"
+sha256 = "5af4ce0f91878c6de19fedf9126ac72f612d608eb2961fcfe28bd5e4011dff68"

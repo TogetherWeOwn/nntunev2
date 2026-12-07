@@ -3,8 +3,8 @@
 ## First checkout
 
 Set up for focused development, push a PR branch for GitHub Actions
-verification, then read the runbooks before touching staging. Full suites
-and CI gates do not run locally.
+verification, then read the runbooks before touching production. Full
+suites and CI gates do not run locally.
 
 Prerequisites:
 
@@ -64,19 +64,14 @@ python3 .github/scripts/public_text_lint.py
 Record the reviewed head SHA and the exact-head Actions run and job links as
 CI evidence, not local transcripts.
 
-## Staging and production
+## Production
 
-Pushing to `main` runs [`deploy.yml`](../../.github/workflows/deploy.yml):
-`staging-web` deploys `apps/web`, the `staging-api`, `staging-mb`,
-`staging-ingest` (and opt-in `staging-stream`) lanes deploy the Workers, and
-`post-deploy-e2e` runs the full Playwright journey after the web and API
-deploys succeed. Pull requests get no preview deploy. A green `staging-api`
-job can be an unconfigured skip, so lane success alone is not API acceptance;
-see the [per-Worker evidence contract](../ops.md#future-worker-deploy-lanes-required-rollback-evidence).
-
-Production deploys, migrations, secret or grant changes and flag changes are
-separate release tasks run through the protected `deploy-production` and
-`production-*` workflows, after the same build ran on staging. The
-[staging promotion checklist](../ops.md#staging-promotion-checklist) and
-[post-cutover releases](../ops.md#post-cutover-releases) give the order.
+There is no staging deploy. Every merge to `main` runs
+[`deploy-production.yml`](../../.github/workflows/deploy-production.yml)
+and deploys production directly — migrations, MusicBrainz, Stream, the API
+and the web Worker, with no gate and no board approval. A PR labeled
+`preview:site` gets a disposable workers.dev site instead, rebuilt on every
+push while the label is on; that is where a change runs before merge. See
+[Production deploys](../ops.md#production-deploys) for the full job and
+[PR previews](../ops.md#pr-previews) for the preview mechanism.
 Version tags are covered in [03_release.md](./03_release.md).

@@ -4,7 +4,7 @@
 Net API mappings are coverage checks, not historical events. Chronological
 per-parent Git edges prove source lineage; only genuine byte-identical
 renamed_from aliases remain positive applied identities. Source history is
-never staging proof. See docs/ops.md, "Staging migrations".
+never applied proof. See docs/ops.md, "Migrations".
 """
 import argparse
 import json

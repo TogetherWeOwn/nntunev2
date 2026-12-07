@@ -51,7 +51,7 @@ makes drift fail CI.
 
 ## CI
 
-The `config-parity` job (part of the required `ci-ok` gate) runs the parity
+The `migrations-gate` CI job runs the parity
 check on the shipped schema and environment files, the script's self-tests,
 and the duplicate-member, empty-schema-keys, diagnostic-truncation and
 environment-IO tests. It fails on a missing required key, a type
@@ -78,10 +78,9 @@ passes on identical fixtures or fixtures that differ in values only.
   (getters), `:238-251` (key-names-only errors); cross-checks `:558-638`
   and `:664-750`. `env_var`-exactly-when-overridable per
   `config_parity_check.py:144-148` and `lib.rs:43-44`.
-- CI: `.github/workflows/ci.yml:564-576` (six run steps); `ci-ok` is
-  required (`:3`) with `config-parity` in needs (`:1265`); `cargo test
-  --workspace` in `rust-test` (`:47-51`) covers `crates/nntune-config`
-  (workspace member per `Cargo.toml:2`).
+- CI: the config-parity steps of the `migrations-gate` job in
+  `.github/workflows/ci.yml`; `cargo test --workspace` in `rust-test` covers
+  `crates/nntune-config` (workspace member per `Cargo.toml:2`).
 - Indexer redirect example: `workers/api/src/vault.rs:51-52`
   (`INDEXER_ALLOW_REDIRECTS = false`),
   `docs/security/threat-model.md:61` (F-INGEST-01 requires redirects to be

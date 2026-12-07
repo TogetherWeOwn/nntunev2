@@ -12,9 +12,9 @@ import {
 
 // Same-build assertion for exact-head staging evidence (row 7 remainder):
 // the deployed build identity (`GET /api/build`, baked at build time from
-// the promotion commit) must equal the promotion SHA from the
-// push-triggered deploy run (`EXPECTED_BUILD_SHA` via deploy.yml
-// `expected_sha` from `github.sha`) — never a local source checkout.
+// the promotion commit) must equal the promotion SHA the caller expects
+// (`EXPECTED_BUILD_SHA`, set by whoever runs this journey against a
+// deployed target) — never a local source checkout.
 //
 // This file holds the OPENING read plus the offline verdict pins. A single
 // point-in-time read cannot bind a ~30 min journey: a deploy outside the

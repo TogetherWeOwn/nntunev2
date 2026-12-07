@@ -3,6 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 	import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { createQueueShare } from '#lib/player/queueShare.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
@@ -10,9 +11,9 @@
 	import { createFavoritesExport } from './favoritesExport.js';
 	import { projectInteractionIds, survivingInteractionIds } from './interactionSelection.js';
 	import { selectedRowRecoveryIds } from './selectedRowRecovery.js';
-	import TrackRows from './TrackRows.svelte';
 	import { memberAlbums } from '#lib/library/member-albums.js';
 	import Icon from '#lib/design/Icon.svelte';
+	import CreatePlaylistDialog, { openCreatePlaylist } from '#lib/library/CreatePlaylistDialog.svelte';
 	import type { CollectionFilter } from '#lib/library/collections.js';
 	import {
 		browserStorage,
@@ -40,7 +41,6 @@
 	} from '#lib/library/recent-finds.js';
 	import { moveFavoriteId, type FavoriteMoveDirection } from '#lib/library/favorites-order.js';
 	import { createLibraryRefresher, type LibraryRefreshUpdate } from '#lib/library/refresh.js';
-	import { createLibraryTrackLikes } from '#lib/library/library-track-likes.svelte.js';
 	import { SNOOZE_DAYS } from '#lib/library/taste.js';
 	import {
 		displayArtist,
@@ -75,7 +75,6 @@
 	import type ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
-	import QueueExport from '#lib/player/QueueExport.svelte';
 	import {
 		addTrack,
 		clearUpcoming,
@@ -106,7 +105,13 @@
 	let libraryTypeGroup: HTMLDivElement | undefined = $state();
 	let collectionReceipt = $state<LibraryRefreshUpdate['runIfCurrent']>();
 	let collectionAccount = $state.raw<LibraryRefreshUpdate['accountSession']>();
-	let accountTrackLikes = $state.raw<ReturnType<typeof createLibraryTrackLikes>>();
+	type TrackLikesModule = typeof import('#lib/library/library-track-likes.svelte.js');
+	let accountTrackLikes = $state.raw<ReturnType<TrackLikesModule['createLibraryTrackLikes']>>();
+	let trackLikesModule: TrackLikesModule | undefined;
+	let trackLikesLoading: Promise<void> | undefined;
+	// Likes are fetched after the listing, so their code loads after first paint.
+	const loadTrackLikes = () => (trackLikesLoading ??= import('#lib/library/library-track-likes.svelte.js')
+		.then((module) => { trackLikesModule = module; }));
 	const likeControls = (id: string) => accountTrackLikes?.controls(id);
 	const showRecovery = $derived(showingTracks || !collectionReceipt);
 
@@ -217,6 +222,17 @@
 				: selectSelectedItems(orderedItems, selectedIds)
 	);
 	const visibleItems = $derived(filterLibraryItems(displayedItems, findQuery, findScope));
+	let loadedTrackRows = $state.raw<typeof TrackRowsComponent>();
+	let trackListFailed = $state(false);
+	$effect(() => {
+		if (!showingTracks || !visibleItems.length || loadedTrackRows) return;
+		trackListFailed = false;
+		let current = true;
+		void import('./TrackRows.svelte').then(({ default: rows }) => {
+			if (current) loadedTrackRows = rows;
+		}, () => { if (current) trackListFailed = true; });
+		return () => { current = false; };
+	});
 	// Visit-local presentation only; SSR and each account start with the flat list.
 	let groupByArtist = $state(false);
 	const artistGroups = $derived(groupByArtist ? groupLibraryItems(visibleItems) : []);
@@ -442,11 +458,17 @@
 			const revoked = authBoundary && !state.verificationSuspended;
 			if (sessionBinding && runIfCurrent) {
 				// The menu snapshots checked preferences; retire it with the verified controls.
-				accountTrackLikes ??= createLibraryTrackLikes(() => { trackMenu = null; });
-				void accountTrackLikes.publish(receipt, state.items);
+				const publish = () => {
+					accountTrackLikes ??= trackLikesModule?.createLibraryTrackLikes(() => { trackMenu = null; });
+					void accountTrackLikes?.publish(receipt, state.items);
+				};
+				if (trackLikesModule) publish();
+				else void loadTrackLikes().then(publish, () => {});
 			} else if (revoked) accountTrackLikes?.clear();
-			else if (state.loading) accountTrackLikes?.beginRefresh();
-			else accountTrackLikes?.retire();
+			else if (state.loading) {
+				accountTrackLikes?.beginRefresh();
+				void loadTrackLikes().catch(() => {});
+			} else accountTrackLikes?.retire();
 			// Refreshed/auth-boundary snapshots invalidate captured intents.
 			trackMenu = null;
 			endTrackDrag();
@@ -675,6 +697,7 @@
 			artist: displayArtist(item) ?? '',
 			...(album ? { album } : {}),
 			...(artworkUrl ? { artworkUrl } : {}),
+			...(typeof item.duration_ms === 'number' && item.duration_ms > 0 ? { durationMs: item.duration_ms } : {}),
 			streamUrl: ''
 		};
 	}
@@ -1766,6 +1789,13 @@
 	});
 </script>
 
+<script module lang="ts">
+	import type TrackRowsComponent from './TrackRows.svelte';
+
+	// Keep rows available to server renders that already have a listing.
+	const serverTrackRows = import.meta.env.SSR ? (await import('./TrackRows.svelte')).default : undefined;
+</script>
+
 <svelte:head>
 	<title>{tabTitle}</title>
 	<meta name="description" content="Your NNTune library, available even when the API is down." />
@@ -1783,14 +1813,17 @@
 			</button>
 		</header>
 	{:else}<h1>Library</h1>{/if}
-	{#if player.privateListening}
-		<button class="nt-button nt-button--ghost" type="button" aria-pressed={player.privateListening.enabled}
-			aria-disabled={player.privateListening.pending}
-			onclick={() => { if (!player.privateListening?.pending) void player.setPrivateListening(!player.privateListening?.enabled); }}>Private listening</button>
-		<p aria-live="polite">{player.privateListening.feedback}</p>
+	<div class="new-playlist"><button class="nt-button nt-button--ghost" type="button" onclick={openCreatePlaylist}><Icon name="plus" size={18} /> Create playlist</button></div>
+	<CreatePlaylistDialog />
+	{#if PUBLIC_BROWSER_PLAYBACK}
+		<div class="private-listening">
+			<button class="nt-button nt-button--ghost" class:unavailable={!player.privateListening}
+				type="button" disabled={!player.privateListening} aria-pressed={player.privateListening?.enabled}
+				aria-disabled={player.privateListening?.pending}
+				onclick={() => { if (player.privateListening && !player.privateListening.pending) void player.setPrivateListening(!player.privateListening.enabled); }}>Private listening</button>
+			<p aria-live="polite" class:nt-visually-hidden={!player.privateListening?.feedback}>{player.privateListening?.feedback ?? ''}</p>
+		</div>
 	{/if}
-	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
-
 	{#if !memberAlbumView}<div class="nt-library-toolbar">
 		<div class="nt-library-density">
 			<label for="library-density">Density</label>
@@ -2268,7 +2301,9 @@
 			{:else}
 			<!-- svelte-ignore a11y_no_static_element_interactions: list-scoped shortcuts preserve all native controls and do not add a tab stop. -->
 			<div data-testid="library-list" bind:this={libraryList} onkeydown={libraryListKey}>
-				{#if groupByArtist}
+				{#if trackListFailed && visibleItems.length}
+					<p role="alert">Could not load the track list. Reload to try again.</p>
+				{:else if groupByArtist}
 					{#each artistGroups as group (group.key)}
 						<div class="nt-artist-group">
 							<h2>{group.label}</h2>
@@ -2291,7 +2326,7 @@
 			{#if current || offset === Number(queue.currentIndex >= 0)}<p class="nt-workbench-eyebrow">{current ? 'Now playing' : 'Up next'}</p>{/if}
 			<button class="queue-preview" class:current aria-current={current ? 'true' : undefined}
 				type="button" onclick={() => void playQueuedTrack(track.id)}>
-				<Artwork src={track.artworkUrl ?? libraryArt(items.find(({ id }) => id === track.id) ?? {}, 250)} />
+				<Artwork class="nt-queue-preview-art" src={track.artworkUrl ?? libraryArt(items.find(({ id }) => id === track.id) ?? {}, 250)} />
 				<span class="nt-cover-card-text"><strong>{displayTitle(track)}</strong><small>{track.artist}</small></span>
 			</button>
 		{:else}<p>Queue is empty</p>{/each}
@@ -2366,7 +2401,13 @@
 			<p data-testid="queue-confirm-feedback" aria-live={!loading ? 'polite' : undefined}></p>
 		{/if}
 		{@render queueShareFeedback()}
-		{#if showQueue}<QueueExport {queue} authGeneration={queueExportAuthGeneration} {loading} />{/if}
+		{#if showQueue}
+			{#await import('#lib/player/QueueExport.svelte') then { default: QueueExport }}
+				<QueueExport {queue} authGeneration={queueExportAuthGeneration} {loading} />
+			{:catch}
+				<p role="alert">Could not load queue export.</p>
+			{/await}
+		{/if}
 	</LibraryQueueHost>
 
 	{#if (!loading && !loadError) || items.length > 0}
@@ -2380,6 +2421,7 @@
 			{staleAt || (!showingTracks && libraryUnavailable) ? 'Retry' : 'Refresh'}
 		</button>
 	{/if}
+	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
 
 	{#if initialListingSettled}
 		<!-- The listing grows above Usage on first load. Mount Usage at its
@@ -2418,18 +2460,23 @@
 {/if}
 
 {#snippet trackRows(tracks: LibraryItem[])}
-	<TrackRows
-		{tracks} {queuedIds} {selectedIds} {favoriteIds} {likeControls}
-		onrowclick={libraryRowClick}
-		onselectionclick={libraryCheckboxClick}
-		onselectionchange={libraryCheckboxChange}
-		ontrackdragstart={startLibraryTrackDrag}
-		ontrackdragend={() => { draggedLibraryItem = null; }}
-		ontrackplay={(track) => selectTrack(track.id, track)}
-		ontrackmenu={openTrackMenu}
-		oncopylink={(track) => void copyTrackLink(track.id, track)}
-		ontogglefavorite={toggleFavorite}
-	/>
+	{@const TrackRows = loadedTrackRows ?? serverTrackRows}
+	{#if TrackRows}
+		<TrackRows
+			{tracks} {queuedIds} {selectedIds} {favoriteIds} {likeControls}
+			onrowclick={libraryRowClick}
+			onselectionclick={libraryCheckboxClick}
+			onselectionchange={libraryCheckboxChange}
+			ontrackdragstart={startLibraryTrackDrag}
+			ontrackdragend={() => { draggedLibraryItem = null; }}
+			ontrackplay={(track) => selectTrack(track.id, track)}
+			ontrackmenu={openTrackMenu}
+			oncopylink={(track) => void copyTrackLink(track.id, track)}
+			ontogglefavorite={toggleFavorite}
+		/>
+	{:else if tracks.length}
+		<div class="nt-track-list-placeholder" aria-hidden="true" style:--nt-track-count={tracks.length}></div>
+	{/if}
 {/snippet}
 
 <style>
@@ -2438,10 +2485,13 @@
 	.queue-preview { display: flex; align-items: center; gap: .52rem; inline-size: 100%; padding: .42rem; border: 1px solid transparent; border-radius: .51rem; background: transparent; color: var(--nt-fg); text-align: start; cursor: pointer; }
 	.queue-preview.current { background: var(--nt-accent-tint); border-color: color-mix(in srgb, var(--nt-accent) 25%, var(--nt-border)); }
 	.queue-preview:hover { background: var(--nt-surface-hover); }
-	.queue-preview :global(img) { inline-size: 2rem; aspect-ratio: 1; border-radius: .35rem; }
+	.queue-preview :global(.nt-queue-preview-art) { flex: 0 0 2rem; inline-size: 2rem; block-size: 2rem; object-fit: cover; border-radius: .35rem; }
 	.queue-preview .nt-cover-card-text { min-inline-size: 0; padding: 0; }
 	.library-page { inline-size: 100%; }
 	.library-page h1:not(.nt-workbench-title) { font-size: clamp(1.8rem, 1.4rem + 2vi, 2.9rem); margin-block: var(--nt-space-4); }
+	.private-listening button { display: block; }
+	.private-listening .unavailable { visibility: hidden; }
+	.new-playlist { margin-block-end: .85rem; }
 	.album-page-heading { display: flex; justify-content: space-between; align-items: end; gap: .75rem; margin-block-end: 1.25rem; }
 	.album-page-heading p { margin: .42rem 0 0; color: var(--nt-fg-muted); font-size: .88rem; }
 	.queue-toggle {
@@ -2497,6 +2547,15 @@
 	}
 	main, :global(.nt-library-queue) {
 		--nt-library-row-padding: 0.25rem;
+	}
+	.library-page { --nt-library-track-content-height: 3rem; }
+	.nt-track-list-placeholder {
+		--nt-track-row-height: calc(var(--nt-library-track-content-height) + 2 * var(--nt-library-row-padding));
+		margin-block: 1em;
+		min-block-size: calc(var(--nt-track-row-height) * var(--nt-track-count));
+		background: repeating-linear-gradient(to bottom, transparent 0 .4rem,
+			var(--nt-bg-raised) .4rem calc(var(--nt-track-row-height) - .4rem),
+			transparent calc(var(--nt-track-row-height) - .4rem) var(--nt-track-row-height));
 	}
 	main[data-density='compact'], :global(.nt-library-queue[data-density='compact']) {
 		--nt-library-row-padding: 0;

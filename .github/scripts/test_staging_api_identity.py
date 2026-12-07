@@ -3,15 +3,10 @@
 import importlib.util
 import io
 import json
-import re
-import os
-import subprocess
-import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from textwrap import dedent
 from unittest.mock import MagicMock, patch
 
 spec = importlib.util.spec_from_file_location("identity", Path(__file__).with_name("staging_api_identity.py"))
@@ -166,115 +161,6 @@ class IdentityTests(unittest.TestCase):
             conn.request.assert_called_once_with("GET", "/mock", headers={
                 "Authorization": "Bearer synthetic-token", "Cache-Control": "no-cache, no-store",
             })
-
-    def test_worker_deploy_pairs_the_disarmed_runner_with_the_protected_bearer(self):
-        root = Path(__file__).resolve().parents[2]
-        workflow = (root / ".github/workflows/deploy.yml").read_text()
-        job = workflow.split("\n  staging-api:\n", 1)[1].split("\n  staging-mb:\n", 1)[0]
-
-        def step(name):
-            return job.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
-
-        def run_script(section):
-            body = section.split("        run: |\n", 1)[1]
-            return dedent(re.split(r"\n(?= {0,9}\S)", body, maxsplit=1)[0])
-
-        prepare = step("Prepare the disarmed trial runner secret")
-        deploy = step("Deploy api to staging")
-        remove = step("Remove the disarmed trial runner input")
-        probe = step("Verify disarmed private trial database identities")
-        mode = 'contains(fromJSON(\'["upload","all","app"]\'), inputs.private_trial_identity_mode)'
-        self.assertIn(mode, prepare)
-        self.assertIn(mode, deploy)
-        self.assertIn("steps.trial-identity-secret.outcome == 'success'", deploy)
-        self.assertIn("--secrets-file {0}/trial-identity-runner.json", deploy)
-        self.assertIn(mode, remove)
-        self.assertIn("always()", remove)
-        for step in (prepare, probe):
-            self.assertIn("PRIVATE_TRIAL_IDENTITY_TOKEN: ${{ secrets.PRIVATE_TRIAL_IDENTITY_TOKEN }}", step)
-        self.assertLess(job.index("- name: Prepare the disarmed trial runner secret"), job.index("- name: Deploy api to staging"))
-        self.assertLess(job.index("- name: Deploy api to staging"), job.index("- name: Remove the disarmed trial runner input"))
-        self.assertLess(job.index("- name: Remove the disarmed trial runner input"), job.index("- name: Verify disarmed private trial database identities"))
-
-        with TemporaryDirectory() as tmp:
-            target = Path(tmp) / "trial-identity-runner.json"
-            token = "A" * 43
-            env = {"PATH": os.defpath, "RUNNER_TEMP": tmp, "PRIVATE_TRIAL_IDENTITY_TOKEN": token}
-            started = int(time.time())
-            result = subprocess.run(["bash", "-c", run_script(prepare)], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
-            payload = json.loads(target.read_text())
-            self.assertEqual(set(payload), {"PRIVATE_TRIAL_IDENTITY_RUNNER"})
-            version, issued, expires, bearer = payload["PRIVATE_TRIAL_IDENTITY_RUNNER"].split(":")
-            self.assertEqual((version, bearer), ("v1", token))
-            self.assertLessEqual(started - 60, int(issued))
-            self.assertLessEqual(int(issued), int(time.time()) - 60)
-            self.assertEqual(int(expires) - int(issued), 960)
-            subprocess.run(["bash", "-c", run_script(remove)], cwd=root, env=env, check=True, timeout=5)
-            self.assertFalse(target.exists())
-            refused = subprocess.run(["bash", "-c", run_script(prepare)], cwd=root,
-                                     env=env | {"PRIVATE_TRIAL_IDENTITY_TOKEN": "invalid-fixture"},
-                                     capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertNotIn("invalid-fixture", refused.stdout + refused.stderr)
-            self.assertFalse(target.exists())
-
-    def test_workflow_keeps_deploy_marker_separate_from_identity(self):
-        wiring = (Path(__file__).parents[1] / "workflows/deploy.yml").read_text()
-        deploy, report = wiring.split("- name: Deploy api to staging\n", 1)[1].split("- name: Record API deployment outcome\n", 1)
-        hook = " ".join(dedent(deploy.split("postCommands: >-\n", 1)[1].split("\n      #", 1)[0]).splitlines())
-        self.assertIn("STAGING_SHA: ${{ needs.gate.outputs.staging_sha }}", deploy)
-        # A YAML block ends at the next less-indented line, not a blank line.
-        block = report.split("        run: |\n", 1)[1]
-        script = dedent(re.split(r"\n(?= {0,9}\S)", block, maxsplit=1)[0])
-        matched = json.dumps(MATCHED)
-        missing = {"identity": "unavailable", "reason": "no-completed-probe-receipt"}
-        denied = {"identity": "unavailable", "reason": "version-auth-denied"}
-        for status, rc, payload, expected in (
-            ("success", 0, matched, MATCHED),
-            ("success", 1, json.dumps(denied), denied),
-            ("success", 124, matched, missing),
-            ("success", 0, "synthetic unparseable output", missing),
-            ("success", 0, '"synthetic non-object output"', missing),
-            ("success", 0, f"{matched}\n{matched}", missing),
-            ("success", 0, '{"identity":"matched"}', missing),
-            ("success", 0, json.dumps(MATCHED | {"deployment_id": "not-an-id"}), missing),
-            ("success", 0, json.dumps(MATCHED | {"build_sha": "e" * 40}), missing),
-            ("success", 0, json.dumps(MATCHED | {"lease": "present"}), missing),
-            ("success", 0, json.dumps(MATCHED | {"unexpected": "synthetic private field"}), missing),
-            ("success", 0, matched.replace('"version_id":', '"version_id":null,"version_id":'), missing),
-            ("success", 1, json.dumps(denied | {"reason": "synthetic-private-detail"}), missing),
-            ("success", 1, json.dumps(denied | {"unexpected": "synthetic private field"}), missing),
-            ("success", 0, matched + " " * 512, missing),
-            ("failure", 0, matched, missing),
-            ("skipped", 0, matched, missing),
-            ("cancelled", 0, matched, missing),
-        ):
-            with self.subTest(status=status, rc=rc, payload=payload), TemporaryDirectory() as temp:
-                output, summary, probe = (Path(temp, name) for name in ("output", "summary", "python3"))
-                probe.write_text(f"#!/bin/sh\n[ \"$*\" = '-I ../../.github/scripts/staging_api_identity.py' ] || exit 2\n"
-                                 f"[ \"$GITHUB_SHA\" = '{SHA}' ] || exit 2\n"
-                                 f"printf '%s\\n' '{payload}'\nexit {rc}\n")
-                probe.chmod(0o700)
-                env = {"PATH": f"{temp}:{identity.os.defpath}", "RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),
-                       "GITHUB_STEP_SUMMARY": str(summary), "CONFIGURED": "true", "HYPERDRIVE_OUTCOME": "success",
-                       "SCHEMA_OUTCOME": "success", "JOB_STATUS": "success" if status == "skipped" else status,
-                       "DEPLOY_OUTCOME": status, "SOURCE_SHA": SHA, "STAGING_SHA": SHA}
-                hook_result = subprocess.run(["bash", "-c", hook], check=True, env=env, capture_output=True, text=True)
-                self.assertEqual(hook_result.stdout, "")
-                report_result = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
-                                               env=env | {"PATH": identity.os.defpath})
-                deployed = status == "success"
-                outcome = {"success": "deployed", "cancelled": "cancelled"}.get(status, "failed")
-                receipt = summary.read_text().split("\n### staging-api provider identity\n", 1)[1].strip()
-                self.assertEqual(report_result.stdout.splitlines(), [f"staging-api provider identity: {receipt}"])
-                self.assertEqual(json.loads(receipt), expected)
-                outputs = f"deployed={str(deployed).lower()}\noutcome={outcome}\nsource_sha={SHA if deployed else ''}\n"
-                if deployed and expected == MATCHED:
-                    outputs += f"identity_pin={receipt}\n"
-                self.assertEqual(output.read_text(), outputs)
 
 
 if __name__ == "__main__":

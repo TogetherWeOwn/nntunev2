@@ -7,6 +7,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 	test(`admin screens at ${name}`, async ({ page }) => {
 		await page.setViewportSize({ width, height });
 		await page.emulateMedia({ colorScheme });
+		await page.addInitScript(() => matchMedia('(prefers-color-scheme: light)').matches && localStorage.setItem('nntune:appearance:v1', 'system'));
 		const now = new Date('2029-12-15T12:00:00Z');
 		await page.clock.setFixedTime(now);
 		await mockVisualApi(page);

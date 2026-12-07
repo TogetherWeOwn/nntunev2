@@ -118,10 +118,10 @@ def load_manifest(root):
         filename = entry["file"]
         if Path(filename).name != filename or filename in {".", ".."}:
             raise GateError(f"{MANIFEST} entry {index} file must be a migration filename")
-        # Optional rename history: a staging database records a migration
+        # Optional rename history: the production ledger records a migration
         # under the name it was applied with, so a file renumbered before
-        # merge keeps its original name+sha here for the staging gate to
-        # recognise (docs/ops.md, "Staging migrations").
+        # merge keeps its original name+sha here for the schema gate to
+        # recognise (docs/ops.md, "Migrations").
         renamed_from = entry.get("renamed_from", [])
         if not isinstance(renamed_from, list) or any(
             not isinstance(item, dict) for item in renamed_from
@@ -227,7 +227,7 @@ def check_manifest(root):
                 violations += 1
             elif alias["sha256"] != entry["sha256"]:
                 # Renames must be byte-identical: a different sha would let
-                # the staging gate certify content that was never applied
+                # the schema gate certify content that was never applied
                 # (the applied row carries the original bytes' sha). Edit
                 # nothing when renumbering — not even the header comment.
                 report("bad-rename", alias_file, "renamed_from sha256 must equal the entry sha256 (byte-identical renames only)")
@@ -372,7 +372,7 @@ def check_drift(root, base_ref):
                 # a new pre-merge rename, but removing or altering an
                 # existing (file, sha256) pair would orphan the row a
                 # database already recorded under that original name,
-                # and the staging gate would then fail closed on a
+                # and the schema gate would then fail closed on a
                 # manifest-only edit. Compare as (file, sha256) pairs,
                 # so changing an alias's sha counts as removal too.
                 previous_aliases = {

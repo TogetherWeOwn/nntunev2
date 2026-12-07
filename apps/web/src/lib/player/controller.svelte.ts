@@ -1,10 +1,11 @@
+import { fromStore } from 'svelte/store';
 import { displayArtist, displayTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
-import { createMediaController, type MediaSelection } from './mediaController.js';
+import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
 import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
@@ -27,6 +28,7 @@ export function createPlayerController(
 	browserPlayback?: { fetchFn?: typeof fetch }
 ) {
 	const queue = createQueueController(initial);
+	const queueState = fromStore(queue);
 	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
@@ -124,6 +126,21 @@ export function createPlayerController(
 				}));
 		} : undefined
 	}, matchesNative);
+	const playbackStatus = fromStore(media.playbackStatus);
+	const selection = $derived.by(() => {
+		const track = currentTrack(queueState.current);
+		const streamUrl = streamFor(track);
+		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening) };
+	});
+
+	function playQueued(id: string): void {
+		const snapshot = queue.snapshot;
+		const index = snapshot.tracks.findIndex((track) => track.id === id);
+		const track = snapshot.tracks[index];
+		if (!track) return;
+		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
+		if (source) void media.playSelected(snapshot, index, source);
+	}
 
 	// Keyed messages can announce identical text again without replacing the live region.
 	function announceQueue(text: string, replay = false): void {
@@ -275,7 +292,9 @@ export function createPlayerController(
 	}
 
 	return {
-		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks,
+		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued,
+		get selection() { return selection; },
+		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
 		streamFor, bindBrowserPlayback, get privateListening() { return privateListening; },
 		setPrivateListening,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },

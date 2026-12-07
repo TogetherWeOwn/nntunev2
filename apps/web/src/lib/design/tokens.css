@@ -188,9 +188,9 @@
 	--nt-control: 3rem;
 	--nt-control-lg: 3.5rem;
 	--nt-icon: 1.5rem;
-	--nt-topbar-h: 4.25rem;
+	--nt-topbar-h: 4rem;
 	--nt-player-h: 4.5rem;
-	--nt-rail-w: 13.125rem;
+	--nt-rail-w: 18rem;
 	--nt-rail-w-min: 12.5rem;
 	--nt-rail-w-max: 30rem;
 	--nt-rail-w-icons: 4.5rem;
@@ -230,6 +230,10 @@
 /* Surface scale, dark (default; also the explicit dark override below). */
 :root {
 	--nt-surface-pane: #10131b;
+	--nt-shell-page: #000000;
+	--nt-shell-pane: #121212;
+	--nt-shell-elevated: #1f1f1f;
+	--nt-shell-hover: #2a2a2a;
 	--nt-surface-raised: var(--nt-bg-raised);
 	--nt-surface-hover: #1b2133;
 	--nt-surface-press: #0e1119;
@@ -247,6 +251,10 @@
 @media (prefers-color-scheme: light) {
 	:root {
 		--nt-surface-pane: #eef0f6;
+		--nt-shell-page: #e4e7ee;
+		--nt-shell-pane: #ffffff;
+		--nt-shell-elevated: #eef0f6;
+		--nt-shell-hover: #e2e6ef;
 		--nt-surface-raised: var(--nt-bg-raised);
 		--nt-surface-hover: #e8ebf4;
 		--nt-surface-press: #dde2ef;
@@ -264,6 +272,10 @@
 
 :root[data-appearance='light'] {
 	--nt-surface-pane: #eef0f6;
+	--nt-shell-page: #e4e7ee;
+	--nt-shell-pane: #ffffff;
+	--nt-shell-elevated: #eef0f6;
+	--nt-shell-hover: #e2e6ef;
 	--nt-surface-raised: var(--nt-bg-raised);
 	--nt-surface-hover: #e8ebf4;
 	--nt-surface-press: #dde2ef;
@@ -280,6 +292,10 @@
 
 :root[data-appearance='dark'] {
 	--nt-surface-pane: #10131b;
+	--nt-shell-page: #000000;
+	--nt-shell-pane: #121212;
+	--nt-shell-elevated: #1f1f1f;
+	--nt-shell-hover: #2a2a2a;
 	--nt-surface-raised: var(--nt-bg-raised);
 	--nt-surface-hover: #1b2133;
 	--nt-surface-press: #0e1119;

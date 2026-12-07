@@ -24,12 +24,12 @@ Of note: Most NNTune changes come from AI agents running in T3 Code on a shared 
 ## Terminology
 
 Say member for a signed-in listener with an account, owner for the admin owner, and we, us or maintainers for Ricky and the agents building NNTune.
-- Domain terms (catalogue, pool, grant, staging hold, promotion): [00_glossary.md](docs/internals/00_glossary.md).
+- Domain terms (catalogue, pool, grant): [00_glossary.md](docs/internals/00_glossary.md).
 
 ## The ways to hurt yourself
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
-1. **Deploying from the wrong place.** `main` deploys staging on every push and production is a separate protected workflow. Never deploy, migrate or change secrets, grants or flags from a laptop; production changes follow the [production release order](docs/ops.md#post-cutover-releases).
+1. **Deploying from the wrong place.** Every merge to `main` deploys production; there is no staging deploy and no gate. Never deploy, migrate or change secrets, grants or flags from a laptop; a bad release is fixed forward or reverted on `main` ([Production deploys](docs/ops.md#production-deploys)).
 1. **Leaking private data into a public repo.** Keep private links, tracker identifiers, the full Cloudflare account ID and handoff paths out of code, docs and PR text; `public-text` and `gitleaks` check for this.
 1. **Breaking a licence rule.** UI work is clean-room, YouTube is embed-only and MetaBrainz data follows its licences ([guardrails](docs/guardrails.md)).
 
@@ -39,8 +39,8 @@ The most common defect in this repo is a change that works on the path you teste
 
 - **API and clients.** A `workers/api` change lands in the typed web client (`apps/web/src/lib/api/client.ts`), the Subsonic surface when it applies, and `docs/api-errors.md` for new error codes.
 - **Migrations.** A schema change adds a migration listed in `migrations/manifest.toml`; a renamed migration keeps its bytes and its `renamed_from` history.
-- **Deploy lanes.** A new binding, secret or variable lands in the Worker's `wrangler.toml`, the staging and production workflows that render its config, and the [operations runbook](docs/ops.md).
-- **Staging journey.** A user-visible flow change updates the Playwright journey in `e2e/`.
+- **Deploy lanes.** A new binding, secret or variable lands in the Worker's `wrangler.toml`, `deploy-production.yml`, and the [operations runbook](docs/ops.md).
+- **Preview journey.** A user-visible flow change updates the Playwright journey in `e2e/`.
 
 - **Docs.** Check whether the change makes existing guidance inaccurate. Follow [Documentation](#documentation).
 
@@ -50,7 +50,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, and
 
 - **Rust builds** on the shared development host go through the bounded Cargo pool: `python3 scripts/cargo_cache.py run -- <cargo args>`. Never run a bare compiling Cargo command or a full workspace suite there; reproduce one failing test or crate.
 - **Process lifecycle:** Start dev servers, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop.
-- **Staging** is reached only through `deploy.yml` on `main`; there is no local staging deploy and no preview deploy for PRs.
+- **Previews**, not staging: label a same-repository PR `preview:site` for a disposable workers.dev site; there is no local staging deploy.
 - **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
 
 ## Verifying
@@ -58,7 +58,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, and
 - Before you push, run `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, and `cargo test -p <crate>` for each crate you touched. **Do not run workspace-wide checks** (`cargo clippy --workspace`, `cargo test --workspace`) unless asked—CI owns the full suite.
 - Iterate with `cargo test -p <crate> <name>` for one test and `cargo check -p <crate>` for the type check.
 - Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md).
-- Give user-visible user-facing changes one integrated pass in a real client: `test-app` (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Report the URL you checked and what you saw; flows that need the API or staging data are verified on staging after merge.
+- Give user-visible user-facing changes one integrated pass in a real client: `test-app` (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Report the URL you checked and what you saw; after merge, production deploys automatically, and a flow that needs the API or real data is verified with a `preview:site`-labeled PR first.
 
 ## Pull requests
 

@@ -85,8 +85,8 @@ BEGIN
     -- the (dddddddd, 11111111) member pair for user-lib-1 below returns its
     -- row, while (dddddddd, 22222222) has no member pair and stays
     -- excluded. Track Four (44444444) sits on the fixture release in the
-    -- mirror but in no caller's ledger, so the member-filtered release
-    -- detail below drops it.
+    -- mirror but in no caller's ledger, so the member track list drops it
+    -- while the release detail keeps it.
     INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no)
     VALUES ('aaaaaaaa-1111-2222-3333-444444444444'::uuid,
             '11111111-1111-2222-3333-444444444444'::uuid, 1, 1),
@@ -543,22 +543,19 @@ BEGIN
     IF row_count_var <> 0 THEN
         RAISE EXCEPTION 'release detail found an unknown release';
     END IF;
-    -- (`release_tracks_statement` shape): the member-recordings filter
-    -- (`AND recording_mbid = ANY($2)`) keeps member occurrences only, in
-    -- album order. The literals stand in for user-lib-1's member recordings
-    -- on aaaaaaaa (111/222/333): unowned 444 is on the release in the mirror
-    -- but drops out of the member detail, as does non-member cccccccc.
+    -- (`release_tracks_statement` shape): every mirror occurrence on the
+    -- release in album order, owned or not (444 is unowned but listed).
     SELECT array_agg(recording_mbid ORDER BY medium_no, track_no, recording_mbid) INTO actual FROM (
         SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms,
                t.medium_no, t.track_no
         FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid
         WHERE t.release_mbid = 'aaaaaaaa-1111-2222-3333-444444444444'::text::uuid
-          AND t.recording_mbid = ANY('{11111111-1111-2222-3333-444444444444,22222222-1111-2222-3333-444444444444,33333333-1111-2222-3333-444444444444}'::uuid[])
         ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT 1000
     ) s;
     IF actual IS DISTINCT FROM ARRAY['11111111-1111-2222-3333-444444444444',
                        '22222222-1111-2222-3333-444444444444',
-                       '33333333-1111-2222-3333-444444444444'] THEN
+                       '33333333-1111-2222-3333-444444444444',
+                       '44444444-1111-2222-3333-444444444444'] THEN
         RAISE EXCEPTION 'release tracks order wrong: %', actual;
     END IF;
 END $$;

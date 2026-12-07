@@ -62,7 +62,9 @@ test('APP-LIFE-01: System switches live; route navigation and repeated choices d
 			[...active.values()].reduce((total, listeners) => total + listeners.size, 0);
 	});
 	const errors = await openAppearance(page, 'light');
-	await selected(page, 'system');
+	await selected(page, 'dark');
+	await choose(page, 'system');
+	await assertPalette(page, 'light');
 	const count = () => page.evaluate(() => (window as Window & { __appearanceListenerCount: () => number }).__appearanceListenerCount());
 	const initialCount = await count();
 	const documentId = await page.evaluate(() => (window as Window & { __appearanceAudit: { documentId: string } }).__appearanceAudit.documentId);

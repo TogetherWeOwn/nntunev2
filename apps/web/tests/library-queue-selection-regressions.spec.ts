@@ -30,7 +30,12 @@ const test = base.extend<{ componentPage: Page }, { componentOrigin: string }>({
 		await page.route('**/*', (route) => new URL(route.request().url()).origin === componentOrigin
 			? route.continue() : route.abort());
 		await page.goto(componentOrigin);
-		await expect.poll(() => page.evaluate(() => Boolean(window.queuePick))).toBe(true);
+		// A dependency re-optimization can leave the first load with failed module requests, so a miss reloads.
+		await expect.poll(async () => {
+			const ready = await page.evaluate(() => Boolean(window.queuePick)).catch(() => false);
+			if (!ready) await page.reload().catch(() => {});
+			return ready;
+		}, { timeout: 30_000, intervals: [3_000] }).toBe(true);
 		await use(page);
 	}
 });

@@ -458,7 +458,7 @@ core) already shows:
       and no existence oracle; `vault::rewrap_dek` re-wraps DEK-only.
 - [x] Staging and prod KEK sets independently generated (operator
       attestation, never values).
-- [x] `gitleaks` + `ci-ok` + `pr-lint` green; no secret/key/credential
+- [x] `gitleaks` + `Check` green; no secret/key/credential
       in code, tests, fixtures, logs, or error bodies.
 
 Follow-up gate items (the vault/HTTP slice PR may not merge until the

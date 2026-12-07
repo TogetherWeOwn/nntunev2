@@ -3171,6 +3171,7 @@ fn assert_member_invite_issuance() {
             livemode: false,
         });
         let local = ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some(peer.clone()),
             live: None,
             bindings: bindings.into(),

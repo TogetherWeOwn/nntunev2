@@ -2,10 +2,11 @@
  * Staging real-NZB fixture resolution for the post-deploy journey.
  *
  * The staging provider is a real NNTP service, so the journey ingests a
- * real, secret-held NZB rebuilt in CI from the `NNTUNE_TEST_NZB_XZ_B64_1` /
- * `_2` repo secrets into `RUNNER_TEMP` only (see
- * `.github/workflows/e2e-staging.yml`). This helper resolves that runtime
- * path: when the `TEST_NZB_PATH` environment variable names an existing
+ * real, secret-held NZB rebuilt from the `NNTUNE_TEST_NZB_XZ_B64_1` / `_2`
+ * secrets into a runtime-only path (retired: no workflow stages one
+ * anymore — see the journey evidence gate's dormant real-NZB mode). This
+ * helper resolves that runtime path: when the `TEST_NZB_PATH` environment
+ * variable names an existing
  * file, staging legs ingest it; otherwise they fail closed — there are no
  * checked-in NZB fixtures to fall back to (TWO-1169 removed them all).
  *
@@ -81,8 +82,8 @@ export function requireRealNzbFixture(): string {
   if (staged === null) {
     throw new Error(
       `[real-nzb] no staged real-NZB fixture (${REAL_NZB_PATH_ENV} unset, blank or missing): ` +
-        'the journey ingests only the secret-held real NZB staged by the workflow ' +
-        'prepare step into RUNNER_TEMP — there is no synthetic fallback.',
+        'the journey ingests only the secret-held real NZB staged at that path by ' +
+        'whoever runs it — there is no synthetic fallback.',
     );
   }
   return staged;

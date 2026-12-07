@@ -1,11 +1,13 @@
-import { expect, test,  type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const track = {
 	id: 'compact-coral', title: 'Coral Night', artist: 'Fixture Artist',
-	streamUrl: '/api/demo/audio?track=compact-coral'
+	streamUrl: libraryAudioUrl('compact-coral')
 };
 
 async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = 'light', fixture = track) {
+	await mockLibraryAudio(page);
 	await page.setViewportSize({ width, height: 900 });
 	await page.emulateMedia({ colorScheme: theme });
 	await page.route('**/api/library', (route) => route.fulfill({ json: [fixture] }));
@@ -36,7 +38,8 @@ async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = '
 }
 
 async function openStickyQueue(page: Page) {
-	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: '/api/demo/audio?track=compact-moss' };
+	await mockLibraryAudio(page);
+	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: libraryAudioUrl('compact-moss') };
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, next] }));
 	await page.goto('/library');
 	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
@@ -48,24 +51,27 @@ async function openStickyQueue(page: Page) {
 	return { bar, title, next };
 }
 
-test('queue drawer plays a selected track from another route', async ({ page }) => {
+test('queue panel plays a selected track from another route', async ({ page }) => {
 	const { bar, title, next } = await openStickyQueue(page);
 	const queue = bar.getByRole('button', { name: 'Queue', exact: true });
+	await expect(queue).toHaveAttribute('aria-pressed', 'false');
 	await queue.press('Enter');
-	const drawer = page.getByRole('dialog', { name: 'Playback queue' });
-	const successor = drawer.getByRole('button', { name: next.title, exact: true });
+	await expect(queue).toHaveAttribute('aria-pressed', 'true');
+	const panel = page.getByTestId('right-panel');
+	const successor = panel.getByRole('button', { name: `Play ${next.title}` });
 	await successor.press('Enter');
-	await expect(successor).toHaveAttribute('aria-current', 'true');
+	await expect(panel.getByTestId('queue-item').filter({ hasText: next.title })).toHaveAttribute('aria-current', 'true');
 	await expect(title).toContainText(next.title);
 	await expect(page.getByTestId('audio-player')).toHaveJSProperty('paused', false);
 	await page.keyboard.press('Escape');
-	await expect(drawer).toBeHidden();
+	await expect(panel).toHaveCount(0);
 	await expect(queue).toBeFocused();
+	await expect(queue).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('breakpoint changes preserve the decoder, live regions and focus', async ({ page }) => {
 	const fixture = { ...track, title: Array(12).fill(track.title).join(' '), artist: Array(4).fill(track.artist).join(' ') };
-	const { region, audio, seek, favorite, restart, feedback, mute } = await openPlayer(page, 800, 'light', fixture);
+	const { region, audio, seek, favorite, restart, feedback } = await openPlayer(page, 800, 'light', fixture);
 	const decoder = await audio.elementHandle();
 	const slider = await seek.elementHandle();
 	await restart.click();
@@ -90,17 +96,9 @@ test('breakpoint changes preserve the decoder, live regions and focus', async ({
 	await favorite.focus();
 	await page.setViewportSize({ width: 799, height: 900 });
 	await expect(favorite).toBeFocused();
-	await region.getByRole('button', { name: 'Volume and mute' }).click();
-	await mute.focus();
+	// The phone mini player has no volume popover; the system volume applies there.
 	await page.setViewportSize({ width: 800, height: 900 });
-	await expect(mute).toBeFocused();
-	await page.setViewportSize({ width: 799, height: 900 });
-	await expect(mute).toBeFocused();
-	const volumeButton = region.getByRole('button', { name: 'Volume and mute' });
-	await expect(volumeButton).toHaveAttribute('aria-expanded', 'true');
-	await mute.press('Escape');
-	await expect(volumeButton).toBeFocused();
-	await expect(mute).toBeHidden();
+	await expect(favorite).toBeFocused();
 	for (const [i, node] of live.entries()) {
 		expect(await node.evaluate((el, original) => el === original, announcements[i])).toBe(true);
 		await expect(node).toHaveText(texts[i]!);

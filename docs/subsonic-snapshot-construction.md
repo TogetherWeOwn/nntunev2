@@ -189,10 +189,10 @@ admission remains closed; no candidate artifact identity is claimed here.
 
 The production dispatch path still needs a ceiling covering database collection,
 original row capacities, dispatch clones, response Value trees, rendering and
-platform conversion. The [separate staging ledger](subsonic-staging-charge.md)
-covers more of that graph and supplies a bounded measurement path. Candidate
-allocator identity, isolate baseline and shared-route load, allocator retention,
-driver and platform buffering, database and Hyperdrive pressure, and headroom
-across isolates remain open. Activation requires accepted bounded staging
-measurement as well as a production construction and response ceiling. The
-AGENTS.md Clean-room, YouTube and MetaBrainz guardrails remain applicable.
+platform conversion. Candidate allocator identity, isolate baseline and
+shared-route load, allocator retention, driver and platform buffering,
+database and Hyperdrive pressure, and headroom across isolates remain open.
+Activation requires a production construction and response ceiling; the
+former staging measurement build that bounded this graph had no environment
+left to arm in and is retired. The AGENTS.md Clean-room, YouTube and
+MetaBrainz guardrails remain applicable.
