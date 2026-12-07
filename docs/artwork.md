@@ -6,9 +6,10 @@ flow that needs a live API first goes through a `preview:site`-labeled PR.
 
 ## Production MusicBrainz Worker
 
-The production deploy job verifies the dedicated read-only production
-Hyperdrive and deploys the MusicBrainz Worker automatically whenever
-`PRODUCTION_MB_HYPERDRIVE_ID` is set; there is no separate dispatch. The
+The production deploy job deploys the MusicBrainz Worker ahead of the API
+whenever the Environment variable `ART_PRODUCTION_ENABLED` is `true` (it needs
+the dedicated read-only production Hyperdrive, `PRODUCTION_MB_HYPERDRIVE_ID`);
+there is no separate dispatch. The
 production Environment supplies `PRODUCTION_MB_HYPERDRIVE_ID`,
 `PRODUCTION_MB_BRANCH_ID`, `PRODUCTION_MB_DB_NAME=postgres`,
 `PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT=5`, and the protected CA pin.
