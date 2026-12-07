@@ -154,6 +154,20 @@ open request, and calls are limited to 30 a minute. `GET` on the same path, with
 setting the Environment secret to a new value and re-arming. Deleting it does not
 clear the Worker secret, because Wrangler keeps secrets across deploys.
 
+### Service-account keys
+
+A service account has no browser session, so its key cannot come from
+`POST /v1/credentials`. The same seed key (and the same 404 for anything
+else) also serves `GET /v1/internal/service-credentials` (each service
+account with its keys' ids, prefixes, scopes and revocation, never a
+secret), `POST /v1/internal/service-credentials` (`{"user_id", "label"}`
+issues a 365-day key with exactly `library:read`, `stream:read` and
+`requests:write`; the secret is in that 201 body only) and
+`POST /v1/internal/service-credentials/revoke` (`{"user_id", "id"}`). Issue and
+revoke are audited under the owner. `scripts/service_key.py` drives them: it
+writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
+and never prints it. Issue the new key, prove it, then revoke the old one.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`

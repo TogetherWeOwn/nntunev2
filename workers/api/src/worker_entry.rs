@@ -6831,6 +6831,37 @@ impl Store for PgStore {
         .await
     }
 
+    async fn insert_service_credential(&self, row: &NativeCredentialRow) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::credential_session_store::insert_service_credential(&mut client, row).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn service_account_ids(&self) -> Result<Vec<String>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        "SELECT user_id FROM service_accounts ORDER BY created_at, user_id LIMIT 32",
+                        &[],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                rows.iter()
+                    .map(|row| row.try_get(0).map_err(|_| StoreError))
+                    .collect()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn native_credentials_for_user(
         &self,
         user_id: &str,

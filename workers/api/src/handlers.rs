@@ -2184,6 +2184,20 @@ pub trait Store {
     ) -> impl Future<Output = Result<(), StoreError>> {
         async { Err(StoreError) }
     }
+    /// Insert a credential for a service account without a browser session
+    /// (the seed-key issuing route). Refuses unless the account holds a
+    /// `service_accounts` row and is not deleting. Fail-closed default is an
+    /// error; production and the test fake override it.
+    fn insert_service_credential(
+        &self,
+        _row: &NativeCredentialRow,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Every `service_accounts` user id, oldest first. Default is empty.
+    fn service_account_ids(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
     /// Every credential row owned by `user_id`, for the
     /// session-authenticated listing (never carries secret material: the
     /// row holds the HMAC only). Fail-closed default is empty; production
@@ -6111,6 +6125,9 @@ mod listen_history_controls;
 
 #[path = "track_requests_http.rs"]
 mod track_requests_http;
+
+#[path = "service_credentials_http.rs"]
+mod service_credentials_http;
 
 #[allow(dead_code)] // Prepared, with no production route or caller.
 #[path = "listen_history_receiver.rs"]
@@ -10772,6 +10789,15 @@ where
         ("GET", requests::SEED_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::seed_status(ctx, req)).await
         }
+        ("GET", service_credentials_http::PATH) if ctx.cfg.track_requests => {
+            heap_route(|| service_credentials_http::list(ctx, req)).await
+        }
+        ("POST", service_credentials_http::PATH) if ctx.cfg.track_requests => {
+            heap_route(|| service_credentials_http::issue(ctx, req)).await
+        }
+        ("POST", service_credentials_http::REVOKE_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| service_credentials_http::revoke(ctx, req)).await
+        }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::search(ctx, req, expected_session_binding)).await
         }
@@ -12958,6 +12984,23 @@ pub(crate) mod tests {
             }
             rows.insert(row.record.id.clone(), row.clone());
             Ok(())
+        }
+        async fn insert_service_credential(
+            &self,
+            row: &NativeCredentialRow,
+        ) -> Result<(), StoreError> {
+            if !self.service_accounts.borrow().contains(&row.record.user_id) {
+                return Err(StoreError);
+            }
+            self.native_credentials
+                .borrow_mut()
+                .insert(row.record.id.clone(), row.clone());
+            Ok(())
+        }
+        async fn service_account_ids(&self) -> Result<Vec<String>, StoreError> {
+            let mut ids: Vec<String> = self.service_accounts.borrow().iter().cloned().collect();
+            ids.sort();
+            Ok(ids)
         }
         async fn native_credentials_for_user(
             &self,
