@@ -18,7 +18,7 @@ pnpm --dir apps/web dev
 
 Push the PR branch and open a draft PR while incomplete. GitHub Actions
 [CI](../../.github/workflows/ci.yml) runs Vitest and Svelte Check in `web-checks`
-alongside `web-build` and `web-e2e` under the `ci-ok` gate. Full frontend
+alongside `web-build` and `web-e2e`. Full frontend
 suites/build verification belong there, not in a local CI mirror.
 
 Local tests are only for focused reproduction of one failing Actions test;

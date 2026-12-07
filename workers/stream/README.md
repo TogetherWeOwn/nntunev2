@@ -316,9 +316,9 @@ the seek position. Integration tests pin both costs (one
 are owned by Analytics Engine monitoring (`PlayStart` → first-byte events)
 once deployed.
 
-CI (`.github/workflows/ci.yml`, jobs `rust-test` and `rust-wasm`, required through `ci-ok`) runs
+CI (`.github/workflows/ci.yml`, jobs `rust-test` and `rust-wasm`) runs
 fmt, clippy `-D warnings` and every test; the integration test asserts the
-local hit budget (< 100 ms), so a regression turns `ci-ok` red.
+local hit budget (< 100 ms), so a regression turns `Check` red.
 
 ## Ingest probe (probe.rs, runtime.rs)
 
@@ -359,7 +359,7 @@ meanwhile.
 ## Test
 
 Full workspace tests, clippy and wasm checks run in GitHub Actions
-[CI](../../.github/workflows/ci.yml), under `ci-ok`. Push the PR branch and
+[CI](../../.github/workflows/ci.yml). Push the PR branch and
 open a draft PR while incomplete; cite the exact-head run/job links rather
 than running a local workspace checklist.
 

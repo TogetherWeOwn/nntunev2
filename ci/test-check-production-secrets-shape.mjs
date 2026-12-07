@@ -1,7 +1,7 @@
 // Tests for the production Worker secret-shape check.
 // Run with `node --test ci/test-check-production-secrets-shape.mjs` (node
-// builtins only, no install) and wired into the ci-ok-required
-// `production-secrets-shape` job, so removing any guard below goes red.
+// builtins only, no install) and run by the
+// `release-checks` CI job, so removing any guard below goes red.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

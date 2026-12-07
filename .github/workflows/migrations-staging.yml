@@ -1,13 +1,13 @@
 # guards: required:migrations-staging
 name: migrations-staging
 
-# Whether staging actually has a migration is verified against the
-# database itself: the staging-api deploy gate compares the
+# Whether production actually has a migration is verified against the
+# database itself: the production deploy's schema gate compares the
 # `schema_migrations` rows with migrations/manifest.toml (docs/ops.md,
-# "Staging migrations"). This secretless per-PR check covers the one
+# "Migrations"). This secretless per-PR check covers the one
 # thing the database cannot know: pinned source lineage. Source history
 # never supplies applied proof; byte-identical applied aliases remain
-# separate, and differing historical rows must still fail staging.
+# separate, and differing historical rows must still fail the schema gate.
 # Required check; keep the JOB name `migrations-staging`.
 
 on:
