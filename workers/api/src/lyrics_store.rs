@@ -21,14 +21,14 @@ pub(crate) async fn read(
     let row = db.query_typed_one(
         "WITH cached AS (SELECT lrclib_id, lyrics, expires_at FROM public.track_lyrics
                          WHERE track_id = $1::text::uuid AND signature = $2)
-         SELECT EXISTS (SELECT 1 FROM public.app_settings WHERE key = 'lyrics_enabled' AND value = '1'),
+         SELECT COALESCE((SELECT value = '1' FROM public.app_settings WHERE key = 'lyrics_enabled'), true),
                 EXISTS (SELECT 1 FROM public.track_lyrics_takedowns WHERE track_id = $1::text::uuid)
                     OR EXISTS (SELECT 1 FROM public.lrclib_takedowns JOIN cached USING (lrclib_id)),
                 (SELECT COALESCE(lyrics::text, 'null') FROM cached WHERE expires_at > clock_timestamp())",
         &[(&id, Type::TEXT), (&key, Type::TEXT)],
     ).await.map_err(|_| StoreError)?;
     if !row.try_get::<_, bool>(0).map_err(|_| StoreError)? {
-        return Ok(Some(Lookup::Missing));
+        return Ok(Some(Lookup::Disabled));
     }
     if row.try_get::<_, bool>(1).map_err(|_| StoreError)? {
         return Ok(Some(Lookup::Removed));
@@ -262,7 +262,7 @@ mod tests {
             r#"{"lrclib_id":42,"instrumental":false,"lines":[],"plain":"Synthetic lyric"}"#,
         )
         .unwrap();
-        assert_eq!(read(&client, id, "a").await.unwrap(), Some(Lookup::Missing));
+        assert_eq!(read(&client, id, "a").await.unwrap(), None);
         client.batch_execute(
             "INSERT INTO public.users (id, email, role, created_at)
                  VALUES ('lyrics-fixture-admin', 'lyrics-fixture-admin@example.test', 'admin', 1);
@@ -299,7 +299,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(read(&tx, id, "a").await.unwrap(), Some(Lookup::Missing));
+        assert_eq!(read(&tx, id, "a").await.unwrap(), Some(Lookup::Disabled));
         tx.rollback().await.unwrap();
 
         let lease = reserve(&client).await.unwrap().unwrap();

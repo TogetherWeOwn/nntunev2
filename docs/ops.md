@@ -1188,10 +1188,11 @@ Rotating the keyring means a new secret value with `previous_version` kept until
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
 Apply migration `0074` and deploy the API through the normal production
-deploy. A reauthenticated administrator then sends
-`PUT /v1/admin/settings/lyrics_enabled` with `{"value":1}` in production.
-Record the update and verify member and TWO Music reads. To disable lyrics, send
-`{"value":0}` and verify a previously cached track returns 404 on revalidation.
+deploy. Lyrics are on for every member from then on: with no `lyrics_enabled`
+row the API reads it as on. To switch them off, a reauthenticated administrator sends
+`PUT /v1/admin/settings/lyrics_enabled` with `{"value":0}`. Every read then answers
+`404 lyrics_disabled`, which is distinct from `404 lyrics_not_found` (no lyric for that track).
+`{"value":1}` switches them back on.
 
 On a removal request, block the track first. Reauthenticate as an administrator
 and send a `PUT` to
