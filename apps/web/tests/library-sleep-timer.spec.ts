@@ -7,7 +7,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	const coral = { id: 'coral', title: 'Coral', streamUrl: libraryAudioUrl('coral') };
 	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [coral] }));
-	await page.goto('/library?track=coral&t=2');
+	await page.goto('/library/tracks?track=coral&t=2');
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const status = player.getByRole('status');
 	const timer = page.getByRole('region', { name: 'Sleep timer' });

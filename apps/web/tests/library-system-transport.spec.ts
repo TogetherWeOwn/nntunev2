@@ -43,7 +43,7 @@ async function openWithSystemControls(page: Page, items = [coral]) {
 	await mockLibraryAudio(page);
 	await recordSystemControls(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
-	await page.goto(`/library?track=${coral.id}&t=2`);
+	await page.goto(`/library/tracks?track=${coral.id}&t=2`);
 	await expect(page.getByTestId('audio-player')).toBeVisible();
 	await expect.poll(() => page.evaluate(() => {
 		const metadata = navigator.mediaSession.metadata;

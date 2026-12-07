@@ -35,7 +35,7 @@ for (const status of [401, 403] as const) {
 				body: JSON.stringify(reply.body)
 			});
 		});
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 
 		const field = page.getByRole('searchbox', { name: 'Find in loaded tracks', exact: true });

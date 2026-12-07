@@ -239,7 +239,7 @@ test('login: retry after dismissal signs in', async ({ page }) => {
 	expect(traffic.finishPosts).toBe(1);
 });
 
-privateMusicTest('a signed-out invitee returns to bookmarked Library after passkey sign-in', async ({
+privateMusicTest('a signed-out invitee reaches Library tracks after passkey sign-in', async ({
 	page, context, origin
 }) => {
 	const { library } = PRIVATE_MUSIC;
@@ -294,6 +294,8 @@ privateMusicTest('a signed-out invitee returns to bookmarked Library after passk
 	await page.getByRole('button', { name: 'Sign in with passkey', exact: true }).click();
 	expect((await finished).ok()).toBe(true);
 
+	await expect(page).toHaveURL(origin + library.landing);
+	await page.getByRole('link', { name: 'All tracks' }).click();
 	await expect(page).toHaveURL(bookmark);
 	await expect(rows).toHaveCount(1);
 	await expect(rows).toHaveAttribute(library.id, track.id);
@@ -377,6 +379,8 @@ function privateSignupFixture() {
 		await page.getByTestId(signup.submit).click();
 		await page.getByLabel(signup.emailCode, { exact: true }).fill(emailCode);
 		await page.getByRole('button', { name: signup.finish, exact: true }).click();
+		await expect(page).toHaveURL(library.landing);
+		await page.getByRole('link', { name: 'All tracks' }).click();
 		await expect(page).toHaveURL(library.path);
 		await expect(track(page)).toBeVisible();
 	}
@@ -541,12 +545,16 @@ test.describe('same-browser private invite retry', () => {
 		expect(fixture.finishPosts).toBe(0);
 		expect(await page.evaluate(async (path) => (await fetch(path)).status, fixture.sessionCheck)).toBe(401);
 
-		const [completed, allowedLibrary] = await Promise.all([
+		const [completed] = await Promise.all([
 			page.waitForResponse((response) => response.url() === finishUrl && response.request().method() === 'POST'),
-			page.waitForResponse(new URL(library.api, origin).href),
 			finish.click()
 		]);
 		expect(completed.status()).toBe(200);
+		await expect(page).toHaveURL(library.landing);
+		const [allowedLibrary] = await Promise.all([
+			page.waitForResponse(new URL(library.api, origin).href),
+			page.getByRole('link', { name: 'All tracks' }).click()
+		]);
 		expect(allowedLibrary.status()).toBe(200);
 		await expect(page).toHaveURL(library.path);
 		await expect(fixture.track(page)).toBeVisible();

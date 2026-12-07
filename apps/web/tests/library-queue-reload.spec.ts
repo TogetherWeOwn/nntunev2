@@ -30,7 +30,7 @@ async function mockLibrary(page: Page) {
 }
 
 async function addTracks(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(listings(page)).toHaveCount(3);
 	for (const { id } of catalogue) await libraryRow(page, id).click();
 	await expect(queueRows(page)).toHaveCount(3);
@@ -103,7 +103,7 @@ test('share verification preserves a pending route navigation and consumes the L
 		await route.fulfill({ json: {} });
 	});
 
-	const link = '/library?track=first&t=0';
+	const link = '/library/tracks?track=first&t=0';
 	try {
 		await page.goto(link);
 		await verifying.promise;

@@ -10,7 +10,7 @@ import { displayArtist, displayTitle } from './order.js';
  * Test-Author owned RED acceptance for FAVEXPORT: export the device-local
  * favorites, in their arranged (star/move) order, as a downloaded M3U or as
  * copied text from the library page Favorites section. The Builder wires
- * `apps/web/src/routes/library/+page.svelte` to satisfy this file plus
+ * `apps/web/src/routes/library/tracks/+page.svelte` to satisfy this file plus
  * `apps/web/tests/library-favorites-export.spec.ts`, and must not edit
  * either file. Suspected defects in either file go back to the Test Author.
  *

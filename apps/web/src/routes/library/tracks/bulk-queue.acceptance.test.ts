@@ -17,7 +17,7 @@ import {
  *
  * Reproduce (existing package scripts, from repo root):
  *   pnpm --dir apps/web check
- *   pnpm --dir apps/web test src/routes/library/bulk-queue.acceptance.test.ts
+ *   pnpm --dir apps/web test src/routes/library/tracks/bulk-queue.acceptance.test.ts
  *   pnpm --dir apps/web test:e2e tests/library-bulk-queue.spec.ts --workers=1
  * With this pnpm version omit the extra `--`: it makes the runners ignore
  * the focused selection/options and run the whole suite instead.
@@ -48,7 +48,7 @@ vi.mock('#lib/library/refresh.js', async (importOriginal) => {
 	};
 });
 
-import Library from '../../../tests/fixtures/LibraryPlayerHarness.svelte';
+import Library from '../../../../tests/fixtures/LibraryPlayerHarness.svelte';
 
 async function renderLoaded(items: LibraryItem[]): Promise<string> {
 	const real = await vi.importActual<typeof import('#lib/library/refresh.js')>('#lib/library/refresh.js');

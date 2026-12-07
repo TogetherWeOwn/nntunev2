@@ -122,7 +122,7 @@ function showControl(page: Page): Locator {
 
 const MISSING =
 	'missing behavior: one "Select all" button for the displayed tracks in ' +
-	'apps/web/src/routes/library/+page.svelte — contract header of ' +
+	'apps/web/src/routes/library/tracks/+page.svelte — contract header of ' +
 	'apps/web/tests/library-select-all-displayed.spec.ts';
 
 async function requireSelectAll(page: Page): Promise<Locator> {
@@ -153,7 +153,7 @@ async function openLibrary(
 			body: JSON.stringify(payload.current)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(
 		(payload.current as unknown[]).length
 	);

@@ -8,7 +8,7 @@ const rows = [
 
 test('selecting the second occurrence queues its metadata with the recording id', async ({ page }) => {
 	await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	const second = page.getByTestId('library-item').filter({ hasText: 'Echo Two' });
 	await second.getByRole('button', { name: 'Echo Two — Second Artist', exact: true }).click();
 	const queued = page.getByTestId('queue-item');
@@ -35,7 +35,7 @@ test('the second occurrence copy link names the row but links the recording', as
 		});
 	});
 	await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByTestId('library-item').filter({ hasText: 'Echo Two' }).getByTestId('library-copy-link').click();
 	await expect(page.getByTestId('library-share-status')).toHaveText('Copied link for Echo Two.');
 	const copied = await page.evaluate(() => sessionStorage.getItem('copied-occurrence-link'));

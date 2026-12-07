@@ -20,7 +20,7 @@ async function seed(page: Page, pauseRefresh?: Promise<void>): Promise<void> {
 		if (requests++ > 0) await pauseRefresh;
 		await route.fulfill({ json: tracks });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(tracks.length);
 	for (const { id } of tracks) {
 		await page.locator(`[data-testid="library-item"][data-id="${id}"]`).click();

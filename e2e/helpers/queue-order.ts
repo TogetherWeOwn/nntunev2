@@ -36,7 +36,7 @@ export function queueOrderFailure(
   }
   if (queueOrder === null) {
     return (
-      'player queue is not exposed on /library (expected queue hooks queue-list/queue-item, ' +
+      'player queue is not exposed on /library/tracks (expected queue hooks queue-list/queue-item, ' +
       'now-playing and player-next are missing) — the queue UI must be wired to the selected library order'
     );
   }

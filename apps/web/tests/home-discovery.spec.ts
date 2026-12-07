@@ -20,7 +20,6 @@ test('Home and Library open saved albums and preserve queue actions', async ({ p
 		{ id: 'second', title: 'Second Song', release: 'Low Tide' }
 	] }));
 	const primary = page.getByRole('navigation', { name: 'Primary', exact: true });
-	const library = primary.getByRole('link', { name: 'Your Library', exact: true });
 	const home = primary.getByRole('link', { name: 'Home', exact: true });
 	const main = page.getByRole('main');
 	const albums = main.getByRole('heading', { name: 'All albums' });
@@ -28,13 +27,15 @@ test('Home and Library open saved albums and preserve queue actions', async ({ p
 	const close = panel.getByRole('button', { name: 'Close queue panel' });
 	const queue = main.getByRole('button', { name: 'Queue', exact: true });
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 	await home.click();
 	await discovery(page).getByRole('link', { name: 'Show all Discover your library' }).click();
+	await expect(main.getByRole('heading', { name: 'Your Library', level: 1 })).toBeVisible();
+	await main.getByRole('link', { name: 'All tracks' }).click();
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 	await home.click();
-	await library.click();
+	await page.goto('/library/tracks?view=albums');
 	await expect(albums).toBeVisible();
 	await expect(close).toBeVisible();
 	await close.press('Escape');
@@ -42,7 +43,7 @@ test('Home and Library open saved albums and preserve queue actions', async ({ p
 	await queue.click();
 	await main.getByRole('button', { name: 'Tracks', exact: true }).click();
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
-	await library.click();
+	await page.goto('/library/tracks?view=albums');
 	await expect(albums).toBeVisible();
 	await main.getByRole('button', { name: 'Play Glass Harbor' }).click();
 	await expect(panel.getByRole('button', { name: 'First Song' })).toHaveAttribute('aria-current', 'true');

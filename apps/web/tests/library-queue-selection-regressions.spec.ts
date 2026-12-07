@@ -68,7 +68,7 @@ test('filtered library selection keeps the selected identity and complete arrang
 		if (url.pathname.startsWith('/api/') || route.request().resourceType() === 'media') return route.abort();
 		return route.continue();
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 	for (const id of ['reg-mike', 'reg-zulu', 'reg-alpha']) {
 		await page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`).click();

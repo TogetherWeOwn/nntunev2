@@ -25,7 +25,7 @@ import type { LibraryRefresherDeps } from '#lib/library/refresh.js';
  * control for the existing page content the build must preserve.
  *
  * Reproduce (existing package scripts, from repo root):
- *   pnpm --dir apps/web test src/routes/library/density.acceptance.test.ts
+ *   pnpm --dir apps/web test src/routes/library/tracks/density.acceptance.test.ts
  *   pnpm --dir apps/web test src/routes/appearance.acceptance.test.ts
  */
 
@@ -43,7 +43,7 @@ vi.mock('#lib/library/refresh.js', async (importOriginal) => {
 	};
 });
 
-import Library from '../../../tests/fixtures/LibraryPlayerHarness.svelte';
+import Library from '../../../../tests/fixtures/LibraryPlayerHarness.svelte';
 
 const ITEMS: LibraryItem[] = [
 	{ id: 'den-alpha', title: 'Alpha Waves', artist: 'The Densities' },

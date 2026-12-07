@@ -169,7 +169,7 @@ async function seedLibrary(page: Page, origin: string, index: number) {
 	const calls: string[] = [];
 	await instrument(page);
 	await localOnly(page, origin, payload, calls);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(4);
 	for (const item of LIBRARY) await libraryRow(page, item.id).click();
 	for (let next = 0; next < index; next += 1) await page.getByTestId('player-next').click();

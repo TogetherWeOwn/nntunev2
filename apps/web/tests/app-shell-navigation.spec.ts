@@ -229,7 +229,7 @@ test('[NAV-03] client-side navigation updates the marker without a reload', asyn
 	// Starts on an app route (not `/`): in the new shell `/` is the public
 	// landing without the Primary landmark. The journey — library → account, markers
 	// following, no reload — preserves the surviving destinations.
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expectShellPresent(page, '/library');
 	await expectCurrentDestination(page, '/library', 'Library');
 	await page.evaluate(() => {
@@ -267,7 +267,7 @@ test('[NAV-03] client-side navigation updates the marker without a reload', asyn
 test('[NAV-08c] links stay discoverable with an unavailable library', async ({ page }) => {
 	await mockAccountApis(page);
 	await mockLibrary(page, 404, { error: 'not found' });
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByRole('main')).toContainText(/not available yet/i);
 	await expectShellPresent(page, 'unavailable /library');
 	await expectShellDestinationsDiscoverable(page, 'library state under test');
@@ -296,7 +296,7 @@ test('[NAV-09] navigating emits no mutating or off-origin requests', async ({
 		// Typing into the shell search field is deliberately NOT exercised
 		// here: search-as-you-type fetches are search traffic, not
 		// navigation; this case pins link/menu navigation only.
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await expectShellPresent(page, '/library');
 		await goToAccount(page);
 		await expect(page).toHaveURL(/\/account/);
@@ -423,7 +423,7 @@ test('[NAV-02c v2] entity and look-alike routes mark no primary destination', as
 // [gate: player bar]
 test.fixme('[NAV-03b v2] playback state survives client-side navigation', async ({ page }) => {
 	await mockLibrary(page, 200, PLAYABLE_ITEMS);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByTestId('library-item').first().click();
 	const player = page.getByTestId('audio-player');
 	await expect(
@@ -589,7 +589,7 @@ test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keep
 	page
 }) => {
 	await mockLibrary(page, 200, []);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expectShellPresent(page, '/library');
 	// The app shell is the signed-in surface and an account menu is
 	// expected — but no email/identity text, and no sign-out control,
@@ -607,7 +607,7 @@ test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keep
 	await expect(accountMenuButton(page)).toBeVisible();
 
 	await mockLibrary(page, 401, { error: 'unauthorized' });
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	const signIn = page.getByRole('link', { name: 'Sign in', exact: true });
 	await expect(
 		signIn,

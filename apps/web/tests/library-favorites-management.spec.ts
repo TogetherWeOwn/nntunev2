@@ -138,11 +138,11 @@ async function setup(page: Page, initial = SEEDED, options: { initialReadFailure
 }
 
 async function open(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expectRows(page, ALL);
 }
 
-const libraryPageDataRequest = /^GET \/library\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/;
+const libraryPageDataRequest = /^GET \/library\/tracks\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/;
 
 async function queueState(page: Page) {
 	return page.evaluate(() => {
