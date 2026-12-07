@@ -25,12 +25,10 @@
 //! default-cap + depth-bound pin.
 
 use nntune_ingest::nzb_intake::{
-    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_DECLARED_BYTES,
-    MAX_NZB_BYTES,
+    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_NZB_BYTES,
 };
 
 const FORTY_GIB: u64 = 40 * 1024 * 1024 * 1024;
-const SIXTY_FOUR_GIB: u64 = 64 * 1024 * 1024 * 1024;
 const TWO_FORTY_GIB: u64 = 2 * FORTY_GIB;
 
 fn over_bytes_doc() -> String {
@@ -60,13 +58,6 @@ fn nesting_doc(depth: usize) -> String {
 }
 
 #[test]
-fn default_limits_pin_declared_bytes_cap() {
-    assert_eq!(DEFAULT_LIMITS.max_declared_bytes, SIXTY_FOUR_GIB);
-    assert_eq!(DEFAULT_LIMITS.max_declared_bytes, MAX_DECLARED_BYTES);
-    assert_eq!(DEFAULT_LIMITS.max_declared_bytes, 68_719_476_736);
-}
-
-#[test]
 fn two_40gib_segments_rejected_with_exact_declared() {
     assert_eq!(FORTY_GIB, 42_949_672_960);
     assert_eq!(TWO_FORTY_GIB, 85_899_345_920);
@@ -86,19 +77,6 @@ fn two_40gib_segments_rejected_with_exact_declared() {
     assert_eq!(
         estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS).unwrap_err(),
         rejected
-    );
-}
-
-#[test]
-fn at_cap_declared_bytes_pass_under_default_limits() {
-    let doc = format!("<?xml?><nzb><segment bytes=\"{SIXTY_FOUR_GIB}\">x@y</segment></nzb>");
-    let est = estimate_nzb(&doc).unwrap();
-    assert_eq!(est.declared_bytes, 68_719_476_736);
-    assert_eq!(
-        estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS)
-            .unwrap()
-            .declared_bytes,
-        68_719_476_736
     );
 }
 

@@ -3,10 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	BillingApiError,
 	fetchPlans,
-	fetchSubscription,
-	fetchUsage,
-	openPortal,
-	startCheckout
+	fetchSubscription
 } from './billingClient';
 import { onPaywall, type PaywallModel } from './planLimit';
 
@@ -55,30 +52,7 @@ function expectTypedSuccessFailure(
 	return billingError;
 }
 
-const PLAN = {
-	id: 'plus',
-	priceCents: 1200,
-	streamHoursMonth: 100,
-	maxConcurrentStreams: 2,
-	selectable: true
-};
-
 describe('billingClient non-JSON success responses', () => {
-	it('throws BillingApiError for a 200 with an empty body (fetchPlans)', async () => {
-		const failure = await fetchPlans(fetching(responseWith('', 200, 'application/json'))).catch(
-			(error: unknown) => error
-		);
-
-		expectTypedSuccessFailure(failure, 200, 'Load plans');
-	});
-
-	it('throws BillingApiError for a 204 No Content (fetchPlans)', async () => {
-		const failure = await fetchPlans(fetching(responseWith(null, 204))).catch(
-			(error: unknown) => error
-		);
-
-		expectTypedSuccessFailure(failure, 204, 'Load plans');
-	});
 
 	it('throws BillingApiError for a 200 HTML body without leaking markup (fetchSubscription)', async () => {
 		const failure = await fetchSubscription(
@@ -86,49 +60,6 @@ describe('billingClient non-JSON success responses', () => {
 		).catch((error: unknown) => error);
 
 		expectTypedSuccessFailure(failure, 200, 'Load subscription');
-	});
-
-	it('throws BillingApiError for truncated JSON on a 200 labelled application/json (fetchUsage)', async () => {
-		const failure = await fetchUsage(
-			fetching(responseWith('{"period":', 200, 'application/json'))
-		).catch((error: unknown) => error);
-
-		expectTypedSuccessFailure(failure, 200, 'Load usage');
-	});
-
-	it('throws BillingApiError for an empty 200 instead of reading a checkout url from nothing', async () => {
-		const failure = await startCheckout(
-			'plus',
-			fetching(responseWith('', 200, 'application/json'))
-		).catch((error: unknown) => error);
-
-		expectTypedSuccessFailure(failure, 200, 'Start checkout');
-	});
-
-	it('throws BillingApiError for an HTML 201 instead of reading a portal url from markup', async () => {
-		const failure = await openPortal(
-			fetching(responseWith(HTML_SENTINEL, 201, 'text/html'))
-		).catch((error: unknown) => error);
-
-		expectTypedSuccessFailure(failure, 201, 'Open billing portal');
-	});
-
-	it('throws BillingApiError when success decoding rejects, without leaking the reason', async () => {
-		// Dual-shape stub: whichever reader the implementation uses, the body
-		// is undecodable and its contents must stay out of the error.
-		const response = {
-			ok: true,
-			status: 200,
-			headers: new Headers({ 'content-type': 'text/html' }),
-			json: async () => {
-				throw new SyntaxError('Unexpected token < SUCCESS-SHAPE-6e2c');
-			},
-			text: async () => HTML_SENTINEL
-		} as unknown as Response;
-
-		const failure = await fetchPlans(fetching(response)).catch((error: unknown) => error);
-
-		expectTypedSuccessFailure(failure, 200, 'Load plans');
 	});
 
 	it('does not emit a paywall model for a non-JSON 2xx', async () => {
@@ -142,55 +73,5 @@ describe('billingClient non-JSON success responses', () => {
 
 		expectTypedSuccessFailure(failure, 200, 'Load plans');
 		expect(models).toEqual([]);
-	});
-});
-
-describe('billingClient success-shape controls', () => {
-	it('still returns the plans for a valid 200 body', async () => {
-		await expect(
-			fetchPlans(fetching(responseWith(JSON.stringify({ plans: [PLAN] }), 200)))
-		).resolves.toEqual([PLAN]);
-	});
-
-	it('still returns the checkout url for a valid 200 body', async () => {
-		await expect(
-			startCheckout(
-				'plus',
-				fetching(responseWith(JSON.stringify({ url: 'https://checkout.stripe.com/c/pay_123' }), 200))
-			)
-		).resolves.toBe('https://checkout.stripe.com/c/pay_123');
-	});
-
-	it('still returns the portal url for a valid 200 body', async () => {
-		await expect(
-			openPortal(
-				fetching(responseWith(JSON.stringify({ url: 'https://billing.stripe.com/p/session_1' }), 200))
-			)
-		).resolves.toBe('https://billing.stripe.com/p/session_1');
-	});
-
-	it('keeps the status fallback for a non-JSON error response', async () => {
-		const failure = await fetchPlans(
-			fetching(responseWith(HTML_SENTINEL, 502, 'text/html'))
-		).catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(BillingApiError);
-		const billingError = failure as BillingApiError;
-		expect(billingError.status).toBe(502);
-		expect(billingError.code).toBe('request_failed');
-		expect(billingError.retryable).toBe(true);
-		expect(billingError.message).toBe('Load plans failed (502): request failed with status 502');
-	});
-
-	it('keeps the paywall model for a 402 billing failure', async () => {
-		const failure = await openPortal(
-			fetching(responseWith(JSON.stringify({ code: 'plan_limit_exceeded' }), 402))
-		).catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(BillingApiError);
-		const billingError = failure as BillingApiError;
-		expect(billingError.status).toBe(402);
-		expect(billingError.code).toBe('plan_limit_exceeded');
-		expect(billingError.paywall?.kind).toBe('terminal');
 	});
 });

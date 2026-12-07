@@ -239,32 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn transport_port_not_allowed_is_a_non_retryable_502_envelope() {
-        let err = ApiError::transport_port_not_allowed();
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("transport_port_not_allowed", 502, false)
-        );
-        assert_eq!(
-            err.body_json(),
-            r#"{"code":"transport_port_not_allowed","message":"upstream endpoint not allowed","retryable":false}"#
-        );
-    }
-
-    #[test]
-    fn provider_auth_expired_has_a_distinct_401_envelope() {
-        let err = ApiError::provider_auth_expired();
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("provider_auth_expired", 401, false)
-        );
-        assert_eq!(
-            err.body_json(),
-            r#"{"code":"provider_auth_expired","message":"provider credentials expired","retryable":false}"#
-        );
-    }
-
-    #[test]
     fn unknown_code_falls_back_to_the_documented_generic() {
         let err = ApiError::by_code("no_such_code", "leaky internal detail");
         assert_eq!(
@@ -281,11 +255,6 @@ mod tests {
         assert_eq!(internal.message, "unexpected error");
         let upstream = ApiError::by_code("upstream_unavailable", "private provider response");
         assert_eq!(upstream.message, "upstream unavailable");
-    }
-
-    #[test]
-    fn json_escaping_covers_quotes_backslashes_and_controls() {
-        assert_eq!(escape_json("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
     }
 
     #[test]

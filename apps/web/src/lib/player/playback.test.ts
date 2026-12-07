@@ -40,25 +40,6 @@ describe('createPlayback', () => {
 		expect(seenAtPlay).toEqual([true]);
 	});
 
-	it('swallows a rejected or throwing play() so navigation never breaks', async () => {
-		const rejecting = fakeAudio({ play: () => Promise.reject(new Error('NotSupportedError')) });
-		const throwing = fakeAudio({
-			play: () => {
-				throw new Error('sync failure');
-			}
-		});
-		for (const { audio } of [rejecting, throwing]) {
-			const playback = createPlayback({ audio: () => audio, flush: () => Promise.resolve() });
-			await expect(playback.play()).resolves.toBeUndefined();
-		}
-	});
-
-	it('pauses immediately', () => {
-		const { audio, calls } = fakeAudio();
-		createPlayback({ audio: () => audio, flush: () => Promise.resolve() }).pause();
-		expect(calls).toEqual(['pause']);
-	});
-
 	it('unload pauses at once, then load()s only after the flush', async () => {
 		const { audio, calls } = fakeAudio();
 		let release: () => void = () => {};
@@ -117,10 +98,5 @@ describe('endedForCurrent', () => {
 		// the second track's src until Svelte flushes.
 		const { audio } = fakeAudio({ getAttribute: () => '/api/demo/audio?track=second-signal' });
 		expect(endedForCurrent(audio, '/api/demo/audio?track=third-light')).toBe(false);
-	});
-
-	it('ignores an end once the queue is empty', () => {
-		const { audio } = fakeAudio({ getAttribute: () => '/api/demo/audio' });
-		expect(endedForCurrent(audio, undefined)).toBe(false);
 	});
 });

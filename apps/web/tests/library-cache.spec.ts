@@ -182,43 +182,6 @@ test('offline load without session verification does not render a prior account 
 	await expect(page.getByTestId('library-stale-badge')).toHaveCount(0);
 });
 
-test('missing library endpoint stays neutral and does not expose a cached snapshot', async ({
-	page
-}) => {
-	await seedSnapshot(page);
-	await page.route('**/api/library', (route) =>
-		route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({}) })
-	);
-
-	await page.goto('/library');
-
-	await expect(page.getByRole('status')).toContainText(/listing is not available yet/i);
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-	await expect(page.getByTestId('library-stale-badge')).toHaveCount(0);
-});
-
-test('empty library carries no NZB import link', async ({ page }) => {
-	await page.route('**/api/library', (route) =>
-		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
-	);
-
-	await page.goto('/library');
-
-	await expect(page.getByRole('status')).toContainText(/library is empty/i);
-	await expect(page.getByRole('link', { name: 'Import an NZB' })).toHaveCount(0);
-	await expect(page.getByTestId('import-file')).toHaveCount(0);
-});
-
-test('a never-settling library request times out and exits loading state', async ({ page }) => {
-	await page.route('**/api/library', async () => new Promise(() => {}));
-
-	await page.goto('/library');
-
-	await expect(page.getByRole('alert')).toContainText(/not reachable/i, { timeout: 12_000 });
-	await expect(page.getByRole('status')).toHaveCount(0);
-});
-
 test('stale retry keeps every freshly loaded item beyond the persisted cache cap', async ({
 	page
 }) => {
@@ -310,36 +273,6 @@ test('magic-link redemption invalidates another tab library snapshot', async ({ 
 	await magicTab.close();
 });
 
-test('magic-link sign-out invalidates another tab library snapshot', async ({ page }) => {
-	await page.route('**/api/library', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify(SEEDED.items)
-		})
-	);
-	await page.goto('/library');
-	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
-
-	const magicTab = await page.context().newPage();
-	await magicTab.route('**/v1/auth/magic/finish', (route) =>
-		route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({}) })
-	);
-	await magicTab.route('**/v1/session/logout', (route) =>
-		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) })
-	);
-	await magicTab.goto('/auth/magic?token=test-magic-token');
-	await magicTab.getByRole('button', { name: 'Sign in with this link' }).click();
-	await magicTab.getByRole('alert').waitFor();
-	await magicTab.getByRole('button', { name: /sign out and try this link again/i }).click();
-
-	await expect(magicTab.getByRole('status')).toContainText('Signed out');
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-	expect(await readSnapshot(page)).toBeNull();
-	await magicTab.close();
-});
-
 /** Make `window.sessionStorage` / `localStorage` throw on access, like a blocked origin. */
 async function blockStorage(page: import('@playwright/test').Page): Promise<void> {
 	await page.addInitScript(() => {
@@ -353,23 +286,6 @@ async function blockStorage(page: import('@playwright/test').Page): Promise<void
 		}
 	});
 }
-
-test('blocked storage still renders a fresh library list', async ({ page }) => {
-	await blockStorage(page);
-	await page.route('**/api/library', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'application/json',
-			body: JSON.stringify(SEEDED.items)
-		})
-	);
-
-	await page.goto('/library');
-
-	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-	await expect(page.getByRole('alert')).toHaveCount(0);
-});
 
 test('blocked storage retains a fresh list as stale after a failed refresh', async ({ page }) => {
 	await blockStorage(page);

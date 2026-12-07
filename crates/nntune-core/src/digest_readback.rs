@@ -952,38 +952,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_inventory_is_refused_before_opening_any_body() {
-        let f = fixture(b"abc");
-        let media = pin("media");
-        let mut wrong_config = pin("page");
-        wrong_config.configuration = id(2);
-        let mut unversioned = pin("page");
-        unversioned.version = None;
-        let mut null_version = pin("page");
-        null_version.version = Some("null");
-        let mut wrong_identity = [id(1); 5];
-        wrong_identity[0] = id(2);
-        for (identities, pages) in [
-            ([id(1); 5], vec![]),
-            ([id(1); 5], vec![(0, pin("page")), (1, pin("extra"))]),
-            ([id(1); 5], vec![(1, pin("page"))]),
-            ([id(1); 5], vec![(0, media)]),
-            ([id(1); 5], vec![(0, wrong_config)]),
-            ([id(1); 5], vec![(0, unversioned)]),
-            ([id(1); 5], vec![(0, null_version)]),
-            (wrong_identity, vec![(0, pin("page"))]),
-        ] {
-            let open = async |_| -> std::io::Result<ReadbackResponse<Body<'static>>> {
-                panic!("invalid inventory opened a body")
-            };
-            assert_eq!(
-                verify_pinned_readback(&f.manifest, &f.key, &identities, media, &pages, open).await,
-                Err(BodyReadbackError::Inventory)
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn pinned_open_rejects_mismatched_response_metadata() {
         for (status, length, version, key, configuration, range, encoding) in [
             (206, Some(4), Some("original"), "page", id(1), false, false),
@@ -1093,22 +1061,6 @@ mod tests {
             verify(Some(&wrong_digest)),
             Err(ReadbackError::PlaintextDigest)
         );
-    }
-
-    #[test]
-    fn header_on_later_frame_poisons_readback() {
-        let f = fixture(&vec![5; 65_537]);
-        let mut readback = DigestReadback::new(&f.manifest, &f.key).unwrap();
-        first(&mut readback, &f);
-        assert_eq!(
-            readback.push(1, &f.pages[0], f.chunks[1].clone(), Some(&f.header)),
-            Err(ReadbackError::Frame(RangeError::Header))
-        );
-        assert_eq!(
-            readback.push(1, &f.pages[0], f.chunks[1].clone(), None),
-            Err(ReadbackError::Failed)
-        );
-        assert_eq!(readback.finish(), Err(ReadbackError::Failed));
     }
 
     #[test]

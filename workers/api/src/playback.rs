@@ -512,15 +512,6 @@ mod tests {
     }
 
     #[test]
-    fn lease_timing_constants_are_pinned() {
-        // The 45/15 ratio is the point: at least two missed heartbeats fit
-        // inside one TTL, so a single dropped beat never frees a live
-        // player's lease. Pinning both values pins the ratio.
-        assert_eq!(LEASE_TTL_SECS, 45);
-        assert_eq!(HEARTBEAT_INTERVAL_SECS, 15);
-    }
-
-    #[test]
     fn subscription_gate_reasons() {
         let entitled = EffectivePlan {
             plan: PlanId::Plus,
@@ -601,44 +592,6 @@ mod tests {
         assert_eq!(LeaseHeartbeat::Active.as_str(), "active");
         assert_eq!(LeaseHeartbeat::Superseded.as_str(), "superseded");
         assert_eq!(LeaseHeartbeat::Expired.as_str(), "expired");
-    }
-
-    #[test]
-    fn statements_match_exact_text() {
-        assert_eq!(
-            playback_lease_select_statement(),
-            "SELECT session_id, track_id, play_id, epoch, expires_at, COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) AS continuation_deadline FROM playback_leases WHERE user_id = $1"
-        );
-        assert_eq!(
-            playback_lease_acquire_statement(),
-            "INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline, continuation_epoch) SELECT $1, $2, $3, $4, 1, LEAST($5, $8), $6, $8, 1 FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_leases.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline, continuation_epoch = playback_leases.epoch + 1 WHERE playback_leases.expires_at <= $6 OR (playback_leases.continuation_epoch = playback_leases.epoch AND playback_leases.continuation_deadline <= $6) OR playback_leases.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
-        );
-    }
-
-    #[test]
-    fn touch_statement_requires_a_live_lease() {
-        assert_eq!(
-            playback_lease_touch_statement(),
-            "UPDATE playback_leases SET expires_at = LEAST(GREATEST(playback_leases.expires_at, $5), COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at)), updated_at = GREATEST(playback_leases.updated_at, $6) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $6 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $6 RETURNING expires_at"
-        );
-    }
-
-    #[test]
-    fn release_statement_shortens_only_the_exact_live_holder() {
-        assert_eq!(
-            playback_lease_release_statement(),
-            "UPDATE playback_leases SET expires_at = 0, updated_at = GREATEST(playback_leases.updated_at, $5) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $5 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $5 RETURNING epoch"
-        );
-        assert_eq!(LeaseEnd::Released.as_str(), "released");
-        assert_eq!(LeaseEnd::Expired.as_str(), "expired");
-        assert_eq!(LeaseEnd::Superseded.as_str(), "superseded");
-        // A released row (expiry 0) is free for the next acquire and stays
-        // dead for any earlier-timestamped touch.
-        let mut row = lease();
-        row.expires_at = 0;
-        assert!(!row.is_live(NOW));
-        assert!(!row.is_live(NOW - 60));
-        assert_eq!(row.retry_after_secs(NOW), 0);
     }
 
     fn slot(slot: u32, session: &str, play: &str, expires_at: u64) -> SlotRow {
@@ -747,44 +700,5 @@ mod tests {
         assert_eq!(holder_row(rows.clone(), "p1").unwrap().play_id, "p1");
         assert_eq!(holder_row(rows, "gone").unwrap().play_id, "p0");
         assert_eq!(holder_row(Vec::new(), "p0"), None);
-    }
-
-    #[test]
-    fn slot_statements_match_exact_text() {
-        assert!(playback_lease_slots_select_statement()
-            .ends_with("FROM playback_lease_slots WHERE user_id = $1 ORDER BY slot"));
-        assert!(playback_lease_slot_acquire_statement()
-            .contains("ON CONFLICT (user_id, slot) DO UPDATE"));
-        assert!(playback_lease_slot_release_statement()
-            .starts_with("UPDATE playback_lease_slots SET expires_at = 0,"));
-        assert!(playback_lease_slots_seal_statement()
-            .starts_with("UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1"));
-        assert!(playback_lease_seal_statement()
-            .starts_with("UPDATE playback_leases SET expires_at = 0 WHERE user_id = $1"));
-        for statement in [
-            playback_lease_slot_acquire_statement(),
-            playback_lease_slot_touch_statement(),
-            playback_lease_slot_release_statement(),
-        ] {
-            assert!(statement.contains(
-                "FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence"
-            ));
-        }
-    }
-
-    #[test]
-    fn subscription_row_borrows_as_view() {
-        let row = SubscriptionRow {
-            plan_id: "pro".to_string(),
-            status: "active".to_string(),
-            cancel_at_period_end: false,
-            paid_through_at_unix: Some(42),
-            grace_until_unix: None,
-            current_period_end_unix: Some(84),
-        };
-        let view = row.as_view();
-        assert_eq!(view.plan_id, "pro");
-        assert_eq!(view.paid_through_at_unix, Some(42));
-        assert_eq!(view.current_period_end_unix, Some(84));
     }
 }

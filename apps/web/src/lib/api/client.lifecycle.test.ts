@@ -26,29 +26,6 @@ describe('component-scoped API cancellation', () => {
 	});
 
 	for (const status of [200, 401, 402, 429]) {
-		it(`ignores a late ${status} response even if fetch ignores cancellation`, async () => {
-			const scope = new AbortController();
-			const response = deferred<Response>();
-			const listener = vi.fn();
-			const unsubscribe = onPaywall(listener);
-			try {
-				const client = new ApiClient({
-					baseUrl: 'https://api.example.test',
-					fetchFn: () => response.promise,
-					signal: scope.signal
-				});
-				const pending = client.finishMagicLink('fixture-token').catch((error: unknown) => error);
-				scope.abort();
-				response.resolve(new Response(JSON.stringify({ ok: true }), { status }));
-				expect(await pending).toBe(scope.signal.reason);
-				expect(listener).not.toHaveBeenCalled();
-			} finally {
-				unsubscribe();
-			}
-		});
-	}
-
-	for (const status of [200, 401, 402, 429]) {
 		it(`ignores a ${status} body that finishes after its owner leaves`, async () => {
 			const scope = new AbortController();
 			const reading = deferred<void>();

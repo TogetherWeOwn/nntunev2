@@ -278,7 +278,7 @@ model** for the admin-ingest path, not delivered outbound fetching: when
 a live transport lands, only the admin-gated ingest path may call it,
 with operator-configured URLs. It is exported as
 `pub mod indexer_fetch` (`src/lib.rs:53`), but nothing outside its unit tests
-(`src/indexer_fetch.rs:542-737`) and
+(`src/indexer_fetch.rs:542-728`) and
 `tests/indexer_fetch_ssrf_guard.rs` calls `fetch_indexer`
 (`src/indexer_fetch.rs:431`) or
 `validate_indexer_url` (`src/indexer_fetch.rs:337`): there is no route, queue-consumer or search-step

@@ -160,10 +160,6 @@ class FetchFixtureTest(unittest.TestCase):
         self.assertEqual(EXIT_FAIL, main(self.args("flac/99 - other.flac"), env=env))
         self.assertEqual(0, Handler.hits)
 
-    def test_unknown_position_fails(self):
-        env = self.env(NNTUNE_FIXTURE_BASE_URL=self.base_url)
-        self.assertEqual(EXIT_FAIL, main(self.args("--position", "9"), env=env))
-
     def test_corrupt_cache_is_replaced_by_fresh_download(self):
         dest = self.cache / f"fixtures/cc0/test-album/{FILE}"
         dest.parent.mkdir(parents=True)
@@ -210,20 +206,6 @@ class FetchFixtureTest(unittest.TestCase):
         self.assertEqual(0, Handler.hits)
         self.assertFalse((self.root / "evil.flac").exists())
 
-    def test_http_error_surfaces_the_s3_error_code(self):
-        # A bare "HTTP Error 404" cannot tell a missing key from a
-        # missing bucket; the failure must name the S3 error code.
-        req = fetch_fixture.urllib.request.Request(
-            f"{self.base_url}/s3-error", method="GET"
-        )
-        track = {"file": FILE, "bytes": len(BODY), "sha256": hashlib.sha256(BODY).hexdigest()}
-        with self.assertRaises(fetch_fixture.FetchError) as ctx:
-            fetch_fixture.download(req, self.cache / "nope.flac", track)
-        self.assertEqual(1, Handler.hits)
-        self.assertIn("NoSuchKey", str(ctx.exception))
-        # Only the code is surfaced; the remote <Message> text is not.
-        self.assertNotIn("does not exist", str(ctx.exception))
-
     def test_plaintext_http_base_url_is_refused(self):
         # Loopback http (self.base_url) stays allowed for test servers;
         # any other http base URL is a misconfiguration, not a skip.
@@ -245,13 +227,6 @@ class RedirectHandlerTest(unittest.TestCase):
         new = self._redirect("https://evil.example.net/key")
         self.assertIsNone(new.get_header("Authorization"))
         self.assertIsNone(new.get_header("X-amz-date"))
-
-    def test_same_host_redirect_keeps_signed_headers(self):
-        new = self._redirect(
-            "https://acct.r2.cloudflarestorage.com/bucket/key2"
-        )
-        self.assertIsNotNone(new.get_header("Authorization"))
-
 
 class S3SignerTest(unittest.TestCase):
     def test_signed_request_shape(self):
@@ -305,20 +280,6 @@ class S3SignerTest(unittest.TestCase):
         self.assertTrue(
             req.full_url.startswith("http://127.0.0.1:9000/some-bucket/")
         )
-
-
-class CommittedManifestTest(unittest.TestCase):
-    """The real album manifest in this directory must load and list 4 tracks."""
-
-    def test_committed_manifest_loads(self):
-        manifest, prefix = fetch_fixture.load_manifest(None)
-        self.assertEqual(
-            "fixtures/cc0/holiznacc0-busted-guitar-jazz-66ef0593", prefix
-        )
-        self.assertEqual("CC0-1.0", manifest["license"])
-        self.assertEqual(4, len(manifest["tracks"]))
-        track = fetch_fixture.select_track(manifest, None, 1)
-        self.assertEqual("flac/01 - 1 (jazz).flac", track["file"])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,8 @@
 """Resolve the tested Actions commit, its comparison base and the source head.
 
 PR bases are the actual first parent. Pushes retain event.before even for a
-merge tip. Queue runs use the pinned queue base. Dispatch and branch creation
+merge tip, or main's last green-tested commit (CI_MAIN_TESTED_BASE, an
+ancestor of event.before) so replaced pushes stay inside a checked range. Queue runs use the pinned queue base. Dispatch and branch creation
 have no prior tip and retain the local main (then origin/main) comparison.
 """
 
@@ -93,6 +94,12 @@ def resolve(root, env):
         git(root, "merge-base", "--is-ancestor", base, tested)
     elif event == "push" and payload.get("before") != "0" * 40:
         base = require_commit(root, event_sha(payload.get("before"), "push before"))
+        # Shared main CI slot: compare against the last green-tested main
+        # commit, which must be `before` or one of its ancestors.
+        if env.get("CI_MAIN_TESTED_BASE"):
+            tested_base = require_commit(root, event_sha(env["CI_MAIN_TESTED_BASE"], "last tested main"))
+            git(root, "merge-base", "--is-ancestor", tested_base, base)
+            base = tested_base
     else:
         try:
             base = git(root, "rev-parse", "--verify", "refs/heads/main^{commit}")

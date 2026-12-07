@@ -51,6 +51,7 @@ pub(crate) async fn observe_no_cancel(
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn require_blocked<E>(observed: Result<bool, E>) -> Result<(), &'static str> {
     match observed {
         Ok(true) => Ok(()),

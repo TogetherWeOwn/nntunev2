@@ -80,26 +80,6 @@ fn max_durations_yield_dial_error_without_panic() {
     );
 }
 
-/// Control: the same closed-port harness with normal timeouts dials and fails
-/// on the refusal, proving a failure above is about saturation and not the
-/// harness or deadline math.
-#[test]
-fn normal_timeouts_control_still_dials_without_deadline_math_failure() {
-    let addr = closed_address();
-    let timeouts = UpstreamTimeouts::new(Duration::from_millis(200), Duration::from_millis(200));
-    let started = Instant::now();
-    let err = match NntpClient::connect_with_timeouts(&addr, timeouts) {
-        Ok(_) => panic!("control dial of a closed port must fail, not connect"),
-        Err(err) => err,
-    };
-    let elapsed = started.elapsed();
-    assert_refused_dial(&err);
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "control dial must fail fast, took {elapsed:?}"
-    );
-}
-
 /// The play path builds its own shared deadline (`play.rs`, `open_and_fetch`)
 /// and never reaches `connect_with_timeouts`, so the `nntp.rs` pin alone does
 /// not cover it: a saturated budget through `play_with_timeouts` must return

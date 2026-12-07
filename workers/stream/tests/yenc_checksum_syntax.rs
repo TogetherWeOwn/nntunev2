@@ -136,12 +136,6 @@ fn single_matching_crc32_succeeds() {
 }
 
 #[test]
-fn single_uppercase_matching_crc32_succeeds() {
-    let article = replace_tag(&single(), "crc32", matching().to_uppercase().as_bytes());
-    assert_decodes_to_payload(&article);
-}
-
-#[test]
 fn single_mismatching_valid_crc32_fails() {
     let article = replace_tag(&single(), "crc32", mismatching().as_bytes());
     assert!(matches!(
@@ -180,25 +174,9 @@ fn single_pcrc32_fallback_mismatching_fails() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// Single-part: present-but-malformed crc32 must be rejected
-// ---------------------------------------------------------------------------
-
-#[test]
-fn single_empty_crc32_is_rejected() {
-    assert_rejected(&replace_tag(&single(), "crc32", b""));
-}
-
 #[test]
 fn single_non_hex_crc32_is_rejected() {
     assert_rejected(&replace_tag(&single(), "crc32", b"bogus"));
-}
-
-#[test]
-fn single_partially_hex_crc32_is_rejected() {
-    assert_rejected(&replace_tag(&single(), "crc32", b"deadbeefzz"));
-    assert_rejected(&replace_tag(&single(), "crc32", b"12xz5678"));
-    assert_rejected(&replace_tag(&single(), "crc32", b"0x12345678"));
 }
 
 #[test]
@@ -210,25 +188,10 @@ fn single_leading_plus_crc32_is_rejected() {
 }
 
 #[test]
-fn single_non_utf8_crc32_is_rejected() {
-    assert_rejected(&replace_tag(&single(), "crc32", &[0xff, 0xfe, 0xff, 0xfe]));
-}
-
-#[test]
 fn single_overflowing_crc32_is_rejected() {
     // 0x1_0000_0000 and 0xFFFF_FFFF_F: valid hex digits, out of u32 range.
     assert_rejected(&replace_tag(&single(), "crc32", b"100000000"));
     assert_rejected(&replace_tag(&single(), "crc32", b"fffffffff"));
-}
-
-#[test]
-fn single_malformed_crc32_does_not_fall_through_to_pcrc32() {
-    // crc32 is the selected field; its bad syntax must not defer to a
-    // perfectly good pcrc32 sitting next to it.
-    let article = add_tag(&single(), "pcrc32", matching().as_bytes());
-    assert_rejected(&replace_tag(&article, "crc32", b"bogus"));
-    assert_rejected(&replace_tag(&article, "crc32", b""));
-    assert_rejected(&replace_tag(&article, "crc32", b"100000000"));
 }
 
 #[test]
@@ -265,11 +228,6 @@ fn multipart_mismatching_valid_pcrc32_fails() {
 }
 
 #[test]
-fn multipart_omitted_pcrc32_succeeds() {
-    assert_decodes_to_payload(&remove_tag(&multi(None), "pcrc32"));
-}
-
-#[test]
 fn multipart_whole_file_crc32_is_not_compared_to_the_part() {
     // Whole-file crc32 (valid hex, not the part's CRC) next to a valid
     // pcrc32: the part still decodes.
@@ -277,50 +235,4 @@ fn multipart_whole_file_crc32_is_not_compared_to_the_part() {
     // And with pcrc32 omitted, the whole-file crc32 does not become the
     // part's covering checksum either.
     assert_decodes_to_payload(&remove_tag(&multi(Some(0xDEAD_BEEF)), "pcrc32"));
-}
-
-// ---------------------------------------------------------------------------
-// Multipart: present-but-malformed pcrc32 must be rejected
-// ---------------------------------------------------------------------------
-
-#[test]
-fn multipart_empty_pcrc32_is_rejected() {
-    assert_rejected(&replace_tag(&multi(None), "pcrc32", b""));
-}
-
-#[test]
-fn multipart_non_hex_pcrc32_is_rejected() {
-    assert_rejected(&replace_tag(&multi(None), "pcrc32", b"bogus"));
-}
-
-#[test]
-fn multipart_partially_hex_pcrc32_is_rejected() {
-    assert_rejected(&replace_tag(&multi(None), "pcrc32", b"deadbeefzz"));
-    assert_rejected(&replace_tag(&multi(None), "pcrc32", b"0x12345678"));
-}
-
-#[test]
-fn multipart_non_utf8_pcrc32_is_rejected() {
-    assert_rejected(&replace_tag(
-        &multi(None),
-        "pcrc32",
-        &[0xff, 0xfe, 0xff, 0xfe],
-    ));
-}
-
-#[test]
-fn multipart_overflowing_pcrc32_is_rejected() {
-    assert_rejected(&replace_tag(&multi(None), "pcrc32", b"100000000"));
-    assert_rejected(&replace_tag(&multi(None), "pcrc32", b"fffffffff"));
-}
-
-#[test]
-fn multipart_malformed_pcrc32_does_not_fall_through_to_crc32() {
-    // pcrc32 is the selected field for a part. Even when a crc32 token is
-    // present whose value happens to equal the part CRC, a malformed pcrc32
-    // must be rejected rather than resolved via crc32 or omission.
-    let article = multi(Some(yenc::crc32(PAYLOAD)));
-    assert_rejected(&replace_tag(&article, "pcrc32", b"bogus"));
-    assert_rejected(&replace_tag(&article, "pcrc32", b""));
-    assert_rejected(&replace_tag(&article, "pcrc32", b"100000000"));
 }

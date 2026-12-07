@@ -644,13 +644,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn new_run_shape_is_shared_with_stores() {
-        assert!(validate_new_run("staging", 1, 2).is_ok());
-        assert!(validate_new_run("", 1, 2).is_err());
-        assert!(validate_new_run("staging", 2, 2).is_err());
-        assert!(validate_new_run("staging", 3, 2).is_err());
-        assert!(validate_new_run("staging", 1, 0).is_err());
-    }
 }

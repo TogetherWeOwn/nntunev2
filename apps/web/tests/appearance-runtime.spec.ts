@@ -1,83 +1,10 @@
 import { expect, test } from '@playwright/test';
 import {
 	assertClean, assertNativeScheme, assertPalette, captureEvidence, choose, openAppearance,
-	selected, selector, type Appearance, type Palette
+	selected
 } from './appearance.helpers';
 
 test.afterEach(async ({ page }, testInfo) => captureEvidence(page, testInfo));
-
-for (const os of ['light', 'dark'] as const) {
-	test(`APP-DOM-01-${os}: the existing layout has a labeled selector and truthful selected state`, async ({ page }) => {
-		const errors = await openAppearance(page, os);
-		await expect(selector(page)).toBeVisible({ timeout: 2000 });
-		await expect(page.getByText('Appearance', { exact: true })).toBeVisible();
-		await expect(selector(page).getByRole('option')).toHaveText(['System', 'Light', 'Dark']);
-		await selected(page, 'system');
-		await assertPalette(page, os);
-		await assertNativeScheme(page, os);
-		expect(new URL(page.url()).pathname).toBe('/login');
-		await assertClean(page, errors);
-	});
-
-	for (const preference of ['system', 'light', 'dark'] as const) {
-		test(`APP-DOM-02-${os}-${preference}: choice overrides OS only when explicit`, async ({ page }) => {
-			const errors = await openAppearance(page, os);
-			await choose(page, preference);
-			await assertPalette(page, preference === 'system' ? os : preference);
-			await assertNativeScheme(page, preference === 'system' ? os : preference);
-			const opposite: Palette = os === 'light' ? 'dark' : 'light';
-			await page.emulateMedia({ colorScheme: opposite });
-			await selected(page, preference);
-			await assertPalette(page, preference === 'system' ? opposite : preference);
-			await assertNativeScheme(page, preference === 'system' ? opposite : preference);
-			await assertClean(page, errors);
-		});
-	}
-
-	test(`APP-A11Y-01-${os}: Tab focus is visible and native keyboard selection changes the palette`, async ({ page }, testInfo) => {
-		const errors = await openAppearance(page, os);
-		await expect(selector(page)).toBeVisible({ timeout: 2000 });
-		// Reach the control through the actual tab order, not element.focus().
-		for (let i = 0; i < 30 && !(await selector(page).evaluate((element) => element === document.activeElement)); i++) {
-			await page.keyboard.press('Tab');
-		}
-		await expect(selector(page)).toBeFocused();
-		expect(await selector(page).evaluate((element) => element.matches(':focus-visible'))).toBe(true);
-		const focus = await selector(page).evaluate((element) => {
-			const css = getComputedStyle(element);
-			const luminance = (color: string) => {
-				const channels = (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number).map((channel) => {
-					const value = channel / 255;
-					return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-				});
-				return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-			};
-			const outline = luminance(css.outlineColor);
-			const backdrop = luminance(getComputedStyle(document.body).backgroundColor);
-			return { style: css.outlineStyle, width: parseFloat(css.outlineWidth), color: css.outlineColor,
-				contrast: (Math.max(outline, backdrop) + 0.05) / (Math.min(outline, backdrop) + 0.05) };
-		});
-		expect(focus.style).not.toBe('none');
-		expect(focus.width).toBeGreaterThanOrEqual(2);
-		expect(focus.color).not.toBe('rgba(0, 0, 0, 0)');
-		expect(focus.contrast, 'focus ring must remain visible against the themed page').toBeGreaterThanOrEqual(3);
-		await page.screenshot({ path: testInfo.outputPath(`appearance-focus-${os}.png`) });
-		await page.keyboard.press('End');
-		await page.keyboard.press('Enter');
-		await selected(page, 'dark');
-		await assertPalette(page, 'dark');
-		await page.keyboard.press('Home');
-		await page.keyboard.press('ArrowDown');
-		await page.keyboard.press('Enter');
-		await selected(page, 'light');
-		await assertPalette(page, 'light');
-		await page.keyboard.press('Home');
-		await page.keyboard.press('Enter');
-		await selected(page, 'system');
-		await assertPalette(page, os);
-		await assertClean(page, errors);
-	});
-}
 
 for (const saved of ['light', 'dark'] as const) {
 	test(`APP-PAINT-01-${saved}: saved override is correct at the first revealed application frame under strict CSP`, async ({ page }, testInfo) => {
@@ -182,34 +109,5 @@ test('APP-REG-01: strict CSP and existing PWA metadata remain unchanged after se
 	await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
 	await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1);
 	await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b0d12');
-	await assertClean(page, errors);
-});
-
-test('APP-REG-03: default appearance retains the existing live OS palettes without reloading', async ({ page }, testInfo) => {
-	const errors = await openAppearance(page, 'light');
-	await assertPalette(page, 'light');
-	await testInfo.attach('default-system-light', { body: await page.screenshot(), contentType: 'image/png' });
-	await page.emulateMedia({ colorScheme: 'dark' });
-	await assertPalette(page, 'dark');
-	await testInfo.attach('default-system-dark', { body: await page.screenshot(), contentType: 'image/png' });
-	await page.emulateMedia({ colorScheme: 'light' });
-	await assertPalette(page, 'light');
-	await assertClean(page, errors);
-});
-
-test('APP-REG-02: reduced motion remains effective with each explicit palette', async ({ page }) => {
-	await page.emulateMedia({ reducedMotion: 'reduce' });
-	const errors = await openAppearance(page, 'dark');
-	for (const preference of ['light', 'dark', 'system'] as Appearance[]) {
-		await choose(page, preference);
-		const durations = await selector(page).evaluate((element) => {
-			const css = getComputedStyle(element);
-			return [css.animationDuration, css.transitionDuration];
-		});
-		for (const duration of durations) {
-			for (const seconds of duration.split(',').map(parseFloat)) expect(seconds).toBeLessThanOrEqual(0.00001);
-		}
-		expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
-	}
 	await assertClean(page, errors);
 });

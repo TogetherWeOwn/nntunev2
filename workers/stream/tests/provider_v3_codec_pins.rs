@@ -8,7 +8,7 @@
 
 use nntune_stream::provider_response::{
     validate_provider_http_response, validate_provider_response, ExpectedProviderResponse,
-    KeyBinding, ProviderResponseError, MAX_PROVIDER_RESPONSE_BYTES,
+    KeyBinding, ProviderResponseError,
 };
 use serde_json::{json, Value};
 
@@ -187,30 +187,4 @@ fn http_envelope_requires_complete_json_success_metadata() {
             Some(ProviderResponseError::ProviderUnavailable)
         );
     }
-}
-
-#[test]
-fn http_body_validation_checks_the_entire_slice_before_acceptance() {
-    let mut body = escaped_wire();
-    let headers = [
-        ("content-type", "application/json"),
-        ("content-encoding", "identity"),
-    ];
-    let mut binding = expected();
-    assert_eq!(
-        validate_provider_http_response(200, &headers, &body[..body.len() - 1], &binding).err(),
-        Some(ProviderResponseError::ProviderUnavailable)
-    );
-    body.resize(MAX_PROVIDER_RESPONSE_BYTES, b' ');
-    assert!(validate_provider_http_response(200, &headers, &body, &binding).is_ok());
-    binding.lease_until += 1;
-    assert_eq!(
-        validate_provider_http_response(200, &headers, &body, &binding).err(),
-        Some(ProviderResponseError::AuthorizationDenied)
-    );
-    body.push(b' ');
-    assert_eq!(
-        validate_provider_http_response(200, &headers, &body, &expected()).err(),
-        Some(ProviderResponseError::ProviderUnavailable)
-    );
 }

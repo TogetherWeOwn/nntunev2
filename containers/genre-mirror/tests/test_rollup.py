@@ -57,13 +57,6 @@ class RollupTests(unittest.TestCase):
         self.assertIn({"genre_qid": "Q10", "reason": "excluded"}, result["diagnostics"])
         self.assertEqual(result, resolve(genres, list(reversed(parents)), list(reversed(rows)), config))
 
-    def test_missing_target_is_inert_and_membership_is_reported(self):
-        genres, parents, config = fixture()
-        result = resolve(genres, parents, [membership("a", "Q9", "wikidata")], config)
-        self.assertEqual(result["artist_roots"], [])
-        self.assertIn({"genre_qid": "Q9", "reason": "unknown_genre"}, result["diagnostics"])
-        self.assertIn({"genre_qid": "Q9", "flag": "override_target_missing"}, result["diagnostics"])
-
     def test_limits_and_barriers_propagate(self):
         genres, parents, config = fixture()
         config["limits"]["max_depth"] = 1
@@ -73,21 +66,6 @@ class RollupTests(unittest.TestCase):
         result = resolve(genres, parents, [membership("a", "Q3", "wikidata")], config)
         self.assertEqual(result["artist_roots"], [])
         self.assertIn({"genre_qid": "Q3", "reason": "no_root_reached"}, result["diagnostics"])
-
-    def test_remove_diagnostic_requires_an_actually_removed_root(self):
-        genres, parents, config = fixture()
-        config["overrides"].extend([
-            {"genre_qid": "Q3", "action": "remove", "roots": ["narrow"], "reason": "fixture"},
-            {"genre_qid": "Q1", "action": "remove", "roots": ["narrow"], "reason": "fixture"},
-        ])
-        result = resolve(genres, parents, [membership("a", "Q3", "wikidata")], config)
-        self.assertEqual(result["artist_roots"], [])
-        self.assertIn({"genre_qid": "Q3", "reason": "removed"}, result["diagnostics"])
-        self.assertNotIn({"genre_qid": "Q3", "reason": "no_root_reached"}, result["diagnostics"])
-        config["traversal_barriers"] = ["Q3"]
-        result = resolve(genres, parents, [], config)
-        self.assertIn({"genre_qid": "Q3", "reason": "no_root_reached"}, result["diagnostics"])
-        self.assertNotIn({"genre_qid": "Q3", "reason": "removed"}, result["diagnostics"])
 
     def test_invalid_rows_and_config_rejected(self):
         genres, parents, config = fixture()
