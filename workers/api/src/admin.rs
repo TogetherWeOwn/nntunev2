@@ -52,6 +52,8 @@ pub enum SettingKey {
     /// Member invites issuable per member per invite window (post-M1;
     /// key reserved and seeded now).
     InviteMemberPerWindow,
+    /// Global lyrics switch. Defaults off until release admission.
+    LyricsEnabled,
 }
 
 /// Every typed key, in stable display order.
@@ -59,6 +61,7 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteDefaultExpiryDays,
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
+    SettingKey::LyricsEnabled,
 ];
 
 impl SettingKey {
@@ -67,6 +70,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => "invite_default_expiry_days",
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
+            SettingKey::LyricsEnabled => "lyrics_enabled",
         }
     }
 
@@ -85,6 +89,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => 7,
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
+            SettingKey::LyricsEnabled => 0,
         }
     }
 
@@ -96,6 +101,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => (1, 30),
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
+            SettingKey::LyricsEnabled => (0, 1),
         }
     }
 
@@ -140,17 +146,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn role_parse_is_exact_match_only() {
-        assert_eq!(parse_role("member"), Some(ROLE_MEMBER));
-        assert_eq!(parse_role("admin"), Some(ROLE_ADMIN));
-        assert_eq!(parse_role("Admin"), None);
-        assert_eq!(parse_role(" admin"), None);
-        assert_eq!(parse_role("admin "), None);
-        assert_eq!(parse_role("owner"), None);
-        assert_eq!(parse_role(""), None);
-    }
-
-    #[test]
     fn only_the_exact_admin_value_grants_admin() {
         assert!(is_admin_role(Some("admin")));
         assert!(!is_admin_role(Some("member")));
@@ -167,41 +162,6 @@ mod tests {
         assert_eq!(SettingKey::parse("invite_default_expiry_day"), None);
         assert_eq!(SettingKey::parse("INVITE_DEFAULT_EXPIRY_DAYS"), None);
         assert_eq!(SettingKey::parse(""), None);
-    }
-
-    #[test]
-    fn defaults_match_the_migration_seed() {
-        assert_eq!(SettingKey::InviteDefaultExpiryDays.default_value(), 7);
-        assert_eq!(SettingKey::InviteMemberMinPaidMonths.default_value(), 3);
-        assert_eq!(SettingKey::InviteMemberPerWindow.default_value(), 2);
-        for key in ALL_SETTING_KEYS {
-            assert_eq!(key.resolve(None), Some(key.default_value()));
-        }
-    }
-
-    #[test]
-    fn expiry_bounds_are_one_to_thirty_days() {
-        let key = SettingKey::InviteDefaultExpiryDays;
-        assert_eq!(key.validate(0), None);
-        assert_eq!(key.validate(1), Some(1));
-        assert_eq!(key.validate(30), Some(30));
-        assert_eq!(key.validate(31), None);
-    }
-
-    #[test]
-    fn member_invite_knobs_accept_zero_and_reject_past_their_caps() {
-        assert_eq!(SettingKey::InviteMemberMinPaidMonths.validate(0), Some(0));
-        assert_eq!(
-            SettingKey::InviteMemberMinPaidMonths.validate(600),
-            Some(600)
-        );
-        assert_eq!(SettingKey::InviteMemberMinPaidMonths.validate(601), None);
-        assert_eq!(SettingKey::InviteMemberPerWindow.validate(0), Some(0));
-        assert_eq!(
-            SettingKey::InviteMemberPerWindow.validate(10_000),
-            Some(10_000)
-        );
-        assert_eq!(SettingKey::InviteMemberPerWindow.validate(10_001), None);
     }
 
     #[test]

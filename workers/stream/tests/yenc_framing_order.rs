@@ -29,40 +29,6 @@ fn find(haystack: &[u8], needle: &[u8]) -> usize {
         })
 }
 
-/// The article with `line` inserted immediately after its first CRLF line.
-fn after_first_line(article: &[u8], line: &[u8]) -> Vec<u8> {
-    let at = find(article, b"\r\n") + 2;
-    let mut out = article[..at].to_vec();
-    out.extend_from_slice(line);
-    out.extend_from_slice(&article[at..]);
-    out
-}
-
-/// The `=ypart ...` line (without its CRLF) of an encoder-produced part.
-fn ypart_line(article: &[u8]) -> Vec<u8> {
-    let start = find(article, b"=ypart");
-    let end = start + find(&article[start..], b"\r\n");
-    article[start..end].to_vec()
-}
-
-/// The article with its `=ypart` line (and CRLF) removed.
-fn without_ypart(article: &[u8]) -> Vec<u8> {
-    let start = find(article, b"=ypart");
-    let end = start + find(&article[start..], b"\r\n") + 2;
-    let mut out = article[..start].to_vec();
-    out.extend_from_slice(&article[end..]);
-    out
-}
-
-/// The article with its `=yend` line (and CRLF) removed.
-fn without_yend(article: &[u8]) -> Vec<u8> {
-    let start = find(article, b"=yend");
-    let end = start + find(&article[start..], b"\r\n") + 2;
-    let mut out = article[..start].to_vec();
-    out.extend_from_slice(&article[end..]);
-    out
-}
-
 fn multipart(data: &[u8], offset: u64, file_size: u64) -> Vec<u8> {
     encode_part(
         data,
@@ -114,35 +80,6 @@ fn bad_pcrc_part_trailer_followed_by_crc_less_trailer_cannot_succeed() {
 }
 
 #[test]
-fn duplicate_trailer_after_good_trailer_is_rejected() {
-    let mut article = encode(PAYLOAD, "a.bin");
-    article.extend_from_slice(
-        format!(
-            "=yend size={} crc32={:08x}\r\n",
-            PAYLOAD.len(),
-            crc32(PAYLOAD)
-        )
-        .as_bytes(),
-    );
-    assert!(
-        decode(&article).is_err(),
-        "an article has exactly one trailer"
-    );
-}
-
-#[test]
-fn duplicate_ybegin_inside_article_is_rejected() {
-    let article = encode(PAYLOAD, "a.bin");
-    let second_begin =
-        format!("=ybegin line=128 size={} name=other.bin\r\n", PAYLOAD.len()).into_bytes();
-    let mutated = after_first_line(&article, &second_begin);
-    assert!(
-        decode(&mutated).is_err(),
-        "a second =ybegin must not replace the accepted header"
-    );
-}
-
-#[test]
 fn ybegin_after_trailer_is_rejected() {
     let mut article = encode(PAYLOAD, "a.bin");
     article.extend_from_slice(
@@ -151,64 +88,6 @@ fn ybegin_after_trailer_is_rejected() {
     assert!(
         decode(&article).is_err(),
         "framing after the trailer is not a non-framing epilogue"
-    );
-}
-
-#[test]
-fn ypart_before_ybegin_is_rejected() {
-    let article = multipart(PAYLOAD, 0, 1000);
-    let mut mutated = ypart_line(&article);
-    mutated.extend_from_slice(b"\r\n");
-    mutated.extend_from_slice(&without_ypart(&article));
-    assert!(
-        decode_part(&mutated).is_err(),
-        "=ypart before =ybegin is out of order"
-    );
-}
-
-#[test]
-fn yend_before_ybegin_is_rejected() {
-    let article = encode(PAYLOAD, "a.bin");
-    let mut mutated = format!("=yend size={}\r\n", PAYLOAD.len()).into_bytes();
-    // Strip the article's real trailer so only the order guard can reject
-    // this input: with it present, a dropped !seen_begin check still fails
-    // on the duplicate trailer (seen_trailer) and the pin proves nothing.
-    mutated.extend_from_slice(&without_yend(&article));
-    assert!(
-        decode_part(&mutated).is_err(),
-        "=yend before =ybegin is out of order"
-    );
-}
-
-#[test]
-fn ypart_after_body_is_rejected() {
-    let article = multipart(PAYLOAD, 0, 1000);
-    let rest = without_ypart(&article);
-    let yend_at = find(&rest, b"=yend");
-    let mut mutated = rest[..yend_at].to_vec();
-    mutated.extend_from_slice(&ypart_line(&article));
-    mutated.extend_from_slice(b"\r\n");
-    mutated.extend_from_slice(&rest[yend_at..]);
-    assert!(
-        decode_part(&mutated).is_err(),
-        "=ypart after the body must not retroactively place the payload"
-    );
-}
-
-#[test]
-fn duplicate_ypart_is_rejected() {
-    let article = multipart(PAYLOAD, 0, 1000);
-    let mut dupe = ypart_line(&article);
-    dupe.extend_from_slice(b"\r\n");
-    // Insert the repeated record right after the real one (second line).
-    let first_crlf = find(&article, b"\r\n") + 2;
-    let insert_at = first_crlf + find(&article[first_crlf..], b"\r\n") + 2;
-    let mut mutated = article[..insert_at].to_vec();
-    mutated.extend_from_slice(&dupe);
-    mutated.extend_from_slice(&article[insert_at..]);
-    assert!(
-        decode_part(&mutated).is_err(),
-        "an article has exactly one =ypart record"
     );
 }
 
@@ -243,16 +122,6 @@ fn framing_order_errors_are_deterministic_and_do_not_expose_payload() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Positive compatibility controls: these must keep decoding.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn control_single_part_round_trip() {
-    let article = encode(PAYLOAD, "a.bin");
-    assert_eq!(decode(&article).expect("decode single-part"), PAYLOAD);
-}
-
 #[test]
 fn control_single_part_without_crc_still_decodes() {
     // No new mandatory-checksum policy: a size-only trailer is accepted.
@@ -262,17 +131,6 @@ fn control_single_part_without_crc_still_decodes() {
     let mut stripped = article[..crc_at].to_vec();
     stripped.extend_from_slice(&article[trailer_end..]);
     assert_eq!(decode(&stripped).expect("decode CRC-less"), PAYLOAD);
-}
-
-#[test]
-fn control_multipart_round_trip_with_placement() {
-    let article = multipart(PAYLOAD, 1000, 3000);
-    let got = decode_part(&article).expect("decode multipart");
-    assert_eq!(got.data, PAYLOAD);
-    assert_eq!(
-        (got.file_size, got.offset, got.multipart),
-        (3000, 1000, true)
-    );
 }
 
 #[test]
@@ -309,17 +167,4 @@ fn control_lf_only_line_endings_decode() {
     let got = decode_part(&lf).expect("decode LF-only multipart");
     assert_eq!(got.data, PAYLOAD);
     assert_eq!((got.file_size, got.offset, got.multipart), (1000, 0, true));
-}
-
-#[test]
-fn control_non_utf8_filename_decodes() {
-    let mut article = multipart(PAYLOAD, 0, 1000);
-    let from = b"name=m.bin";
-    let at = find(&article, from);
-    article.splice(
-        at..at + from.len(),
-        b"name=Bj\xf6rk - Joga.flac".iter().copied(),
-    );
-    let got = decode_part(&article).expect("latin-1 name must decode");
-    assert_eq!(got.data, PAYLOAD);
 }

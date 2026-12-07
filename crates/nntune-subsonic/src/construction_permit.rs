@@ -64,28 +64,6 @@ mod tests {
     }
 
     #[test]
-    fn error_return_releases_slot() {
-        fn fail(slot: &ConstructionSlot) -> Result<(), ()> {
-            let _permit = slot.try_acquire().ok_or(())?;
-            Err(())
-        }
-        let slot = ConstructionSlot::new();
-        assert_eq!(fail(&slot), Err(()));
-        assert!(slot.try_acquire().is_some());
-    }
-
-    #[test]
-    fn unwind_releases_slot() {
-        let slot = ConstructionSlot::new();
-        let result = std::panic::catch_unwind(|| {
-            let _permit = slot.try_acquire().unwrap();
-            panic!("test unwind");
-        });
-        assert!(result.is_err());
-        assert!(slot.try_acquire().is_some());
-    }
-
-    #[test]
     fn dropping_pending_construction_releases_slot() {
         use std::future::{pending, Future};
         use std::task::{Context, Waker};

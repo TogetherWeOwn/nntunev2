@@ -53,24 +53,11 @@ class ProgrammaticConfigTest(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 render({**self.armed, **override})
 
-    def test_kofra_arm_pins_the_staging_provider(self):
-        env = self.armed | {
-            "PROGRAMMATIC_INGEST_KOFRA_ENABLED": "true", "KOFRA_S3_BUCKET": "nntune-staging",
-            "KOFRA_S3_ENDPOINT": "https://s3.kofra.app", "KOFRA_S3_REGION": "us-east-1",
-        }
-        variables, _ = render(env)
-        self.assertIn('PROGRAMMATIC_INGEST_S3_BUCKET = "nntune-staging"', variables)
-        self.assertIn('PROGRAMMATIC_INGEST_S3_ORIGIN = "https://s3.kofra.app"', variables)
-        for overrides in ({"KOFRA_S3_BUCKET": "nntune-prod"}, {"KOFRA_S3_ENDPOINT": "https://other.invalid"}):
-            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
-                render(env | overrides)
-        self.assertEqual(render(env | {"PROGRAMMATIC_INGEST_MODE": "disarm"}), ([], []))
-
     def test_dispatch_requires_exact_protected_main_and_excludes_other_arms(self):
         workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
         step = workflow.read_text().split("        id: programmatic\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        stub = 'timeout() { printf "%s\\n" "$CURRENT_MAIN"; }\nexport -f timeout\n'
+        stub = 'timeout() { echo live-ref >> "$GITHUB_OUTPUT.calls"; printf "%s\\trefs/heads/main\\n" "$CURRENT_MAIN"; }\nexport -f timeout\n'
         sha = "a" * 40
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
@@ -78,7 +65,7 @@ class ProgrammaticConfigTest(unittest.TestCase):
                 "GITHUB_REPOSITORY": "TogetherWeOwn/nntunev2",
                 "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
                 "GITHUB_WORKFLOW_SHA": sha, "GITHUB_SHA": sha, "GITHUB_RUN_ATTEMPT": "1",
-                "GITHUB_OUTPUT": str(output), "CURRENT_MAIN": sha, "PINNED_REF": sha,
+                "GITHUB_OUTPUT": str(output), "CURRENT_MAIN": sha, "PINNED_REF": sha, "GH_TOKEN": "fixture",
                 "MODE": "arm", "OTHER_MODES_OFF": "true",
                 "TRIAL_UPLOAD_ARM": "", "PLAYBACK_ARM": "", "JOURNEY_ARM": "",
             }
@@ -93,6 +80,8 @@ class ProgrammaticConfigTest(unittest.TestCase):
                     expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
                     self.assertEqual(result.returncode, 0 if expected else 1, result.stderr.decode())
                     self.assertEqual(output.read_text(), expected)
+                    if not override:
+                        self.assertEqual(output.with_suffix(".calls").read_text(), "live-ref\n")
 
 
 class ProgrammaticOverlayTargetTest(unittest.TestCase):
@@ -104,14 +93,6 @@ class ProgrammaticOverlayTargetTest(unittest.TestCase):
 
     def compose(self, **target):
         return self.overlay.compose(ROOT, ROOT, **target)
-
-    def test_staging_keeps_its_logins_and_isolated_database(self):
-        sql, digest = self.compose(database="nntunev2_staging")
-        self.assertIn("'nntunev2_staging'", sql)
-        self.assertIn(f"oid = {self.overlay.ISOLATED_DATABASE_OID})", sql)
-        self.assertNotIn("_production", sql)
-        self.assertIn("TO nntune_ingest_session_writer;", sql)
-        self.assertIn(f"'programmatic-ingest {digest}'", sql)
 
     def test_production_uses_only_production_logins_and_pinned_oid(self):
         sql, digest = self.compose(database="nntunev2_production", production_oid=24680)

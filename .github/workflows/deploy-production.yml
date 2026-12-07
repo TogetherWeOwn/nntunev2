@@ -17,7 +17,8 @@ name: deploy-production
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
 # - staging-evidence: application promotion after launch requires green
-#   exact-SHA CI (ci-ok), one attempt of the exact main push deploy run whose
+#   exact-SHA CI (Check, or ci-ok
+#   before the blueprint), one attempt of the held candidate's staging run whose
 #   Web and API deploys and full journey passed in order, no other staging
 #   writer since, and staging still serving the SHA (verify-release). The
 #   protected PRODUCTION_PROMOTE_ADMISSION selects it over the first-launch smoke
@@ -32,12 +33,11 @@ name: deploy-production
 #   stage gates against the production origin and proves the serving build
 #   is the promoted one (GET /api/build equals the deploy SHA).
 # - The deploy job records a promotion receipt (promotion.json, uploaded as
-#   the attempt-bound production-promotion-<sha>-<run>-<attempt> artifact)
-#   and the `release` job calls release.yml, which proves that receipt
-#   (ci/release-request.cjs + ci/release-promotion-proof.cjs) and tags the
-#   deployed commit with a CalVer version (vYYYY.MDD.P) through the shared
-#   TogetherWeOwn/.github calver releaser — the same wiring two-web-next
-#   uses. A re-promote of a tagged commit skips green without a tag.
+#   the attempt-bound production-promotion-<sha>-<run>-<attempt> artifact).
+#   Tagging is separate: after a promotion, dispatch release.yml with
+#   channel stable (or push a vYYYY.MMDD.N tag on the promoted commit). Its
+#   production job refuses unless production's /api/build already serves
+#   that commit.
 #
 # Secrets (names only): production-only Cloudflare credentials live in the
 # production Environment (PRODUCTION_CLOUDFLARE_API_TOKEN,
@@ -55,7 +55,7 @@ on:
       mode:
         description: "Promote an admitted app, seed unexposed maintenance, or recover a recorded rollout"
         type: choice
-        options: [promote, bootstrap-maintenance, recover-worker]
+        options: [promote, bootstrap-maintenance, recover-worker, recover-public-edge]
         default: promote
       recovery_run_id:
         description: "Original promotion run ID for recover-worker (attempt 1)"
@@ -65,9 +65,15 @@ on:
         description: "Same-SHA protected staging restoration run before the fresh release journey, if restored"
         required: false
         type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
+        type: string
       production_smoke_run_id:
         description: Same-SHA first-launch production smoke receipt
         type: string
+      open_public_edge:
+        description: Open apex and www after verifying app sign-in on this promotion
+        type: boolean
 
 permissions:
   contents: read
@@ -80,7 +86,7 @@ concurrency:
 env:
   NODE_VERSION: "24"
   PNPM_VERSION: 10.34.7
-  WRANGLER_VERSION: 4.162.0
+  WRANGLER_VERSION: 4.170.0
   # Placeholder production hostname until the launch decision lands in the
   # repo variable PRODUCTION_DOMAIN. ".invalid" never resolves, so a
   # misconfigured run cannot send traffic anywhere real; the preflight job
@@ -99,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ inputs.production_smoke_run_id != '' && '0' || '1' }}
+          fetch-depth: ${{ inputs.mode == 'promote' && '0' || '1' }}
           persist-credentials: false
       - name: Resolve and validate the promotion target
         id: target
@@ -107,6 +113,7 @@ jobs:
           INPUT_SHA: ${{ inputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
           PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
+          OPEN_PUBLIC_EDGE: ${{ inputs.open_public_edge }}
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           PRODUCTION_DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
@@ -117,11 +124,12 @@ jobs:
           UNPROTECTED_ROUTE_PROOF: ${{ vars.PRODUCTION_BOOTSTRAP_ROUTE_PROOF }}
         run: |
           set -euo pipefail
+          [[ "${OPEN_PUBLIC_EDGE:-false}" != true || ( "$DEPLOY_MODE" == promote && "$TRUSTED_MAIN" == true && -z "$PRODUCTION_SMOKE_RUN_ID" ) ]]
           if [ "$GITHUB_REF" != refs/heads/main ] || [ -n "$UNPROTECTED_ACCEPTED_SHA" ]; then
             echo '::error::Dispatch on main; PRODUCTION_ACCEPTED_SHA must exist only in the production Environment'
             exit 1
           fi
-          if [ "$DEPLOY_MODE" != recover-worker ] && [ "${PRODUCTION_DEPLOY_ENABLED:-}" != "true" ]; then
+          if [[ "$DEPLOY_MODE" != recover-* && "${PRODUCTION_DEPLOY_ENABLED:-}" != true ]]; then
             echo "::error::Production lane disabled: repo variable PRODUCTION_DEPLOY_ENABLED must be exactly true"
             exit 1
           fi
@@ -139,20 +147,15 @@ jobs:
           esac
           [ -z "${UNPROTECTED_WORKER_ID:-}${UNPROTECTED_ROUTE_PROOF:-}" ] ||
             { echo '::error::Worker ID and route proof must exist only in the production Environment'; exit 1; }
-          if [ "$DEPLOY_MODE" = recover-worker ]; then
-            [[ "${RECOVERY_RUN_ID:-}" =~ ^[1-9][0-9]{0,15}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]] ||
-              { echo '::error::Recovery requires an original run ID and a fresh dispatch'; exit 1; }
+          if [[ "$DEPLOY_MODE" == recover-* ]]; then
+            [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            [[ "$DEPLOY_MODE" != recover-worker || "${RECOVERY_RUN_ID:-}" =~ ^[1-9][0-9]{0,15}$ ]]
           elif [ "$DEPLOY_MODE" = promote ]; then
             [[ "${PRODUCTION_APP_PROMOTION_ENABLED:-}" == true && "$domain" == nntune.com ]] ||
               { echo '::error::Application promotion is disabled'; exit 1; }
-            test "$GITHUB_RUN_ATTEMPT" = 1
-            if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
-              test "$TRUSTED_MAIN" = true
-              git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
-              git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
-            else
-              test "$INPUT_SHA" = "$GITHUB_SHA"
-            fi
+            [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
+            git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
           elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
               { echo '::error::Bootstrap SHA must match the dispatched main commit'; exit 1; }
@@ -176,7 +179,7 @@ jobs:
       # Use the verified main ancestor for a first launch and the dispatch
       # commit for ordinary staging admission.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.mode != 'recover-worker'
+        if: ${{ !startsWith(inputs.mode, 'recover-') }}
         with:
           ref: ${{ inputs.production_smoke_run_id != '' && needs.preflight.outputs.sha || github.sha }}
           fetch-depth: 0
@@ -192,7 +195,7 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
           # Check inheritance from outside production without passing secret values to this runner.
-          UNPROTECTED_CF_CONFIG: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' }}
+          UNPROTECTED_CF_CONFIG: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' || secrets.PRODUCTION_EDGE_API_TOKEN != '' }}
           UNPROTECTED_ROLLBACK_CONFIG: ${{ inputs.mode != 'bootstrap-maintenance' && (secrets.PRODUCTION_ROLLBACK_CUSTODY != '' || secrets.PRODUCTION_ROLLBACK_INTENT_KEY != '') }}
           # Only promotion uploads it; an inherited token would survive clearing the production one.
           UNPROTECTED_RUM_CONFIG: ${{ inputs.mode == 'promote' && secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' }}
@@ -205,7 +208,7 @@ jobs:
           [ "${UNPROTECTED_ROLLBACK_CONFIG:-}" = false ] ||
             { echo '::error::Rollback custody and intent key must exist only in the production Environment'; exit 1; }
           case "${DEPLOY_MODE:-}" in
-            promote|recover-worker) exit 0 ;;
+            promote|recover-*) exit 0 ;;
             bootstrap-maintenance) ;;
             *) echo '::error::Unsupported production admission mode'; exit 1 ;;
           esac
@@ -286,11 +289,11 @@ jobs:
           set -euo pipefail
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]] || { echo '::error::No single successful push CI run on the promotion SHA'; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
       # The incident reporter keys staging-evidence recovery on this step name, so a post-cutover
       # promote (no smoke run) verifies here too: verify-release, without the pre-launch receipt.
       - name: Verify candidate deployment and accepted journey receipt
-        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''
+        if: ${{ !startsWith(inputs.mode, 'recover-') && inputs.production_smoke_run_id == '' }}
         env: &staging-proof-env
           GITHUB_TOKEN: ${{ github.token }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
@@ -298,13 +301,15 @@ jobs:
           PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           mode=verify; [[ "$DEPLOY_MODE" != promote ]] || mode=verify-release
           python3 -I ci/staging_admission.py "$mode"
       - name: Verify the first-launch production smoke receipt
-        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id != ''
+        if: ${{ !startsWith(inputs.mode, 'recover-') && inputs.production_smoke_run_id != '' }}
         env: *staging-proof-env
         run: |
           test "$DEPLOY_MODE" = promote
@@ -351,17 +356,35 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Deploy the validated dispatch SHA, never a newer main head.
-          ref: ${{ needs.preflight.outputs.sha }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Recheck staging writers after production approval
+        if: inputs.production_smoke_run_id == ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+        run: python3 -I ci/staging_admission.py recheck-release-writers
+      - name: Select the approved production commit
+        env:
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+          git switch --detach "$DEPLOY_SHA"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: apps/web/pnpm-lock.yaml
+          # Main CI can publish repository caches from Boat.
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         working-directory: apps/web
       - name: Build the promotion SHA
@@ -400,19 +423,22 @@ jobs:
           # Observability is Worker-level metadata and versions upload omits it.
           npx wrangler deploy --dry-run --env production --outdir dist-production --outfile "$upload_body"
           python3 -I ../../.github/scripts/check_worker_upload.py --redacted-upload "$upload_body"
-      - name: Require production apex Access before uploading
+      - name: Verify the production API before uploading
         env:
-          DOMAIN: ${{ needs.preflight.outputs.domain }}
+          FIRST_LAUNCH_SMOKE: ${{ inputs.production_smoke_run_id != '' }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           MIGRATED_SHA: ${{ vars.PRODUCTION_MIGRATED_SHA }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           node --input-type=module - <<'JS'
+          import { appendFileSync } from 'node:fs';
           import { verifyProductionAccessDenial } from './bin/smoke.mjs';
           import { verifyLiveApi } from './ci/production-first-launch.mjs';
-          await verifyProductionAccessDenial(`https://${process.env.DOMAIN}`);
-          await verifyLiveApi(process.env);
+          const mode = await verifyProductionAccessDenial('https://nntune.com', '/').then(() => '1', () => '0');
+          if (process.env.FIRST_LAUNCH_SMOKE === 'true' && mode !== '1') throw new Error('First launch requires production Access');
+          await verifyLiveApi({ ...process.env, SMOKE_PRODUCTION_ACCESS: mode });
+          appendFileSync(process.env.GITHUB_ENV, `SMOKE_PRODUCTION_ACCESS=${mode}\n`);
           JS
       - name: Require verified private rollback target before upload
         env: &rollback-env
@@ -423,7 +449,6 @@ jobs:
           INTENT_KEY: ${{ secrets.PRODUCTION_ROLLBACK_INTENT_KEY }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DOMAIN: ${{ needs.preflight.outputs.domain }}
-          SMOKE_PRODUCTION_ACCESS: "1"
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: node ci/production-maintenance/final-smoke-rollback.mjs check-seed
@@ -523,9 +548,8 @@ jobs:
       - name: Gradual promotion 5-50-100 with automatic rollback
         if: inputs.mode == 'promote'
         id: gradual
-        uses: TogetherWeOwn/.github/actions/gradual-promote@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
+        uses: TogetherWeOwn/.github/actions/gradual-promote@13256cfbe1ce67607c28e5c5bb7b1133f2b16a71 # v0.14.1
         env:
-          SMOKE_PRODUCTION_ACCESS: "1"
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         with:
@@ -554,13 +578,13 @@ jobs:
         env:
           DOMAIN: ${{ needs.preflight.outputs.domain }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
-          SMOKE_PRODUCTION_ACCESS: "1"
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           for i in 1 2 3 4 5 6; do
-            if node bin/smoke.mjs "https://$DOMAIN" --allow-indexable --expected-sha "$DEPLOY_SHA"; then
+            if node bin/smoke.mjs "https://$DOMAIN" --allow-indexable --expected-sha "$DEPLOY_SHA" &&
+               { [[ "$SMOKE_PRODUCTION_ACCESS" == 1 ]] || node bin/production-public-smoke.mjs; }; then
               echo "post-promotion production smoke ok (attempt $i)"
               exit 0
             fi
@@ -575,6 +599,18 @@ jobs:
         if: failure() && !cancelled() && steps.final-allocation.outcome == 'success' && steps.final-smoke.outcome == 'failure'
         env: *rollback-env
         run: node ci/production-maintenance/final-smoke-rollback.mjs restore
+      - name: Open and verify the public production edge
+        if: inputs.open_public_edge
+        env: &edge-env
+          ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_EDGE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
+        run: node ci/production-public-edge.mjs
       - name: Record successful production promotion
         if: inputs.mode == 'promote'
         # Success-only and after the identity-aware smoke above. Write inline
@@ -640,7 +676,7 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -655,7 +691,7 @@ jobs:
 
   recover-worker:
     name: recover-worker
-    if: inputs.mode == 'recover-worker'
+    if: startsWith(inputs.mode, 'recover-')
     needs: [preflight, staging-evidence]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -674,11 +710,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - name: Verify the original protected rollout and load its sealed intent
+        if: inputs.mode == 'recover-worker'
         id: source
         env:
           ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
@@ -707,21 +744,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Restore or verify the recorded allocation
+        if: inputs.mode == 'recover-worker'
         env: *recovery-env
         run: node ci/production-maintenance/final-smoke-rollback.mjs recover
-
-  release:
-    name: release
-    if: inputs.mode == 'promote'
-    # Tag the commit that is now live and publish its notes (release.yml),
-    # only after the production deploy succeeds. preflight.outputs.sha is
-    # the promoted commit (DEPLOY_SHA), never main's tip.
-    needs: [preflight, deploy-production]
-    permissions:
-      actions: read # Read only this repository's promotion evidence.
-      contents: write # Create the tag and its GitHub Release.
-    uses: $/.github/workflows/release.yml
-    with:
-      sha: ${{ needs.preflight.outputs.sha }}
-      promotion_run_id: ${{ github.run_id }}
-      promotion_run_attempt: ${{ github.run_attempt }}
+      - name: Restore and verify the production public edge
+        if: inputs.mode == 'recover-public-edge'
+        env: *edge-env
+        run: node ci/production-public-edge.mjs restore

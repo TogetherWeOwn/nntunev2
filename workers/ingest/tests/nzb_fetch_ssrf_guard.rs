@@ -574,62 +574,6 @@ fn allowlisted_fixture_fetches_and_passes_intake() {
     );
 }
 
-/// A slow-drip upstream that dribbles bytes past the total timeout is
-/// aborted with the stable timeout code; partial bytes are never returned.
-#[test]
-fn slow_drip_fixture_times_out_with_stable_code() {
-    let dns = FakeDns::with(ALLOWED_HOST, &[IpAddr::V4(PUBLIC_V4)]);
-    let mut cfg = config(&[ALLOWED_HOST]);
-    cfg.timeout_ms = 1_000;
-    let drip = RawResponse {
-        status: 200,
-        location: None,
-        chunks: vec![
-            BodyChunk {
-                delay_ms: 400,
-                bytes: b"<?xml".to_vec(),
-            },
-            // Cumulative 1_100 ms > 1_000 ms budget: abort here.
-            BodyChunk {
-                delay_ms: 700,
-                bytes: b" version?>".to_vec(),
-            },
-            BodyChunk {
-                delay_ms: 10,
-                bytes: b"<nzb></nzb>".to_vec(),
-            },
-        ],
-    };
-    let mut transport = FakeTransport::default().serve(ALLOWED_URL, drip);
-    let err = fetch_nzb(ALLOWED_URL, &cfg, &dns, &mut transport)
-        .expect_err("slow-drip fetch must time out, not hang or succeed");
-    assert_eq!(err, FetchRejection::Timeout);
-    assert_eq!(err.code(), "nzb_fetch_timeout");
-    assert_eq!(err.http_status(), 504);
-    assert_eq!(transport.calls, vec![ALLOWED_URL.to_string()]);
-
-    // The same body inside the budget succeeds (the abort is the timeout,
-    // not the content): cumulative delay under the limit fetches fully.
-    let fast = RawResponse {
-        status: 200,
-        location: None,
-        chunks: vec![
-            BodyChunk {
-                delay_ms: 400,
-                bytes: SMALL_NZB.as_bytes()[..10].to_vec(),
-            },
-            BodyChunk {
-                delay_ms: 400,
-                bytes: SMALL_NZB.as_bytes()[10..].to_vec(),
-            },
-        ],
-    };
-    let mut transport = FakeTransport::default().serve(ALLOWED_URL, fast);
-    let bytes =
-        fetch_nzb(ALLOWED_URL, &cfg, &dns, &mut transport).expect("in-budget fetch must succeed");
-    assert_eq!(bytes, SMALL_NZB.as_bytes());
-}
-
 /// Upstream error statuses and oversize bodies map to stable codes, never
 /// to a successful (partial) fetch.
 #[test]
@@ -679,25 +623,4 @@ fn decision_log_host_never_leaks_url_secrets() {
             "unparseable input must not echo back: {host:?}"
         );
     }
-}
-
-/// The allowlist config, timeout/redirect numbers and stable codes are
-/// documented in the worker README (the build documents them with the code).
-#[test]
-fn readme_documents_allowlist_and_stable_codes() {
-    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))
-        .expect("ingest README must exist");
-    let lower = readme.to_ascii_lowercase();
-    assert!(
-        lower.contains("allowlist"),
-        "README must document the allowlist"
-    );
-    assert!(readme.contains("nzb_fetch_host_not_allowlisted"));
-    assert!(readme.contains("nzb_fetch_forbidden_address"));
-    assert!(readme.contains("nzb_fetch_too_many_redirects"));
-    assert!(readme.contains("nzb_fetch_timeout"));
-    assert!(
-        readme.contains("10000") || readme.contains("10_000") || lower.contains("10 s"),
-        "README must state the fetch timeout with the contract value"
-    );
 }

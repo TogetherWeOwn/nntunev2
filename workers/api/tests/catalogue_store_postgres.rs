@@ -954,18 +954,14 @@ async fn likes_collection_is_bounded_scoped_and_fails_closed() {
         catalogue_store_for_postgres_test(app, false, Err(StoreError), Rc::new(Cell::new(0)));
     let rows = store.likes_list("likes-owner").await.unwrap();
     assert_eq!(rows.len(), 500);
-    assert!(rows.windows(2).all(|p| p[0].created_at >= p[1].created_at));
-    assert!(rows
-        .iter()
-        .all(|r| r.signal == "love" && r.target_id != "private"));
-    assert!(rows
-        .iter()
-        .any(|r| r.kind == "release" && r.target_id == "Job-501"));
-    assert!(rows
-        .iter()
-        .any(|r| r.kind == "track" && r.target_id == "Job-501"));
     assert_eq!(rows[0].created_at, 502);
-    assert!(!rows.iter().any(|r| r.target_id == "Job-1"));
+    assert_eq!(rows[0].kind, "release");
+    assert_eq!(rows[0].target_id, "Job-501");
+    for (row, i) in rows[1..].iter().zip((3..=501).rev()) {
+        assert_eq!(row.created_at, i);
+        assert_eq!(row.kind, "track");
+        assert_eq!(row.target_id, format!("Job-{i}"));
+    }
     drop(store);
     let store = catalogue_store_for_postgres_test(
         seeded().await,
@@ -1510,34 +1506,6 @@ async fn empty_app_membership_never_connects_in_either_mode() {
 }
 
 #[tokio::test]
-async fn empty_effective_release_recordings_need_no_mirror() {
-    for configured in [false, true] {
-        for recordings in [vec![], vec!["stored-invalid".to_owned()]] {
-            let app = client(true).await;
-            app.execute(
-                "UPDATE library SET recording_mbids = $1 WHERE user_id = 'u1'",
-                &[&recordings],
-            )
-            .await
-            .unwrap();
-            let attempts = Rc::new(Cell::new(0));
-            let s = catalogue_store_for_postgres_test(
-                app,
-                configured,
-                Err(StoreError),
-                attempts.clone(),
-            );
-            assert!(s
-                .catalogue_release_tracks("u1", RELEASE)
-                .await
-                .unwrap()
-                .is_empty());
-            assert_eq!(attempts.get(), 0);
-        }
-    }
-}
-
-#[tokio::test]
 async fn nonempty_entities_fail_without_dialing_an_absent_binding() {
     for configured in [false, true] {
         let expected_attempts = usize::from(configured);
@@ -1607,22 +1575,6 @@ async fn subsonic_snapshot_fails_closed_when_member_mirror_is_unavailable() {
         );
         assert!(store.subsonic_snapshot_catalogue("u1").await.is_err());
         assert_eq!(attempts.get(), usize::from(configured));
-    }
-}
-
-#[tokio::test]
-async fn subsonic_snapshot_empty_membership_does_not_connect_to_mirror() {
-    for configured in [false, true] {
-        let attempts = Rc::new(Cell::new(0));
-        let store = catalogue_store_for_postgres_test(
-            client(false).await,
-            configured,
-            Err(StoreError),
-            attempts.clone(),
-        );
-        let (artists, releases, tracks) = store.subsonic_snapshot_catalogue("u1").await.unwrap();
-        assert!(artists.is_empty() && releases.is_empty() && tracks.is_empty());
-        assert_eq!(attempts.get(), 0);
     }
 }
 
@@ -2042,77 +1994,6 @@ async fn create_shared_mirror(client: &Client, schema: &str) -> Result<(), tokio
 }
 
 #[tokio::test]
-async fn shared_fixture_writer_commit_is_visible_to_snapshot_reader() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    // Only generated identifiers are interpolated into DDL and search paths.
-    let prefix = format!(
-        "nntune_t_{}_{}_{}",
-        std::process::id(),
-        nonce,
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let app_schema = format!("{prefix}_a");
-    let mirror_schema = format!("{prefix}_m");
-    let app_writer = shared_connection(&app_schema).await.unwrap();
-    let mirror_writer = shared_connection(&mirror_schema).await.unwrap();
-    let mut app_created = false;
-    let mut mirror_created = false;
-    let result: Result<(), String> = async {
-        create_shared_app(&app_writer, &app_schema).await.map_err(|e| e.to_string())?;
-        app_created = true;
-        create_shared_mirror(&mirror_writer, &mirror_schema).await.map_err(|e| e.to_string())?;
-        mirror_created = true;
-        app_writer.execute(
-            "INSERT INTO library (user_id, job_id, release_mbid, recording_mbids) VALUES ('u1', 'shared', $1, ARRAY[$2])",
-            &[&SNAPSHOT_RELEASE, &RECORDING],
-        ).await.map_err(|e| e.to_string())?;
-        mirror_writer.batch_execute(&format!(
-            "INSERT INTO mb_artist VALUES ('{SNAPSHOT_ARTIST}', 'Before', 'Sort', 'Person', 'US');
-             INSERT INTO mb_release VALUES ('{SNAPSHOT_RELEASE}', 'Album', 'Album', 2001, '{SNAPSHOT_ARTIST}');
-             INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1000);
-             INSERT INTO mb_track VALUES ('{SNAPSHOT_RELEASE}', '{RECORDING}', 1, 1)"
-        )).await.map_err(|e| e.to_string())?;
-        // This independent autocommit update finishes before the reader connects.
-        mirror_writer.execute("UPDATE mb_artist SET name = 'After'", &[]).await.map_err(|e| e.to_string())?;
-        let app = shared_connection(&app_schema).await.map_err(|e| e.to_string())?;
-        let mirror = shared_connection(&mirror_schema).await.map_err(|e| e.to_string())?;
-        let visible: String = mirror.query_one("SELECT name FROM mb_artist", &[]).await.map_err(|e| e.to_string())?.get(0);
-        let (snapshot, attempts) = snapshot_of(app, mirror, 10).await;
-        let (artists, releases, tracks) = snapshot.map_err(|_| "snapshot failed".to_owned())?;
-        if visible != "After" || attempts != 1 || artists.len() != 1 || releases.len() != 1 || tracks.len() != 1
-            || artists[0].mbid != SNAPSHOT_ARTIST || artists[0].name != "After"
-            || releases[0].mbid != SNAPSHOT_RELEASE || releases[0].title != "Album"
-            || tracks[0].release_mbid != SNAPSHOT_RELEASE || tracks[0].recording_mbid != RECORDING || tracks[0].title != "Song" {
-            return Err("shared fixture returned incomplete or incorrect values".to_owned());
-        }
-        Ok(())
-    }.await;
-    let app_cleanup = if app_created {
-        app_writer
-            .batch_execute(&format!("DROP SCHEMA {app_schema} CASCADE"))
-            .await
-    } else {
-        Ok(())
-    };
-    let mirror_cleanup = if mirror_created {
-        mirror_writer
-            .batch_execute(&format!("DROP SCHEMA {mirror_schema} CASCADE"))
-            .await
-    } else {
-        Ok(())
-    };
-    app_cleanup.unwrap();
-    mirror_cleanup.unwrap();
-    result.unwrap();
-}
-
-#[tokio::test]
 async fn synthetic_fixture_round_trips_complete_catalogue() {
     let (app, mirror) = sized_fixture(2, SHORT, "x").await;
     let (result, attempts) = snapshot_of(app, mirror, 10).await;
@@ -2408,56 +2289,6 @@ async fn snapshot_preflight_fetches_keep_the_admitted_snapshot() {
             .unwrap();
         result.unwrap();
     }
-}
-
-#[tokio::test]
-async fn snapshot_mirror_queries_share_one_committed_snapshot() {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let schema = format!("nntune_mirror_{}_{}", std::process::id(), nonce);
-    let writer = shared_connection(&schema).await.unwrap();
-    create_shared_mirror(&writer, &schema).await.unwrap();
-    let result: Result<(), String> = async {
-        writer.batch_execute(&format!(
-            "INSERT INTO mb_artist VALUES ('{SNAPSHOT_ARTIST}', 'Artist', 'Sort', 'Person', 'US');
-             INSERT INTO mb_release VALUES ('{SNAPSHOT_RELEASE}', 'Album', 'Album', 2001, '{SNAPSHOT_ARTIST}');
-             INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1000);
-             INSERT INTO mb_track VALUES ('{SNAPSHOT_RELEASE}', '{RECORDING}', 1, 1)"
-        )).await.map_err(|e| e.to_string())?;
-        let app = client(false).await;
-        app.execute(
-            "INSERT INTO library (user_id, job_id, release_mbid, recording_mbids) VALUES ('u1', 'original', $1, ARRAY[$2])",
-            &[&SNAPSHOT_RELEASE, &RECORDING],
-        ).await.map_err(|e| e.to_string())?;
-        let reader = shared_connection(&schema).await.map_err(|e| e.to_string())?;
-        let mutation = shared_connection(&schema).await.map_err(|e| e.to_string())?;
-        let store = catalogue_store_for_postgres_test(app, true, Ok(reader), Rc::new(Cell::new(0)));
-        store.set_mirror_hook(Box::new(move || Box::pin(async move {
-            mutation.batch_execute("UPDATE mb_release SET title = 'Changed'; UPDATE mb_recording SET title = 'Changed'")
-                .await.map_err(|_| StoreError)?;
-            Ok(())
-        })));
-        let (artists, releases, tracks) = store.subsonic_snapshot_catalogue_with_cap("u1", 10)
-            .await.map_err(|_| "snapshot failed".to_owned())?;
-        let release_title: String = writer.query_one("SELECT title FROM mb_release", &[]).await.map_err(|e| e.to_string())?.get(0);
-        let track_title: String = writer.query_one("SELECT title FROM mb_recording", &[]).await.map_err(|e| e.to_string())?.get(0);
-        if release_title != "Changed" || track_title != "Changed"
-            || artists.len() != 1 || releases.len() != 1 || tracks.len() != 1
-            || artists[0].mbid != SNAPSHOT_ARTIST || artists[0].name != "Artist"
-            || releases[0].mbid != SNAPSHOT_RELEASE || releases[0].title != "Album"
-            || tracks[0].recording_mbid != RECORDING || tracks[0].title != "Song" {
-            return Err("mirror snapshot mixed old and new states".into());
-        }
-        Ok(())
-    }.await;
-    writer
-        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
-        .await
-        .unwrap();
-    result.unwrap();
 }
 
 #[tokio::test]

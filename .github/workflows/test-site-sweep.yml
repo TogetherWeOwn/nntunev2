@@ -21,8 +21,8 @@ permissions:
   pull-requests: read # Read the state of each test site's PR.
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('test-site-sweep-pr-{0}', github.ref) || 'test-site-sweep' }}
-  cancel-in-progress: false
+  group: test-site-sweep-${{ github.event.pull_request.number || 'protected' }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tests:
@@ -42,7 +42,6 @@ jobs:
     if: >-
       github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.workflow_sha == github.sha &&
-      vars.TEST_SITES_ENABLED == 'true' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -55,7 +54,7 @@ jobs:
           persist-credentials: false
       - name: Sweep Cloudflare and PlanetScale
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TEST_SITE_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
           TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}

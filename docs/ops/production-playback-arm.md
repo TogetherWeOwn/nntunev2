@@ -12,9 +12,11 @@ Keep `PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY` (64 lowercase hex),
 `PRODUCTION_METER_SINK_SECRET` (each at least 32 characters and distinct) in
 its protected secrets. Also keep `PRODUCTION_PRIVATE_LISTENING_COHORT` there:
 the owner-only policy with a key-field `owner_user_id`, up to eight
-`invite_ids`, a future `expires_at` and an optional `library_scope` naming the
-playback pins. Playback stops at that deadline until a new arm. Only the arm
-phases read these values.
+`invite_ids` and a future `expires_at`. For `music-fixture-admit`, include
+`library_scope` naming the playback pins, list the redeemed invite and keep
+the cohort JSON to 1,024 bytes. `api-arm` reads this cohort and
+`music-fixture-admit` checks it before writing. Playback stops at the cohort
+deadline until a new arm.
 Use an ownerless catalogue library for playback and a separate owner-bound
 library for programmatic uploads. Establish the playback namespace with a
 `NULL` owner under the protected database change for the same environment.
@@ -102,12 +104,38 @@ holds the grant secret, not that any track plays.
 
 Production uses the [service-account grant path](../playback-leases.md#service-accounts-private-library)
 for Kofra-only headless plays. Apply the production publication migration
-through `app-migrate`. Publish a known synthetic track to the ownerless
-library and admit it to a dedicated service account in the listening cohort.
-The ingest arm installs the keyring, so that account can issue a key through
-`/v1/credentials` while headless playback remains off. The activation proof
-uses the service account's key to start one fixed-window play and verifies a
-`206` range against the known audio bytes.
+through `app-migrate`. Use `music-fixture-scope` to create the pinned, ownerless
+playback library. Both fixture database phases require a reviewed backup and
+an admission naming the exact phase.
+
+After the Stream arm and fulfilment writer grants, use `api-arm` with the keyring
+and `MUSIC_P1_PRODUCTION_FIXTURE_ENABLED`. Keep headless playback and request
+fulfilment off. Set `PRODUCTION_MUSIC_P1_FIXTURE_PLAN` with the owner, an expiry
+within 30 minutes and two recording/release positions in fixture order. With a
+fresh admin session, POST each committed CC0 FLAC to `/v1/admin/music-fixture/upload`.
+Read back each job's `track`, `recording`, `object` and `media_version`. Set
+`PRODUCTION_MUSIC_P1_ADMISSION` with those pins keyed by fixture filename under
+`tracks`, plus `issuer`, `recipient` and `invite_id` for the redeemed invite.
+Keep the same production Environment `PRODUCTION_PRIVATE_LISTENING_COHORT`
+used for the fixture API arm. The admission checks its owner, invite list,
+library scope and expiry before it writes either track.
+Run `music-fixture-admit` to verify and admit both tracks atomically, then
+withdraw database and fixture-admission custody.
+
+Issue the key through `/v1/credentials` with a fresh session for the admitted
+account. Remove the fixture selector and plan before the final headless
+`api-arm`, then confirm both fixture bindings are absent. With the new key,
+list tracks, read the fixture by recording MBID and start a fixed-window play.
+Match a `206` range from its `stream_url` against the known fixture bytes.
+
+To roll back fixture access, revoke the issued key if present and run
+`api-disarm`. Keep the `production-custody-check` Environment free of secrets.
+If the custody probe refuses the run, remove any matching repository,
+organization or custody-check Environment secret before retrying. Wait for any
+issued play grants to expire before closing the rollback. The ownerless library,
+fixture admission rows and service-account row persist. If the rows must be
+undone, use the reviewed PlanetScale backup and rehearsed production restore
+path after accounting for later writes.
 
 The apex stays behind Access. A machine client needs both its `ntk_` key and a
 Cloudflare Access service token included by its own `non_identity` policy on

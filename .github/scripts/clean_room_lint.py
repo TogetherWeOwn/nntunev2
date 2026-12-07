@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Clean-room lint: fail closed on competitor-brand and extraction shapes.
 
-AGENTS.md ("Clean-room, YouTube and MetaBrainz guardrails") states the
+docs/guardrails.md ("Clean-room, YouTube and MetaBrainz guardrails") states the
 rule: competitor analysis output becomes written specs, and this repo is
 written fresh from those specs. No competitor code, assets, brand names,
 proprietary fonts or brand colours, no stream-extraction shapes, and no
 references to where analysis evidence lives outside the repo. This
 script enforces the mechanically checkable half; the checklist half
-stays review discipline in AGENTS.md.
+stays review discipline in docs/guardrails.md.
 
 Banned classes (rule id -> shape). The brand token and the evidence
 directory name are assembled from fragments below so this file does not
@@ -48,7 +48,7 @@ property, so every entry names its reason):
 
   * DEFINITIONAL_EXCLUSIONS: the files that must name the banned things
     in order to state or test the prohibition (this script, its tests,
-    and AGENTS.md, whose guardrail checklist names what implementers
+    and docs/guardrails.md, whose guardrail checklist names what implementers
     must not use). Exact paths, content scan only; path scan still runs.
   * SPIKE_ALLOWLIST: `workers/youtube/` and `docs/youtube-backend-spike.md`
     hold a pre-existing extraction spike that predates this gate. They
@@ -83,7 +83,7 @@ from public_text_lint import _escape_annotation_property, _failure_category, rea
 # shapes. Exact paths only; see the docstring.
 DEFINITIONAL_EXCLUSIONS = frozenset(
     {
-        "AGENTS.md",
+        "docs/guardrails.md",
         ".github/scripts/clean_room_lint.py",
         ".github/scripts/test_clean_room_lint.py",
     }

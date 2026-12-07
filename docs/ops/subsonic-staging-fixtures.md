@@ -295,7 +295,7 @@ without staging credentials or traffic.
 
 ### Actions step finalization (synthetic only)
 
-The `public-text` CI job arms a synthetic deployment and starts a simulated
+The `database-bootstrap-fixture` CI job arms a synthetic deployment and starts a simulated
 client in two disposable cases: a failing step and an Actions step timeout.
 The same-job `always()` finalizer requires the raw failure outcome and a
 fixture receipt (intentional exit or native interrupt), runs the restore

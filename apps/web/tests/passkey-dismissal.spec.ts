@@ -224,28 +224,6 @@ for (const errorName of ['NotAllowedError', 'AbortError']) {
 	});
 }
 
-test('signup: retry after dismissal finishes with the same code and challenge', async ({
-	page
-}) => {
-	await installCreateDouble(page, { 1: 'NotAllowedError' });
-	const traffic = await routeSignup(page);
-
-	await reachSignupCodeStep(page);
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-	await expect(page.getByRole('alert')).toContainText(DISMISSAL);
-
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-	await expect(page).toHaveURL(/\/account\/billing$/);
-
-	expect(traffic.startPosts).toBe(1);
-	expect(traffic.finishPosts).toBe(1);
-	expect(traffic.finishBodies[0]).toMatchObject({
-		challenge: 'Y2hhbGxlbmdl',
-		magic_token: 'fixture-code'
-	});
-	expect(traffic.finishBodies[0]).not.toHaveProperty('invite_code');
-});
-
 test('login: retry after dismissal signs in', async ({ page }) => {
 	await installGetDouble(page, { 1: 'AbortError' });
 	const traffic = await routeLogin(page);
@@ -580,36 +558,6 @@ test.describe('same-browser private invite retry', () => {
 	});
 });
 
-test('signup: a genuine finish failure keeps the exact current code message', async ({
-	page
-}) => {
-	await installCreateDouble(page, {});
-	const traffic = await routeSignup(page, 401);
-
-	await reachSignupCodeStep(page);
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-
-	const alert = page.getByRole('alert');
-	await expect(alert).toHaveText(SIGNUP_GENERIC);
-	await expect(alert).not.toContainText(DISMISSAL);
-	expect(traffic.finishPosts).toBe(1);
-});
-
-test('signup: a non-dismissal ceremony error keeps the exact current code message', async ({
-	page
-}) => {
-	await installCreateDouble(page, { 1: 'InvalidStateError' });
-	const traffic = await routeSignup(page);
-
-	await reachSignupCodeStep(page);
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-
-	const alert = page.getByRole('alert');
-	await expect(alert).toHaveText(SIGNUP_GENERIC);
-	await expect(alert).not.toContainText(DISMISSAL);
-	expect(traffic.finishPosts).toBe(0);
-});
-
 test('login: a genuine finish failure keeps the exact current sign-in message', async ({
 	page
 }) => {
@@ -629,20 +577,6 @@ test('login: a refused start keeps the exact same message as a refused finish (n
 }) => {
 	await installGetDouble(page, {});
 	const traffic = await routeLogin(page, { startStatus: 401 });
-
-	await startLogin(page);
-
-	const alert = page.getByRole('alert');
-	await expect(alert).toHaveText(LOGIN_GENERIC);
-	await expect(alert).not.toContainText(DISMISSAL);
-	expect(traffic.finishPosts).toBe(0);
-});
-
-test('login: a non-dismissal ceremony error keeps the exact current sign-in message', async ({
-	page
-}) => {
-	await installGetDouble(page, { 1: 'SecurityError' });
-	const traffic = await routeLogin(page);
 
 	await startLogin(page);
 

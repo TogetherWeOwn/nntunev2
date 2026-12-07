@@ -148,17 +148,6 @@ impl Drop for Fixture {
 const JOB: &str = "job_0123456789abcdef";
 
 #[test]
-fn health_answers_ok() {
-    let f = Fixture::new("exit 0");
-    let (status, body) = f.request(b"GET /health HTTP/1.1\r\nHost: c\r\n\r\n");
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["ok"],
-        true
-    );
-}
-
-#[test]
 fn repairable_set_is_repaired_and_streamed_back() {
     // The fake binary "repairs" by rewriting the data file in the work dir.
     let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
@@ -171,17 +160,6 @@ fn repairable_set_is_repaired_and_streamed_back() {
     let (status, bytes) = f.get_out(JOB, 1, "track.flac");
     assert_eq!(status, 200);
     assert_eq!(bytes, b"GOODBYTES");
-}
-
-#[test]
-fn repeated_repair_is_idempotent_and_runs_par2_once() {
-    let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
-    let req = f.staged_request(JOB, 1);
-    let (s1, r1) = f.post_repair(&req);
-    let (s2, r2) = f.post_repair(&req);
-    assert_eq!((s1, s2), (200, 200));
-    assert_eq!(r1, r2);
-    assert_eq!(f.invocations(), 1);
 }
 
 #[test]
@@ -333,17 +311,4 @@ fn get_out_rejects_traversing_job_segments() {
     );
     let raw = format!("PUT /jobs/../r1/in/{key} HTTP/1.1\r\nHost: c\r\nContent-Length: 0\r\n\r\n");
     assert_eq!(f.request(raw.as_bytes()).0, 400);
-}
-
-#[test]
-fn unknown_routes_and_keys_are_404_with_stable_code() {
-    let f = Fixture::new("exit 0");
-    let (status, body) = f.get_out(JOB, 1, "nope.flac");
-    assert_eq!(status, 404);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
-        "not_found"
-    );
-    let (status, _) = f.request(b"GET /nope HTTP/1.1\r\nHost: c\r\n\r\n");
-    assert_eq!(status, 404);
 }

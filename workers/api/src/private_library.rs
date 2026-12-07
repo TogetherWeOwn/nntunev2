@@ -5,11 +5,13 @@ use serde::Deserialize;
 use tokio_postgres::{types::Type, Transaction};
 
 use crate::{
-    catalogue::{LibraryEntry, CATALOGUE_MAX_PAGE_SIZE},
+    catalogue::{LibraryEntry, TrackCursor, TrackDbRow, CATALOGUE_MAX_PAGE_SIZE},
     handlers::StoreError,
     meter_sink::is_uuid_shaped,
     postgres::PgQuery,
     private_listening::PrivateListening,
+    private_playback::browser::BrowserScope,
+    storage_digest_read::uuid_text,
 };
 
 #[derive(Deserialize)]
@@ -156,13 +158,9 @@ pub(crate) async fn service_key_access(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
             ") ",
-            "SELECT EXISTS (SELECT FROM public.native_rest_credentials c ",
-            "WHERE c.id = $8 AND c.user_id = $1 AND c.revoked_at IS NULL ",
-            "AND c.created_at <= extract(epoch FROM statement_timestamp()) ",
-            "AND c.expires_at >= extract(epoch FROM statement_timestamp()) ",
-            "AND $9 = ANY (c.scopes)) ",
-            "AND EXISTS (SELECT FROM public.service_accounts s WHERE s.user_id = $1) ",
-            "AND EXISTS (SELECT 1 ",
+            "SELECT (",
+            include_str!("private_library_service_key.sql"),
+            ") AND EXISTS (SELECT 1 ",
             include_str!("private_library_page.sql"),
             ")"
         ),
@@ -185,6 +183,85 @@ pub(crate) async fn service_key_access(
     .map_err(|_| StoreError)?
     .try_get(0)
     .map_err(|_| StoreError)
+}
+
+pub struct ServiceTrackQuery<'a> {
+    pub recording: Option<&'a str>,
+    pub cursor: Option<&'a TrackCursor>,
+    pub limit: Option<usize>,
+}
+
+pub(crate) async fn service_tracks(
+    db: &impl PgQuery,
+    user: &str,
+    credential: &str,
+    policy: &PrivateListening,
+    scope: BrowserScope<'_>,
+    query: ServiceTrackQuery<'_>,
+) -> Result<Vec<(String, TrackDbRow)>, StoreError> {
+    let Some(library) = &policy.library_scope else {
+        return Ok(Vec::new());
+    };
+    let publication = scope.publication;
+    let limit = query.limit.map(i64::try_from).transpose();
+    let rows = db
+        .query_typed(
+            concat!(
+                "WITH access(allowed) AS (",
+                include_str!("private_listening_access.sql"),
+                ") SELECT t.id::text, t.mbid::text, t.release_id::text, t.title, t.duration_ms, ",
+                "t.medium_no::int2, t.track_no::int2 ",
+                include_str!("private_library_page.sql"),
+                " AND (",
+                include_str!("private_library_service_key.sql"),
+                ") ",
+                include_str!("private_library_service_tracks.sql"),
+            ),
+            &[
+                (&user, Type::TEXT),
+                (&policy.owner_user_id, Type::TEXT),
+                (&policy.invite_ids, Type::INT8_ARRAY),
+                (&library.environment_id, Type::TEXT),
+                (&library.library_id, Type::TEXT),
+                (
+                    &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
+                    Type::INT8,
+                ),
+                (&None::<&str>, Type::TEXT),
+                (&credential, Type::TEXT),
+                (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
+                (&query.recording, Type::TEXT),
+                (&query.cursor.map(|c| c.release_mbid.as_str()), Type::TEXT),
+                (&query.cursor.map(|c| c.medium_no), Type::INT2),
+                (&query.cursor.map(|c| c.track_no), Type::INT2),
+                (&limit.map_err(|_| StoreError)?, Type::INT8),
+                (&uuid_text(publication.provider_configuration), Type::TEXT),
+                (&publication.bucket, Type::TEXT),
+                (&uuid_text(scope.root_version), Type::TEXT),
+                (&uuid_text(publication.environment), Type::TEXT),
+                (&uuid_text(publication.library), Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(|_| StoreError)?,
+                TrackDbRow {
+                    recording_mbid: row.try_get(1).map_err(|_| StoreError)?,
+                    release_mbid: row.try_get(2).map_err(|_| StoreError)?,
+                    title: row.try_get(3).map_err(|_| StoreError)?,
+                    duration_ms: row.try_get(4).map_err(|_| StoreError)?,
+                    medium_no: row.try_get(5).map_err(|_| StoreError)?,
+                    track_no: row.try_get(6).map_err(|_| StoreError)?,
+                    release_title: String::new(),
+                    artist_mbid: None,
+                    artist_name: None,
+                },
+            ))
+        })
+        .collect()
 }
 
 pub(crate) async fn art_releases(
@@ -227,6 +304,7 @@ pub(crate) async fn page(
     user: &str,
     policy: &PrivateListening,
     max_title_bytes: Option<i32>,
+    track_id: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
     let Some(scope) = &policy.library_scope else {
         return Ok(Some(Vec::new()));
@@ -270,7 +348,7 @@ pub(crate) async fn page(
                     &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
                     Type::INT8,
                 ),
-                (&None::<&str>, Type::TEXT),
+                (&track_id, Type::TEXT),
                 (&limit, Type::INT8),
                 (&max_title_bytes, Type::INT4),
             ],

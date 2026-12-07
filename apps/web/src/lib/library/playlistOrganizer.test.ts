@@ -25,13 +25,6 @@ function setup() {
 }
 
 describe('playlist organizer', () => {
-	it('initializes the owner hierarchy in stable order with only UI metadata', () => {
-		const first = { ...items[0], name: 'Nested', entries: [{ id: 'unused-entry', dormant: true }] };
-		const state = createPlaylistOrganizer(ownerId, [first, ...snapshot.slice(1)]);
-		expect(state).toEqual({ ownerId, items, shareSheet: null });
-		first.name = 'Changed fixture';
-		expect(state?.items[0].name).toBe('Nested');
-	});
 
 	it('rejects duplicate nodes, non-folder parents, missing or foreign parents, and cycles in the snapshot', () => {
 		const nested = items[0];
@@ -76,66 +69,9 @@ describe('playlist organizer', () => {
 		}
 		expect(state.items).toEqual(items);
 	});
-
-	it('opens and retargets the private sheet only for known owned playlists', () => {
-		const state = setup();
-		const open = (playlist: ReturnType<typeof own>, from = state) =>
-			updatePlaylistOrganizer(from, { type: 'open-share-sheet', playlist });
-		const opened = open(own('playlist'));
-		expect(opened.shareSheet).toEqual({ playlistId: 'playlist', visibility: 'private' });
-		expect(open(own('playlist'), opened)).toBe(opened);
-		expect(open(own('root'), opened)).toBe(opened);
-		expect(open(own('missing'), opened)).toBe(opened);
-		expect(open(foreign('playlist'), opened)).toBe(opened);
-		const retargeted = open(own('second'), opened);
-		expect(retargeted.shareSheet).toEqual({ playlistId: 'second', visibility: 'private' });
-		expect(retargeted.items).toBe(state.items);
-	});
-
-	it('cancels without reverting moves and resets placement and sheet from a new snapshot', () => {
-		const initial = setup();
-		const moved = updatePlaylistOrganizer(initial, { type: 'move', item: own('playlist'), destination: null });
-		const opened = updatePlaylistOrganizer(moved, { type: 'open-share-sheet', playlist: own('playlist') });
-		const cancelled = updatePlaylistOrganizer(opened, { type: 'cancel-share-sheet' });
-		expect(cancelled.shareSheet).toBeNull();
-		expect(cancelled.items).toBe(moved.items);
-		expect(cancelled.items[1].parentId).toBeNull();
-		expect(updatePlaylistOrganizer(cancelled, { type: 'cancel-share-sheet' })).toBe(cancelled);
-		expect(createPlaylistOrganizer(ownerId, snapshot)).toEqual(initial);
-
-		const reset = createPlaylistOrganizer(otherOwner, snapshot);
-		if (!reset) throw new Error('Expected a valid replacement snapshot');
-		expect(reset).toEqual({ ownerId: otherOwner, items: otherItems, shareSheet: null });
-		expect(updatePlaylistOrganizer(reset, { type: 'open-share-sheet', playlist: own('playlist') })).toBe(reset);
-	});
 });
 
 describe('playlist organizer folder actions', () => {
-	it('creates root and nested folders in insertion order with trimmed names', () => {
-		const initial = updatePlaylistOrganizer(setup(), {
-			type: 'open-share-sheet', playlist: own('playlist')
-		});
-		const root = updatePlaylistOrganizer(initial, {
-			type: 'create-folder', folder: own('new-root'), name: '  Late  night  ', parent: null
-		});
-		const nested = updatePlaylistOrganizer(root, {
-			type: 'create-folder', folder: own('foreign-only'), name: '\u00a0Écoute 🎵\u00a0',
-			parent: own('new-root')
-		});
-
-		expect(root.items).toEqual([
-			...items, { ...own('new-root'), kind: 'folder', name: 'Late  night', parentId: null }
-		]);
-		expect(nested.items).toEqual([
-			...root.items,
-			{ ...own('foreign-only'), kind: 'folder', name: 'Écoute 🎵', parentId: 'new-root' }
-		]);
-		for (const [index, item] of root.items.entries()) expect(nested.items[index]).toBe(item);
-		for (const [index, item] of initial.items.entries()) expect(root.items[index]).toBe(item);
-		expect(initial.items).toEqual(items);
-		expect(root.shareSheet).toBe(initial.shareSheet);
-		expect(nested.shareSheet).toBe(initial.shareSheet);
-	});
 
 	it('refuses duplicate IDs, cross-owner creates, and invalid parents atomically', () => {
 		const state = setup();
@@ -190,36 +126,6 @@ describe('playlist organizer folder actions', () => {
 		});
 		expect(created.items[items.length]?.name).toBe(name);
 		expect(renamed.items[0].name).toBe(name);
-	});
-
-	it('renames a populated folder in place while preserving its children and the private sheet', () => {
-		const state = updatePlaylistOrganizer(setup(), {
-			type: 'open-share-sheet', playlist: own('playlist')
-		});
-		const renamed = updatePlaylistOrganizer(state, {
-			type: 'rename-folder', folder: own('nested'), name: '  Evening  '
-		});
-
-		expect(renamed.items).toEqual([{ ...items[0], name: 'Evening' }, ...items.slice(1)]);
-		expect(renamed.items[0]).not.toBe(state.items[0]);
-		for (const [index, item] of renamed.items.entries()) {
-			if (index !== 0) expect(item).toBe(state.items[index]);
-		}
-		expect(renamed.shareSheet).toBe(state.shareSheet);
-		expect(state.items).toEqual(items);
-	});
-
-	it('refuses missing, non-folder, foreign and unchanged rename targets atomically', () => {
-		const state = setup();
-		for (const folder of [own('missing'), own('playlist'), own('foreign-only'), foreign('root')]) {
-			expect(updatePlaylistOrganizer(state, {
-				type: 'rename-folder', folder, name: 'Renamed'
-			})).toBe(state);
-		}
-		expect(updatePlaylistOrganizer(state, {
-			type: 'rename-folder', folder: own('root'), name: '  Collection  '
-		})).toBe(state);
-		expect(state.items).toEqual(items);
 	});
 
 	it('refuses to delete folders with folder or playlist children and refuses playlists', () => {

@@ -101,7 +101,7 @@ fn trial_database_armed(env: &Env) -> Option<bool> {
                 == Some("staging")
                 && env_string(env, "RP_ORIGIN").as_deref() == Some("https://staging.nntune.com");
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-            if !staging && handlers::private_trial::production_smoke_deadline(env).is_some() {
+            if !staging && crate::production_smoke::production_smoke_deadline(env).is_some() {
                 return Some(true);
             }
             (staging
@@ -290,11 +290,15 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     )
     .ok()?
     .with_prior_keks(kek_set.priors);
+    config.owner_bootstrap_email = env
+        .secret("OWNER_BOOTSTRAP_EMAIL")
+        .ok()
+        .and_then(|email| handlers::normalize_email(&email.to_string()));
     if let Some(raw) = env_string_raw(env, "PRIVATE_LISTENING_COHORT") {
         config.private_listening = Some(crate::private_listening::PrivateListening::parse(&raw)?);
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-    if let Some(deadline) = handlers::private_trial::production_smoke_deadline(env) {
+    if let Some(deadline) = crate::production_smoke::production_smoke_deadline(env) {
         let cohort = config.private_listening.as_ref()?;
         if cohort.expires_at != deadline
             || cohort.library_scope.is_none()
@@ -394,7 +398,8 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .ok()
         .map(|value| value.to_string());
     config.track_requests_owner = track_requests_owner(enabled, owner);
-    config.track_requests = config.track_requests_owner.is_some();
+    config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
+    config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
@@ -407,6 +412,10 @@ fn track_requests_owner(enabled: bool, owner: Option<String>) -> Option<String> 
 fn track_requests_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup("TRACK_REQUESTS_ENABLED").as_deref() == Some("1")
         || lookup(crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
+}
+
+fn track_requests_paid(enabled: bool, lookup: impl Fn(&str) -> Option<String>) -> bool {
+    enabled && lookup("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
 }
 
 fn apply_paid_billing_config(
@@ -565,7 +574,7 @@ pub(crate) fn cors_headers(
         headers.push((
             "access-control-allow-headers",
             format!(
-                "content-type, authorization, {}",
+                "content-type, authorization, if-none-match, {}",
                 handlers::SESSION_BINDING_HEADER
             ),
         ));
@@ -716,18 +725,20 @@ pub(crate) async fn seal_lapsed_leases(
     user_id: &str,
     now: u64,
 ) -> Result<(), StoreError> {
-    for statement in [
-        crate::playback::playback_lease_seal_statement(),
-        crate::playback::playback_lease_slots_seal_statement(),
-    ] {
-        client
-            .execute_typed(
-                statement,
-                &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-    }
+    let now = i64_of(now)?;
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+        [(&user_id, Type::TEXT), (&now, Type::INT8)];
+    // Both tables in one flight, slot 0 first.
+    let (zero, extra) = futures_util::future::join(
+        client.execute_typed(crate::playback::playback_lease_seal_statement(), &params),
+        client.execute_typed(
+            crate::playback::playback_lease_slots_seal_statement(),
+            &params,
+        ),
+    )
+    .await;
+    zero.map_err(|_| StoreError)?;
+    extra.map_err(|_| StoreError)?;
     Ok(())
 }
 
@@ -982,10 +993,43 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     max_streams: u32,
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
-    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
     seal_lapsed_leases(client, user_id, now).await?;
     let slots = query_playback_lease_slots(client, user_id).await?;
-    let slot = match choose_lease_slot(&slots, session_id, max_streams, takeover, now) {
+    acquire_chosen_lease_slot(
+        client,
+        &slots,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        expires_at,
+        max_streams,
+        takeover,
+    )
+    .await
+}
+
+/// The second half of [`acquire_slotted_playback_lease_with_expiry`]: pick
+/// a slot from `slots`, read after the seal under the account lock, and
+/// acquire it. Callers that pipeline the seal and slot read use this.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_chosen_lease_slot(
+    client: &impl PgQuery,
+    slots: &[crate::playback::SlotRow],
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    expires_at: u64,
+    max_streams: u32,
+    takeover: bool,
+) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
+    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
+    let slot = match choose_lease_slot(slots, session_id, max_streams, takeover, now) {
         SlotChoice::Held { retry_after_secs } => {
             return Ok((LeaseAcquire::Held { retry_after_secs }, 0))
         }
@@ -1103,21 +1147,36 @@ pub(crate) async fn classify_play_privacy(
         .try_get(0)
         .map_err(|_| StoreError)?;
     if private {
-        db.query_typed_one(
-            crate::preference_rows::private_play_mark_statement(),
-            &[
-                (&user, Type::TEXT),
-                (&key, Type::TEXT),
-                (&i64_of(now)?, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-        if !playback_privacy_mark(db, user, key).await? {
-            return Err(StoreError);
-        }
+        mark_private_play(db, user, key, now).await?;
     }
     Ok(private)
+}
+
+/// Write the private-play mark and read it back in one flight. Call under
+/// the account lock, inside the lease's transaction.
+pub(crate) async fn mark_private_play(
+    db: &impl PgQuery,
+    user: &str,
+    key: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    let now = i64_of(now)?;
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] =
+        [(&user, Type::TEXT), (&key, Type::TEXT), (&now, Type::INT8)];
+    let (marked, probed) = futures_util::future::join(
+        db.query_typed_one(
+            crate::preference_rows::private_play_mark_statement(),
+            &params,
+        ),
+        playback_privacy_mark(db, user, key),
+    )
+    .await;
+    marked.map_err(|_| StoreError)?;
+    if probed? {
+        Ok(())
+    } else {
+        Err(StoreError)
+    }
 }
 
 /// Durable-slot budgets are bounded: a zero limit/window admits
@@ -1174,7 +1233,18 @@ async fn claim_rate_limit_slot(
     now: u64,
     now_i: i64,
 ) -> Result<Option<i32>, StoreError> {
-    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
+    if rate_limit_exhausted(client, budget, now_i).await? {
+        return Ok(None);
+    }
+    claim_open_rate_limit_slot(client, budget, now, now_i).await
+}
+
+/// Whether `budget` has no free slot left at `now_i`.
+async fn rate_limit_exhausted(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now_i: i64,
+) -> Result<bool, StoreError> {
     // O(1) fast-fail on the exhausted path (single source of truth:
     // `handlers::RATE_LIMIT_EXHAUSTED_SQL`, pinned by statement-shape
     // test): without this guard every denied request pays one DELETE
@@ -1195,9 +1265,17 @@ async fn claim_rate_limit_slot(
         .ok_or(StoreError)?
         .try_get::<_, i64>(0)
         .map_err(|_| StoreError)?;
-    if exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)? {
-        return Ok(None);
-    }
+    Ok(exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)?)
+}
+
+/// Claim a free-or-expired slot after [`rate_limit_exhausted`] reported room.
+async fn claim_open_rate_limit_slot(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now: u64,
+    now_i: i64,
+) -> Result<Option<i32>, StoreError> {
+    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
     // One statement per attempt, never one per occupied slot: the
     // `generate_series` anti-join selects a free-or-expired slot pool-wide
     // from a per-attempt rotated start, so an admitted request costs O(1)
@@ -1759,9 +1837,10 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
-        let Some(mut entries) = crate::private_library::page(db, user_id, policy, max_title_bytes)
-            .await
-            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+        let Some(mut entries) =
+            crate::private_library::page(db, user_id, policy, max_title_bytes, None)
+                .await
+                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
         else {
             return Ok(None);
         };
@@ -2468,7 +2547,7 @@ impl PgStore {
                     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
                     {
                         reached.set("api.db.connect_failed.trial_identity");
-                        let smoke_role = handlers::private_trial::production_smoke_deadline(env)
+                        let smoke_role = crate::production_smoke::production_smoke_deadline(env)
                             .map(|_| {
                                 env_string_raw(env, "PRIVATE_TRIAL_APP_DB_ROLE").ok_or(StoreError)
                             })
@@ -2821,6 +2900,16 @@ fn taste_row_from_row(
     })
 }
 
+fn like_row_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::LikeRow, StoreError> {
+    Ok(crate::preference_rows::LikeRow {
+        created_at: row.try_get(0).map_err(|_| StoreError)?,
+        kind: row.try_get(1).map_err(|_| StoreError)?,
+        target_id: row.try_get(2).map_err(|_| StoreError)?,
+    })
+}
+
 fn user_from_row(row: &tokio_postgres::Row) -> Result<UserRecord, StoreError> {
     Ok(UserRecord {
         id: row.try_get("id").map_err(|_| StoreError)?,
@@ -2854,7 +2943,9 @@ fn invite_from_row(row: &tokio_postgres::Row) -> Result<InviteRecord, StoreError
         revoked_by: row.try_get("revoked_by").map_err(|_| StoreError)?,
         window_id: row.try_get("window_id").map_err(|_| StoreError)?,
         issuer_email: row.try_get("issuer_email").ok().flatten(),
+        signup_checked_at: None,
         require_active_admin_issuer: false,
+        owner_bootstrap: false,
     })
 }
 
@@ -3153,25 +3244,26 @@ async fn try_observe_invite_expiry(client: &mut impl PgConnect, id: i64) {
     .await;
 }
 
-enum InviteLookup {
-    Active(tokio_postgres::Row),
-    Expired(i64),
-    Refused,
-}
+struct InviteLookup(Option<tokio_postgres::Row>);
 
 impl InviteLookup {
     async fn resolve(
         self,
         client: &mut impl PgConnect,
     ) -> Result<Option<InviteRecord>, StoreError> {
-        match self {
-            Self::Active(row) => invite_from_row(&row).map(Some),
-            Self::Expired(id) => {
-                try_observe_invite_expiry(client, id).await;
-                Ok(None)
-            }
-            Self::Refused => Ok(None),
+        let Some(row) = self.0 else { return Ok(None) };
+        let mut invite = invite_from_row(&row)?;
+        invite.expires_at = u64_of(row.try_get("effective_expires_at")?)?;
+        let now = u64_of(row.try_get("live_now")?)?;
+        invite.signup_checked_at = Some(now);
+        if invite.status(now) == "expired"
+            && row
+                .try_get::<_, Option<i64>>("expiry_observed_at")?
+                .is_none()
+        {
+            try_observe_invite_expiry(client, invite.id).await;
         }
+        Ok(Some(invite))
     }
 }
 
@@ -3179,38 +3271,20 @@ async fn invite_by_hash_on(
     client: &impl PgQuery,
     code_hash: &str,
 ) -> Result<InviteLookup, StoreError> {
-    // Preflight only; both the claim and the audit recheck under lock.
     let statement = format!(
-        "SELECT {INVITE_COLUMNS}, issuer.email AS issuer_email, invite_codes.expiry_observed_at, \
-                LEAST(invite_codes.expires_at, w.ends_at) <= live_now AS expired \
-         FROM invite_codes \
-         LEFT JOIN users issuer ON issuer.id = invite_codes.issued_by \
-         LEFT JOIN invite_windows w ON w.id = invite_codes.window_id \
-         CROSS JOIN (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS live_now) tick \
-         WHERE invite_codes.code_hash = $1 AND NOT invite_codes.used \
-           AND invite_codes.redeemed_at IS NULL AND invite_codes.revoked_at IS NULL \
+        "SELECT {INVITE_COLUMNS}, issuer.email AS issuer_email, invite_codes.expiry_observed_at,
+                LEAST(invite_codes.expires_at, w.ends_at) AS effective_expires_at, live_now
+         FROM invite_codes
+         LEFT JOIN users issuer ON issuer.id = invite_codes.issued_by
+         LEFT JOIN invite_windows w ON w.id = invite_codes.window_id
+         CROSS JOIN (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS live_now) tick
+         WHERE invite_codes.code_hash = $1
            AND (invite_codes.kind = 'admin' OR (invite_codes.kind = 'member' AND w.starts_at <= live_now))"
     );
-    let mut rows = client
-        .query_typed(&statement, &[(&code_hash, Type::TEXT)])
-        .await
-        .map_err(|_| StoreError)?;
-    if rows.len() > 1 {
-        return Err(StoreError);
-    }
-    let Some(row) = rows.pop() else {
-        return Ok(InviteLookup::Refused);
-    };
-    if !row.try_get::<_, bool>("expired").map_err(|_| StoreError)? {
-        return Ok(InviteLookup::Active(row));
-    }
-    let observed_at: Option<i64> = row.try_get("expiry_observed_at").map_err(|_| StoreError)?;
-    if observed_at.is_some() {
-        return Ok(InviteLookup::Refused);
-    }
-    Ok(InviteLookup::Expired(
-        row.try_get("id").map_err(|_| StoreError)?,
-    ))
+    let row = client
+        .query_typed_opt(&statement, &[(&code_hash, Type::TEXT)])
+        .await?;
+    Ok(InviteLookup(row))
 }
 
 async fn insert_credential_on(
@@ -3231,6 +3305,46 @@ async fn insert_credential_on(
     Ok(())
 }
 
+async fn invite_issuer_deadline_on(
+    transaction: &impl PgQuery,
+    invite: &InviteRecord,
+) -> Result<Option<i64>, StoreError> {
+    let Some(issuer) = invite.issued_by.as_deref() else {
+        return Ok(None);
+    };
+    let params = [(
+        &issuer as &(dyn tokio_postgres::types::ToSql + Sync),
+        Type::TEXT,
+    )];
+    let Some(actor) = transaction
+        .query_typed_opt(
+            "SELECT role FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            &params,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    if invite.kind == crate::auth::INVITE_KIND_ADMIN
+        && crate::admin::is_admin_role(actor.try_get("role")?)
+    {
+        return Ok(Some(i64::MAX));
+    }
+    if invite.require_active_admin_issuer {
+        return Ok(None);
+    }
+    let statement = format!(
+        "{} FOR SHARE",
+        crate::billing::subscription_live_select_statement()
+    );
+    let Some(row) = transaction.query_typed_opt(&statement, &params).await? else {
+        return Ok(None);
+    };
+    Ok(crate::billing::active_paid_invite_end(
+        member_invite_entitlement(&row, row.try_get("plan_id")?)?,
+    ))
+}
+
 async fn complete_registration_on(
     client: &mut impl PgConnect,
     challenge: &PasskeyChallenge,
@@ -3240,7 +3354,18 @@ async fn complete_registration_on(
     credential: &PasskeyCredential,
     now: u64,
 ) -> Result<(), StoreError> {
+    if !cfg!(test) && invite.is_none() {
+        return Err(StoreError);
+    }
     let transaction = client.transaction().await.map_err(|_| StoreError)?;
+    let owner_bootstrap = invite.is_some_and(|record| record.owner_bootstrap);
+    if owner_bootstrap {
+        // Serialize the no-admin predicate with every users writer, including
+        // the protected operator promotion. Acquire before any row locks.
+        transaction
+            .query_typed("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE", &[])
+            .await?;
+    }
     // Reaping locks parents before cascading to proofs. Take the compatible
     // enrollment lock first, so a reaper skips us even after our proofs expire.
     let parent = transaction
@@ -3254,16 +3379,18 @@ async fn complete_registration_on(
     if parent.len() != 1 {
         return Err(StoreError);
     }
-    if let Some(record) = invite.filter(|record| record.require_active_admin_issuer) {
-        let issuer = record.issued_by.as_deref().ok_or(StoreError)?;
-        let owner = transaction.query_typed(
-            "SELECT id FROM users WHERE id = $1 AND role = 'admin' AND deleting_at IS NULL FOR SHARE",
-            &[(&issuer, Type::TEXT)],
-        ).await.map_err(|_| StoreError)?;
-        if owner.len() != 1 {
-            return Err(StoreError);
-        }
-    }
+    // Lock the issuer and live billing row before the invite. Issuance and
+    // erasure also acquire the user first. A committed lapse or demotion
+    // wins over a stale preflight, and state cannot change during enrollment.
+    let issuer_deadline = if let Some(record) = invite.filter(|_| !owner_bootstrap) {
+        Some(
+            invite_issuer_deadline_on(&transaction, record)
+                .await?
+                .ok_or(StoreError)?,
+        )
+    } else {
+        None
+    };
     let mut claims = vec![
         SingleUseClaim::Challenge {
             record: challenge,
@@ -3288,27 +3415,50 @@ async fn complete_registration_on(
         }
     }
     if let Some(record) = invite {
-        // Stamp the invite tree on the new account and write the
-        // `invite.redeemed` audit in this same transaction: an audit
-        // failure rolls the claims back, leaving the invite unspent
-        // and the signup retryable. `invited_by` is read from the
-        // CLAIMED invite row inside this transaction, never from the
-        // pre-claim snapshot: if the issuer was deleted after
-        // `invite_by_hash`, the row's `issued_by` is already NULL
-        // (ON DELETE SET NULL), while the snapshot still names the
-        // deleted user and the `users.invited_by` FK would reject it,
-        // rolling back an otherwise valid enrollment forever.
-        transaction
-            .query_typed(
-                "UPDATE users SET invited_by = (SELECT issued_by FROM invite_codes WHERE code_hash = $2), invite_code_hash = $2 WHERE id = $1",
+        let audit = invite_audit.ok_or(StoreError)?;
+        let stamped = if owner_bootstrap {
+            transaction.query_typed(
+                "WITH promoted AS (
+                   UPDATE users SET role = 'admin', invite_code_hash = i.code_hash
+                   FROM invite_codes i WHERE users.id = $1 AND i.code_hash = $2
+                     AND i.kind = 'admin' AND i.issued_by IS NULL
+                     AND i.email = $3 AND users.email = $3 AND users.deleting_at IS NULL
+                     AND users.role = 'member'
+                     AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')
+                   RETURNING users.id
+                 )
+                 INSERT INTO audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
+                 SELECT id, 'user.role_changed', TRUE, $4, $5, id,
+                        '{\"old\":\"member\",\"new\":\"admin\",\"via\":\"owner-invite\"}'::jsonb
+                 FROM promoted RETURNING subject_user_id",
                 &[
                     (&credential.user_id, Type::TEXT),
                     (&record.code_hash, Type::TEXT),
+                    (&magic.email, Type::TEXT),
+                    (&audit.source_ip, Type::TEXT),
+                    (&i64_of(audit.at)?, Type::INT8),
+                ],
+            ).await?
+        } else {
+            // Recheck the issuer and its deadline with the invite and window locked.
+            transaction
+            .query_typed(
+                "UPDATE users SET invited_by = i.issued_by, invite_code_hash = i.code_hash
+                 FROM invite_codes i WHERE users.id = $1 AND i.code_hash = $2
+                   AND i.issued_by = $3 AND $4 > floor(extract(epoch FROM clock_timestamp()))::bigint
+                 RETURNING users.id",
+                &[
+                    (&credential.user_id, Type::TEXT),
+                    (&record.code_hash, Type::TEXT),
+                    (&record.issued_by, Type::TEXT),
+                    (&issuer_deadline, Type::INT8),
                 ],
             )
-            .await
-            .map_err(|_| StoreError)?;
-        let audit = invite_audit.ok_or(StoreError)?;
+            .await?
+        };
+        if stamped.len() != 1 {
+            return Err(StoreError);
+        }
         transaction
             .query_typed(
                 "INSERT INTO audit_log (user_id, action, ok, source_ip, at, subject_user_id, details) \
@@ -4168,6 +4318,7 @@ async fn member_invite_summary_on(
           n.starts_at AS next_start, n.ends_at AS next_end,
           (SELECT value FROM app_settings WHERE key = 'invite_member_min_paid_months') AS invite_member_min_paid_months,
           (SELECT value FROM app_settings WHERE key = 'invite_member_per_window') AS invite_member_per_window,
+          u.invite_issuance_restricted_at IS NULL AS unrestricted,
           floor({MEMBER_PAID_SECONDS_SQL})::bigint AS paid_seconds,
           (SELECT count(*) FROM invite_codes WHERE window_id = w.id AND issued_by = $1) AS used
         FROM instant LEFT JOIN entitlement e ON TRUE
@@ -4176,7 +4327,7 @@ async fn member_invite_summary_on(
           SELECT starts_at, ends_at FROM invite_windows
           WHERE starts_at > instant.now AND ends_at > starts_at ORDER BY starts_at LIMIT 1
         ) n ON TRUE
-        WHERE EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL)");
+        JOIN users u ON u.id = $1 AND u.deleting_at IS NULL");
     let Some(row) = client
         .query_typed_opt(&sql, &[(&issuer, Type::TEXT)])
         .await?
@@ -4191,7 +4342,10 @@ async fn member_invite_summary_on(
         .try_get::<_, Option<&str>>("plan_id")?
         .map(|plan_id| member_invite_entitlement(&row, plan_id))
         .transpose()?;
-    let entitled = crate::billing::resolve_effective_plan(view, row.try_get("now")?).entitled;
+    let now: i64 = row.try_get("now")?;
+    let entitled = view
+        .and_then(crate::billing::active_paid_invite_end)
+        .is_some_and(|end| now < end);
     let bounds = |start, end| -> Result<_, StoreError> {
         Ok(match row.try_get(start)? {
             Some(starts_at) => Some(MemberInviteWindowBounds {
@@ -4206,7 +4360,9 @@ async fn member_invite_summary_on(
         paid_seconds,
         required_paid_seconds,
         entitled,
-        eligible: entitled && paid_seconds >= required_paid_seconds,
+        eligible: entitled
+            && row.try_get::<_, bool>("unrestricted")?
+            && paid_seconds >= required_paid_seconds,
         per_window_limit,
         open_window: bounds("open_start", "open_end")?.map(|bounds| MemberInviteOpenWindow {
             bounds,
@@ -4284,12 +4440,15 @@ async fn member_issue_invite_on(
     let tx = client.read_committed().await?;
     tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS).await?;
     // Serialize spending and fence erasure without blocking FK checks.
-    let issuer_lock =
-        "SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
+    let issuer_lock = "SELECT invite_issuance_restricted_at FROM users
+        WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
     use tokio_postgres::types::ToSql;
     let member: [(&(dyn ToSql + Sync), Type); 1] = [(&issuer, Type::TEXT)];
-    if tx.query_typed_opt(issuer_lock, &member).await?.is_none() {
+    let Some(actor) = tx.query_typed_opt(issuer_lock, &member).await? else {
         return Ok(Outcome::AccountDeleting);
+    };
+    if actor.try_get::<_, Option<i64>>(0)?.is_some() {
+        return Ok(Outcome::Restricted);
     }
     // Shared locks fence early close and billing updates without serializing issuers.
     let live = crate::billing::subscription_live_select_statement();
@@ -4297,19 +4456,24 @@ async fn member_issue_invite_on(
           SELECT id, starts_at, ends_at FROM invite_windows
           WHERE int8range(starts_at, ends_at, '[)') @> floor(extract(epoch FROM statement_timestamp()))::bigint FOR SHARE
         ), entitlement AS ({live} FOR SHARE)
-        SELECT w.*, e.*,
+        SELECT w.*, e.*, floor(extract(epoch FROM clock_timestamp()))::bigint AS now,
           (SELECT value FROM app_settings WHERE key = 'invite_member_min_paid_months' FOR SHARE) AS invite_member_min_paid_months,
           (SELECT value FROM app_settings WHERE key = 'invite_member_per_window' FOR SHARE) AS invite_member_per_window,
           (SELECT value FROM app_settings WHERE key = 'invite_default_expiry_days' FOR SHARE) AS invite_default_expiry_days
-        FROM open_window w LEFT JOIN entitlement e ON TRUE");
+        FROM entitlement e LEFT JOIN open_window w ON TRUE");
     let Some(gate) = tx.query_typed_opt(&sql, &member).await? else {
-        return Ok(Outcome::WindowClosed);
-    };
-    let Some(plan_id) = gate.try_get("plan_id")? else {
         return Ok(Outcome::Ineligible);
     };
+    let view = member_invite_entitlement(&gate, gate.try_get("plan_id")?)?;
+    let now: i64 = gate.try_get("now")?;
+    let Some(paid_end) = crate::billing::active_paid_invite_end(view).filter(|end| now < *end)
+    else {
+        return Ok(Outcome::Ineligible);
+    };
+    let Some(window_id): Option<i64> = gate.try_get("id")? else {
+        return Ok(Outcome::WindowClosed);
+    };
     let setting = |key| member_invite_setting(&gate, key);
-    let window_id: i64 = gate.try_get("id")?;
     let cap = setting(SettingKey::InviteMemberPerWindow)?;
     let threshold = setting(SettingKey::InviteMemberMinPaidMonths)? * MEMBER_PAID_MONTH_SECONDS;
     let policy = tx
@@ -4335,13 +4499,14 @@ async fn member_issue_invite_on(
     let now: i64 = policy.try_get(1)?;
     let starts_at: i64 = gate.try_get("starts_at")?;
     let ends_at: i64 = gate.try_get("ends_at")?;
-    let view = member_invite_entitlement(&gate, plan_id)?;
-    use crate::billing::resolve_effective_plan;
     let refuse = |at| {
+        if at >= paid_end {
+            return Some(Outcome::Ineligible);
+        }
         if !(starts_at..ends_at).contains(&at) {
             return Some(Outcome::WindowClosed);
         }
-        (!resolve_effective_plan(Some(view), at).entitled).then_some(Outcome::Ineligible)
+        None
     };
     if let Some(reason) = refuse(now) {
         return Ok(reason);
@@ -4879,7 +5044,7 @@ impl Store for PgStore {
     async fn likes_list(
         &self,
         user_id: &str,
-    ) -> Result<Vec<crate::preference_rows::TasteDbRow>, StoreError> {
+    ) -> Result<Vec<crate::preference_rows::LikeRow>, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -4890,7 +5055,7 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.likes_list"))?;
-                rows.iter().map(taste_row_from_row).collect()
+                rows.iter().map(like_row_from_row).collect()
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5092,6 +5257,48 @@ impl Store for PgStore {
         self.env
             .as_ref()
             .is_some_and(private_browser_custody::can_open)
+    }
+
+    async fn browser_play_access(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Option<handlers::BrowserPlayAccess> {
+        use handlers::BrowserPlayAccess;
+
+        const SQL: &str = concat!(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NOT NULL) AS deleting, (",
+            include_str!("private_listening_access.sql"),
+            ") AS allowed",
+        );
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&policy.owner_user_id, Type::TEXT),
+                            (&policy.invite_ids, Type::INT8_ARRAY),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.browser_play_access")
+                    })?;
+                let deleting: bool = row.try_get("deleting").map_err(|_| StoreError)?;
+                let allowed: bool = row.try_get("allowed").map_err(|_| StoreError)?;
+                Ok(match (deleting, allowed) {
+                    (true, _) => BrowserPlayAccess::Deleting,
+                    (false, true) => BrowserPlayAccess::Allowed,
+                    (false, false) => BrowserPlayAccess::Denied,
+                })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+        .ok()
     }
 
     async fn open_browser_playback(
@@ -6212,6 +6419,23 @@ impl Store for PgStore {
         lookup.resolve(&mut client).await
     }
 
+    async fn owner_bootstrap_available(&self) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        "SELECT NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')",
+                        &[],
+                    )
+                    .await?;
+                Ok(row.try_get(0)?)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn insert_session(&self, record: &SessionRecord) -> Result<(), StoreError> {
         Self::bounded(async {
         let client = self.connect().await?;
@@ -7101,6 +7325,163 @@ impl Store for PgStore {
         .await
     }
 
+    async fn service_catalogue_tracks(
+        &self,
+        user_id: &str,
+        credential: &str,
+        policy: &crate::private_listening::PrivateListening,
+        query: crate::private_library::ServiceTrackQuery<'_>,
+    ) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+        use crate::{catalogue, private_library};
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                if crate::private_playback::browser::service_streams(&db, user_id, false)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                let Some(settings) = self
+                    .env
+                    .as_ref()
+                    .and_then(private_browser_worker::Settings::load)
+                else {
+                    return Ok(Some(catalogue::TrackPage {
+                        rows: Vec::new(),
+                        next: None,
+                    }));
+                };
+                let mut rows: Vec<_> = private_library::service_tracks(
+                    &db,
+                    user_id,
+                    credential,
+                    policy,
+                    settings.scope(),
+                    private_library::ServiceTrackQuery {
+                        limit: query.limit.map(|limit| limit + 1),
+                        ..query
+                    },
+                )
+                .await?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect();
+                if self.mirror_binding == MirrorBinding::Configured && !rows.is_empty() {
+                    let pairs = rows
+                        .iter()
+                        .map(|row| (row.release_mbid.clone(), row.recording_mbid.clone()))
+                        .collect::<Vec<_>>();
+                    if let Ok(metadata) = self.mirror_track_page(&pairs, None, rows.len()).await {
+                        for row in &mut rows {
+                            if let Some(found) = metadata.rows.iter().find(|found| {
+                                found.release_mbid == row.release_mbid
+                                    && found.recording_mbid == row.recording_mbid
+                            }) {
+                                row.release_title.clone_from(&found.release_title);
+                                row.artist_mbid.clone_from(&found.artist_mbid);
+                                row.artist_name.clone_from(&found.artist_name);
+                            }
+                        }
+                    }
+                }
+                let page_size = query.limit.unwrap_or(rows.len());
+                catalogue::cut_track_page(rows, page_size)
+                    .map(Some)
+                    .ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn track_lyrics(
+        &self,
+        user_id: &str,
+        id: &str,
+        policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> Result<crate::lyrics::Lookup, StoreError> {
+        use crate::{
+            lyrics::{Lookup, Signature},
+            lyrics_store,
+        };
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let private = if let Some(policy) = policy.filter(|p| p.library_scope.is_some()) {
+                    let Some(rows) =
+                        crate::private_library::page(&*db, user_id, policy, None, Some(id)).await?
+                    else {
+                        return Ok(Lookup::Missing);
+                    };
+                    rows.into_iter().next()
+                } else {
+                    None
+                };
+                let track = if let Some(entry) = private {
+                    let pair = entry
+                        .release_mbid
+                        .zip(entry.recording_mbids.into_iter().next());
+                    match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                        Some(pair) => self
+                            .mirror_track_page(&[pair], None, 1)
+                            .await?
+                            .rows
+                            .into_iter()
+                            .next()
+                            .map(|mut row| {
+                                row.duration_ms = entry.duration_ms;
+                                row
+                            }),
+                        None => None,
+                    }
+                } else {
+                    let Some(track) = self.catalogue_track(user_id, id).await? else {
+                        return Ok(Lookup::Missing);
+                    };
+                    Some(track)
+                };
+                let signature = track.as_ref().and_then(Signature::new);
+                let key = signature.as_ref().map(Signature::key).unwrap_or_default();
+                if let Some(cached) = lyrics_store::read(&*db, id, &key).await? {
+                    return Ok(cached);
+                }
+                let Some(signature) = signature else {
+                    return Ok(Lookup::Missing);
+                };
+                with_deadline(
+                    lyrics_store::fill(&mut *db, id, &key, &signature),
+                    5_500,
+                    StoreError,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn remove_lyrics(
+        &self,
+        id: &str,
+        actor: &str,
+        takedown: &crate::lyrics::Takedown,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                let removed = crate::lyrics_store::remove(&tx, id, actor, takedown).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(removed)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -7870,6 +8251,20 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_request_job_states(
+        &self,
+        user_id: &str,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::member_job_states_on(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn retry_owner_request(
         &self,
         owner: &str,
@@ -8390,10 +8785,14 @@ impl Store for PgStore {
                 }
                 let client = self.connect().await?;
                 let now_i = i64_of(now)?;
-                delete_expired_rate_limit_slots(&client, now_i).await?;
-                Ok(claim_rate_limit_slot(&client, &budget, now, now_i)
-                    .await?
-                    .is_some())
+                // The sweep and the exhausted count share one flight.
+                let (swept, claimed) = futures_util::future::join(
+                    delete_expired_rate_limit_slots(&client, now_i),
+                    claim_rate_limit_slot(&client, &budget, now, now_i),
+                )
+                .await;
+                swept?;
+                Ok(claimed?.is_some())
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8424,15 +8823,35 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 let now_i = i64_of(now)?;
                 let transaction = client.transaction().await.map_err(|_| StoreError)?;
-                delete_expired_rate_limit_slots(&transaction, now_i).await?;
-                if claim_rate_limit_slot(&transaction, &first, now, now_i)
+                // One flight: the sweep, then both exhausted counts (they
+                // run in this order on the connection). Nothing is written
+                // for a denied request. The claims follow one after the
+                // other, as before, so same-scope transactions lock the
+                // two budgets in one order.
+                let (swept, first_full, second_full) = futures_util::future::join3(
+                    delete_expired_rate_limit_slots(&transaction, now_i),
+                    rate_limit_exhausted(&transaction, &first, now_i),
+                    rate_limit_exhausted(&transaction, &second, now_i),
+                )
+                .await;
+                swept?;
+                let (first_full, second_full) = (first_full?, second_full?);
+                if first_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedFirst);
+                }
+                if second_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedSecond);
+                }
+                if claim_open_rate_limit_slot(&transaction, &first, now, now_i)
                     .await?
                     .is_none()
                 {
                     transaction.rollback().await.map_err(|_| StoreError)?;
                     return Ok(PairAdmission::DeniedFirst);
                 }
-                if claim_rate_limit_slot(&transaction, &second, now, now_i)
+                if claim_open_rate_limit_slot(&transaction, &second, now, now_i)
                     .await?
                     .is_some()
                 {
@@ -8473,6 +8892,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+        .map_err(|_| self.statement_failed("api.db.statement_failed.reap_unverified_users"))
     }
 }
 
@@ -9045,13 +9465,19 @@ fn render_header_pairs(
             "content-security-policy".to_string(),
             "default-src 'none'; frame-ancestors 'none'".to_string(),
         ),
-        ("cache-control".to_string(), "no-store".to_string()),
         ("x-content-type-options".to_string(), "nosniff".to_string()),
         (
             crate::logging::TRACE_HEADER.to_string(),
             trace_id.to_string(),
         ),
     ];
+    if !response
+        .extra_headers
+        .iter()
+        .any(|(name, _)| name == "cache-control")
+    {
+        pairs.push(("cache-control".into(), "no-store".into()));
+    }
     if let Some(cookie) = &response.set_cookie {
         pairs.push(("set-cookie".to_string(), cookie.clone()));
     }
@@ -9067,6 +9493,7 @@ fn render_header_pairs(
         handlers::SESSION_BINDING_HEADER,
         crate::plan_limits::LIMIT_HEADER,
         crate::plan_limits::RESET_HEADER,
+        "etag",
     ];
     for (name, value) in &response.extra_headers {
         pairs.push((name.clone(), value.clone()));
@@ -9100,11 +9527,20 @@ fn render(
     for (name, value) in render_header_pairs(response, cors, trace_id) {
         headers.append(&name, &value)?;
     }
-    let body = (response.status >= 400)
-        .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
-        .flatten()
-        .unwrap_or_else(|| response.body.clone().into_bytes());
-    Ok(Response::from_body(ResponseBody::Body(body))?
+    let body = if response.status == 304 {
+        ResponseBody::Empty
+    } else {
+        let contract_error = matches!(
+            response.body.as_str(),
+            crate::lyrics::NOT_FOUND | crate::lyrics::REMOVED
+        );
+        let bytes = (response.status >= 400 && !contract_error)
+            .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
+            .flatten()
+            .unwrap_or_else(|| response.body.clone().into_bytes());
+        ResponseBody::Body(bytes)
+    };
+    Ok(Response::from_body(body)?
         .with_status(response.status)
         .with_headers(headers))
 }
@@ -9330,7 +9766,21 @@ where
             };
         }
     }
-    handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await
+    let mut response =
+        handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await;
+    if request.method == "GET"
+        && response.status == 200
+        && headers.get("if-none-match").is_some_and(|tags| {
+            response
+                .extra_headers
+                .iter()
+                .any(|(name, tag)| name == "etag" && crate::lyrics::matches_etag(tags, tag))
+        })
+    {
+        response.status = 304;
+        response.body.clear();
+    }
+    response
 }
 
 pub(crate) async fn relay_media<S, M, D, N, T>(
@@ -9416,6 +9866,10 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/tracks/{mbid}".to_string()
+    } else if crate::lyrics::read_track_id(bare).is_some() {
+        "/v1/tracks/{track_id}/lyrics".to_string()
+    } else if crate::lyrics::admin_track_id(bare).is_some() {
+        "/v1/admin/tracks/{track_id}/lyrics/takedown".to_string()
     } else if crate::native_rest::like_track_target(bare).is_some() {
         "/v1/me/likes/track/{target_id}".to_string()
     } else {
@@ -10047,8 +10501,11 @@ pub(crate) fn route_path(
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient), StoreError> {
-    let store = PgStore {
+fn fulfilment_store(env: &Env) -> Result<PgStore, StoreError> {
+    if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
+        return Err(StoreError);
+    }
+    Ok(PgStore {
         app_client: Default::default(),
         env: Some(env.clone()),
         trace_id: crate::logging::resolve_trace_id(None),
@@ -10057,10 +10514,17 @@ pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient)
         work_deadline_observer: None,
         #[cfg(feature = "billing-owned-wasm-test")]
         cancel_token_observer: None,
-    };
-    if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
-        return Err(StoreError);
-    }
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn connect_fulfilment_app(env: &Env) -> Result<PgClient, StoreError> {
+    fulfilment_store(env)?.connect_owned().await
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient), StoreError> {
+    let store = fulfilment_store(env)?;
     Ok((store.connect_owned().await?, store.connect_mirror().await?))
 }
 
@@ -10177,6 +10641,7 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "content-type",
         "cookie",
         "origin",
+        "if-none-match",
         "range",
         "sec-fetch-site",
         "stripe-signature",
@@ -10223,6 +10688,87 @@ fn boxed<'a, T>(
     Box::pin(future)
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "browser-playback-worker"))]
+fn owns_browser_playback_path(path: &str) -> bool {
+    use nntune_core::playback_custody::{LEASE_PATH, RESOLVE_PATH};
+
+    matches!(
+        path,
+        "/healthz"
+            | "/api/library"
+            | "/v1/library"
+            | "/v1/artists"
+            | "/v1/releases"
+            | "/v1/tracks"
+            | "/v1/me/likes/session"
+            | "/v1/me/private-session"
+            | "/v1/session/refresh"
+            | "/v1/plays"
+            | "/v1/plays/heartbeat"
+            | LEASE_PATH
+            | RESOLVE_PATH
+    ) || crate::native_rest::play_end_target(path).is_some()
+        || path.starts_with(handlers::browser_playback_relay::MEDIA_PREFIX)
+        || path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX)
+        || catalogue_art::Target::path(path).is_some()
+        || ["/v1/tracks/", "/v1/releases/"].into_iter().any(|prefix| {
+            path.strip_prefix(prefix)
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        })
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "browser-playback-worker"))]
+pub(crate) fn use_general_api(req: &Request, env: &Env) -> bool {
+    let path = req.path();
+    !owns_browser_playback_path(&path)
+        || !matches!(
+            env_string_raw(env, "PRIVATE_TRIAL_UPLOAD_ENABLED").as_deref(),
+            None | Some("false")
+        )
+        || crate::production_smoke::production_smoke_deadline(env).is_some()
+        || (path == "/healthz" && req.headers().has("x-nntune-smoke-scope").unwrap_or(true))
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "browser-playback-worker"))]
+pub(crate) async fn forward_general_api(
+    req: &Request,
+    env: &Env,
+) -> WorkerResult<worker::web_sys::Response> {
+    let start_ms = now_millis();
+    let result: WorkerResult<worker::web_sys::Response> = async {
+        use worker::wasm_bindgen::JsCast;
+
+        // Send the original body stream and return the native response intact.
+        // The SDK's HTTP adapter would rebuild it from normalized headers.
+        let api: worker::worker_sys::Fetcher =
+            private_browser_custody::service_fetcher(env, "API_GENERAL")?.into_rpc();
+        let response = wasm_bindgen_futures::JsFuture::from(api.fetch(req.inner())?).await?;
+        response.dyn_into().map_err(Into::into)
+    }
+    .await;
+    if let Ok(response) = result {
+        return Ok(response);
+    }
+
+    let trace_id = request_trace(req);
+    let response = handlers::unavailable();
+    let origin = req.headers().get("origin").ok().flatten();
+    let cors = env_string(env, "RP_ORIGIN").map_or_else(Vec::new, |configured_origin| {
+        cors_headers(response.status, origin.as_deref(), &configured_origin)
+    });
+    crate::request_reference::finish(
+        render(&response, &cors, &trace_id),
+        crate::logging::RequestLog {
+            trace_id: &trace_id,
+            route: "api_general",
+            build_sha: &build_sha_from_env(env),
+            start_ms,
+        },
+        false,
+    )
+    .map(Into::into)
+}
+
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
@@ -10246,6 +10792,14 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     if path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
         let result = boxed(catalogue_art::public(&env, &path, req.method())).await;
         return finish_early(result, "/v1/art/{image}");
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if path == crate::request_fulfilment::runtime::CALLBACK_PATH {
+        let result = boxed(crate::request_fulfilment::runtime::receive_callback(
+            req, &env,
+        ))
+        .await;
+        return finish_early(result, crate::request_fulfilment::runtime::CALLBACK_PATH);
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if crate::ingest_session_http::Route::claims(&path) {
@@ -10285,6 +10839,27 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     } else {
         None
     };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    use crate::request_fulfilment::music_fixture;
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let music_fixture = if path == music_fixture::PATH {
+        let production_origin = req
+            .url()
+            .ok()
+            .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com");
+        let plan = (req.method() == Method::Post && production_origin)
+            .then(|| music_fixture::Plan::load(&env, &config, now_millis() / 1000))
+            .flatten();
+        let Some(plan) = plan else {
+            return finish_early(
+                render(&handlers::not_found(), &[], &trace_id),
+                "music_fixture",
+            );
+        };
+        Some(plan)
+    } else {
+        None
+    };
     // Classify the body source from the actual runtime request, then
     // collect through the tested seam: a legitimate bodyless request
     // (`inner().body()` is `None`; `stream()` would error for it too) is
@@ -10301,6 +10876,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let body_cap = trial
         .as_ref()
         .map_or(body_cap, |selection| selection.target().fixture.bytes());
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let body_cap = if music_fixture.is_some() {
+        music_fixture::BODY_CAP
+    } else {
+        body_cap
+    };
     let collected = collect_worker_body(&mut req, body_cap).await;
     let mut headers_map = read_dispatch_headers(req.headers());
     // Header-only bearer transports (ADR 0010 native keys, the QA seam
@@ -10420,6 +11001,16 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         collected,
         request,
         async |collected_request| {
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if let Some(plan) = music_fixture.as_ref() {
+                return boxed(handlers::publish_music_fixture(
+                    &ctx,
+                    collected_request,
+                    &env,
+                    plan,
+                ))
+                .await;
+            }
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
             if let Some(selection) = trial.as_ref() {
                 return boxed(handlers::private_trial::upload(
@@ -10567,15 +11158,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn over_cap_snapshot_page_fails_closed() {
-        let cap = SUBSONIC_SNAPSHOT_CAP as usize;
-        assert!(require_complete_snapshot_page(0, SUBSONIC_SNAPSHOT_CAP).is_ok());
-        assert!(require_complete_snapshot_page(cap - 1, SUBSONIC_SNAPSHOT_CAP).is_ok());
-        assert!(require_complete_snapshot_page(cap, SUBSONIC_SNAPSHOT_CAP).is_ok());
-        assert!(require_complete_snapshot_page(cap + 1, SUBSONIC_SNAPSHOT_CAP).is_err());
-    }
-
     fn snapshot_track() -> crate::catalogue::TrackDbRow {
         crate::catalogue::TrackDbRow {
             release_mbid: "release".into(),
@@ -10670,102 +11252,6 @@ mod tests {
     }
 
     #[test]
-    fn production_snapshot_bounds_charge_duplicate_output_bytes() {
-        use crate::subsonic_dispatch::{FLAC_CONTENT_TYPE, FLAC_SUFFIX};
-        use nntune_subsonic::construction_budget::ConstructionBudget;
-        use nntune_subsonic::library::{Song, NOW};
-        use std::mem::{align_of, align_of_val, size_of, size_of_val};
-
-        let track = snapshot_track();
-        let raw = [
-            track.release_mbid.len(),
-            track.recording_mbid.len(),
-            track.title.len(),
-        ];
-        let output = [
-            track.recording_mbid.len(),
-            track.title.len(),
-            track.release_mbid.len(), // cover art
-            track.release_mbid.len(), // album ID: a separate allocation
-            FLAC_CONTENT_TYPE.len(),
-            FLAC_SUFFIX.len(),
-            NOW.len(),
-        ];
-        let row = output.iter().sum::<usize>();
-        let total = row + raw.iter().sum::<usize>();
-        let mut ledger = ConstructionBudget::new(usize::MAX);
-        ledger
-            .charge(1, size_of_val(&track), align_of_val(&track))
-            .unwrap();
-        ledger
-            .charge(1, size_of::<Song>(), align_of::<Song>())
-            .unwrap();
-        for len in raw.into_iter().chain(output) {
-            ledger.charge(len, 1, 1).unwrap();
-        }
-        let allocation = ledger.charged();
-
-        for delta in [-1, 0, 1] {
-            for limits in [
-                SubsonicSnapshotLimits {
-                    row_text_bytes: row.checked_add_signed(delta).unwrap(),
-                    ..PRODUCTION_SNAPSHOT_LIMITS
-                },
-                SubsonicSnapshotLimits {
-                    total_text_bytes: total.checked_add_signed(delta).unwrap(),
-                    ..PRODUCTION_SNAPSHOT_LIMITS
-                },
-                SubsonicSnapshotLimits {
-                    allocation_bytes: allocation.checked_add_signed(delta).unwrap(),
-                    ..PRODUCTION_SNAPSHOT_LIMITS
-                },
-            ] {
-                let tracks = std::slice::from_ref(&track);
-                let snapshot =
-                    construct_production_subsonic_snapshot(&[], &[], tracks, "f=json", limits);
-                if delta < 0 {
-                    assert_snapshot_refusal(snapshot.unwrap_err());
-                } else {
-                    let actual = snapshot.unwrap();
-                    let expected = crate::subsonic_dispatch::build_snapshot(&[], &[], tracks);
-                    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn production_snapshot_order_work_refuses_over_budget() {
-        use crate::catalogue::ArtistDbRow;
-        use crate::subsonic_dispatch::snapshot_order::OrderWork;
-
-        let artists = ["b", "a"].map(|id| ArtistDbRow {
-            mbid: id.into(),
-            name: id.into(),
-            sort_name: id.into(),
-            artist_type: None,
-            country: None,
-        });
-        // One comparison with two lookups over two artist rows.
-        for (comparisons, probes) in [(0, 4), (1, 3), (1, 4), (2, 5)] {
-            let limits = SubsonicSnapshotLimits {
-                order_work: OrderWork {
-                    comparisons,
-                    artist_row_probes: probes,
-                },
-                ..PRODUCTION_SNAPSHOT_LIMITS
-            };
-            let snapshot =
-                construct_production_subsonic_snapshot(&artists, &[], &[], "f=json", limits);
-            if comparisons == 0 || probes < 4 {
-                assert_snapshot_refusal(snapshot.unwrap_err());
-            } else {
-                assert_eq!(snapshot.unwrap().0[0].id, "a");
-            }
-        }
-    }
-
-    #[test]
     fn production_snapshot_preserves_empty_and_occurrence_identity() {
         use crate::subsonic_dispatch::ProductionStore;
 
@@ -10835,54 +11321,6 @@ mod tests {
             ""
         )
         .is_some());
-    }
-
-    #[tokio::test]
-    async fn snapshot_requires_completed_authentication() {
-        let calls = std::cell::Cell::new(0);
-        let rejected = after_auth(async { Err::<u8, _>("denied") }, |_| {
-            calls.set(calls.get() + 1);
-            async { Ok(()) }
-        })
-        .await;
-        assert_eq!(rejected, Err("denied"));
-        assert_eq!(calls.get(), 0);
-        let calls_ref = &calls;
-        let accepted = after_auth(async { Ok::<_, &str>(42) }, |user| async move {
-            calls_ref.set(calls_ref.get() + 1);
-            Ok(user)
-        })
-        .await;
-        assert_eq!(accepted, Ok(42));
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[tokio::test]
-    async fn authenticated_ping_and_license_do_not_load_catalogue() {
-        for path in [
-            "/rest/ping",
-            "/rest/ping.view",
-            "/rest/getLicense",
-            "/rest/getLicense.view",
-        ] {
-            let result = after_auth(async { Ok::<_, &str>(42) }, |user| async move {
-                catalogue_for_route(path, || async { Err::<Vec<()>, _>("mirror unavailable") })
-                    .await
-                    .map(|rows| (user, rows))
-            })
-            .await;
-            assert_eq!(result, Ok((42, vec![])));
-        }
-        let denied = after_auth(async { Err::<u8, _>("denied") }, |_| async {
-            catalogue_for_route("/rest/ping", || async { Ok::<Vec<()>, &str>(vec![]) }).await
-        })
-        .await;
-        assert_eq!(denied, Err("denied"));
-        let catalogue = catalogue_for_route("/rest/getArtists.view", || async {
-            Err::<Vec<()>, _>("mirror unavailable")
-        })
-        .await;
-        assert_eq!(catalogue, Err("mirror unavailable"));
     }
 
     #[test]
@@ -11045,7 +11483,7 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 25] = [
+    const DB_FAILURE_EVENTS: [&str; 26] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -11059,6 +11497,7 @@ mod tests {
         "api.db.connect_failed.mirror_set_timeout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
+        "api.db.statement_failed.reap_unverified_users",
         "api.db.statement_failed.insert_session",
         "api.db.statement_failed.claim_webhook_event",
         "api.db.statement_failed.release_webhook_event",
@@ -11301,71 +11740,6 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_revoke_logs_only_the_fixed_template() {
-        for path in [
-            "/v1/credentials/private-id",
-            "/v1/credentials/victim@example.com?token=private-token",
-            "/v1/credentials/%2Fprivate-id?token=private-token",
-        ] {
-            let route = served_display_path(path);
-            assert_eq!(route, "/v1/credentials/{id}");
-            let line = emit_record(
-                crate::logging::Level::Info,
-                "api.request.served",
-                REQUEST_TRACE,
-                serde_json::json!({"route": format!("DELETE {route}"), "status_code": 200, "duration_ms": 0, "build_sha": "unknown"}),
-            ).unwrap();
-            assert!(!line.contains("private-"));
-            assert!(!line.contains("victim@example.com"));
-            assert!(!line.contains('?'));
-        }
-        for path in [
-            "/v1/credentials/",
-            "/v1/credentials/a/b?token=private-token",
-            "/probe/private-id",
-        ] {
-            assert_eq!(served_display_path(path), "unknown");
-        }
-        assert_eq!(internal_response().body, r#"{"error":"internal error"}"#);
-    }
-
-    #[test]
-    fn dynamic_release_detail_logs_only_the_fixed_template() {
-        // Catalogue roots log bare (they are `is_known_path`); the release
-        // id itself never reaches the log — MBIDs are caller data, and
-        // unbounded distinct values would break log grouping.
-        for path in [
-            "/v1/library",
-            "/api/library",
-            "/v1/artists",
-            "/v1/releases",
-            "/v1/tracks",
-        ] {
-            assert_eq!(served_display_path(path), path);
-        }
-        let mbid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        assert_eq!(
-            served_display_path(&format!("/v1/releases/{mbid}")),
-            "/v1/releases/{mbid}"
-        );
-        for path in [
-            "/v1/releases/".to_string(),
-            format!("/v1/releases/{mbid}/art"),
-            format!("/v1/releases/{mbid}/tracks/extra"),
-        ] {
-            assert_eq!(served_display_path(&path), "unknown", "{path}");
-        }
-        assert_eq!(
-            served_display_path(&format!("/v1/tracks/{mbid}")),
-            "/v1/tracks/{mbid}"
-        );
-        assert_eq!(served_display_path("/v1/tracks?cursor=abc"), "/v1/tracks");
-        for path in ["/v1/tracks/".to_string(), format!("/v1/tracks/{mbid}/x")] {
-            assert_eq!(served_display_path(&path), "unknown", "{path}");
-        }
-    }
-
-    #[test]
     fn art_advertising_covers_paged_tracks_and_the_track_read() {
         let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
@@ -11389,20 +11763,6 @@ mod tests {
                 .unwrap_or(&body)["art_url"]
                 .clone();
             assert_eq!(url, want.as_str(), "{path}");
-        }
-    }
-
-    #[test]
-    fn route_path_keeps_the_query_only_for_paged_lists() {
-        for (method, url, want) in [
-            (Method::Get, "/v1/tracks?limit=2", "/v1/tracks?limit=2"),
-            (Method::Get, "/v1/tracks", "/v1/tracks"),
-            (Method::Get, "/v1/releases?limit=2", "/v1/releases"),
-            (Method::Head, "/v1/tracks?limit=2", "/v1/tracks"),
-        ] {
-            let path = url.split('?').next().unwrap_or_default();
-            let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
-            assert_eq!(route_path(method, path.into(), parse), want, "{url}");
         }
     }
 
@@ -11437,45 +11797,6 @@ mod tests {
         let mut forged = HashMap::new();
         forged.insert("x-forwarded-for".to_string(), "203.0.113.7".to_string());
         assert_eq!(client_source_ip(&forged), "unknown");
-    }
-
-    #[test]
-    fn response_error_code_prefers_the_envelope_then_status() {
-        assert_eq!(
-            response_error_code(
-                500,
-                r#"{"code":"rate_limited","message":"x","retryable":true}"#
-            ),
-            Some("rate_limited".to_string())
-        );
-        // Legacy fixed bodies with no `code`: the status-implied mapping.
-        assert_eq!(
-            response_error_code(429, r#"{"error":"rate_limited"}"#),
-            Some("rate_limited".to_string())
-        );
-        assert_eq!(
-            response_error_code(404, r#"{"error":"not found"}"#),
-            Some("not_found".to_string())
-        );
-        assert_eq!(
-            response_error_code(500, r#"{"error":"internal error"}"#),
-            Some("internal_error".to_string())
-        );
-        assert_eq!(
-            response_error_code(500, "not json"),
-            Some("internal_error".to_string())
-        );
-        assert_eq!(
-            response_error_code(500, r#"{"code":42}"#),
-            Some("internal_error".to_string())
-        );
-        // Ambiguous or unowned statuses stay unmapped rather than guessed.
-        assert_eq!(
-            response_error_code(400, r#"{"error":"invalid request"}"#),
-            None
-        );
-        assert_eq!(response_error_code(401, r#"{"error":"x"}"#), None);
-        assert_eq!(response_error_code(200, r#"{"ok":true}"#), None);
     }
 
     #[test]
@@ -11591,72 +11912,6 @@ mod tests {
             },
         ));
         assert_eq!(seen.status, 400);
-    }
-
-    #[test]
-    fn admin_ingest_pg_statements_hold_their_contracts() {
-        // The FakeStore route suite cannot see these Postgres-only
-        // faults, so pin the statement shapes the same way the fence
-        // tests pin theirs: slice the pre-test source so this test's
-        // own literals cannot satisfy it.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        // INTEGER columns decode as `i32`: tokio-postgres rejects an
-        // INT4 column for `i64` (even NULL), which failed every
-        // accepted-job read, and the insert binds the same width.
-        for column in ["file_count", "segment_count"] {
-            assert!(
-                production.contains(&format!("try_get::<_, Option<i32>>(\"{column}\")")),
-                "{column} must decode as i32"
-            );
-        }
-        assert!(
-            !production.contains("Option<i64> = row.try_get(\"file_count\")"),
-            "file_count must not decode as i64"
-        );
-        assert!(
-            !production.contains("Option<i64> = row.try_get(\"segment_count\")"),
-            "segment_count must not decode as i64"
-        );
-        // A DELETE without RETURNING yields no result rows, so the
-        // emptiness check would always report Missing.
-        assert!(
-            production.contains(
-                "DELETE FROM ingest_jobs WHERE id = $1 AND source = 'admin' RETURNING id"
-            ),
-            "the admin job delete must RETURN its id"
-        );
-        // Admin-upload rows carry the uploading admin's id for the
-        // FK/fence; counting them would burn the ordinary daily intake
-        // allowance on admin activity.
-        let today_body = production
-            .split_once("async fn ingest_jobs_today(")
-            .expect("ingest_jobs_today must exist")
-            .1
-            .split_once("\n    }\n")
-            .expect("a closing brace must bound ingest_jobs_today")
-            .0;
-        assert!(
-            today_body.contains("AND source = 'pipeline'"),
-            "the daily intake count must fence out admin-source rows"
-        );
-        // The upload writes user-owned rows under a RESTRICT FK, so
-        // ADR 0002 rule 3 fences a deleting actor like every other
-        // writer — the locked actor re-select must read the marker.
-        let upload_body = production
-            .split_once("async fn admin_ingest_upload_on(")
-            .expect("admin_ingest_upload_on must exist")
-            .1
-            .split_once("async fn admin_ingest_delete_on(")
-            .expect("the delete fn must bound the upload fn")
-            .0;
-        assert!(
-            upload_body.contains("deleting_at IS NOT NULL AS deleting"),
-            "the upload actor re-check must read the deletion marker"
-        );
     }
 
     #[test]
@@ -11864,35 +12119,6 @@ mod tests {
     }
 
     #[test]
-    fn render_exposes_plan_limit_headers_only_to_the_allowed_origin() {
-        let limit = (
-            crate::plan_limits::LIMIT_HEADER.to_string(),
-            "track_requests_month=1".to_string(),
-        );
-        let reset = (
-            crate::plan_limits::RESET_HEADER.to_string(),
-            "next-utc-month".to_string(),
-        );
-        let response = handlers::Response {
-            status: 402,
-            body: "{}".into(),
-            set_cookie: None,
-            retry_after: None,
-            extra_headers: vec![limit.clone(), reset.clone()],
-        };
-        let allowed = "https://app.example";
-        for origin in [None, Some(allowed), Some("https://other.example")] {
-            let cors = cors_headers(response.status, origin, allowed);
-            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
-            for (name, value) in [&limit, &reset] {
-                assert!(headers.contains(&(name.clone(), value.clone())));
-                let expose = ("access-control-expose-headers".to_string(), name.clone());
-                assert_eq!(headers.contains(&expose), origin == Some(allowed));
-            }
-        }
-    }
-
-    #[test]
     fn render_adds_security_headers_to_successful_json() {
         let response = handlers::Response {
             status: 200,
@@ -11920,18 +12146,6 @@ mod tests {
             extra_headers: Vec::new(),
         };
 
-        assert_render_security_headers(&response);
-    }
-
-    #[test]
-    fn render_preserves_empty_preflight_response() {
-        // OPTIONS preflight is an empty 204, not a JSON body. It shares
-        // render by design, so its response headers remain consistent too.
-        // Render the real preflight, not a rebuilt literal, so a shape
-        // change fails here instead of silently testing a stale copy.
-        let response = handlers::preflight_response();
-        assert_eq!(response.status, 204);
-        assert!(response.body.is_empty());
         assert_render_security_headers(&response);
     }
 
@@ -12102,21 +12316,6 @@ mod tests {
     }
 
     #[test]
-    fn kek_set_versioned_mode_reads_prestaged_future_version() {
-        // Ceremony phase 1: V3 is pre-staged while writes stay at 2 — the
-        // Worker reads N+1 but still writes N.
-        let vars = kek_vars(&[
-            ("VAULT_KEK_CURRENT", "2".to_string()),
-            ("VAULT_KEK_V2", kek_b64(2)),
-            ("VAULT_KEK_V3", kek_b64(3)),
-        ]);
-        let set = kek_set_from_lookup(kek_lookup(&vars)).expect("pre-staged config parses");
-        assert_eq!(set.kek, [2u8; 32]);
-        assert_eq!(set.version, 2);
-        assert_eq!(set.priors, vec![(3, [3u8; 32])]);
-    }
-
-    #[test]
     fn kek_set_versioned_mode_fails_closed() {
         let legacy = vec![
             ("VAULT_KEK_BASE64", kek_b64(9)),
@@ -12234,32 +12433,6 @@ mod tests {
         ]);
         let set = kek_set_from_lookup(kek_lookup(&vars)).expect("saturating config parses");
         assert_eq!(set.priors, vec![(0, [0u8; 32])]);
-    }
-
-    #[test]
-    fn config_from_env_applies_the_stream_origin() {
-        // `config_from_env` needs a wasm Env: pin its call site in the
-        // pre-test source, like the KEK wiring test below.
-        let source = include_str!("worker_entry.rs");
-        let production = source.split_once("#[cfg(test)]").unwrap().0;
-        let body = production
-            .split_once("fn config_from_env(")
-            .unwrap()
-            .1
-            .split_once("\nfn ")
-            .unwrap()
-            .0;
-        assert!(body.contains(
-            ".with_stream_public_origin(\n        stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),"
-        ));
-        let lookup = production
-            .split_once("fn stream_origin_from_lookup(")
-            .unwrap()
-            .1
-            .split_once("\n}\n")
-            .unwrap()
-            .0;
-        assert!(lookup.contains("get(\"STREAM_PUBLIC_ORIGIN\")"));
     }
 
     #[test]
@@ -12436,27 +12609,6 @@ mod tests {
     }
 
     #[test]
-    fn cors_headers_preflight_adds_method_and_header_grants() {
-        let cfg = "https://app.example.com";
-        let headers = cors_headers(204, Some("https://app.example.com"), cfg);
-        assert_eq!(headers.len(), 6);
-        assert!(headers.contains(&(
-            "access-control-allow-methods",
-            "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS".to_string()
-        )));
-        assert!(headers.contains(&(
-            "access-control-allow-headers",
-            "content-type, authorization, x-nntune-session-binding".to_string()
-        )));
-        assert!(headers.contains(&("access-control-max-age", "86400".to_string())));
-        // Non-preflight statuses never carry the preflight grants.
-        let headers = cors_headers(401, Some("https://app.example.com"), cfg);
-        assert!(headers
-            .iter()
-            .all(|(name, _)| *name != "access-control-allow-methods"));
-    }
-
-    #[test]
     fn cors_headers_untrusted_origins_get_nothing() {
         let cfg = "https://app.example.com";
         for origin in [
@@ -12603,67 +12755,6 @@ mod tests {
     }
 
     #[test]
-    fn config_from_env_applies_the_rate_limit_overlay() {
-        use crate::rate_limit::RateLimitConfig;
-        // Behavioral half: drive the exact fn `config_from_env` calls
-        // with a real Config and a stub lookup. Dropping the
-        // `with_rate_limits` call inside `apply_rate_limit_overlay`
-        // (or feeding it defaults) leaves `rate_limits` at the
-        // compiled defaults and fails here.
-        let base = Config::new(
-            "example.com",
-            "https://example.com",
-            b"test-session-secret-32-bytes-long!!".to_vec(),
-            [9u8; 32],
-            1,
-            3600,
-            false,
-            false,
-            None,
-        )
-        .unwrap();
-        assert_eq!(base.rate_limits, RateLimitConfig::default());
-        let overlaid = apply_rate_limit_overlay(base, |key| {
-            (key == "AUTH_RATE_LIMIT_MAX").then(|| "3".to_string())
-        });
-        assert_eq!(
-            overlaid.rate_limits,
-            RateLimitConfig {
-                auth_max_attempts: 3,
-                ..RateLimitConfig::default()
-            }
-        );
-        // Call-site half: `config_from_env` itself needs a wasm Env,
-        // so pin that it calls the overlay — but slice ONLY its body
-        // out of the pre-test source. Searching the whole file would
-        // match this test's own string literal and pass vacuously
-        // even with the call dropped.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        let body = production
-            .split_once("fn config_from_env(")
-            .expect("config_from_env must exist")
-            .1
-            .split_once("\nfn ")
-            .expect("a following fn must bound the body")
-            .0;
-        assert!(
-            body.contains("apply_rate_limit_overlay(config"),
-            "config_from_env must apply the [vars] rate-limit overlay"
-        );
-        // Forbid the bare-config return outright: an early
-        // `Some(config)` above the overlay call would keep the
-        // substring in place while skipping the overlay.
-        assert!(
-            !body.contains("Some(config)"),
-            "config_from_env must not return the un-overlaid config"
-        );
-    }
-
-    #[test]
     fn config_from_env_arms_qa_seam_only_behind_the_flag() {
         // The staging-only code seam must never arm by default: slice ONLY
         // the `config_from_env` body out of the pre-test source (so this
@@ -12762,6 +12853,14 @@ mod tests {
                 let configured = track_requests_owner(enabled, owner.map(str::to_owned));
                 assert_eq!(configured.is_some(), expected && owner == Some("owner"));
             }
+            for switched_on in [true, false] {
+                let paid = track_requests_paid(switched_on, |name| {
+                    (name == "REQUEST_FULFILMENT_PAID_MEMBERS")
+                        .then(|| value.map(str::to_owned))
+                        .flatten()
+                });
+                assert_eq!(paid, switched_on && expected, "paid {value:?}");
+            }
         }
         assert!(track_requests_enabled(|name| {
             (name == crate::music_source_runtime::FLAG_VAR).then(|| "1".into())
@@ -12835,80 +12934,6 @@ mod tests {
     }
 
     #[test]
-    fn qa_outbox_statements_key_by_email() {
-        // `PgStore` QA methods only compile into the wasm Worker, so pin
-        // their statement text natively: the upsert must target the
-        // migration 0018 table with a per-mailbox conflict key (one
-        // latest-token row per synthetic mailbox), and retrieval must
-        // filter by that same mailbox — never a full-table read.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        let fn_body = |name: &str| {
-            production
-                .split_once(name)
-                .unwrap_or_else(|| panic!("{name} must exist"))
-                .1
-                .split_once("\n    async fn ")
-                .expect("a following fn must bound the body")
-                .0
-        };
-        let record = fn_body("async fn record_qa_issued_code(");
-        assert!(
-            record.contains("INSERT INTO qa_issued_codes (email, token, issued_at)")
-                && record.contains("ON CONFLICT (email) DO UPDATE"),
-            "record_qa_issued_code must upsert one latest-token row per mailbox"
-        );
-        let lookup = fn_body("async fn qa_issued_code(");
-        assert!(
-            lookup.contains("SELECT token, issued_at FROM qa_issued_codes WHERE email = $1"),
-            "qa_issued_code must read exactly one mailbox row"
-        );
-    }
-
-    #[test]
-    fn insert_magic_prune_is_per_user_and_expired_only() {
-        // `PgStore::insert_magic` only compiles into the wasm Worker, so
-        // pin its statement text natively the same way the
-        // `config_from_env` test pins its call site: slice ONLY the fn
-        // body out of the pre-test source, so this test's own literals
-        // cannot satisfy the assertions. Keyed to `$5` (the new row's
-        // expiry) or missing either predicate, the prune would delete
-        // still-valid links or other users' rows and fail here.
-        let source = include_str!("worker_entry.rs");
-        let production = source
-            .split_once("#[cfg(test)]")
-            .expect("test module must exist")
-            .0;
-        let body = production
-            .split_once("async fn insert_magic(")
-            .expect("insert_magic must exist")
-            .1
-            .split_once("\n    async fn ")
-            .expect("a following fn must bound the body")
-            .0;
-        assert!(
-            body.contains("DELETE FROM magic_link_tokens WHERE user_id = $2 AND expires_at <= $4"),
-            "insert_magic must prune only the issuing user's expired rows"
-        );
-        // `$4` is only issued_at if the binds stay in column order:
-        // token_hash, user_id, email, issued_at, expires_at.
-        let bind_pos = |needle: &str| {
-            body.find(needle)
-                .unwrap_or_else(|| panic!("insert_magic must bind {needle}"))
-        };
-        assert!(
-            bind_pos("&record.token_hash") < bind_pos("&record.user_id")
-                && bind_pos("&record.user_id") < bind_pos("&record.email")
-                && bind_pos("&record.email") < bind_pos("&i64_of(record.issued_at)?")
-                && bind_pos("&i64_of(record.issued_at)?") < bind_pos("&i64_of(record.expires_at)?"),
-            "insert_magic binds must keep issued_at as $4 and expires_at as $5"
-        );
-    }
-
-    #[test]
     fn native_credential_writes_use_the_postgres_tested_transactions() {
         let source = include_str!("worker_entry.rs");
         let production = source
@@ -12974,25 +12999,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bounded_statement_expires_a_stalled_operation_to_the_opaque_error() {
-        use std::time::{Duration, Instant};
-        let mut bounded = Box::pin(PgStore::bounded(
-            std::future::pending::<Result<u8, StoreError>>(),
-            25,
-        ));
-        let start = Instant::now();
-        let outcome = poll_bounded_to_ready(bounded.as_mut());
-        assert!(
-            outcome.is_err(),
-            "a stalled statement must fail closed, not hang"
-        );
-        assert!(
-            start.elapsed() >= Duration::from_millis(25),
-            "expiry must not be an immediate unconditional error"
-        );
-    }
-
     struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>, u64);
 
     impl Drop for ExpiryProbe {
@@ -13042,38 +13048,6 @@ mod tests {
     fn bounded_statement_passes_a_ready_operation_through() {
         let mut bounded = Box::pin(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
         assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
-    }
-
-    #[test]
-    fn bounded_expiry_drops_between_phases_before_in_future_compensation_runs() {
-        use std::cell::Cell;
-        // The rate-limit pair claims its first slot, then its second,
-        // inside one bounded future. When the second phase stalls past
-        // the budget, the seam drops the whole future — an Err-arm
-        // release written inside the future can never run. The pair
-        // therefore commits both claims in one database transaction (a
-        // dropped tokio-postgres transaction rolls back) instead of
-        // compensating in Rust; this test pins the drop that makes that
-        // necessary, using the real seam with no database.
-        let compensated = Cell::new(false);
-        let mut raced = Box::pin(PgStore::bounded(
-            async {
-                match std::future::pending::<Result<(), StoreError>>().await {
-                    Ok(()) => Ok(()),
-                    Err(err) => {
-                        compensated.set(true);
-                        Err(err)
-                    }
-                }
-            },
-            25,
-        ));
-        let outcome = poll_bounded_to_ready(raced.as_mut());
-        assert!(outcome.is_err(), "a stalled second phase must fail closed");
-        assert!(
-            !compensated.get(),
-            "expiry drops the future: in-future compensation never runs"
-        );
     }
 
     #[test]

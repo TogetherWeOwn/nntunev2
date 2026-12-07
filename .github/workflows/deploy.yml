@@ -1,5 +1,6 @@
 # guards: release:staging deploy and post-deploy E2E
 name: deploy
+run-name: ${{ inputs.release_sha != '' && format('Stage release {0}', inputs.release_sha) || '' }}
 
 # Staging deploys (apps/web only).
 #
@@ -51,6 +52,9 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      release_sha:
+        description: Held main ancestor to deploy and qualify on staging
+        type: string
       private_trial_identity_mode:
         description: Disarmed database identity readback on protected main
         type: choice
@@ -137,7 +141,7 @@ permissions:
 # Empty-scope dispatches only run the gate. Queue those by ref using the
 # existing gate group, including dispatches still using the old job-level lock.
 concurrency:
-  group: ${{ inputs.private_trial_comparison_phase && format('private-staging-comparison-phase-{0}', github.run_id) || ((github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_ref != '' || inputs.mb_staging_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref)) }}
+  group: ${{ inputs.private_trial_comparison_phase && format('private-staging-comparison-phase-{0}', github.run_id) || ((github.event_name == 'push' || inputs.release_sha != '' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_ref != '' || inputs.mb_staging_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref)) }}
   cancel-in-progress: false
   queue: max
 
@@ -146,7 +150,7 @@ env:
   CARGO_TERM_COLOR: always
   NODE_VERSION: "24"
   PNPM_VERSION: 10.34.7
-  WRANGLER_VERSION: 4.162.0
+  WRANGLER_VERSION: 4.170.0
 
 jobs:
   staging-private-trial-cleanup:
@@ -154,7 +158,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
           github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
-          github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != '' && inputs.private_trial_identity_mode == 'off' &&
+          github.run_attempt == 1 && vars.RELEASE_STAGING_HOLD_SHA == '' && inputs.release_sha == '' && inputs.private_trial_cleanup_scope_sha256 != '' && inputs.private_trial_identity_mode == 'off' &&
           inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' &&
           inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' &&
           inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == '' }}
@@ -170,7 +174,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -179,11 +183,7 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
-      - name: Restore Worker tool build cache saved by main CI
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
+      # Use a clean build directory for privileged Worker tool installs.
       - name: Install pinned Worker tools
         run: python3 -I .github/scripts/worker_tools.py install
       - name: Build the isolated cleanup Worker
@@ -261,10 +261,12 @@ jobs:
     environment:
       name: staging
       deployment: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
+      staging_sha: ${{ steps.release.outputs.sha || github.sha }}
+      release_sha: ${{ steps.release.outputs.sha }}
       browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}
       private_trial_upload: ${{ steps.trial.outputs.private_trial_upload || '0' }}
       private_trial_s3_scope: ${{ steps.trial.outputs.private_trial_s3_scope }}
@@ -273,10 +275,42 @@ jobs:
       programmatic_ingest: ${{ steps.programmatic.outputs.mode }}
       mb_staging: ${{ steps.mb.outputs.mode }}
     steps:
+      - name: Check staging release hold
+        id: hold
+        if: ${{ inputs.release_sha != '' || (vars.RELEASE_STAGING_HOLD_SHA != '' && !inputs.private_trial_comparison_phase) }}
+        env:
+          HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
+          RELEASE_ONLY: ${{ inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_identity_mode == 'off' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' && inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' && inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == '' }}
+          ORDINARY_STAGING: ${{ contains(fromJSON('["","false"]'), vars.PRIVATE_MUSIC_STAGING_JOURNEY) && contains(fromJSON('["","false"]'), vars.PRIVATE_PLAYBACK_STAGING_ENABLED) && contains(fromJSON('["","false"]'), vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED) && contains(fromJSON('["","false"]'), vars.STREAM_STAGING_DEPLOY_ENABLED) }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$HOLD_SHA" =~ ^[0-9a-f]{40}$ ]] || HOLD_SHA='(invalid hold SHA)'
+            echo "::notice::Main push staging skipped while release $HOLD_SHA holds staging."
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          else
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 &&
+               "$RELEASE_ONLY" == true && "$ORDINARY_STAGING" == true &&
+               "$HOLD_SHA" =~ ^[0-9a-f]{40}$ && "$RELEASE_SHA" == "$HOLD_SHA" ]] ||
+              { echo '::error::Staging requires a protected ordinary-lane dispatch for the held release SHA.'; exit 1; }
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '')) }}
+        if: ${{ steps.hold.outputs.skip != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != ''))) }}
         with:
+          fetch-depth: ${{ inputs.release_sha != '' && '0' || '1' }}
           persist-credentials: false
+      - name: Admit held staging release
+        id: release
+        if: inputs.release_sha != ''
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
+          git diff --quiet "$RELEASE_SHA" "$GITHUB_SHA" -- .github/workflows/deploy.yml .github/workflows/e2e-staging.yml e2e .github/scripts/staging_signup_invites.py
+          printf 'sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
       - name: Admit phase of the locked private staging comparison
         id: comparison
         if: inputs.private_trial_comparison_phase != ''
@@ -382,6 +416,7 @@ jobs:
           bash .github/scripts/check_staging_main.sh "$PINNED_REF"
           printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
       - id: check
+        if: steps.hold.outputs.skip != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STREAM_ARM: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
@@ -389,11 +424,12 @@ jobs:
           PREPARE_MODE: ${{ steps.prepare.outputs.mode }}
           PROGRAMMATIC_MODE: ${{ steps.programmatic.outputs.mode }}
           MB_STAGING_MODE: ${{ steps.mb.outputs.mode }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
         run: |
           set -euo pipefail
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [[ -n "$PREPARE_MODE$PROGRAMMATIC_MODE$MB_STAGING_MODE" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
+          elif [[ -n "$PREPARE_MODE$PROGRAMMATIC_MODE$MB_STAGING_MODE$RELEASE_SHA" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
             echo '::error::The requested staging operation requires the deploy credential.'
             exit 1
           else
@@ -401,7 +437,7 @@ jobs:
           fi
       - name: Validate private staging trial settings
         id: trial
-        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || (github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '')) }}
+        if: ${{ steps.hold.outputs.skip != 'true' && (steps.prepare.outputs.mode == 'bootstrap' || (github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != ''))) }}
         env:
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED: ${{ steps.prepare.outputs.mode == 'bootstrap' && 'true' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED }}
@@ -438,8 +474,8 @@ jobs:
   staging-web-build:
     name: Build staging Web
     needs: [gate]
-    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.outputs.enabled == 'true' }}
-    runs-on: ubuntu-latest
+    if: ${{ (((github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '') || (github.run_attempt == 1 && needs.gate.outputs.release_sha != '' && vars.RELEASE_STAGING_HOLD_SHA == needs.gate.outputs.release_sha)) || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.outputs.enabled == 'true' }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
       artifact_id: ${{ steps.bundle.outputs.artifact-id }}
@@ -449,21 +485,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ needs.gate.outputs.release_sha != '' && '0' || '1' }}
           persist-credentials: false
+      - &checkout-held-release
+        name: Select the admitted staging commit
+        if: needs.gate.outputs.release_sha != ''
+        env:
+          RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$RELEASE_SHA" "$GITHUB_SHA"
+          git switch --detach "$RELEASE_SHA"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - name: Build staging web
         env:
+          BUILD_SHA: ${{ needs.gate.outputs.staging_sha }}
           PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}
         run: pnpm build
       - name: Archive the staging Web build
-        run: tar -C .svelte-kit -cf "$RUNNER_TEMP/staging-web.tar" cloudflare
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/archive_staging_web.sh" "$RUNNER_TEMP/staging-web.tar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: bundle
         with:
@@ -476,8 +525,8 @@ jobs:
   staging-web:
     name: staging-web
     needs: [gate, staging-web-build, staging-api, staging-stream]
-    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.result == 'success' && needs.gate.outputs.enabled == 'true' && needs.staging-web-build.result == 'success' }}
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (((github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '') || (github.run_attempt == 1 && needs.gate.outputs.release_sha != '' && vars.RELEASE_STAGING_HOLD_SHA == needs.gate.outputs.release_sha)) || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.result == 'success' && needs.gate.outputs.enabled == 'true' && needs.staging-web-build.result == 'success' && (needs.gate.outputs.release_sha == '' || (needs.staging-api.outputs.deployed == 'true' && needs.staging-api.outputs.source_sha == needs.gate.outputs.release_sha)) }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     # Protected staging environment; deployment uses repository credentials.
     environment:
@@ -491,7 +540,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ needs.gate.outputs.release_sha != '' && '0' || '1' }}
           persist-credentials: false
+      - *checkout-held-release
       - name: Verify armed playback deployments
         if: ${{ needs.gate.outputs.browser_playback == '1' || needs.gate.outputs.private_trial_prepare == 'restore' }}
         env:
@@ -508,7 +560,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           # Deployment builds do not consume the CI package cache.
@@ -518,7 +570,7 @@ jobs:
         env:
           ARTIFACT_ID: ${{ needs.staging-web-build.outputs.artifact_id }}
         run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.staging-web-build.outputs.artifact_id }}
           path: ${{ runner.temp }}/staging-web
@@ -528,6 +580,8 @@ jobs:
           mkdir -p .svelte-kit
           tar -xf "$RUNNER_TEMP/staging-web/staging-web.tar" -C .svelte-kit
           test -s .svelte-kit/cloudflare/_worker.js
+          test -s .svelte-kit/cloudflare-tmp/server.js
+          test -s .svelte-kit/output/server/index.js
       - name: Recheck private preparation before deploy
         if: needs.gate.outputs.private_trial_prepare != '' && needs.gate.outputs.private_trial_comparison == ''
         env:
@@ -537,8 +591,10 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           bash "$GITHUB_WORKSPACE/.github/scripts/check_staging_main.sh" "$GITHUB_SHA"
       - name: Deploy to staging
+        id: deploy
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
           PRIVATE_MUSIC_STAGING_JOURNEY: ${{ (vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' || needs.gate.outputs.private_trial_comparison == 'serial') && 'true' || 'false' }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -551,6 +607,17 @@ jobs:
             if [ "$PRIVATE_MUSIC_STAGING_JOURNEY" = true ]; then
             timeout -k 2s 30s python3 -I ../../.github/scripts/private_staging_evidence.py web > "$RUNNER_TEMP/staging-web-pin.json";
             fi
+      - &worker-startup
+        name: Record and check Worker startup time
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
+        env:
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+        run: |
+          set --
+          if [ "$GITHUB_JOB" = staging-web ] && [ "$DEPLOY_OUTCOME" = success ]; then
+            set -- --allow-omitted
+          fi
+          python3 -I "$GITHUB_WORKSPACE/.github/scripts/check_worker_startup.py" "$GITHUB_JOB" "$RUNNER_TEMP/nntune-worker-startup.log" "$@"
       - name: Bind private Web deployment to this attempt
         id: private-pin
         if: vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' || needs.gate.outputs.private_trial_comparison == 'serial'
@@ -597,7 +664,7 @@ jobs:
   staging-api:
     name: staging-api
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && (((needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != '') && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && (needs.gate.outputs.private_trial_comparison != '' || (inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))))) }}
+    if: ${{ (((github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '') || (github.run_attempt == 1 && needs.gate.outputs.release_sha != '' && vars.RELEASE_STAGING_HOLD_SHA == needs.gate.outputs.release_sha)) && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && (((needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != '') && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && (needs.gate.outputs.private_trial_comparison != '' || (inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment. Deploy uses repository credentials;
@@ -615,7 +682,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ needs.gate.outputs.release_sha != '' && '0' || '1' }}
           persist-credentials: false
+      - *checkout-held-release
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
       - name: Check api staging configuration
@@ -651,12 +721,6 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Restore Worker tool build cache saved by main CI
-        if: steps.config.outputs.configured == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true'
         run: python3 -I .github/scripts/worker_tools.py install
@@ -743,6 +807,8 @@ jobs:
           HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}
           ART_STAGING_ENABLED: ${{ vars.ART_STAGING_ENABLED }}
           HEADLESS_PLAYBACK_STAGING_ENABLED: ${{ vars.HEADLESS_PLAYBACK_STAGING_ENABLED }}
+          PAID_BILLING_STAGING_ENABLED: ${{ vars.PAID_BILLING_STAGING_ENABLED }}
+          STRIPE_PORTAL_CONFIGURATION_STAGING: ${{ vars.STRIPE_PORTAL_CONFIGURATION_STAGING }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
           STREAM_STAGING_DEPLOY_ENABLED: ${{ needs.gate.outputs.private_trial_prepare != '' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
           PRIVATE_MUSIC_STAGING_JOURNEY: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
@@ -768,6 +834,9 @@ jobs:
           REQUEST_FULFILMENT_INGEST_DB_ID: ${{ vars.REQUEST_FULFILMENT_INGEST_DB_ID }}
           REQUEST_FULFILMENT_FULL_ALBUM: ${{ vars.REQUEST_FULFILMENT_FULL_ALBUM }}
           REQUEST_FULFILMENT_SOURCE_AUDIO: ${{ vars.REQUEST_FULFILMENT_SOURCE_AUDIO }}
+          REQUEST_FULFILMENT_PAID_MEMBERS: ${{ vars.REQUEST_FULFILMENT_PAID_MEMBERS }}
+          MUSIC_SOURCE_MAX_CONCURRENT_JOBS: ${{ vars.MUSIC_SOURCE_MAX_CONCURRENT_JOBS }}
+          MUSIC_SOURCE_MAX_JOBS_PER_HOUR: ${{ vars.MUSIC_SOURCE_MAX_JOBS_PER_HOUR }}
         run: |
           set -euo pipefail
           # The Worker refuses to start unless RP_ORIGIN is the canonical
@@ -845,6 +914,23 @@ jobs:
             ""|false) ;;
             *) echo '::error::HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true'; exit 1 ;;
           esac
+          # Paid invite billing (docs/paid-invite-acceptance.md), Stripe TEST
+          # mode only, off unless armed. The Stripe secret key and webhook
+          # secret are Worker secrets put by the operator, never written
+          # here; without them every paid path refuses per request. Never
+          # set in deploy-production.yml.
+          paid_billing=""
+          case "${PAID_BILLING_STAGING_ENABLED:-}" in
+            true)
+              # ASCII-only on every runner locale, matching the Worker's check.
+              (LC_ALL=C; [[ "${STRIPE_PORTAL_CONFIGURATION_STAGING:-}" =~ ^bpc_[A-Za-z0-9]+$ ]]) || {
+                echo '::error::PAID_BILLING_STAGING_ENABLED requires STRIPE_PORTAL_CONFIGURATION_STAGING (bpc_...)'; exit 1; }
+              paid_billing='INVITES_REQUIRED = "true"
+          PAID_INVITE_BILLING = "1"
+          STRIPE_PORTAL_CONFIGURATION = "'"$STRIPE_PORTAL_CONFIGURATION_STAGING"'"' ;;
+            ""|false) ;;
+            *) echo '::error::PAID_BILLING_STAGING_ENABLED must be empty, false or true'; exit 1 ;;
+          esac
           private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)
           programmatic_ingest=$(python3 -I ../../.github/scripts/staging_programmatic_ingest.py vars)
           # Request fulfilment (161q), off unless armed above. The source
@@ -860,6 +946,18 @@ jobs:
             if [[ "${REQUEST_FULFILMENT_SOURCE_AUDIO:-}" == true ]]; then
               request_fulfilment+=$'\nREQUEST_FULFILMENT_SOURCE_AUDIO = "1"'
             fi
+            if [[ "${REQUEST_FULFILMENT_PAID_MEMBERS:-}" == true ]]; then
+              request_fulfilment+=$'\nREQUEST_FULFILMENT_PAID_MEMBERS = "1"'
+            fi
+            # The source key's cap; unset keeps the Worker's defaults.
+            for cap in MUSIC_SOURCE_MAX_CONCURRENT_JOBS:8 MUSIC_SOURCE_MAX_JOBS_PER_HOUR:600; do
+              max="${cap#*:}" cap="${cap%%:*}"
+              value="${!cap:-}"
+              [[ -z "$value" ]] && continue
+              [[ "$value" =~ ^[1-9][0-9]{0,2}$ ]] && (( value <= max )) ||
+                { echo "::error::$cap must be 1-$max"; exit 1; }
+              request_fulfilment+=$'\n'"$cap = \"$value\""
+            done
           fi
           # Generated, never committed: bindings + public vars only, no
           # secrets. HYPERDRIVE_CACHING_DISABLED=1 is set here only because
@@ -933,6 +1031,7 @@ jobs:
           SUBSONIC_MEASUREMENT_STAGE = "staging"
           ${art_enabled}
           ${headless_playback}
+          ${paid_billing}
           ${private_playback}
           ${programmatic_ingest}
           ${request_fulfilment}
@@ -1107,6 +1206,7 @@ jobs:
         env:
           MUSIC_SOURCE_BASE_URL: ${{ secrets.MUSIC_SOURCE_BASE_URL }}
           MUSIC_SOURCE_API_KEY: ${{ secrets.MUSIC_SOURCE_API_KEY }}
+          MUSIC_SOURCE_CALLBACK: ${{ secrets.MUSIC_SOURCE_CALLBACK }}
           REQUEST_FULFILMENT_OWNER_ID: ${{ secrets.REQUEST_FULFILMENT_OWNER_ID }}
           REQUEST_FULFILMENT_INGEST_BEARER: ${{ secrets.REQUEST_FULFILMENT_INGEST_BEARER }}
           PRIVATE_S3_OUTCOME: ${{ steps.private-s3.outcome }}
@@ -1130,15 +1230,18 @@ jobs:
         id: deploy
         if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success') && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success') && (steps.fulfilment-arm.outputs.armed != 'true' || steps.music-source.outcome == 'success')
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env:
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
+          STAGING_SHA: ${{ needs.gate.outputs.staging_sha }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}
+          command: deploy --env staging --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
-            status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
+            status=0; receipt=$(GITHUB_SHA="$STAGING_SHA" timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
             [ "$status" -le 1 ] && printf '%s\n' "$receipt" > "$RUNNER_TEMP/staging-api-identity.json" || true
       # Remove the deploy-only secret input before recording the result.
       - name: Remove the disarmed trial runner input
@@ -1161,6 +1264,7 @@ jobs:
               rm -- "$RUNNER_TEMP/$name"
             fi
           done
+      - *worker-startup
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record API deployment outcome
@@ -1172,7 +1276,7 @@ jobs:
           SCHEMA_OUTCOME: ${{ steps.schema.outcome }}
           DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
           JOB_STATUS: ${{ job.status }}
-          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_SHA: ${{ needs.gate.outputs.staging_sha }}
         run: |
           set -euo pipefail
           deployed=false
@@ -1330,7 +1434,7 @@ jobs:
   staging-mb:
     name: staging-mb
     needs: [gate]
-    if: ${{ needs.gate.outputs.enabled == 'true' && (github.event_name == 'push' || needs.gate.outputs.mb_staging != '') }}
+    if: ${{ needs.gate.outputs.enabled == 'true' && ((github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '') || needs.gate.outputs.mb_staging != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment; deployment uses repository credentials.
@@ -1371,12 +1475,6 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Restore Worker tool build cache saved by main CI
-        if: steps.config.outputs.configured == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true'
         run: python3 -I .github/scripts/worker_tools.py install
@@ -1411,12 +1509,15 @@ jobs:
         id: deploy
         if: steps.config.outputs.configured == 'true'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env: &worker-startup-log
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/mb
           command: deploy --env staging --var BUILD_SHA:${{ github.sha }}
+      - *worker-startup
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record mb deployment outcome
@@ -1487,7 +1588,7 @@ jobs:
   staging-ingest:
     name: staging-ingest
     needs: [gate, staging-mb]
-    if: ${{ github.event_name == 'push' && needs.gate.outputs.enabled == 'true' }}
+    if: ${{ github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '' && needs.gate.outputs.enabled == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment; deployment uses repository credentials.
@@ -1539,12 +1640,6 @@ jobs:
               echo "Enable only after search intake closes — runbook step 1."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Restore Worker tool build cache saved by main CI
-        if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
         run: python3 -I .github/scripts/worker_tools.py install
@@ -1697,12 +1792,14 @@ jobs:
         id: deploy
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true' && steps.hyperdrive.outcome == 'success' && needs.staging-mb.outputs.deployed == 'true'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env: *worker-startup-log
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/ingest
           command: deploy --env staging --var BUILD_SHA:${{ github.sha }}
+      - *worker-startup
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record ingest deployment outcome
@@ -1767,7 +1864,7 @@ jobs:
   staging-stream:
     name: staging-stream
     needs: [gate, staging-api]
-    if: ${{ (github.event_name == 'push' && (vars.STREAM_STAGING_DEPLOY_ENABLED == 'true' || vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true')) || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '' && needs.gate.result == 'success') }}
+    if: ${{ (github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '' && (vars.STREAM_STAGING_DEPLOY_ENABLED == 'true' || vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true')) || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '' && needs.gate.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -1794,11 +1891,6 @@ jobs:
           persist-credentials: false
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
-      - name: Restore Worker tool build cache saved by main CI
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare pinned Stream tools
         run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build stream with canonical tools
@@ -1845,6 +1937,7 @@ jobs:
         if: needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
           PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -1861,6 +1954,7 @@ jobs:
           if [[ -f "$RUNNER_TEMP/private-staging-s3.json" ]]; then
             rm -- "$RUNNER_TEMP/private-staging-s3.json"
           fi
+      - *worker-startup
       - name: Record served Stream deployment identity
         id: identity
         run: |
@@ -1891,19 +1985,19 @@ jobs:
   # skip Stream upstream of staging-web while both required deploys succeed.
   # An unconfigured API job still reports its explicit outcome to the journey.
   # Secrets are passed explicitly (never `inherit`) and match
-  # exactly the names e2e-staging.yml reads. The promotion SHA (github.sha)
+  # exactly the names e2e-staging.yml reads. The staging SHA
   # is passed as expected_sha so the build-identity spec can prove the
   # serving build is the promoted one — never a source checkout.
   post-deploy-e2e:
     name: post-deploy-e2e
-    needs: [staging-web, staging-api]
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.staging-web.result == 'success' && needs.staging-api.result == 'success' && vars.PRIVATE_MUSIC_STAGING_JOURNEY != 'true' }}
+    needs: [gate, staging-web, staging-api]
+    if: ${{ !cancelled() && (github.event_name == 'push' || (needs.gate.outputs.release_sha != '' && needs.staging-api.outputs.deployed == 'true' && needs.staging-api.outputs.source_sha == needs.gate.outputs.release_sha)) && needs.staging-web.result == 'success' && needs.staging-api.result == 'success' && vars.PRIVATE_MUSIC_STAGING_JOURNEY != 'true' }}
     permissions:
       contents: read
-    uses: $/.github/workflows/e2e-staging.yml
+    uses: ./.github/workflows/e2e-staging.yml
     with:
       post_deploy: true
-      expected_sha: ${{ github.sha }}
+      expected_sha: ${{ needs.gate.outputs.staging_sha }}
       # Same-run staging-api outcome, so build identity holds the API to
       # expected_sha only when it deployed this run and says web=API=head
       # is not claimed when it was unconfigured.
@@ -1930,7 +2024,7 @@ jobs:
   post-deploy-private-music:
     name: post-deploy private music journey
     needs: [staging-web, staging-api, staging-stream]
-    if: ${{ github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}
+    if: ${{ github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 26
     env:
@@ -1958,7 +2052,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
@@ -1998,6 +2092,22 @@ jobs:
       - name: Summarize private music contract enrollment review evidence
         continue-on-error: true
         run: python3 -I .github/scripts/private_staging_evidence.py review
+      - name: Enforce staging cold-load CWV
+        # A cold-load miss is a warning annotation, never a release blocker.
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+          API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
+        run: |
+          status=0
+          timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv" || status=$?
+          if [ "$status" -ne 0 ]; then echo "::warning title=CWV cold-load::cold-load CWV check exited $status; see the route table in the job summary for the metric, value and budget"; fi
+          exit "$status"
       - name: Observe closing private staging deployments
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -2040,18 +2150,3 @@ jobs:
           path: staging-admission.json
           if-no-files-found: error
           retention-days: 7
-      # Leave qualification and its receipt ahead of the best-effort report.
-      - name: Report staging cold-load CWV
-        if: ${{ !cancelled() && (steps.qualify-private-listening.outcome == 'success' || steps.qualify-private-listening.outcome == 'failure') }}
-        timeout-minutes: 5
-        env:
-          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
-          EXPECTED_BUILD_SHA: ${{ github.sha }}
-          API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
-        run: |
-          if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
-            echo '::warning::Staging CWV collection failed or timed out.'
-          fi

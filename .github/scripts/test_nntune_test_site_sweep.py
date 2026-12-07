@@ -11,6 +11,21 @@ NAME = "ts-nntunev2-pr27-db"
 
 
 class PlanetScaleSweep(unittest.TestCase):
+    def test_absence_proof_refuses_existing_lane_worker_or_data(self):
+        name = "ts-nntunev2-r159test"
+        cloud = Mock()
+        db = Mock()
+        cloud.get_all.side_effect = lambda path: [{"id": name + "-stream"}] if path == "workers/scripts" else []
+        with self.assertRaisesRegex(RuntimeError, "Cloudflare site is still present"):
+            site.assert_absent(name, cloud, db)
+        db.query.assert_not_called()
+        cloud.get_all.side_effect = lambda path: []
+        db.query.return_value = "f\n"
+        with self.assertRaisesRegex(RuntimeError, "disposable site is still present"):
+            site.assert_absent(name, cloud, db)
+        db.query.return_value = "t\n"
+        site.assert_absent(name, cloud, db)
+
     def test_inventory_accepts_only_owned_named_databases(self):
         marker = site.MARKER + NOW.isoformat()
         query = Mock(return_value="\n".join(json.dumps(row) for row in [
@@ -20,7 +35,7 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertEqual(list(site.Databases(query).inventory(NOW)), [
             {"kind": "postgres", "name": NAME, "id": 12, "created": NOW, "modified": None},
         ])
-        self.assertIn("datdba = current_user::regrole", query.call_args.args[0])
+        self.assertIn("pg_get_userbyid(datdba) = current_user", query.call_args.args[0])
         self.assertIn("json_build_array(oid::bigint,", query.call_args.args[0])
 
     def test_inventory_marks_database_left_before_provisioning_finished(self):
@@ -30,18 +45,38 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertIn("IS NULL", query.call_args.args[0])
 
     def test_drop_checks_owned_oid_and_reads_back_absence(self):
-        query = Mock(side_effect=["", ""])
+        query = Mock(return_value="t\n")
         self.assertTrue(site.Databases(query).remove({"id": 12, "name": NAME})[0])
-        ddl = query.call_args_list[0].args[0]
-        self.assertIn(f'DROP DATABASE "{NAME}"', ddl)
+        query.assert_called_once()
+        ddl = query.call_args.args[0]
+        self.assertIn(f'DROP DATABASE "{NAME}" WITH (FORCE)', ddl)
         self.assertIn("oid = 12", ddl)
-        self.assertIn("datdba = current_user::regrole", ddl)
-        self.assertIn("pg_advisory_lock", ddl)
-        self.assertIn("\\gexec", ddl)
-        self.assertIn("SELECT 1 FROM pg_database", query.call_args.args[0])
+        self.assertIn("pg_get_userbyid(datdba) = current_user", ddl)
+        self.assertEqual(ddl.count("pg_advisory_lock"), 1)
+        self.assertEqual(ddl.count("\\gexec"), 2)
+        statements = ("pg_advisory_lock", f'DROP DATABASE "{NAME}"',
+                      'DROP ROLE "ts-nntunev2-pr27-runtime"',
+                      f"SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{NAME}')",
+                      "AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ts-nntunev2-pr27-runtime')")
+        positions = [ddl.index(statement) for statement in statements]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_sweep_retries_role_after_its_database_is_gone(self):
+        query = Mock(side_effect=[json.dumps([None, NAME, site.MARKER + NOW.isoformat()]), "t\n"])
+        database = site.Databases(query)
+        item, = database.inventory(NOW)
+        self.assertIsNone(item["id"])
+        self.assertTrue(database.remove(item)[0])
+        inventory_sql = query.call_args_list[0].args[0]
+        self.assertIn("FROM pg_roles WHERE rolname LIKE 'ts-nntunev2-%-runtime'", inventory_sql)
+        self.assertIn("shobj_description(oid, 'pg_authid') LIKE 'nntune-test-site:%'", inventory_sql)
+        self.assertIn("NOT EXISTS (SELECT FROM pg_database WHERE datname = replace(rolname, '-runtime', '-db'))",
+                      inventory_sql)
+        self.assertIn('DROP ROLE "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
+        self.assertNotIn("DROP DATABASE", query.call_args.args[0])
 
     def test_drop_refuses_non_site_or_remaining_database(self):
-        query = Mock(side_effect=["", "1\n"])
+        query = Mock(return_value="f\n")
         db = site.Databases(query)
         with self.assertRaises(ValueError):
             db.remove({"id": 8, "name": "nntunev2_production"})

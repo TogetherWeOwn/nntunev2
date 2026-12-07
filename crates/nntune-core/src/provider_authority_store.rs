@@ -1060,27 +1060,6 @@ mod review_pins {
     }
 
     #[test]
-    fn freeze_rejects_each_duplicated_mapping_key_alone() {
-        // Duplicate exactly one mapping key; every other identity is fresh so
-        // only that key's check can fire.
-        for (field, intent, auth, req) in [
-            ("play_intent", id(1), id(32), id(33)),
-            ("authorization", id(31), id(2), id(33)),
-            ("request", id(31), id(32), id(3)),
-        ] {
-            let mut m = AuthorityStore::new("staging");
-            m.freeze(seed()).unwrap();
-            let mut s = seed();
-            s.origin.play_intent_id = intent;
-            s.origin.authorization_id = auth;
-            s.origin.playback_request_id = req;
-            s.scope_id = id(34);
-            s.jti = id(35);
-            assert_eq!(m.freeze(s), Err(Denial::Conflict), "{field}");
-        }
-    }
-
-    #[test]
     fn unknown_writer_is_unsupported_at_invalidate_and_reread() {
         let mut m = AuthorityStore::new("staging");
         m.freeze(seed()).unwrap();

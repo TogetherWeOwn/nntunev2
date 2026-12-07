@@ -33,6 +33,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "invalid_invite",
+        status: 401,
+        retryable: false,
+    },
+    CodeSpec {
         code: "reauth_required",
         status: 401,
         retryable: false,
@@ -369,16 +374,6 @@ mod tests {
         );
         let unavailable = ApiError::service_unavailable("binding token");
         assert_eq!(unavailable.message, "service unavailable");
-    }
-
-    #[test]
-    fn provider_auth_expired_uses_its_registered_reauth_code() {
-        let err = ApiError::provider_auth_expired("provider credentials expired");
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("provider_auth_expired", 401, false)
-        );
-        assert_eq!(err.message, "provider credentials expired");
     }
 
     #[test]

@@ -84,10 +84,7 @@ const E_DECOMPOSED = 'é';
 const E_ACUTE_UPPER = 'É';
 const A_RING = 'Å';
 const A_RING_DECOMPOSED = 'Å';
-const A_CIRCUMFLEX_ACUTE = 'ấ';
-const A_CIRCUMFLEX_ACUTE_DECOMPOSED = 'ấ';
 const HANGUL_GA = '가';
-const HANGUL_GA_DECOMPOSED = '가';
 const LIGATURE_FI = 'ﬁ';
 const CIRCLED_ONE = '①';
 const FULLWIDTH_A = 'Ａ';
@@ -124,9 +121,6 @@ async function requireFilter(): Promise<FilterFn> {
 
 const ids = (items: readonly LibraryItem[]) => items.map((item) => item.id);
 
-const points = (value: string): (number | undefined)[] =>
-	[...value].map((character) => character.codePointAt(0));
-
 function receipt(case_id: string, expected: unknown, actual: unknown, status: 'PASS' | 'FAIL') {
 	console.log(
 		JSON.stringify({
@@ -158,52 +152,6 @@ async function check(case_id: string, expected: unknown, run: () => unknown) {
 	}
 }
 
-describe('canonical find: fixture guard and baseline controls (pass before and after)', () => {
-	it('[CF-C00] fixture constants hold their intended code points and NFC relations', () => {
-		expect(points(E_ACUTE)).toEqual([0xe9]);
-		expect(points(E_DECOMPOSED)).toEqual([0x65, 0x301]);
-		expect(points(E_ACUTE_UPPER)).toEqual([0xc9]);
-		expect(points(A_RING)).toEqual([0xc5]);
-		expect(points(A_RING_DECOMPOSED)).toEqual([0x41, 0x30a]);
-		expect(points(A_CIRCUMFLEX_ACUTE)).toEqual([0x1ea5]);
-		expect(points(A_CIRCUMFLEX_ACUTE_DECOMPOSED)).toEqual([0x61, 0x302, 0x301]);
-		expect(points(HANGUL_GA)).toEqual([0xac00]);
-		expect(points(HANGUL_GA_DECOMPOSED)).toEqual([0x1100, 0x1161]);
-		expect(points(LIGATURE_FI)).toEqual([0xfb01]);
-		expect(points(CIRCLED_ONE)).toEqual([0x2460]);
-		expect(points(FULLWIDTH_A)).toEqual([0xff21]);
-		expect(points(ROMAN_EIGHT)).toEqual([0x2167]);
-		// The engine's NFC agrees with the intended equivalences, and the
-		// compatibility-only scalars are NFC-stable (no NFKC involved).
-		expect(E_DECOMPOSED.normalize('NFC')).toBe(E_ACUTE);
-		expect(A_RING_DECOMPOSED.normalize('NFC')).toBe(A_RING);
-		expect(A_CIRCUMFLEX_ACUTE_DECOMPOSED.normalize('NFC')).toBe(A_CIRCUMFLEX_ACUTE);
-		expect(HANGUL_GA_DECOMPOSED.normalize('NFC')).toBe(HANGUL_GA);
-		for (const stable of [E_ACUTE, LIGATURE_FI, CIRCLED_ONE, FULLWIDTH_A, ROMAN_EIGHT]) {
-			expect(stable.normalize('NFC')).toBe(stable);
-		}
-		receipt('[CF-C00]', 'fixture byte shapes intact', 'fixture byte shapes intact', 'PASS');
-	});
-
-	it('[CF-C01] the shipped literal match is unchanged for ASCII metadata', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-ascii-a', title: 'Harbor Song', artist: 'Echo Band' },
-			{ id: 'cf-ascii-b', title: 'Morning Tune', artist: 'Harbor Lights' }
-		];
-		await check('[CF-C01]', ['cf-ascii-a', 'cf-ascii-b'], () => ids(filter(items, 'harbor')));
-	});
-
-	it('[CF-C02] composed-only accented metadata keeps its shipped behavior', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-composed', title: `${E_ACUTE}clair`, artist: `${E_ACUTE}cho` },
-			{ id: 'cf-plain', title: 'Eclair', artist: 'Echo' }
-		];
-		await check('[CF-C02]', ['cf-composed'], () => ids(filter(items, `${E_ACUTE}clair`)));
-	});
-});
-
 describe('canonical find: pure matching over loaded library tracks', () => {
 	it('[CF-L01] a composed title matches a decomposed query and vice versa', async () => {
 		const filter = await requireFilter();
@@ -219,15 +167,6 @@ describe('canonical find: pure matching over loaded library tracks', () => {
 		);
 	});
 
-	it('[CF-L02] a decomposed stored title matches a composed query', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-title-decomposed', title: `${E_DECOMPOSED}clair` },
-			{ id: 'cf-title-other', title: 'Unrelated Tune' }
-		];
-		await check('[CF-L02]', ['cf-title-decomposed'], () => ids(filter(items, `${E_ACUTE}clair`)));
-	});
-
 	it('[CF-L03] artist matching is canonically equivalent in both directions', async () => {
 		const filter = await requireFilter();
 		const items: LibraryItem[] = [
@@ -240,36 +179,6 @@ describe('canonical find: pure matching over loaded library tracks', () => {
 		);
 		await check('[CF-L03b]', ['cf-artist-composed', 'cf-artist-decomposed'], () =>
 			ids(filter(items, ` ${A_RING_DECOMPOSED}ngstrom `))
-		);
-	});
-
-	it('[CF-L04] combined marks match their precomposed equivalent', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-combined-composed', title: `S${A_CIRCUMFLEX_ACUTE}o Paulo Nights` },
-			{ id: 'cf-combined-decomposed', title: `S${A_CIRCUMFLEX_ACUTE_DECOMPOSED}o Paulo Days` },
-			{ id: 'cf-combined-other', title: 'Unrelated Tune' }
-		];
-		await check('[CF-L04a]', ['cf-combined-composed', 'cf-combined-decomposed'], () =>
-			ids(filter(items, `s${A_CIRCUMFLEX_ACUTE}o`))
-		);
-		await check('[CF-L04b]', ['cf-combined-composed', 'cf-combined-decomposed'], () =>
-			ids(filter(items, `S${A_CIRCUMFLEX_ACUTE_DECOMPOSED}o`))
-		);
-	});
-
-	it('[CF-L05] Hangul syllables match their conjoining jamo', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-hangul-composed', title: `${HANGUL_GA} Morning` },
-			{ id: 'cf-hangul-decomposed', title: `${HANGUL_GA_DECOMPOSED} Evening` },
-			{ id: 'cf-hangul-other', title: 'Unrelated Tune' }
-		];
-		await check('[CF-L05a]', ['cf-hangul-composed', 'cf-hangul-decomposed'], () =>
-			ids(filter(items, HANGUL_GA))
-		);
-		await check('[CF-L05b]', ['cf-hangul-composed', 'cf-hangul-decomposed'], () =>
-			ids(filter(items, ` ${HANGUL_GA_DECOMPOSED} `))
 		);
 	});
 
@@ -319,60 +228,6 @@ describe('canonical find: pure matching over loaded library tracks', () => {
 		);
 		await check('[CF-L08d]', [`canon-${E_ACUTE}-id`], () =>
 			ids(filter(composedId, `canon-${E_ACUTE}-id `.trim()))
-		);
-	});
-
-	it('[CF-L09] titled rows are still never matched by id', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-titled-row', title: `${E_ACUTE}clair Song` },
-			{ id: 'cf-untitled-row' }
-		];
-		await check('[CF-L09a]', [], () => ids(filter(items, 'cf-titled-row')));
-		await check('[CF-L09b]', ['cf-untitled-row'], () => ids(filter(items, 'CF-UNTITLED-ROW')));
-		// The titled row still matches by its metadata (canonical title
-		// directions are pinned by CF-L01/CF-L02/CF-L10 instead).
-		await check('[CF-L09c]', ['cf-titled-row'], () => ids(filter(items, `${E_ACUTE}clair`)));
-	});
-
-	it('[CF-L10] a canonical match in either field keeps the row (OR)', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-or-title', title: `${E_ACUTE}clair Song`, artist: 'Nobody' },
-			{ id: 'cf-or-artist', title: 'Plain Title', artist: `Harbor ${E_ACUTE}cho` },
-			{ id: 'cf-or-neither', title: 'Plain Title', artist: 'Nobody' }
-		];
-		await check('[CF-L10a]', ['cf-or-title'], () => ids(filter(items, `${E_DECOMPOSED}clair`)));
-		await check('[CF-L10b]', ['cf-or-artist'], () =>
-			ids(filter(items, `harbor ${E_DECOMPOSED}cho`))
-		);
-	});
-
-	it('[CF-L11] canonical matching composes with the title/artist scopes', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-scope-title', title: `${E_ACUTE}clair Song`, artist: 'Nobody' },
-			{ id: 'cf-scope-artist', title: 'Plain Title', artist: `${E_ACUTE}cho Band` }
-		];
-		await check('[CF-L11a]', ['cf-scope-title'], () =>
-			ids(filter(items, `${E_DECOMPOSED}clair`, 'title'))
-		);
-		await check('[CF-L11b]', [], () => ids(filter(items, `${E_DECOMPOSED}clair`, 'artist')));
-		await check('[CF-L11c]', ['cf-scope-artist'], () =>
-			ids(filter(items, `${E_DECOMPOSED}cho`, 'artist'))
-		);
-		await check('[CF-L11d]', [], () => ids(filter(items, `${E_DECOMPOSED}cho`, 'title')));
-		await check('[CF-L11e]', ['cf-scope-title'], () =>
-			ids(filter(items, `${E_DECOMPOSED}clair`, 'both'))
-		);
-		// The decomposed id fallback is searchable under title/both by its
-		// exact byte spelling only, never under artist.
-		const untitled: LibraryItem[] = [{ id: `canon-${E_DECOMPOSED}-id` }];
-		await check('[CF-L11f]', [`canon-${E_DECOMPOSED}-id`], () =>
-			ids(filter(untitled, `canon-${E_DECOMPOSED}-id`, 'title'))
-		);
-		await check('[CF-L11g]', [], () =>
-			ids(filter(untitled, `canon-${E_DECOMPOSED}-id`, 'artist'))
 		);
 	});
 

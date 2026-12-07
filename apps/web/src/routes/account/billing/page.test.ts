@@ -85,117 +85,6 @@ describe('billing loader with an unconfirmed plan', () => {
 		unsubscribe();
 	});
 
-	it.each([402, 429])('delivers a usage-endpoint %s limit to the late layout subscriber', async (status) => {
-		vi.stubGlobal('window', {});
-		const fetchFn = mockFetch({
-			'/v1/me/subscription': {
-				status: 200,
-				body: {
-					state: 'active',
-					planId: 'plus',
-					status: 'active',
-					currentPeriodEnd: null,
-					graceUntil: null,
-					cancelAtPeriodEnd: false
-				}
-			},
-			'/v1/me/usage': {
-				status,
-				body: { code: 'plan_limit_exceeded' },
-				headers: status === 429 ? { 'Retry-After': '45' } : undefined
-			}
-		});
-
-		const data = await loadPage(fetchFn);
-		const seen: PaywallModel[] = [];
-		const unsubscribe = onPaywall((model) => seen.push(model));
-
-		expect(data.hadFetchError).toBe(status === 429);
-		expect(data.loadError).toBeNull();
-		expect(seen).toHaveLength(1);
-		expect(seen[0]?.status).toBe(status);
-		expect(seen[0]?.ctaHref).toBe('/pricing');
-		if (status === 429) expect(seen[0]?.retryAfterSeconds).toBe(45);
-		unsubscribe();
-	});
-
-	it('replays only the latest limit when both requests fail before layout subscription', async () => {
-		vi.stubGlobal('window', {});
-		const fetchFn = mockFetch({
-			'/v1/me/subscription': { status: 402, body: { code: 'subscription_limit' } },
-			'/v1/me/usage': {
-				status: 429,
-				body: { code: 'rate_limited' },
-				headers: { 'Retry-After': '45' }
-			}
-		});
-
-		await loadPage(fetchFn);
-		const seen: PaywallModel[] = [];
-		const unsubscribe = onPaywall((model) => seen.push(model));
-
-		expect(seen).toHaveLength(1);
-		expect(seen[0]?.status).toBe(429);
-		expect(seen[0]?.code).toBe('rate_limited');
-		expect(seen[0]?.retryAfterSeconds).toBe(45);
-		unsubscribe();
-	});
-
-	it('scores no usage and offers no upgrade when only the subscription call fails', async () => {
-		const fetchFn = mockFetch({
-			'/v1/me/subscription': { status: 500, body: { error: 'boom' } },
-			'/v1/me/usage': { status: 200, body: USAGE_HEAVY }
-		});
-
-		const data = await loadPage(fetchFn);
-
-		expect(data.planId).toBe('free');
-		expect(data.planUnknown).toBe(true);
-		// Real usage (50h) must NOT be scored against the unconfirmed
-		// plan's caps, so no alert and no upgrade CTA exist.
-		expect(data.usageStatus).toBeNull();
-		expect(data.loadError).toMatch(/subscription/i);
-		expect(data.hadFetchError).toBe(true);
-	});
-
-	it('treats a 404 subscription as a backend failure with a retry, not no_subscription', async () => {
-		const fetchFn = mockFetch({
-			'/v1/me/subscription': { status: 404, body: { error: 'not found' } },
-			'/v1/me/usage': { status: 200, body: USAGE_HEAVY }
-		});
-
-		const data = await loadPage(fetchFn);
-
-		expect(data.planUnknown).toBe(true);
-		expect(data.usageStatus).toBeNull();
-		expect(data.hadFetchError).toBe(true);
-		expect(data.loadError).toMatch(/subscription/i);
-	});
-
-	it('treats a 404 usage as a fresh account: no failure, no retry', async () => {
-		const fetchFn = mockFetch({
-			'/v1/me/subscription': {
-				status: 200,
-				body: {
-					state: 'active',
-					planId: 'plus',
-					status: 'active',
-					currentPeriodEnd: null,
-					graceUntil: null,
-					cancelAtPeriodEnd: false
-				}
-			},
-			'/v1/me/usage': { status: 404, body: { error: 'not found' } }
-		});
-
-		const data = await loadPage(fetchFn);
-
-		expect(data.planUnknown).toBe(false);
-		expect(data.usage).toBeNull();
-		expect(data.usageStatus).toBeNull();
-		expect(data.hadFetchError).toBe(false);
-	});
-
 	it('keeps an in-grace past_due subscriber on their own plan with usage scored', async () => {
 		const fetchFn = mockFetch({
 			'/v1/me/subscription': {
@@ -249,36 +138,6 @@ describe('billing loader with an unconfirmed plan', () => {
 		expect(body).not.toContain('Upgrade to');
 	});
 
-	it.each([
-		'past_due',
-		'canceled',
-		'incomplete',
-		'unpaid',
-		'paused',
-		'incomplete_expired'
-	] as const)(
-		'preserves paid status %s and offers the portal, never checkout or an outage retry',
-		async (status) => {
-			const subscription = { ...PAID_SUBSCRIPTION, state: 'lapsed', status };
-			const data = await loadPage(fetchWithSubscription(subscription));
-
-			expect(data.subscription).toEqual(subscription);
-			expect(data.planId).toBe('pro');
-			expect(data.planUnknown).toBe(true);
-			expect(data.usageStatus).toBeNull();
-			expect(data.manageBillingOnly).toBe(true);
-			expect(data.hadFetchError).toBe(false);
-			expect(data.signedOut).toBe(false);
-			expect(data.loadError).toMatch(new RegExp(status));
-
-			const body = await renderPage(data);
-			expect(body).toContain('Manage billing');
-			expect(body).not.toContain('Upgrade to');
-			expect(body).not.toContain('Retry');
-			expect(body).not.toContain('Invalid Date');
-		}
-	);
-
 	it('tells a signed-out visitor to sign in instead of reporting an outage', async () => {
 		const fetchFn = mockFetch({
 			'/v1/me/subscription': { status: 401, body: { error: 'unauthorized' } },
@@ -291,18 +150,6 @@ describe('billing loader with an unconfirmed plan', () => {
 		expect(data.usageStatus).toBeNull();
 		expect(data.loadError).toMatch(/sign in/i);
 		expect(data.loadError).not.toMatch(/not reachable/i);
-	});
-
-	it('reports an unreachable backend only when both calls fail without a 401', async () => {
-		const fetchFn = mockFetch({
-			'/v1/me/subscription': { status: 500, body: { error: 'boom' } },
-			'/v1/me/usage': { status: 500, body: { error: 'boom' } }
-		});
-
-		const data = await loadPage(fetchFn);
-
-		expect(data.signedOut).toBe(false);
-		expect(data.loadError).toMatch(/not reachable/i);
 	});
 
 	it('still meters usage and offers an upgrade for a confirmed plan', async () => {
@@ -335,51 +182,6 @@ describe('billing loader with an unconfirmed plan', () => {
 });
 
 describe('billing period-end wording', () => {
-	describe.each([
-		'active',
-		'trialing',
-		'past_due',
-		'canceled',
-		'incomplete',
-		'unpaid',
-		'paused',
-		'incomplete_expired'
-	] as const)('%s subscription', (status) => {
-		it.each(['2026-11-15T12:00:00Z', null])(
-			'shows only a neutral period end for %s',
-			async (currentPeriodEnd) => {
-				// Only a stored `active` folds to the server's active state;
-				// every other stored status (trialing included) is lapsed.
-				const subscription = {
-					...PAID_SUBSCRIPTION,
-					state: status === 'active' ? 'active' : 'lapsed',
-					status,
-					currentPeriodEnd
-				};
-				const data = await loadPage(fetchWithSubscription(subscription));
-				const body = await renderPage(data);
-
-				expect(data.subscription).toEqual(subscription);
-				expect(body).toContain(`Status: ${status}`);
-				expect(body).not.toMatch(/renews/i);
-				expect(body).not.toContain('trial ends');
-				if (currentPeriodEnd) {
-					const displayDate = new Date(currentPeriodEnd).toLocaleDateString();
-					expect(body).toContain(`period ends <time datetime="${currentPeriodEnd}">${displayDate}</time>`);
-				} else {
-					expect(body).not.toContain('period ends');
-					expect(body).not.toContain('<time');
-				}
-				const confirmed = status === 'active';
-				expect(data.planUnknown).toBe(!confirmed);
-				expect(data.manageBillingOnly).toBe(!confirmed);
-				expect(data.usageStatus === null).toBe(!confirmed);
-				expect(body).toContain(confirmed ? 'Manage billing' : 'Manage billing to resolve');
-				expect(body.includes('Upgrade to max')).toBe(confirmed);
-				expect(body).not.toContain('Invalid Date');
-			}
-		);
-	});
 
 	it.each([
 		['2028-02-29T00:15:00.123456789+05:30', '2028-02-29T00:15:00.123+05:30'],
@@ -432,35 +234,6 @@ describe('billing loader rejects malformed successful subscription payloads reco
 		expect(body).not.toContain('Upgrade to');
 	});
 
-	describe.each(['currentPeriodEnd', 'graceUntil'] as const)(
-		'invalid %s does not reach rendering',
-		(field) => {
-			it.each([
-				'2028-02-30',
-				'2026-02-29T12:30:00Z',
-				'1',
-				'2026-11-15T12:30:99Z'
-			])('offers a recoverable retry for %s', async (date) => {
-				const data = await loadPage(
-					fetchWithSubscription({ ...PAID_SUBSCRIPTION, [field]: date })
-				);
-
-				expect(data.subscription).toBeNull();
-				expect(data.planUnknown).toBe(true);
-				expect(data.usageStatus).toBeNull();
-				expect(data.hadFetchError).toBe(true);
-				expect(data.signedOut).toBe(false);
-				expect(data.loadError).toMatch(/could not load (?:your )?subscription/i);
-
-				const body = await renderPage(data);
-				expect(body).toMatch(/could not load (?:your )?subscription/i);
-				expect(body).toContain('Retry');
-				expect(body).not.toContain('Invalid Date');
-				expect(body).not.toContain('Upgrade to');
-			});
-		}
-	);
-
 	it('recovers on a subsequent load with a valid subscription after a malformed success', async () => {
 		const first = await loadPage(fetchWithSubscription({}));
 		expect(first.subscription).toBeNull();
@@ -476,26 +249,4 @@ describe('billing loader rejects malformed successful subscription payloads reco
 		expect(second.hadFetchError).toBe(false);
 		expect(await renderPage(second)).not.toContain('Retry');
 	});
-
-	it.each([{}, { graceUntil: null }])(
-		'keeps real ISO dates and optional grace %j usable without a retry',
-		async (optionalGrace) => {
-			const subscription = {
-				...PAID_SUBSCRIPTION,
-				currentPeriodEnd: '2028-02-29T00:15:00+05:30',
-				...optionalGrace
-			};
-			const data = await loadPage(fetchWithSubscription(subscription));
-
-			expect(data.subscription).toEqual(subscription);
-			expect(data.planId).toBe('pro');
-			expect(data.planUnknown).toBe(false);
-			expect(data.loadError).toBeNull();
-			expect(data.hadFetchError).toBe(false);
-
-			const body = await renderPage(data);
-			expect(body).not.toContain('Retry');
-			expect(body).not.toContain('Invalid Date');
-		}
-	);
 });

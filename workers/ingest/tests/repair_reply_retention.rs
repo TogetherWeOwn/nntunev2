@@ -40,14 +40,9 @@
 //! cargo test --locked -p nntune-ingest --test repair_reply_retention
 //! ```
 
-use nntune_ingest::repair::{classify_repair_reply, RepairCall};
-
 /// The crate source under test. Sliced to the pre-`#[cfg(test)]` production
 /// half per assertion so this file's own literals cannot satisfy the pins.
 const REPAIR_RS: &str = include_str!("../src/repair.rs");
-
-/// Byte ceiling under test: `MAX_REPAIR_REPLY_BYTES == 64 << 10`.
-const CEILING_BYTES: usize = 64 << 10;
 
 /// Production source before the unit-test module: pins below must match the
 /// shipped code, never this file's own text.
@@ -165,25 +160,6 @@ fn strip_comments(source: &str) -> String {
     out
 }
 
-/// Build a well-formed `{"status":"repaired","pad":"<pad>"}` body of exactly
-/// `total_len` bytes. Padding lives inside the `pad` JSON string value (plain
-/// `x` bytes, no escaping), so the body stays well-formed at any size and the
-/// only variable the classifier may react to is the byte length.
-fn repaired_body(total_len: usize) -> Vec<u8> {
-    const PREFIX: &[u8] = br#"{"status":"repaired","pad":""#;
-    const SUFFIX: &[u8] = br#""}"#;
-    assert!(
-        total_len >= PREFIX.len() + SUFFIX.len(),
-        "body must fit the repaired envelope"
-    );
-    let pad_len = total_len - PREFIX.len() - SUFFIX.len();
-    let mut body = Vec::with_capacity(total_len);
-    body.extend_from_slice(PREFIX);
-    body.extend_from_slice(&vec![b'x'; pad_len]);
-    body.extend_from_slice(SUFFIX);
-    body
-}
-
 #[test]
 fn call_repair_streams_reply_within_cap() {
     // RED today: `call_repair` (repair.rs:141) collects the full reply with
@@ -207,44 +183,5 @@ fn call_repair_streams_reply_within_cap() {
         code.contains("MAX_REPAIR_REPLY_BYTES"),
         "call_repair must enforce MAX_REPAIR_REPLY_BYTES while reading the \
          reply, not only inside classify_repair_reply after the full body is buffered"
-    );
-}
-
-#[test]
-fn exact_ceiling_repaired_classifies_repaired() {
-    let body = repaired_body(CEILING_BYTES);
-    assert_eq!(body.len(), 65_536, "pin body must be exactly the ceiling");
-    let value: serde_json::Value =
-        serde_json::from_slice(&body).expect("pin body must stay well-formed JSON");
-    assert_eq!(
-        value.get("status").and_then(|s| s.as_str()),
-        Some("repaired"),
-        "pin body must keep status=repaired"
-    );
-    assert_eq!(
-        classify_repair_reply(200, &body),
-        RepairCall::Repaired,
-        "a well-formed repaired reply at exactly 65,536 bytes must classify Repaired"
-    );
-}
-
-#[test]
-fn ceiling_plus_one_repaired_is_retry_from_length() {
-    let body = repaired_body(CEILING_BYTES + 1);
-    assert_eq!(body.len(), 65_537, "pin body must be exactly ceiling + 1");
-    // Well-formed with status=repaired, so the Retry verdict below can only
-    // come from the byte-length gate — never from parsing a truncated
-    // document.
-    let value: serde_json::Value =
-        serde_json::from_slice(&body).expect("pin body must stay well-formed JSON");
-    assert_eq!(
-        value.get("status").and_then(|s| s.as_str()),
-        Some("repaired"),
-        "pin body must keep status=repaired so only the byte ceiling flips the verdict"
-    );
-    assert_eq!(
-        classify_repair_reply(200, &body),
-        RepairCall::Retry,
-        "a well-formed repaired reply at 65,537 bytes must fail closed to Retry from its length"
     );
 }

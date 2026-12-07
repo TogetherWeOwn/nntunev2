@@ -103,7 +103,7 @@ node --experimental-vm-modules --test workers/observability/tests/*.test.mjs
 ```
 
 The two runtime acceptance files are the independent frozen handoff; do not alter
-them to make implementation pass. CI's existing Node-24 `tail-projection` gate
+them to make implementation pass. CI's existing Node-24 `release-checks` gate
 runs runtime syntax/acceptance in addition to all pre-existing helper suites.
 Wrangler 4.153.0 (used for this validation) does not recognize the `.toml.example`
 extension as a config: passing it directly reports a missing entry point. For a
@@ -119,7 +119,7 @@ The deployment guard is checked in at
 It freezes all four runtime module bytes to
 `818e57680414c4414cc3c96e2f3f9a6ca38d80bf`, validates the complete generated config,
 pages through the DO namespace API and verifies bindings/settings without reading
-secret values. Both the deploy lane and required `tail-projection` CI gate run
+secret values. Both the deploy lane and required `release-checks` CI gate run
 its offline fixtures; CI needs no Cloudflare credentials:
 
 ```sh

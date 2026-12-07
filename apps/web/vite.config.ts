@@ -7,6 +7,7 @@ import { minify } from 'terser';
 import { cspSources } from './src/lib/security/headers.js';
 import { YOUTUBE_API_ORIGIN, YOUTUBE_EMBED_ORIGIN } from './src/lib/player/musicVideo.js';
 import { CLOUDFLARE_BEACON_SRC as CLOUDFLARE_BEACON, CLOUDFLARE_RUM_ORIGIN } from './src/lib/observability/web-analytics.js';
+import { documentPaths, withDocumentShells } from './document-shells.mjs';
 
 // Build-time commit SHA for the deployed-build identity surface
 // (`src/lib/build.ts` -> `GET /api/build`). GitHub Actions always sets
@@ -91,10 +92,11 @@ export default defineConfig(({ command, mode, isPreview }) => {
 				// Cloudflare Workers (serverless), via the tracked wrangler.toml
 				// in this directory; local dev/checks run without deploying.
 				// Keep Wrangler's SQLite state isolated across parallel browser fixture previews.
-				adapter: adapter(isPreview && videoFixtures ? { platformProxy: { persist: false } } : undefined),
+				adapter: withDocumentShells(adapter(isPreview && videoFixtures ? { platformProxy: { persist: false } } : undefined), buildSha),
+				prerender: { entries: documentPaths, crawl: false },
 
-				// Nonce mode: every inline script/style SvelteKit emits carries
-				// a per-request nonce, so scripts need neither 'unsafe-inline'
+				// SvelteKit hashes prerendered inline scripts/styles and uses
+				// per-request nonces during SSR. Scripts need neither 'unsafe-inline'
 				// nor 'unsafe-eval'. `style-src-attr 'unsafe-inline'` covers
 				// style attributes (the app.html wrapper, Svelte `style:`
 				// directives), which nonces cannot; style *elements* stay
@@ -110,7 +112,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
 				// `data:`/`blob:` on img-src match the artwork
 				// sources `src/lib/player/artwork.ts` accepts.
 				csp: {
-					mode: 'nonce',
+					mode: 'auto',
 					directives: {
 						'default-src': ['self'],
 						// The Cloudflare Web Analytics beacon: edge-injected (same-origin

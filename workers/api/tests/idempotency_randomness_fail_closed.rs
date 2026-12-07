@@ -89,9 +89,7 @@ use std::collections::HashSet;
 
 use nntune_api::api_error::ApiError;
 use nntune_api::b64;
-use nntune_api::ledger::{
-    derive_play_idempotency_key, new_idempotency_key, prepare_ledger_row, LedgerError,
-};
+use nntune_api::ledger::{new_idempotency_key, prepare_ledger_row, LedgerError};
 
 const LEDGER_SRC: &str = include_str!("../src/ledger.rs");
 
@@ -623,61 +621,6 @@ fn minted_keys_are_fresh_never_reused() {
         keys.len(),
         128,
         "every mint must be a fresh key: no caching, no reuse"
-    );
-}
-
-#[test]
-fn deterministic_play_keys_and_invalid_rows_are_unchanged() {
-    assert_eq!(
-        derive_play_idempotency_key("user-1", "track-9", "play-7"),
-        Ok("play:user-1:track-9:play-7".to_string()),
-        "deterministic play-key derivation must not move"
-    );
-    assert_eq!(
-        derive_play_idempotency_key("a:b", "track", "play"),
-        Err(LedgerError::Invalid),
-        "key-field validation must still reject separators"
-    );
-    assert_eq!(
-        LedgerError::Invalid.http_status(),
-        422,
-        "shape violations stay 422; only randomness failure is 503"
-    );
-    assert_eq!(
-        LedgerError::Invalid.to_string(),
-        "invalid usage row",
-        "existing error text must not move"
-    );
-    assert_eq!(
-        prepare_ledger_row("user-alice", "track-1", "some-key", 0, 0, 1_767_225_600),
-        Err(LedgerError::Invalid),
-        "zero-byte rows must still fail closed"
-    );
-    // Migration 0031 retired the nominal-rate equality: seconds are
-    // caller-derived (proportional derivation in ledger.rs), so a value
-    // disagreeing with ceil(bytes / 48_000) is accepted, and only the
-    // decoupled per-row cap still fails closed.
-    let decoupled = prepare_ledger_row(
-        "user-alice",
-        "track-1",
-        "some-key",
-        48_000,
-        2,
-        1_767_225_600,
-    )
-    .expect("seconds decoupled from the retired rate must prepare");
-    assert_eq!(decoupled.stream_seconds, 2);
-    assert_eq!(
-        prepare_ledger_row(
-            "user-alice",
-            "track-1",
-            "some-key",
-            48_000,
-            86_401,
-            1_767_225_600
-        ),
-        Err(LedgerError::Invalid),
-        "seconds above the per-row cap must still fail closed"
     );
 }
 

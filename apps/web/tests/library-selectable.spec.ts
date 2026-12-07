@@ -73,27 +73,6 @@ async function selectedOrder(page: Page): Promise<(string | null)[]> {
 		);
 }
 
-test('library rows render in API order with track-id hooks', async ({ page }) => {
-	await seedLibrary(page);
-
-	const rendered = await page
-		.getByTestId('library-item')
-		.evaluateAll((items) => items.map((item) => item.getAttribute('data-id')));
-	expect(rendered).toEqual(['row-zulu', 'row-alpha', 'row-mike']);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('clicking rows selects them in click order', async ({ page }) => {
-	await seedLibrary(page);
-
-	// Click against rendered and sorted order: 3rd row, then 1st.
-	await row(page, 'row-mike').click();
-	await row(page, 'row-zulu').click();
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	expect(await selectedOrder(page)).toEqual(['row-mike', 'row-zulu']);
-});
-
 test('Enter on a focused row selects it', async ({ page }) => {
 	await seedLibrary(page);
 

@@ -40,8 +40,9 @@ describe('attribution inventory v1', () => {
 		expect(validateAttributionInventory(clone())).toEqual([]);
 		expect(activeAttributions.length).toBeGreaterThan(0);
 		expect(activeAttributions.every((entry) => entry.status === 'active')).toBe(true);
-		expect(plannedAttributions.map((entry) => entry.id)).toEqual(['musicbrainz-core', 'cover-art', 'listenbrainz', 'lrclib']);
-		expect(activeAttributions.some((entry) => ['musicbrainz-core', 'cover-art', 'listenbrainz', 'lrclib'].includes(entry.id))).toBe(false);
+		expect(plannedAttributions.map((entry) => entry.id)).toEqual(['musicbrainz-core', 'cover-art', 'listenbrainz']);
+		expect(activeAttributions.some((entry) => ['musicbrainz-core', 'cover-art', 'listenbrainz'].includes(entry.id))).toBe(false);
+		expect(attributionInventory.entries.some((entry) => entry.id === 'lrclib')).toBe(false);
 		expect(fixtureAudioLicenceRecord).toBe('docs/fixture-audio-licences.md');
 	});
 
@@ -59,17 +60,6 @@ describe('attribution inventory v1', () => {
 		}
 	);
 
-	it.each([
-		{ kind: ['package'] },
-		{ kind: { toString: (): string => 'package' } }
-	])('rejects coerced package kinds without package metadata: %j', ({ kind }) => {
-		const value = clone();
-		value.entries[0].kind = kind;
-		value.entries[0].status = 'planned';
-		delete value.entries[0].package;
-		expect(validateAttributionInventory(value)).toContain('entries[0].kind is unknown');
-	});
-
 	it('rejects empty fields, unknown states, malformed package records and duplicate IDs', () => {
 		for (const [field, bad] of [
 			['name', '  '], ['notice', false], ['status', 'enabled'], ['kind', 'vendor'],
@@ -81,14 +71,7 @@ describe('attribution inventory v1', () => {
 		}
 		const duplicate = clone();
 		duplicate.entries.push(duplicate.entries[0]);
-		expect(validateAttributionInventory(duplicate)).toContain('entries[9].id is duplicated');
-	});
-
-	it('rejects sparse holes in entries and evidence', () => {
-		expect(validateAttributionInventory({ schemaVersion: 1, entries: new Array(1) })).toContain('entries[0] must be an object');
-		const sparseEvidence = clone();
-		sparseEvidence.entries[0].evidence = new Array(1);
-		expect(validateAttributionInventory(sparseEvidence)).toContain('entries[0].evidence must contain repository references');
+		expect(validateAttributionInventory(duplicate)).toContain(`entries[${duplicate.entries.length - 1}].id is duplicated`);
 	});
 
 	it.each(['', 'not a URL', '/relative', 'http://example.org', 'javascript:alert(1)', 'https://', 'https://user:pass@example.org', ' https://example.org', 'https:example.org/license', 'https:/example.org/license', 'https:///example.org/license', 'https://\\example.org/license', 'https:////example.org/license', 'https://\\\\example.org/license', 'https://\t/example.org/license', 'https://\n/example.org/license', 'https://\r/example.org/license', 'https://examp\tle.org/license'])(

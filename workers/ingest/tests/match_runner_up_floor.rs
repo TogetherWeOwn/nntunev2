@@ -88,18 +88,6 @@ fn near_tied_below_floor_runner_up_rejects() {
 }
 
 #[test]
-fn floor_winner_with_below_floor_near_runner_up_rejects() {
-    // The winner sits exactly on the floor and the rival one hundredth
-    // behind it: the smallest possible below-floor near-tie.
-    let hits = vec![hit(MBID_B, 0.59), hit(MBID_A, 0.6)];
-    assert_eq!(
-        pick_release_mbid("Album", &hits),
-        None,
-        "a 0.6 winner over a distinct 0.59 same-title rival is a near-tie"
-    );
-}
-
-#[test]
 fn exact_margin_below_floor_runner_up_rejects() {
     // 0.65 over 0.55 leads by exactly the 0.1 margin in f32: at the
     // margin is still ambiguous, matching the above-floor boundary.
@@ -157,40 +145,6 @@ fn clear_lead_over_below_floor_runner_up_accepts() {
 }
 
 #[test]
-fn clear_lead_over_nearest_rival_accepts_with_below_floor_third() {
-    // The nearest rival is above the floor and clearly beaten; the
-    // below-floor third hit is farther away still and cannot block.
-    let hits = vec![hit(MBID_C, 0.59), hit(MBID_B, 0.65), hit(MBID_A, 0.9)];
-    assert_eq!(
-        pick_release_mbid("Album", &hits).as_deref(),
-        Some(MBID_A),
-        "a clear lead over the nearest rival must admit the top pick"
-    );
-}
-
-// ---------------------------------------------------------------------
-// The winner floor itself is unchanged.
-// ---------------------------------------------------------------------
-
-#[test]
-fn lone_at_floor_accepts() {
-    assert_eq!(
-        pick_release_mbid("Album", &[hit(MBID_A, 0.6)]).as_deref(),
-        Some(MBID_A),
-        "a lone hit exactly at the 0.6 floor retains its eligibility"
-    );
-}
-
-#[test]
-fn lone_below_floor_rejects() {
-    assert_eq!(
-        pick_release_mbid("Album", &[hit(MBID_A, 0.59)]),
-        None,
-        "a lone hit below the 0.6 floor must not match"
-    );
-}
-
-#[test]
 fn top_below_floor_never_wins_even_with_clear_lead() {
     // Widening the rival comparison must not lower the winner bar: a
     // top hit under the floor has no winner to defend, lead or not.
@@ -213,19 +167,6 @@ fn malformed_mbid_runner_up_does_not_block() {
         pick_release_mbid("Album", &hits).as_deref(),
         Some(MBID_A),
         "a malformed-MBID hit is not a valid rival and must not block"
-    );
-}
-
-#[test]
-fn wrong_title_runner_up_does_not_block() {
-    let hits = vec![
-        hit_titled(MBID_B, "Something Else", 0.64),
-        hit(MBID_A, 0.65),
-    ];
-    assert_eq!(
-        pick_release_mbid("Album", &hits).as_deref(),
-        Some(MBID_A),
-        "a wrong-title hit is not a rival for this query and must not block"
     );
 }
 

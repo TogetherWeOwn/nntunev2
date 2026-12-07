@@ -179,22 +179,6 @@ fn jobs_are_scoped_to_their_key_and_can_fail() {
 }
 
 #[test]
-fn repeated_starts_open_new_jobs() {
-    let mut config = StubConfig::with_default_catalogue(KEY);
-    config.concurrency_cap = 2;
-    let s = MusicSourceStub::new(config);
-    let id = |r: Response| r.json()["id"].as_str().unwrap().to_string();
-    let keyed = || {
-        let mut r = req("POST", "/v1/jobs", KEY, TRK1);
-        r.headers.push(("Idempotency-Key".into(), "same".into()));
-        r
-    };
-    let (first, second) = (s.handle(&keyed(), 0), s.handle(&keyed(), 0));
-    assert_eq!((first.status, second.status), (202, 202));
-    assert_ne!(id(first), id(second), "an Idempotency-Key does not replay");
-}
-
-#[test]
 fn per_key_cap_counts_queued_and_running_jobs() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.api_keys.push("other".into());

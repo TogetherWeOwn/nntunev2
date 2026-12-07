@@ -536,12 +536,12 @@ counts/order as well as visible copy; a mocked browser green is not cryptographi
 DB race or staging proof. Manual screen-reader/contrast checks remain separate.
 
 Existing source review seams: start-body/client pins
-`apps/web/src/lib/api/client.passkey-start-shape.test.ts:199-261`; browser-option
+`apps/web/src/lib/api/client.passkey-start-shape.test.ts:155-166`; browser-option
 and serialization unit bank `apps/web/src/lib/webauthn.test.ts`; dismissal and
 no-finish behavior `apps/web/tests/passkey-dismissal.spec.ts:175-242`; in-flight
 bank `apps/web/tests/passkey-in-flight.spec.ts`; identity bank
 `apps/web/tests/passkey-login-display-identity.spec.ts`; security confirmation and
-failed-revoke bank `apps/web/tests/account-security.spec.ts:13-106`; load/cache
+failed-revoke bank `apps/web/tests/account-security.spec.ts:13-66`; load/cache
 bank `apps/web/src/routes/account/security/page.test.ts`; auth transition bank
 `apps/web/tests/security-auth-transition.spec.ts`. Backend synthetic ceremony
 builders and reauth cases start at `workers/api/src/handlers.rs:6267-6398`;

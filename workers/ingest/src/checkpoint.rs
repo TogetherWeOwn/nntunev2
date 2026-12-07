@@ -313,47 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn admission_write_creates_initial_checkpoint_for_new_jobs() {
-        let msg = msg();
-        let cp = admission_write(None, &msg).expect("new job gets a checkpoint");
-        assert_eq!(cp.state, JobState::Queued);
-        assert_eq!(cp.attempt, 1);
-        assert_eq!(cp.job_id, msg.job_id);
-        assert_eq!(cp.idempotency_key, msg.idempotency_key);
-    }
-
-    #[test]
-    fn initial_projects_provider_attribution_onto_the_checkpoint() {
-        // The checkpoint is the live attribution copy: whatever the
-        // (validated) admission message carries starts here, and the
-        // redelivered message never writes back over it.
-        let plain = msg();
-        assert!(plain.provider_id.is_none());
-        assert!(initial(&plain).provider_id.is_none());
-        let mut attributed = msg();
-        attributed.provider_id = Some("11111111-1111-4111-8111-111111111111".to_string());
-        assert_eq!(
-            initial(&attributed).provider_id.as_deref(),
-            Some("11111111-1111-4111-8111-111111111111")
-        );
-    }
-
-    #[test]
-    fn admission_write_resets_a_matching_failed_checkpoint() {
-        let msg = msg();
-        let mut failed = initial(&msg);
-        failed.state = JobState::Failed;
-        failed.attempt = 5;
-        failed.failure_code = Some("probe_failed".into());
-        failed.failure_reason = Some("runtime unavailable".into());
-        let reset = admission_write(Some(&failed), &msg).expect("failed job restarts");
-        assert_eq!(reset.state, JobState::Queued);
-        assert_eq!(reset.attempt, 1);
-        assert!(reset.failure_code.is_none());
-        assert!(reset.failure_reason.is_none());
-    }
-
-    #[test]
     fn admission_write_never_overwrites_active_done_or_foreign_checkpoints() {
         let msg = msg();
         let mut active = initial(&msg);

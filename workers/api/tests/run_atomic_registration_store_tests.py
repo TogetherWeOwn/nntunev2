@@ -33,6 +33,7 @@ EXPECTED = {
         "postgres_reap_bounded_batch_drains_cap_plus_one",
         "postgres_reap_preserves_explicit_protected_user_and_dependents",
         "postgres_reap_preserves_admin_stub_accounts",
+        "postgres_reap_skips_users_with_library_rows",
         "postgres_magic_issuance_skips_locked_expired_proof_and_retries",
         "postgres_reap_holds_selected_parent_lock_through_delete",
         "postgres_admin_role_change_audits_each_replaced_value",
@@ -54,8 +55,9 @@ EXPECTED = {
         "postgres_member_expiry_observer_rechecks_window_after_waiting",
         "postgres_signup_expiry_audit_failure_and_timeout_are_retryable",
         "postgres_invite_revocation_wins_against_stale_redemption_snapshot",
+        "postgres_owner_invite_creates_first_admin_atomically",
         "postgres_registration_invite_claim_stamps_spend_and_invited_by",
-        "postgres_registration_invite_claim_survives_issuer_deletion",
+        "postgres_registration_invite_claim_refuses_deleted_issuer",
         "postgres_admin_ingest_upload_accept_then_duplicate_converges",
         "postgres_admin_ingest_rejected_upload_stores_failed_without_original",
         "postgres_admin_ingest_delete_then_reupload_is_fresh",
@@ -142,24 +144,10 @@ def main():
     config_output = _require_config_bank_green(config_result, EXPECTED_CONFIG)
     print(config_output, flush=True)
     print(f"PostgreSQL acceptance: executing {len(actual)} production-seam tests", flush=True)
-    try:
-        subprocess.run(
-            command + ["--", "--ignored", "--nocapture", "--test-threads=1"],
-            cwd=ROOT, check=True,
-        )
-    except subprocess.CalledProcessError:
-        # Blind batching tests intentionally start RED. Prove the independent
-        # protected-id mutant in the same disposable job, without skipping or
-        # converting the original bank failure into a successful check.
-        if (
-            os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        ):
-            subprocess.run(
-                [sys.executable, "workers/api/tests/run_atomic_registration_mutation_tests.py", "--protected-only"],
-                cwd=ROOT, check=True,
-            )
-        raise
+    subprocess.run(
+        command + ["--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, check=True,
+    )
 
 
 if __name__ == "__main__":

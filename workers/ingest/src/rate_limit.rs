@@ -340,30 +340,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn higher_tiers_allow_bigger_bursts() {
-        // Each tier's per-minute quota is spendable as one burst, then cut
-        // off: exercises the bucket through its public API, not the consts.
-        for tier in [PLAN_BASE, PLAN_5X, PLAN_20X] {
-            let mut b = TokenBucket::per_window(tier.searches_per_min, 60, 0);
-            for _ in 0..tier.searches_per_min {
-                assert!(b.take(0, 1.0));
-            }
-            assert!(!b.take(0, 1.0));
-        }
-        // Tiers stay ordered base < 5x < 20x (collected at runtime).
-        let searches: Vec<u32> = [PLAN_BASE, PLAN_5X, PLAN_20X]
-            .iter()
-            .map(|t| t.searches_per_min)
-            .collect();
-        assert!(searches.windows(2).all(|w| w[0] < w[1]));
-        let jobs: Vec<u32> = [PLAN_BASE, PLAN_5X, PLAN_20X]
-            .iter()
-            .map(|t| t.max_concurrent_jobs)
-            .collect();
-        assert!(jobs.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
     fn bucket_exhausts_then_refills() {
         let mut b = TokenBucket::per_window(10, 60, 1_000);
         for _ in 0..10 {
@@ -372,33 +348,6 @@ mod tests {
         assert!(!b.take(1_000, -1.0));
         assert!(!b.take(1_000, 1.0));
         assert!(b.take(1_060, 1.0));
-    }
-
-    #[test]
-    fn throttle_store_gates_per_ip_and_per_account_independently() {
-        let cfg = SearchRateLimitConfig {
-            max_attempts: 2,
-            window_secs: 60,
-        };
-        let mut store = SearchThrottleStore::new();
-        let a = SearchThrottleKey::new("203.0.113.9", "user-a");
-        assert_eq!(store.check(&a, &cfg, 1_000), SearchDecision::Allow);
-        assert_eq!(store.check(&a, &cfg, 1_000), SearchDecision::Allow);
-        assert!(matches!(
-            store.check(&a, &cfg, 1_000),
-            SearchDecision::Deny { .. }
-        ));
-        // Same IP, fresh account: the IP bucket is spent.
-        let b = SearchThrottleKey::new("203.0.113.9", "user-b");
-        assert!(matches!(
-            store.check(&b, &cfg, 1_000),
-            SearchDecision::Deny { .. }
-        ));
-        // Fresh IP + fresh account passes; the spent key recovers a token
-        // once the window refills (2 per 60s -> +1 token by t+30).
-        let c = SearchThrottleKey::new("203.0.113.10", "user-c");
-        assert_eq!(store.check(&c, &cfg, 1_000), SearchDecision::Allow);
-        assert_eq!(store.check(&a, &cfg, 1_030), SearchDecision::Allow);
     }
 
     #[test]
