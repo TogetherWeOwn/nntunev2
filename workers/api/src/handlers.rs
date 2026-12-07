@@ -2382,7 +2382,7 @@ pub trait Store {
     fn catalogue_releases(
         &self,
         _user_id: &str,
-    ) -> impl Future<Output = Result<Vec<crate::catalogue::ReleaseDbRow>, StoreError>> {
+    ) -> impl Future<Output = Result<Vec<crate::catalogue::ReleaseWithGroup>, StoreError>> {
         async { Ok(Vec::new()) }
     }
     /// Caller-member track-occurrence collection page (exact pairs only).
@@ -2463,7 +2463,7 @@ pub trait Store {
     fn catalogue_release(
         &self,
         _mbid: &str,
-    ) -> impl Future<Output = Result<Option<crate::catalogue::ReleaseDbRow>, StoreError>> {
+    ) -> impl Future<Output = Result<Option<crate::catalogue::ReleaseWithGroup>, StoreError>> {
         async { Ok(None) }
     }
     /// One mirror release's tracks in album order (empty when the release
@@ -11191,7 +11191,7 @@ pub(crate) mod tests {
         /// ordering itself are pinned by the SQL regression test, not here.
         catalogue_library: RefCell<HashMap<String, Vec<crate::catalogue::LibraryDbRow>>>,
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
-        catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
+        catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseWithGroup>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
         service_catalogue: ServiceCatalogueFixture,
         lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
@@ -13344,8 +13344,8 @@ pub(crate) mod tests {
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .filter(|row| member.iter().any(|mbid| mbid == &row.mbid))
-                .filter_map(|row| row.artist_mbid.clone())
+                .filter(|release| member.iter().any(|mbid| mbid == &release.row.mbid))
+                .filter_map(|release| release.row.artist_mbid.clone())
                 .collect();
             Ok(self
                 .catalogue_artists
@@ -13358,7 +13358,7 @@ pub(crate) mod tests {
         async fn catalogue_releases(
             &self,
             user_id: &str,
-        ) -> Result<Vec<crate::catalogue::ReleaseDbRow>, StoreError> {
+        ) -> Result<Vec<crate::catalogue::ReleaseWithGroup>, StoreError> {
             if *self.fail_catalogue_reads.borrow() {
                 return Err(StoreError);
             }
@@ -13367,7 +13367,7 @@ pub(crate) mod tests {
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .filter(|row| member.iter().any(|mbid| mbid == &row.mbid))
+                .filter(|release| member.iter().any(|mbid| mbid == &release.row.mbid))
                 .cloned()
                 .collect())
         }
@@ -13436,7 +13436,7 @@ pub(crate) mod tests {
         async fn catalogue_release(
             &self,
             mbid: &str,
-        ) -> Result<Option<crate::catalogue::ReleaseDbRow>, StoreError> {
+        ) -> Result<Option<crate::catalogue::ReleaseWithGroup>, StoreError> {
             if *self.fail_catalogue_reads.borrow() {
                 return Err(StoreError);
             }
@@ -13444,7 +13444,7 @@ pub(crate) mod tests {
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .find(|row| row.mbid.eq_ignore_ascii_case(mbid))
+                .find(|release| release.row.mbid.eq_ignore_ascii_case(mbid))
                 .cloned())
         }
         async fn catalogue_release_tracks(
@@ -32475,6 +32475,7 @@ pub(crate) mod tests {
     const CAT_REC_B: &str = "11111111-2222-3333-4444-555555555556";
     const CAT_RELEASE: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     const CAT_ARTIST: &str = "ffffffff-1111-2222-3333-444444444444";
+    const CAT_GROUP: &str = "99999999-1111-2222-3333-444444444444";
 
     fn matched_library_row(job: &str, rec: &str, ord: i64) -> crate::catalogue::LibraryDbRow {
         crate::catalogue::LibraryDbRow {
@@ -32805,13 +32806,16 @@ pub(crate) mod tests {
         h.store
             .catalogue_releases
             .borrow_mut()
-            .push(crate::catalogue::ReleaseDbRow {
-                mbid: CAT_RELEASE.to_string(),
-                title: "Catalogue Fixture".to_string(),
-                release_type: Some("Album".to_string()),
-                year: Some(1983),
-                artist_mbid: Some(CAT_ARTIST.to_string()),
-                artist_name: Some("Fixture Artist".to_string()),
+            .push(crate::catalogue::ReleaseWithGroup {
+                row: crate::catalogue::ReleaseDbRow {
+                    mbid: CAT_RELEASE.to_string(),
+                    title: "Catalogue Fixture".to_string(),
+                    release_type: Some("Album".to_string()),
+                    year: Some(1983),
+                    artist_mbid: Some(CAT_ARTIST.to_string()),
+                    artist_name: Some("Fixture Artist".to_string()),
+                },
+                release_group_mbid: Some(CAT_GROUP.to_string()),
             });
         h.store
             .catalogue_tracks
@@ -33265,6 +33269,7 @@ pub(crate) mod tests {
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0]["mbid"], CAT_RELEASE);
         assert_eq!(releases[0]["artist"], "Fixture Artist");
+        assert_eq!(releases[0]["release_group_mbid"], CAT_GROUP);
         assert_eq!(
             releases[0]["art_url"],
             format!("/v1/releases/{CAT_RELEASE}/art")
@@ -33342,6 +33347,7 @@ pub(crate) mod tests {
         assert_eq!(resp.status, 200, "{}", resp.body);
         let detail: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
         assert_eq!(detail["release"]["mbid"], CAT_RELEASE);
+        assert_eq!(detail["release"]["release_group_mbid"], CAT_GROUP);
         assert_eq!(detail["tracks"].as_array().unwrap().len(), 1);
         assert_eq!(detail["tracks"][0]["mbid"], CAT_REC_A);
         assert_eq!(detail["tracks"][0]["available"], true);
@@ -33390,13 +33396,16 @@ pub(crate) mod tests {
         h.store
             .catalogue_releases
             .borrow_mut()
-            .push(crate::catalogue::ReleaseDbRow {
-                mbid: OTHER_RELEASE.to_string(),
-                title: "Other Release".to_string(),
-                release_type: Some("Album".to_string()),
-                year: Some(1991),
-                artist_mbid: Some(OTHER_ARTIST.to_string()),
-                artist_name: Some("Other Artist".to_string()),
+            .push(crate::catalogue::ReleaseWithGroup {
+                row: crate::catalogue::ReleaseDbRow {
+                    mbid: OTHER_RELEASE.to_string(),
+                    title: "Other Release".to_string(),
+                    release_type: Some("Album".to_string()),
+                    year: Some(1991),
+                    artist_mbid: Some(OTHER_ARTIST.to_string()),
+                    artist_name: Some("Other Artist".to_string()),
+                },
+                release_group_mbid: None,
             });
         h.store
             .catalogue_tracks
