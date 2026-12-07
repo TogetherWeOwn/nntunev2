@@ -465,6 +465,9 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await expect(page.getByRole('main')).toHaveAttribute('data-held-fullscreen-requests', '1');
 	await back(page).click();
 	await expect(page).toHaveURL(/\/library\/tracks$/);
+	// The URL changes before Kit commits the route. Wait for the old visit to be
+	// torn down so Forward starts a new one instead of superseding Back.
+	await expect(heading(page)).toHaveCount(0);
 	await page.goForward();
 	await expectExpanded(page);
 	await page.evaluate(() => document.dispatchEvent(new Event('release-fullscreen-fixture')));
@@ -473,4 +476,13 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await expect(page.getByText('Could not enter full screen.')).toHaveCount(0);
 	await enter.click();
 	await expect(exitFullscreen(page)).toBeFocused();
+});
+
+test('Forward issued while Back is still in flight still focuses the heading', async ({ page }) => {
+	await openDesktopExpanded(page);
+	// Traverse forward from inside Back's own popstate. SvelteKit has not committed
+	// the library route yet, so the superseding navigation reports `from` as /now-playing.
+	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
+	await back(page).click();
+	await expectExpanded(page);
 });

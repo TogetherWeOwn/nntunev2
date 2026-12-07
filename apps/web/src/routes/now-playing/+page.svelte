@@ -108,8 +108,12 @@
 		};
 	}
 
+	// Entering from another route hands focus to the heading. A superseded navigation
+	// (Back then Forward before Back commits) reports `from` as this route even though
+	// the user is returning, and Kit's focus reset has already dropped focus to the body.
 	afterNavigate(({ from }) => {
-		if (from && from.route.id !== '/now-playing') heading?.focus();
+		const focusReset = !document.activeElement || document.activeElement === document.body;
+		if (from && (from.route.id !== '/now-playing' || focusReset)) heading?.focus();
 	});
 </script>
 
