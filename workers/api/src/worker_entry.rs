@@ -628,20 +628,24 @@ pub(crate) async fn query_playback_lease_row(
     if rows.len() > 1 {
         return Err(StoreError);
     }
-    match rows.first() {
-        None => Ok(None),
-        Some(row) => Ok(Some(crate::playback::LeaseRow {
-            session_id: row.try_get("session_id").map_err(|_| StoreError)?,
-            track_id: row.try_get("track_id").map_err(|_| StoreError)?,
-            play_id: row.try_get("play_id").map_err(|_| StoreError)?,
-            epoch: u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?,
-            expires_at: u64_of(row.try_get("expires_at").map_err(|_| StoreError)?)?,
-            continuation_deadline: u64_of(
-                row.try_get("continuation_deadline")
-                    .map_err(|_| StoreError)?,
-            )?,
-        })),
-    }
+    rows.first().map(playback_lease_from_row).transpose()
+}
+
+/// A lease row selected with `playback_lease_select_statement`'s columns.
+pub(crate) fn playback_lease_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::playback::LeaseRow, StoreError> {
+    Ok(crate::playback::LeaseRow {
+        session_id: row.try_get("session_id").map_err(|_| StoreError)?,
+        track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+        play_id: row.try_get("play_id").map_err(|_| StoreError)?,
+        epoch: u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?,
+        expires_at: u64_of(row.try_get("expires_at").map_err(|_| StoreError)?)?,
+        continuation_deadline: u64_of(
+            row.try_get("continuation_deadline")
+                .map_err(|_| StoreError)?,
+        )?,
+    })
 }
 
 /// Acquire on the caller's connection; refusal reads the incumbent on that same connection.
