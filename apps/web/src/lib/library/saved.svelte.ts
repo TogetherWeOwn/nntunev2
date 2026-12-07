@@ -128,7 +128,8 @@ function createSavedStore() {
 		},
 		remove,
 		upsert,
-		reload
+		reload,
+		sync
 	};
 }
 
