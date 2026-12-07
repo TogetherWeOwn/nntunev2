@@ -8520,9 +8520,10 @@ where
                 if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
                     return account_deleting_response();
                 }
-                let Ok(row) = ctx.store.playback_lease(user_id).await else {
+                let Ok(slots) = ctx.store.playback_lease_slots(user_id).await else {
                     return internal();
                 };
+                let row = crate::playback::holder_row(slots, play_id);
                 match LeaseHeartbeat::classify(
                     row.as_ref(),
                     &body.session_id,
