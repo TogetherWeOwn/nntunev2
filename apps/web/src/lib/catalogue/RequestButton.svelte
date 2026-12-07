@@ -1,0 +1,76 @@
+<script module lang="ts">
+	import { SvelteSet } from 'svelte/reactivity';
+	// Shared so every button for the same item flips together.
+	const requested = new SvelteSet<string>();
+</script>
+
+<script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import Icon from '../design/Icon.svelte';
+	import { ApiClient, ApiError, type TrackRequestKind } from '../api/client.js';
+	import { observeAccountSession } from '../auth-fence.js';
+	import ErrorReference from '../shell/ErrorReference.svelte';
+	import { quotaSpent, spentMessage } from '../trackRequests.js';
+	import { nextUtcMonthStart } from '../billing/planLimit.js';
+
+	let { kind, mbid, title, round = false }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean } = $props();
+	const key = $derived(`${kind}:${mbid.toLowerCase()}`);
+	const unavailable = 'Track requests aren’t available right now.';
+	let busy = $state(false);
+	let failure = $state<{ message: string; reference?: string }>();
+	let abort: AbortController | undefined;
+	const account = observeAccountSession(() => abort?.abort());
+	onDestroy(() => { abort?.abort(); account.dispose(); });
+
+	async function ask() {
+		if (busy) return;
+		busy = true;
+		failure = undefined;
+		const { signal } = (abort = new AbortController());
+		try {
+			const owner = await account.capture();
+			if (!owner) return void (failure = { message: unavailable });
+			const options = { baseUrl: PUBLIC_API_BASE_URL };
+			const binding = await new ApiClient({ ...options, session: { owner } }).readSessionBinding(signal);
+			const client = new ApiClient({ ...options, session: { owner, binding } });
+			const summary = await client.readTrackRequests(signal);
+			if (!summary.eligible) return void (failure = { message: unavailable });
+			if (summary.requests.some((row) => row.status === 'open' && `${row.kind}:${row.mbid}` === key)) return void requested.add(key);
+			if (quotaSpent(summary.quota)) return void (failure = { message: spentMessage(summary.quota, nextUtcMonthStart()) });
+			await client.createTrackRequest(kind, mbid, signal);
+			requested.add(key);
+		} catch (cause) {
+			if (!signal.aborted) failure = { message: 'The request wasn’t sent. Try again.', reference: cause instanceof ApiError ? cause.requestId : undefined };
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<span class="request" class:round>
+	{#if requested.has(key)}
+		<span class="state" role="status">
+			{#if round}<Icon name="check" size={20} /><span class="nt-visually-hidden">Requested: {title}</span>{:else}Requested{/if}
+		</span>
+	{:else}
+		<button type="button" class="ask" aria-label={`Request ${title}`} aria-busy={busy} disabled={busy} onclick={ask}>
+			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class="label">Request</span>{/if}
+		</button>
+	{/if}
+	{#if failure}
+		<span class="failure" role="alert">{failure.message}{#if failure.reference} <ErrorReference reference={failure.reference} />{/if}</span>
+	{/if}
+</span>
+
+<style>
+	.request { position: relative; display: inline-flex; align-items: center; gap: var(--nt-space-px-8); }
+	.state { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.request.round .state { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; background: var(--nt-surface-raised); }
+	button.ask { gap: var(--nt-space-px-4); min-block-size: 0; padding: var(--nt-space-px-4) var(--nt-space-px-12); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: transparent; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
+	button.ask:hover { border-color: var(--nt-fg); }
+	.request.round button.ask { inline-size: var(--nt-control); block-size: var(--nt-control); padding: 0; border-radius: 50%; background: var(--nt-surface-raised); }
+	.failure { font-size: var(--nt-text-xs); }
+	@media (max-width: 30rem) { .label { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); } }
+	.request.round .failure { position: absolute; inset-inline-end: 0; inset-block-end: calc(100% + var(--nt-space-px-8)); inline-size: max-content; max-inline-size: 14rem; }
+</style>

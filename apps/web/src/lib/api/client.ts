@@ -553,8 +553,8 @@ export class ApiClient {
 		this.token = token;
 	}
 
-	async get<T>(path: string, headers?: Record<string, string>): Promise<T> {
-		return this.request<T>(path, { method: 'GET', headers });
+	async get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
+		return this.request<T>(path, { method: 'GET', headers, signal });
 	}
 
 	async post<T>(path: string, body: unknown): Promise<T> {
