@@ -6842,13 +6842,14 @@ impl Store for PgStore {
         .await
     }
 
+    // Production grants the runtime role only (user_id, max_concurrent_streams) on this table (0073).
     async fn service_account_ids(&self) -> Result<Vec<String>, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
                 let rows = client
                     .query_typed(
-                        "SELECT user_id FROM service_accounts ORDER BY created_at, user_id LIMIT 32",
+                        "SELECT user_id FROM service_accounts ORDER BY user_id LIMIT 32",
                         &[],
                     )
                     .await
