@@ -645,7 +645,7 @@ impl PrivatePlayback<'_> {
                     policy,
                     scope,
                     crate::private_library::ServiceTrackQuery {
-                        recording: Some(&requested),
+                        recordings: Some(&[requested.as_str()]),
                         cursor: None,
                         limit: Some(1),
                     },

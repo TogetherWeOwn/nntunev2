@@ -2419,6 +2419,12 @@ pub trait Store {
             ))
         }
     }
+    fn catalogue_search(
+        &self,
+        _query: &crate::catalogue_search::SearchQuery,
+    ) -> impl Future<Output = Result<crate::catalogue_search::SearchResults, StoreError>> {
+        async { Ok(Default::default()) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -5737,7 +5743,7 @@ where
         return validation_failed("invalid tracks query");
     };
     let service_query = crate::private_library::ServiceTrackQuery {
-        recording: None,
+        recordings: None,
         cursor: cursor.as_ref(),
         limit,
     };
@@ -5796,8 +5802,9 @@ where
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
     }
+    let one = [mbid];
     let query = crate::private_library::ServiceTrackQuery {
-        recording: Some(mbid),
+        recordings: Some(&one),
         cursor: None,
         limit: Some(1),
     };
@@ -5811,6 +5818,83 @@ where
         Ok(None) => not_found(),
         Err(_) => unavailable(),
     }
+}
+
+/// `GET /v1/search`: the whole MusicBrainz catalogue; each track says
+/// whether the caller can play it. A bad query is a 422 after authentication.
+async fn catalogue_search<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
+        return validation_failed("invalid search query");
+    };
+    let Ok(mut found) = ctx.store.catalogue_search(&parsed).await else {
+        return unavailable();
+    };
+    let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+        Ok(available) => found
+            .tracks
+            .iter_mut()
+            .for_each(|t| t.available = available.contains(&t.mbid)),
+        Err(_) => return unavailable(),
+    }
+    catalogue_response(&serde_json::json!({
+        "query": parsed.q,
+        "artists": found.artists,
+        "albums": found.albums,
+        "tracks": found.tracks,
+    }))
+}
+
+/// Which recordings the caller can play: a service key reads the private
+/// publication `/v1/tracks` serves, anyone else the library ledger (own or shared).
+pub(crate) async fn available_recordings(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    bearer: Option<(&str, &str)>,
+    mbids: &[&str],
+) -> Result<std::collections::HashSet<String>, StoreError> {
+    if mbids.is_empty() {
+        return Ok(Default::default());
+    }
+    let service = crate::private_library::ServiceTrackQuery {
+        recordings: Some(mbids),
+        cursor: None,
+        limit: None,
+    };
+    if let Some(page) = catalogue_service_query(store, cfg, bearer, service).await? {
+        return Ok(page
+            .rows
+            .into_iter()
+            .map(|row| row.recording_mbid)
+            .collect());
+    }
+    use crate::track_requests::TargetKind::Recording;
+    let targets: Vec<_> = mbids
+        .iter()
+        .map(|mbid| (Recording, mbid.to_string()))
+        .collect();
+    let states = store.track_request_states(user_id, &targets).await?;
+    Ok(states
+        .into_iter()
+        .filter(|state| state.available)
+        .map(|state| state.mbid)
+        .collect())
 }
 
 async fn catalogue_service_query(
@@ -9988,6 +10072,7 @@ pub fn is_known_path(path: &str) -> bool {
             | "/v1/artists"
             | "/v1/releases"
             | "/v1/tracks"
+            | "/v1/search"
     )
 }
 
@@ -10417,6 +10502,10 @@ where
             let mbid = &path["/v1/tracks/".len()..];
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
+        }
+        ("GET", _) if bare_path == "/v1/search" => {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_search(ctx, req, bearer, query)).await;
         }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)
@@ -10975,6 +11064,7 @@ pub(crate) mod tests {
         /// Fulfilment job state by request id.
         track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
+        search_results: RefCell<crate::catalogue_search::SearchResults>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
@@ -13244,6 +13334,12 @@ pub(crate) mod tests {
                 })
                 .cloned()
                 .collect())
+        }
+        async fn catalogue_search(
+            &self,
+            _: &crate::catalogue_search::SearchQuery,
+        ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
+            Ok(self.search_results.borrow().clone())
         }
         async fn service_catalogue_tracks(
             &self,
@@ -22284,6 +22380,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/private_media_relay.rs");
     include!("../tests/fixtures/service_key_playback.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
+    include!("../tests/fixtures/catalogue_search.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {
@@ -29116,15 +29213,14 @@ pub(crate) mod tests {
         let library_secret = mint(serde_json::json!(["library:read"]));
         let stream_secret = mint(serde_json::json!(["stream:read"]));
 
-        // In-scope bearer passes the gate (and then 404s: data routes do
-        // not exist yet, so default-deny holds). The 404 still proves the
-        // gate ran — `last_used_at` is recorded.
+        // In-scope bearer passes the gate (and then 422s: no search query).
+        // The 422 still proves the gate ran — `last_used_at` is recorded.
         let ok = h.call_bearer(
             "GET",
             "/v1/search",
             Some(format!("Bearer {library_secret}")),
         );
-        assert_eq!(ok.status, 404, "{}", ok.body);
+        assert_eq!(ok.status, 422, "{}", ok.body);
         let id = CAT_REC_A.to_owned();
         let lyrics = format!("/v1/tracks/{id}/lyrics");
         let takedown = format!("/v1/admin/tracks/{id}/lyrics/takedown");
@@ -29240,7 +29336,7 @@ pub(crate) mod tests {
         // session-cookie holders see no behavior change). With no data
         // routes yet this is the plain 404 — the same posture as before
         // this credential class existed — never a 401.
-        let missing = h.call_bearer("GET", "/v1/search", None);
+        let missing = h.call_bearer("GET", "/v1/playlists", None);
         assert_eq!(missing.status, 404, "{}", missing.body);
 
         // A valid session cookie with no bearer header likewise falls
@@ -29248,7 +29344,7 @@ pub(crate) mod tests {
         // with their session-or-bearer dispatch), never the bearer 401.
         let cookie_only = h.call_full(
             "GET",
-            "/v1/search",
+            "/v1/playlists",
             None,
             Some(cookie.clone()),
             Some(ORIGIN),
@@ -29361,7 +29457,7 @@ pub(crate) mod tests {
         let base = lookups();
         let header = Some(format!("Bearer ntk_{}", "0".repeat(43)));
         let refused = h.call_bearer("GET", "/v1/search", header);
-        let absent = h.call_bearer("GET", "/v1/search", None);
+        let absent = h.call_bearer("GET", "/v1/playlists", None);
         assert_eq!(refused.status, 404, "{}", refused.body);
         assert_eq!(absent.status, 404, "{}", absent.body);
         assert_eq!(
@@ -29401,10 +29497,9 @@ pub(crate) mod tests {
         assert_eq!(minted.status, 201, "{}", minted.body);
         let secret = mint_secret(&serde_json::from_str(&minted.body).unwrap());
 
-        // A valid bearer passes before exhaustion (404: gate passed, no
-        // data routes yet).
+        // A valid bearer passes before exhaustion (422: gate passed, no query).
         let ok = h.call_bearer("GET", "/v1/search", Some(format!("Bearer {secret}")));
-        assert_eq!(ok.status, 404, "{}", ok.body);
+        assert_eq!(ok.status, 422, "{}", ok.body);
 
         // Exhaust the per-minute pool directly (same key/action the gate
         // claims). The passing call above already holds one slot, so fill

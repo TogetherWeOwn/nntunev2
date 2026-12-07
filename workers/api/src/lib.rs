@@ -39,6 +39,7 @@ pub mod catalogue;
 #[cfg(all(target_arch = "wasm32", feature = "catalogue-playback-wasm-test"))]
 #[path = "../tests/fixtures/catalogue_playback_wasm.rs"]
 mod catalogue_playback_wasm;
+pub mod catalogue_search;
 pub mod credential_session_store;
 mod field_envelope;
 pub mod handlers;

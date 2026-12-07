@@ -352,6 +352,12 @@ export function isTrackRequestQuery(query: string): boolean {
 	return length >= TRACK_REQUEST_QUERY_BOUNDS[0] && length <= TRACK_REQUEST_QUERY_BOUNDS[1] &&
 		!/\p{Cc}/u.test(text) && /[\p{Alphabetic}\p{N}]{3}/u.test(text);
 }
+export type CatalogueArtistHit = { mbid: string; name: string; type: string | null; country: string | null };
+export type CatalogueAlbumHit = { mbid: string; title: string; type: string | null; year: number | null; artist_mbid: string | null; artist: string | null; art_url: string };
+/** `available` is true when the caller can play the track now; false means it can be requested. */
+export type CatalogueTrackHit = { mbid: string; title: string; artist_mbid: string | null; artist: string | null; release_mbid: string | null;
+	release: string | null; year: number | null; duration_ms: number | null; art_url: string | null; available: boolean };
+export type CatalogueSearch = { query: string; artists: CatalogueArtistHit[]; albums: CatalogueAlbumHit[]; tracks: CatalogueTrackHit[] };
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
@@ -811,6 +817,18 @@ export class ApiClient {
 			(data.quota !== null && !quota) || (data.eligible !== (quota !== null)))
 			throw invalidTrackRequests(status);
 		return { eligible: data.eligible, quota, requests, binding };
+	}
+
+	/** Search the whole MusicBrainz catalogue (2 to 100 characters); tracks say whether the member can play them. */
+	async searchCatalogue(query: string, signal: AbortSignal): Promise<CatalogueSearch> {
+		const text = query.trim().replace(/\s+/g, ' ');
+		if ([...text].length < 2 || [...text].length > 100 || /\p{Cc}/u.test(text)) throw new TypeError('Invalid catalogue search query');
+		const { data, status } = await this.requestWithStatus<Partial<CatalogueSearch> | null>(
+			`/v1/search?${new URLSearchParams({ q: text })}`, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		if (status !== 200 || !Array.isArray(data?.artists) || !Array.isArray(data.albums) || !Array.isArray(data.tracks))
+			throw new ApiError(status, 'request_failed', 'Invalid search response', null, false);
+		return data as CatalogueSearch;
 	}
 
 	/** Search mirror releases by title or artist. */
