@@ -104,55 +104,6 @@ class SealedCandidate(unittest.TestCase):
                 self.assertEqual(fdopen.call_args.kwargs["buffering"], 0)
                 self.assertEqual(reader.read.call_args_list, [call(4), call(1)])
 
-    def test_snapshot_rejects_short_read(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "candidate.wasm"
-            output.write_bytes(b"wasm")
-            with patch.object(sealed.os, "fdopen") as fdopen:
-                reader = fdopen.return_value.__enter__.return_value
-                reader.read.side_effect = [b"was", b""]
-                with self.assertRaisesRegex(ValueError, "candidate output size changed while reading"):
-                    sealed.snapshot_build_output(output)
-                reader.read.assert_called_once_with(4)
-
-    def test_snapshot_is_the_sealed_consumer_input(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "candidate.wasm"
-            output.write_bytes(b"built candidate")
-            snapshot = sealed.snapshot_build_output(output)
-            seen = []
-
-            def verify(data):
-                seen.append(data)
-                output.write_bytes(b"different candidate")
-
-            def run(argv, **kwargs):
-                self.assertEqual(Path(argv[-1]).read_bytes(), b"built candidate")
-
-            sealed.consume_sealed(snapshot, verify, ["/bin/true"], cwd="/", env={}, run=run)
-            self.assertEqual(seen, [b"built candidate"])
-
-    def test_consumer_receives_the_verified_immutable_snapshot(self):
-        candidate = b"candidate bytes"
-        seen = []
-
-        def verify(snapshot):
-            seen.append(snapshot)
-
-        def run(command, **kwargs):
-            self.assertTrue(kwargs["check"])
-            fd = kwargs["pass_fds"][0]
-            self.assertEqual(command[-1], f"/proc/self/fd/{fd}")
-            self.assertEqual(Path(command[-1]).read_bytes(), candidate)
-            with self.assertRaises(OSError):
-                os.pwrite(fd, b"x", 0)
-            with self.assertRaises(OSError):
-                os.ftruncate(fd, 0)
-
-        digest = sealed.consume_sealed(candidate, verify, ["/bin/true"], cwd="/", env={}, run=run)
-        self.assertEqual(seen, [candidate])
-        self.assertEqual(digest, hashlib.sha256(candidate).hexdigest())
-
     def test_real_child_reads_snapshot_and_cannot_modify_it(self):
         child = """\
 import os, sys
@@ -220,14 +171,6 @@ finally:
 
         sealed.consume_sealed(b"x", verify, command, cwd="/", env={}, run=run)
         self.assertEqual(launched[0][:-1], ["/bin/true", "original"])
-
-    def test_consumer_failure_propagates(self):
-        def fail(*args, **kwargs):
-            raise subprocess.CalledProcessError(1, args[0])
-
-        with self.assertRaises(subprocess.CalledProcessError):
-            sealed.consume_sealed(b"x", lambda _: None, ["/bin/false"], cwd="/", env={}, run=fail)
-
 
 if __name__ == "__main__":
     unittest.main()

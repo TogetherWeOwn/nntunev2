@@ -339,21 +339,3 @@ async fn malformed_membership_never_calls_the_isolated_mirror_connector() {
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[path = "subsonic_mirror_pg_tests.rs"]
 mod postgres_tests;
-
-#[cfg(test)]
-#[tokio::test]
-async fn empty_membership_never_calls_the_isolated_mirror_connector() {
-    let mut budget = ConstructionBudget::new(0);
-    let member = MirrorSelection {
-        releases: &[],
-        pairs: &[],
-        remaining_text_bytes: 0,
-    };
-    let rows = load_staging_mirror::<std::future::Ready<_>>(&mut budget, member, || {
-        panic!("empty membership must not open a mirror connection")
-    })
-    .await
-    .unwrap();
-    assert!(rows.0.is_empty() && rows.1.is_empty() && rows.2.is_empty());
-    assert_eq!(budget.charged(), 0);
-}

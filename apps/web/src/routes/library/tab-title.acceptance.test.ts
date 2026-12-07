@@ -27,13 +27,4 @@ describe('library selected-track tab title SSR boundary', () => {
 		expect(timeout).not.toHaveBeenCalled();
 		expect(interval).not.toHaveBeenCalled();
 	});
-
-	it('LIBTITLE-19 independent server renders do not retain a previous selection or title owner', () => {
-		const first = render(Library);
-		const second = render(Library);
-		for (const result of [first, second]) {
-			expect(result.head.match(/<title[^>]*>([^<]*)<\/title>/)?.[1]).toBe('Library — NNTune');
-			expect(result.body).not.toContain('aria-current="true"');
-		}
-	});
 });

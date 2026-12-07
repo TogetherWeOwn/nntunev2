@@ -83,12 +83,15 @@ jobs:
           cd "$RUNNER_TEMP/site-build"
           "$GITHUB_WORKSPACE/ci/locked-wrangler/npx" wrangler deploy app.mjs --dry-run --name nntune-test-site-build \
             --compatibility-date 2026-10-01 --compatibility-flags nodejs_als --outdir "$RUNNER_TEMP/site-artifact/bundle"
+      - name: Prepare pinned Stream tools
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'subsonic'
+        run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build Stream and the synthetic fixture sealer
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'subsonic'
         run: |
           set -euo pipefail
           (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-stream.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-stream.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-stream.log" stream
           cargo build --locked -p nntune-core --example seal_subsonic_test_site
           git diff --exit-code -- Cargo.lock
           cp -a workers/stream/build "$RUNNER_TEMP/site-artifact/stream"

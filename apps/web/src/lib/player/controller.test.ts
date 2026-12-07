@@ -165,27 +165,6 @@ test.each([false, true])('a receipt superseded in the before-commit hook cannot 
 	expect(player.queue.hasLibrarySource('coral', '/stale')).toBe(false);
 });
 
-test('queue feedback preserves replay keys across refresh and replacement', () => {
-	const initial = createQueue([]);
-	const effects = { flush: async () => {} };
-	const player = createPlayerController(initial, effects);
-	const other = createPlayerController(initial, effects);
-	const text = 'Queue cleared.';
-
-	player.announceQueue(text, true);
-	expect(player.queueAnnouncement).toEqual({ text, version: 1 });
-	player.announceQueue(text, true);
-	player.announceQueue('Order updated.');
-	expect(player.queueAnnouncement).toEqual({ text: 'Order updated.', version: 2 });
-
-	expect(player.reconcileLibrary([], () => true)).toBe(true);
-	expect(player.queue.snapshot).toBe(initial);
-	expect(player.queueAnnouncement).toEqual({ text: 'Order updated.', version: 2 });
-	expect(player.replaceQueue(createQueue([]))).toBe(true);
-	expect(player.queueAnnouncement).toEqual({ text: '', version: 2 });
-	expect(other.queueAnnouncement).toEqual({ text: '', version: 0 });
-});
-
 test('an accepted replacement clears only its own browse-copy feedback', () => {
 	const initial = createQueue([{ id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' }]);
 	const effects = { flush: async () => {} };

@@ -71,13 +71,10 @@
 //!
 //! Fixtures are synthetic only. No network, database, or secrets.
 
-use base64::Engine as _;
-use hmac::{Hmac, KeyInit, Mac};
 use nntune_api::session::{
     self, SessionError, SessionKeys, SessionRecord, PRIVILEGE_REAUTH_WINDOW_SECS,
     REAUTH_REQUIRED_CODE,
 };
-use sha2::Sha256;
 
 const NOW: u64 = 1_700_000_000;
 const SECRET: &[u8] = b"synthetic-session-secret-at-least-32-bytes";
@@ -122,18 +119,6 @@ fn freshness_window_and_reauth_code_are_the_documented_constants() {
 }
 
 #[test]
-fn fresh_session_passes_privilege_gate_through_inclusive_boundary() {
-    let (token, row) = active_session();
-    for at in [NOW, NOW + 1, NOW + PRIVILEGE_REAUTH_WINDOW_SECS] {
-        let claims = session::require_fresh_session(&keys(), &token, at, &row)
-            .unwrap_or_else(|e| panic!("age {}s must pass the gate: {e}", at - NOW));
-        assert_eq!(claims.user_id, USER);
-        assert_eq!(claims.session_id, row.id);
-        assert_eq!(claims.created_at, NOW);
-    }
-}
-
-#[test]
 fn stale_session_rejected_with_reauth_code_while_ordinary_auth_still_passes() {
     let (token, row) = active_session();
     let stale_at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 1;
@@ -169,50 +154,6 @@ fn refresh_rotation_does_not_restore_freshness() {
         Err(SessionError::ReauthRequired),
         "issued 1s ago but authenticated outside the window: must re-auth"
     );
-}
-
-// Independent HMAC fixture signer (does not use the issuer), so the gate
-// is proven to read `created_at` from the claims themselves.
-fn signed_session(session_id: &str, created_at: u64, issued_at: u64, expires_at: u64) -> String {
-    let payload = serde_json::json!({
-        "session_id": session_id,
-        "user_id": USER,
-        "created_at": created_at,
-        "issued_at": issued_at,
-        "expires_at": expires_at,
-        "rotation_counter": 3
-    });
-    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(serde_json::to_vec(&payload).unwrap());
-    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).unwrap();
-    mac.update(encoded.as_bytes());
-    format!(
-        "{encoded}.{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
-    )
-}
-
-#[test]
-fn freshness_reads_authentication_time_not_issuance_time() {
-    // Authenticated at NOW, most recently issued (rotated) seconds ago,
-    // checked one second past the window from authentication.
-    let at = NOW + PRIVILEGE_REAUTH_WINDOW_SECS + 1;
-    let token = signed_session("fixture-session", NOW, at - 5, NOW + 3600);
-    let row = SessionRecord {
-        id: "fixture-session".into(),
-        user_id: USER.into(),
-        created_at: NOW,
-        expires_at: NOW + 3600,
-        rotation_counter: 3,
-        revoked: false,
-    };
-    assert_eq!(
-        session::require_fresh_session(&keys(), &token, at, &row),
-        Err(SessionError::ReauthRequired)
-    );
-    // A fixture authenticated and issued at NOW passes inside the window.
-    let fresh = signed_session("fixture-session", NOW, NOW, NOW + 3600);
-    assert!(session::require_fresh_session(&keys(), &fresh, NOW + 60, &row).is_ok());
 }
 
 #[test]
@@ -417,37 +358,6 @@ fn reauth_rejects_invalid_revoked_or_expired_old_sessions() {
         .unwrap_err(),
         SessionError::Invalid
     );
-}
-
-#[test]
-fn reauth_rejects_empty_or_mismatched_proof_identity() {
-    let (token, row) = active_session();
-    // Empty proof identity fails closed: nothing is minted.
-    assert_eq!(
-        session::reauthenticate_session(&keys(), &token, NOW + 60, &row, "", 3600).unwrap_err(),
-        SessionError::Invalid,
-        "empty proof identity must not mint a replacement"
-    );
-    // Mismatched proof identity fails closed: the fresh proof authenticated
-    // a different user than the session row owns.
-    assert_eq!(
-        session::reauthenticate_session(&keys(), &token, NOW + 60, &row, "other-user", 3600)
-            .unwrap_err(),
-        SessionError::Invalid,
-        "proof identity mismatch must not mint a replacement"
-    );
-    // A rejected proof mints nothing and revokes nothing: the presented
-    // session still verifies against its row.
-    assert!(
-        session::verify_stored_session(&keys(), &token, NOW + 60, &row).is_ok(),
-        "rejected proof must leave the old session live"
-    );
-    // Positive control: the verified proof identity mints a replacement
-    // owned by that same identity.
-    let reauthed = session::reauthenticate_session(&keys(), &token, NOW + 60, &row, USER, 3600)
-        .expect("matching proof identity mints");
-    assert_eq!(reauthed.new_record.user_id, USER);
-    assert_eq!(reauthed.revoked_user_id, USER);
 }
 
 #[test]

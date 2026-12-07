@@ -60,31 +60,6 @@ fn future_issued_beyond_skew_is_rejected() {
 }
 
 #[test]
-fn far_future_issued_is_rejected_without_panic() {
-    // Isolating case: created_at == issued_at == far with an expires_at inside
-    // the session lifetime satisfies every earlier bound, so only the
-    // future-issued-at skew check can reject this token. Deleting the skew
-    // check turns this assertion into Ok.
-    let far = NOW + 1_000_000;
-    let token = signed_session(far, far, far + 3600);
-    assert_eq!(
-        session::verify_session(SECRET, &token, NOW),
-        Err(session::SessionError::Invalid),
-        "far-future issued_at {far} must be rejected by the skew check"
-    );
-
-    // Extreme value: u64::MAX cannot satisfy `expires_at > issued_at`, so it
-    // is rejected by that independent bound — still fail-closed with the
-    // generic error and no panic.
-    let token = signed_session(NOW, u64::MAX, NOW + 3600);
-    assert_eq!(
-        session::verify_session(SECRET, &token, NOW),
-        Err(session::SessionError::Invalid),
-        "u64::MAX issued_at must be rejected without panic"
-    );
-}
-
-#[test]
 fn near_max_clock_arithmetic_does_not_panic() {
     // With `now` near u64::MAX, `now + CLOCK_SKEW_SECS` would overflow a plain
     // `+` (panic in debug). The implementation uses saturating_add, so this

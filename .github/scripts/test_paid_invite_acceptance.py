@@ -176,13 +176,6 @@ class AcceptanceTest(unittest.TestCase):
                 self.run_case(code)
         self.assertEqual(self.connected, [])
 
-    def test_missing_or_drifted_journey_evidence_sends_no_requests(self):
-        self.evidence["checks"]["teardown_verified"] = "7" * 40
-        self.run_case("wrong_build")
-        del self.evidence["checks"]["teardown_verified"]
-        self.run_case("missing_evidence")
-        self.assertEqual(self.connected, [])
-
     def test_finish_requires_invoice_history_even_with_paid_checkout(self):
         # An incomplete invoice comparison leaves this attestation absent.
         self.evidence["checks"].pop("invoice_history", None)

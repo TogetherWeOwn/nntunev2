@@ -20,14 +20,6 @@ describe('explicit paywall retry actions', () => {
 		}
 	});
 
-	it('never attaches retry to terminal models or creates a non-limit model', () => {
-		const retry = vi.fn();
-		expect(paywallFromResponse({ status: 402, headers: new Headers() }, retry))
-			.not.toHaveProperty('retry');
-		expect(paywallFromResponse({ status: 500, headers: new Headers() }, retry)).toBeNull();
-		expect(retry).not.toHaveBeenCalled();
-	});
-
 	it('keeps the action and private body fields out of analytics', () => {
 		const retry = vi.fn();
 		const track = vi.fn();

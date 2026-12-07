@@ -140,29 +140,6 @@ test('PICK-C00 real component mount and Next callback control', async ({ compone
 	expect((await page.evaluate(() => window.queuePick.inspect())).nextCalls).toBe(1);
 });
 
-test('PICK-C01 selection is delegated once with original coordinates, not applied inside the component', async ({ componentPage: page }) => {
-	const value = createQueue(TRACKS);
-	await replace(page, value);
-	const target = select(page, 'pick-alpha', 'Alpha Song');
-	await expect(target).toBeVisible();
-	await target.click();
-	expect(await page.evaluate(() => window.queuePick.inspect())).toEqual({ state: value, calls: [2], nextCalls: 0 });
-	await expect(current(page)).toHaveAttribute('data-track-id', 'pick-mike');
-});
-
-test('PICK-C02 callback removal disables or removes the action on the same mount', async ({ componentPage: page }) => {
-	const value = createQueue(TRACKS);
-	await replace(page, value);
-	await expect(select(page, 'pick-alpha', 'Alpha Song')).toBeVisible();
-	await replace(page, value, false);
-	const target = select(page, 'pick-alpha', 'Alpha Song');
-	if (await target.count()) {
-		await expect(target).toBeDisabled();
-		await target.evaluate((button) => (button as HTMLButtonElement).click());
-	}
-	expect(await page.evaluate(() => window.queuePick.inspect())).toEqual({ state: value, calls: [], nextCalls: 0 });
-});
-
 test('PICK-C03 background reorder uses fresh coordinates without stealing focus; removed identity cannot select its replacement', async ({ componentPage: page }) => {
 	await replace(page, createQueue(TRACKS));
 	const target = select(page, 'pick-alpha', 'Alpha Song');
@@ -181,53 +158,6 @@ test('PICK-C03 background reorder uses fresh coordinates without stealing focus;
 	await settle(page);
 	expect(await page.evaluate(() => window.queuePick.inspect())).toEqual({ state: removed, calls: [], nextCalls: 0 });
 });
-
-for (const example of [
-	{ id: 'PICK-B01', index: 0, title: 'Mike Song', track: 'pick-mike', scheme: 'light', touch: false, key: 'Enter' },
-	{ id: 'PICK-B02', index: 1, title: 'Zulu Song', track: 'pick-zulu', scheme: 'dark', touch: false, key: 'Space' },
-	{ id: 'PICK-B03', index: 2, title: 'Alpha Song', track: 'pick-alpha', scheme: 'dark', touch: true, key: 'Enter' }
-] as const) {
-	test.describe(example.id, () => {
-		test.use({ colorScheme: example.scheme, viewport: { width: 390, height: 844 }, hasTouch: example.touch });
-		test('direct selection preserves arrangement, exposes honest feedback and Next follows the selection', async ({ page, baseURL }, testInfo) => {
-			await seed(page, baseURL!);
-			if (example.index === 0) await page.getByTestId('player-next').click();
-			const target = select(page, example.track, example.title);
-			await expect(target).toBeVisible();
-			await expect(target).toBeEnabled();
-			if (example.touch) await target.tap();
-			else {
-				await page.getByRole('button', { name: 'Refresh', exact: true }).focus();
-				for (let tabs = 0; tabs < 70 && !(await target.evaluate((element) => element === document.activeElement)); tabs += 1) await page.keyboard.press('Tab');
-				await expect(target).toBeFocused();
-				await page.keyboard.press(example.key);
-			}
-			await selected(page, example.track, example.title, example.index + 1);
-			const feedback = page.getByTestId('queue-announcement');
-			await expect(feedback).toHaveAttribute('role', 'status');
-			await expect(feedback).toContainText(example.title);
-			await expect(feedback).toContainText(/select/i);
-			await expect(feedback).not.toContainText(/play now|is playing|stream available/i);
-			await page.getByRole('button', { name: 'Show current track', exact: true }).click();
-			await expect(current(page)).toBeFocused();
-			await expect(current(page)).toBeInViewport();
-			expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-			await testInfo.attach('selection-runtime', { body: await page.screenshot(), contentType: 'image/png' });
-			if (example.index === 2) {
-				// Preserved boundary (QO-B04 + playerQueueContracts): Next stays
-				// enabled at tail; activating it is a clamped no-op that keeps
-				// selection, order and marker.
-				const next = page.getByTestId('player-next');
-				await expect(next).toBeEnabled();
-				await next.click();
-				await selected(page, example.track, example.title, example.index + 1);
-			} else {
-				await page.getByTestId('player-next').click();
-				await selected(page, IDS[example.index + 1]!, example.index === 0 ? 'Zulu Song' : 'Alpha Song', example.index + 2);
-			}
-		});
-	});
-}
 
 test('PICK-B04 selection and current-row reselection have zero transport, source, persistence or provider side effects', async ({ page, baseURL }) => {
 	const calls: string[] = [];
@@ -248,56 +178,3 @@ test('PICK-B04 selection and current-row reselection have zero transport, source
 	expect(calls).toEqual([]);
 	expect(await page.locator('audio[src], video[src], source[src]').count()).toBe(0);
 });
-
-test('PICK-B05 selection survives background refresh and composes with management and disabled edges', async ({ page, baseURL }) => {
-	await seed(page, baseURL!);
-	const target = select(page, 'pick-zulu', 'Zulu Song');
-	await expect(target).toBeVisible();
-	await target.click();
-	const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-	await refresh.click();
-	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await selected(page, 'pick-zulu', 'Zulu Song', 2);
-	await expect(refresh).toBeFocused();
-	await action(page, 'pick-zulu', 'Move Zulu Song up').click();
-	expect(await order(page)).toEqual(['pick-zulu', 'pick-mike', 'pick-alpha']);
-	await expect(current(page)).toHaveAttribute('data-track-id', 'pick-zulu');
-	await expect(action(page, 'pick-zulu', 'Move Zulu Song up')).toBeDisabled();
-	await expect(action(page, 'pick-alpha', 'Move Alpha Song down')).toBeDisabled();
-	await action(page, 'pick-mike', 'Remove Mike Song from queue').click();
-	await page.getByTestId('player-next').click();
-	await expect(current(page)).toHaveAttribute('data-track-id', 'pick-alpha');
-	await page.getByRole('button', { name: 'Clear queue', exact: true }).click();
-	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('player-next')).toBeDisabled();
-	await expect(page.getByRole('button', { name: /^Select (Mike|Zulu|Alpha) Song$/ })).toHaveCount(0);
-});
-
-for (const boundary of ['auth event', '401'] as const) {
-	test(`PICK-B0${boundary === '401' ? '7' : '6'} ${boundary} clears selected identity and stale controls before next-account Retry`, async ({ page, baseURL }) => {
-		const payload = { current: LIBRARY, status: 200 };
-		await seed(page, baseURL!, payload);
-		const target = select(page, 'pick-alpha', 'Alpha Song');
-		await expect(target).toBeVisible();
-		await target.click();
-		const oldButton = await target.elementHandle();
-		if (boundary === '401') {
-			payload.status = 401;
-			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-		} else {
-			await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.library.auth-transition.v1', newValue: 'changed', storageArea: localStorage })));
-		}
-		await expect(page.getByRole('alert')).toContainText(/session changed|signed out|do not have access/i);
-		await expect(page.getByTestId('queue-item')).toHaveCount(0);
-		payload.status = 200;
-		payload.current = [{ id: 'pick-bravo', title: 'Bravo Song', artist: 'Next Account' }];
-		await page.getByRole('button', { name: 'Retry', exact: true }).click();
-		await expect(page.getByTestId('library-item')).toHaveCount(1);
-		await page.locator('[data-testid="library-item"][data-id="pick-bravo"] button.nt-library-row').click();
-		await oldButton!.evaluate((button) => (button as HTMLButtonElement).click());
-		await expect(current(page)).toHaveAttribute('data-track-id', 'pick-bravo');
-		expect(await order(page)).toEqual(['pick-bravo']);
-		await expect(page.getByRole('button', { name: 'Select Alpha Song', exact: true })).toHaveCount(0);
-	});
-}

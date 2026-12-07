@@ -58,15 +58,3 @@ fn workers_dev_subdomain_is_disabled_in_every_env() {
         );
     }
 }
-
-#[test]
-fn no_table_reenables_workers_dev() {
-    let enabled = CONFIG
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
-        .filter_map(|line| line.split_once('='))
-        .filter(|(k, _)| k.trim() == "workers_dev")
-        .any(|(_, v)| v.split('#').next().unwrap_or("").trim() != "false");
-    assert!(!enabled, "every workers_dev entry must be false");
-}

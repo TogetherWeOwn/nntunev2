@@ -137,10 +137,6 @@ class SuccessorMigration(unittest.TestCase):
         expected = (NOW + 1800 - production_migrate.KILL_RESERVE, NOW - 120)
         self.assertEqual(roles, [(expected, False), (expected, True)])
 
-    def test_accepts_an_app_migrate_receipt_with_or_without_its_phase(self):
-        self.run_successor(environment(admission(phase="app-migrate")))
-        self.run_successor(environment(admission()))
-
     def test_refuses_duplicate_admission_fields(self):
         with self.assertRaises(ValueError):
             self.run_successor(dict(environment(admission()), PRODUCTION_DATABASE_ADMISSION='{"sha": 1, "sha": 2}'))

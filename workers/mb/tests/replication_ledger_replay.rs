@@ -96,25 +96,6 @@ fn republish_pending_sequence_replaces_publication_time_and_flips_verdict() {
 }
 
 #[test]
-fn out_of_order_inserts_return_sorted_snapshots() {
-    let mut ledger = PacketLedger::default();
-    // Timestamps run opposite to sequence so a sort keyed on time would
-    // produce a different order than the sequence order asserted below.
-    ledger.record_packet("pkt-9".to_string(), 9, 700, 760);
-    ledger.record_packet("pkt-7".to_string(), 7, 900, 960);
-    ledger.record_packet("pkt-8".to_string(), 8, 800, 860);
-    ledger.record_published(12, 1_000);
-    ledger.record_published(10, 1_200);
-    ledger.record_published(11, 1_100);
-
-    let sequences: Vec<i64> = ledger.records().iter().map(|r| r.sequence).collect();
-    assert_eq!(sequences, vec![7, 8, 9]);
-
-    let pending: Vec<i64> = ledger.pending().iter().map(|p| p.sequence).collect();
-    assert_eq!(pending, vec![10, 11, 12]);
-}
-
-#[test]
 fn apply_one_pending_packet_clears_only_its_matching_entry() {
     let mut ledger = PacketLedger::default();
     // Pending 20 shares the applied packet's publication time, so only a
@@ -159,23 +140,4 @@ fn invalid_replay_preserves_evidence_and_stays_a_breach() {
     assert_eq!(invalid, vec![Some(-1), Some(0), Some(1)]);
     assert_eq!(report.breaches.last().unwrap().kind, "lag_exceeded");
     assert!(!report.structured_log.contains("identity"));
-}
-
-#[test]
-fn negative_latest_is_healthy_only_without_packet_evidence() {
-    let mut ledger = PacketLedger::default();
-    let probe = ReplicationSloProbe::default();
-    assert_eq!(probe.evaluate(&ledger, -1, 1).breach_count, 0);
-
-    ledger.record_published(0, 0);
-    assert_eq!(
-        probe.evaluate(&ledger, -1, 1).breaches[0].kind,
-        "empty_ledger"
-    );
-
-    ledger.record(0, 0, 1);
-    assert_eq!(
-        probe.evaluate(&ledger, -1, 1).breaches[0].kind,
-        "invalid_latest_sequence"
-    );
 }

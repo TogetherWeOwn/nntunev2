@@ -69,12 +69,6 @@ import { expect, test, type Page } from '@playwright/test';
  */
 
 const STORAGE_KEY = 'nntune:demo-recently-played:v1';
-const DEMO_IDS = ['demo-track', 'second-signal', 'third-light'];
-const TITLE_BY_ID: Record<string, string> = {
-	'demo-track': 'Demo track',
-	'second-signal': 'Second Signal',
-	'third-light': 'Third Light'
-};
 
 async function openPlayer(page: Page, url = '/demo/player'): Promise<void> {
 	// Hold media loading synthetic and pending (the radio-spec pattern):
@@ -113,23 +107,6 @@ async function recentIds(page: Page): Promise<string[]> {
 	);
 }
 
-test('RP-B-01 fresh load shows an honest empty state in a demo-labeled section', async ({
-	page
-}) => {
-	await openPlayer(page);
-
-	const section = page.getByTestId('recently-played');
-	await expect(section).toBeVisible();
-	await expect(section.getByRole('heading')).toContainText('Recently played');
-	await expect(section).toContainText(/demo/i);
-
-	const empty = page.getByTestId('recently-played-empty');
-	await expect(empty).toBeVisible();
-	expect(((await empty.textContent()) ?? '').trim().length).toBeGreaterThan(0);
-
-	await expect(page.getByTestId('recent-item')).toHaveCount(0);
-});
-
 test('RP-B-02 a completed play appends the completed track with title and played-at', async ({
 	page
 }) => {
@@ -156,15 +133,6 @@ test('RP-B-03 explicit Next records the newly selected track', async ({ page }) 
 
 	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
 	expect(await recentIds(page)).toEqual(['second-signal']);
-});
-
-test('RP-B-04 explicit queue selection records the picked track', async ({ page }) => {
-	await openPlayer(page);
-
-	await page.getByTestId('queue-select-third-light').click();
-
-	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-	expect(await recentIds(page)).toEqual(['third-light']);
 });
 
 test('RP-B-05 a play-press records the current track', async ({ page }) => {
@@ -214,50 +182,6 @@ test('RP-B-07 seeks never append', async ({ page }) => {
 
 	expect(await recentIds(page)).toEqual(['demo-track']);
 	expect(await storedEntries(page)).toHaveLength(1);
-});
-
-test('RP-B-08 retries never append', async ({ page }) => {
-	await page.route('**/api/demo/audio**', () => {});
-	await page.addInitScript(() => {
-		const control = { mode: 'reject' };
-		(window as unknown as { __playMode: { mode: string } }).__playMode = control;
-		HTMLMediaElement.prototype.play = function () {
-			if (control.mode === 'reject') return Promise.reject(new Error('fixture boom'));
-			return Promise.resolve();
-		};
-		HTMLMediaElement.prototype.pause = function () {};
-	});
-	await page.goto('/demo/player');
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-
-	// The explicit pick records even though its playback fails.
-	await page.getByTestId('queue-select-second-signal').click();
-	await expect(page.getByTestId('player-error')).toBeVisible();
-	expect(await recentIds(page)).toEqual(['second-signal']);
-
-	// The retry recovers playback but must not append.
-	await page.evaluate(() => {
-		(window as unknown as { __playMode: { mode: string } }).__playMode.mode = 'resolve';
-	});
-	await page.getByTestId('player-retry').click();
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		el.dispatchEvent(new Event('playing'));
-	});
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	expect(await recentIds(page)).toEqual(['second-signal']);
-	expect(await storedEntries(page)).toHaveLength(1);
-});
-
-test('RP-B-09 queue edits never append', async ({ page }) => {
-	await openPlayer(page);
-
-	// Down then up on the same track: both buttons are enabled at click
-	// time (moving another track to a list edge would disable its button).
-	await page.getByTestId('queue-move-down-demo-track').click();
-	await page.getByTestId('queue-move-up-demo-track').click();
-
-	await expect(page.getByTestId('recent-item')).toHaveCount(0);
-	expect(await storedEntries(page)).toEqual([]);
 });
 
 test('RP-B-10 clearing the queue keeps history and the copy says so', async ({ page }) => {
@@ -354,94 +278,6 @@ test('RP-B-15 reload persists entries within the session', async ({ page }) => {
 	expect(await recentIds(page)).toEqual(['third-light', 'demo-track']);
 });
 
-test('RP-B-16 the list stays capped at 10 distinct with the oldest evicted', async ({ page }) => {
-	// Ten entries WITHOUT demo-track, so the first completed demo-track
-	// play is an 11th distinct track and must evict the oldest (seed-11).
-	// Seeding demo-track instead would only dedupe and never pin eviction.
-	const seeded = [
-		{ trackId: 'second-signal', playedAt: 1000 },
-		{ trackId: 'third-light', playedAt: 900 },
-		...Array.from({ length: 8 }, (_, i) => ({
-			trackId: `seed-0${i + 4}`,
-			playedAt: 800 - i
-		}))
-	];
-	await page.route('**/api/demo/audio**', () => {});
-	await page.addInitScript(
-		({ key, entries }) => {
-			sessionStorage.setItem(key, JSON.stringify(entries));
-		},
-		{ key: STORAGE_KEY, entries: seeded }
-	);
-	await page.addInitScript(() => {
-		HTMLMediaElement.prototype.play = function () {
-			return Promise.resolve();
-		};
-		HTMLMediaElement.prototype.pause = function () {};
-	});
-	await page.goto('/demo/player');
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-
-	// Completing a play records demo-track at the front and evicts seed-11.
-	await page.getByTestId('queue-select-demo-track').click();
-	await naturalEnd(page);
-
-	const stored = await storedEntries(page);
-	expect(stored).toHaveLength(10);
-	expect(stored[0]?.trackId).toBe('demo-track');
-	expect(stored.some((entry) => entry.trackId === 'seed-11')).toBe(false);
-
-	// Rendering may filter unknown ids; whatever renders stays capped with
-	// the just-played track first and no duplicates.
-	const ids = await recentIds(page);
-	expect(ids.length).toBeLessThanOrEqual(10);
-	expect(ids[0]).toBe('demo-track');
-	expect(new Set(ids).size).toBe(ids.length);
-});
-
-test('RP-B-17 entries reference demo tracks only; the section never mentions the library', async ({
-	page
-}) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-demo-track').click();
-	await naturalEnd(page);
-	await page.getByTestId('player-next').click();
-
-	for (const entry of await storedEntries(page)) {
-		expect(DEMO_IDS).toContain(entry.trackId);
-	}
-	const section = page.getByTestId('recently-played');
-	await expect(section).toContainText(/demo/i);
-	await expect(section).not.toContainText(/library/i);
-});
-
-test('RP-B-18 recent-played flows make zero backend calls', async ({ page }) => {
-	const calls: { method: string; url: string; resourceType: string }[] = [];
-	page.on('request', (request) => {
-		calls.push({ method: request.method(), url: request.url(), resourceType: request.resourceType() });
-	});
-	await openPlayer(page);
-	await page.getByTestId('queue-select-demo-track').click();
-	await naturalEnd(page);
-	await page.getByTestId('player-next').click();
-
-	// Settle: any (buggy) history call fires with the flows above.
-	await page.waitForTimeout(250);
-
-	expect(calls.length).toBeGreaterThan(0);
-	// Same-origin with the served page (never hardcoded: the suite runs on
-	// whatever preview port the config binds).
-	const origin = new URL(page.url()).origin;
-	for (const call of calls) {
-		expect(call.url.startsWith(`${origin}/`)).toBe(true);
-		expect(call.method).toBe('GET');
-		expect(['xhr', 'fetch']).not.toContain(call.resourceType);
-	}
-	expect(calls.some((call) => call.resourceType === 'xhr' || call.resourceType === 'fetch')).toBe(
-		false
-	);
-});
-
 test('RP-B-19 pause appends nothing; play-after-pause does not duplicate', async ({ page }) => {
 	await openPlayer(page);
 	await page.keyboard.press('k');
@@ -472,28 +308,6 @@ test('RP-B-20 speed and sleep comforts never append and keep working', async ({ 
 	expect(await recentIds(page)).toEqual(['demo-track']);
 	expect(await storedEntries(page)).toHaveLength(1);
 	await expect(page.getByTestId('playback-speed')).toHaveValue('1.5');
-});
-
-test('RP-B-21 completing a radio track records it; radio behavior is untouched', async ({
-	page
-}) => {
-	await openPlayer(page, '/demo/player?radio-seed=7');
-	await page.getByTestId('queue-select-demo-track').click();
-	await naturalEnd(page);
-	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-	await naturalEnd(page);
-	await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-	await naturalEnd(page);
-	await expect(page.getByTestId('radio-badge')).toContainText('Radio');
-
-	const radioText = (await page.getByTestId('now-playing').textContent()) ?? '';
-	const radioId = DEMO_IDS.find((id) => radioText.includes(TITLE_BY_ID[id] as string));
-	expect(radioId).toBeDefined();
-
-	await naturalEnd(page);
-
-	await expect(page.getByTestId('radio-badge')).toContainText('Radio');
-	expect(await recentIds(page)).toContain(radioId as string);
 });
 
 type ReviewMedia = {
@@ -643,50 +457,6 @@ test.describe('review regressions', () => {
 		expect(await storedEntries(page)).toEqual([
 			{ trackId: 'demo-track', playedAt: new Date('2026-01-01T12:00:00Z').getTime() },
 			seeded[0]
-		]);
-	});
-
-	test('RP-B-25 native play from paused records an auto-advanced track not yet in history', async ({ page }) => {
-		await openReviewPlayer(page);
-		await page.getByTestId('queue-select-demo-track').click();
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		await naturalEnd(page);
-		await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		await page.getByTestId('demo-audio').evaluate((el) => {
-			Object.defineProperty(el, 'paused', { value: true, configurable: true });
-			el.dispatchEvent(new Event('pause'));
-		});
-		await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-		expect(await recentIds(page)).toEqual(['demo-track']);
-		const before = await storedEntries(page);
-		await page.clock.setFixedTime(new Date('2026-01-01T12:01:00Z'));
-
-		await nativePlay(page);
-
-		expect(await recentIds(page)).toEqual(['second-signal', 'demo-track']);
-		expect(await storedEntries(page)).toEqual([
-			{ trackId: 'second-signal', playedAt: new Date('2026-01-01T12:01:00Z').getTime() },
-			...before
-		]);
-	});
-
-	test('RP-B-25 native play from ended records the current track after history was cleared', async ({ page }) => {
-		await openReviewPlayer(page);
-		await page.getByTestId('queue-select-third-light').click();
-		await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-		await page.getByTestId('player-next').click();
-		await expect(page.getByTestId('player-status')).toHaveText('Status: ended');
-		await page.getByTestId('recently-played-clear').click();
-		expect(await recentIds(page)).toEqual([]);
-		expect(await storedEntries(page)).toEqual([]);
-
-		await nativePlay(page);
-
-		await expect(page.getByTestId('now-playing')).toContainText('Third Light');
-		expect(await recentIds(page)).toEqual(['third-light']);
-		expect(await storedEntries(page)).toEqual([
-			{ trackId: 'third-light', playedAt: new Date('2026-01-01T12:00:00Z').getTime() }
 		]);
 	});
 

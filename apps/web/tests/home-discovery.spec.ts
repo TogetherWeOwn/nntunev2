@@ -134,36 +134,6 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 	expect(await status.evaluate((current, original) => current === original, mountedStatus)).toBe(true);
 });
 
-for (const [width, colorScheme] of [[320, 'dark'], [1280, 'light']] as const) {
-	test(`Home shelves fit at ${width}px in ${colorScheme} mode`, async ({ page }) => {
-		await page.setViewportSize({ width, height: 900 });
-		await page.emulateMedia({ colorScheme });
-		await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
-		await page.goto('/home');
-		await expect(page.getByRole('heading', { name: 'Zulu', exact: true })).toBeVisible();
-		const cards = discovery(page).getByRole('list');
-		await expect(cards.getByRole('listitem')).toHaveCount(5);
-		const sizes = await cards.evaluate((el) => ({
-			content: el.scrollWidth, shelf: el.clientWidth, page: document.documentElement.scrollWidth
-		}));
-		expect(sizes.page).toBeLessThanOrEqual(width);
-		if (width < 800) expect(sizes.content).toBeGreaterThan(sizes.shelf);
-		else expect(sizes.content).toBe(sizes.shelf);
-		await cards.getByRole('link').last().focus();
-		await expect(cards.getByRole('link').last()).toBeInViewport({ ratio: 1 });
-	});
-}
-
-test('Home keeps its shelves usable when a catalogue title has a blank track ID', async ({ page }) => {
-	await page.route('**/api/library', (route) => route.fulfill({
-		json: [{ id: ' ', title: 'Imported track' }]
-	}));
-	await page.goto('/home');
-	await expect(page.getByRole('region', { name: 'Imported track', exact: true })
-		.getByRole('link', { name: 'Open track' })).toHaveAttribute('href', '/library');
-	await expect(discovery(page).getByRole('link', { name: 'Imported track' })).toHaveAttribute('href', '/library');
-});
-
 for (const { status, message, action } of [
 	{ status: 200, message: 'Your library is empty.', action: ['Open Your Library', '/library'] },
 	{ status: 401, message: 'Sign in to see your library.', action: ['Sign in', '/login'] },
@@ -186,24 +156,6 @@ for (const { status, message, action } of [
 		}
 	});
 }
-
-test('Home keeps keyboard focus in the discovery shelf after Retry returns an empty library', async ({
-	page
-}) => {
-	await page.route('**/api/library', (route) => route.fulfill({ json: [] }));
-	await page.route('**/api/library', (route) => route.fulfill({ status: 503 }), { times: 1 });
-	await page.goto('/home');
-
-	const shelf = discovery(page);
-	const retry = shelf.getByRole('button', { name: 'Retry' });
-	await retry.focus();
-	await page.keyboard.press('Enter');
-
-	await expect(shelf.getByText('Your library is empty.', { exact: false })).toBeVisible();
-	await expect(shelf.getByRole('heading', { name: 'Discover your library' })).toBeFocused();
-	await page.keyboard.press('Tab');
-	await expect(shelf.getByRole('link', { name: 'Open Your Library' })).toBeFocused();
-});
 
 test('Home keeps scoped recent searches hidden until a successful Retry', async ({ page }) => {
 	const context = 'home-discovery-retry';

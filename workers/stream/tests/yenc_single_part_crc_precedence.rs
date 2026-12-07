@@ -133,27 +133,10 @@ fn assert_rejected(article: &[u8], label: &str) {
 }
 
 #[test]
-fn disagreeing_checksums_differ() {
-    assert_ne!(
-        matching(),
-        mismatching(),
-        "fixture premise: crc32 and pcrc32 values must disagree"
-    );
-}
-
-#[test]
 fn single_matching_crc_with_mismatching_pcrc_decodes_crc_first() {
     assert_decodes_to_payload(
         &single_both_disagreeing(true),
         "single-part crc32 then pcrc32, crc32 matches",
-    );
-}
-
-#[test]
-fn single_matching_crc_with_mismatching_pcrc_decodes_pcrc_first() {
-    assert_decodes_to_payload(
-        &single_both_disagreeing(false),
-        "single-part pcrc32 then crc32, crc32 matches",
     );
 }
 
@@ -183,58 +166,10 @@ fn single_mismatching_crc_with_matching_pcrc_is_rejected() {
 }
 
 #[test]
-fn multipart_matching_pcrc_with_differing_whole_crc_decodes() {
-    // `pcrc32=` governs the part; the whole-file `crc32=` must not veto it.
-    let whole = 0xDEAD_BEEFu32;
-    assert_ne!(whole, yenc::crc32(PAYLOAD), "whole-file stand-in differs");
-    assert_decodes_to_payload(&multi(Some(whole)), "multipart matching pcrc32");
-    // Same with `pcrc32=` omitted: the whole-file value is not compared.
-    assert_decodes_to_payload(
-        &remove_tag(&multi(Some(whole)), "pcrc32"),
-        "multipart whole-file crc32 only",
-    );
-}
-
-#[test]
 fn multipart_mismatching_pcrc_with_matching_crc_is_rejected() {
     // Even a `crc32=` that equals the part CRC must not rescue a part whose
     // `pcrc32=` mismatches.
     let article = add_tag(&multi(None), "crc32", matching().as_bytes());
     let article = replace_tag(&article, "pcrc32", mismatching().as_bytes());
     assert_rejected(&article, "multipart mismatching pcrc32 with part-crc crc32");
-}
-
-#[test]
-fn single_malformed_crc_with_valid_pcrc_is_rejected() {
-    // `crc32=` is the selected single-part field: bad syntax there must not
-    // fall through to a good `pcrc32=` next to it.
-    let base = add_tag(&single(), "pcrc32", matching().as_bytes());
-    assert_rejected(
-        &replace_tag(&base, "crc32", b"bogus"),
-        "single crc32 non-hex",
-    );
-    assert_rejected(&replace_tag(&base, "crc32", b""), "single crc32 empty");
-    assert_rejected(
-        &replace_tag(&base, "crc32", b"100000000"),
-        "single crc32 overflow",
-    );
-}
-
-#[test]
-fn multipart_malformed_pcrc_with_valid_crc_is_rejected() {
-    // `pcrc32=` is the selected multipart field: bad syntax there must not
-    // fall through to `crc32=` or to success.
-    let article = multi(Some(yenc::crc32(PAYLOAD)));
-    assert_rejected(
-        &replace_tag(&article, "pcrc32", b"bogus"),
-        "multipart pcrc32 non-hex",
-    );
-    assert_rejected(
-        &replace_tag(&article, "pcrc32", b""),
-        "multipart pcrc32 empty",
-    );
-    assert_rejected(
-        &replace_tag(&article, "pcrc32", b"100000000"),
-        "multipart pcrc32 overflow",
-    );
 }

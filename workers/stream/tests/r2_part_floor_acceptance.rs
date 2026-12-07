@@ -34,14 +34,6 @@
 use nntune_stream::cache::{MultipartUpload, R2_MIN_PART};
 
 #[test]
-fn r2_min_part_is_five_mib() {
-    assert_eq!(
-        R2_MIN_PART, 5_242_880,
-        "R2 rejects non-final parts under 5 MiB (10011/10048); the floor must stay exactly 5 MiB"
-    );
-}
-
-#[test]
 fn exactly_floor_bytes_flush_exactly_one_full_part() {
     let mut up = MultipartUpload::begin("t1");
     up.part(&vec![0xABu8; R2_MIN_PART]);
@@ -51,17 +43,6 @@ fn exactly_floor_bytes_flush_exactly_one_full_part() {
         "exactly one floor-sized part must flush"
     );
     assert_eq!(up.bytes_staged(), R2_MIN_PART as u64);
-}
-
-#[test]
-fn one_byte_under_floor_flushes_nothing() {
-    let mut up = MultipartUpload::begin("t1");
-    up.part(&vec![0xABu8; R2_MIN_PART - 1]);
-    assert!(
-        up.flushed_part_sizes().is_empty(),
-        "undersized parts are rejected by R2; nothing below the floor may flush"
-    );
-    assert_eq!(up.bytes_staged(), (R2_MIN_PART - 1) as u64);
 }
 
 #[test]

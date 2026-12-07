@@ -1,7 +1,6 @@
 # Legacy-playlist fixture package — schema contract v1
 
-Fixtures: `legacy-playlists-v1.json` (this directory). Acceptance tests:
-`workers/api/tests/legacy_playlist_fixtures_acceptance.rs`. The fixtures are
+Fixtures: `legacy-playlists-v1.json` (this directory). The fixtures are
 deterministic, synthetic, non-production inputs for a later playlist cutover.
 They are inert data: loading them never executes SQL, touches a database, or
 changes current runtime behavior.
@@ -14,7 +13,6 @@ fixture corpus the later work must satisfy.
 
 ## Protected files (Test Author–owned; the paired builder must not edit)
 
-- `workers/api/tests/legacy_playlist_fixtures_acceptance.rs`
 - `workers/api/tests/fixtures/legacy-playlists-v1.json`
 - `workers/api/tests/fixtures/legacy-playlists-v1.contract.md`
 

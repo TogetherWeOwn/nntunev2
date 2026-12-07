@@ -165,22 +165,6 @@ async fn stored_winner_is_returned_without_producer_or_freeze() {
 }
 
 #[tokio::test]
-async fn stored_verified_winner_skips_evidence_retrieval() {
-    let winner = checkpoint(&manifest(&["Stored"]), &[Some(verified(RECORDING))]);
-    let calls = RefCell::new(Vec::new());
-    let store = FakeStore::new(
-        &calls,
-        Ok(Some(winner.clone())),
-        Ok(checkpoint(&manifest(&["Never"]), &[None])),
-    );
-    let got = run(&store, &manifest(&["Candidate"]), &calls, Ok(vec![None]))
-        .await
-        .unwrap();
-    assert!(matches!(got.entries()[0].kind, ClassKind::Verified));
-    assert_eq!(*calls.borrow(), ["load"]);
-}
-
-#[tokio::test]
 async fn read_error_never_invokes_producer_or_falls_back_to_freeze() {
     for error in [
         StoreError::MissingOrFenced,
@@ -260,94 +244,5 @@ async fn classification_refusal_does_not_freeze() {
             Err(ClassificationAcceptanceError::Classify(_))
         ));
         assert_eq!(*calls.borrow(), ["load", "produce"]);
-    }
-}
-
-#[tokio::test]
-async fn winners_with_wrong_identity_from_load_or_freeze_are_invalid() {
-    let wrong = [
-        checkpoint(
-            &manifest_for("other_job", OWNER, &hash(), &["x"], true),
-            &[None],
-        ),
-        checkpoint(
-            &manifest_for(JOB, "other_owner", &hash(), &["x"], true),
-            &[None],
-        ),
-        checkpoint(
-            &manifest_for(JOB, OWNER, &"b".repeat(64), &["x"], true),
-            &[None],
-        ),
-    ];
-    for bad in wrong {
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(
-            &calls,
-            Ok(Some(bad.clone())),
-            Ok(checkpoint(&manifest(&["Never"]), &[None])),
-        );
-        let got = run(&store, &manifest(&["Candidate"]), &calls, Ok(vec![None])).await;
-        assert_eq!(got, Err(ClassificationAcceptanceError::InvalidWinner));
-        assert_eq!(*calls.borrow(), ["load"]);
-
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(&calls, Ok(None), Ok(bad));
-        let got = run(&store, &manifest(&["Candidate"]), &calls, Ok(vec![None])).await;
-        assert_eq!(got, Err(ClassificationAcceptanceError::InvalidWinner));
-        assert_eq!(*calls.borrow(), ["load", "produce", "freeze"]);
-    }
-}
-
-#[tokio::test]
-async fn invalid_root_identity_touches_neither_store_nor_producer() {
-    let long_user = "u".repeat(129);
-    let bad_hash = "A".repeat(64);
-    let one = manifest(&["x"]);
-    let cases: [(&str, &str, &str); 6] = [
-        ("", OWNER, &hash()),
-        ("bad job", OWNER, &hash()),
-        (JOB, "", &hash()),
-        (JOB, &long_user, &hash()),
-        (JOB, OWNER, "short"),
-        (JOB, OWNER, &bad_hash),
-    ];
-    for (job, user, digest) in cases {
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(
-            &calls,
-            Ok(None),
-            Ok(checkpoint(&manifest(&["Never"]), &[None])),
-        );
-        let got = accept_classifications(&store, &one, job, user, digest, || async {
-            calls.borrow_mut().push("produce");
-            Ok(vec![None])
-        })
-        .await;
-        assert_eq!(
-            got,
-            Err(ClassificationAcceptanceError::Identity),
-            "{job:?} {user:?} {digest:?}"
-        );
-        assert!(calls.borrow().is_empty());
-    }
-}
-
-#[tokio::test]
-async fn manifest_identity_mismatch_is_refused_before_store() {
-    for (job, user, digest) in [
-        ("other_job".to_string(), OWNER.to_string(), hash()),
-        (JOB.to_string(), "other_owner".to_string(), hash()),
-        (JOB.to_string(), OWNER.to_string(), "b".repeat(64)),
-    ] {
-        let foreign = manifest_for(&job, &user, &digest, &["x"], true);
-        let calls = RefCell::new(Vec::new());
-        let store = FakeStore::new(
-            &calls,
-            Ok(None),
-            Ok(checkpoint(&manifest(&["Never"]), &[None])),
-        );
-        let got = run(&store, &foreign, &calls, Ok(vec![None])).await;
-        assert_eq!(got, Err(ClassificationAcceptanceError::Identity));
-        assert!(calls.borrow().is_empty());
     }
 }

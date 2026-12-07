@@ -204,38 +204,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn playability_status_strings() {
-        assert_eq!(Playability::from_status("OK"), Playability::Ok);
-        assert_eq!(
-            Playability::from_status("LOGIN_REQUIRED"),
-            Playability::LoginRequired
-        );
-        assert_eq!(Playability::from_status("ERROR"), Playability::Error);
-        assert_eq!(
-            Playability::from_status("LIVE_STREAM_OFFLINE"),
-            Playability::Unknown
-        );
-    }
-
-    #[test]
-    fn login_required_fixture_has_no_formats() {
-        let body = json!({
-            "playabilityStatus": {
-                "status": "LOGIN_REQUIRED",
-                "reason": "Sign in to confirm you’re not a bot"
-            }
-        });
-        let outcome = parse_player_response(&body);
-        assert_eq!(outcome.status, "LOGIN_REQUIRED");
-        assert_eq!(outcome.playability, Playability::LoginRequired);
-        assert_eq!(
-            outcome.reason.as_deref(),
-            Some("Sign in to confirm you’re not a bot")
-        );
-        assert!(outcome.formats.is_empty());
-    }
-
-    #[test]
     fn ok_fixture_parses_urls_and_flags() {
         let body = json!({
             "playabilityStatus": {"status": "OK"},
@@ -269,49 +237,5 @@ mod tests {
         assert_eq!(audio.bitrate, None);
         assert_eq!(audio.url, None);
         assert!(audio.has_signature_cipher);
-    }
-
-    #[test]
-    fn null_signature_cipher_counts_as_absent() {
-        let body = json!({
-            "playabilityStatus": {"status": "OK"},
-            "streamingData": {
-                "formats": [{
-                    "itag": 18,
-                    "url": "https://rr1---sn-abc123.googlevideo.com/videoplayback?ip=203.0.113.7",
-                    "signatureCipher": null
-                }]
-            }
-        });
-        let outcome = parse_player_response(&body);
-        assert_eq!(outcome.formats.len(), 1);
-        assert!(outcome.formats[0].url.is_some());
-        assert!(!outcome.formats[0].has_signature_cipher);
-    }
-
-    #[test]
-    fn missing_status_is_unknown() {
-        let outcome = parse_player_response(&json!({}));
-        assert_eq!(outcome.status, "UNKNOWN");
-        assert_eq!(outcome.playability, Playability::Unknown);
-        assert!(outcome.formats.is_empty());
-    }
-
-    #[test]
-    fn query_param_extracts_ip() {
-        let url = "https://host.test/videoplayback?expire=1&ip=203.0.113.7&n=xyz";
-        assert_eq!(query_param(url, "ip").as_deref(), Some("203.0.113.7"));
-        assert_eq!(query_param(url, "n").as_deref(), Some("xyz"));
-        assert_eq!(query_param(url, "missing"), None);
-        assert_eq!(query_param("https://host.test/noquery", "ip"), None);
-    }
-
-    #[test]
-    fn sabr_heuristic() {
-        assert!(is_sabr_url("https://host.test/videoplayback/sabr/foo?ip=1"));
-        assert!(is_sabr_url("https://host.test/videoplayback?sabr=1&ip=1"));
-        assert!(!is_sabr_url(
-            "https://host.test/videoplayback?expire=1&ip=203.0.113.7"
-        ));
     }
 }

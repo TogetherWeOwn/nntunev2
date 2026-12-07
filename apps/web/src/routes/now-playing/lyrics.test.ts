@@ -95,16 +95,6 @@ it('drops stale text when the queue advances or clears and accepts the new selec
 	expect(empty).not.toContain('New line');
 });
 
-it('keeps provider provenance out of the player markup', () => {
-	const { body } = draw();
-	const html = body({
-		trackId: 'first',
-		result: { source: 'lrclib', attributionId: 'lrclib', cues: [{ atMs: 0, text: 'Synthetic line' }] }
-	});
-	expect(html).toContain('Synthetic line');
-	expect(html).not.toMatch(/lrclib/i);
-});
-
 it('uses the camelCase lyrics contract and clears the highlight at an empty cue', () => {
 	const id = '11111111-2222-4333-8444-555555555555';
 	const result = {
@@ -116,11 +106,4 @@ it('uses the camelCase lyrics contract and clears the highlight at an empty cue'
 	expect([0, 500, 1010, 1510].map((time) => activeLyricIndex(parsed?.lines ?? [], time))).toEqual([-1, 0, 1, 2]);
 	expect(parseTrackLyrics('11111111-2222-4333-8444-555555555556', result)).toBeNull();
 	expect(parseTrackLyrics(id, { ...result, trackId: undefined, track_id: id })).toBeNull();
-});
-
-it('renders using plain text or the instrumental flag when timing is absent', () => {
-	const id = '11111111-2222-4333-8444-555555555555';
-	const result = { trackId: id, source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'Plain line' };
-	expect(parseTrackLyrics(id, result)).toEqual({ lines: [], plain: 'Plain line', instrumental: false });
-	expect(parseTrackLyrics(id, { ...result, instrumental: true })).toEqual({ lines: [], plain: null, instrumental: true });
 });

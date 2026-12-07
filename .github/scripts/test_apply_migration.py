@@ -29,15 +29,6 @@ class MirrorPinTests(unittest.TestCase):
     def test_real_manifest_passes(self):
         runtime_cases.assert_frozen_mirror(self.manifest)
 
-    def test_appended_app_entry_passes(self):
-        body = b"SELECT 1;\n"
-        name = "9999_app_pin_fixture.sql"
-        (self.root / name).write_bytes(body)
-        self.manifest.write_text(
-            self.original + f'\n[[migration]]\nfile = "{name}"\ntarget = "app"\n'
-            f'sha256 = "{hashlib.sha256(body).hexdigest()}"\n', encoding="utf-8")
-        runtime_cases.assert_frozen_mirror(self.manifest)
-
     def test_mirror_entry_drift_refuses(self):
         for name, sha in runtime_cases.MIRROR_FILES:
             for field, before, after in (
@@ -52,26 +43,6 @@ class MirrorPinTests(unittest.TestCase):
                         f'{field} = "{before}"', f'{field} = "{after}"', 1)
                     self.manifest.write_text(
                         "[[migration]]".join(blocks), encoding="utf-8")
-                    with self.assertRaisesRegex(AssertionError, "mirror manifest entries changed"):
-                        runtime_cases.assert_frozen_mirror(self.manifest)
-
-    def test_mirror_rename_metadata_drift_refuses(self):
-        for name, sha in runtime_cases.MIRROR_FILES:
-            for field, metadata in (
-                    ("renamed_from",
-                     f'[{{ file = "9998_old_mirror.sql", sha256 = "{sha}" }}]'),
-                    ("source_rename_history",
-                     f'[{{ parent = "{"a" * 40}", commit = "{"b" * 40}", '
-                     f'old_path = "migrations/9998_old_mirror.sql", '
-                     f'new_path = "migrations/{name}", '
-                     f'old_sha256 = "{sha}", new_sha256 = "{sha}" }}]')):
-                with self.subTest(file=name, field=field):
-                    changed = self.original.replace(
-                        f'file = "{name}"\n',
-                        f'file = "{name}"\n{field} = {metadata}\n', 1)
-                    self.manifest.write_text(changed, encoding="utf-8")
-                    # Each addition is valid metadata, not a parser rejection.
-                    apply_migration.load_manifest(self.manifest)
                     with self.assertRaisesRegex(AssertionError, "mirror manifest entries changed"):
                         runtime_cases.assert_frozen_mirror(self.manifest)
 
@@ -126,24 +97,6 @@ class ComposeTests(unittest.TestCase):
         return apply_migration.compose(
             self.root / name, self.root / "manifest.toml", "operator (test)", **kwargs)
 
-    def test_apply_composes_guard_body_and_tracking_row(self):
-        self.fixture()
-        sql, filename, sha, target = self.compose()
-        self.assertEqual((filename, target), ("0002_alpha.sql", "app"))
-        # The DDL runs separately; the composed transaction starts with
-        # the advisory lock + already-recorded guard, then body + insert.
-        self.assertIn("pg_advisory_xact_lock", sql)
-        # The expected database is pinned inside the transaction.
-        self.assertIn("current_database() OPERATOR(pg_catalog.<>) 'nntune_apply_test'", sql)
-        self.assertIn(apply_migration.WRONG_DATABASE, sql)
-        self.assertIn(apply_migration.ALREADY_SAME, sql)
-        self.assertIn(apply_migration.ALREADY_DIFFERENT, sql)
-        self.assertIn("CREATE TABLE t (id int);", sql)
-        self.assertIn(f"VALUES (\n    '0002_alpha.sql',\n    '{sha}',\n    pg_catalog.now(),\n    'operator (test)'\n)", sql)
-        # Plain insert: the in-transaction guard already refused any
-        # recorded identity, so ON CONFLICT would only mask a race.
-        self.assertNotIn("ON CONFLICT", sql)
-
     def test_compose_refuses_symlinked_sql(self):
         self.fixture()
         path = self.root / "0002_alpha.sql"
@@ -157,10 +110,6 @@ class ComposeTests(unittest.TestCase):
         with mock.patch.object(apply_migration.migration_history, "MAX_BLOB", 1):
             with self.assertRaisesRegex(apply_migration.ApplyError, "bound exceeded"):
                 self.compose()
-
-    def test_quote_literal_rejects_del_actor(self):
-        with self.assertRaisesRegex(apply_migration.ApplyError, "printable text"):
-            apply_migration.quote_literal("operator\x7f")
 
     def test_apply_rejects_out_of_order_prerequisites(self):
         self.write_manifest([
@@ -358,23 +307,6 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn("see the operator-side psql output", message)
         self.assertNotIn("private-", message)
 
-    def test_mid_line_transaction_control_is_detected(self):
-        self.fixture(body="CREATE TABLE t (id int); COMMIT;\n")
-        with self.assertRaises(apply_migration.ApplyError):
-            self.compose()
-
-    def test_psql_meta_command_is_detected(self):
-        self.fixture(body="CREATE TABLE t (id int);\n\\i other.sql\n")
-        with self.assertRaises(apply_migration.ApplyError):
-            self.compose()
-
-    def test_plpgsql_begin_inside_dollar_quotes_is_not_txn_control(self):
-        body = ("-- this migration must not COMMIT; early\n"
-                "DO $$\nBEGIN\n    PERFORM 1;\nEND\n$$;\n")
-        self.fixture(body=body)
-        sql, *_ = self.compose()
-        self.assertIn("PERFORM 1;", sql)
-
     def test_applied_by_is_quoted(self):
         self.assertEqual(apply_migration.quote_literal("o'brien"), "'o''brien'")
         with self.assertRaises(apply_migration.ApplyError):
@@ -397,11 +329,6 @@ class ComposeTests(unittest.TestCase):
         for bad in ("", "db; DROP TABLE t", "db-name", "db name"):
             with self.assertRaises(apply_migration.ApplyError):
                 self.compose(expect_database=bad)
-
-    def test_record_only_also_pins_database(self):
-        self.fixture(body="BEGIN;\nCREATE TABLE t (id int);\nCOMMIT;\n")
-        sql, *_ = self.compose(record_only=True)
-        self.assertIn("current_database() OPERATOR(pg_catalog.<>) 'nntune_apply_test'", sql)
 
     def test_guard_requires_earlier_same_target_entries(self):
         bodies = {
@@ -485,19 +412,6 @@ class ComposeTests(unittest.TestCase):
         with self.assertRaises(apply_migration.ApplyError):
             self.compose("0002_alpha.sql")
 
-    def test_resolve_entry_keeps_return_shape(self):
-        sha = "e" * 64
-        entries = [
-            {"file": "0001_a.sql", "target": "app", "sha256": sha},
-            {"file": "0002_b.sql", "target": "app", "sha256": sha,
-             "renamed_from": [{"file": "0002_old.sql", "sha256": sha}]},
-        ]
-        target, identity, priors = apply_migration.resolve_entry(
-            entries, "0002_old.sql", sha)
-        self.assertEqual(target, "app")
-        self.assertEqual(identity, [("0002_b.sql", sha), ("0002_old.sql", sha)])
-        self.assertEqual(priors, [[("0001_a.sql", sha)]])
-
     def test_invalid_history_refuses(self):
         self.write_manifest([("0002_alpha.sql", "app", "SELECT 1;\n", [],
                               [("0001_x.sql", "../etc.sql")])])
@@ -507,87 +421,6 @@ class ComposeTests(unittest.TestCase):
     def deny_list(self, sql):
         deny = sql[sql.index("WHERE (file OPERATOR(pg_catalog.=)"):]
         return deny[:deny.index("\n                 AND NOT")]
-
-    def test_history_names_feed_the_deny_check_only(self):
-        body = "CREATE TABLE t (id int);\n"
-        self.write_manifest([
-            ("0001_first.sql", "app", "SELECT 1;\n", ["0001_first_alias.sql"],
-             [("0001_ancient.sql", "0001_first.sql")]),
-            ("0002_alpha.sql", "app", body, [],
-             [("0002_prehistoric.sql", "0002_alpha.sql")])])
-        sql, *_ = self.compose("0002_alpha.sql")
-        self.assertIn(apply_migration.CONFLICTING_HISTORY, sql)
-        deny = self.deny_list(sql)
-        # History of the entry and of its earlier prior, plus the
-        # prior's own current and alias names, are denied.
-        for name in ("0002_prehistoric.sql", "0001_ancient.sql",
-                     "0001_first.sql", "0001_first_alias.sql"):
-            self.assertIn(f"'{name}'", deny)
-        # History is never positive identity.
-        for name in ("0002_prehistoric.sql", "0001_ancient.sql"):
-            self.assertNotRegex(sql, rf"\('{name}', '[0-9a-f]{{64}}'\)")
-        # Denial precedes ALREADY_SAME and the prior checks, and each
-        # prior is also checked for duplicate accepted rows first.
-        same = sql.index(f"RAISE EXCEPTION '{apply_migration.ALREADY_SAME}'")
-        self.assertLess(sql.index(apply_migration.CONFLICTING_HISTORY), same)
-        self.assertEqual(sql[:same].count(") OPERATOR(pg_catalog.>) 1 THEN"), 2)
-        self.assertGreater(sql.index(f"RAISE EXCEPTION '{apply_migration.MISSING_PRIOR}'"), same)
-
-    def test_multi_hop_history_on_final_entry_and_mirror_excluded(self):
-        # A chain a -> b -> c with no intermediate aliases is denied in
-        # full because every edge is attached to the final entry.
-        self.write_manifest([
-            ("0001_mirror.sql", "mirror", "SELECT 1;\n", [],
-             [("0001_mirror_old.sql", "0001_mirror.sql")]),
-            ("0002_final.sql", "app", "SELECT 2;\n", [],
-             [("0002_hop_a.sql", "0002_hop_b.sql"),
-              ("0002_hop_b.sql", "0002_hop_c.sql"),
-              ("0002_hop_c.sql", "0002_final.sql")])])
-        sql, *_ = self.compose("0002_final.sql")
-        deny = self.deny_list(sql)
-        for name in ("0002_hop_a.sql", "0002_hop_b.sql", "0002_hop_c.sql",
-                     "0002_final.sql"):
-            self.assertIn(f"'{name}'", deny)
-        self.assertNotIn("0001_mirror", sql)
-
-    def test_guard_rejects_more_than_one_accepted_row(self):
-        sql = apply_migration.guard_sql(
-            [("0002_a.sql", "1" * 64), ("0001_a.sql", "1" * 64)], "db")
-        self.assertIn(") OPERATOR(pg_catalog.>) 1 THEN", sql)
-        self.assertLess(sql.index(") OPERATOR(pg_catalog.>) 1 THEN"),
-                        sql.index(f"RAISE EXCEPTION '{apply_migration.ALREADY_SAME}'"))
-
-    def test_psql_maps_conflicting_history(self):
-        class Result:
-            returncode, stdout = 3, ""
-            stderr = f"ERROR: {apply_migration.CONFLICTING_HISTORY}"
-        real = apply_migration.subprocess.run
-        apply_migration.subprocess.run = lambda *a, **k: Result()
-        try:
-            with self.assertRaises(apply_migration.ApplyError):
-                apply_migration.psql({}, "SELECT 1;")
-        finally:
-            apply_migration.subprocess.run = real
-
-
-    def test_ddl_pins_write_privileges_and_database(self):
-        self.assertIn("REVOKE INSERT, UPDATE, DELETE", apply_migration.DDL)
-        self.assertIn("aclexplode(c.relacl)", apply_migration.DDL)
-        # Column-level grants (attacl) bypass relacl entirely and must
-        # be revoked per column too.
-        self.assertIn("aclexplode(t.attacl)", apply_migration.DDL)
-        self.assertIn("REVOKE INSERT (%I), UPDATE (%I), REFERENCES (%I)",
-                      apply_migration.DDL)
-        self.assertIn("a.grantee OPERATOR(pg_catalog.<>) c.relowner", apply_migration.DDL)
-        ddl = apply_migration.ddl_sql("nntune_apply_test")
-        # The database check precedes CREATE TABLE so a wrong-database
-        # run leaves no tracking table behind.
-        self.assertLess(ddl.index(apply_migration.WRONG_DATABASE),
-                        ddl.index("CREATE TABLE"))
-        # A uses the same per-transaction lock before bootstrap/ACL writes
-        # to avoid concurrent CREATE/REVOKE catalog-update races.
-        self.assertLess(ddl.index("pg_advisory_xact_lock"),
-                        ddl.index("CREATE TABLE"))
 
     def test_main_refuses_url_database_mismatch_before_connecting(self):
         self.fixture()

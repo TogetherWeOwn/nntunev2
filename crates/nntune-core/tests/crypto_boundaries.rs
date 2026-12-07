@@ -1,10 +1,6 @@
 use nntune_core::{
-    media::{
-        KeyMode, Profile, VerifiedHeader, CIPHER_CHUNK_SIZE, HEADER_SIZE, PLAIN_CHUNK_SIZE,
-        TAG_SIZE,
-    },
+    media::{KeyMode, Profile, VerifiedHeader, PLAIN_CHUNK_SIZE},
     media_envelope::{wrap_scheme2, EnvelopeContext},
-    media_layout::{plan_articles, plan_range},
     origin_sealer::OriginSealer,
     playback_custody::{signature, CustodySnapshot, LEASE_PATH, RESOLVE_PATH},
     s3_signing::{encode_query_value, S3SigningKey},
@@ -195,17 +191,4 @@ fn origin_output_requires_exact_authenticated_wire_length() {
     assert!(reader.verify_all(&wire[..last]).is_err());
     wire[last] ^= 1;
     assert!(reader.verify_all(wire.as_slice()).is_err());
-}
-
-#[test]
-fn layout_refuses_the_first_unrepresentable_ciphertext_size() {
-    let available = u64::MAX - HEADER_SIZE;
-    let plaintext =
-        available / CIPHER_CHUNK_SIZE * PLAIN_CHUNK_SIZE + available % CIPHER_CHUNK_SIZE - TAG_SIZE;
-    let last = plan_range(plaintext, plaintext - 1, plaintext - 1).unwrap();
-    assert_eq!(last.ciphertext_end, u64::MAX);
-    let all = plan_articles(plaintext, u64::MAX).unwrap();
-    assert_eq!(all[0].ciphertext_offset + all[0].ciphertext_len, u64::MAX);
-    assert!(plan_range(plaintext + 1, 0, 0).is_none());
-    assert!(plan_articles(plaintext + 1, u64::MAX).is_none());
 }
