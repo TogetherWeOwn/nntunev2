@@ -280,6 +280,8 @@ pub struct Config {
     /// Requests are off until a flag and the owner secret are both set.
     pub(crate) track_requests: bool,
     pub(crate) track_requests_owner: Option<String>,
+    /// Bearer for the seed feeder's route (`REQUEST_SEED_KEY` Worker secret).
+    pub(crate) track_requests_seed_key: Option<String>,
     /// Paid members may request (`REQUEST_FULFILMENT_PAID_MEMBERS`, ADR 0018).
     pub(crate) track_requests_paid: bool,
     /// Play-grant HMAC secret shared with the stream Worker
@@ -407,6 +409,7 @@ impl Config {
             stripe_portal_configuration: None,
             track_requests: false,
             track_requests_owner: None,
+            track_requests_seed_key: None,
             track_requests_paid: false,
             play_grant_secret: None,
             meter_sink_secret: None,
@@ -10570,6 +10573,9 @@ where
         }
         ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::create(ctx, req, expected_session_binding)).await
+        }
+        ("POST", requests::SEED_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::seed(ctx, req)).await
         }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::search(ctx, req, expected_session_binding)).await

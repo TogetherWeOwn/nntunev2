@@ -113,6 +113,13 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PRODUCTION_MUSIC_SOURCE_BASE_URL"):
             launch.music_source_secrets(env | {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example/path"})
 
+    def test_seed_key_is_optional_and_must_be_long_url_safe_text(self):
+        env = {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example", "PRODUCTION_MUSIC_SOURCE_API_KEY": "key"}
+        self.assertNotIn("REQUEST_SEED_KEY", launch.music_source_secrets(env))
+        self.assertEqual(launch.music_source_secrets(env | {"PRODUCTION_REQUEST_SEED_KEY": "k" * 43})["REQUEST_SEED_KEY"], "k" * 43)
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_REQUEST_SEED_KEY"):
+            launch.music_source_secrets(env | {"PRODUCTION_REQUEST_SEED_KEY": "short"})
+
     def test_first_launch_api_secrets_preserve_legacy_key_bytes(self):
         session, vault = b"\xfb" * 32, b"\xff" * 32
         env = {"SESSION_SECRET_BASE64": _b64.b64encode(session).decode(),

@@ -400,6 +400,11 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .ok()
         .map(|value| value.to_string());
     config.track_requests_owner = track_requests_owner(enabled, owner);
+    config.track_requests_seed_key = env
+        .secret("REQUEST_SEED_KEY")
+        .ok()
+        .map(|value| value.to_string())
+        .filter(|key| !key.is_empty());
     config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     Some(apply_rate_limit_overlay(config, |name| {
