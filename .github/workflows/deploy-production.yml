@@ -75,7 +75,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      statuses: write
     environment:
       name: production
       url: https://nntune.com
@@ -414,17 +413,27 @@ jobs:
           echo '::error::Production does not serve this commit'
           exit 1
 
-      - name: Publish deploy commit status
-        if: always() && !cancelled()
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+  status:
+    name: Publish the deploy / production status
+    needs: [build, deploy]
+    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DEPLOYED: ${{ needs.deploy.result == 'success' }}
         with:
           script: |
+            const ok = process.env.DEPLOYED === 'true';
             await github.rest.repos.createCommitStatus({
               owner: context.repo.owner,
               repo: context.repo.repo,
               sha: context.sha,
-              state: "${{ job.status }}" === "success" ? "success" : "failure",
-              context: "deploy / production",
-              description: "${{ job.status }}" === "success" ? "Production deploy completed." : "Production deploy failed.",
+              state: ok ? 'success' : 'failure',
+              context: 'deploy / production',
+              description: ok ? 'Production deploy completed.' : 'Production deploy failed.',
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
             });
