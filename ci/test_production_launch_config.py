@@ -64,14 +64,21 @@ CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
 
 
 class ProductionLaunchConfig(unittest.TestCase):
-    def test_request_fulfilment_requires_separate_verified_bindings_and_exact_approval(self):
+    def test_playback_vars_reuse_a_supplied_custody_fingerprint_without_the_secrets(self):
+        env = BASE | KOFRA | PLAYBACK | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
+        pinned = "ab" * 32
+        self.assertEqual(launch.private_playback(env | {"PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": pinned})
+                         ["PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT"], pinned)
+        with self.assertRaisesRegex(ValueError, "CUSTODY_FINGERPRINT"):
+            launch.private_playback(env | {"PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": "short"})
+
+    def test_request_fulfilment_requires_separate_verified_bindings(self):
         auth, writer, fulfilment = ("d" * 32, "e" * 32, "f" * 32)
         bindings = (APP_DB, MB_DB, auth, writer, fulfilment)
         env = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {
             "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
             "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true",
             "REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true",
-            "PRODUCTION_REQUEST_FULFILMENT_SHA": BASE["DEPLOY_SHA"],
             "PRODUCTION_MB_HYPERDRIVE_ID": MB_DB,
             "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth,
             "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
@@ -81,7 +88,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
         self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
-        for key in ("PRODUCTION_REQUEST_FULFILMENT_SHA", "PRODUCTION_MB_HYPERDRIVE_ID",
+        for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 launch.api_config(env | {key: ""}, verified_hyperdrive_ids=bindings)
@@ -284,7 +291,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         ])
 
     def test_mb_worker_uses_the_verified_production_mirror_and_private_cache(self):
-        env = BASE | {"PHASE": "mb-deploy", "PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
+        env = BASE | {"PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
         config = launch.mb_config(env, verified_hyperdrive_ids=[MB_DB])
         self.assertEqual(config["name"], "nntune-mb-production")
         self.assertFalse(config["workers_dev"])
@@ -299,12 +306,6 @@ class ProductionLaunchConfig(unittest.TestCase):
                 launch.mb_config(env | {"PRODUCTION_MB_HYPERDRIVE_ID": invalid}, verified_hyperdrive_ids=[invalid])
         with self.assertRaisesRegex(ValueError, "distinct verified Hyperdrive"):
             launch.mb_config(env, verified_hyperdrive_ids=[])
-
-    def test_mb_worker_disarm_removes_every_runtime_binding(self):
-        config = launch.mb_config(BASE | {"PHASE": "mb-disarm"}, verified_hyperdrive_ids=[])
-        self.assertEqual(config["vars"]["MB_STAGING_DISABLED"], "1")
-        self.assertNotIn("ART_ENABLED", config["vars"])
-        self.assertTrue({"hyperdrive", "kv_namespaces", "r2_buckets", "routes"}.isdisjoint(config))
 
     def test_api_artwork_is_independent_of_the_mirror_and_requires_a_verified_binding(self):
         art = BASE | {"ART_PRODUCTION_ENABLED": "true"}

@@ -1,49 +1,12 @@
-import json
-import subprocess
-import tempfile
-import unittest
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
+import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
 
 import deploy_test_site as site
 from test_site_subsonic import Trial
-
-
-class SiteReview(unittest.TestCase):
-    candidate = {'pr': 8, 'sha': 'a' * 40, 'lane': 'pr8', 'build_run': '17'}
-
-    def admitted(self, *, candidate=None, decisions=(), policy=()):
-        args = ['jq', '-e']
-        for field, value in (candidate or self.candidate).items():
-            args.extend(('--argjson' if field == 'pr' else '--arg', field, str(value)))
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'policy.json'
-            path.write_text(json.dumps({'approvals': list(policy)}))
-            args.extend(('--slurpfile', 'policy', str(path), '-f',
-                         str(Path(__file__).with_name('test_site_review.jq'))))
-            result = subprocess.run(args, input=json.dumps([list(decisions)]), text=True, capture_output=True)
-        self.assertIn(result.returncode, (0, 1), result.stderr)
-        return result.returncode == 0
-
-    def test_policy_admits_only_the_reviewed_build_and_lane(self):
-        approval = [self.candidate]
-        self.assertTrue(self.admitted(policy=approval))
-        for field, value in {'pr': 9, 'sha': 'b' * 40, 'lane': 'another', 'build_run': '18'}.items():
-            with self.subTest(field=field):
-                self.assertFalse(self.admitted(candidate={**self.candidate, field: value}, policy=approval))
-
-    def test_member_review_and_unresolved_changes(self):
-        review = {'id': 1, 'user': {'login': 'reviewer'}, 'author_association': 'MEMBER',
-                  'state': 'APPROVED', 'commit_id': self.candidate['sha']}
-        self.assertFalse(self.admitted())
-        self.assertFalse(self.admitted(decisions=[{**review, 'author_association': 'NONE'}]))
-        self.assertTrue(self.admitted(decisions=[review]))
-        changes = {**review, 'id': 2, 'state': 'CHANGES_REQUESTED'}
-        self.assertFalse(self.admitted(decisions=[review, changes], policy=[self.candidate]))
-        self.assertTrue(self.admitted(decisions=[review, changes, {**review, 'id': 3}]))
 
 
 class SiteConfig(unittest.TestCase):

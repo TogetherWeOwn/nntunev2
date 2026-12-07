@@ -28,14 +28,13 @@ RP_ID = "example.com"
 RP_ORIGIN = "https://example.com"
 SESSION_TTL_SECS = "86400"
 # Build identity for log lines (public, non-secret): the 40-char lowercase
-# hex commit SHA supplied at deploy time by the `staging-api` lane in
-# `.github/workflows/deploy.yml`
-# (`deploy --env staging --var BUILD_SHA:${{ github.sha }}`). Until that
-# lane runs configured (staging variables wired, deploy succeeded), every
+# hex commit SHA supplied at deploy time via
+# `wrangler deploy --env staging --var BUILD_SHA:<sha>`. Until a deploy
+# supplies it (staging variables wired, deploy succeeded), every
 # api line renders the explicit string "unknown".
 # Workers log it as the `build_sha` field on every record; an absent or
 # invalid value renders as "unknown" (never a missing key, never
-# fail-closed), which means the lane did not supply it. Leave unset for
+# fail-closed), which means the deploy did not supply it. Leave unset for
 # local dev.
 # BUILD_SHA = "unknown"
 # INVITES_REQUIRED = "true"
@@ -103,11 +102,10 @@ SESSION_TTL_SECS = "86400"
 # bind); a missing binding answers Subsonic error 70 (source unavailable)
 # rather than a grant-minted stream. Staging binds
 # `nntune-stream-staging`; production binds `nntune-stream`, never the
-# reverse. In the generated staging config (deploy.yml staging-api) this
-# block is emitted only when the STREAM_SERVICE_STAGING repo variable is
-# set (deploy the staging stream Worker first, then set it); absent, the
-# block is omitted so Wrangler never rejects the API deploy for a missing
-# target — stream then answers error 70.
+# reverse. Include this block for a staging deploy only once the staging
+# stream Worker exists to bind; omit it otherwise so Wrangler never
+# rejects the API deploy for a missing target — stream then answers
+# error 70.
 # [[services]]
 # binding = "STREAM"
 # service = "nntune-stream"
@@ -117,11 +115,9 @@ SESSION_TTL_SECS = "86400"
 
 # Workers Logs persistence for the structured api records (the build_sha
 # evidence is read there). Without this block the deployed Worker has
-# observability=null and persists nothing. The `staging-api` lane in
-# `.github/workflows/deploy.yml` generates this block into its staging
-# wrangler config (generated, never committed); this example is the
-# hand-deploy reference, so mirror the block here and uncomment it for a
-# hand staging deploy (`wrangler deploy --env staging`):
+# observability=null and persists nothing. This example is the
+# hand-deploy reference, so uncomment this block for a hand staging
+# deploy (`wrangler deploy --env staging`):
 # Keep traces off until the mail webhook path is verified credential-free.
 # [env.staging.observability]
 # enabled = true
@@ -130,12 +126,10 @@ SESSION_TTL_SECS = "86400"
 # logs = { enabled = true, invocation_logs = true }
 # traces = { enabled = false }
 
-# Same-host staging routes. The `staging-api` lane in
-# `.github/workflows/deploy.yml` generates these into its staging config
-# from API_RP_ID_STAGING (asserted the exact staging host there);
-# this example is the hand-deploy reference, so mirror the block here and
-# uncomment it for a hand staging deploy (`wrangler deploy --env
-# staging`). The api Worker serves /v1/*, /healthz, plus the
+# Same-host staging routes. This example is the hand-deploy reference, so
+# uncomment this block for a hand staging deploy (`wrangler deploy --env
+# staging`), matching the staging host from API_RP_ID_STAGING. The api
+# Worker serves /v1/*, /healthz, plus the
 # staging-only /api/test-codes seam on the staging host; the web Worker
 # owns the catch-all (`staging.nntune.com/*` in apps/web/wrangler.toml),
 # and the most specific route wins. Same host by design: the session
@@ -250,10 +244,10 @@ SESSION_TTL_SECS = "86400"
 #   EMAIL_API_KEY                 transactional email provider key (magic-link delivery)
 #   OWNER_BOOTSTRAP_EMAIL          protected owner mailbox for first-admin enrollment
 #   QA_AUTH_TOKEN                 bearer for POST /api/test-codes (staging QA
-#                                 seam only). High-entropy; same value as the
-#                                 e2e-staging QA_AUTH_TOKEN secret. Staged only
-#                                 together with QA_CODE_SEAM=1 (staging env);
-#                                 never on prod.
+#                                 seam only). High-entropy; same value the
+#                                 QA journey uses to call that seam. Staged
+#                                 only together with QA_CODE_SEAM=1 (staging
+#                                 env); never on prod.
 #   STRIPE_SECRET_KEY             Stripe bearer secret (`sk_test_...`; with
 #                                 STRIPE_LIVEMODE=1 only `sk_live_...`).
 #                                 Operator-provisioned, never hardcoded. The

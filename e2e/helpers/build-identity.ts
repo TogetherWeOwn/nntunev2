@@ -1,45 +1,42 @@
 /**
- * Deployed-build identity assertion for exact-head staging evidence.
+ * Deployed-build identity assertion for exact-head journey evidence.
  *
- * Staging builds bake the promotion commit SHA into `GET /api/build`
+ * Builds bake their commit SHA into `GET /api/build`
  * (`apps/web/src/lib/build.ts` via `vite.config.ts`, sourced from
- * `BUILD_SHA` / `GITHUB_SHA` at build time). The post-deploy E2E proves the
- * serving build is the promoted one by comparing that baked identity with
- * the promotion SHA from the push-triggered deploy run — never with a local
- * source checkout (`git rev-parse` would prove what is checked out, not what
- * is serving).
+ * `BUILD_SHA` / `GITHUB_SHA` at build time). The journey proves the serving
+ * build is the expected one by comparing that baked identity with the SHA
+ * the caller expects (production's push-triggered deploy, or an operator
+ * checking a preview) — never with a local source checkout (`git rev-parse`
+ * would prove what is checked out, not what is serving).
  *
  * Pure except for `expectedPromotionSha`, which reads `process.env`.
  * Nothing here skips: callers skip pre-deploy on `STAGING_BASE_URL`, and
- * once staging is configured every gap below throws by name.
+ * once a target is configured every gap below throws by name.
  */
 
 const SHA40 = /^[0-9a-f]{40}$/;
 
 /**
- * Read the promotion SHA the deploy run promoted.
+ * Read the SHA the caller expects the target to be serving.
  *
- * The value arrives as `EXPECTED_BUILD_SHA`, set by `deploy.yml` from
- * `${{ github.sha }}` and threaded through `e2e-staging.yml`
- * (`inputs.expected_sha`). It must be a 40-char lowercase hex SHA.
- * Missing, empty or malformed values throw naming the variable — a
- * configured run without a promotion SHA can never pass silently.
+ * The value arrives as `EXPECTED_BUILD_SHA`, set by whoever runs this
+ * journey against a deployed target. It must be a 40-char lowercase hex
+ * SHA. Missing, empty or malformed values throw naming the variable — a
+ * configured run without an expected SHA can never pass silently.
  */
 export function expectedPromotionSha(context: string): string {
   const raw = (process.env.EXPECTED_BUILD_SHA || '').trim();
   if (!raw) {
     throw new Error(
-      `[${context}] build identity has no promotion SHA: EXPECTED_BUILD_SHA is not set. ` +
-        'The post-deploy E2E must receive the promotion SHA from the push-triggered ' +
-        'deploy run (deploy.yml expected_sha from github.sha) — refusing to pass ' +
-        'without it. See e2e/README.md.',
+      `[${context}] build identity has no expected SHA: EXPECTED_BUILD_SHA is not set. ` +
+        'The journey must receive the SHA the deployed target is expected to serve ' +
+        '— refusing to pass without it. See e2e/README.md.',
     );
   }
   if (!SHA40.test(raw)) {
     throw new Error(
-      `[${context}] build identity promotion SHA is malformed: EXPECTED_BUILD_SHA must be ` +
-        'a 40-char lowercase hex commit SHA from the push-triggered deploy run ' +
-        '(deploy.yml expected_sha from github.sha). See e2e/README.md.',
+      `[${context}] build identity expected SHA is malformed: EXPECTED_BUILD_SHA must be ` +
+        'a 40-char lowercase hex commit SHA. See e2e/README.md.',
     );
   }
   return raw;
@@ -105,8 +102,7 @@ export function assertDeployedBuildMatchesPromotion(
   if (!SHA40.test(expectedSha)) {
     throw new Error(
       `[${context}] build identity promotion SHA is malformed: expected a 40-char ` +
-        'lowercase hex commit SHA from the push-triggered deploy run ' +
-        '(EXPECTED_BUILD_SHA via deploy.yml expected_sha). See e2e/README.md.',
+        'lowercase hex commit SHA from EXPECTED_BUILD_SHA. See e2e/README.md.',
     );
   }
   if (deployedSha === 'unknown') {
@@ -136,8 +132,9 @@ export function assertDeployedBuildMatchesPromotion(
 
 /**
  * Outcome of the same-run `staging-api` job, as `API_DEPLOY_OUTCOME`
- * (`deploy.yml` → `e2e-staging.yml` `inputs.api_deploy_outcome`). Empty when
- * the caller does not wire it; the API verdict then stays strict.
+ * (set by whoever runs this journey, when the API was not redeployed this
+ * run). Empty when the caller does not wire it; the API verdict then stays
+ * strict.
  */
 export function apiDeployOutcome(): string {
   return (process.env.API_DEPLOY_OUTCOME || '').trim();
@@ -235,7 +232,7 @@ export function assertApiBuildMatchesPromotion(
   const unwired =
     outcome === ''
       ? ' API_DEPLOY_OUTCOME is not set, so the API is held to the promotion SHA; if ' +
-        'staging-api did not deploy this run, wire inputs.api_deploy_outcome from deploy.yml.'
+        'staging-api did not deploy this run, set API_DEPLOY_OUTCOME when running this journey.'
       : '';
   if (apiSha === null) {
     throw new Error(

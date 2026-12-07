@@ -51,14 +51,12 @@ apps/web/            # SvelteKit frontend (adapter-cloudflare)
 ## Deploys
 
 Deploys run in GitHub Actions; there is nothing to deploy from a laptop.
-Pushing to `main` runs [`deploy.yml`](.github/workflows/deploy.yml), which
-deploys staging (`staging-web`, `staging-api` and the other staging lanes) and
-then runs the full Playwright journey against it. Production is a separate,
-manually dispatched and environment-protected lane
-([`deploy-production.yml`](.github/workflows/deploy-production.yml) and the
-`production-*` workflows). The [operations runbook](docs/ops.md) has the
-staging promotion checklist and the release order, and the
-[release runbook](docs/operations/03_release.md) covers version tags.
+Every push to `main` runs
+[`deploy-production.yml`](.github/workflows/deploy-production.yml) and
+deploys production directly; there is no staging deploy and no gate. A PR
+labeled `preview:site` gets a disposable preview site instead. The
+[operations runbook](docs/ops.md#production-deploys) has the full picture,
+and the [release runbook](docs/operations/03_release.md) covers version tags.
 
 ## Secrets (never committed)
 
@@ -66,10 +64,10 @@ staging promotion checklist and the release order, and the
 |---|---|
 | `CLOUDFLARE_API_TOKEN` | Cloudflare deploys (Workers, R2, KV, Queues) |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account scope (full value kept private by repo policy) |
-| `PLANETSCALE_MIGRATOR_URL_STAGING` | Staging migrations to `nntunev2_staging` on the shared `main` cluster; production migrator remains deferred to its gated workflow |
-| `STAGING_BASE_URL` | Staging host the E2E workflow targets; unset means the staging E2E jobs skip |
-| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | Cloudflare Access service-token credentials the staging E2E workflow sends; required once `STAGING_BASE_URL` is set |
-| `QA_AUTH_TOKEN` | Bearer for the staging-only E2E seams; see `e2e/README.md` |
+| `PRODUCTION_MIGRATOR_URL` | Production migrations, applied automatically by every production deploy ([Production deploys](docs/ops.md#production-deploys)) |
+| `STAGING_BASE_URL` | The site the E2E journey targets (a `preview:site` PR's workers.dev URL, not a persistent staging host); unset means the full-journey E2E tests skip |
+| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | Cloudflare Access service-token credentials the E2E journey sends; required once `STAGING_BASE_URL` is set |
+| `QA_AUTH_TOKEN` | Bearer for the E2E-only seams; see `e2e/README.md` |
 
 The Access service-token resource ID is not a substitute for the two client
 credentials. Keep the Access gate enabled; do not publish or rotate the shared

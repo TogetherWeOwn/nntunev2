@@ -164,177 +164,12 @@ B8 feeds the signed-URL vectors to staging and compares the wire verdicts
 against the matrix expectations. Vector ids (`botgrant-NNN`, `boturl-NNN`,
 `botmx-NNN`) are stable and citable; fixtures name secrets only.
 
-## Private music journey preparation
-
-The private music journey is off by default. The `e2e-lint` self-tests
-run [synthetic observations](fixtures/private-music/journey.spec.ts) with a
-separate [Playwright config](playwright.private-music.config.ts) outside staging
-test discovery. They verify the verdicts for invite redemption, publication
-and Library identity, playback and seek, queue order and Next, and explicit
-access refusal. A [web browser test](../apps/web/tests/private-music-publication.spec.ts)
-uses intercepted HTTP and the checked-in FLAC to exercise fresh publication,
-selection, playback, seek and revocation in the rendered Library. The short
-upload inputs are original
-[CC0 FLAC clips](../fixtures/synthetic-flac/admin-upload/manifest.json).
-The self-test hashes two clips and checks their sizes against the manifest.
-The [ingest readback test](../workers/ingest/tests/multipart_readback_inventory.rs)
-already verifies the clips' whole-frame range handoff against pinned media
-metadata and digest. Each admin-upload clip is about 93 ms and has one frame.
-Publication, Library, transport, delivered-byte union and refusal observations
-here are synthetic. The metering assertion uses the checked-in 14-second
-private-staging tone, folds an initial range and overlapping backward seek into
-one bounded play window, and derives stream seconds from its file size and
-duration. The
-[signup browser test](../apps/web/tests/passkey-dismissal.spec.ts) exercises
-the rendered signup and Library surfaces with intercepted HTTP and passkeys.
-
-When the real routes are available, call the
-[private music assertions and selectors](helpers/private-music-journey.ts)
-from the post-deploy staging journey:
-
-1. Use the [staging promotion checklist](../docs/ops.md#staging-promotion-checklist).
-   Require that this run deployed the staging API. Open and close the journey
-   with the existing [build identity probes](helpers/build-identity-live.ts).
-   Require both `/api/build` and `/healthz` to match the promotion SHA from
-   the deploy. Refuse skipped or unconfigured API deployment or either
-   identity changing. Use the scoped Access helpers and real cookie sessions.
-2. Follow [private listening qualification](../docs/ops.md#private-listening-qualification):
-   issue an email-bound owner invite for a fresh synthetic mailbox, redeem it,
-   and check the private signup response, cleared fragment and session-backed
-   Library navigation. Check missing-invite signup and anonymous Library in
-   fresh contexts. Use a separate authenticated unlisted account for the
-   uninvited Library and play assertions.
-3. After redemption, send the exact `tone-a.flac` bytes to `POST /v1/admin/private-trial/upload`
-   with the stepped-up owner's cookie in a separate request. Verify that the
-   returned canonical ID was absent before upload and becomes visible on
-   Refresh. Use the returned ID first for playback and seek, then the
-   prepublished `tone-b.flac` companion for Next.
-4. Select the fresh upload by its published ID. Measure from opening the signup
-   page through observed browser audio advancement on that upload. The
-   first protected workflow attempt must record `invite_to_first_audio_ms`
-   at or below 60,000 in its redacted trace. Drive a paused seek using
-   [the player UI driver](helpers/player-ui.ts). Observe `seeked` and start
-   a fresh playback sampler before resuming. Record the minimum position
-   across time updates and polling to catch a restart. Verify media delivery
-   and the authorized Range response against the served representation.
-   Wait for companion admission, select it by ID, compare rendered queue IDs
-   and use Next to verify the active track ID changes to the second selection.
-5. Keep private mode configured while the cohort expires. Check Library and
-   same-play browser Retry refusal using the previously working session, and
-   repeat the authorized media range request. Refresh Library and check that
-   the curated rows disappear. Follow the runbook's signed-grant expiry boundary.
-
-Use only synthetic identities and media. Keep video and synced lyrics disabled,
-and qualify paid signup, checkout and renewal separately. Keep invite codes,
-tokens and cohort values out of evidence. Any later enrollment must map real
-exact-build evidence through the
-[candidate admission contract](../ci/staging-admission.md). Include a reviewed
-source-binding change if the enrolled journey reads fixture files outside the
-existing bound roots.
-
-The `post-deploy-private-music` job is an explicit staging opt-in in the
-same workflow and concurrency group as the staging deploy. Keep
-the repository variable `PRIVATE_MUSIC_STAGING_JOURNEY` unset until the
-protected upload route and schema, dedicated versioned S3 path, protected
-catalogue match evidence and serving bindings are qualified. Prepublish the
-`tone-b.flac` companion from the original
-[14-second FLAC fixtures](../fixtures/synthetic-flac/private-staging/manifest.json)
-and retain the version pins separately. Protected fixture setup admits that
-companion to the exact recipient after invite redemption. The browser waits
-up to 60 seconds for that companion after first playback of tone A.
-Set the staging Environment secret `PRIVATE_MUSIC_STAGE_FIXTURE` with the
-unredeemed `example.test` recipient `email`, its `inviteCode`, the cohort's
-`expiresAt` in Unix seconds, the `companion` receipt `{ sha256, trackId }`
-for tone B, and the dedicated owner's stepped-up cookie value as `ownerSession`.
-Refresh `ownerSession` near the end of the Web, API and Stream deploys, before
-the private qualification job starts and reads the Environment secret. Allow
-time for Chromium setup and invite redemption within
-the ten minutes from step-up to upload.
-Configure `PRIVATE_LISTENING_COHORT` for this recipient
-using the [private listening runbook](../docs/ops.md#private-listening-qualification).
-Arrange for the job to start within eight minutes of the cutoff. The armed
-push runs the private journey instead of the ordinary journey, so it cannot
-provide the ordinary journey gate required for production admission. Revoke
-the dedicated owner session by signing out of that session. Remove the arm,
-cohort setting and single-use fixture secret, then verify the
-[Stream disable deploy](../docs/ops.md#private-stream-staging).
-
-The runner checks both serving build identities before and after the journey,
-matches an authorized nonzero byte range against the checked-in FLAC, and
-checks that access transitions from allowed to refused by the post-deadline
-probe. Invite-removal revocation requires a separate policy change.
-Keep the job URL, admin publication receipts, versioned storage readback
-and Stream deployment identity together when qualifying the encrypted path.
-The in-browser runner pins the web and API builds. The staging deploy must
-also verify the serving Stream version against the same commit before the
-runner can start.
-
-### Replacing the deployed demo media probes
-
-The [retirement disposition](https://github.com/TogetherWeOwn/nntunev2/pull/1030#issuecomment-7085870300)
-requires positive playback evidence and the existing anonymous Library denial
-checks. The [protected FLAC probe](helpers/staging-playback-probe.ts) is dormant.
-Its [hosted offline fixture](fixtures/private-music/staging-playback-probe.spec.ts)
-checks the request and response contract without making staging requests.
-
-The [vendored formula](tests/demo-audio-contract.spec.ts) and [Web audio handler
-tests](../apps/web/src/routes/api/demo/audio/audio.test.ts) pin full WAV bytes
-and range behavior offline. The [Web artwork test](../apps/web/src/routes/api/demo/artwork/artwork.test.ts)
-pins the synthetic placeholder. The ordinary staging suite uses those
-routes in the audio contract, sessionless demo and served-routes specs. The
-demo page hosts local browser tests, including the Axe matrix below.
-
-1. Qualify the replacement under the existing opt-in private staging job.
-   Keep the native seek, resume and queue checks in
-   [the private browser journey](private-staging/journey.spec.ts). Collect
-   seek metering against the first track's play ID before any manual range GET
-   for that play. Move the existing first-track `verifyRange` call after that
-   measurement. Stream merges delivered intervals per play, so the full-body
-   probe needs its own play ID.
-2. Use the second curated track's active play for the transport probe.
-   After its `currentMedia` check, verify that `media[3]` differs from the
-   first play ID. Before the cohort cutoff, call `assertStagingPlaybackProbe`
-   with `request: page.request`, `sourceUrl: source.href`, the second selected
-   `trackId`, and `fixtureSha256` from its matching publication. Keep the
-   cutoff checks. The helper independently requires the full FLAC body and
-   an exact nonzero `206` slice from the invitee's authenticated relay.
-3. Record the successful run and job alongside the exact serving Web, API and
-   Stream deployment identities. Keep the ordinary staging journey as the
-   default and keep `/demo/player`, `/api/demo/audio`, `/api/demo/artwork`,
-   and their current probes in service through this qualification. Record the
-   last-good build and successful deploy run with the old routes and probes
-   together as the [rollback target](../docs/ops.md#staging-deploy-lock-cutover-and-rollback).
-4. Before retiring the routes, verify that each remaining local browser case
-   still has its accepted product coverage or a recorded deferral. Keep the
-   demo Axe cases until removal, retain the populated Library scan, and add a
-   loaded Now Playing scan ([Axe route matrix](../apps/web/tests/accessibility-axe.spec.ts)).
-   Keep the current [advisory client-JS bundle budget](../.github/scripts/check_web_bundle_budget.py).
-   Preserve decoder and Media Session teardown coverage on supported exit
-   surfaces ([decoder](../apps/web/tests/security-auth-transition.spec.ts),
-   [Media Session](../apps/web/tests/library-system-transport.spec.ts)).
-   In the retirement change, move the anonymous `/library` browser test and
-   its offline verdict tests from [demo-media-sessionless.spec.ts](tests/demo-media-sessionless.spec.ts)
-   into a dedicated Library spec with their request setup and assertions intact.
-   Keep that browser test and the separate `/api/library` generic 401 check in
-   [api-worker-anonymous.spec.ts](tests/api-worker-anonymous.spec.ts) in the
-   ordinary staging run. Replace the demo audio and artwork live tests with
-   no-follow `404` route-absence checks for all three
-   retired paths, behind Access and without an app session. Retain the manifest,
-   pricing and retired-provider checks in [served-routes.spec.ts](tests/served-routes.spec.ts).
-   Remove the vendored WAV formula and its tests with its route, and update the
-   E2E unit list, [credential-scope pins](tests/workflows.spec.ts), route contract
-   and [M1 traceability](../docs/m1-exit-traceability.md) in the same change.
-5. Verify the route-absence and Library denial checks on the exact staging
-   retirement build. If they regress, restore the last-good build and its
-   matching probes together.
-
 ## Run in GitHub Actions
 
 Push the PR branch and open a draft PR while work is incomplete. The
 `e2e-lint` job in [CI](../.github/workflows/ci.yml) runs harness typechecking,
 offline self-tests and spec discovery as part of `ci-ok`; these are not a
-local CI-mirror checklist. Full staging journeys run only through the
-post-deploy Actions path described below, not from a local shell.
+local CI-mirror checklist.
 
 Local tests are limited to focused reproduction of one failing test from
 an Actions job. Select that test explicitly rather than invoking the full
@@ -349,9 +184,7 @@ If `NODE_ENV=production` is exported in your shell, install with
 `npm install --include=dev` — otherwise npm silently omits the dev
 dependencies this harness needs.
 
-Toolchain: CI runs Node 26 for this harness (both jobs in
-`.github/workflows/e2e-staging.yml` and the `e2e-lint` job in `ci.yml`,
-kept in sync with the `@types/node` major in `e2e/package.json`;
+Toolchain: CI runs Node 26 for this harness (the `e2e-lint` job in `ci.yml`, kept in sync with the `@types/node` major in `e2e/package.json`;
 same Playwright pin there too). The app itself uses Node 24 + pnpm
 (`NODE_VERSION`/`PNPM_VERSION` in `ci.yml`) and is unrelated to this
 npm-based harness (`e2e/package-lock.json`).
@@ -469,9 +302,7 @@ How the suite uses them:
   names or segment lists in the repo or public logs.
 - Provider budget + 430 control: the staging NNTP provider is a shared
   account with production, so each run holds at most a trickle of
-  connections. The workflow concurrency group (`e2e-staging-queued`,
-  `cancel-in-progress: false`, `queue: max`) serializes new runs without
-  replacing pending verification; pre-cutover smoke reruns use the old group.
+  connections.
   `E2E_NNTP_MAX_CONNECTIONS` (default 2, hard max 10 —
   `helpers/provider-budget.ts`) caps each run so 8+ connections stay free.
   The provider 430 control reads the run budget through the same helper, so
@@ -485,143 +316,6 @@ How the suite uses them:
 
 ## CI
 
-- `.github/workflows/e2e-staging.yml` — no `push` trigger. The full
-  journey runs only as a reusable-workflow call from `deploy.yml`'s
-  `post-deploy-e2e` job, which `needs` the same run's `staging-web` and
-  `staging-api` jobs, so a skipped/failed job cannot produce a full-journey
-  PASS, no run can start without its own web deployment, and the journey
-  never runs against the previous api mid-deploy. A green `staging-api`
-  job is not an api deployment: when staging is unconfigured it succeeds
-  with `outcome=unconfigured`, which `deploy.yml` passes as
-  `api_deploy_outcome` so build identity reports the api as not redeployed
-  instead of claiming web=API=head. The `deploy-staging-main` workflow
-  lock in `deploy.yml` covers staging deploys through post-deploy E2E;
-  later locked main pushes wait for the whole run. The closing SHA read
-  still fails if staging is overwritten by a deploy outside the lock
-  (see the [cutover and rollback runbook](../docs/ops.md#staging-deploy-lock-cutover-and-rollback)).
-  Manual dispatch and the 6-hour schedule run the synthetic smoke only
-  (monitoring, not post-deploy promotion evidence); dispatch defines no
-  `post_deploy` input, so it cannot mint that evidence by hand.
-  Missing `STAGING_BASE_URL` → the synthetic smoke skips with notice
-  (pre-deploy); the post-deploy full journey fails in preflight, because a
-  skipped journey after a real `staging-web` deploy would otherwise pass
-  green and be accepted as promotion evidence.
-  The shared preflight requires the Access pair before activating tests;
-  configured staging never skips for missing credentials. The full journey
-  additionally runs the evidence gate
-  (`e2e/scripts/enforce-journey-evidence.mjs`): a configured run with no
-  junit evidence, zero journeys ran, every journey skipped, more skips than
-  the one remaining `test.fixme` leg (recording_mbids),
-  any skip outside that allow-list, any failure, or a missing `QA_AUTH_TOKEN`
-  fails the job instead of passing silently. The named populated-catalogue leg
-  in `tests/catalogue.spec.ts` has a budgeted `PARKED:` skip while
-  `SHARED_CATALOGUE_PUBLISHED` is not `true`: the configured full-journey gate
-  can be green, but that is not populated-catalogue acceptance. With the variable
-  `true`, a skip fails the gate. A missing, duplicated or failed case fails in
-  either mode. After the admin consumer publishes
-  a curated matched release on staging, set the repository variable
-  `SHARED_CATALOGUE_PUBLISHED=true` and rerun the post-deploy journey. The leg
-  must then observe identical nonempty, mirror-enriched libraries in two distinct
-  fresh QA-seam accounts; empty data cannot pass merely by setting the variable.
-  Failure artifacts are kept 7 days.
-- `e2e-lint` inside `ci.yml` (part of `ci-ok`) — `npm ci`, Playwright
-  chromium install (`--with-deps`), `tsc --noEmit`,
-  helper/workflow self-tests, `playwright test --list`, and the
-  traceability-matrix check (`docs/m1-exit-traceability.md` must cite every
-  listed spec). Runs on every PR
-  with no staging needed. Offline tests execute both modes of the staging preflight
-  and the aggregate gate with dummy inputs; failures, cancellations and skips
-  of required jobs make `ci-ok` red.
-- **Prod promotion gate (required integration):** the deployment lane must
-  require the post-deploy full-journey result (the `post-deploy-e2e` job in
-  the same `deploy.yml` run as the successful `staging-web` deploy) and
-  block promotion on failure. Sequencing after the deploy is wired, and the
-  full journey now carries same-build evidence: the opening
-  `build-identity.spec.ts` leg and the closing
-  `zz-build-identity-final.spec.ts` leg (which sorts last under the
-  serial config) both compare `GET /api/build` (baked at build time)
-  with the promotion SHA `deploy.yml` passes as `expected_sha` from
-  `github.sha` — never a source checkout — through one shared helper, so
-  a green run proves the whole journey ran against the promoted build.
-  The same helper reads the API Worker's `GET /healthz` `build_sha`
-  and logs `web=… api=… head=…`. When `staging-api` deployed this run
-  (`API_DEPLOY_OUTCOME=deployed`, or unset), the API must equal the
-  promotion SHA too. When it was `skipped`/`unconfigured`, the log and a
-  `api-not-redeployed` annotation state that web=API=head is not claimed.
-  Blocking a later production promotion on that result, and live
-  enforcement, are still acceptance prerequisites of that later lane.
-
-## Evidence
-
-For PR CI, record the full reviewed head SHA plus exact-head Actions run
-and `e2e-lint`/`ci-ok` job URLs and conclusions, following
-[the evidence contract](../CONTRIBUTING.md#evidence-for-review-and-release).
-Reviewers and the Release Manager accept those links as CI evidence, not
-local full-suite transcripts. They do not replace the same-deployed-build
-journey, authorized production promotion, migration or rollback gates.
-
-On failure CI sanitizes then uploads `test-results/` only (7 days, junit).
-Raw traces and screenshots are disabled: tracing records request
-headers/bodies and screenshots can expose account/provider information. CI
-uses the junit reporter only — the html reporter embeds step fill values
-(including filled credential values) as a base64 zip in
-`playwright-report/index.html`, so it is never published. Sanitization is
-still required with traces off: Playwright (as pinned in
-`e2e/package.json`) writes
-`test-results/**/error-context.md` (an ARIA snapshot rendering filled input
-values) — the workflow deletes
-error-context.md plus the whole `playwright-report/` dir before upload, and
-offline self-tests run a real failing fill under the CI reporter config,
-apply the exact checked-in sanitize blocks, and assert the marker password
-is absent from every uploaded file including base64-decoded payloads. Do not
-enable traces/screenshots or the html reporter for credential-bearing runs
-without a verified redaction path. A QA PASS verdict cites the green
-post-deploy run URL (the `deploy.yml` run whose `staging-web` succeeded
-and whose `post-deploy-e2e` full journey passed) + the deployed head SHA
-(the promotion SHA proven equal to `GET /api/build` at both the start
-and the end of the journey by the build-identity opening + closing
-specs) — never a scheduled/manual synthetic run, which
-is monitoring only; NEEDS WORK cites the failing spec + step. Every spec that branches on the test-account seam records a
-bounded `signup-path` test annotation — exactly `public-ui-signup` or
-`api-minted-account`, with no email, account id, token or provider data.
-The staging job publishes those labels to the run's step summary on every
-configured run (pass or fail), because green runs upload no artifacts and
-the list reporter does not print annotations; the sanitized junit upload
-stays failure-only (7 days). The full journey's evidence gate publishes the
-ran / skipped / failed counts after smoke passes and the journey runs,
-so a PASS always names how many journeys actually ran. A seam-backed (`api-minted-account`) run
-never counts as proof of the public UI signup.
-
-## Staging cold-load Web Vitals
-
-Each post-deploy run prints a route table to the job log and Actions summary.
-The probe runs after the journey passes and before candidate admission.
-It verifies the live build identity before and after collection.
-It covers the landing page, sign-in, signup, pricing and the public player
-demo, plus Home, Library and Now Playing with a fresh QA account. Now Playing
-measures the signed-in empty player on a cold entry. The magic-link handoff
-requires a token and is covered by the login journey.
-
-Each route starts in a fresh desktop Chromium context with service workers
-blocked. The measurement uses the staging Access route proxy. It sums the
-gzip-9 sizes of decoded HTTP response bodies through hydration and the initial
-network-idle checkpoint, and reports the JavaScript subtotal. This makes the
-weight comparable across response encodings. It includes the document and
-startup data, including the demo's intentionally missing artwork responses
-and the full audio preload response if Chromium stops reading after getting
-the metadata. It excludes redirect bodies, request headers and resources
-fetched after the checkpoint. LCP, INP and CLS are lab samples from
-`web-vitals`. The probe
-uses keyboard navigation on the landing page, types in the auth forms,
-changes appearance on Pricing and Now Playing, toggles the demo radio
-setting, and opens the account menu on Home and Library. Layout shifts are
-observed for one second after the control action. The proxy and runner affect
-timing.
-
-Each route must stay at or below 100,000 page gzip bytes, 1,000 ms LCP,
-100 ms INP and 0.02 CLS. An over-budget metric, missing measurement,
-timeout or build identity failure raises a `CWV cold-load` warning annotation. The step
-is non-blocking: the run and release admission stay green.
-The report labels routes with no usable control separately from a missing
-measurement. It contains fixed route names, numbers and status labels, with
-raw Playwright traces off.
+The `e2e-lint` job in `ci.yml` typechecks the harness and runs its offline self-tests. There is no
+staging deploy to run the journey against: point `E2E_BASE_URL` at a `preview:site` PR preview
+(see [PR previews](../docs/ops.md#pr-previews)) when a flow needs the API.

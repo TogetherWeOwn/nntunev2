@@ -123,9 +123,8 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and optional_arm(env, "PRIVATE_PLAYBACK_PRODUCTION_ENABLED")):
             raise ValueError("The catalogue writer requires the production ingest and playback arms")
         bindings["REQUEST_FULFILMENT_INGEST_DB"] = checked(env, "PRODUCTION_REQUEST_FULFILMENT_DB_ID", HYPERDRIVE_ID)
-    if fulfilment_arm and (fixture_arm or not mirror_db
-                          or env.get("PRODUCTION_REQUEST_FULFILMENT_SHA") != env.get("DEPLOY_SHA")):
-        raise ValueError("Production fulfilment requires an exact SHA and mirror with the fixture off")
+    if fulfilment_arm and (fixture_arm or not mirror_db):
+        raise ValueError("Production fulfilment requires the mirror with the fixture off")
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {
@@ -238,12 +237,9 @@ def mb_config(env, *, verified_hyperdrive_ids):
         },
         "vars": variables,
     }
-    if env.get("PHASE") == "mb-disarm" and not verified_hyperdrive_ids:
-        variables["MB_STAGING_DISABLED"] = "1"
-        return config
     mirror = checked(env, "PRODUCTION_MB_HYPERDRIVE_ID", HYPERDRIVE_ID)
     old_mirror = bindings["MB_DB"]
-    if (env.get("PHASE") != "mb-deploy" or list(verified_hyperdrive_ids) != [mirror]
+    if (list(verified_hyperdrive_ids) != [mirror]
             or mirror in (old_mirror["staging"], old_mirror["prod"], env.get("PRODUCTION_API_HYPERDRIVE_ID"))):
         raise ValueError("Production MusicBrainz needs a distinct verified Hyperdrive")
     variables["ART_ENABLED"] = "1"
@@ -337,7 +333,10 @@ def custody_fingerprint(env):
     """Keyed by the random root key, so the published value reveals nothing about the secrets.
 
     API and Stream each carry it as a plain var; equal values prove both hold the same custody set.
+    The deploy never holds those secrets, so it reuses the value the live Workers already carry.
     """
+    if env.get("PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT"):
+        return checked(env, "PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT", r"[0-9a-f]{64}")
     secrets = playback_secrets(env)
     message = "\0".join(("nntune-production-playback-custody-v1", secrets["PRIVATE_PLAYBACK_CUSTODY_SECRET"],
                           secrets["PLAY_GRANT_SECRET"], secrets["METER_SINK_SECRET"]))

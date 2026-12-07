@@ -3,8 +3,8 @@
  *
  * The staging NNTP provider is a shared account (production traffic uses the
  * same credentials), so every E2E run holds at most a trickle of connections:
- * the workflow concurrency group (`e2e-staging`, cancel-in-progress: false)
- * already serializes provider runs, and this budget caps each run at 2 by
+ * whoever runs this journey must serialize provider runs (no concurrent
+ * runs against the same account), and this budget caps each run at 2 by
  * default, read from the environment with a hard upper bound of 10 (the
  * account allows at least 10). Legs that fetch provider bytes must stay
  * within the budget, fetch only the segments they need, and report peak

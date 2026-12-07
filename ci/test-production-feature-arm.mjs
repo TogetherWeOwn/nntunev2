@@ -581,10 +581,9 @@ test('off readback refuses any remaining ingest arm or binding', async () => {
   await assert.rejects(checkFeatureApi(provider(binding), env, false), /not disarmed/);
 });
 
-test('every mode needs the accepted SHA, phase, first attempt and production zone', async () => {
+test('every mode needs a complete production deploy environment and the matching zone', async () => {
   const zone = '9'.repeat(32);
-  const accepted = { ...env, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm',
-    GITHUB_RUN_ATTEMPT: '1' };
+  const accepted = { ...env, PRODUCTION_ZONE_ID: zone };
   const api = async (path) => {
     if (path === '/zones/' + zone) {
       return { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } };
@@ -592,8 +591,9 @@ test('every mode needs the accepted SHA, phase, first attempt and production zon
     return provider(armed)(path);
   };
   assert.equal((await featureArm('readback:arm', accepted, { api })).version, version);
-  for (const change of [{ ACCEPTED_SHA: 'f'.repeat(40) }, { ACCEPTED_MODE: 'api-disarm' }, { GITHUB_RUN_ATTEMPT: '2' }]) {
-    await assert.rejects(featureArm('readback:arm', { ...accepted, ...change }, { api }), /accepted candidate/);
+  for (const change of [{ DEPLOY_SHA: 'not-a-sha' }, { CLOUDFLARE_ACCOUNT_ID: '' },
+    { PRODUCTION_API_HYPERDRIVE_ID: '' }]) {
+    await assert.rejects(featureArm('readback:arm', { ...accepted, ...change }, { api }), /environment is incomplete/);
   }
   await assert.rejects(featureArm('deploy:arm', accepted, { api }), /Unsupported feature mode/);
 });

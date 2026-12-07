@@ -1,7 +1,5 @@
 import importlib.util
 import json
-import re
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,35 +84,6 @@ class MusicSourceSecretTests(unittest.TestCase):
                 self.run_with(**{field: ""})
         self.assertEqual(list(self.dir.iterdir()), [])
 
-
-class ArmingStepTests(unittest.TestCase):
-    workflow = (Path(__file__).parents[1] / "workflows" / "deploy.yml").read_text()
-
-    def arm_script(self):
-        step = re.search(r"- name: Decide request-fulfilment arming\n(.*?)\n      - name:", self.workflow, re.S)
-        body = step.group(1).split("        run: |\n", 1)[1]
-        return "\n".join(line[10:] for line in body.splitlines())
-
-    def test_requires_exact_flag_and_protected_kofra_window(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            probe = root / "workers/api/check_hyperdrive_cache.sh"
-            probe.parent.mkdir(parents=True)
-            probe.write_text("#!/bin/sh\n[ \"$1\" = --config-id ] && [ \"$2\" = " + "a" * 32 + " ]\n")
-            probe.chmod(0o700)
-            for value, mode, armed in (("", "arm", "false"), ("true", "arm", "true"),
-                                       ("True", "arm", "false"), ("true", "disarm", "false"),
-                                       ("true", "", "false")):
-                with self.subTest(value=value, mode=mode), tempfile.NamedTemporaryFile("r") as output:
-                    env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": output.name,
-                           "REQUEST_FULFILMENT_STAGING_ENABLED": value, "PROGRAMMATIC_MODE": mode,
-                           "KOFRA_ENABLED": "true", "REQUEST_FULFILMENT_INGEST_DB_ID": "a" * 32,
-                           "HYPERDRIVE_ID_MB": "b" * 32, "HYPERDRIVE_ID_STAGING": "c" * 32,
-                           "PROGRAMMATIC_INGEST_AUTH_DB_ID": "d" * 32,
-                           "PROGRAMMATIC_INGEST_WRITER_DB_ID": "e" * 32}
-                    subprocess.run(["bash", "-euo", "pipefail", "-c", self.arm_script()],
-                                   cwd=root, env=env, check=True)
-                    self.assertEqual(output.read(), f"armed={armed}\n")
 
 if __name__ == "__main__":
     unittest.main()

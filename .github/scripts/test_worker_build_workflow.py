@@ -68,36 +68,12 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                             )
         self.assertGreater(installations, 0, "no canonical Worker tool installs found")
 
-    def test_deploy_tool_installs_use_a_clean_build_directory(self):
-        for name in ("deploy.yml", "staging-trial-provider-preflight.yml"):
-            text = (ROOT / ".github/workflows" / name).read_text()
-            with self.subTest(workflow=name):
-                self.assertIn("worker_tools.py install", text)
-                self.assertNotIn("worker-tools-target", text)
-                self.assertNotIn("CARGO_TARGET_DIR", text)
-
     def test_api_wrangler_example_requires_query_redaction(self):
         example = (ROOT / "workers/api/wrangler.toml.example").read_text()
         _, _, block = example.partition("# [env.staging.observability]\n")
         block = block.split("\n\n", 1)[0]
         observability = tomllib.loads("\n".join(line.removeprefix("# ") for line in block.splitlines()))
         self.assertIs(observability.get("redact_query_string"), True)
-
-    def test_production_upload_requires_query_redaction(self):
-        config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
-        self.assertEqual(config["env"]["production"]["observability"], {
-            "enabled": True,
-            "head_sampling_rate": 1.0,
-            "redact_query_string": True,
-            "logs": {"enabled": True, "invocation_logs": True},
-            "traces": {"enabled": True},
-        })
-        workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
-        check = workflow.index("--redacted-upload")
-        readback = workflow.index(".github/scripts/production_web_redaction.py")
-        self.assertLess(workflow.index("deploy --dry-run --env production"), check)
-        self.assertLess(check, readback)
-        self.assertLess(readback, workflow.index("versions upload --env production"))
 
     def test_effective_production_redaction_requires_pinned_worker_and_boolean_true(self):
         import runpy
@@ -225,29 +201,28 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         import yaml
 
         steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())[
-            "jobs"]["deploy-production"]["steps"]
+            "jobs"]["deploy"]["steps"]
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
-            "Require a valid production Web Analytics token before any production write",
-            "Require verified private rollback target before upload",
-            "Require one-time production seed deployment",
-            "Apply reviewed production observability before upload",
-            "Require effective production query redaction before upload",
-            "Upload reviewed production version without changing triggers",
+            "Apply pending app migrations",
+            "Deploy Stream and the API without touching their secrets",
+            "Build the web Worker",
+            "Apply and verify production query redaction",
+            "Upload the web version and send it live",
+            "Verify production serves this commit",
         )}
         self.assertEqual(sorted(at.values()), list(at.values()))
-        apply = steps[at["Apply reviewed production observability before upload"]]
-        self.assertEqual(apply["run"],
-                         "exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply")
-        self.assertEqual(apply["if"], "inputs.mode == 'promote'")
-        self.assertRegex(steps[at["Require effective production query redaction before upload"]]["run"], r"redaction\.py$")
-        self.assertEqual(sum("redaction.py apply" in str(step.get("run")) for step in steps), 1)
+        redact = steps[at["Apply and verify production query redaction"]]
+        self.assertIn("python3 -I .github/scripts/production_web_redaction.py apply", redact["run"])
+        self.assertIn("python3 -I .github/scripts/production_web_redaction.py\n", redact["run"])
+        self.assertEqual(sum("production_web_redaction.py apply" in str(step.get("run")) for step in steps), 1)
         self.assertFalse([step["name"] for step in steps if "continue-on-error" in step])
-        early = steps[at["Require a valid production Web Analytics token before any production write"]]
+        upload = steps[at["Upload the web version and send it live"]]
         site_tag = "ab" * 16
+        gate = "\n".join(upload["run"].splitlines()[:3])
         for value, code in (("", 0), (site_tag, 0), (site_tag.upper(), 1), (site_tag[:-1], 1), ("off", 1),
                             ("$(id)" + site_tag, 1)):
-            result = subprocess.run(["bash", "-e", "-c", early["run"]], env={"PATH": "/usr/bin:/bin", "RUM_TOKEN": value},
+            result = subprocess.run(["bash", "-e", "-c", gate], env={"PATH": "/usr/bin:/bin", "RUM_TOKEN": value},
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, code, value)
 
@@ -307,39 +282,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual((invalid_marker.returncode, invalid_marker.stdout, invalid_marker.stderr),
                          (1, b"", b"check_worker_upload: FAIL: invalid synthetic invocation probe ID\n"))
 
-    def test_synthetic_invocation_rejects_wrong_rendered_worker(self):
-        workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
-        manifest = {"worker": [{"name": "api", "binding": [{"binding": "HYPERDRIVE", "staging": "1" * 32}]}]}
-        config = {"env": {"staging": {
-            "name": "synthetic-web-worker",
-            "compatibility_flags": ["enable_request_signal"],
-            "observability": {"redact_query_string": True},
-        }}}
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            with (
-                patch.object(UPLOAD, "fixture", return_value=(base, base)),
-                patch.object(UPLOAD, "generate", return_value=config),
-                patch.object(UPLOAD, "dry_run") as upload,
-            ):
-                with self.assertRaisesRegex(UPLOAD.Failure, "unexpected staging API Worker"):
-                    UPLOAD.scenario(None, workflow, "1" * 40, manifest, base, "", "api", False)
-                upload.assert_not_called()
-
-    def test_worker_upload_fixture_omits_only_the_exact_staging_secret_suffixes(self):
-        workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
-        sha = "1" * 40
-        for worker in ("api", "stream"):
-            _, argv = UPLOAD.workflow_commands(workflow, worker, sha)
-            self.assertEqual(argv, ["deploy", "--env", "staging", "--var", f"BUILD_SHA:{sha}"])
-        changed = workflow.replace("trial-identity-runner.json', runner.temp)", "trial-identity-runner.json', github.sha)")
-        self.assertNotEqual(changed, workflow)
-        with self.assertRaisesRegex(UPLOAD.Failure, "unexpected staging secret upload expression"):
-            UPLOAD.workflow_commands(changed, "api", sha)
-        unpinned = workflow.replace("BUILD_SHA:${{ needs.gate.outputs.staging_sha }}", "BUILD_SHA:${{ github.sha }}")
-        with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression in upload command"):
-            UPLOAD.workflow_commands(unpinned, "api", sha)
-
     def assert_scoped_staging_s3_credentials(self, legacy):
         env = legacy | {
             "PRIVATE_PLAYBACK_STAGING_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
@@ -365,107 +307,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(field=next(iter(overrides))), self.assertRaises(ValueError):
                 STREAM_CONFIG.trial_env_credentials(env | overrides, armed=True)
-
-    def test_private_upload_uses_the_gate_and_checks_all_connections_before_deploy(self):
-        text = (ROOT / ".github/workflows/deploy.yml").read_text()
-        gate = job(text, "gate")
-        self.assertIn("private_trial_upload: ${{ steps.trial.outputs.private_trial_upload || '0' }}", gate)
-        items = steps(job(text, "staging-api"))
-        build, generate, cache, deploy = (
-            next(i for i, step in enumerate(items) if name in step)
-            for name in ("Build api with canonical tools", "Generate staging wrangler.toml",
-                         "Require uncached private trial connections", "id: deploy\n")
-        )
-        self.assertIn(BUILD + " --features encrypted-upload-caller 2>&1 | tee", items[build])
-        self.assertIn("          private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)", items[generate])
-        self.assertIn("--trial-db-bindings >> wrangler.toml", items[generate])
-        self.assertLess(generate, cache)
-        self.assertLess(cache, deploy)
-        self.assertIn("needs.gate.outputs.private_trial_upload == '1'", items[cache])
-        self.assertIn('expected = {"upload": 1, "all": 4, "app": 1}.get(os.environ.get("PRIVATE_TRIAL_IDENTITY_MODE"), 5)', items[cache])
-        self.assertIn('while IFS= read -r id; do\n            ./check_hyperdrive_cache.sh --config-id "$id"', items[cache])
-
-    def test_private_upload_requires_explicitly_disabled_cache_on_each_connection(self):
-        workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
-        step = UPLOAD.step_text(UPLOAD.job_text(workflow, "staging-api"), "Require uncached private trial connections")
-        script = UPLOAD.run_script(step)
-        config_ids = {
-            role.lower(): f"{index:032x}"
-            for index, role in enumerate(STREAM_CONFIG.ARMED_TRIAL_DATABASES, 1)
-        }
-        bindings = {f"PRIVATE_TRIAL_{role.upper()}_DB_STAGING_ID": value for role, value in config_ids.items()}
-        config = STREAM_CONFIG.trial_db_bindings({"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **bindings})
-        provider = "https://api.cloudflare.com/client/v4/accounts/" + "a" * 32 + "/hyperdrive/configs/"
-        # Cloudflare's GET wraps the config and its caching object in result.
-        responses = {
-            provider + config_id: {
-                "success": True, "errors": [], "messages": [],
-                "result": {
-                    "id": config_id, "name": f"trial-{role}",
-                    "origin": {
-                        "host": "trial-db.example.test", "database": "synthetic_trial",
-                        "scheme": "postgresql", "user": f"synthetic_{role}", "access_client_id": "fixture-client",
-                    },
-                    "mtls": {"sslmode": "verify-full", "ca_certificate_id": "b" * 32},
-                    "caching": {"disabled": True},
-                },
-            }
-            for role, config_id in config_ids.items()
-        }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            (work / "wrangler.toml").write_text("\n".join(config))
-            (work / "check_hyperdrive_cache.sh").symlink_to(ROOT / "workers/api/check_hyperdrive_cache.sh")
-            # Give the workflow shell only the tools this fixture needs. Curl
-            # serves local fixtures and refuses URLs outside the expected GETs.
-            for command in ("bash", "python3", "mktemp", "rm"):
-                path = shutil.which(command)
-                self.assertIsNotNone(path, command)
-                (work / command).symlink_to(path)
-            curl = work / "curl"
-            curl.write_text("#!" + sys.executable + " -I\n" + dedent("""\
-                import json
-                from pathlib import Path
-                import sys
-
-                args = sys.argv[1:]
-                url = args[-1]
-                response = json.loads(Path("provider.json").read_text())[url]
-                with Path("requests").open("a") as requests:
-                    requests.write(url + "\\n")
-                Path(args[args.index("-o") + 1]).write_text(json.dumps(response))
-                print(200)
-                """))
-            curl.chmod(0o700)
-            requests = work / "requests"
-
-            def run_cache_step():
-                (work / "provider.json").write_text(json.dumps(responses))
-                requests.write_text("")
-                return subprocess.run([str(work / "bash"), "-c", script], cwd=work, capture_output=True,
-                                      text=True, timeout=10, env={
-                                          "PATH": tmp, "TMPDIR": tmp,
-                                          "CLOUDFLARE_ACCOUNT_ID": "a" * 32,
-                                          "CLOUDFLARE_API_TOKEN": "fixture-token",
-                                      })
-
-            passed = run_cache_step()
-            self.assertEqual(passed.returncode, 0, passed.stderr)
-            self.assertCountEqual(requests.read_text().splitlines(), responses.keys())
-
-            for response in responses.values():
-                result = response["result"]
-                for caching in (None, {}, {"disabled": False}):
-                    with self.subTest(config=result["id"], caching=caching):
-                        if caching is None:
-                            del result["caching"]
-                        else:
-                            result["caching"] = caching
-                        refused = run_cache_step()
-                        self.assertEqual(refused.returncode, 1, refused.stderr)
-                        self.assertIn(f'config {result["id"]} must have query caching disabled', refused.stderr)
-                result["caching"] = {"disabled": True}
 
     def test_private_upload_is_default_off_and_uses_distinct_bindings_without_live_mirror(self):
         self.assertEqual(STREAM_CONFIG.api_vars({}), [])
@@ -676,54 +517,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             for name, content in files.items():
                 self.assertEqual((wdir / "build" / name).read_bytes(), content)
 
-    def test_staging_prepares_and_builds_before_upload(self):
-        text = (ROOT / ".github/workflows/deploy.yml").read_text()
-        self.assertNotIn("cargo install", text)
-        for worker in ("api", "mb", "ingest"):
-            with self.subTest(worker=worker):
-                section = job(text, f"staging-{worker}")
-                items = steps(section)
-                rust = next(i for i, s in enumerate(items) if "worker_rust_provenance.py rust" in s)
-                install = next(i for i, s in enumerate(items) if "worker_tools.py install" in s)
-                build = next(i for i, s in enumerate(items) if f"Build {worker} with canonical tools" in s)
-                self.assertLess(rust, install)
-                upload = next(i for i, s in enumerate(items) if "id: deploy\n" in s)
-                first_credentials = next(i for i, s in enumerate(items) if "secrets.CLOUDFLARE_" in s)
-                self.assertLess(install, build)
-                self.assertLess(build, first_credentials)
-                self.assertLess(build, upload)
-                for step in (items[install], items[build]):
-                    self.assertNotIn("secrets.", step)
-                    self.assertNotIn("env:", step)
-                    self.assertIn("if: steps.config.outputs.configured == 'true'", step)
-                    if worker == "ingest":
-                        self.assertIn("steps.config.outputs.enabled == 'true'", step)
-                self.assertNotIn("    env:\n", section.split("    steps:\n", 1)[0])
-                self.assertIn(f"working-directory: workers/{worker}", items[build])
-                self.assertIn("set -euo pipefail", items[build])
-                features = " --features encrypted-upload-caller" if worker == "api" else ""
-                self.assertIn(BUILD + features + ' 2>&1 | tee', items[build])
-                self.assertLess(items[build].index('cargo metadata --locked --format-version 1'),
-                                items[build].index(BUILD))
-                self.assertGreater(items[build].index('git diff --exit-code -- Cargo.lock'),
-                                   items[build].index(BUILD))
-                self.assertIn('worker_tools.py check-build "$RUNNER_TEMP/worker-', items[build])
-                self.assertIn("command: deploy --env staging --var BUILD_SHA:", items[upload])
-                generate = next(s for s in items if "name: Generate staging wrangler.toml" in s)
-                self.assertNotIn("[build]", generate)
-                self.assertNotIn("[env.staging.build]", generate)
-                self.assertNotIn("worker-build", generate)
-                self.assertNotIn("--no-build", items[upload])
-
-    def test_staging_api_runs_beside_the_postgres_origin(self):
-        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
-        generate = next(s for s in steps(job(workflow, "staging-api"))
-                        if "name: Generate staging wrangler.toml" in s)
-        block = re.search(r"^ +\[env\.staging\.placement\]\n((?: +\w+ = .*\n)+)", generate, re.M)
-        self.assertIsNotNone(block)
-        self.assertEqual(tomllib.loads(dedent(block.group(1))), {"region": "aws:us-east-1"})
-        self.assertIn("region: AWS `us-east-1`", (ROOT / "docs/ops.md").read_text())
-
     def test_committed_configs_keep_the_local_build_command(self):
         paths = subprocess.check_output(
             ["git", "ls-files", "-z", "--", ":(glob)**/wrangler*.toml*"], cwd=ROOT, text=True
@@ -760,8 +553,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("worker-release-builds", job(text, "check"))
         self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", section)
         self.assertIn("--config.minimumReleaseAge=4320", section)
-        self.assertIn("check_worker_upload.py --wrangler", section)
-        self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
     def test_rebalanced_fixtures_use_separate_outputs_and_keep_bundle_checks(self):
         import yaml
@@ -792,69 +583,12 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         sealed = items["Exercise fresh ledger build through sealed consumer (compatibility only)"]
         self.assertEqual("matrix.leg == 'trial'", sealed["if"])
 
-    def test_first_launch_smoke_builds_use_matching_profiles(self):
-        workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
-        items = steps(job(workflow, "production"))
-
-        def find_step(marker):
-            matches = [index for index, step in enumerate(items) if marker in step]
-            self.assertEqual(len(matches), 1, marker)
-            return matches[0]
-
-        api_install = find_step("worker_tools.py install\n")
-        api_build = find_step("cd workers/api && worker-build")
-        stream_install = find_step("worker_tools.py install stream\n")
-        stream_build = find_step("working-directory: workers/stream")
-        upload = find_step("Build and upload the private smoke versions without arming them")
-        self.assertLess(api_install, api_build)
-        self.assertLess(api_build, stream_install)
-        self.assertLess(stream_install, stream_build)
-        self.assertLess(stream_build, upload)
-        for index in (api_install, api_build):
-            self.assertIn("if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'\n", items[index])
-        for index in (stream_install, stream_build):
-            self.assertIn("if: inputs.phase == 'smoke-prepare'\n", items[index])
-        self.assertIn(BUILD, items[stream_build])
-        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', items[stream_build])
-
-    def test_feature_arm_stream_build_uses_the_stream_profile(self):
-        workflow = (ROOT / ".github/workflows/production-feature-arm.yml").read_text()
-        items = steps(job(workflow, "production"))
-        install, = [step for step in items if "Prepare pinned Stream tools" in step]
-        build, = [step for step in items if "Build Stream with canonical tools" in step]
-        self.assertIn("worker_tools.py install stream\n", install)
-        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', build)
-        for step in (install, build):
-            self.assertIn("if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'\n", step)
-
-    def test_test_site_stream_build_uses_the_stream_profile(self):
+    def test_test_site_build_installs_canonical_tools_before_the_api_build(self):
         workflow = (ROOT / ".github/workflows/deploy-test-site.yml").read_text()
         items = steps(job(workflow, "build"))
-        install, = [step for step in items if "Prepare pinned Stream tools" in step]
-        build, = [step for step in items if "Build Stream and the synthetic fixture sealer" in step]
+        install, = [step for step in items if "worker_tools.py install\n" in step]
+        build, = [step for step in items if "worker-build --release -- --locked" in step]
         self.assertLess(items.index(install), items.index(build))
-        self.assertIn("worker_tools.py install stream\n", install + "\n")
-        self.assertIn('check-build "$RUNNER_TEMP/test-site-stream.log" stream', build)
-        for step in (install, build):
-            self.assertIn("inputs.mode == 'subsonic'", step)
-
-    def test_first_launch_smoke_recovery_has_separate_authority(self):
-        workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
-        preflight = job(workflow, "preflight")
-        self.assertIn("if: inputs.phase == 'recover-smoke'", preflight)
-        self.assertIn('"$GITHUB_RUN_ATTEMPT" == 1', preflight)
-        self.assertIn('"$QUALIFY" == false', preflight)
-        self.assertIn('"Run paired production smoke"', preflight)
-        self.assertIn('"failure" or .conclusion == "cancelled"', preflight)
-
-        production = job(workflow, "production")
-        self.assertIn("environment: production", production)
-        self.assertIn('"$ACCEPTED_MODE" == "$mode"', production)
-        recovery, = [step for step in steps(production) if "production-smoke-run.mjs disarm" in step]
-        self.assertIn("if: inputs.phase == 'recover-smoke'", recovery)
-        self.assertIn("PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}", recovery)
-        self.assertNotIn("PRODUCTION_SMOKE_CLEANUP_", recovery)
-        self.assertNotIn("PRODUCTION_ACCESS_", recovery)
 
     def test_wrangler_dry_runs_use_matching_profiles(self):
         import yaml
@@ -865,16 +599,14 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         transcode = items["Build Transcode through Wrangler dry-run"]
         prepare = items["Prepare pinned Stream and Repair tools"]
         build = items["Build Stream or Repair through Wrangler dry-run"]
-        upload = items["Dry-run generated staging upload configs without rebuilding"]
         smoke = items["Exercise concurrent Rust span identity in real workerd"]
         relay = items["Exercise the Subsonic playback relay through the release Worker"]
         self.assertEqual("matrix.leg == 's3'", relay["if"])
         self.assertEqual("matrix.leg == 'bundles' || matrix.leg == 's3'", prepare["if"])
         self.assertEqual(prepare["if"], build["if"])
-        self.assertEqual("matrix.leg == 'bundles'", upload["if"])
         self.assertEqual("${{ matrix.leg == 's3' && 'repair' || 'stream' }}", build["env"]["WORKER"])
         self.assertIn("worker_tools.py install stream", prepare["run"])
-        for earlier, later in ((smoke, transcode), (relay, prepare), (prepare, build), (build, upload)):
+        for earlier, later in ((smoke, transcode), (relay, prepare), (prepare, build)):
             self.assertLess(workflow_steps.index(earlier), workflow_steps.index(later))
         for step in (transcode, build):
             self.assertIn("deploy --dry-run --containers-rollout=none", step["run"])
@@ -884,7 +616,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn('cd "workers/$WORKER"', build["run"])
         self.assertIn('check-build "$RUNNER_TEMP/worker-$WORKER.log" "$WORKER"', build["run"])
         self.assertIn("git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock", build["run"])
-        self.assertIn("check_worker_upload.py --wrangler", upload["run"])
 
     def test_fixture_compiler_cache_is_scoped_to_disposable_builds(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
@@ -941,44 +672,34 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertEqual(f"matrix.leg == '{leg}'", fixture["if"])
             self.assertLess(workflow_steps.index(install), workflow_steps.index(fixture))
 
-    def test_candidate_upload_uses_verified_preparation_outputs(self):
-        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
-        items = steps(ci)
-        node = next(step for step in items if "uses: actions/setup-node@" in step)
-        self.assertIn("package-manager-cache: false", node)
-        self.assertIn("matrix.leg != 'bundles' && 'pnpm'", node)
-        dry_run = next(i for i, s in enumerate(items) if "check_worker_upload.py --wrangler" in s)
-        prepare, upload = items[dry_run + 1:dry_run + 3]
-        self.assertIn("id: api-candidate\n", prepare)
-        self.assertIn("run: python3 -B ci/staging_api_candidate.py\n", prepare)
-        self.assertIn("github.event_name == 'push'", prepare)
-        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", prepare)
-        self.assertIn("github.run_attempt == 1", prepare)
-        self.assertIn("if: steps.api-candidate.outcome == 'success'\n", upload)
-        self.assertIn("uses: actions/upload-artifact@", upload)
-        self.assertIn("name: ${{ steps.api-candidate.outputs.name }}\n", upload)
-        self.assertIn("path: ${{ steps.api-candidate.outputs.path }}\n", upload)
-
-
     def test_production_web_upload_always_writes_the_rum_token(self):
         import yaml
 
         jobs = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]
-        [step] = [s for s in jobs["deploy-production"]["steps"]
-                  if s.get("name") == "Upload reviewed production version without changing triggers"]
+        [step] = [s for s in jobs["deploy"]["steps"]
+                  if s.get("name") == "Upload the web version and send it live"]
         self.assertEqual(step["env"]["RUM_TOKEN"], "${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}")
         self.assertNotIn("--arg", step["run"])  # The token reaches jq through its environment, never argv.
         with tempfile.TemporaryDirectory() as temp:
             stub = Path(temp, "npx")
-            stub.write_text('#!/bin/bash\nwhile [ "$1" != --secrets-file ]; do shift; done\ncat "$2"\n')
+            stub.write_text(
+                '#!/bin/bash\n'
+                'if [[ "$2 $3" == "versions upload" ]]; then\n'
+                '  while [ "$1" != --secrets-file ]; do shift; done\n'
+                '  cp "$2" "$STUB_SECRETS"\n'
+                '  echo "Worker Version ID: 12345678-1234-1234-1234-123456789abc"\n'
+                'fi\n'
+            )
             stub.chmod(0o755)
+            secrets = Path(temp, "web-secrets-seen.json")
             for value, expected in (("", "off"), ("ab" * 16, "ab" * 16)):
                 env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40,
-                       "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUM_TOKEN": value}
+                       "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUM_TOKEN": value, "STUB_SECRETS": str(secrets)}
                 result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), {"CF_WEB_ANALYTICS_TOKEN": expected})
-            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["npx"])
+                self.assertEqual(json.loads(secrets.read_text()), {"CF_WEB_ANALYTICS_TOKEN": expected})
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()),
+                             ["npx", "web-secrets-seen.json", "web-upload.log"])
 
 if __name__ == "__main__":
     unittest.main()
