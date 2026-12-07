@@ -205,7 +205,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         names = [step.get("name") for step in steps]
         at = {name: names.index(name) for name in (
             "Apply pending app migrations",
-            "Deploy the API, read it back and smoke the apex",
+            "Deploy Stream and the API without touching their secrets",
             "Build the web Worker",
             "Apply and verify production query redaction",
             "Upload the web version and send it live",

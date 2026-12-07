@@ -1101,18 +1101,23 @@ before merge, in place of the old staging deploy.
 
 Every merge to `main` deploys production. There is no gate, no board
 approval and no separate staging deploy first: `.github/workflows/deploy-production.yml`
-builds the api, stream and mb Workers, then in one job applies pending
-migrations, deploys MusicBrainz (when `PRODUCTION_MB_HYPERDRIVE_ID` is set),
-deploys Stream, verifies the Hyperdrives and ingest logins, deploys the API
-with a provider readback and an apex smoke check, applies the web Worker's
-query-string redaction, uploads and deploys the web Worker version at 100%,
-then confirms `https://nntune.com` serves the deployed commit
-(`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys current
-`main`, for example after a secret or variable change with no code change.
+builds the api and stream Workers, then in one job applies pending
+migrations, deploys Stream and the API, confirms both kept their secrets and serve
+the commit, applies the web Worker's query-string redaction, uploads and deploys
+the web Worker version at 100%, then confirms `https://nntune.com` serves the
+deployed commit (`bin/smoke.mjs --expected-sha`). `workflow_dispatch` redeploys
+current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
 
-The repair, transcode and ingest Workers have no deploy lane in this
+The deploy ships code only. Runtime secrets (playback keys, database and ingest
+logins, the native REST pepper, Sonari and Kofra keys) live on the deployed
+Workers and are never uploaded here, so `wrangler deploy` keeps them. Change one with
+`wrangler secret put` on the Worker. A Worker's plain vars are replaced by each
+deploy, so `ci/production_worker_state.py` refuses a rendered config that would
+drop a live var and fails the run if a secret is gone afterwards.
+
+The MusicBrainz, repair, transcode and ingest Workers have no deploy lane in this
 workflow; wrangler deploys them by hand until one exists.
 
 Migrations apply in that same job through
@@ -1129,23 +1134,19 @@ renames a table or column the code on `main` still uses, sets `NOT NULL`,
 or adds a `NOT NULL` column with no `DEFAULT`.
 
 Production values live only in the `production` Environment, whose one
-protection is a main-only branch policy. By purpose, not exhaustive — read
+protection is a main-only branch policy. By purpose — read
 `deploy-production.yml` for exact names:
 
 | Purpose | Names |
 |---|---|
-| Cloudflare edge | `PRODUCTION_CLOUDFLARE_ACCOUNT_ID`, `PRODUCTION_CLOUDFLARE_API_TOKEN` (web), `PRODUCTION_API_DEPLOY_TOKEN` (Worker deploys), `PRODUCTION_EDGE_API_TOKEN` (read-only provider readbacks), `PRODUCTION_ZONE_ID`, `PRODUCTION_WORKER_ID` |
-| App Postgres | `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL`, `PRODUCTION_API_HYPERDRIVE_ID`, `PRODUCTION_DATABASE_OID` |
-| MusicBrainz reader | `PRODUCTION_MB_HYPERDRIVE_ID`, `PRODUCTION_MB_BRANCH_ID`, `PRODUCTION_MB_DB_NAME`, `PRODUCTION_MB_DB_HOST`, `PRODUCTION_MB_DB_LOGIN` |
-| Programmatic ingest | the ingest auth/writer logins and passwords, `PRODUCTION_PROGRAMMATIC_INGEST_*` Hyperdrive ids |
-| Private playback / Stream | the Kofra RW/RO key pairs, `PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY`, `PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET`, `PRODUCTION_PLAY_GRANT_SECRET`, `PRODUCTION_METER_SINK_SECRET` |
-| Owner / Access | `PRODUCTION_ACCESS_CLIENT_ID`/`_SECRET`, `PRODUCTION_ACCESS_OWNER_EMAIL` |
-| Web | `PRODUCTION_CF_WEB_ANALYTICS_TOKEN` |
+| Cloudflare | secrets `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `PRODUCTION_CLOUDFLARE_API_TOKEN` (Workers Scripts Read and Write on the account, no expiry; it deploys the API, Stream and web Workers) |
+| App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
+| Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them |
+| Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
 | Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, artwork, the music-P1 fixture) |
 
-Changing one of these is a reviewed PR to `deploy-production.yml` plus the
-value in the `production` Environment; never the Cloudflare dashboard,
-which the next deploy overwrites.
+Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
+`workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
 
 `.github/workflows/release.yml` (nightly and stable channels) only tags a
 commit production already serves: it polls `https://nntune.com/api/build`

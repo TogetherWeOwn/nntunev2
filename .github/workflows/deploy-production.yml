@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        worker: [api, stream, mb]
+        worker: [api, stream]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,29 +78,33 @@ jobs:
     environment:
       name: production
       url: https://nntune.com
+    # Code only: the Workers keep the secrets they already hold, so none are uploaded here.
+    # Switches and ids come from `production` Environment variables and render the same vars.
     env:
       DEPLOY_SHA: ${{ github.sha }}
-      PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
-      PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
-      HYPERDRIVE_ID_PROD: ${{ vars.HYPERDRIVE_ID_PROD }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
+      PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
-      PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
+      HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
+      PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
+      ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+      PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
       PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED || 'false' }}
       PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE }}
       PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT }}
       PRIVATE_PLAYBACK_PRODUCTION_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_LIBRARY }}
       PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION }}
       PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION }}
+      # A keyed hash of the playback secrets, copied from the live Workers' plain vars.
+      PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT }}
       KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
       KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
       KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
-      # The serving MusicBrainz Worker is built from this commit in the same run.
-      PRODUCTION_MB_WORKER_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,18 +128,6 @@ jobs:
         with:
           name: worker-stream
           path: workers/stream/build
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: worker-mb
-          path: workers/mb/build
-
-      - name: Prove both production Kofra pairs
-        env:
-          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
-          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
-          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
-          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
-        run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply pending app migrations
         env:
@@ -143,6 +135,7 @@ jobs:
           PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
           PRODUCTION_DB_RUNTIME_PASSWORD: ${{ secrets.PRODUCTION_DB_RUNTIME_PASSWORD }}
           PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
         run: |
           set -euo pipefail
           if ! command -v psql >/dev/null; then
@@ -152,159 +145,21 @@ jobs:
           python3 -EsB .github/scripts/production_migrate.py verify-runtime
           python3 -EsB .github/scripts/production_migrate.py apply
 
-      - name: Deploy the private MusicBrainz Worker
-        if: vars.PRODUCTION_MB_HYPERDRIVE_ID != ''
+      - name: Record what the live Workers hold
         env:
-          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
-          API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
-          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
-          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
-          PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
-          PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
-          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
-          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
-        run: |
-          set -euo pipefail
-          deploy_token="$API_TOKEN"
-          unset API_TOKEN
-          umask 077
-          config="$PWD/workers/mb/production.generated.json"
-          trap 'rm -- "$config"' EXIT
-          timeout 180 node ci/production-feature-arm.mjs mb-verify:arm
-          python3 -I ci/production-launch-config.py mb --verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID" > "$config"
-          export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-mb-wrangler.log"
-          CLOUDFLARE_API_TOKEN="$deploy_token" timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$config"
-          timeout 180 node ci/production-feature-arm.mjs mb-readback:arm >> "$GITHUB_STEP_SUMMARY"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: python3 -I ci/production_worker_state.py snapshot "$RUNNER_TEMP/worker-state.json"
 
-      - name: Deploy Stream
+      - name: Deploy Stream and the API without touching their secrets
         env:
-          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
-          API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
-          # Stream alone receives the read-only pair; the API keeps the writer.
-          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
-          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
-          PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY: ${{ secrets.PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY }}
-          PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET: ${{ secrets.PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET }}
-          PRODUCTION_PLAY_GRANT_SECRET: ${{ secrets.PRODUCTION_PLAY_GRANT_SECRET }}
-          PRODUCTION_METER_SINK_SECRET: ${{ secrets.PRODUCTION_METER_SINK_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          deploy_token="$API_TOKEN"
-          unset API_TOKEN
           umask 077
-          config="$PWD/workers/stream/production.generated.json"
-          secrets="$RUNNER_TEMP/production-stream-secrets.json"
-          trap 'rm -f -- "$config" "$secrets"' EXIT
-          state=off
-          deploy=()
-          if [[ "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then
-            state=arm
-            python3 -I ci/production-launch-config.py stream --kofra-secrets-file "$secrets" > "$config"
-            deploy=(--secrets-file "$secrets")
-          else
-            python3 -I ci/production-launch-config.py stream > "$config"
-          fi
-          EXPECTED_CUSTODY_FINGERPRINT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["vars"].get("PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT", ""))' "$config")"
-          export EXPECTED_CUSTODY_FINGERPRINT
-          export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-stream-wrangler.log"
-          CLOUDFLARE_API_TOKEN="$deploy_token" timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$config" "${deploy[@]}"
-          timeout 180 node ci/production-feature-arm.mjs "stream-readback:$state"
-          echo "Production Stream $state confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Verify the Hyperdrives and ingest logins
-        env:
-          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
-          HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
-          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
-          PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
-          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
-          PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
-          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
-          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
-          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
-          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD }}
-          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD }}
-          PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED }}
-          # Read-only owner proof: the logins cannot read the namespace owner.
-          PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL }}
-        run: |
-          set -euo pipefail
-          if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
-          fi
-          python3 -EsB .github/scripts/production_ingest_database.py verify-logins >> "$GITHUB_STEP_SUMMARY"
-          unset PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD \
-            PRODUCTION_PROGRAMMATIC_INGEST_SEED PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL
-          node ci/production-feature-arm.mjs verify:arm
-
-      - name: Deploy the API, read it back and smoke the apex
-        env:
-          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
-          # The edge token reads zone, Workers and Hyperdrive state; only Wrangler gets the deploy token.
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
-          API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
-          PRODUCTION_INVITES_REQUIRED: "true"
-          PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
-          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
-          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
-          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
-          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
-          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
-          PRODUCTION_PROGRAMMATIC_INGEST_POLICY: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_POLICY }}
-          PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT }}
-          PRODUCTION_NATIVE_REST_PEPPER_BASE64: ${{ secrets.PRODUCTION_NATIVE_REST_PEPPER_BASE64 }}
-          PRODUCTION_NATIVE_REST_PEPPER_VERSION: ${{ vars.PRODUCTION_NATIVE_REST_PEPPER_VERSION }}
-          PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED }}
-          PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER }}
-          PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY: ${{ secrets.PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY }}
-          PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET: ${{ secrets.PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET }}
-          PRODUCTION_PLAY_GRANT_SECRET: ${{ secrets.PRODUCTION_PLAY_GRANT_SECRET }}
-          PRODUCTION_METER_SINK_SECRET: ${{ secrets.PRODUCTION_METER_SINK_SECRET }}
-          PRODUCTION_PRIVATE_LISTENING_COHORT: ${{ secrets.PRODUCTION_PRIVATE_LISTENING_COHORT }}
-          PRODUCTION_MUSIC_P1_FIXTURE_PLAN: ${{ env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_P1_FIXTURE_PLAN || '' }}
-          PRODUCTION_MUSIC_SOURCE_BASE_URL: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_BASE_URL || '' }}
-          PRODUCTION_MUSIC_SOURCE_API_KEY: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_API_KEY || '' }}
-          PRODUCTION_MUSIC_SOURCE_CALLBACK: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_CALLBACK || '' }}
-          PRODUCTION_REQUEST_SEED_KEY: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_REQUEST_SEED_KEY || '' }}
-          PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER: ${{ (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true') && secrets.PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER || '' }}
-          PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID: ${{ (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true') && secrets.PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID || '' }}
-          # Headless `ntk_` playback (docs/playback-leases.md).
-          HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
-          PRODUCTION_ACCESS_OWNER_EMAIL: ${{ secrets.PRODUCTION_ACCESS_OWNER_EMAIL }}
-          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
-          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
-        run: |
-          set -euo pipefail
-          # Only Wrangler receives the deploy token.
-          deploy_token="$API_TOKEN"
-          unset API_TOKEN
-          umask 077
-          config="$PWD/workers/api/production.generated.json"
-          secrets="$RUNNER_TEMP/production-api-secrets.json"
-          trap 'rm -f -- "$config" "$secrets"' EXIT
+          state="$RUNNER_TEMP/worker-state.json"
+          stream="$PWD/workers/stream/production.generated.json"
+          api="$PWD/workers/api/production.generated.json"
+          trap 'rm -f -- "$stream" "$api"' EXIT
           verified=(--verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID"
                     --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID"
                     --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID")
@@ -314,50 +169,31 @@ jobs:
           if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true || "$MUSIC_P1_PRODUCTION_FIXTURE_ENABLED" == true ]]; then
             verified+=(--verified-hyperdrive-id "$PRODUCTION_REQUEST_FULFILMENT_DB_ID")
           fi
-          export PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true
-          python3 -I ci/production-launch-config.py api "${verified[@]}" --kofra-secrets-file "$secrets" > "$config"
-          unset KOFRA_S3_RW_ACCESS_KEY_ID KOFRA_S3_RW_SECRET_ACCESS_KEY PRODUCTION_PROGRAMMATIC_INGEST_POLICY \
-            PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT PRODUCTION_NATIVE_REST_PEPPER_BASE64 PRODUCTION_PROGRAMMATIC_INGEST_SEED \
-            PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET PRODUCTION_PLAY_GRANT_SECRET PRODUCTION_METER_SINK_SECRET \
-            PRODUCTION_PRIVATE_LISTENING_COHORT PRODUCTION_MUSIC_P1_FIXTURE_PLAN \
-            PRODUCTION_MUSIC_SOURCE_BASE_URL PRODUCTION_MUSIC_SOURCE_API_KEY \
-            PRODUCTION_MUSIC_SOURCE_CALLBACK PRODUCTION_REQUEST_SEED_KEY PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER \
-            PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID PRODUCTION_ACCESS_OWNER_EMAIL
-          # The readback requires the keyed custody fingerprint this job rendered.
-          EXPECTED_CUSTODY_FINGERPRINT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["vars"].get("PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT", ""))' "$config")"
-          export EXPECTED_CUSTODY_FINGERPRINT
+          PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true PRODUCTION_INVITES_REQUIRED=true \
+            python3 -I ci/production-launch-config.py api "${verified[@]}" > "$api"
+          python3 -I ci/production-launch-config.py stream > "$stream"
+          # A deploy replaces a Worker's plain vars, so refuse one that would drop a live var.
+          python3 -I ci/production_worker_state.py check "$state" nntune-stream "$stream"
+          python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
-          # Wrangler sees neither the smoke bearer nor the Access secret.
-          CLOUDFLARE_API_TOKEN="$deploy_token" timeout 300 env -u PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER \
-            -u PRODUCTION_ACCESS_CLIENT_SECRET ci/locked-wrangler/npx wrangler deploy --config "$config" --secrets-file "$secrets"
-          # Without playback, drop any cohort Wrangler kept from an earlier deploy.
-          if [[ "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" != true ]]; then
-            DEPLOY_API_TOKEN="$deploy_token" timeout 120 node ci/production-feature-arm.mjs drop-cohort:off
-          fi
-          if [[ "$MUSIC_P1_PRODUCTION_FIXTURE_ENABLED" != true ]]; then
-            DEPLOY_API_TOKEN="$deploy_token" timeout 120 node ci/production-feature-arm.mjs drop-music-fixture:off
-          fi
-          timeout 180 node ci/production-feature-arm.mjs readback:arm
-          timeout 240 node ci/production-feature-arm.mjs smoke:arm
-          echo "Production API confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api"
 
-      - name: Verify the serving API MusicBrainz reader and its live Hyperdrive
-        if: vars.PRODUCTION_MB_HYPERDRIVE_ID != ''
+      - name: Verify the Workers kept their secrets and serve this commit
         env:
-          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
-          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
-          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
-          PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
-          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
-          PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
-          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
-          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
-        run: timeout 60 node ci/production-feature-arm.mjs api-mb-readback >> "$GITHUB_STEP_SUMMARY"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/production_worker_state.py verify "$RUNNER_TEMP/worker-state.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 15 https://nntune.com/healthz | grep -q "\"build_sha\":\"$DEPLOY_SHA\""; then
+              echo "Production API serves $DEPLOY_SHA (attempt $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo '::error::The production API does not report this commit'
+          exit 1
 
       - name: Build the web Worker
         working-directory: apps/web
@@ -368,7 +204,6 @@ jobs:
       - name: Apply and verify production query redaction
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
         run: |
           set -euo pipefail
@@ -382,7 +217,6 @@ jobs:
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           RUM_TOKEN: ${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}
         run: |
           set -euo pipefail
@@ -399,9 +233,6 @@ jobs:
           npx wrangler versions deploy "$version@100%" --env production --yes
 
       - name: Verify production serves this commit
-        env:
-          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
-          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           for i in 1 2 3 4 5 6; do

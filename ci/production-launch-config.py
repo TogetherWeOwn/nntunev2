@@ -329,7 +329,10 @@ def custody_fingerprint(env):
     """Keyed by the random root key, so the published value reveals nothing about the secrets.
 
     API and Stream each carry it as a plain var; equal values prove both hold the same custody set.
+    The deploy never holds those secrets, so it reuses the value the live Workers already carry.
     """
+    if env.get("PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT"):
+        return checked(env, "PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT", r"[0-9a-f]{64}")
     secrets = playback_secrets(env)
     message = "\0".join(("nntune-production-playback-custody-v1", secrets["PRIVATE_PLAYBACK_CUSTODY_SECRET"],
                           secrets["PLAY_GRANT_SECRET"], secrets["METER_SINK_SECRET"]))
