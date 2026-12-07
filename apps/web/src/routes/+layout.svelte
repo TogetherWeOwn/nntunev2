@@ -20,7 +20,6 @@
 		showRequestReference,
 		type Toast
 	} from '#lib/shell/toasts.js';
-	import LibrarySidebar from '#lib/shell/LibrarySidebar.svelte';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -562,7 +561,7 @@
 			<nav aria-label="Primary" class="nt-destinations nt-rail-nav">
 				{@render destinations(20)}
 			</nav>
-			<LibrarySidebar />
+			{#if data?.shellSidebar}<data.shellSidebar />{/if}
 			{#if hasTrack}
 				<a class="nt-rail-player" href="/now-playing" bind:this={desktopNowPlayingLink} onclick={openNowPlaying}>
 					<Icon name="disc-3" size={17} /><span>Now Playing</span>
