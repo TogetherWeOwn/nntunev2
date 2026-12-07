@@ -2144,7 +2144,7 @@ pub trait Store {
     fn insert_subsonic_credential(
         &self,
         _row: &crate::subsonic_lifecycle::PreparedCredential,
-        _session: &SessionClaims,
+        _session: Option<&SessionClaims>,
     ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
@@ -10799,6 +10799,12 @@ where
         ("POST", service_credentials_http::REVOKE_PATH) if ctx.cfg.track_requests => {
             heap_route(|| service_credentials_http::revoke(ctx, req)).await
         }
+        ("POST", service_credentials_http::SUBSONIC_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| service_credentials_http::subsonic_issue(ctx, req)).await
+        }
+        ("POST", service_credentials_http::SUBSONIC_REVOKE_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| service_credentials_http::subsonic_revoke(ctx, req)).await
+        }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::search(ctx, req, expected_session_binding)).await
         }
@@ -12846,18 +12852,19 @@ pub(crate) mod tests {
         async fn insert_subsonic_credential(
             &self,
             row: &crate::subsonic_lifecycle::PreparedCredential,
-            session: &SessionClaims,
+            session: Option<&SessionClaims>,
         ) -> Result<bool, StoreError> {
-            if !self
-                .sessions
-                .borrow()
-                .get(&session.session_id)
-                .is_some_and(|r| {
-                    !r.revoked
-                        && r.user_id == row.record.user_id
-                        && r.rotation_counter == session.rotation_counter
-                })
-            {
+            if session.is_some_and(|session| {
+                !self
+                    .sessions
+                    .borrow()
+                    .get(&session.session_id)
+                    .is_some_and(|r| {
+                        !r.revoked
+                            && r.user_id == row.record.user_id
+                            && r.rotation_counter == session.rotation_counter
+                    })
+            }) {
                 return Ok(false);
             }
             if *self.fail_subsonic_write.borrow() {

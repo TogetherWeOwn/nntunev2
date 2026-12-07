@@ -898,6 +898,35 @@ fn seed_key_issues_and_revokes_a_service_account_credential() {
 }
 
 #[test]
+fn seed_key_issues_and_revokes_an_owner_subsonic_key() {
+    const ISSUE: &str = "/v1/internal/subsonic-credentials";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    h.config.subsonic_index = Some(
+        crate::subsonic_config::SubsonicIndexConfig::parse(
+            &json!({"current_version": 1, "keys": {"1": crate::b64::encode(&[7; 32])}}).to_string(),
+        )
+        .unwrap(),
+    );
+    let label = json!({"label": "smoke"});
+    assert_eq!(service_call(&h, Some("wrong"), "POST", ISSUE, label.clone()).status, 404);
+    assert!(h.store.subsonic_credentials.borrow().is_empty());
+
+    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, label);
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made = body(&made);
+    assert!(made["api_key"].as_str().is_some_and(|key| !key.is_empty()));
+    let id = made["id"].as_str().unwrap().to_string();
+    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "admin1");
+
+    let gone = service_call(&h, Some(SEED_KEY), "POST", "/v1/internal/subsonic-credentials/revoke", json!({"id": id}));
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert!(h.store.subsonic_credentials.borrow()[&id].1.revoked_at.is_some());
+}
+
+#[test]
 fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
     let mut h = enabled();
     seed_user(&h, "member1", "member@example.com");
