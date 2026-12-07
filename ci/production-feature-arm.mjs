@@ -23,8 +23,7 @@ const FULFILMENT_SECRETS = ['REQUEST_FULFILMENT_OWNER_ID',
   'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'];
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
-const SUBSONIC = ['SUBSONIC_REST_ENABLED', 'SUBSONIC_INDEX_PEPPER'];
-const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED', ...SUBSONIC];
+const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED'];
 const STREAM = 'nntune-stream';
 const MB = 'nntune-mb-production';
 const LEGACY_MB_HYPERDRIVES = ['f446a99b2ae147549049d6d02298eb48', '1c6460d5112448888031973c87f671bc'];
@@ -393,6 +392,9 @@ export async function checkFeatureApi(api, env, armed) {
     byName.get('HYPERDRIVE')?.type === 'hyperdrive' && byName.get('HYPERDRIVE').id === app &&
     byName.get('HYPERDRIVE_CACHING_DISABLED')?.text === '1' && NEVER.every(name => !byName.has(name)),
   'API candidate or base bindings differ');
+  const subsonic = env.PRODUCTION_SUBSONIC_ENABLED === 'true';
+  requireMatch(byName.get('SUBSONIC_REST_ENABLED')?.text === (subsonic ? '1' : '0') &&
+    (!subsonic || byName.get('SUBSONIC_INDEX_PEPPER')?.type === 'secret_text'), 'Production Subsonic arm differs');
   checkApiMusicBrainzBinding(byName, env.PRODUCTION_MB_HYPERDRIVE_ID);
   checkArtworkBinding(byName, env);
   if (armed) {
@@ -523,8 +525,8 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     requireMatch(UUID.test(latest), 'Latest deployable API version is unavailable');
     const { result: upload } = await api(live.path + '/versions/' + latest);
     requireMatch(Array.isArray(routes) && !routes.some(route => route.pattern === DOMAIN + '/rest/*') &&
-      upload?.id === latest && Array.isArray(upload.resources?.bindings) &&
-      SUBSONIC.every(name => !byName.has(name) && !upload.resources.bindings.some(row => row.name === name)),
+      upload?.id === latest && Array.isArray(upload.resources?.bindings) && byName.get('SUBSONIC_REST_ENABLED')?.text !== '1' &&
+      !upload.resources.bindings.some(row => row.name === 'SUBSONIC_REST_ENABLED' && row.text === '1'),
     'Run the protected Subsonic rollback before replacing the API');
     return null;
   }

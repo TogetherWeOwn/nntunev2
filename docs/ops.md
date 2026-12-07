@@ -1110,7 +1110,8 @@ current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
 
-The deploy ships code only. Runtime secrets (playback keys, database and ingest
+The deploy ships code only, with one exception ([Subsonic](#subsonic-on-production)).
+Runtime secrets (playback keys, database and ingest
 logins, the native REST pepper, Sonari and Kofra keys) live on the deployed
 Workers and are never uploaded here, so `wrangler deploy` keeps them. Change one with
 `wrangler secret put` on the Worker. A Worker's plain vars are replaced by each
@@ -1143,7 +1144,7 @@ protection is a main-only branch policy. By purpose — read
 | App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, artwork, the music-P1 fixture) |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, artwork, the music-P1 fixture); var `PRODUCTION_ZONE_ID`; secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` while Subsonic is on |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
@@ -1159,6 +1160,29 @@ phase, not by the production deploy itself. `workers/observability`'s Tail
 alert runtime is a separate, older mechanism whose only deploy lane and
 producer were both staging-only and are now retired; see
 `workers/observability/README.md` before relying on it.
+
+### Subsonic on production
+
+The Subsonic API is served at `https://nntune.com/rest` (clients take `https://nntune.com` as the
+server address). It is off until the `production` Environment variable
+`PRODUCTION_SUBSONIC_ENABLED` is `true` and the secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` holds the
+keyring JSON described in `workers/api/src/subsonic_config.rs`. Then each deploy:
+
+- renders `SUBSONIC_REST_ENABLED=1` (it renders `0` when off, so the flag can be switched back);
+- uploads the keyring as the API's `SUBSONIC_INDEX_PEPPER` secret through `wrangler deploy
+  --secrets-file`, which adds to the secrets the API already holds;
+- adds the `nntune.com/rest/*` Workers route for `nntune-api` last, with
+  `ci/production_subsonic_route.py`, then requires `/rest/ping` to answer with a Subsonic envelope.
+
+The route is added by a separate call because a `routes` key in the API's Wrangler config would
+replace every route the API holds. The token `PRODUCTION_CLOUDFLARE_API_TOKEN` needs Workers Routes
+edit on the `nntune.com` zone for that step. The nntune.com apex has no Access policy, so no bypass
+is needed. A member still needs the private-listening cohort and an `apiKey` minted with
+`POST /v1/subsonic-credentials`: [Subsonic client smoke procedure](subsonic-client-smoke.md).
+
+To switch it off, set the variable to `false` and redeploy: the mount stops serving. Delete
+the `nntune.com/rest/*` route in the dashboard too if it should not reach the Worker at all.
+Rotating the keyring means a new secret value with `previous_version` kept until old keys retire.
 
 ## LRCLIB lyrics takedown
 

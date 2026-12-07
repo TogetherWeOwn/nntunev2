@@ -197,6 +197,7 @@ class ProductionLaunchConfig(unittest.TestCase):
             "HYPERDRIVE_CACHING_DISABLED": "1",
             "INVITES_REQUIRED": "true",
             "PRIVATE_PLAYBACK_ENABLED": "false",
+            "SUBSONIC_REST_ENABLED": "0",
         })
 
     def test_ingest_custody_stays_out_of_the_disarmed_launch(self):
