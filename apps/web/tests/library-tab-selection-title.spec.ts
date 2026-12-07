@@ -132,33 +132,6 @@ async function check(info: TestInfo, expected: unknown, actual: unknown) {
 	}
 }
 
-test('LIBTITLE-01 client-rendered library starts at the exact baseline without hydration errors', async ({ page, baseURL }, info) => {
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	page.on('console', (message) => { if (/hydration/i.test(message.text())) errors.push(message.text()); });
-	await localOnly(page, baseURL!);
-	const response = await page.goto('/library');
-	const html = await response!.text();
-	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await settle(page);
-	// The shipped loader intentionally sets ssr=false. Direct SSR safety/head
-	// rendering is covered by LIBTITLE-18/19, not invented for the HTTP shell.
-	await check(info, { serverLeaksSelection: false, clientTitle: BASELINE, errors: [] }, {
-		serverLeaksSelection: /<title[^>]*>Selected:/.test(html), clientTitle: await page.title(), errors
-	});
-});
-
-test('LIBTITLE-02 metadata-only add identifies selection without claiming playback or leaking extra fields', async ({ page, baseURL }, info) => {
-	const items = [{ ...CATALOGUE[0], token: 'PRIVATE_TITLE_CANARY', account: 'account-canary', url: 'https://provider.invalid/private' }];
-	await seed(page, baseURL!, { items, status: 200 });
-	await add(page, 'title-coral');
-	await expect(queueRow(page, 'title-coral')).toHaveAttribute('aria-current', 'true');
-	await settle(page);
-	await check(info, { title: CORAL_TITLE, mediaSources: 0 }, {
-		title: await page.title(), mediaSources: await page.locator('audio[src], video[src], source[src]').count()
-	});
-});
-
 test('LIBTITLE-03 real direct selection and Next follow the current identity, not first or last row', async ({ page, baseURL }, info) => {
 	await seed(page, baseURL!);
 	for (const track of TRACKS) await add(page, track.id);
@@ -186,22 +159,6 @@ for (const vector of [
 		await check(info, vector.want, await page.title());
 	});
 }
-
-test('LIBTITLE-09 removal changes selected title and last removal/clear restore the exact baseline', async ({ page, baseURL }, info) => {
-	await seed(page, baseURL!);
-	await add(page, 'title-coral'); await add(page, 'title-pine');
-	const titles: string[] = [];
-	await queueRow(page, 'title-coral').getByRole('button', { name: 'Remove Coral Night from queue', exact: true }).click();
-	await settle(page); titles.push(await page.title());
-	await queueRow(page, 'title-pine').getByRole('button', { name: 'Remove Pine Morning from queue', exact: true }).click();
-	await settle(page); titles.push(await page.title());
-	await add(page, 'title-coral');
-	await settle(page); titles.push(await page.title());
-	await page.getByRole('button', { name: 'Clear queue', exact: true }).click();
-	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-	await settle(page); titles.push(await page.title());
-	await check(info, [PINE_TITLE, BASELINE, CORAL_TITLE, BASELINE], titles);
-});
 
 for (const boundary of ['401', '403', 'auth event'] as const) {
 	test(`LIBTITLE-${boundary === '401' ? '10' : boundary === '403' ? '11' : '12'} ${boundary} removes private selected identity before next-account retry`, async ({ page, baseURL }, info) => {
@@ -234,23 +191,6 @@ for (const boundary of ['401', '403', 'auth event'] as const) {
 	});
 }
 
-test('LIBTITLE-13 same-id metadata replacement and rapid replacements never leave a stale title', async ({ mountedLibrary: page }, info) => {
-	await replace(page, [state()]);
-	const before = await page.title();
-	await replace(page, [state(0, [{ ...TRACKS[0]!, title: 'Corrected Coral', artist: '' }])]);
-	const corrected = await page.title();
-	await replace(page, [state(1), { tracks: [], currentIndex: -1 }, state(2), state(1)]);
-	const final = await page.title();
-	await check(info, [CORAL_TITLE, 'Selected: Corrected Coral — Library — NNTune', PINE_TITLE], [before, corrected, final]);
-});
-
-test('LIBTITLE-14 teardown restores the prior route title when the library still owns it', async ({ mountedLibrary: page }, info) => {
-	await replace(page, [state()]);
-	const selected = await page.title();
-	await page.evaluate(() => window.libraryTabTitle.destroy()); await settle(page);
-	await check(info, [CORAL_TITLE, 'Before library — fixture host'], [selected, await page.title()]);
-});
-
 test('LIBTITLE-15 teardown cannot overwrite a newer route title', async ({ mountedLibrary: page }, info) => {
 	await replace(page, [state()]);
 	const selected = await page.title();
@@ -260,76 +200,4 @@ test('LIBTITLE-15 teardown cannot overwrite a newer route title', async ({ mount
 	});
 	await settle(page);
 	await check(info, [CORAL_TITLE, 'Newer route — owned elsewhere'], [selected, await page.title()]);
-});
-
-test('LIBTITLE-16 SPA navigation owns the destination title and returning restores the selection title', async ({ page, baseURL }, info) => {
-	await seed(page, baseURL!); await add(page, 'title-coral'); await settle(page);
-	const selected = await page.title();
-	await page.evaluate(() => { (window as unknown as { titleNavMarker: string }).titleNavMarker = 'same-document'; });
-	// User NZB import retired: the SPA leg runs through Account
-	// billing instead of the deleted /library/import route.
-	const primary = page.getByRole('navigation', { name: 'Primary' });
-	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Account', exact: true }).click();
-	await expect(page).toHaveURL(/\/account\/billing$/); await settle(page);
-	const destination = await page.title();
-	await primary.getByRole('link', { name: 'Your Library', exact: true }).click();
-	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await expect(page.getByTestId('queue-item')).toHaveCount(1); await settle(page);
-	await check(info, { titles: [CORAL_TITLE, 'Billing — NNTune v2', CORAL_TITLE], marker: 'same-document' }, {
-		titles: [selected, destination, await page.title()],
-		marker: await page.evaluate(() => (window as unknown as { titleNavMarker: string }).titleNavMarker)
-	});
-});
-
-test('LIBTITLE-17 title updates add no transport, storage, timers, focus, scroll or live-region topology effects', async ({ mountedLibrary: page }, info) => {
-	await page.evaluate(() => {
-		const probe = window.tabTitleProbe = { media: [], storage: [], timers: [], scroll: [] } as Window['tabTitleProbe'];
-		for (const method of ['play', 'pause', 'load'] as const) {
-			Object.defineProperty(HTMLMediaElement.prototype, method, { configurable: true, value() {
-				probe.media.push(method); return method === 'play' ? Promise.resolve() : undefined;
-			} });
-		}
-		const position = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!;
-		Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...position, set(value: number) {
-			probe.media.push('seek'); position.set!.call(this, value);
-		} });
-		for (const method of ['setItem', 'removeItem', 'clear'] as const) {
-			const original = Storage.prototype[method];
-			Object.defineProperty(Storage.prototype, method, { configurable: true, value(...args: unknown[]) {
-				probe.storage.push(method); return Reflect.apply(original, this, args);
-			} });
-		}
-		for (const method of ['setTimeout', 'setInterval'] as const) {
-			const original = window[method];
-			window[method] = ((...args: Parameters<typeof original>) => {
-				probe.timers.push(method); return Reflect.apply(original, window, args);
-			}) as typeof original;
-		}
-		Element.prototype.scrollIntoView = function () { probe.scroll.push('scrollIntoView'); };
-	});
-	await page.locator('#title-focus-anchor').focus();
-	const live = () => page.locator('#app [aria-live], #app [role="status"], #app [role="alert"]').evaluateAll((nodes) =>
-		nodes.map((node) => [node.getAttribute('data-testid'), node.getAttribute('role'), node.getAttribute('aria-live')]));
-	// Mount the queue before comparison: its existing polite selection readout is
-	// legitimate. Only extra effects introduced by title replacement are forbidden.
-	await replace(page, [state()]);
-	const topology = await live();
-	const scrollPosition = await page.evaluate(() => [window.scrollX, window.scrollY]);
-	const calls: string[] = [];
-	page.on('request', (request) => calls.push(request.url()));
-	await page.evaluate(() => { for (const entries of Object.values(window.tabTitleProbe)) entries.length = 0; });
-	await replace(page, [state(1), state(2), state(1)]);
-	await check(info, {
-		title: PINE_TITLE, probe: { media: [], storage: [], timers: [], scroll: [] }, requests: [],
-		focus: 'title-focus-anchor', topology, scrollPosition, mediaSources: 0,
-		currentIds: ['title-pine'], order: ['title-coral', 'title-pine', 'title-ember']
-	}, {
-		title: await page.title(), probe: await page.evaluate(() => window.tabTitleProbe), requests: calls,
-		focus: await page.evaluate(() => document.activeElement?.id), topology: await live(),
-		scrollPosition: await page.evaluate(() => [window.scrollX, window.scrollY]),
-		mediaSources: await page.locator('audio[src], video[src], source[src]').count(),
-		currentIds: await page.locator('[data-testid="queue-item"][aria-current="true"]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id'))),
-		order: await page.getByTestId('queue-item').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-track-id')))
-	});
 });

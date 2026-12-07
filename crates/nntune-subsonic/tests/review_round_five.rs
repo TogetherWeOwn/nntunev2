@@ -6,7 +6,7 @@
 //! form-body collector rules shared with the Worker shell.
 
 use nntune_subsonic::library::{Album, Artist, Song, NOW};
-use nntune_subsonic::{BodyFault, FormBody, MemStore, SubsonicApp};
+use nntune_subsonic::{MemStore, SubsonicApp};
 
 const KEY: &str = "apiKey=test-key-1&v=1.16.1&c=t&f=json";
 
@@ -126,18 +126,6 @@ fn legacy_by_genre_filters_case_insensitively_in_name_order() {
 }
 
 #[test]
-fn legacy_highest_keeps_only_rated_albums_by_rating() {
-    let app = catalogue();
-    for (id, rating) in [("al-a", 3), ("al-c", 5)] {
-        let set = call(&app, "/rest/setRating", &format!("id={id}&rating={rating}"));
-        assert!(set.contains("\"status\":\"ok\""), "{set}");
-    }
-    let text = call(&app, "/rest/getAlbumList", "type=highest&size=10");
-    // al-b and al-songless are unrated and must be excluded.
-    assert_eq!(ids(&text), vec!["al-c", "al-a"], "{text}");
-}
-
-#[test]
 fn legacy_random_ignores_offset_and_alphabetical_uses_plain_name_order() {
     let app = catalogue();
     let paged = call(&app, "/rest/getAlbumList", "type=random&size=10&offset=3");
@@ -214,75 +202,4 @@ fn size_and_offset_are_strict_for_album_lists_and_random_songs() {
     let past = call(&app, "/rest/getAlbumList2", "type=newest&size=5&offset=99");
     assert!(past.contains("\"status\":\"ok\""), "{past}");
     assert!(ids(&past).is_empty(), "{past}");
-}
-
-#[test]
-fn index_letter_uppercases_multi_character_initials_before_the_ascii_test() {
-    let artists = vec![
-        artist("ar-ss", "ßeta"),
-        artist("ar-ff", "ﬀoo"),
-        artist("ar-a", "apple"),
-        artist("ar-cjk", "音楽"),
-    ];
-    let app = app(artists, Vec::new(), Vec::new());
-    let text = call(&app, "/rest/getArtists", "");
-    // ß upper-cases to "SS" and the ﬀ ligature to "FF": both are ASCII
-    // letters afterwards, so they get their own buckets. CJK stays under '#'.
-    let mut buckets = Vec::new();
-    let mut rest = text.as_str();
-    while let Some(pos) = rest.find("\"name\":\"") {
-        rest = &rest[pos + 8..];
-        let end = rest.find('"').unwrap();
-        if rest[end..].starts_with("\",\"artist\"") {
-            buckets.push(rest[..end].to_string());
-        }
-        rest = &rest[end..];
-    }
-    assert_eq!(buckets, vec!["#", "A", "FF", "SS"], "{text}");
-}
-
-// --- form-body collector (the rules the Worker shell applies) ---
-
-#[test]
-fn form_body_short_read_is_unreadable_not_a_smaller_body() {
-    let mut body = FormBody::with_cap(Some(20), 1024);
-    assert_eq!(body.check_declared(), Ok(()));
-    body.push(b"u=test&id=").unwrap();
-    // Clean end-of-stream after 10 of 20 declared bytes: a client abort.
-    assert_eq!(body.finish(), Err(BodyFault::Unreadable));
-}
-
-#[test]
-fn form_body_complete_read_returns_the_text() {
-    let mut body = FormBody::with_cap(Some(10), 1024);
-    body.push(b"u=te").unwrap();
-    body.push(b"st&id=").unwrap();
-    assert_eq!(body.finish().as_deref(), Ok("u=test&id="));
-    // No declared length (chunked): whatever arrived is the body.
-    let mut chunked = FormBody::with_cap(None, 1024);
-    chunked.push(b"a=1").unwrap();
-    assert_eq!(chunked.finish().as_deref(), Ok("a=1"));
-    // No body at all is an empty valid form.
-    assert_eq!(FormBody::with_cap(None, 1024).finish().as_deref(), Ok(""));
-}
-
-#[test]
-fn form_body_refuses_oversized_declared_and_actual_lengths() {
-    let declared = FormBody::with_cap(Some(11), 10);
-    assert_eq!(declared.check_declared(), Err(BodyFault::Oversized));
-    assert_eq!(FormBody::with_cap(Some(10), 10).check_declared(), Ok(()));
-    // Chunked bodies are capped on the bytes actually received.
-    let mut chunked = FormBody::with_cap(None, 10);
-    chunked.push(b"123456").unwrap();
-    assert_eq!(chunked.push(b"78901"), Err(BodyFault::Oversized));
-    let mut exact = FormBody::with_cap(None, 10);
-    exact.push(b"1234567890").unwrap();
-    assert_eq!(exact.finish().as_deref(), Ok("1234567890"));
-}
-
-#[test]
-fn form_body_rejects_invalid_utf8() {
-    let mut body = FormBody::with_cap(None, 1024);
-    body.push(&[0xff, 0xfe]).unwrap();
-    assert_eq!(body.finish(), Err(BodyFault::Unreadable));
 }

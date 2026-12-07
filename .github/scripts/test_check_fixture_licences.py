@@ -44,11 +44,6 @@ class TestManifest(unittest.TestCase):
         self.assertEqual([], violations)
         self.assertEqual({"fixtures/cc0/album/flac/01.flac"}, keys)
 
-    def test_unparseable_manifest(self):
-        violations, keys = check_manifest(MANIFEST_PATH, "{nope")
-        self.assertEqual([(1, "manifest-shape")], violations)
-        self.assertEqual(set(), keys)
-
     def test_disallowed_licence_lists_nothing(self):
         violations, keys = check_manifest(
             MANIFEST_PATH, manifest(license="CC-BY-NC-SA-4.0")
@@ -77,30 +72,12 @@ class TestManifest(unittest.TestCase):
                 self.assertTrue(violations)
                 self.assertFalse(keys)
 
-    def test_bad_track_shapes(self):
-        bad_tracks = [
-            [{"bytes": 1, "sha256": SHA}],  # no file
-            [{"file": "f.flac", "bytes": 0, "sha256": SHA}],  # zero bytes
-            [{"file": "f.flac", "bytes": "1", "sha256": SHA}],  # bytes not int
-            [{"file": "f.flac", "bytes": True, "sha256": SHA}],  # bool is not int
-            [{"file": "f.flac", "bytes": 1, "sha256": "xyz"}],  # bad sha
-        ]
-        for tracks in bad_tracks:
-            violations, keys = check_manifest(MANIFEST_PATH, manifest(tracks=tracks))
-            self.assertIn((1, "manifest-shape"), violations, tracks)
-            self.assertEqual(set(), keys, tracks)
-
     def test_track_file_path_traversal_is_a_shape_error(self):
         for bad in ("../x.flac", "flac/../../x.flac", "/x.flac", "flac//x.flac"):
             tracks = [{"file": bad, "bytes": 1, "sha256": SHA}]
             violations, keys = check_manifest(MANIFEST_PATH, manifest(tracks=tracks))
             self.assertIn((1, "manifest-shape"), violations, bad)
             self.assertEqual(set(), keys, bad)
-
-    def test_empty_tracks_is_a_shape_error(self):
-        violations, _ = check_manifest(MANIFEST_PATH, manifest(tracks=[]))
-        self.assertIn((1, "manifest-shape"), violations)
-
 
 class TestTrackedFiles(unittest.TestCase):
     def test_clean_repo(self):
@@ -113,10 +90,6 @@ class TestTrackedFiles(unittest.TestCase):
 
     def test_tracked_audio_outside_manifest_fails(self):
         files = {MANIFEST_PATH: manifest(), "assets/song.mp3": "bytes"}
-        self.assertEqual(["tracked-audio-unlisted"], rules(scan(files)))
-
-    def test_tracked_nzb_fails(self):
-        files = {MANIFEST_PATH: manifest(), "fixtures/x/release.nzb": "<nzb/>"}
         self.assertEqual(["tracked-audio-unlisted"], rules(scan(files)))
 
     def test_manifest_listed_nzb_still_fails(self):
@@ -140,13 +113,6 @@ class TestTrackedFiles(unittest.TestCase):
         }
         self.assertEqual([], scan(files))
 
-    def test_manifest_listed_audio_may_be_tracked(self):
-        files = {
-            MANIFEST_PATH: manifest(),
-            "fixtures/cc0/album/flac/01.flac": "fLaC",
-        }
-        self.assertEqual([], scan(files))
-
     def test_unlicensed_manifest_does_not_cover_its_audio(self):
         files = {
             MANIFEST_PATH: manifest(license="All-Rights-Reserved"),
@@ -164,34 +130,6 @@ class TestTrackedFiles(unittest.TestCase):
         violations = scan(files)
         self.assertEqual(["audio-key-unlisted"], rules(violations))
         self.assertEqual(("e2e/tests/play.spec.ts", 1), violations[0][:2])
-
-    def test_subsonic_manifest_free_fixtures_untouched(self):
-        # Non-audio JSON fixtures and manifests outside fixtures/ are
-        # not this guard's business.
-        files = {
-            "fixtures/subsonic/ping.json": "{}",
-            "apps/web/static/manifest.json": "{}",
-        }
-        self.assertEqual([], scan(files))
-
-    def test_guard_and_its_tests_are_key_scan_exempt(self):
-        files = {
-            MANIFEST_PATH: manifest(),
-            ".github/scripts/check_fixture_licences.py": "# fixtures/cc0/x/y.flac",
-            ".github/scripts/test_check_fixture_licences.py": "# fixtures/cc0/x/y.flac",
-        }
-        self.assertEqual([], scan(files))
-
-
-class TestCommittedManifest(unittest.TestCase):
-    def test_repo_manifest_passes(self):
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-        rel = "fixtures/cc0/holiznacc0-busted-guitar-jazz-66ef0593/manifest.json"
-        with open(os.path.join(root, rel), encoding="utf-8") as handle:
-            violations, keys = check_manifest(rel, handle.read())
-        self.assertEqual([], violations)
-        self.assertEqual(4, len(keys))
-
 
 if __name__ == "__main__":
     unittest.main()

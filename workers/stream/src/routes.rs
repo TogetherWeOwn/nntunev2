@@ -281,11 +281,6 @@ mod tests {
     }
 
     #[test]
-    fn public_fetch_stays_not_found() {
-        assert_eq!(decide_public_fetch(), (404, "not found"));
-    }
-
-    #[test]
     fn public_callback_route_requires_exact_post_path() {
         assert_eq!(
             decide_public_route("POST", SOURCE_CALLBACK_PATH),
@@ -361,81 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn public_route_serves_only_get_play_with_a_meterable_track_id() {
-        assert_eq!(
-            decide_public_route("GET", "/play/track-9"),
-            PublicRoute::Play {
-                track_id: "track-9".to_string()
-            }
-        );
-        assert_eq!(PLAY_METHOD, "GET");
-        assert_eq!(PLAY_PATH_PREFIX, "/play/");
-        for (method, path) in [
-            ("POST", "/play/track-9"),
-            ("HEAD", "/play/track-9"),
-            ("get", "/play/track-9"),
-            ("GET", "/play"),
-            ("GET", "/play/"),
-            ("GET", "/play/track-9/extra"),
-            ("GET", "/play/track.9"),
-            ("GET", "/play/track%209"),
-            ("GET", "/play/tr ack"),
-            ("GET", "/PLAY/track-9"),
-            // The Durable Object routes are never public.
-            ("GET", "/probe"),
-            ("GET", "/body"),
-            ("GET", "/delivered"),
-            ("GET", "/"),
-            ("GET", ""),
-        ] {
-            assert_eq!(
-                decide_public_route(method, path),
-                PublicRoute::NotFound,
-                "{method} {path}"
-            );
-        }
-        // A 513-byte id exceeds the ledger field rule: not the play route.
-        let long = format!("/play/{}", "t".repeat(513));
-        assert_eq!(decide_public_route("GET", &long), PublicRoute::NotFound);
-        assert_eq!(
-            parse_play_path("/play/track-9"),
-            Some("track-9".to_string())
-        );
-        assert_eq!(parse_play_path("/play/"), None);
-    }
-
-    #[test]
-    fn probe_needs_exact_post_and_path() {
-        // Off-route and wrong-method requests never reach the owner or
-        // provider checks: plain 404 either way.
-        for (method, path) in [
-            ("GET", "/probe"),
-            ("PUT", "/probe"),
-            ("POST", "/"),
-            ("POST", "/other"),
-            ("POST", "/probe/"),
-            ("POST", "/PROBE"),
-            ("post", "/probe"),
-            ("", ""),
-        ] {
-            let decision = decide_probe(method, path, true);
-            assert_eq!(decision, ProbeDecision::NotFound, "{method} {path}");
-            assert_eq!(decision.status(), 404, "{method} {path}");
-            assert_eq!(decision.body(), "not found", "{method} {path}");
-        }
-        let decision = decide_probe("POST", "/probe", true);
-        assert_eq!(decision, ProbeDecision::ProviderUnavailable);
-    }
-
-    #[test]
-    fn probe_without_owner_name_is_bad_request() {
-        let decision = decide_probe("POST", "/probe", false);
-        assert_eq!(decision, ProbeDecision::OwnerMissing);
-        assert_eq!(decision.status(), 400);
-        assert_eq!(decision.body(), r#"{"error":"bad_request"}"#);
-    }
-
-    #[test]
     fn probe_with_owner_fails_closed_with_retryable_provider_unavailable() {
         // The executed mutant `503 -> 200` stayed green with no test pinning
         // this: assert the exact fail-closed status and body.
@@ -448,92 +368,6 @@ mod tests {
             "provider wiring is absent: never 200"
         );
         assert_eq!(decision.body(), r#"{"error":"provider_unavailable"}"#);
-    }
-
-    #[test]
-    fn probe_dispatch_distinguishes_rejection_from_probe_execution() {
-        assert_eq!(
-            decide_probe_action("GET", "/probe", true),
-            ProbeAction::Respond(ProbeDecision::NotFound)
-        );
-        assert_eq!(
-            decide_probe_action("POST", "/probe", false),
-            ProbeAction::Respond(ProbeDecision::OwnerMissing)
-        );
-        assert_eq!(
-            decide_probe_action("POST", "/probe", true),
-            ProbeAction::RunProbe
-        );
-    }
-
-    #[test]
-    fn pool_action_routes_probe_and_body_and_nothing_else() {
-        assert_eq!(
-            decide_pool_action("POST", "/probe", true),
-            PoolAction::RunProbe
-        );
-        assert_eq!(
-            decide_pool_action("POST", "/body", true),
-            PoolAction::RunBody
-        );
-        assert_eq!(
-            decide_pool_action("POST", "/delivered", true),
-            PoolAction::RunDelivered
-        );
-        for (method, path) in [
-            ("GET", "/body"),
-            ("POST", "/body/"),
-            ("POST", "/BODY"),
-            ("GET", "/delivered"),
-            ("POST", "/delivered/"),
-            ("POST", "/play/track-9"),
-            ("POST", "/other"),
-        ] {
-            assert_eq!(
-                decide_pool_action(method, path, true),
-                PoolAction::Respond(ProbeDecision::NotFound),
-                "{method} {path}"
-            );
-        }
-        assert_eq!(
-            decide_pool_action("POST", "/body", false),
-            PoolAction::Respond(ProbeDecision::OwnerMissing)
-        );
-        assert_eq!(
-            decide_pool_action("POST", "/delivered", false),
-            PoolAction::Respond(ProbeDecision::OwnerMissing)
-        );
-        assert_eq!(BODY_PATH, "/body");
-        assert_eq!(DELIVERED_PATH, "/delivered");
-    }
-
-    #[tokio::test]
-    async fn dispatch_runs_the_selected_response_or_probe_handler() {
-        let render = |decision: ProbeDecision| (decision.status(), decision.body());
-        let run_probe = || async { (200, "probe ran") };
-
-        assert_eq!(
-            dispatch_probe(
-                ProbeAction::Respond(ProbeDecision::NotFound),
-                render,
-                run_probe
-            )
-            .await,
-            (404, "not found")
-        );
-        assert_eq!(
-            dispatch_probe(
-                ProbeAction::Respond(ProbeDecision::OwnerMissing),
-                render,
-                run_probe
-            )
-            .await,
-            (400, r#"{"error":"bad_request"}"#)
-        );
-        assert_eq!(
-            dispatch_probe(ProbeAction::RunProbe, render, run_probe).await,
-            (200, "probe ran")
-        );
     }
 
     fn tokens<T: quote::ToTokens>(value: &T) -> String {

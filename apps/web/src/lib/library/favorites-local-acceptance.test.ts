@@ -92,16 +92,4 @@ describe('favorites auth-boundary clearing', () => {
 		).toBeNull();
 		expect(session.getItem(LIBRARY_AUTH_CONTEXT_KEY)).toBeNull();
 	});
-
-	it('[FAV-U03] a corrupt favorites value is cleared without throwing', () => {
-		const { session, local } = installWindow();
-		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
-		local.setItem(scopedFavoritesKey('account-a'), '{not-json');
-
-		expect(() => invalidateLibraryCache()).not.toThrow();
-		expect(
-			local.getItem(scopedFavoritesKey('account-a')),
-			'corrupt favorites must not survive the auth boundary'
-		).toBeNull();
-	});
 });

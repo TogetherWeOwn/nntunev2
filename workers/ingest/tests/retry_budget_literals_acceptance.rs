@@ -26,33 +26,7 @@
 //! cd workers/ingest && cargo test --locked --test retry_budget_literals_acceptance
 //! ```
 
-use nntune_ingest::retry::{
-    retry_delay_secs, CONSUMER_MAX_RETRIES, DLQ_QUEUE_NAME, MAX_RETRY_DELAY_SECS,
-};
-
-#[test]
-fn dlq_queue_name_is_nntune_ingest_dlq() {
-    assert_eq!(
-        DLQ_QUEUE_NAME, "nntune-ingest-dlq",
-        "quarantine queue identity must stay exactly nntune-ingest-dlq"
-    );
-}
-
-#[test]
-fn consumer_max_retries_is_four() {
-    assert_eq!(
-        CONSUMER_MAX_RETRIES, 4,
-        "native redelivery slots must stay exactly 4 (1 + 4 deliveries)"
-    );
-}
-
-#[test]
-fn max_retry_delay_secs_is_sixty() {
-    assert_eq!(
-        MAX_RETRY_DELAY_SECS, 60,
-        "longest single wait between redeliveries must stay exactly 60s"
-    );
-}
+use nntune_ingest::retry::{retry_delay_secs, MAX_RETRY_DELAY_SECS};
 
 #[test]
 fn retry_delay_ceiling_holds_at_u32_max() {

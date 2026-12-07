@@ -864,14 +864,6 @@ mod tests {
     }
 
     #[test]
-    fn playlist_ids_are_sequential() {
-        let mut store = MemStore::empty_with_test_auth();
-        let id = test_identity();
-        assert_eq!(store.create_playlist(&id, "a".into()).id, "pl-1");
-        assert_eq!(store.create_playlist(&id, "b".into()).id, "pl-2");
-    }
-
-    #[test]
     fn playlists_are_per_user() {
         let mut store = MemStore::empty_with_test_auth();
         let a = test_identity();

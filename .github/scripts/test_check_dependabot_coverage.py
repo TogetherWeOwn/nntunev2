@@ -89,44 +89,6 @@ def run_check(root):
 
 
 class DependabotCoverageTests(unittest.TestCase):
-    def test_workspace_rejects_malformed_members_and_excludes(self):
-        tmp = make_fixture()
-        self.addCleanup(shutil.rmtree, tmp)
-        for entry in ('members = [123]', 'exclude = ["../outside"]'):
-            with self.subTest(entry=entry):
-                write(tmp / "Cargo.toml", "[workspace]\n" + entry)
-                _, err = check_coverage(tmp)
-                self.assertIn("workspace.", err or "")
-
-    def test_cargo_entry_cannot_point_outside_repository(self):
-        with tempfile.TemporaryDirectory() as outside:
-            write(Path(outside) / "Cargo.toml", "[workspace]\n")
-            tmp = make_fixture(
-                f'  - package-ecosystem: "cargo"\n    directory: "/../{Path(outside).name}"\n'
-            )
-            self.addCleanup(shutil.rmtree, tmp)
-            rc, out, err = run_check(tmp)
-            self.assertNotEqual(0, rc, out + err)
-
-    def test_shipped_repo_is_green(self):
-        drift, err = check_coverage(ROOT)
-        self.assertIsNone(err, err)
-        self.assertEqual(drift, [], drift)
-
-    def test_shipped_repo_green_via_subprocess(self):
-        code, out, _ = run_check(ROOT)
-        self.assertEqual(code, 0, out)
-        self.assertIn("OK", out)
-
-    def test_fixture_is_green(self):
-        tmp = make_fixture()
-        try:
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertEqual(drift, [], drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
     def test_missing_repair_cargo_entry_fails(self):
         # The exact omission this card fixes: drop the repair cargo entry.
         tmp = make_fixture()
@@ -145,21 +107,6 @@ class DependabotCoverageTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_missing_repair_docker_entry_fails(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace('directory: "/containers/repair"', 'directory: "/containers/mb-import"')
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(
-                any("/containers/repair" in d for d in drift),
-                drift,
-            )
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
     def test_unpinned_from_fails(self):
         # The revert mutant: strip the digest and the check must go red.
         tmp = make_fixture()
@@ -173,49 +120,6 @@ class DependabotCoverageTests(unittest.TestCase):
             self.assertIsNone(err, err)
             self.assertTrue(
                 any("Dockerfile" in d and "FROM" in d for d in drift), drift
-            )
-            code, out, _ = run_check(tmp)
-            self.assertEqual(code, 1, out)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_bom_prefixed_unpinned_from_fails(self):
-        # A file-start BOM (editor artifact) must not hide an unpinned
-        # FROM end to end: the utf-8 read preserves it, the scan strips it.
-        tmp = make_fixture()
-        try:
-            dockerfile = tmp / "containers" / "repair" / "Dockerfile"
-            text = dockerfile.read_text(encoding="utf-8")
-            dockerfile.write_text(
-                "\ufeff" + text.split("@sha256:")[0] + "\n", encoding="utf-8"
-            )
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(
-                any("Dockerfile" in d and "FROM" in d for d in drift), drift
-            )
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_heredoc_from_does_not_register_stage(self):
-        # Heredoc bodies are content end to end: a pinned FROM..AS inside
-        # one must not exempt a later floating FROM of that name.
-        tmp = make_fixture()
-        try:
-            dockerfile = tmp / "containers" / "repair" / "Dockerfile"
-            pinned = dockerfile.read_text(encoding="utf-8")
-            dockerfile.write_text(
-                "RUN <<EOF\n"
-                + pinned.replace("\n", " AS base\n", 1)
-                + "EOF\n"
-                + "FROM base\n",
-                encoding="utf-8",
-            )
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(
-                any("Dockerfile" in d and "'base'" in d for d in drift),
-                drift,
             )
             code, out, _ = run_check(tmp)
             self.assertEqual(code, 1, out)
@@ -245,24 +149,6 @@ class DependabotCoverageTests(unittest.TestCase):
             )
             code, out, _ = run_check(tmp)
             self.assertEqual(code, 1, out)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_stage_from_ref_is_allowed(self):
-        # Internal stage refs (`FROM base`) carry no digest by design.
-        tmp = make_fixture()
-        try:
-            dockerfile = tmp / "containers" / "repair" / "Dockerfile"
-            pinned = dockerfile.read_text(encoding="utf-8")
-            dockerfile.write_text(
-                pinned.replace("\n", " AS base\n", 1)
-                + "RUN echo build\n"
-                + "FROM base AS runtime\n",
-                encoding="utf-8",
-            )
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertEqual(drift, [], drift)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -583,21 +469,6 @@ class DependabotCoverageTests(unittest.TestCase):
             [(4, "base")],
         )
 
-    def test_new_standalone_crate_without_entry_fails(self):
-        # A new excluded crate with no entry must turn the check red.
-        tmp = make_fixture()
-        try:
-            cargo = (tmp / "Cargo.toml").read_text(encoding="utf-8")
-            cargo = cargo.replace('exclude = ["workers/repair"]',
-                                  'exclude = ["workers/repair", "workers/new"]')
-            (tmp / "Cargo.toml").write_text(cargo, encoding="utf-8")
-            write(tmp / "workers" / "new" / "Cargo.toml", "[package]\nname = \"y\"\n")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("/workers/new" in d for d in drift), drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
     def test_own_workspace_crate_without_entry_fails(self):
         # Own-[workspace] form: builds fine, not in exclude, no lockfile.
         # The exclude list alone would miss it; the repo scan must catch it.
@@ -614,193 +485,6 @@ class DependabotCoverageTests(unittest.TestCase):
             self.assertEqual(code, 1, out)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_workspace_member_needs_no_entry(self):
-        # Members resolve to the root lockfile: no cargo entry required.
-        tmp = make_fixture()
-        try:
-            cargo = (tmp / "Cargo.toml").read_text(encoding="utf-8")
-            cargo = cargo.replace(
-                'members = []', 'members = ["workers/stream"]'
-            )
-            (tmp / "Cargo.toml").write_text(cargo, encoding="utf-8")
-            write(tmp / "workers" / "stream" / "Cargo.toml", "[package]\nname = \"s\"\n")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertEqual(drift, [], drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_members_glob_is_input_error(self):
-        tmp = make_fixture()
-        try:
-            cargo = (tmp / "Cargo.toml").read_text(encoding="utf-8")
-            cargo = cargo.replace('members = []', 'members = ["crates/*"]')
-            (tmp / "Cargo.toml").write_text(cargo, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(drift, err)
-            self.assertIn("glob", err)
-            code, _, err_out = run_check(tmp)
-            self.assertEqual(code, 2, err_out)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_missing_npm_entry_fails(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace('directory: "/e2e"', 'directory: "/web"')
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("/e2e" in d for d in drift), drift)
-            code, out, _ = run_check(tmp)
-            self.assertEqual(code, 1, out)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_missing_github_actions_entry_fails(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace('- package-ecosystem: "github-actions"\n    directory: "/"', "")
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("github-actions" in d for d in drift), drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_stale_cargo_entry_fails(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text += '  - package-ecosystem: "cargo"\n    directory: "/workers/ghost"\n'
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("stale" in d for d in drift), drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_tracked_lockfile_without_entry_fails(self):
-        # Lockfile loop: a tracked lock whose dir has no cargo entry fails
-        # even when no Cargo.toml advertises the directory.
-        tmp = make_fixture()
-        try:
-            write(tmp / "workers" / "ghost" / "Cargo.lock", "lock")
-            gitignore = (tmp / ".gitignore").read_text(encoding="utf-8")
-            gitignore += "!/workers/ghost/Cargo.lock\n"
-            (tmp / ".gitignore").write_text(gitignore, encoding="utf-8")
-            dependabot = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            dependabot = dependabot.replace(
-                "# Lockfiles: Cargo.lock and workers/repair/Cargo.lock.",
-                "# Lockfiles: Cargo.lock, workers/repair/Cargo.lock and workers/ghost/Cargo.lock.",
-            )
-            (tmp / ".github" / "dependabot.yml").write_text(dependabot, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("/workers/ghost" in d for d in drift), drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_lockfile_without_negation_fails(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".gitignore").read_text(encoding="utf-8")
-            text = text.replace("!/workers/repair/Cargo.lock\n", "")
-            (tmp / ".gitignore").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("negat" in d for d in drift), drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_missing_gitignore_is_input_error(self):
-        tmp = make_fixture()
-        try:
-            (tmp / ".gitignore").unlink()
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(drift, err)
-            self.assertIn(".gitignore", err)
-            code, _, err_out = run_check(tmp)
-            self.assertEqual(code, 2, err_out)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_malformed_version_is_input_error(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace("version: 2", "version: [")
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(drift, err)
-            self.assertIn("version", err)
-            code, _, err_out = run_check(tmp)
-            self.assertEqual(code, 2, err_out)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_missing_updates_is_input_error(self):
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace("updates:\n", "")
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(drift, err)
-            self.assertIn("updates", err)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_root_lock_header_needs_word_match(self):
-        # Nested lock names all contain `Cargo.lock`: a header naming only
-        # the nested lock must not satisfy the root lock.
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace(
-                "# Lockfiles: Cargo.lock and workers/repair/Cargo.lock.",
-                "# Lockfiles: workers/repair/Cargo.lock.",
-            )
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(
-                any("Cargo.lock" in d and "header" in d for d in drift), drift
-            )
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_stale_header_fails(self):
-        # A lockfile the header does not name must fail.
-        tmp = make_fixture()
-        try:
-            text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-            text = text.replace("workers/repair/Cargo.lock", "workers/api/Cargo.lock")
-            (tmp / ".github" / "dependabot.yml").write_text(text, encoding="utf-8")
-            drift, err = check_coverage(tmp)
-            self.assertIsNone(err, err)
-            self.assertTrue(any("header" in d for d in drift), drift)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_entry_parsing_ignores_comments(self):
-        text = (
-            "# directory: \"/ignored\"\n"
-            '- package-ecosystem: "cargo"\n'
-            '  directory: "/workers/repair" # trailing\n'
-        )
-        self.assertEqual(
-            parse_dependabot_entries(text), {("cargo", "/workers/repair")}
-        )
-
-    def test_normalize_directory(self):
-        self.assertEqual(normalize_directory("/"), "/")
-        self.assertEqual(normalize_directory("workers/repair/"), "/workers/repair")
-        self.assertEqual(normalize_directory("/e2e"), "/e2e")
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

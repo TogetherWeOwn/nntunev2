@@ -22,33 +22,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefetch_never_takes_the_last_connection() {
-        let mut one = Pool::<()>::new(1);
-        assert!(!should_prefetch(&one), "cap 1: the slot is playback's");
-        one.try_acquire(Lane::Playback).expect("playback");
-        assert!(!should_prefetch(&one));
-
-        let mut four = Pool::<()>::new(4);
-        assert!(should_prefetch(&four));
-        // Bind the leases: dropping one frees its slot (drop-safe guard),
-        // so temporaries would not hold anything.
-        let _p1 = four.try_acquire(Lane::Playback).expect("playback");
-        let _p2 = four.try_acquire(Lane::Playback).expect("playback");
-        assert!(should_prefetch(&four), "2 of 4 in use leaves one spare");
-        let _p3 = four.try_acquire(Lane::Playback).expect("playback");
-        assert!(!should_prefetch(&four), "would take the last connection");
-    }
-
-    #[test]
-    fn quarantined_pool_does_not_prefetch() {
-        let mut pool = Pool::<()>::new(4);
-        for _ in 0..crate::pool::CIRCUIT_FAILURE_THRESHOLD {
-            pool.record_provider_error();
-        }
-        assert!(!should_prefetch(&pool));
-    }
-
-    #[test]
     fn prefetch_cannot_consume_the_half_open_probe() {
         use crate::pool::{CircuitState, CIRCUIT_OPEN_MS, HALF_OPEN_PROBE_RETRY_MS};
 

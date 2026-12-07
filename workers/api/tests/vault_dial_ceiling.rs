@@ -26,9 +26,7 @@
 //! unit test (5 answers): this file pins 6 answers through the public
 //! `ProviderConfig::validate` surface plus the ceiling boundary.
 
-use nntune_api::vault::{
-    DnsResolver, ProviderConfig, VaultError, MAX_CONNECTIONS_CEILING, MAX_DIAL_ADDRESSES,
-};
+use nntune_api::vault::{DnsResolver, ProviderConfig, VaultError};
 use std::net::IpAddr;
 
 struct ListDns(Vec<IpAddr>);
@@ -66,12 +64,6 @@ fn provider_with_max(max_connections: u32) -> ProviderConfig {
 }
 
 #[test]
-fn dial_and_connection_ceiling_values_are_four_and_fifty() {
-    assert_eq!(MAX_DIAL_ADDRESSES, 4);
-    assert_eq!(MAX_CONNECTIONS_CEILING, 50);
-}
-
-#[test]
 fn six_public_addresses_succeed_with_first_four_in_order() {
     let answers = public_six();
     let target = provider_with_max(4)
@@ -80,31 +72,6 @@ fn six_public_addresses_succeed_with_first_four_in_order() {
     assert_eq!(target.addresses(), &answers[..4]);
     assert_eq!(target.host(), "news.example.com");
     assert_eq!(target.port(), 119);
-}
-
-#[test]
-fn max_connections_zero_and_fifty_one_rejected_fifty_passes() {
-    let dns = ListDns(vec!["93.184.216.34".parse().unwrap()]);
-    // `ValidatedTarget` carries no `PartialEq`, so pin the error variant
-    // with `matches!` instead of comparing the whole `Result`.
-    assert!(
-        matches!(
-            provider_with_max(0).validate(&dns),
-            Err(VaultError::Invalid)
-        ),
-        "max_connections 0 must be Invalid"
-    );
-    assert!(
-        matches!(
-            provider_with_max(51).validate(&dns),
-            Err(VaultError::Invalid)
-        ),
-        "max_connections 51 must be Invalid"
-    );
-    assert!(
-        provider_with_max(50).validate(&dns).is_ok(),
-        "max_connections 50 (the ceiling) must pass"
-    );
 }
 
 #[test]

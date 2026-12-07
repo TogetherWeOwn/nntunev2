@@ -159,6 +159,8 @@ class ProductionLaunchConfig(unittest.TestCase):
 
     def test_api_starts_unrouted_and_disarmed(self):
         config = launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,))
+        self.assertEqual(config["compatibility_flags"],
+                         ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"])
         self.assertEqual(config["name"], "nntune-api")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
@@ -295,20 +297,26 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertNotIn("ART_ENABLED", config["vars"])
         self.assertTrue({"hyperdrive", "kv_namespaces", "r2_buckets", "routes"}.isdisjoint(config))
 
-    def test_kofra_connection_is_path_style_and_independent_of_playback(self):
-        for region in ("auto", "us-east-1"):
-            env = KOFRA | {"KOFRA_S3_REGION": region}
-            with self.subTest(region=region):
-                self.assertEqual(launch.kofra_storage(env), {
-                    "endpoint": "https://s3.kofra.app", "region": region,
-                    "bucket": "nntune-prod", "force_path_style": True,
-                })
-        env = BASE | KOFRA
-        api = launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
-        self.assertNotIn("services", api)
-        self.assertEqual(api["vars"]["PRIVATE_PLAYBACK_ENABLED"], "false")
-        self.assertEqual(launch.stream_config(env)["vars"],
-                         {"ENVIRONMENT": "production", "BUILD_SHA": "c" * 40, "PRIVATE_PLAYBACK_ENABLED": "false"})
+    def test_api_artwork_is_independent_of_the_mirror_and_requires_a_verified_binding(self):
+        art = BASE | {"ART_PRODUCTION_ENABLED": "true"}
+        with self.assertRaisesRegex(ValueError, "verified MusicBrainz mirror"):
+            launch.api_config(art, verified_hyperdrive_ids=(APP_DB,))
+        env = art | {"PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
+        config = launch.api_config(env, verified_hyperdrive_ids=(APP_DB, MB_DB))
+        self.assertEqual(config["services"], [{"binding": "ART_MB", "service": "nntune-mb-production"}])
+        self.assertEqual(config["vars"]["ART_PUBLIC_ORIGIN"], "https://art.nntune.com")
+        self.assertNotIn("routes", config)
+        fallback = launch.api_config(env | {"PRODUCTION_ART_PUBLIC_ORIGIN": "https://stream.nntune.com"},
+                                    verified_hyperdrive_ids=(APP_DB, MB_DB))
+        self.assertEqual(fallback["vars"]["ART_PUBLIC_ORIGIN"], "https://stream.nntune.com")
+        with self.assertRaisesRegex(ValueError, "Invalid production artwork origin"):
+            launch.api_config(env | {"PRODUCTION_ART_PUBLIC_ORIGIN": "https://nntune.com"},
+                              verified_hyperdrive_ids=(APP_DB, MB_DB))
+        dormant = launch.api_config(env | {"ART_PRODUCTION_ENABLED": "false"},
+                                   verified_hyperdrive_ids=(APP_DB, MB_DB))
+        self.assertEqual(dormant["hyperdrive"], config["hyperdrive"])
+        self.assertNotIn("services", dormant)
+        self.assertNotIn("ART_ENABLED", dormant["vars"])
 
     def test_first_byte_selector_renders_only_for_armed_stream(self):
         flag = "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE"

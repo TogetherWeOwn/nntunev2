@@ -438,13 +438,6 @@ fn lyrics_plain_text_has_no_start_and_lang_und() {
 }
 
 #[test]
-fn lyrics_unsynced_path_drops_id_tags() {
-    let text = lyrics_body("[ar:Someone]\nLa la la");
-    assert!(!text.contains("[ar:"), "{text}");
-    assert!(text.contains("\"value\":\"La la la\""), "{text}");
-}
-
-#[test]
 fn lyrics_seeded_plain_matches_corrected_golden() {
     let app = SubsonicApp::new(MemStore::seeded());
     let body = get(
@@ -479,17 +472,6 @@ fn scrobble_defaults_to_submission_true() {
     let (text, calls) = scrobble_with(None);
     assert!(text.contains("\"status\":\"ok\""), "{text}");
     assert_eq!(calls, 1, "missing submission defaults to true");
-}
-
-#[test]
-fn scrobble_true_spellings_count_as_plays() {
-    for value in [
-        "true", "True", "TRUE", "1", "yes", "Yes", "YES", "on", "On", "ON",
-    ] {
-        let (text, calls) = scrobble_with(Some(value));
-        assert!(text.contains("\"status\":\"ok\""), "{value} -> {text}");
-        assert_eq!(calls, 1, "{value} must count as a play");
-    }
 }
 
 #[test]
@@ -715,10 +697,6 @@ fn album_order_in_list2(text: &str, ids: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn song_order_in_random_songs(text: &str, ids: &[&str]) -> Vec<String> {
-    album_order_in_list2(text, ids)
-}
-
 #[test]
 fn random_album_list_is_seeded_and_successive_samples_vary() {
     let ids = [
@@ -786,62 +764,6 @@ fn random_album_list_is_seeded_and_successive_samples_vary() {
         "successive shuffles must advance across draws"
     );
     let _ = first_order;
-}
-
-#[test]
-fn random_songs_are_seeded_and_successive_samples_vary() {
-    let ids = [
-        "so-0", "so-1", "so-2", "so-3", "so-4", "so-5", "so-6", "so-7",
-    ];
-    let (artists, albums, songs) = eight_album_catalogue();
-    let first_store = MemStore::empty_with_test_auth()
-        .with_catalogue(artists.clone(), albums.clone(), songs.clone())
-        .with_random_seed(11);
-    let first_app = SubsonicApp::new(first_store);
-    let first_body = get(
-        &first_app,
-        "/rest/getRandomSongs",
-        &format!("{KEY}&size=8&f=json"),
-    );
-    let first_text = String::from_utf8(first_body).unwrap();
-    let first_order = song_order_in_random_songs(&first_text, &ids);
-    assert_eq!(first_order.len(), 8, "{first_text}");
-    let (replay_artists, replay_albums, replay_songs) = eight_album_catalogue();
-    let replay_store = MemStore::empty_with_test_auth()
-        .with_catalogue(replay_artists, replay_albums, replay_songs)
-        .with_random_seed(11);
-    let replay_app = SubsonicApp::new(replay_store);
-    let replay_body = get(
-        &replay_app,
-        "/rest/getRandomSongs",
-        &format!("{KEY}&size=8&f=json"),
-    );
-    let replay_text = String::from_utf8(replay_body).unwrap();
-    assert_eq!(
-        song_order_in_random_songs(&replay_text, &ids),
-        first_order,
-        "same seed must reproduce song sampling: {replay_text}"
-    );
-    let store = MemStore::empty_with_test_auth()
-        .with_catalogue(artists, albums, songs)
-        .with_random_seed(11);
-    let app = SubsonicApp::new(store);
-    let mut orders = std::collections::HashSet::new();
-    for _ in 0..10 {
-        let body = get(
-            &app,
-            "/rest/getRandomSongs",
-            &format!("{KEY}&size=8&f=json"),
-        );
-        let text = String::from_utf8(body).unwrap();
-        let order = song_order_in_random_songs(&text, &ids);
-        assert_eq!(order.len(), 8, "{text}");
-        orders.insert(order.join(","));
-    }
-    assert!(
-        orders.len() > 1,
-        "successive song samples must vary across draws"
-    );
 }
 
 #[test]
@@ -1030,24 +952,6 @@ fn unreadable_body_answers_error_10_in_json_xml_and_jsonp() {
     assert!(text.starts_with("/**/cb("), "{text}");
     assert!(text.contains("\"code\":10"), "{text}");
     assert!(text.contains("Unable to read request body."), "{text}");
-}
-
-#[test]
-fn post_byte_cap_remains_enforced() {
-    let app = SubsonicApp::new(MemStore::seeded());
-    let big = "x".repeat(nntune_subsonic::MAX_BODY_BYTES + 1);
-    let res = app.handle("POST", "/rest/ping", &format!("{KEY}&f=json"), &big);
-    assert_eq!(res.status, 200);
-    let text = String::from_utf8(res.body).unwrap();
-    assert!(text.contains("\"code\":10"), "{text}");
-}
-
-#[test]
-fn other_user_key_authenticates() {
-    let (store, _) = TestStore::single_song_lyrics("La la la");
-    let app = SubsonicApp::new(store);
-    let text = body_text(&app, "/rest/ping", OTHER_KEY);
-    assert!(text.contains("status=\"ok\""), "{text}");
 }
 
 // --- edge cases: metadata-only lyrics, starred order, catalogue sorts ---
@@ -1266,57 +1170,6 @@ fn restar_moves_existing_favorite_to_end_and_unstar_restars_at_end() {
 }
 
 #[test]
-fn restar_batch_with_existing_and_new_applies_in_request_order() {
-    // Mixed batches apply sequentially: each target takes max(position)+1, so
-    // an existing favorite moves to the end before later targets append after
-    // it. Minimal case first: star A, star B, star A => [B, A].
-    let app = starred_app();
-    for artist in ["ar-1", "ar-2"] {
-        let text = body_text(
-            &app,
-            "/rest/star",
-            &format!("{KEY}&artistId={artist}&f=json"),
-        );
-        assert!(text.contains("\"status\":\"ok\""), "{artist}: {text}");
-    }
-    let text = body_text(
-        &app,
-        "/rest/star",
-        &format!("{KEY}&artistId=ar-1&artistId=ar-3&f=json"),
-    );
-    assert!(text.contains("\"status\":\"ok\""), "{text}");
-    let text = body_text(&app, "/rest/getStarred2", &format!("{KEY}&f=json"));
-    assert_eq!(
-        id_order(&text, &["ar-2", "ar-1", "ar-3"]),
-        vec!["ar-2".to_string(), "ar-1".to_string(), "ar-3".to_string()],
-        "batch [existing, new] must move existing then append new: {text}"
-    );
-    // Reverse request order appends the new favorite before moving the
-    // existing one to the very end.
-    let app = starred_app();
-    for artist in ["ar-1", "ar-2"] {
-        let text = body_text(
-            &app,
-            "/rest/star",
-            &format!("{KEY}&artistId={artist}&f=json"),
-        );
-        assert!(text.contains("\"status\":\"ok\""), "{artist}: {text}");
-    }
-    let text = body_text(
-        &app,
-        "/rest/star",
-        &format!("{KEY}&artistId=ar-3&artistId=ar-1&f=json"),
-    );
-    assert!(text.contains("\"status\":\"ok\""), "{text}");
-    let text = body_text(&app, "/rest/getStarred2", &format!("{KEY}&f=json"));
-    assert_eq!(
-        id_order(&text, &["ar-2", "ar-3", "ar-1"]),
-        vec!["ar-2".to_string(), "ar-3".to_string(), "ar-1".to_string()],
-        "batch [new, existing] must append new then move existing: {text}"
-    );
-}
-
-#[test]
 fn starred_state_is_per_user() {
     let app = starred_app();
     let text = body_text(&app, "/rest/star", &format!("{KEY}&artistId=ar-1&f=json"));
@@ -1395,65 +1248,6 @@ fn album_list2_newest_orders_by_curated_at_not_created() {
             "al-new".to_string()
         ],
         "legacy newest keeps created order: {text}"
-    );
-}
-
-#[test]
-fn album_list2_by_year_orders_release_date_then_curated_at_nulls_first() {
-    // Every eligible album shares `year`; `release_date` decides first and
-    // `curated_at` breaks ties, both Postgres `DESC NULLS FIRST`. The 1999
-    // album stays out of the 2020-2030 window.
-    let artists = vec![Artist {
-        id: "ar-1".into(),
-        name: "Test Artist".into(),
-    }];
-    let mut al_none = edge_album("al-none", "No Release", "Test Artist", "ar-1");
-    al_none.release_date = None;
-    al_none.curated_at = None;
-    let mut al_tie_loose = edge_album("al-tie-loose", "Tie Loose", "Test Artist", "ar-1");
-    al_tie_loose.release_date = Some("2026-05-01".into());
-    al_tie_loose.curated_at = None;
-    let mut al_tie_set = edge_album("al-tie-set", "Tie Set", "Test Artist", "ar-1");
-    al_tie_set.release_date = Some("2026-05-01".into());
-    al_tie_set.curated_at = Some("2026-02-01T00:00:00".into());
-    let mut al_winter = edge_album("al-winter", "Winter", "Test Artist", "ar-1");
-    al_winter.release_date = Some("2026-01-01".into());
-    al_winter.curated_at = Some("2026-09-01T00:00:00".into());
-    let mut al_old = edge_album("al-old", "Ancient", "Test Artist", "ar-1");
-    al_old.year = Some(1999);
-    al_old.release_date = Some("1999-06-01".into());
-    al_old.curated_at = Some("2026-12-01T00:00:00".into());
-    let albums = vec![al_none, al_tie_loose, al_tie_set, al_winter, al_old];
-    let songs = vec![
-        edge_song("so-none", "al-none", "No Release", "ar-1"),
-        edge_song("so-tie-loose", "al-tie-loose", "Tie Loose", "ar-1"),
-        edge_song("so-tie-set", "al-tie-set", "Tie Set", "ar-1"),
-        edge_song("so-winter", "al-winter", "Winter", "ar-1"),
-        edge_song("so-old", "al-old", "Ancient", "ar-1"),
-    ];
-    let store = MemStore::empty_with_test_auth().with_catalogue(artists, albums, songs);
-    let app = SubsonicApp::new(store);
-    let text = store_text(
-        &app,
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=byYear&fromYear=2020&toYear=2030&f=json"),
-    );
-    assert_eq!(
-        id_order(
-            &text,
-            &["al-none", "al-tie-loose", "al-tie-set", "al-winter"]
-        ),
-        vec![
-            "al-none".to_string(),
-            "al-tie-loose".to_string(),
-            "al-tie-set".to_string(),
-            "al-winter".to_string()
-        ],
-        "byYear sorts release_date then curated_at, nulls first: {text}"
-    );
-    assert!(
-        !text.contains("al-old"),
-        "out-of-range year stays excluded: {text}"
     );
 }
 

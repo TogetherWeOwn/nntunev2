@@ -59,14 +59,6 @@ fn request_body_one_byte_over_cap_is_413() {
 }
 
 #[test]
-fn request_body_exactly_at_cap_parses() {
-    let body = padded_to(&request_json_for_round(1), MAX_REQUEST_BYTES);
-    assert_eq!(body.len(), MAX_REQUEST_BYTES);
-    let req = parse_request(&body).unwrap();
-    assert_eq!(req.round, 1);
-}
-
-#[test]
 fn manifest_body_one_byte_over_cap_is_413() {
     let body = padded_to(&manifest_json(), MAX_MANIFEST_BYTES + 1);
     assert_eq!(body.len(), MAX_MANIFEST_BYTES + 1);

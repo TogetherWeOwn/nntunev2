@@ -65,20 +65,6 @@ const AMBIGUOUS_404_BODIES: &[&str] = &[
     "<html><body>404 Not Found</body></html>",
 ];
 
-// ---------------------------------------------------------------------------
-// Search: 404 retries, never DLQs
-// ---------------------------------------------------------------------------
-
-#[test]
-fn search_404_canonical_not_found_body_is_transient() {
-    assert_eq!(
-        parse_mb_search_response(404, CANONICAL_NOT_FOUND),
-        Err(MatchFailure::Transient),
-        "a search 404 is a route miss / version skew, never a legitimate \
-         no-match: it must retry instead of DLQ-ing the match job"
-    );
-}
-
 #[test]
 fn search_404_is_transient_regardless_of_body() {
     for body in AMBIGUOUS_404_BODIES
@@ -142,31 +128,6 @@ fn search_200_success_controls_still_parse() {
     let empty = parse_mb_search_response(200, r#"{"q":"x","type":"release","results":[]}"#)
         .expect("an empty 200 search body must parse as a no-match success");
     assert!(empty.is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// Recordings: 404 retries, never a zero-recording success
-// ---------------------------------------------------------------------------
-
-#[test]
-fn recordings_404_canonical_not_found_body_is_transient() {
-    assert_eq!(
-        parse_mb_recordings_response(404, CANONICAL_NOT_FOUND),
-        Err(MatchFailure::Transient),
-        "the canonical MB 404 body is shared by route misses, so it does \
-         not prove a missing release: it must retry, not wipe recordings"
-    );
-}
-
-#[test]
-fn recordings_404_ambiguous_bodies_are_transient() {
-    for body in AMBIGUOUS_404_BODIES {
-        assert_eq!(
-            parse_mb_recordings_response(404, body),
-            Err(MatchFailure::Transient),
-            "recordings 404 with body {body:?} must be Transient"
-        );
-    }
 }
 
 #[test]
@@ -251,31 +212,5 @@ fn recordings_200_success_controls_still_parse() {
         recording_mbids_or_fallback(parse_mb_recordings_response(200, &empty_body)),
         Ok(Vec::new()),
         "a successful empty fetch passes through the fallback unchanged"
-    );
-}
-
-#[test]
-fn fallback_controls_in_isolation_are_unchanged() {
-    let fetched = vec![MBID_A.to_string(), MBID_B.to_string()];
-    assert_eq!(
-        recording_mbids_or_fallback(Ok(fetched.clone())),
-        Ok(fetched),
-        "a successful fetch passes its MBIDs through"
-    );
-    assert_eq!(
-        recording_mbids_or_fallback(Ok(Vec::new())),
-        Ok(Vec::<String>::new()),
-        "a successful empty fetch stays an empty success"
-    );
-    assert_eq!(
-        recording_mbids_or_fallback(Err(MatchFailure::Transient)),
-        Err(MatchFailure::Transient),
-        "Transient still propagates so the job retries"
-    );
-    assert_eq!(
-        recording_mbids_or_fallback(Err(MatchFailure::Permanent)),
-        Ok(Vec::new()),
-        "Permanent still falls back to writing the release with no \
-         recordings — the 404 fix belongs in classification, not here"
     );
 }

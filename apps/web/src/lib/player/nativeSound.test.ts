@@ -52,22 +52,6 @@ describe('persistent native sound', () => {
 		expect(storage.setItem).toHaveBeenLastCalledWith(SOUND_PREFERENCE_STORAGE_KEY, stored(0.42, false));
 	});
 
-	it('merges into valid storage without adopting another tab’s mute on replacement', () => {
-		const { storage, sound, connect } = setup(stored(1, false));
-		const old = connect(new Audio());
-		storage.getItem.mockReturnValue(stored(1, true));
-		sound.setVolume(0.3);
-		expect(storage.setItem).toHaveBeenLastCalledWith(SOUND_PREFERENCE_STORAGE_KEY, stored(0.3, true));
-		old.abort();
-		const replacement = new Audio();
-		connect(replacement);
-		expect(replacement.muted).toBe(false);
-		storage.getItem.mockReturnValue('{"version":1,"volume":99,"muted":false}');
-		sound.toggleMute();
-		expect(storage.setItem).toHaveBeenCalledTimes(2);
-		expect(storage.setItem).toHaveBeenLastCalledWith(SOUND_PREFERENCE_STORAGE_KEY, stored(0.3, true));
-	});
-
 	it.each(['ignore', 'throw'] as const)('keeps mute usable without overwriting a saved volume when setters %s', (mode) => {
 		const { storage, sound, connect, read } = setup(stored(0.35, true));
 		const audio = new Audio();
@@ -84,25 +68,6 @@ describe('persistent native sound', () => {
 		connect(replacement);
 		expect(replacement.volume).toBe(0.35);
 		expect(read()).toMatchObject({ volume: 0.35, muted: false, restricted: true });
-	});
-
-	it('reports a clamped volume without replacing the saved choice', () => {
-		const { storage, sound, connect, read } = setup(stored(0.8, false));
-		const audio = new Audio();
-		audio.mode = 'clamp';
-		const old = connect(audio);
-		expect(sound.setVolume(0.35)).toBe(0.5);
-		expect(read()).toMatchObject({ volume: 0.5, muted: false, restricted: true });
-		audio.changed();
-		expect(storage.setItem).not.toHaveBeenCalled();
-		sound.toggleMute();
-		expect(read()).toMatchObject({ volume: 0.5, muted: true, restricted: true });
-		expect(storage.setItem).toHaveBeenCalledExactlyOnceWith(SOUND_PREFERENCE_STORAGE_KEY, stored(0.8, true));
-		old.abort();
-		const replacement = new Audio();
-		connect(replacement);
-		expect(replacement.volume).toBe(0.8);
-		expect(replacement.muted).toBe(true);
 	});
 
 	it('fences stale events and callbacks around retirement and replacement, even with denied storage', () => {

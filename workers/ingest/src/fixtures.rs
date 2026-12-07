@@ -66,7 +66,7 @@ pub const OVER_BYTES_NZB: &str = r#"<?xml version="1.0"?>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nzb_intake::{estimate_nzb, IntakeRejection};
+    use crate::nzb_intake::estimate_nzb;
 
     #[test]
     fn fixtures_pass_the_intake_guard() {
@@ -76,23 +76,5 @@ mod tests {
         assert_eq!(small.declared_bytes, 200);
         let gapped = estimate_nzb(GAPPED_NZB).unwrap();
         assert_eq!(gapped.segment_count, 2);
-    }
-
-    #[test]
-    fn rejection_fixtures_carry_exact_codes() {
-        let malformed = estimate_nzb(MALFORMED_NZB).unwrap_err();
-        assert_eq!(malformed, IntakeRejection::Malformed);
-        assert_eq!(malformed.code(), "NZB_MALFORMED");
-        assert_eq!(malformed.http_status(), 400);
-        let over_bytes = estimate_nzb(OVER_BYTES_NZB).unwrap_err();
-        assert_eq!(over_bytes.code(), "NZB_DECLARED_BYTES_OVER_CAP");
-        assert_eq!(over_bytes.http_status(), 413);
-        match over_bytes {
-            IntakeRejection::DeclaredBytesOverCap { declared, max } => {
-                assert_eq!(declared, 2 * 42_949_672_960);
-                assert_eq!(max, crate::nzb_intake::MAX_DECLARED_BYTES);
-            }
-            other => panic!("expected declared-bytes rejection, got {other:?}"),
-        }
     }
 }

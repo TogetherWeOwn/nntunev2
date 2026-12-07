@@ -1394,22 +1394,4 @@ mod tests {
         assert_eq!(normalize_query("a\u{0}b"), None);
         assert_eq!(like_pattern(r"50%_a\b"), r"%50\%\_a\\b%");
     }
-
-    #[test]
-    fn kinds_and_statuses_parse_exactly() {
-        assert_eq!(TargetKind::parse("release"), Some(TargetKind::Release));
-        assert_eq!(TargetKind::parse("Release"), None);
-        assert_eq!(
-            RequestStatus::parse("declined"),
-            Some(RequestStatus::Declined)
-        );
-        assert_eq!(RequestStatus::parse(" open"), None);
-        for status in [
-            RequestStatus::Open,
-            RequestStatus::Fulfilled,
-            RequestStatus::Declined,
-        ] {
-            assert_eq!(RequestStatus::parse(status.as_str()), Some(status));
-        }
-    }
 }

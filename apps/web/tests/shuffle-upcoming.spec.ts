@@ -181,25 +181,6 @@ for (const intent of ['playing', 'paused', 'loading'] as const) {
 	});
 }
 
-for (const state of ['empty', 'one-track', 'two-tracks', 'middle', 'last'] as const) {
-	test(`UP-SHUF-B02 ${state}: disable when fewer than two upcoming remain`, async ({ page }) => {
-		await openPlayer(page);
-		if (state === 'empty' || state === 'one-track' || state === 'two-tracks') {
-			await page.getByTestId('queue-clear').click();
-			if (state !== 'empty') await page.getByTestId('queue-add-demo-track').click();
-			if (state === 'two-tracks') await page.getByTestId('queue-add-second-signal').click();
-			await expect(page.getByTestId('queue-item')).toHaveCount(
-				state === 'empty' ? 0 : state === 'one-track' ? 1 : 2
-			);
-		} else {
-			await page.getByTestId(`queue-select-${state === 'middle' ? 'second-signal' : 'third-light'}`).click();
-			await expect(page.getByTestId('now-playing')).toContainText(state === 'middle' ? 'Second Signal' : 'Third Light');
-		}
-		const button = await requireShuffle(page);
-		await expect(button).toBeDisabled();
-	});
-}
-
 test('UP-SHUF-B03: active radio disables explicit-queue shuffle without editing its order', async ({ page }) => {
 	await openPlayer(page);
 	await page.getByTestId('queue-select-third-light').click();

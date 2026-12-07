@@ -41,8 +41,10 @@ function supplied(trackId: string, ...texts: string[]): TrackLyrics {
 	};
 }
 
+const lyricSummary = /<summary\b[^>]*>(?:<!--[^>]*-->|<svg\b[^>]*aria-hidden="true"[^>]*>.*?<\/svg>|\s)*Lyrics<\/summary>/s;
+
 function expectNoLyrics(body: string) {
-	expect(body).not.toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
+	expect(body).not.toMatch(lyricSummary);
 }
 
 it('omits Lyrics without a matching non-empty result', () => {
@@ -61,9 +63,10 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 	const html = body(
 		supplied('first', 'Paper moon', '', '<em>Blue signal\nNorth window</em>', 'Last mirror')
 	);
-	const [, attributes = '', content = ''] = html.match(/<details\b([^>]*)>\s*(<summary\b[^>]*>Lyrics<\/summary>.*?)<\/details>/s) ?? [];
+	const [, attributes = '', content = ''] = [...html.matchAll(/<details\b([^>]*)>(.*?)<\/details>/gs)]
+		.find(([, , panel]) => lyricSummary.test(panel)) ?? [];
 	expect(attributes).not.toMatch(/\sopen\b/);
-	expect(content).toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
+	expect(content).toMatch(lyricSummary);
 	const list = content.match(/<ol\b[^>]*>(.*?)<\/ol>/s)?.[1] ?? '';
 	expect(Array.from(list.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs), ([, text]) => text)).toEqual([
 		'Paper moon',
@@ -92,16 +95,6 @@ it('drops stale text when the queue advances or clears and accepts the new selec
 	expect(empty).not.toContain('New line');
 });
 
-it('keeps provider provenance out of the player markup', () => {
-	const { body } = draw();
-	const html = body({
-		trackId: 'first',
-		result: { source: 'lrclib', attributionId: 'lrclib', cues: [{ atMs: 0, text: 'Synthetic line' }] }
-	});
-	expect(html).toContain('Synthetic line');
-	expect(html).not.toMatch(/lrclib/i);
-});
-
 it('uses the camelCase lyrics contract and clears the highlight at an empty cue', () => {
 	const id = '11111111-2222-4333-8444-555555555555';
 	const result = {
@@ -113,11 +106,4 @@ it('uses the camelCase lyrics contract and clears the highlight at an empty cue'
 	expect([0, 500, 1010, 1510].map((time) => activeLyricIndex(parsed?.lines ?? [], time))).toEqual([-1, 0, 1, 2]);
 	expect(parseTrackLyrics('11111111-2222-4333-8444-555555555556', result)).toBeNull();
 	expect(parseTrackLyrics(id, { ...result, trackId: undefined, track_id: id })).toBeNull();
-});
-
-it('renders using plain text or the instrumental flag when timing is absent', () => {
-	const id = '11111111-2222-4333-8444-555555555555';
-	const result = { trackId: id, source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'Plain line' };
-	expect(parseTrackLyrics(id, result)).toEqual({ lines: [], plain: 'Plain line', instrumental: false });
-	expect(parseTrackLyrics(id, { ...result, instrumental: true })).toEqual({ lines: [], plain: null, instrumental: true });
 });

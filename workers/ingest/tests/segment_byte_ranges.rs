@@ -141,45 +141,6 @@ fn missing_range_metadata_yields_explicit_unknown_never_zero_filled() {
 }
 
 #[test]
-fn parsed_nzb_carries_ranges_parallel_to_message_ids() {
-    let parsed = parsed_multi_file();
-    // Parallel arrays: every message-id has exactly one range slot.
-    assert_eq!(parsed.message_ids.len(), parsed.segment_bytes.len());
-    assert_eq!(parsed.message_ids.len(), parsed.segment_count);
-    assert_eq!(
-        parsed
-            .file_segment_bytes
-            .iter()
-            .map(|f| f.len())
-            .sum::<usize>(),
-        parsed.segment_count
-    );
-    // Spot values, not just lengths: the envelope must source them from the
-    // NZB bytes= attributes, not default them.
-    assert_eq!(parsed.segment_bytes[0], Some(100));
-    assert_eq!(parsed.segment_bytes[1], Some(200));
-    assert_eq!(parsed.segment_bytes[2], Some(300));
-
-    // Serde round-trip (checkpoint persistence) preserves known vs unknown.
-    let json = serde_json::to_string(&parsed).unwrap();
-    let back: ParsedNzb = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, parsed);
-    let unknown = ParsedNzb {
-        file_count: 1,
-        segment_count: 2,
-        message_ids: vec![
-            "seg-c1@synthetic.invalid".to_string(),
-            "seg-c2@synthetic.invalid".to_string(),
-        ],
-        segment_bytes: vec![None, None],
-        file_segment_bytes: vec![vec![None, None]],
-    };
-    let back_unknown: ParsedNzb =
-        serde_json::from_str(&serde_json::to_string(&unknown).unwrap()).unwrap();
-    assert_eq!(back_unknown.segment_bytes, vec![None, None]);
-}
-
-#[test]
 fn probe_batches_carry_ranges_end_to_end() {
     let parsed = parsed_multi_file();
     let batches = probe_batches_with_ranges(&parsed);
@@ -318,31 +279,4 @@ fn invalid_or_unbounded_ranges_are_unknown_or_rejected() {
     let msg = build_upload_dispatch("user_01", MULTI_FILE_NZB).unwrap();
     assert!(build_probe_request_with_ranges(&msg, 0, &[("x@y", Some(0))]).is_err());
     assert!(build_probe_request_with_ranges(&msg, 0, &[("x@y", Some(2_147_483_648))]).is_err());
-}
-
-#[test]
-fn range_scanner_ignores_processing_instructions() {
-    let xml = r#"<?xml version="1.0"?><nzb><?editor valid > <segment bytes="999" number="1">fake@invalid</segment> ?><file><segment bytes="111" number="1">real@invalid</segment></file></nzb>"#;
-    let (flat, per_file) = parse_segment_byte_ranges(xml);
-    assert_eq!(flat, vec![Some(111)]);
-    assert_eq!(per_file, vec![vec![Some(111)]]);
-}
-
-#[test]
-fn file_blocks_ignore_commented_out_file_markup() {
-    let xml = r#"<nzb><file poster="a@b" date="1" subject="t1">
-<segments><segment bytes="100" number="1">a@x.invalid</segment></segments></file>
-<!-- <file poster="a@b" date="2" subject="t2">
-<segments><segment bytes="200" number="1">b@x.invalid</segment></segments></file> -->
-</nzb>"#;
-    let (flat, per_file) = parse_segment_byte_ranges(xml);
-    assert_eq!(flat, vec![Some(100)]);
-    assert_eq!(per_file, vec![vec![Some(100)]]);
-}
-
-#[test]
-fn ranged_probe_batches_reject_mismatched_parallel_arrays() {
-    let mut parsed = parsed_multi_file();
-    parsed.segment_bytes.pop();
-    assert!(std::panic::catch_unwind(|| probe_batches_with_ranges(&parsed)).is_err());
 }

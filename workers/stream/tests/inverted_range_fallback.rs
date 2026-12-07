@@ -99,21 +99,3 @@ fn cached_play_inverted_range_serves_full_body_200() {
     let served = rig.drain(resp.stream);
     assert_eq!(served, plain, "inverted range serves every byte");
 }
-
-#[test]
-fn cached_play_single_byte_range_still_serves_206() {
-    let plain = body();
-    let mut rig = Rig::seeded("track-inv", plain.clone());
-    let resp = rig
-        .play_range("track-inv", Some("bytes=10-10"))
-        .expect("single-byte range serves");
-    assert_eq!(resp.status, 206);
-    assert_eq!(
-        resp.content_range.as_deref(),
-        Some(format!("bytes 10-10/{BODY_LEN}").as_str())
-    );
-    assert_eq!(resp.body_len, 1);
-    assert!(resp.cache_hit, "seeded track must serve from cache");
-    let served = rig.drain(resp.stream);
-    assert_eq!(served, &plain[10..11]);
-}

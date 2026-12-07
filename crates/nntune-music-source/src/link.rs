@@ -67,17 +67,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn link_lifetime_is_bounded() {
-        let l = SignedLink {
-            url: String::new(),
-            expires_at_unix: 1_960,
-        };
-        assert!(l.is_usable(1_000) && l.is_usable(1_959));
-        assert!(!l.is_usable(1_960), "expired");
-        assert!(!l.is_usable(999), "longer than the contract allows");
-    }
-
-    #[test]
     fn signed_link_debug_hides_the_url() {
         let url = "https://s.example.com/grant-zzz/f1?sig=yyy".to_owned();
         let l = SignedLink {

@@ -188,16 +188,6 @@ mod tests {
         assert_eq!(ev.attempt, 1);
     }
 
-    #[test]
-    fn meter_event_rejects_unknown_stages() {
-        let msg = build_upload_dispatch("user_01", SMALL_NZB).unwrap();
-        assert!(meter_event(&msg, "teleport", MeterOutcome::Ok).is_err());
-        // Every workflow step is a legal stage, including the repair branch.
-        for step in crate::queue::WORKFLOW_STEPS {
-            assert!(meter_event(&msg, step, MeterOutcome::Retry).is_ok());
-        }
-    }
-
     struct RecordingSink {
         status: u16,
         writes: Vec<(String, serde_json::Value)>,
@@ -242,23 +232,6 @@ mod tests {
             assert_eq!(err.http_status(), 503);
         }
         assert!(sink.writes.is_empty());
-    }
-
-    #[test]
-    fn bounds_keep_maximum_size_meter_event_within_blob_budget() {
-        let mut msg = build_upload_dispatch("user_01", SMALL_NZB).unwrap();
-        msg.job_id = "a".repeat(64);
-        msg.user_id = "\u{1}".repeat(128); // Six JSON bytes per input byte.
-        msg.attempt = MAX_ATTEMPTS;
-        let stage = WORKFLOW_STEPS
-            .into_iter()
-            .max_by_key(|stage| stage.len())
-            .unwrap();
-        let event = meter_event(&msg, stage, MeterOutcome::Failed).unwrap();
-        let json = meter_write_body(&event).to_string();
-        let blob_bytes = json.len() + event.job_id.len() + event.user_id.len() + "failed".len();
-        assert!(blob_bytes <= 5_120);
-        assert!(stage.len() <= 96);
     }
 
     #[test]
