@@ -1,0 +1,70 @@
+"""Apply the live projector's row changes over an immutable packed snapshot."""
+
+from refresh import TABLES, emit
+
+STATE = "mb_pruned.mb_cc0_refresh_state"
+
+# Project only keys touched by this packet. The packed views expand all pages
+# and are for full snapshot comparison; none belongs on the hourly write path.
+CURRENT = {
+    "artist": "SELECT r.* FROM mb_pruned.mb_artist_lookup(ARRAY(SELECT mbid FROM wanted)) r",
+    "release_group": """SELECT r.* FROM wanted w
+                        CROSS JOIN LATERAL mb_pruned.mb_release_group_lookup(w.mbid) r""",
+    "release": "SELECT r.* FROM mb_pruned.mb_release_lookup(ARRAY(SELECT mbid FROM wanted)) r",
+    "recording": "SELECT r.* FROM mb_pruned.mb_recording_lookup(ARRAY(SELECT mbid FROM wanted)) r",
+    "track": """SELECT w.release_mbid, r.* FROM (SELECT DISTINCT release_mbid FROM wanted) w
+                CROSS JOIN LATERAL mb_pruned.mb_tracks_for_release(w.release_mbid) r""",
+    "url": """SELECT w.mbid, r.url FROM wanted w
+              CROSS JOIN LATERAL mb_pruned.mb_url_lookup(w.mbid) AS r(url) WHERE r.url IS NOT NULL""",
+    "artist_url": """SELECT w.artist_mbid, r.* FROM (SELECT DISTINCT artist_mbid FROM wanted) w
+                     CROSS JOIN LATERAL mb_pruned.mb_artist_urls(w.artist_mbid) r""",
+    "recording_url": """SELECT w.recording_mbid, r.* FROM (SELECT DISTINCT recording_mbid FROM wanted) w
+                        CROSS JOIN LATERAL mb_pruned.mb_recording_urls(w.recording_mbid) r""",
+    "recording_music_video": """SELECT w.recording_a_mbid, w.recording_b_mbid FROM wanted w
+                                WHERE w.recording_b_mbid = ANY(ARRAY(
+                                    SELECT mb_pruned.mb_music_video_relatives(w.recording_a_mbid)))""",
+    "recording_isrc": """SELECT w.recording_mbid, r.isrc FROM (SELECT DISTINCT recording_mbid FROM wanted) w
+                        CROSS JOIN LATERAL mb_pruned.mb_recording_isrcs(w.recording_mbid) AS r(isrc)""",
+}
+
+
+def write_compact_changes(sql):
+    # Both sides of a relationship change must use the same video-only
+    # projection. A previously non-video edge can become a new visible edge.
+    emit(sql, "DELETE FROM old_recording_url WHERE NOT is_video;",
+         "DELETE FROM new_recording_url WHERE NOT is_video;")
+    for table, (names, indices, _) in TABLES.items():
+        columns = names.split()
+        key_columns = [columns[i] for i in indices]
+        key = ",".join(key_columns)
+        values = ",".join(columns)
+        qualified = ",".join(f"r.{c}" for c in columns)
+        # Compare removals and replacements against the previous checkpoint.
+        # Also refuse an already present key that the source says is new.
+        emit(sql, "DO $$ BEGIN", "IF EXISTS (",
+             f"WITH wanted AS (SELECT {key} FROM old_{table} UNION SELECT {key} FROM new_{table}),",
+             f"current_rows AS ({CURRENT[table]}),",
+             f"existing AS (SELECT {qualified} FROM current_rows r JOIN wanted USING ({key})),",
+             f"unexpected AS (SELECT {values} FROM existing EXCEPT ALL SELECT {values} FROM old_{table}),",
+             f"missing AS (SELECT {values} FROM old_{table} EXCEPT ALL SELECT {values} FROM existing)",
+             "SELECT FROM unexpected UNION ALL SELECT FROM missing",
+             ") THEN RAISE EXCEPTION 'compact mirror differs from the previous checkpoint'; END IF; END $$;")
+    for table, (names, indices, _) in TABLES.items():
+        columns = names.split()
+        key = ",".join(columns[i] for i in indices)
+        values = ",".join(columns)
+        using_columns = ",".join(f"changes.{name}" for name in columns)
+        updates = ",".join(f"{name}=EXCLUDED.{name}" for i, name in enumerate(columns) if i not in indices)
+        title_column, title, title_join = "", "", ""
+        if table == "recording":
+            title_column = ",base_title"
+            title = ",base.title"
+            title_join = "LEFT JOIN LATERAL mb_pruned.base_recording_lookup(ARRAY[changes.mbid]) base ON true"
+        emit(sql, f"INSERT INTO mb_pruned.delta_{table} ({values},deleted{title_column})",
+             f"SELECT {using_columns},changes.deleted{title} FROM (",
+             f"SELECT {values},false AS deleted FROM new_{table}",
+             f"UNION ALL SELECT {values},true FROM old_{table} old",
+             f"WHERE NOT EXISTS (SELECT FROM new_{table} new WHERE ({','.join('new.' + c for c in key.split(','))})",
+             f"IS NOT DISTINCT FROM ({','.join('old.' + c for c in key.split(','))}))",
+             f") changes {title_join} WHERE true ON CONFLICT ({key}) DO UPDATE SET deleted=EXCLUDED.deleted"
+             f"{',' + updates if updates else ''};")
