@@ -122,7 +122,7 @@
 	<ul class="rows" class:compact>
 		{#if showLiked}
 			<li>
-				<a class="row" href="/library/liked" title="Liked Songs, {likedSubtitle(likedCount)}" aria-label="Liked Songs, {likedSubtitle(likedCount)}">
+				<a class="row" href="/library/liked" title="Liked Songs, {likedSubtitle(likedCount)}">
 					<span class="art liked"><Icon name="heart-filled" size={compact ? 16 : 22} /></span>
 					<span class="text"><span class="name">Liked Songs</span><span class="sub">{likedSubtitle(likedCount)}</span></span>
 				</a>
@@ -130,7 +130,7 @@
 		{/if}
 		{#each rows as item (`${item.kind}:${item.id}`)}
 			<li>
-				<a class="row" href={savedHref(item)} title="{item.title}, {savedSubtitle(item)}" aria-label="{item.title}, {savedSubtitle(item)}">
+				<a class="row" href={savedHref(item)} title="{item.title}, {savedSubtitle(item)}">
 					<span class="art" class:round={item.kind === 'artist'}><Artwork src={item.artPath} alt="" /></span>
 					<span class="text"><span class="name">{item.title}</span><span class="sub">{savedSubtitle(item)}</span></span>
 				</a>
