@@ -35,9 +35,11 @@ jobs:
     if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # MusicBrainz ships only while artwork is on, so its build never blocks the API or Stream.
+    continue-on-error: ${{ matrix.worker == 'mb' }}
     strategy:
       matrix:
-        worker: [api, stream]
+        worker: [api, stream, mb]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,6 +130,11 @@ jobs:
         with:
           name: worker-stream
           path: workers/stream/build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.ART_PRODUCTION_ENABLED == 'true'
+        with:
+          name: worker-mb
+          path: workers/mb/build
 
       - name: Apply pending app migrations
         env:
@@ -150,6 +157,19 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
         run: python3 -I ci/production_worker_state.py snapshot "$RUNNER_TEMP/worker-state.json"
+
+      # The artwork routes read images through this Worker, so it ships before the API binds it.
+      - name: Deploy MusicBrainz for artwork
+        if: env.ART_PRODUCTION_ENABLED == 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          mb="$PWD/workers/mb/production.generated.json"
+          trap 'rm -f -- "$mb"' EXIT
+          python3 -I ci/production-launch-config.py mb --verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID" > "$mb"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb"
 
       # Only the Subsonic keyring is uploaded, and only while Subsonic is on; wrangler adds it to the
       # secrets the API already holds.
