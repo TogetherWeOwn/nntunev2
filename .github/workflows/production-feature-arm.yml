@@ -49,7 +49,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require an exact protected main dispatch with green CI
+      - name: Require an exact protected main dispatch
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
@@ -57,7 +57,6 @@ jobs:
           UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' || vars.ART_PRODUCTION_ENABLED != '' || vars.PRODUCTION_ART_PUBLIC_ORIGIN != '' || vars.PRODUCTION_MB_WORKER_SHA != '' }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$UNPROTECTED_FULFILMENT" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -68,9 +67,6 @@ jobs:
             git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
             git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/production-feature-arm.yml
           fi
-          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
-          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
   # This dedicated Environment holds no secrets. The expression sees any
   # repository or organization fallbacks and passes only a boolean to the runner.

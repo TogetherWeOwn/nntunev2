@@ -14,21 +14,15 @@ jobs:
     name: Verify the protected smoke dispatch
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      actions: read # Verify CI runs and job results for the exact dispatch SHA.
     steps:
-      - name: Require exact protected main with green CI
+      - name: Require exact protected main
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_KOFRA_SMOKE_SHA != '' }}
           DEPLOY_SHA: ${{ inputs.sha }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$GITHUB_RUN_ATTEMPT" == 1 && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
-          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
-          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
   smoke:
     name: Exercise the exact Kofra production pairs

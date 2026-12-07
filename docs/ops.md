@@ -1669,9 +1669,9 @@ Production rechecks the hold and intervening workflow writers after Environment 
    it cannot confirm. After confirmation, roll back by reverting on main and
    releasing the revert through these same steps.
    `production-feature-arm` dispatches from current main and passes the qualified `sha`: any
-   ancestor of the dispatch commit with one green push `ci-ok` and unchanged workflow bytes.
+   ancestor of the dispatch commit with unchanged workflow bytes; the lane no longer looks up CI.
    `app-migrate`, `api-arm`, `api-disarm`, `stream-arm`, `stream-disarm`, `mb-deploy`,
-   `mb-disarm`, `music-fixture-scope` and `music-fixture-admit` need only that green `ci-ok`;
+   `mb-disarm`, `music-fixture-scope` and `music-fixture-admit` need only that ancestry;
    the lane no longer verifies staging admission (owner order 2026-12-07), and the
    `staging_restoration_run_id` and `staging_release_run_id` inputs are ignored. Staging still
    runs the release through `deploy.yml`, but no production phase waits on it. Every other

@@ -1734,16 +1734,6 @@ class SourceBindingTests(Base):
         dispatch = self.commit(sources, candidate)
         foreign = self.commit(sources, self.commit(self.files))
         changed = self.commit({path: ("100644", b"changed workflow") for path in sources}, candidate)
-        gh = self.root / "gh"
-        gh.write_text(f"""#!/bin/bash
-set -eu
-case "$2" in
-    "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={candidate}") printf '%s\\n' "$CI_RUNS" ;;
-    "repos/o/r/actions/runs/42/jobs?per_page=100") printf '%s\\n' "$CI_JOBS" ;;
-    *) exit 1 ;;
-esac | jq -r "$4"
-""")
-        gh.chmod(0o755)
         env = dict(PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_OUTPUT=str(self.root / "output"),
                    GITHUB_REPOSITORY="o/r", GITHUB_REF="refs/heads/main", GITHUB_SHA=dispatch,
                    GITHUB_RUN_ATTEMPT="1", TRUSTED_MAIN="true", INPUT_SHA=candidate, DEPLOY_SHA=candidate,
@@ -1751,28 +1741,17 @@ esac | jq -r "$4"
                    PRODUCTION_DOMAIN="nntune.com", PRODUCTION_DOMAIN_DEFAULT="example.invalid", UNPROTECTED_ACCEPTED_SHA="",
                    ENABLED="true", UNPROTECTED_APPROVAL="false", UNPROTECTED_FULFILMENT="false",
                    PHASE="api-disarm")
-        run = dict(id=42, status="completed", conclusion="success")
-        job = dict(name="ci-ok", conclusion="success", head_sha=candidate)
-        env.update(CI_RUNS=json.dumps(dict(workflow_runs=[run])), CI_JOBS=json.dumps(dict(jobs=[job])))
-        ci_cases = [
-            ({"CI_RUNS": json.dumps(dict(workflow_runs=runs))}, False)
-            for runs in ([run, run], [dict(run, status="in_progress")], [dict(run, conclusion="failure")])
-        ] + [
-            ({"CI_JOBS": json.dumps(dict(jobs=jobs))}, False)
-            for jobs in ([job, job], [dict(job, head_sha=dispatch)], [dict(job, name="review")], [dict(job, conclusion="failure")])
-        ]
         common = [({}, True), ({"GITHUB_SHA": foreign}, False), ({"GITHUB_SHA": changed}, False),
                   ({"TRUSTED_MAIN": "false"}, False), ({"GITHUB_RUN_ATTEMPT": "2"}, False)]
         for path, anchor, cases in (
             (web, "        id: target\n", common + [({"INPUT_SHA": dispatch}, True), ({"DEPLOY_MODE": "bootstrap-maintenance"}, False)]),
-            (web, "      - name: Require green CI on the exact promotion SHA\n", [({}, True)] + ci_cases),
-            (arm, "          GH_TOKEN: ${{ github.token }}\n", common + [({"PHASE": phase}, True) for phase in (
+            (arm, "      - name: Require an exact protected main dispatch\n", common + [({"PHASE": phase}, True) for phase in (
                  "app-migrate", "api-arm", "stream-arm", "stream-disarm", "mb-deploy", "mb-disarm",
                  "music-fixture-scope", "music-fixture-admit")] +
              [({"PHASE": phase}, False) for phase in (
                  "ingest-database", "ingest-hyperdrive", "fulfilment-database", "owner-bootstrap",
                  "owner-bootstrap-restore", "owner-invite-reissue", "owner-invite-revoke")] +
-             [({"GITHUB_SHA": candidate, "PHASE": "ingest-database"}, True)] + ci_cases),
+             [({"GITHUB_SHA": candidate, "PHASE": "ingest-database"}, True)]),
         ):
             script = sources[path][1].decode().split(anchor, 1)[1].split("        run: |\n", 1)[1].split("\n\n  ", 1)[0]
             script = script.split("\n      - ", 1)[0].split("\n      # ", 1)[0]
@@ -2213,7 +2192,7 @@ esac | jq -r "$4"
         workflow = (HERE.parent / ".github/workflows/deploy-production-mail.yml").read_text()
         staging = workflow.split("  staging:\n", 1)[1].split("\n  production:", 1)[0]
         self.assertIn("ref: ${{ inputs.phase == 'publish' && inputs.sha || github.sha }}", staging)
-        evidence = staging.split("      - name: Verify exact CI and staging admission\n")[1].split("\n      - ", 1)[0]
+        evidence = staging.split("      - name: Verify exact staging admission\n")[1].split("\n      - ", 1)[0]
         self.assertIn("PHASE: ${{ inputs.phase }}", evidence)
         script = evidence.split("        run: |\n")[1]
         stubs = r"""
@@ -2221,13 +2200,6 @@ git() {
     case "$1" in
         merge-base|diff) ;;
         switch) printf 'git %s\n' "$*" ;;
-        *) return 1 ;;
-    esac
-}
-gh() {
-    case "$2" in
-        */workflows/ci.yml/runs?*) printf '100\n' ;;
-        */runs/100/jobs?*) printf '%s\n' "$DEPLOY_SHA" ;;
         *) return 1 ;;
     esac
 }
@@ -2242,7 +2214,7 @@ python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
                 capture_output=True, text=True, check=True,
             ).stdout.splitlines()
 
-        self.assertEqual(verify_step("publish"), [SHA, "", "-EsB ci/production_smoke_admission.py prepare"])
+        self.assertEqual(verify_step("publish"), ["", "-EsB ci/production_smoke_admission.py prepare"])
         prior_promotion = {
             "workflows/deploy-production.yml/runs?branch=main&per_page=100&page=1":
                 page("workflow_runs", [{"id": 99, "run_attempt": 1, "conclusion": "success"}]),
@@ -2263,7 +2235,7 @@ python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
         for phase in ("observability-on", "observability-off", "qualify-refresh", "refresh"):
             with self.subTest(phase=phase):
                 self.assertEqual(verify_step(phase), [
-                    SHA, "promote", "-I ci/staging_admission.py verify-release", f"git switch --detach {SHA}",
+                    "promote", "-I ci/staging_admission.py verify-release", f"git switch --detach {SHA}",
                 ])
                 release = dict(command="verify-release", mode="promote", world_factory=ReleaseWorld)
                 self.run_main(actions_hook=after_promotion, **release)

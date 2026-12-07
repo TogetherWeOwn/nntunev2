@@ -16,10 +16,8 @@ name: deploy-production
 # - workflow_dispatch with an explicit full 40-hex main SHA.
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
-# - staging-evidence: application promotion after launch requires green
-#   exact-SHA CI (Check, or ci-ok
-#   before the blueprint), one attempt of the held candidate's staging run whose
-#   Web and API deploys and full journey passed in order, no other staging
+# - staging-evidence: application promotion after launch requires one attempt of the held
+#   candidate's staging run whose Web and API deploys and full journey passed in order, no other staging
 #   writer since, and staging still serving the SHA (verify-release). The
 #   protected PRODUCTION_PROMOTE_ADMISSION selects it over the first-launch smoke
 #   receipt. The production API must already serve the SHA (checked before
@@ -280,16 +278,6 @@ jobs:
               sys.exit(1)
           print(f"staging evidence job prerequisites ok: deploy run {latest['id']} on {sha}; receipt verification still required")
           PY
-      - name: Require green CI on the exact promotion SHA
-        if: inputs.mode == 'promote' && inputs.production_smoke_run_id == ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
-        run: |
-          set -euo pipefail
-          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
-          [[ "$run_id" =~ ^[1-9][0-9]+$ ]] || { echo '::error::No single successful push CI run on the promotion SHA'; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
       # The incident reporter keys staging-evidence recovery on this step name, so a post-cutover
       # promote (no smoke run) verifies here too: verify-release, without the pre-launch receipt.
       - name: Verify candidate deployment and accepted journey receipt

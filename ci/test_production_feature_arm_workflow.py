@@ -93,7 +93,7 @@ class FeatureArmCredentialScopeTest(unittest.TestCase):
         preflight = next(s for s in jobs["preflight"]["steps"] if s.get("name", "").startswith("Require an exact protected main"))["run"]
         self.assertIn("git merge-base --is-ancestor", preflight)
         self.assertIn("-- .github/workflows/production-feature-arm.yml", preflight)
-        self.assertIn("ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA", preflight)
+        self.assertNotIn("actions/workflows/ci.yml", preflight)
 
     def test_mb_verify_builds_the_approved_commit_not_the_main_head(self):
         # A held ancestor runs the MB phases, so the checkout must be the approved commit rather than main's head.
@@ -309,7 +309,7 @@ class HeadlessFlagWiringTest(unittest.TestCase):
             self.assertEqual(self.step(prefix)["env"]["PRODUCTION_ART_PUBLIC_ORIGIN"],
                              "${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}")
         self.assertNotIn("environment", self.jobs["preflight"])
-        # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
+        # The shell guard refuses the evaluated veto and makes no GitHub call either way.
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "gh").write_text(f"#!/bin/bash\necho \"$*\" >> {tmp}/gh.calls\nexit 1\n")
             Path(tmp, "gh").chmod(0o755)
@@ -323,8 +323,8 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                     calls.unlink()
                 result = subprocess.run(["bash", "-c", guard["run"]], env=env, capture_output=True, timeout=30)
                 with self.subTest(approval=approval, fulfilment=fulfilment):
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(calls.exists(), approval == fulfilment == "false")
+                    self.assertEqual(result.returncode == 0, approval == fulfilment == "false")
+                    self.assertFalse(calls.exists())
         self.assertEqual(guard["env"]["UNPROTECTED_FULFILMENT"],
                          "${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || "
                          "vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}")

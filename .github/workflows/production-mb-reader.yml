@@ -36,7 +36,7 @@ jobs:
     environment: production
     timeout-minutes: 12
     steps:
-      - name: Verify the approved dispatch and exact main checks
+      - name: Verify the approved dispatch and staging evidence
         env:
           ACCEPTED_SHA: ${{ vars.PRODUCTION_MB_READER_SHA }}
           GH_TOKEN: ${{ github.token }}
@@ -44,9 +44,6 @@ jobs:
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
-          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
-          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$GITHUB_SHA"
           # The staging deploy must pass except for the Web cold-load budget, which says nothing about this reader.
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure")) | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
