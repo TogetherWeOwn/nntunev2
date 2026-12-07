@@ -18,9 +18,9 @@ Paths are relative to `apps/web`. No new production function export or test-only
 production seam is required. Use the existing root layout; no settings route.
 Smallest UI contract: a visible native select labeled **Appearance**, with options
 **System**, **Light**, **Dark**, values `system`, `light`, `dark`, in that order.
-System is the SSR/default choice. Store only a raw validated enum under
+Dark is the SSR/default choice (changed from System by the shell panes PR). Store only a raw validated enum under
 `nntune:appearance:v1` in localStorage; no identity, cookie, sessionStorage or HTTP
-write. Unknown, padded, mixed-case, JSON, blank and missing values mean System.
+write. Unknown, padded, mixed-case, JSON, blank and missing values mean Dark.
 Storage getter/read/write refusal must preserve a usable UI and in-memory choices.
 
 Existing nine color tokens remain the palette source. The browser checks their
