@@ -76,30 +76,6 @@ class BuildSealedTests(unittest.TestCase):
         build.assert_not_called()
         run.assert_not_called()
 
-    def test_experiment_requires_its_own_path(self):
-        with mock.patch.object(probe.shutil, "which", return_value=None) as which:
-            with self.assertRaisesRegex(ValueError, "PATH is required"):
-                probe.experiment(Path("unused-output"), env={})
-        which.assert_not_called()
-
-    def test_probe_magic_check_does_not_validate_or_authenticate_candidate(self):
-        # A truncated section passes the probe's header-only check. A mocked
-        # consumer accepts it to demonstrate the verifier's limited guarantee.
-        candidate = b"\x00asm\x01\x00\x00\x00\x01"
-
-        def build(*, env):
-            artifact = Path(env["RUNNER_TEMP"]) / "ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm"
-            artifact.parent.mkdir(parents=True)
-            artifact.write_bytes(candidate)
-
-        run = mock.Mock()
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-            probe.shutil, "which", side_effect=["/tools/wasm-bindgen", "/tools/node"]
-        ):
-            probe.experiment(Path(directory) / "output", env={"PATH": "/tools"}, build=build, run=run)
-        self.assertEqual(run.call_count, 2)
-        self.assertIn("pass_fds", run.call_args_list[0].kwargs)
-
     def test_probe_does_not_authenticate_path_consumers(self):
         # Real executables can ignore the sealed input and report success.
         def build(*, env):

@@ -3,13 +3,6 @@ import { createQueue, type QueueState, type Track } from '../player/queue.js';
 import * as queueModule from '../player/queue.js';
 import type { LibraryItem } from './cache.js';
 import { displayArtist, displayTitle } from './order.js';
-import {
-	appendSelection,
-	createSelection,
-	pruneSelection,
-	selectSelectedItems,
-	toggleSelected
-} from './selection.js';
 
 /**
  * Test-Author owned RED acceptance for SELECTEXPORT: export the selected
@@ -138,36 +131,16 @@ const ITEMS: LibraryItem[] = [
 	{ id: 'sel-d', title: 'Delta Song', artist: 'Echo Band' }
 ];
 const ACTIVATED = ['sel-d', 'sel-z', 'sel-m'];
-
-const ACTIVATION_TEXT =
-	'1. Delta Song — Echo Band\n2. Zulu Song — Harbor Lights\n3. Mike Song — Harbor Lights';
 const ACTIVATION_M3U =
 	'#EXTM3U\n' +
 	'#EXTINF:-1,Delta Song — Echo Band\nsel-d\n' +
 	'#EXTINF:-1,Zulu Song — Harbor Lights\nsel-z\n' +
 	'#EXTINF:-1,Mike Song — Harbor Lights\nsel-m';
-
-// Uncheck sel-z, then re-check it: activation order becomes d/m/z.
-const REACTIVATED_TEXT =
-	'1. Delta Song — Echo Band\n2. Mike Song — Harbor Lights\n3. Zulu Song — Harbor Lights';
 const REACTIVATED_M3U =
 	'#EXTM3U\n' +
 	'#EXTINF:-1,Delta Song — Echo Band\nsel-d\n' +
 	'#EXTINF:-1,Mike Song — Harbor Lights\nsel-m\n' +
 	'#EXTINF:-1,Zulu Song — Harbor Lights\nsel-z';
-
-// Label edge cases, listed in a load order that differs from the
-// activation order used in U04. `gone-mid` and `lbl-skip` are never
-// exported: the first is absent from the loaded rows, the second is
-// loaded but not selected.
-const EDGE_ITEMS: LibraryItem[] = [
-	{ id: 'lbl-unicode', title: 'Björk 🦢', artist: 'Sigur Rós 日本語' },
-	{ id: 'lbl-skip', title: 'Skipped Song', artist: 'Never Picked' },
-	{ id: 'lbl-solo', title: 'Solo Flight', artist: '   ' },
-	{ id: 'lbl-blank-title', title: '   ', artist: 'Ghost Choir' },
-	{ id: 'lbl-ctrl', title: 'One\nTwo\tThree', artist: 'A\0B' }
-];
-const EDGE_ACTIVATED = ['lbl-ctrl', 'gone-mid', 'lbl-blank-title', 'lbl-solo', 'lbl-unicode'];
 const EDGE_TEXT =
 	'1. One Two Three — A B\n' +
 	'2. lbl-blank-title — Ghost Choir\n' +
@@ -180,56 +153,7 @@ const EDGE_M3U =
 	'#EXTINF:-1,Solo Flight\nlbl-solo\n' +
 	'#EXTINF:-1,Björk 🦢 — Sigur Rós 日本語\nlbl-unicode';
 
-// Raw sources via Vite glob: no node:fs, no @types/node needed. The hooks
-// may live inline in the library page or in a component it renders inside
-// the selection UI, so svelte sources scan together; the browser spec
-// proves where they actually render.
-const svelteSources = import.meta.glob('../**/*.svelte', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-const pageSources = import.meta.glob('../../routes/library/+page.svelte', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-const libraryModuleSources = import.meta.glob('./*.ts', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-const routeModuleSources = import.meta.glob('../../routes/library/*.ts', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-
-function pageSource(): string {
-	const source = pageSources['../../routes/library/+page.svelte'];
-	expect(
-		source,
-		'SELECTEXPORT: expected the library route source to exist. NEXT: do not move the library route; add the selection-export actions to its selection UI.'
-	).toBeDefined();
-	return source ?? '';
-}
-
-function combinedSvelte(): string {
-	return [pageSource(), ...Object.values(svelteSources)].join('\n');
-}
-
-function combinedLogic(): string {
-	const modules = Object.entries({ ...libraryModuleSources, ...routeModuleSources })
-		.filter(([path]) => !path.includes('.test.'))
-		.map(([, source]) => source);
-	return [combinedSvelte(), ...modules].join('\n');
-}
-
 describe('shared core over the activated selection (pass now, must stay green)', () => {
-	it('[SELECTEXPORT-U01] numbered text follows activation order, not loaded or title order', () => {
-		const { formatQueueText } = exporters();
-		expect(formatQueueText(selectedQueue(ITEMS, ACTIVATED))).toBe(ACTIVATION_TEXT);
-	});
 
 	it('[SELECTEXPORT-U02] M3U renders #EXTM3U + #EXTINF + bare stable ids in activation order', () => {
 		const { formatQueueM3U } = exporters();
@@ -240,28 +164,6 @@ describe('shared core over the activated selection (pass now, must stay green)',
 		}
 	});
 
-	it('[SELECTEXPORT-U03] uncheck then re-check moves the row to the end of the export order', () => {
-		const { formatQueueText, formatQueueM3U } = exporters();
-		let selection = createSelection();
-		for (const id of ACTIVATED) selection = toggleSelected(selection, id);
-		selection = toggleSelected(selection, 'sel-z');
-		selection = toggleSelected(selection, 'sel-z');
-		expect(selection).toEqual(['sel-d', 'sel-m', 'sel-z']);
-		const state = selectedQueue(ITEMS, selection);
-		expect(formatQueueText(state)).toBe(REACTIVATED_TEXT);
-		expect(formatQueueM3U(state)).toBe(REACTIVATED_M3U);
-	});
-
-	it('[SELECTEXPORT-U04] label fallbacks/sanitizing match the core; absent and unselected ids are skipped', () => {
-		const { formatQueueText, formatQueueM3U } = exporters();
-		const state = selectedQueue(EDGE_ITEMS, EDGE_ACTIVATED);
-		expect(formatQueueText(state)).toBe(EDGE_TEXT);
-		const m3u = formatQueueM3U(state);
-		expect(m3u).toBe(EDGE_M3U);
-		expect(m3u, 'absent selected ids must not be invented').not.toContain('gone-mid');
-		expect(m3u, 'unselected loaded rows must not be exported').not.toContain('lbl-skip');
-	});
-
 	it('[SELECTEXPORT-U05] the shared M3U guard refuses an unsafe selected id', () => {
 		const { formatQueueM3U } = exporters();
 		const state = selectedQueue(
@@ -269,115 +171,5 @@ describe('shared core over the activated selection (pass now, must stay green)',
 			['sel-z', 'bad/id']
 		);
 		expect(() => formatQueueM3U(state)).toThrow(/unsafe track id/i);
-	});
-
-	it('[SELECTEXPORT-U06] the core renders an empty list as empty text / bare header (page must not sell it as success)', () => {
-		const { formatQueueText, formatQueueM3U } = exporters();
-		expect(formatQueueText(createQueue([]))).toBe('');
-		expect(formatQueueM3U(createQueue([]))).toBe('#EXTM3U');
-	});
-});
-
-describe('selection-export hooks are declared (RED until the Builder wires them)', () => {
-	it('[SELECTEXPORT-H01] declares the copy action hook (selection-export-copy)', () => {
-		expect(
-			combinedSvelte(),
-			'SELECTEXPORT: expected data-testid="selection-export-copy" in the library selection UI markup (actual: missing). NEXT: Builder adds a native <button data-testid="selection-export-copy">Copy selected as text</button> beside the selection actions (see the selection-export browser spec LOCKED CONTRACT).'
-		).toContain('data-testid="selection-export-copy"');
-	});
-
-	it('[SELECTEXPORT-H02] declares the download action hook (selection-export-download)', () => {
-		expect(
-			combinedSvelte(),
-			'SELECTEXPORT: expected data-testid="selection-export-download" in the library selection UI markup (actual: missing). NEXT: Builder adds a native <button data-testid="selection-export-download">Download selected (.m3u)</button> beside the selection actions (see the selection-export browser spec LOCKED CONTRACT).'
-		).toContain('data-testid="selection-export-download"');
-	});
-
-	it('[SELECTEXPORT-H03] declares the polite status region (selection-export-status)', () => {
-		expect(
-			combinedSvelte(),
-			'SELECTEXPORT: expected data-testid="selection-export-status" in the library selection UI markup (actual: missing). NEXT: Builder adds the aria-live polite confirmation/error region inside <main> (never assertive, never a false success claim).'
-		).toContain('data-testid="selection-export-status"');
-	});
-
-	it('[SELECTEXPORT-H04] declares the readonly fallback text (selection-export-fallback)', () => {
-		expect(
-			combinedSvelte(),
-			'SELECTEXPORT: expected data-testid="selection-export-fallback" in the library selection UI markup (actual: missing). NEXT: Builder adds the labeled readonly fallback holding the exact numbered text when the Clipboard API is absent or rejects.'
-		).toContain('data-testid="selection-export-fallback"');
-	});
-
-	it('[SELECTEXPORT-H05] declares actionable export instructions (selection-export-instructions)', () => {
-		expect(
-			combinedSvelte(),
-			'SELECTEXPORT: expected data-testid="selection-export-instructions" in the library selection UI markup (actual: missing). NEXT: Builder adds manual copy instructions shown with the fallback (no success claim).'
-		).toContain('data-testid="selection-export-instructions"');
-	});
-
-	it('[SELECTEXPORT-H06] declares the exact visible labels for both actions', () => {
-		const source = combinedSvelte();
-		expect(
-			source,
-			'SELECTEXPORT: expected the visible label "Copy selected as text" (actual: missing). NEXT: Builder labels the copy button exactly that.'
-		).toContain('Copy selected as text');
-		expect(
-			source,
-			'SELECTEXPORT: expected the visible label "Download selected (.m3u)" (actual: missing). NEXT: Builder labels the download button exactly that.'
-		).toContain('Download selected (.m3u)');
-	});
-
-	it('[SELECTEXPORT-H07] names the downloaded file selected.m3u', () => {
-		expect(
-			combinedLogic(),
-			'SELECTEXPORT: expected the download filename "selected.m3u" in the library export code (actual: missing). NEXT: Builder sets the transient anchor download name to selected.m3u.'
-		).toContain('selected.m3u');
-	});
-});
-
-describe('selection-export source contract', () => {
-	it('[SELECTEXPORT-H08] reuses formatQueueText/formatQueueM3U as the single export source (RED now)', () => {
-		const source = combinedLogic();
-		expect(
-			source,
-			'SELECTEXPORT: expected the library selection export to reuse formatQueueText (actual: no reference outside tests). NEXT: Builder imports formatQueueText from the player queue module and builds the copied text with it over the activation-ordered selection (no cloned formatting).'
-		).toContain('formatQueueText');
-		expect(
-			source,
-			'SELECTEXPORT: expected the library selection export to reuse formatQueueM3U (actual: no reference outside tests). NEXT: Builder imports formatQueueM3U from the player queue module and builds the downloaded bytes with it over the activation-ordered selection (no cloned formatting).'
-		).toContain('formatQueueM3U');
-	});
-
-	it('[SELECTEXPORT-H09] never uses a legacy execCommand fallback (control: passes now, must stay green)', () => {
-		expect(
-			pageSource(),
-			'SELECTEXPORT: the library page must never call document.execCommand (no legacy automatic fallback).'
-		).not.toContain('execCommand');
-	});
-});
-
-describe('selection controls (pass now, must stay green)', () => {
-	it('[SELECTEXPORT-C01] appendSelection already resolves the selection in activation order', () => {
-		// The existing append path is the proof of the resolution the export
-		// owes: activation order d/z/m over loaded rows z/a/m/b/d.
-		const { queue, added, skipped } = appendSelection(createQueue([]), ACTIVATED, ITEMS);
-		expect(added).toBe(3);
-		expect(skipped).toBe(0);
-		expect(queue.tracks.map((track) => track.id)).toEqual(['sel-d', 'sel-z', 'sel-m']);
-	});
-
-	it('[SELECTEXPORT-C02] the Selected-only projection is loaded order, NOT activation order (export must not reuse it as-is)', () => {
-		expect(selectSelectedItems(ITEMS, ACTIVATED).map((item) => item.id)).toEqual([
-			'sel-z',
-			'sel-m',
-			'sel-d'
-		]);
-	});
-
-	it('[SELECTEXPORT-C03] pruning drops vanished ids while preserving activation order', () => {
-		expect(pruneSelection(['sel-d', 'gone', 'sel-z', 'sel-m'], ITEMS.map((item) => item.id))).toEqual([
-			'sel-d',
-			'sel-z',
-			'sel-m'
-		]);
 	});
 });

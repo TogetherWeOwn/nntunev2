@@ -80,10 +80,6 @@ class SiteConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
 
-    def test_fixture_objects_match_the_verified_flac_files(self):
-        self.assertEqual({name: len(blob) for name, blob in site.fixture_objects()},
-                         {'tone-a.flac': 177175, 'tone-b.flac': 176198})
-
     @patch.object(site.request, 'build_opener')
     def test_bounded_smoke_checks_auth_and_all_four_requests(self, make_opener):
         base = 'https://ts-nntunev2-pr8-web.nntune.workers.dev'

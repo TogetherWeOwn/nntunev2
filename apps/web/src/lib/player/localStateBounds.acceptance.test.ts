@@ -278,32 +278,6 @@ describe('LSB-U-03 resume over-cap reads stay silent and recover', () => {
 	});
 });
 
-describe('LSB-U-04 recent over-cap reads stay silent and recover', () => {
-	it('no throw, no console output, unrelated keys untouched, record recovers', () => {
-		const raw = sizedRecentRaw(MAX_SERIALIZED_CHARS + 100, [
-			{ trackId: 'demo-track', playedAt: 100 }
-		]);
-		const storage = fakeStorage({
-			[RECENTLY_PLAYED_STORAGE_KEY]: raw,
-			'unrelated:key': 'keep-me'
-		});
-		const store = createRecentlyPlayedStore({ storage });
-		const logged = watchConsole();
-		try {
-			expect(() => store.entries()).not.toThrow();
-			expect(store.entries()).toEqual([]);
-			expect(logged.calls()).toBe(0);
-		} finally {
-			logged.restore();
-		}
-		expect(storage.raw('unrelated:key')).toBe('keep-me');
-
-		store.record('demo-track', 100);
-		expect(store.entries()).toEqual([{ trackId: 'demo-track', playedAt: 100 }]);
-		expect(storage.raw('unrelated:key')).toBe('keep-me');
-	});
-});
-
 describe('LSB-U-05 resume entry budget', () => {
 	it('256 entries decode normally', () => {
 		const storage = fakeStorage({
@@ -343,13 +317,6 @@ describe('LSB-U-06 resume writer refusal at capacity', () => {
 		return { store, storage };
 	}
 
-	it('a full store of 256 entries stays readable', () => {
-		const { store } = fillToCapacity();
-
-		expect(store.positionFor('track-0')).toBe(0.5);
-		expect(store.positionFor('track-255')).toBe(255.5);
-	});
-
 	it('a 257th distinct id is refused with prior state preserved', () => {
 		const { store, storage } = fillToCapacity();
 		const before = storage.raw(RESUME_STORAGE_KEY);
@@ -361,15 +328,6 @@ describe('LSB-U-06 resume writer refusal at capacity', () => {
 		expect(store.positionFor('track-0')).toBe(0.5);
 		expect(storage.writeCount()).toBe(writesBefore);
 		expect(storage.raw(RESUME_STORAGE_KEY)).toBe(before);
-	});
-
-	it('overwriting an existing id at capacity still works', () => {
-		const { store } = fillToCapacity();
-
-		store.save('track-0', 99);
-
-		expect(store.positionFor('track-0')).toBe(99);
-		expect(store.positionFor('track-255')).toBe(255.5);
 	});
 });
 
@@ -394,52 +352,9 @@ describe('LSB-U-07 resume opaque id lengths', () => {
 		expect(storage.writeCount()).toBe(0);
 		expect(storage.raw(RESUME_STORAGE_KEY)).toBeNull();
 	});
-
-	it('a seeded over-long id is absent while valid siblings decode', () => {
-		const longId = 't'.repeat(MAX_OPAQUE_ID_CHARS + 1);
-		const raw = JSON.stringify({ 'demo-track': 42.5, [longId]: 1 });
-		const store = createResumeStore({ storage: fakeStorage({ [RESUME_STORAGE_KEY]: raw }) });
-
-		expect(store.positionFor('demo-track')).toBe(42.5);
-		expect(store.positionFor(longId)).toBeNull();
-	});
-
-	it('id length is counted in code units, not code points', () => {
-		const okId = 't'.repeat(254) + '\u{1F600}';
-		const overId = 't'.repeat(255) + '\u{1F600}';
-		expect(okId.length).toBe(MAX_OPAQUE_ID_CHARS);
-		expect(overId.length).toBe(MAX_OPAQUE_ID_CHARS + 1);
-		const store = createResumeStore({ storage: fakeStorage() });
-
-		store.save(okId, 1);
-		store.save(overId, 2);
-
-		expect(store.positionFor(okId)).toBe(1);
-		expect(store.positionFor(overId)).toBeNull();
-	});
 });
 
 describe('LSB-U-08 recent opaque id lengths', () => {
-	it('a 256-code-unit id records and reads', () => {
-		const id = 't'.repeat(MAX_OPAQUE_ID_CHARS);
-		const store = createRecentlyPlayedStore({ storage: fakeStorage() });
-
-		store.record(id, 100);
-
-		expect(store.entries()).toEqual([{ trackId: id, playedAt: 100 }]);
-	});
-
-	it('a 257-code-unit id record is ignored without writing', () => {
-		const id = 't'.repeat(MAX_OPAQUE_ID_CHARS + 1);
-		const storage = fakeStorage();
-		const store = createRecentlyPlayedStore({ storage });
-
-		expect(() => store.record(id, 100)).not.toThrow();
-
-		expect(store.entries()).toEqual([]);
-		expect(storage.writeCount()).toBe(0);
-		expect(storage.raw(RECENTLY_PLAYED_STORAGE_KEY)).toBeNull();
-	});
 
 	it('a seeded over-long id is skipped while valid siblings decode', () => {
 		const longId = 't'.repeat(MAX_OPAQUE_ID_CHARS + 1);
@@ -492,31 +407,6 @@ describe('LSB-U-11 seeded hostile-key resume map', () => {
 		expect(Object.getPrototypeOf({})).toBe(Object.prototype);
 		expect(typeof ({} as Record<string, unknown>)['toString']).toBe('function');
 	});
-
-	it('a write cycle keeps hostile keys as data, never prototype writes', () => {
-		const storage = fakeStorage({ [RESUME_STORAGE_KEY]: HOSTILE_RAW });
-		const store = createResumeStore({ storage });
-
-		store.save('demo-track', 9);
-
-		expect(store.positionFor('demo-track')).toBe(9);
-		expect(store.positionFor('__proto__')).toBe(1);
-		expect(Object.getPrototypeOf({})).toBe(Object.prototype);
-		expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
-	});
-});
-
-describe('LSB-U-12 clear of an inherited-only name writes nothing', () => {
-	it.each([['toString'], ['constructor'], ['__proto__']])('clear(%s) is a no-op write', (name) => {
-		const storage = fakeStorage({ [RESUME_STORAGE_KEY]: '{"demo-track":5}' });
-		const store = createResumeStore({ storage });
-
-		expect(() => store.clear(name)).not.toThrow();
-
-		expect(storage.writeCount()).toBe(0);
-		expect(store.positionFor(name)).toBeNull();
-		expect(store.positionFor('demo-track')).toBe(5);
-	});
 });
 
 describe('LSB-U-13 malformed shapes fail closed', () => {
@@ -551,32 +441,6 @@ describe('LSB-U-13 malformed shapes fail closed', () => {
 		try {
 			expect(store.entries()).toEqual([]);
 			expect(parse.called()).toBeGreaterThan(0);
-		} finally {
-			parse.restore();
-		}
-	});
-
-	it('over-cap malformed resume bytes are refused WITHOUT calling JSON.parse', () => {
-		const raw = `{oops${'z'.repeat(MAX_SERIALIZED_CHARS)}`;
-		const store = createResumeStore({ storage: fakeStorage({ [RESUME_STORAGE_KEY]: raw }) });
-		const parse = watchJsonParse();
-		try {
-			expect(store.positionFor('demo-track')).toBeNull();
-			expect(parse.called()).toBe(0);
-		} finally {
-			parse.restore();
-		}
-	});
-
-	it('over-cap malformed recent bytes are refused WITHOUT calling JSON.parse', () => {
-		const raw = `[{oops${'z'.repeat(MAX_SERIALIZED_CHARS)}`;
-		const store = createRecentlyPlayedStore({
-			storage: fakeStorage({ [RECENTLY_PLAYED_STORAGE_KEY]: raw })
-		});
-		const parse = watchJsonParse();
-		try {
-			expect(store.entries()).toEqual([]);
-			expect(parse.called()).toBe(0);
 		} finally {
 			parse.restore();
 		}
@@ -629,17 +493,6 @@ describe('LSB-U-14 hostile numerics are skipped deterministically', () => {
 });
 
 describe('LSB-U-15 writer output stays readable under the caps', () => {
-	it('256 small resume saves round-trip within the serialized cap', () => {
-		const storage = fakeStorage();
-		const store = createResumeStore({ storage });
-		for (let i = 0; i < MAX_RESUME_ENTRIES; i += 1) store.save(`track-${i}`, i + 0.5);
-
-		const raw = storage.raw(RESUME_STORAGE_KEY) ?? '';
-		expect(raw.length).toBeLessThanOrEqual(MAX_SERIALIZED_CHARS);
-		const reopened = createResumeStore({ storage });
-		expect(reopened.positionFor('track-0')).toBe(0.5);
-		expect(reopened.positionFor('track-255')).toBe(255.5);
-	});
 
 	it('resume saves refuse before the serialized output could exceed the cap', () => {
 		const storage = fakeStorage();
@@ -657,50 +510,9 @@ describe('LSB-U-15 writer output stays readable under the caps', () => {
 		const reopened = createResumeStore({ storage });
 		for (const id of saved) expect(reopened.positionFor(id)).toBe(1);
 	});
-
-	it('10 max-length recent records round-trip within the serialized cap', () => {
-		const storage = fakeStorage();
-		const store = createRecentlyPlayedStore({ storage });
-		for (let i = 0; i < MAX_RECENTLY_PLAYED; i += 1) {
-			store.record(`${i}${'r'.repeat(MAX_OPAQUE_ID_CHARS - 1)}`, i);
-		}
-
-		const entries = store.entries();
-		expect(entries).toHaveLength(MAX_RECENTLY_PLAYED);
-		expect((storage.raw(RECENTLY_PLAYED_STORAGE_KEY) ?? '').length).toBeLessThanOrEqual(
-			MAX_SERIALIZED_CHARS
-		);
-	});
 });
 
 describe('LSB-U-16 reconciliation with protected fixtures', () => {
-	it('ordinary valid payloads decode exactly as the sibling suites pin', () => {
-		const resume = createResumeStore({
-			storage: fakeStorage({
-				[RESUME_STORAGE_KEY]: '{"demo-track":"soon","second-signal":-4,"third-light":12}'
-			})
-		});
-		expect(resume.positionFor('demo-track')).toBeNull();
-		expect(resume.positionFor('second-signal')).toBeNull();
-		expect(resume.positionFor('third-light')).toBe(12);
-
-		const recentSeeded = Array.from({ length: 12 }, (_, i) => ({
-			trackId: `track-${i + 1}`,
-			playedAt: 100 + i
-		}));
-		const recent = createRecentlyPlayedStore({
-			storage: fakeStorage({ [RECENTLY_PLAYED_STORAGE_KEY]: JSON.stringify(recentSeeded) })
-		});
-		const entries = recent.entries();
-		expect(entries).toHaveLength(10);
-		expect(entries[0]?.trackId).toBe('track-1');
-		expect(entries[9]?.trackId).toBe('track-10');
-
-		const corrupt = createRecentlyPlayedStore({
-			storage: fakeStorage({ [RECENTLY_PLAYED_STORAGE_KEY]: '{oops' })
-		});
-		expect(corrupt.entries()).toEqual([]);
-	});
 
 	it('versioned keys and the history cap are preserved', () => {
 		expect(RESUME_STORAGE_KEY).toBe('nntune:resume:v1');

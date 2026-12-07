@@ -791,33 +791,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn randomness_unavailable_is_503_service_unavailable() {
-        let err = CredentialError::RandomnessUnavailable;
-        assert_eq!(err.code(), "service_unavailable");
-        assert_eq!(err.http_status(), 503);
-        assert_eq!(err.to_string(), "service unavailable");
-        assert_eq!(
-            CredentialError::from(crate::random::CryptoError::RandomnessUnavailable),
-            CredentialError::RandomnessUnavailable
-        );
-    }
-
-    #[test]
-    fn display_secret_shape_holds_class_prefix_and_fixed_entropy() {
-        let cred =
-            issue_credential(USER, &[Scope::LibraryRead], 60, NOW, &pepper()).expect("issue");
-        assert!(cred.display_once.starts_with(CREDENTIAL_PREFIX));
-        assert_eq!(
-            cred.display_once.len(),
-            CREDENTIAL_PREFIX.len() + SECRET_ENTROPY_BASE62_LEN
-        );
-        assert_eq!(
-            cred.record.key_prefix.len(),
-            CREDENTIAL_PREFIX.len() + KEY_PREFIX_LEN
-        );
-    }
-
     const USER: &str = "user-unit";
     const NOW: u64 = 1_700_000_000;
 

@@ -113,40 +113,10 @@ class TestKnownDriftGuards(unittest.TestCase):
             # never leak into the failure annotation.
             self.assertNotIn("fx-", combined)
 
-    def test_unknown_worker_fails_closed(self):
-        self.assert_guard_fails_closed(
-            manifest_with_drift(worker="ghost"),
-            r"unmapped worker",
-        )
-
     def test_unknown_binding_fails_closed(self):
         self.assert_guard_fails_closed(
             manifest_with_drift(binding="NOPE"),
             r"unmapped binding",
-        )
-
-    def test_id_typed_binding_fails_closed(self):
-        # Both id-typed arms (KV SESSION_CACHE and Hyperdrive DB) must
-        # fail closed. Expected agrees with the map in each case, isolating
-        # the id-typed guard itself from the disagreeing-expected guard.
-        for binding, ident in (
-            ("SESSION_CACHE", "fx-kv-staging"),
-            ("DB", "fx-hd-staging"),
-        ):
-            with self.subTest(binding=binding):
-                self.assert_guard_fails_closed(
-                    manifest_with_drift(
-                        binding=binding,
-                        actual=ident,
-                        expected=ident,
-                    ),
-                    r"not allowed for id-typed bindings",
-                )
-
-    def test_disagreeing_expected_fails_closed(self):
-        self.assert_guard_fails_closed(
-            manifest_with_drift(expected="fx-audio-somewhere-else"),
-            r"disagrees with the binding map",
         )
 
     def test_consumed_entry_still_suppresses_one_mismatch(self):

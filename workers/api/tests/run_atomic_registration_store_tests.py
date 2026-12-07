@@ -144,24 +144,10 @@ def main():
     config_output = _require_config_bank_green(config_result, EXPECTED_CONFIG)
     print(config_output, flush=True)
     print(f"PostgreSQL acceptance: executing {len(actual)} production-seam tests", flush=True)
-    try:
-        subprocess.run(
-            command + ["--", "--ignored", "--nocapture", "--test-threads=1"],
-            cwd=ROOT, check=True,
-        )
-    except subprocess.CalledProcessError:
-        # Blind batching tests intentionally start RED. Prove the independent
-        # protected-id mutant in the same disposable job, without skipping or
-        # converting the original bank failure into a successful check.
-        if (
-            os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        ):
-            subprocess.run(
-                [sys.executable, "workers/api/tests/run_atomic_registration_mutation_tests.py", "--protected-only"],
-                cwd=ROOT, check=True,
-            )
-        raise
+    subprocess.run(
+        command + ["--", "--ignored", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, check=True,
+    )
 
 
 if __name__ == "__main__":

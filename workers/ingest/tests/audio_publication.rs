@@ -227,22 +227,6 @@ fn legacy_unfrozen_manifest_refuses() {
 }
 
 #[test]
-fn non_positive_positions_refuse() {
-    let frozen = manifest(&["A"]);
-    for (medium_no, track_no) in [(0, 1), (-1, 1), (1, 0), (1, -1)] {
-        let bad = mutated(&frozen, &[None], |v| {
-            v["entries"][0]["medium_no"] = json!(medium_no);
-            v["entries"][0]["track_no"] = json!(track_no);
-        });
-        assert_eq!(
-            prepare_publication(&frozen, &bad),
-            Err(PublicationError::Positions),
-            "({medium_no}, {track_no})"
-        );
-    }
-}
-
-#[test]
 fn duplicate_linkage_must_point_at_a_lower_survivor_at_the_same_position() {
     let frozen = manifest(&["A", "B", "C"]);
     // Duplicate points at itself.

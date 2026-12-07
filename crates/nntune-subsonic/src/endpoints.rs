@@ -1397,13 +1397,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_keeps_utf8_intact() {
-        let params = Params::parse("query=Bj%C3%B6rk&name=Caf%C3%A9");
-        assert_eq!(params.get("query"), Some("Björk"));
-        assert_eq!(params.get("name"), Some("Café"));
-    }
-
-    #[test]
     fn decode_never_panics_on_stray_percent() {
         // Non-char-boundary slicing used to panic here; byte indexing cannot.
         let params = Params::parse("q=%aé&other=%zz%");

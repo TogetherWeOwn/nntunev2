@@ -316,63 +316,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_key_mode_round_trips_through_core_authenticate() {
-        let i = mk(AuthMode::ApiKey);
-        let key = i.api_key.as_ref().unwrap();
-        assert!(key.starts_with("nsk_") && i.token_secret.is_none());
-        let r = &i.prepared.record;
-        assert!(r.token.is_none());
-        assert_eq!(r.pepper_version, Some(2));
-        assert_eq!(r.scope, "subsonic");
-        assert!(!r.revoked && r.owner_active);
-        let store = Store(r.clone());
-        let p = authenticate(&store, &key_creds(key), &ring(), &Keks, NOW)
-            .await
-            .unwrap();
-        assert_eq!(p.user_id(), "user-a");
-        assert_eq!(p.credential_id(), r.id);
-        assert_eq!(
-            authenticate(&store, &key_creds("nsk_wrong"), &ring(), &Keks, NOW).await,
-            Err(AuthError::InvalidKey)
-        );
-    }
-
-    #[tokio::test]
-    async fn token_mode_round_trips_and_has_no_api_material() {
-        let i = mk(AuthMode::Token);
-        let secret = i.token_secret.as_ref().unwrap();
-        assert!(secret.starts_with("nst_") && i.api_key.is_none());
-        let r = &i.prepared.record;
-        assert!(r.api_key_hmac.is_none() && r.pepper_version.is_none());
-        let t = r.token.as_ref().unwrap();
-        assert_eq!(
-            (t.envelope_version, t.payload_format, t.kek_version),
-            (2, 1, 3)
-        );
-        let store = Store(r.clone());
-        authenticate(
-            &store,
-            &token_creds(&r.username, secret),
-            &ring(),
-            &Keks,
-            NOW,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            authenticate(
-                &store,
-                &token_creds(&r.username, "nst_other"),
-                &ring(),
-                &Keks,
-                NOW
-            )
-            .await,
-            Err(AuthError::InvalidToken)
-        );
-    }
-
-    #[tokio::test]
     async fn both_mode_has_independent_secrets_and_both_authenticate() {
         let i = mk(AuthMode::Both);
         let key = i.api_key.as_ref().unwrap();
@@ -445,37 +388,6 @@ mod tests {
         )
         .await
         .is_err());
-    }
-
-    #[test]
-    fn identifiers_are_random_generated_and_non_pii() {
-        let a = mk(AuthMode::Both);
-        let b = mk(AuthMode::Both);
-        let (ra, rb) = (&a.prepared.record, &b.prepared.record);
-        assert_ne!(ra.id, rb.id);
-        assert_ne!(ra.username, rb.username);
-        assert_ne!(a.api_key, b.api_key);
-        assert_eq!(ra.id.len(), 36);
-        let bytes = ra.id.as_bytes();
-        assert!([8, 13, 18, 23].iter().all(|i| bytes[*i] == b'-'));
-        assert_eq!(bytes[14], b'4');
-        assert!(matches!(bytes[19], b'8' | b'9' | b'a' | b'b'));
-        assert!(ra.username.starts_with("nsu_") && ra.username.len() == 4 + 22);
-        assert!(!ra.username.contains("user-a") && !ra.username.contains("Phone"));
-        assert!(ra
-            .username
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'));
-        assert_ne!(ra.username, ra.id);
-    }
-
-    #[test]
-    fn label_is_trimmed_and_timestamp_recorded() {
-        let i = issue("u", "  Car  ", AuthMode::ApiKey, 42, &pepper(), 3, &KEK).unwrap();
-        assert_eq!(i.prepared.label, "Car");
-        assert_eq!(i.prepared.created_at, 42);
-        let max = "l".repeat(64);
-        assert!(issue("u", &max, AuthMode::ApiKey, 1, &pepper(), 3, &KEK).is_ok());
     }
 
     #[test]

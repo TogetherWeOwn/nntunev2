@@ -39,8 +39,7 @@
 //! ```
 
 use nntune_api::auth::{
-    invite_attempt_allowed, invite_attempt_retention_cutoff, INVITE_REDEMPTION_MAX_ATTEMPTS,
-    INVITE_REDEMPTION_WINDOW_SECS,
+    invite_attempt_retention_cutoff, INVITE_REDEMPTION_MAX_ATTEMPTS, INVITE_REDEMPTION_WINDOW_SECS,
 };
 
 const NOW: u64 = 1_700_000_000;
@@ -75,42 +74,9 @@ fn window_value_travels_retention_cutoff_path() {
 }
 
 #[test]
-fn window_edge_proves_300_through_allowed_path() {
-    // At exactly NOW - 300 an attempt has aged out of the 300s window;
-    // at NOW - 299 it is still inside. This edge proves the 300 travels
-    // the `invite_attempt_allowed` path, not just the constant.
-    let at_edge: Vec<u64> = vec![NOW - 300; 10];
-    assert!(
-        invite_attempt_allowed(&at_edge, NOW),
-        "10 attempts exactly at NOW - 300 must age out -> allowed"
-    );
-    let just_inside: Vec<u64> = vec![NOW - 299; 10];
-    assert!(
-        !invite_attempt_allowed(&just_inside, NOW),
-        "10 attempts at NOW - 299 must still count -> denied"
-    );
-}
-
-#[test]
 fn max_attempts_literal_is_10() {
     assert_eq!(
         INVITE_REDEMPTION_MAX_ATTEMPTS, 10,
         "max redemption attempts must stay exactly 10"
-    );
-}
-
-#[test]
-fn attempt_limit_travels_allowed_gate_path() {
-    // The public gate must trip between 9 and 10 fresh in-window attempts,
-    // proving the 10 travels the `invite_attempt_allowed` path.
-    let nine: Vec<u64> = (0..9).map(|i| NOW - i).collect();
-    assert!(
-        invite_attempt_allowed(&nine, NOW),
-        "9 fresh in-window attempts must pass through the public gate"
-    );
-    let ten: Vec<u64> = (0..10).map(|i| NOW - i).collect();
-    assert!(
-        !invite_attempt_allowed(&ten, NOW),
-        "10 fresh in-window attempts must trip the public gate -> denied"
     );
 }

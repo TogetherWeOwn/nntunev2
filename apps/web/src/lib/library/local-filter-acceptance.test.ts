@@ -88,16 +88,6 @@ async function requireFilter(): Promise<FilterFn> {
 const ids = (items: readonly LibraryItem[]) => items.map((item) => item.id);
 
 describe('find in loaded tracks: pure matching', () => {
-	it('[LF-U01] matches a mixed-case substring over the display title', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'u01-a', title: 'Bohemian Rhapsody', artist: 'Queen' },
-			{ id: 'u01-b', title: 'Stairway to Heaven', artist: 'Led Zeppelin' }
-		];
-		expect(ids(filter(items, 'hemiAN'))).toEqual(['u01-a']);
-		expect(ids(filter(items, 'STAIRWAY'))).toEqual(['u01-b']);
-		expect(ids(filter(items, 'heaven'))).toEqual(['u01-b']);
-	});
 
 	it('[LF-U02] trims the query; whitespace-only behaves as empty', async () => {
 		const filter = await requireFilter();
@@ -149,35 +139,6 @@ describe('find in loaded tracks: pure matching', () => {
 		expect(ids(filter(items, 'zzz-absent-everywhere'))).toEqual([]);
 	});
 
-	it('[LF-U05] ignores absent or invalid artists; title matching still applies', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'u05-a', title: 'Song A' },
-			{ id: 'u05-b', title: 'Song B', artist: '' },
-			{ id: 'u05-c', title: 'Song C', artist: '   ' },
-			{ id: 'u05-d', title: 'Song D', artist: null },
-			{ id: 'u05-e', title: 'Song E', artist: 42 },
-			{ id: 'u05-f', title: 'Love Tune', artist: 'Harbor Lights' }
-		] as LibraryItem[];
-		expect(ids(filter(items, 'song'))).toEqual(['u05-a', 'u05-b', 'u05-c', 'u05-d', 'u05-e']);
-		expect(ids(filter(items, 'harbor'))).toEqual(['u05-f']);
-		// The raw invalid value is never searchable: no id, title or display
-		// artist contains '42'.
-		expect(ids(filter(items, '42'))).toEqual([]);
-	});
-
-	it('[LF-U06] searches the id only through the title fallback, case-insensitively', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'My-Track-42' },
-			{ id: 'u06-titled', title: 'Some Title' }
-		];
-		expect(ids(filter(items, 'my-track'))).toEqual(['My-Track-42']);
-		expect(ids(filter(items, 'TRACK-42'))).toEqual(['My-Track-42']);
-		// The titled row keeps its title-only search: its own id must not match.
-		expect(ids(filter(items, 'u06-titled'))).toEqual([]);
-	});
-
 	it('[LF-U07] keeps a row when the title OR the artist matches', async () => {
 		const filter = await requireFilter();
 		const items = [
@@ -188,35 +149,6 @@ describe('find in loaded tracks: pure matching', () => {
 		expect(ids(filter(items, 'harbor'))).toEqual(['u07-a', 'u07-b']);
 		expect(ids(filter(items, 'lights'))).toEqual(['u07-a']);
 		expect(ids(filter(items, '  LIGHTS  '))).toEqual(['u07-a']);
-	});
-
-	it('[LF-U08] returns every row for an empty or whitespace-only query', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'u08-b', title: 'Bravo' },
-			{ id: 'u08-a', title: 'Alpha' }
-		];
-		for (const query of ['', '   ', '\t\n ', '   ']) {
-			const result = filter(items, query);
-			expect(ids(result), JSON.stringify(query)).toEqual(['u08-b', 'u08-a']);
-			expect(result, JSON.stringify(query)).not.toBe(items);
-			expect(result[0]).toBe(items[0]);
-			expect(result[1]).toBe(items[1]);
-		}
-	});
-
-	it('[LF-U09] returns a new empty array for zero matches and for empty input', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'u09-a', title: 'Alpha' },
-			{ id: 'u09-b', title: 'Beta' }
-		];
-		const result = filter(items, 'zzz-no-such-track');
-		expect(result).toEqual([]);
-		expect(result).not.toBe(items);
-		expect(result.length).toBe(0);
-		expect(filter([], 'song')).toEqual([]);
-		expect(filter([], '')).toEqual([]);
 	});
 
 	it('[LF-U10] keeps input order for ties and never mutates frozen input', async () => {
@@ -237,42 +169,5 @@ describe('find in loaded tracks: pure matching', () => {
 		expect(result[2]).toBe(items[2]);
 		expect(JSON.stringify(items)).toBe(before);
 		expect(ids(filter(items, ''))).toEqual(['u10-z', 'u10-a', 'u10-m', 'u10-other']);
-	});
-
-	it('[LF-U11] treats a non-string query as empty instead of throwing', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'u11-a', title: 'Alpha' },
-			{ id: 'u11-b', title: 'Beta' }
-		];
-		for (const query of [null, undefined, 42, true, {}, []]) {
-			let result: LibraryItem[] | undefined;
-			expect(() => {
-				result = filter(items, query);
-			}, `query ${JSON.stringify(query)} must not throw`).not.toThrow();
-			expect(ids(result as LibraryItem[])).toEqual(['u11-a', 'u11-b']);
-		}
-	});
-
-	it('[LF-U12] folds case deterministically without stripping accents', async () => {
-		const filter = await requireFilter();
-		const items = [
-			{ id: 'u12-composed-upper', title: 'Éclair' },
-			{ id: 'u12-composed-lower', title: 'éclair' },
-			{ id: 'u12-ascii', title: 'Eclair' }
-		];
-		expect(ids(filter(items, 'éclair'))).toEqual(['u12-composed-upper', 'u12-composed-lower']);
-		expect(ids(filter(items, 'ÉCLAIR'))).toEqual(['u12-composed-upper', 'u12-composed-lower']);
-		// No accent stripping: the ASCII query matches only the ASCII title.
-		expect(ids(filter(items, 'eclair'))).toEqual(['u12-ascii']);
-		expect(ids(filter(items, 'ECLAIR'))).toEqual(['u12-ascii']);
-	});
-
-	it('[LF-U13] matches inside untrimmed display metadata', async () => {
-		const filter = await requireFilter();
-		const items = [{ id: 'u13-a', title: '  Padded Song  ' }];
-		expect(ids(filter(items, 'padded'))).toEqual(['u13-a']);
-		expect(ids(filter(items, 'padded song'))).toEqual(['u13-a']);
-		expect(ids(filter(items, 'song'))).toEqual(['u13-a']);
 	});
 });

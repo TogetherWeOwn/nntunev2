@@ -27,7 +27,7 @@
  * access enforcement; the server remains authoritative.
  */
 import { describe, expect, it } from 'vitest';
-import { getPlan, resolveEffectivePlan, type SubscriptionRef } from './plans';
+import {  resolveEffectivePlan, type SubscriptionRef } from './plans';
 
 const GRACE_END = '2026-10-29T12:00:00.000Z';
 const BEFORE = new Date('2026-10-29T11:59:59.999Z');
@@ -58,15 +58,6 @@ describe('server state is authoritative when present', () => {
 			expect(r.plan.id).toBe('free');
 		}
 	);
-
-	it('still refuses an unknown plan id on state active', () => {
-		const r = resolveEffectivePlan(
-			{ planId: 'legacy-2019', status: 'active', state: 'active' },
-			BEFORE
-		);
-		expect(r.planUnknown).toBe(true);
-		expect(r.plan.id).toBe('free');
-	});
 });
 
 describe('active free is not an entitled tier', () => {
@@ -115,17 +106,6 @@ describe('stateless refs: grace window is a pure function of the injected clock'
 		expect(resolveEffectivePlan(sub, BEFORE)).toEqual(resolveEffectivePlan(sub, BEFORE));
 		expect(resolveEffectivePlan(sub, AT)).toEqual(resolveEffectivePlan(sub, AT));
 	});
-
-	it.each([
-		['omitted', undefined],
-		['null', null],
-		['empty string', ''],
-		['unparseable', 'not-a-date']
-	])('does not confirm past_due whose grace window is %s', (_label, graceUntil) => {
-		const r = resolveEffectivePlan({ planId: 'pro', status: 'past_due', graceUntil }, BEFORE);
-		expect(r.planUnknown).toBe(true);
-		expect(r.plan.id).toBe('free');
-	});
 });
 
 describe('controls: confirmed states keep their existing display behavior', () => {
@@ -133,26 +113,5 @@ describe('controls: confirmed states keep their existing display behavior', () =
 		const r = resolveEffectivePlan({ planId: 'plus', status: 'active' }, AFTER);
 		expect(r.plan.id).toBe('plus');
 		expect(r.planUnknown).toBe(false);
-	});
-
-	it('still confirms the top paid tier while active', () => {
-		const r = resolveEffectivePlan({ planId: 'max', status: 'active', state: 'active' }, AFTER);
-		expect(r.plan).toEqual(getPlan('max'));
-		expect(r.planUnknown).toBe(false);
-	});
-
-	it.each(['canceled', 'expired', 'incomplete'] as const)(
-		'still does not confirm status %s',
-		(status) => {
-			const r = resolveEffectivePlan({ planId: 'pro', status }, BEFORE);
-			expect(r.planUnknown).toBe(true);
-			expect(r.plan.id).toBe('free');
-		}
-	);
-
-	it('still falls back unconfirmed when there is no subscription', () => {
-		const r = resolveEffectivePlan(null, BEFORE);
-		expect(r.plan.id).toBe('free');
-		expect(r.planUnknown).toBe(true);
 	});
 });

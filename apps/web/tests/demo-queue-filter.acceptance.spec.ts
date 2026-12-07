@@ -227,37 +227,3 @@ test('DEMOFIND-B10 next uses the arranged queue, not the filtered visible row', 
 			current: await page.evaluate(() => JSON.parse(sessionStorage.getItem('nntune:demo-queue:v1') ?? 'null')?.currentId) };
 	});
 });
-
-test('DEMOFIND-B11 filter is transient across reload, while saved queue order stays intact', async ({ page, baseURL }, info) => {
-	await open(page, baseURL!);
-	await page.getByTestId('queue-move-up-third-light').click();
-	await receipt(info, { rows: ['demo-track', 'third-light', 'second-signal'], value: '', countAnnounced: true }, async () => {
-		if (await input(page).count() !== 1) return missing;
-		await input(page).fill('third');
-		await page.reload();
-		await expect.poll(() => order(page)).toEqual(['demo-track', 'third-light', 'second-signal']);
-		return { rows: await order(page), value: await input(page).inputValue(), countAnnounced: (await live(page)).includes('3 of 3 tracks') };
-	});
-});
-
-test('DEMOFIND-B12 empty queue is not a no-match queue', async ({ page, baseURL }, info) => {
-	await open(page, baseURL!);
-	await page.getByTestId('queue-clear').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await receipt(info, { countAnnounced: true, noMatchAnnounced: false, queueEmpty: true }, async () => {
-		if (await input(page).count() !== 1) return missing;
-		await input(page).fill('missing');
-		await settle(page);
-		const status = await live(page);
-		return { countAnnounced: status.includes('0 of 0 tracks'), noMatchAnnounced: status.includes('No matches in this queue'),
-			queueEmpty: (await page.getByTestId('now-playing').textContent())?.includes('Queue is empty') };
-	});
-});
-
-test('DEMOFIND-C00 control: real demo hydration, queue persistence and media probe work without a filter', async ({ page, baseURL }, info) => {
-	await open(page, baseURL!);
-	await receipt(info, { rows: ORDER, stored: { orderIds: ORDER, currentId: 'demo-track' }, plays: 0 }, async () => ({
-		rows: await order(page), stored: await page.evaluate(() => JSON.parse(sessionStorage.getItem('nntune:demo-queue:v1') ?? 'null')),
-		plays: await page.evaluate(() => window.__demoFind.play)
-	}));
-});

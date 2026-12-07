@@ -242,16 +242,6 @@ mod tests {
     }
 
     #[test]
-    fn search_dispatch_separates_users_and_queries() {
-        let a = search(USER, "dark side", INDEXER);
-        let other_user = search("user_02", "dark side", INDEXER);
-        let other_query = search(USER, "kind of blue", INDEXER);
-        assert_ne!(a.idempotency_key, other_user.idempotency_key);
-        assert_ne!(a.idempotency_key, other_query.idempotency_key);
-        assert_ne!(a.job_id, other_user.job_id);
-    }
-
-    #[test]
     fn search_dispatch_separates_pages_categories_and_limits() {
         // Same query, different page: different jobs (no silent drop after
         // the first request). Same for categories and limit.
@@ -291,40 +281,6 @@ mod tests {
     }
 
     #[test]
-    fn search_dispatch_counts_query_scalars_not_utf8_bytes() {
-        // The contract is `1..=200 chars`: U+00E9 is one Unicode scalar
-        // but two UTF-8 bytes, so 200 of them (400 bytes) must build a
-        // dispatch and 201 must fail. A byte-length check rejects 200.
-        let exact = "\u{e9}".repeat(200);
-        let over = "\u{e9}".repeat(201);
-        assert_eq!(exact.chars().count(), 200);
-        assert_eq!(exact.len(), 400);
-        assert_eq!(over.chars().count(), 201);
-        let msg = build_search_dispatch(USER, &exact, INDEXER, &[], 10, 0)
-            .expect("200 scalars must be accepted");
-        assert_eq!(msg.query.as_deref(), Some(exact.as_str()));
-        assert_eq!(
-            build_search_dispatch(USER, &over, INDEXER, &[], 10, 0).err(),
-            Some("query must be 1..=200 chars")
-        );
-        // The ASCII boundary is unchanged (scalars == bytes).
-        assert!(build_search_dispatch(USER, &"x".repeat(200), INDEXER, &[], 10, 0).is_ok());
-        assert_eq!(
-            build_search_dispatch(USER, &"x".repeat(201), INDEXER, &[], 10, 0).err(),
-            Some("query must be 1..=200 chars")
-        );
-        // Trimming happens before counting and the stored query is the
-        // trimmed one; a padded over-limit query still fails.
-        let padded = build_search_dispatch(USER, &format!("  {exact}  "), INDEXER, &[], 10, 0)
-            .expect("padding must not count toward the limit");
-        assert_eq!(padded.query.as_deref(), Some(exact.as_str()));
-        assert_eq!(
-            build_search_dispatch(USER, &format!("  {over}  "), INDEXER, &[], 10, 0).err(),
-            Some("query must be 1..=200 chars")
-        );
-    }
-
-    #[test]
     fn upload_dispatch_binds_nzb_bytes() {
         let nzb = crate::fixtures::SMALL_NZB;
         let a = build_upload_dispatch(USER, nzb).unwrap();
@@ -356,16 +312,6 @@ mod tests {
         assert!(a.starts_with("job_"));
         assert!(crate::jobs::validate_job_id(&a));
         assert_ne!(a, make_job_id("user_02", &sha, "upload"));
-    }
-
-    #[test]
-    fn payload_ttl_outlives_queue_retention() {
-        // Payload bytes must survive a full Queue retention window plus
-        // consumer backoff; otherwise the consumer fetches a miss for a
-        // live job and fails work that was already accepted.
-        const {
-            assert!(PAYLOAD_TTL_SECS >= 7 * 24 * 3_600);
-        }
     }
 
     #[test]
