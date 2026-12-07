@@ -23,6 +23,13 @@ describe('member collections', () => {
 		expect((await loadCollections(client, 'all')).map((row) => row.kind)).toEqual(['Album', 'Artist', 'Artist']);
 	});
 
+	it('keeps a valid release_group_mbid and ignores anything else', async () => {
+		const group = 'ABCDEF00-0000-4000-8000-0000000000AA';
+		const rows = (value: unknown) => loadCollections(clientFor([{ ...release, release_group_mbid: value }]), 'albums');
+		expect((await rows(group))[0].releaseGroupMbid).toBe(group.toLowerCase());
+		expect((await rows('not-an-mbid'))[0]).not.toHaveProperty('releaseGroupMbid');
+	});
+
 	it('accepts only the exact matching release art path', async () => {
 		for (const art_url of [`https://art.invalid${path}`, `${path}?variant=2`, path.replace('0001/art', '0002/art')]) {
 			expect((await loadCollections(clientFor([{ ...release, art_url }]), 'albums'))[0].artPath).toBeNull();

@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import { albums, artists } from './fixtures/catalogue-mocks.js';
+import { installHomeMocks } from './fixtures/home-mocks.js';
 
 const rows = ['Zulu', 'Echo', 'Alpha', 'Delta', 'Bravo', 'Charlie'].map((title, i) => ({
 	id: `recording-${i}`,
@@ -29,7 +31,7 @@ test('Home and Library open saved albums and preserve queue actions', async ({ p
 	await page.goto('/library');
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 	await home.click();
-	await discovery(page).getByRole('link', { name: 'Browse library' }).click();
+	await discovery(page).getByRole('link', { name: 'Show all Discover your library' }).click();
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 	await home.click();
 	await library.click();
@@ -50,13 +52,9 @@ test('Home and Library open saved albums and preserve queue actions', async ({ p
 	await expect(panel.getByRole('button', { name: 'Second Song' })).toBeVisible();
 	await main.getByRole('button', { name: 'Like', exact: true }).click();
 	await expect(main.getByRole('region', { name: 'Favorites', exact: true }).getByRole('button', { name: 'Second Song' })).toBeVisible();
-	await home.click();
-	await main.getByRole('link', { name: 'View album' }).click();
-	await expect(main.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Glass Harbor');
-	await expect(main.getByRole('button', { name: 'Play Low Tide' })).toHaveCount(0);
 });
 
-test('Home previews up to five catalogue rows in order and links to Search', async ({ page }) => {
+test('Home previews catalogue rows as cards in order and links to Search', async ({ page }) => {
 	await page.addInitScript(() => {
 		const context = 'home-discovery-test';
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
@@ -72,16 +70,16 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 	await page.goto('/home');
 
 	const shelf = discovery(page);
-	const featured = page.getByRole('region', { name: 'Zulu', exact: true });
-	await expect(featured.getByRole('link', { name: 'Open track' })).toHaveAttribute('href', '/library?track=recording-0&t=0');
-	await expect(shelf.getByRole('listitem')).toHaveCount(5);
-	for (const [i, row] of rows.slice(0, 5).entries()) {
-		const card = shelf.getByRole('listitem').nth(i);
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
+	await expect(page.getByRole('list', { name: 'Quick access' }).getByRole('link', { name: 'Liked songs' })).toHaveAttribute('href', '/library/liked');
+	await expect(shelf.getByRole('article')).toHaveCount(rows.length);
+	for (const [i, row] of rows.entries()) {
+		const card = shelf.getByRole('article').nth(i);
 		await expect(card).toContainText(row.title);
 		await expect(card).toContainText(row.artist);
 		await expect(card.getByRole('link')).toHaveAttribute('href', `/library?track=${row.id}&t=0`);
 	}
-	await expect(shelf.getByRole('link', { name: 'Browse library' })).toHaveAttribute(
+	await expect(shelf.getByRole('link', { name: 'Show all Discover your library' })).toHaveAttribute(
 		'href',
 		'/library'
 	);
@@ -128,8 +126,7 @@ for (const { status, message, action } of [
 
 		const shelf = discovery(page);
 		await expect(shelf.getByText(message, { exact: false })).toBeVisible();
-		await expect(shelf.getByRole('listitem')).toHaveCount(0);
-		await expect(shelf.getByRole('link', { name: 'Search your library' })).toHaveCount(0);
+		await expect(shelf.getByRole('article')).toHaveCount(0);
 		await expect(shelf.getByRole('button', { name: 'Retry' })).toHaveCount(0);
 		if (action) {
 			await expect(shelf.getByRole('link', { name: action[0] })).toHaveAttribute('href', action[1]);
@@ -157,7 +154,7 @@ test('Home keeps scoped recent searches hidden until a successful Retry', async 
 		'**/api/library',
 		async (route) => {
 			await expect(shelf.getByRole('status')).toHaveText('Loading your library…');
-			await expect(shelf.getByRole('listitem')).toHaveCount(0);
+			await expect(shelf.getByRole('article')).toHaveCount(0);
 			await expect(shelf.getByRole('link', { name: 'Search your library' })).toHaveCount(0);
 			await expect(recent).toHaveCount(0);
 			await deliverHistoryChange('Pending query');
@@ -169,18 +166,33 @@ test('Home keeps scoped recent searches hidden until a successful Retry', async 
 	await page.goto('/home');
 
 	await expect(shelf.getByRole('alert')).toContainText('Could not load your library');
-	await expect(shelf.getByRole('listitem')).toHaveCount(0);
+	await expect(shelf.getByRole('article')).toHaveCount(0);
 	await expect(shelf.getByRole('link', { name: 'Search your library' })).toHaveCount(0);
 	await expect(recent).toHaveCount(0);
 	await deliverHistoryChange('Retry & match');
 	await expect(recent).toHaveCount(0);
 
 	await shelf.getByRole('button', { name: 'Retry' }).click();
-	await expect(shelf.getByRole('link', { name: 'Zulu Example Artist', exact: true })).toBeVisible();
+	await expect(shelf.getByRole('link', { name: 'Zulu', exact: true })).toBeVisible();
 	await expect(shelf.getByRole('alert')).toHaveCount(0);
 	await expect(recent.getByRole('link', { name: 'Retry & match' })).toHaveAttribute(
 		'href', '/search?q=Retry%20%26%20match'
 	);
 	await deliverHistoryChange('Updated query');
 	await expect(recent.getByRole('link')).toHaveText('Updated query');
+});
+
+test('Home links saved items, albums and artists to their pages and falls back without a release group', async ({ page }) => {
+	await installHomeMocks(page);
+	await page.goto('/home');
+	const quick = page.getByRole('list', { name: 'Quick access' });
+	await expect(quick.getByRole('link')).toHaveCount(8);
+	await expect(quick.getByRole('link', { name: albums[2]!.title }).first()).toHaveAttribute('href', `/album/${albums[2]!.mbid}`);
+	await expect(quick.getByRole('link', { name: artists[1]!.name })).toHaveAttribute('href', `/artist/${artists[1]!.mbid}`);
+	await expect(quick.getByRole('link', { name: 'Late night drive' })).toHaveAttribute('href', '/playlist/late');
+	await expect(page.getByRole('region', { name: 'Recently played' }).getByRole('article')).toHaveCount(5);
+	const shelf = page.getByRole('region', { name: 'Albums in your library' });
+	await expect(shelf.getByRole('link', { name: albums[0]!.title })).toHaveAttribute('href', `/album/${albums[0]!.mbid}`);
+	await expect(shelf.getByRole('link', { name: albums.at(-1)!.title })).toHaveAttribute('href', `/library?album=${albums.at(-1)!.title.replaceAll(' ', '+')}`);
+	await expect(page.getByRole('region', { name: 'Artists in your library' }).getByRole('link', { name: artists[0]!.name })).toHaveAttribute('href', `/artist/${artists[0]!.mbid}`);
 });

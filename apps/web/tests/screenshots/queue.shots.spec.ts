@@ -18,7 +18,7 @@ async function playFive(page: Page): Promise<void> {
 	await navigation.getByRole('link', { name: 'Your Library', exact: true }).click();
 	await prepareApprovedDesignPlayback(page);
 	await navigation.getByRole('link', { name: 'Home', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 }
 
 async function shoot(page: Page, name: string): Promise<void> {

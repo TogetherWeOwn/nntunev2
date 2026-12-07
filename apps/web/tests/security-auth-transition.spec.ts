@@ -311,7 +311,7 @@ async function startNativePlayback(page: Page) {
 async function openHome(page: Page) {
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 }
 
@@ -443,7 +443,6 @@ for (const { path, signIn } of [
 			const row = main.getByRole('listitem').filter({ hasText: 'Juniper Track' });
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
 			if (path === '/home') {
-				await expect(main.getByRole('heading', { name: 'Juniper Track', exact: true })).toBeVisible();
 				for (const name of ['Discover your library', 'Liked tracks']) {
 					const shelf = main.getByRole('region', { name, exact: true });
 					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();

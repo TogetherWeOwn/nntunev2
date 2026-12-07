@@ -76,11 +76,11 @@ test('invited Library keeps its selection title through native pause and restore
 	await native.dispose();
 
 	// Each destination has a different title from the one Library captured on entry.
-	const leaveLibrary = async (name: string, path: string, priorTitle: string, destinationTitle: string) => {
+	const leaveLibrary = async (name: string, path: string, priorTitle: string, destinationTitle: string, heading: string | RegExp = name) => {
 		await writes.evaluate((titles) => { titles.length = 0; });
 		await rail.getByRole('link', { name, exact: true }).click();
 		await expect(page).toHaveURL(origin + path);
-		await expect(page.getByRole('heading', { name, exact: true, level: 1 })).toBeVisible();
+		await expect(page.getByRole('heading', { name: heading, exact: typeof heading === 'string', level: 1 })).toBeVisible();
 		await expect(page).toHaveTitle(destinationTitle);
 		const titles = await writes.jsonValue();
 		expect(titles.filter((title) => title === priorTitle)).toEqual([priorTitle]);
@@ -92,6 +92,6 @@ test('invited Library keeps its selection title through native pause and restore
 	await expect(page).toHaveURL(origin + library.path);
 	await expect(row).toBeVisible();
 	await expect(page).toHaveTitle(selectedTitle);
-	await leaveLibrary('Home', '/home', searchTitle, homeTitle);
+	await leaveLibrary('Home', '/home', searchTitle, homeTitle, /^Good (morning|afternoon|evening)$/);
 	await writes.dispose();
 });

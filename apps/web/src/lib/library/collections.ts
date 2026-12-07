@@ -10,6 +10,7 @@ export type Collection = {
 	creator: string;
 	artPath: string | null;
 	artAvailable?: true;
+	releaseGroupMbid?: string;
 };
 
 // The member catalogue returns at most 50 rows per endpoint, with no cursor.
@@ -21,7 +22,7 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 	const seen = new Set<string>();
 	return value.flatMap((entry: unknown) => {
 		if (typeof entry !== 'object' || entry === null) throw new Error('Invalid catalogue row');
-		const { mbid, title, name, artist, art_url, image_url, release_type } = entry as Record<string, unknown>;
+		const { mbid, title, name, artist, art_url, image_url, release_type, release_group_mbid } = entry as Record<string, unknown>;
 		const label = kind === 'Album' ? title : name;
 		if (typeof mbid !== 'string' || !MBID.test(mbid) || typeof label !== 'string') throw new Error('Invalid catalogue row');
 		const id = mbid.toLowerCase();
@@ -36,7 +37,9 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 			title: label.trim() ? label : (kind === 'Album' ? 'Untitled album' : 'Unknown artist'),
 			creator: kind === 'Album' && typeof artist === 'string' ? artist : '',
 			artPath,
-			...(artPath && source !== artPath ? { artAvailable: true as const } : {})
+			...(artPath && source !== artPath ? { artAvailable: true as const } : {}),
+			...(kind === 'Album' && typeof release_group_mbid === 'string' && MBID.test(release_group_mbid)
+				? { releaseGroupMbid: release_group_mbid.toLowerCase() } : {})
 		};
 	});
 }
