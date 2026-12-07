@@ -65,7 +65,7 @@ CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
 
 class ProductionLaunchConfig(unittest.TestCase):
     def test_playback_vars_reuse_a_supplied_custody_fingerprint_without_the_secrets(self):
-        env = BASE | KOFRA | PLAYBACK
+        env = BASE | KOFRA | PLAYBACK | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
         pinned = "ab" * 32
         self.assertEqual(launch.private_playback(env | {"PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT": pinned})
                          ["PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT"], pinned)
