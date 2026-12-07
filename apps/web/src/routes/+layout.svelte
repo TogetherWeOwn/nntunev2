@@ -24,6 +24,7 @@
 		type Toast
 	} from '#lib/shell/toasts.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
+	import LibrarySidebar from '#lib/shell/LibrarySidebar.svelte';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -537,11 +538,7 @@
 			<nav aria-label="Primary" class="nt-destinations nt-rail-nav">
 				{@render destinations(20)}
 			</nav>
-			<div class="nt-collection" role="group" aria-label="Library views">
-				<p>Collection</p>
-				<a href="/library/liked"><Icon name="heart" size={17} /><span>Favorites</span></a>
-				<a href="/library/recent"><Icon name="clock" size={17} /><span>Recent listens</span></a>
-			</div>
+			<LibrarySidebar />
 			{#if hasTrack}
 				<a class="nt-rail-player" href="/now-playing" bind:this={desktopNowPlayingLink} onclick={openNowPlaying}>
 					<Icon name="disc-3" size={17} /><span>Now Playing</span>
@@ -762,10 +759,11 @@
 		flex-direction: column;
 		gap: .85rem;
 		padding: 1rem .8rem;
+		overflow: visible;
 	}
 
 	nav.nt-destinations { background-color: var(--nt-shell-pane); }
-	.nt-rail-nav, .nt-collection { display: grid; gap: .32rem; }
+	.nt-rail-nav { display: grid; gap: .32rem; }
 
 	.nt-rail a, .nt-tabbar a {
 		display: flex;
@@ -778,15 +776,6 @@
 		font-size: .875rem;
 		font-weight: 700;
 		text-decoration: none;
-	}
-
-	.nt-collection p {
-		margin: .5rem .75rem .25rem;
-		color: var(--nt-fg-subtle);
-		font-size: .68rem;
-		font-weight: 800;
-		letter-spacing: .16em;
-		text-transform: uppercase;
 	}
 
 	.nt-rail-player { margin-block-start: auto; }
@@ -881,11 +870,11 @@
 		padding-block: var(--nt-space-3);
 	}
 
-	@media (width <= 55rem) {
+	@media (width <= 63.9375rem) {
 		.nt-body { --nt-rail-w: var(--nt-rail-w-icons); }
 		.nt-rail { padding-inline: .42rem; }
 		.nt-rail a { justify-content: center; padding: 0; }
-		.nt-rail a span, .nt-collection p { position: absolute; clip-path: inset(50%); }
+		.nt-rail a span { position: absolute; clip-path: inset(50%); }
 	}
 
 	@media (max-width: 799px) {
