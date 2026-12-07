@@ -132,14 +132,14 @@ class JobTest(unittest.TestCase):
             job.cycle(args, report)
         db = connect.return_value
         self.assertEqual(order.mock_calls, [
-            call.publish(db, self.work),
+            call.publish(db, self.work, False),
             call.backfill(db, self.work),
             call.download(190837, "synthetic-only", args.keyring, args.signer, self.work),
-            call.stage(db, "first", self.work),
-            call.publish(db, self.work),
+            call.stage(db, "first", self.work, False),
+            call.publish(db, self.work, False),
             call.download(190838, "synthetic-only", args.keyring, args.signer, self.work),
-            call.stage(db, "second", self.work),
-            call.publish(db, self.work),
+            call.stage(db, "second", self.work, False),
+            call.publish(db, self.work, False),
         ])
         self.assertEqual((report["sequence"], report["applied"], report["backfilled"]), (190838, 2, 3))
 
