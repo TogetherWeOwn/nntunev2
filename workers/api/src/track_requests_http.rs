@@ -558,9 +558,6 @@ where
     if !seed_key_matches(key, req.authorization.as_deref()) {
         return not_found();
     }
-    let Some(body) = object_body::<CreateBody>(req) else {
-        return validation_failed("invalid request");
-    };
     let admin = match ctx.store.user_role(owner).await {
         Ok(role) => crate::admin::is_admin_role(role.as_deref()),
         Err(_) => return internal(),
@@ -570,6 +567,9 @@ where
         Ok(_) => return not_found(),
         Err(_) => return internal(),
     }
+    let Some(body) = object_body::<CreateBody>(req) else {
+        return validation_failed("invalid request");
+    };
     match ctx
         .store
         .reserve_member_rate_limit(owner, "track_requests.seed", SEEDS_PER_MINUTE, ctx.now, 60)

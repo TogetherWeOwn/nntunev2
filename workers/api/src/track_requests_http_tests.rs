@@ -831,6 +831,7 @@ fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
     h.config.track_requests_seed_key = Some(SEED_KEY.into());
     let song = json!({"kind": "recording", "mbid": SONG_A});
     assert_eq!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 404);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 404);
 
     let h = enabled();
     seed_admin(&h, "admin1", "admin@example.com");

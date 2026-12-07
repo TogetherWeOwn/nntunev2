@@ -126,8 +126,9 @@ cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
 (a Worker secret of at least 32 characters, from the production Environment
 secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
 or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
-open request, and calls are limited to 30 a minute. Rotate or revoke it by
-changing or deleting the Environment secret and re-arming.
+open request, and calls are limited to 30 a minute. Revoke or rotate it by
+setting the Environment secret to a new value and re-arming. Deleting it does not
+clear the Worker secret, because Wrangler keeps secrets across deploys.
 
 ## Fulfilment
 
