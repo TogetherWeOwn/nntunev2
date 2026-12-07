@@ -14,7 +14,7 @@
 	import { quotaSpent, spentMessage } from '../trackRequests.js';
 	import { nextUtcMonthStart } from '../billing/planLimit.js';
 
-	let { kind, mbid, title, round = false }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean } = $props();
+	let { kind, mbid, title, round = false, label = 'Request' }: { kind: TrackRequestKind; mbid: string; title: string; round?: boolean; label?: string } = $props();
 	const key = $derived(`${kind}:${mbid.toLowerCase()}`);
 	const unavailable = 'Track requests aren’t available right now.';
 	let busy = $state(false);
@@ -55,7 +55,7 @@
 		</span>
 	{:else}
 		<button type="button" class="ask" aria-label={`Request ${title}`} aria-busy={busy} disabled={busy} onclick={ask}>
-			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class="label">Request</span>{/if}
+			<Icon name="download" size={round ? 20 : 16} />{#if !round}<span class="label">{label}</span>{/if}
 		</button>
 	{/if}
 	{#if failure}
