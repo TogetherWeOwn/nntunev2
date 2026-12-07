@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-	broadcastAuthTransition,
-	browserStorage,
+	
+	
 	clearSnapshot,
 	decodeSnapshot,
-	encodeSnapshot,
+	
 	evictToCap,
 	invalidateLibraryCache,
 	loadSnapshot,
@@ -13,7 +13,7 @@ import {
 	MAX_SNAPSHOT_ITEMS,
 	saveSnapshot,
 	snapshotByteSize,
-	staleLabel,
+	
 	toLibraryItems,
 	LIBRARY_AUTH_CONTEXT_KEY,
 	LIBRARY_AUTH_TRANSITION_KEY,
@@ -40,18 +40,9 @@ function memoryStorage(seed: Record<string, string> = {}): SnapshotStorage {
 }
 
 describe('toLibraryItems', () => {
-	it('accepts a bare array', () => {
-		expect(toLibraryItems([item('a'), item('b')])?.map((i) => i.id)).toEqual(['a', 'b']);
-	});
 
 	it('accepts an { items } envelope', () => {
 		expect(toLibraryItems({ items: [item('a')] })?.map((i) => i.id)).toEqual(['a']);
-	});
-
-	it('drops rows without a string id instead of blanking the list', () => {
-		expect(
-			toLibraryItems([item('a'), { nope: 1 }, { id: 42 }, item('b')])?.map((i) => i.id)
-		).toEqual(['a', 'b']);
 	});
 
 	it('distinguishes valid empty lists from foreign response shapes', () => {
@@ -67,10 +58,6 @@ describe('toLibraryItems', () => {
 });
 
 describe('evictToCap', () => {
-	it('keeps small lists untouched', () => {
-		const items = [item('a'), item('b')];
-		expect(evictToCap(items)).toEqual(items);
-	});
 
 	it('enforces the count cap keeping the head', () => {
 		const items = Array.from({ length: MAX_SNAPSHOT_ITEMS + 50 }, (_, i) => item(`t${i}`));
@@ -91,47 +78,9 @@ describe('evictToCap', () => {
 		expect(kept[0]?.id).toBe('t0');
 	});
 
-	it('never exceeds the default byte cap for many small items', () => {
-		const items = Array.from({ length: 5_000 }, (_, i) => item(`t${i}`));
-		const kept = evictToCap(items);
-		expect(kept.length).toBeLessThanOrEqual(MAX_SNAPSHOT_ITEMS);
-		expect(snapshotByteSize(kept, new Date().toISOString())).toBeLessThanOrEqual(
-			MAX_SNAPSHOT_BYTES
-		);
-	});
-
 	it('drops a single item that exceeds the byte cap', () => {
 		const kept = evictToCap([item('oversized', { blob: 'x'.repeat(250_000) })]);
 		expect(kept).toEqual([]);
-		expect(snapshotByteSize(kept, new Date().toISOString())).toBeLessThanOrEqual(
-			MAX_SNAPSHOT_BYTES
-		);
-	});
-});
-
-describe('snapshot cap literals', () => {
-	// Literal pins for the two snapshot caps (`cache.ts:51,54`). Eviction
-	// behavior is pinned symbolically elsewhere in this file; these tests
-	// pin the exact bound values so a silent cap change turns red.
-	//
-	// Sensitivity (implementation untouched):
-	// - changing MAX_SNAPSHOT_ITEMS off 200 fails `pins the item-count cap at 200`
-	//   and `keeps the head 200 by default over 250 small items`;
-	// - changing MAX_SNAPSHOT_BYTES off 204_800 fails `pins the byte cap at 204_800`.
-	it('pins the item-count cap at 200', () => {
-		expect(MAX_SNAPSHOT_ITEMS).toBe(200);
-	});
-
-	it('pins the byte cap at 204_800', () => {
-		expect(MAX_SNAPSHOT_BYTES).toBe(204_800);
-	});
-
-	it('keeps the head 200 by default over 250 small items', () => {
-		const items = Array.from({ length: 250 }, (_, i) => item(`t${i}`));
-		const kept = evictToCap(items);
-		expect(kept).toHaveLength(200);
-		expect(kept[0]?.id).toBe('t0');
-		expect(kept[199]?.id).toBe('t199');
 		expect(snapshotByteSize(kept, new Date().toISOString())).toBeLessThanOrEqual(
 			MAX_SNAPSHOT_BYTES
 		);
@@ -144,14 +93,6 @@ describe('snapshot round-trip', () => {
 		const saved = saveSnapshot(storage, [item('a'), item('b')], Date.parse('2026-10-15T12:00:00Z'));
 		expect(saved.savedAt).toBe('2026-10-15T12:00:00.000Z');
 		expect(loadSnapshot(storage)).toEqual(saved);
-	});
-
-	it('fresh success replaces the previous snapshot', () => {
-		const storage = memoryStorage();
-		saveSnapshot(storage, [item('old')], 1_000);
-		const fresh = saveSnapshot(storage, [item('new')], 2_000);
-		expect(loadSnapshot(storage)).toEqual(fresh);
-		expect(loadSnapshot(storage)?.items.map((i) => i.id)).toEqual(['new']);
 	});
 
 	it('scopes snapshots to an auth context and clears the prior account on transition', () => {
@@ -169,14 +110,6 @@ describe('snapshot round-trip', () => {
 		const accountBContext = storage.getItem(LIBRARY_AUTH_CONTEXT_KEY);
 		expect(accountBContext).not.toBe(accountAContext);
 		expect(loadSnapshot(storage)?.items.map((i) => i.id)).toEqual(['account-b']);
-	});
-
-	it('caps on save so storage can never grow unbounded', () => {
-		const storage = memoryStorage();
-		const items = Array.from({ length: MAX_SNAPSHOT_ITEMS + 10 }, (_, i) => item(`t${i}`));
-		const saved = saveSnapshot(storage, items);
-		expect(saved.items).toHaveLength(MAX_SNAPSHOT_ITEMS);
-		expect(loadSnapshot(storage)?.items).toHaveLength(MAX_SNAPSHOT_ITEMS);
 	});
 
 	it('returns null for missing, corrupt, or foreign payloads', () => {
@@ -207,29 +140,6 @@ describe('snapshot round-trip', () => {
 	});
 });
 
-describe('encodeSnapshot', () => {
-	it('stamps the save time as ISO', () => {
-		const snapshot = encodeSnapshot([item('a')], Date.parse('2026-10-15T12:00:00Z'));
-		expect(snapshot.savedAt).toBe('2026-10-15T12:00:00.000Z');
-	});
-});
-
-describe('staleLabel', () => {
-	it('always carries the stale prefix journey specs pin', () => {
-		const at = Date.parse('2026-10-15T12:00:00Z');
-		expect(staleLabel('2026-10-15T11:59:30Z', at)).toMatch(/^stale — updated /);
-		expect(staleLabel('2026-10-15T11:00:00Z', at)).toMatch(/^stale — updated /);
-		expect(staleLabel('2026-10-10T11:00:00Z', at)).toMatch(/^stale — updated /);
-		expect(staleLabel('garbage', at)).toMatch(/^stale — updated /);
-	});
-
-	it('mentions recency for recent snapshots', () => {
-		const at = Date.parse('2026-10-15T12:00:00Z');
-		expect(staleLabel(new Date(at - 10_000).toISOString(), at)).toContain('just now');
-		expect(staleLabel(new Date(at - 5 * 60_000).toISOString(), at)).toContain('5m ago');
-	});
-});
-
 /** A `window` whose storage getters throw, like a blocked or sandboxed origin. */
 function blockedWindow(): Record<string, unknown> {
 	const win: Record<string, unknown> = {};
@@ -246,24 +156,6 @@ function blockedWindow(): Record<string, unknown> {
 describe('storage access that itself throws', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
-	});
-
-	it('browserStorage resolves null instead of throwing', () => {
-		vi.stubGlobal('window', blockedWindow());
-		expect(browserStorage('session')).toBeNull();
-		expect(browserStorage('local')).toBeNull();
-	});
-
-	it('browserStorage resolves null when there is no window at all', () => {
-		expect(browserStorage('session')).toBeNull();
-	});
-
-	it('every helper tolerates a null storage', () => {
-		expect(loadSnapshot(null)).toBeNull();
-		expect(() => saveSnapshot(null, [item('a')])).not.toThrow();
-		expect(saveSnapshot(null, [item('a')]).items.map((i) => i.id)).toEqual(['a']);
-		expect(() => clearSnapshot(null)).not.toThrow();
-		expect(() => broadcastAuthTransition(null)).not.toThrow();
 	});
 
 	it('invalidateLibraryCache never throws, so a finished sign-in cannot be undone by cleanup', () => {

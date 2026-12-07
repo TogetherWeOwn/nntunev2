@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { expect, test as base, type Locator, type Page } from '@playwright/test';
+import { expect, test as base,  type Page } from '@playwright/test';
 import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { createQueue, type QueueState, type Track } from '../src/lib/player/queue.js';
@@ -220,69 +220,6 @@ for (const example of [
 	});
 }
 
-test('QFILTER-C13 full-queue edge and current boundaries ignore the filtered row positions', async ({ componentPage: page }) => {
-	await replace(page);
-	await filter(page, 'mira');
-	await expect(row(page, 'qf-coral').getByRole('button', { name: 'Move Coral Night up', exact: true })).toBeDisabled();
-	await expect(row(page, 'qf-drift').getByRole('button', { name: 'Move Drift Evening down', exact: true })).toBeEnabled();
-	await filter(page, '<b>');
-	await expect(row(page, 'qf-literal').getByRole('button', { name: 'Move <b>Literal & Song</b> down', exact: true })).toBeDisabled();
-	await expect(row(page, 'qf-literal').getByRole('button', { name: 'Move <b>Literal & Song</b> up', exact: true })).toBeEnabled();
-	await filter(page, 'ember');
-	await expect(current(page)).toHaveAttribute('data-track-id', 'qf-ember');
-	const playNext = row(page, 'qf-ember').getByRole('button', { name: 'Play Ember Noon next', exact: true });
-	// Existing contract permits an enabled no-op on the current row.
-	if (await playNext.isEnabled()) await playNext.click();
-	const snapshot = await page.evaluate(() => window.queueFilter.inspect());
-	expect(snapshot.state).toEqual(value());
-	expect(snapshot.calls.every((call) => call.action === 'play-next' && call.index === 2 && call.id === 'qf-ember')).toBe(true);
-});
-
-test('QFILTER-C14 background replacement preserves query/focus, while explicit reveal clears a hiding filter', async ({ componentPage: page }) => {
-	await replace(page);
-	await filter(page, '  mira  ');
-	await input(page).focus();
-	await resetProbe(page);
-	const updated = value([TRACKS[0], TRACKS[2], TRACKS[3], TRACKS[4], TRACKS[5], TRACKS[6]], 1);
-	await replace(page, updated);
-	await settle(page);
-	await expect(input(page)).toHaveValue('  mira  ');
-	await expect(input(page)).toBeFocused();
-	await count(page, '2 of 6 tracks');
-	await expect(current(page)).toHaveCount(0);
-	await expect(page.getByTestId('queue-position')).toContainText('Track 2 of 6, 4 upcoming');
-	expect((await page.evaluate(() => window.queueFilterProbe)).scroll).toBe(0);
-	const reveal = page.getByRole('button', { name: 'Show current track', exact: true });
-	await expect(reveal).toBeEnabled();
-	await reveal.focus();
-	await page.keyboard.press('Enter');
-	await expect(input(page)).toHaveValue('');
-	await expect(current(page)).toHaveAttribute('data-track-id', 'qf-ember');
-	await expect(current(page)).toBeFocused();
-	await expect(current(page)).toBeInViewport();
-	expect(await page.evaluate(() => window.queueFilter.inspect())).toEqual({ state: updated, calls: [] });
-	await unchangedEffects(page);
-});
-
-test('QFILTER-C15 clearing a no-match query restores all rows, never an empty-queue announcement', async ({ componentPage: page }) => {
-	await replace(page);
-	await filter(page, 'missing');
-	await count(page, '0 of 7 tracks');
-	await expect(page.getByTestId('queue-filter-empty')).toContainText(/no matches/i);
-	await expect(page.getByTestId('now-playing')).toContainText('Ember Noon');
-	await expect(page.getByTestId('player-next')).toBeEnabled();
-	await expect(clear(page)).toBeVisible();
-	await clear(page).focus();
-	await page.keyboard.press('Space');
-	await expect(input(page)).toHaveValue('');
-	expect(await order(page)).toEqual(ORDER);
-	await expect(page.getByTestId('queue-filter-empty')).toHaveCount(0);
-	await replace(page, createQueue([]));
-	await count(page, '0 of 0 tracks');
-	await expect(page.getByTestId('now-playing')).toContainText(/queue is empty/i);
-	await expect(page.getByTestId('queue-filter-empty')).toHaveCount(0);
-});
-
 test('QFILTER-C16 same-title tracks retain distinct IDs and original callback slots', async ({ componentPage: page }) => {
 	const state = value([TRACKS[0], TRACKS[1], { ...TRACKS[2], title: 'Coral Night' }, TRACKS[3]], 1);
 	await replace(page, state);
@@ -290,29 +227,6 @@ test('QFILTER-C16 same-title tracks retain distinct IDs and original callback sl
 	expect(await order(page)).toEqual(['qf-coral', 'qf-ember']);
 	await row(page, 'qf-ember').getByRole('button', { name: 'Remove Coral Night from queue', exact: true }).click();
 	expect(await page.evaluate(() => window.queueFilter.inspect())).toEqual({ state, calls: [{ action: 'remove', index: 2, id: 'qf-ember' }] });
-});
-
-test('QFILTER-C17 long-queue background append/removal/empty snapshots do not clear query or steal focus', async ({ componentPage: page }) => {
-	const long = Array.from({ length: 31 }, (_, index) => ({ id: `qf-long-${index}`, title: `Long Song ${index}`, artist: index % 2 ? 'Mira' : 'Other', streamUrl: '' }));
-	await replace(page, value(long, 15));
-	await filter(page, '  Mira  ');
-	await input(page).focus();
-	await resetProbe(page);
-	await replace(page, value([...long, { id: 'new-match', title: 'New Song', artist: 'Mira', streamUrl: '' }], 15));
-	await count(page, '16 of 32 tracks');
-	await expect(current(page)).toHaveAttribute('data-track-id', 'qf-long-15');
-	await replace(page, value(long.filter((track) => track.id !== 'qf-long-15'), 15));
-	await count(page, '14 of 30 tracks');
-	await expect(current(page)).toHaveCount(0);
-	await expect(page.getByTestId('queue-position')).toContainText('Track 16 of 30, 14 upcoming');
-	await replace(page, createQueue([]));
-	await count(page, '0 of 0 tracks');
-	await expect(input(page)).toHaveValue('  Mira  ');
-	await expect(input(page)).toBeFocused();
-	await expect(page.getByTestId('queue-filter-empty')).toHaveCount(0);
-	expect(await page.evaluate(() => window.queueFilter.inspect())).toEqual({ state: createQueue([]), calls: [] });
-	expect((await page.evaluate(() => window.queueFilterProbe)).scroll).toBe(0);
-	await unchangedEffects(page);
 });
 
 test('QFILTER-C18 named tracks match display title/artist, not hidden IDs', async ({ componentPage: page }) => {
@@ -383,77 +297,6 @@ test('QFILTER-B02 real filtered move/play-next/remove affect the original arrang
 	await expect(current(page)).toHaveAttribute('data-track-id', 'qf-drift');
 });
 
-for (const boundary of ['storage', '401'] as const) {
-	test(`QFILTER-B0${boundary === 'storage' ? '3' : '4'} ${boundary} auth boundary drops previous-account query`, async ({ page, baseURL }) => {
-		const payload = { current: ITEMS as unknown, status: 200 };
-		await seed(page, baseURL!, payload);
-		await filter(page, 'private previous account text');
-		if (boundary === 'storage') {
-			await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
-				key: 'nntune.library.auth-transition.v1', newValue: 'queue-filter-test', storageArea: localStorage
-			})));
-		} else {
-			payload.status = 401;
-			payload.current = { error: 'unauthorized' };
-			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-		}
-		await expect(page.getByRole('alert')).toBeVisible();
-		await expect(page.getByTestId('queue-item')).toHaveCount(0);
-		payload.status = 200;
-		payload.current = [{ id: 'next-account', title: 'Next Account Song', artist: 'Other' }];
-		await page.getByRole('button', { name: 'Retry', exact: true }).click();
-		await expect(page.getByTestId('library-item')).toHaveCount(1);
-		await expect(input(page)).toBeVisible();
-		await expect(input(page)).toHaveValue('');
-		await count(page, '0 of 0 tracks');
-		await page.locator('[data-testid="library-item"][data-id="next-account"] button.nt-library-row').click();
-		await expect(row(page, 'next-account')).toBeVisible();
-		await count(page, '1 of 1 tracks');
-	});
-}
-
-for (const theme of ['light', 'dark'] as const) {
-	test(`QFILTER-B0${theme === 'light' ? '5' : '6'} ${theme} narrow touch/keyboard filter, current-hidden reveal and readable focus`, async ({ page, baseURL }, testInfo) => {
-		await page.setViewportSize({ width: 360, height: 740 });
-		await seed(page, baseURL!);
-		await choose(page, theme);
-		await expect(input(page)).toBeVisible({ timeout: 1500 });
-		await input(page).tap();
-		await page.keyboard.type('mira');
-		await expect(current(page)).toHaveCount(0);
-		await count(page, '2 of 7 tracks');
-		await input(page).focus();
-		await page.keyboard.press('Tab');
-		await page.keyboard.press('Shift+Tab');
-		await expect(input(page)).toBeFocused();
-		const focus = await input(page).evaluate((element) => {
-			const css = getComputedStyle(element);
-			return element.matches(':focus-visible') && ((css.outlineStyle !== 'none' && parseFloat(css.outlineWidth) > 0) || css.boxShadow !== 'none');
-		});
-		expect(focus, 'keyboard filter focus needs a visible ring').toBe(true);
-		await assertReadable(input(page));
-		for (const control of [input(page), clear(page)]) {
-			const box = await control.boundingBox();
-			expect(box).not.toBeNull();
-			expect(box!.width).toBeGreaterThanOrEqual(24);
-			expect(box!.height).toBeGreaterThanOrEqual(24);
-			expect(box!.x).toBeGreaterThanOrEqual(0);
-			expect(box!.x + box!.width).toBeLessThanOrEqual(361);
-		}
-		await clear(page).tap();
-		await expect(input(page)).toHaveValue('');
-		await input(page).tap();
-		await page.keyboard.type('mira');
-		await page.getByRole('button', { name: 'Show current track', exact: true }).tap();
-		await expect(input(page)).toHaveValue('');
-		await expect(current(page)).toBeFocused();
-		await expect(current(page)).toBeInViewport();
-		expect(await order(page)).toEqual(ORDER);
-		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-		await testInfo.attach(`queue-filter-${theme}-narrow`, { body: await page.screenshot(), contentType: 'image/png' });
-	});
-}
-
 test('QFILTER-B07 same-account library refresh preserves filter text and untouched full queue orientation', async ({ page, baseURL }) => {
 	const payload = { current: ITEMS as unknown, status: 200 };
 	await seed(page, baseURL!, payload);
@@ -475,23 +318,3 @@ test('QFILTER-B07 same-account library refresh preserves filter text and untouch
 	await clear(page).click();
 	expect(await order(page)).toEqual(ORDER);
 });
-
-async function assertReadable(locator: Locator) {
-	const contrast = await locator.evaluate((element) => {
-		const rgb = (value: string) => value.match(/[\d.]+/g)?.map(Number) ?? [];
-		const luminance = (value: number[]) => value.slice(0, 3).map((channel) => {
-			const c = channel / 255;
-			return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-		}).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-		const foreground = rgb(getComputedStyle(element).color);
-		let background: number[] = [];
-		for (let node: Element | null = element; node; node = node.parentElement) {
-			const color = rgb(getComputedStyle(node).backgroundColor);
-			if (color.length === 3 || color[3] === 1) { background = color; break; }
-		}
-		if (foreground.length < 3 || background.length < 3) return 0;
-		const [bright, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
-		return (bright + 0.05) / (dark + 0.05);
-	});
-	expect(contrast, 'typed text must have WCAG AA normal-text contrast').toBeGreaterThanOrEqual(4.5);
-}

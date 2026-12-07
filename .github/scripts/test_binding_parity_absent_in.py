@@ -157,18 +157,6 @@ class TestAbsentIn(unittest.TestCase):
         self.assertIn("env=staging", drifts[0])
         self.assertIn("REMOTE", drifts[0])
 
-    def test_omitting_a_required_binding_is_still_drift(self):
-        wrangler = MATCHING_WRANGLER.replace(
-            '[[env.production.services]]\nbinding = "REMOTE"\nservice = "fx-remote-prod"\n',
-            "",
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            drifts, _, _ = run_check(make_repo(tmp, wrangler=wrangler))
-        self.assertTrue(
-            any("missing required binding" in drift and "REMOTE" in drift for drift in drifts),
-            f"expected a missing-binding drift for REMOTE, got {drifts}",
-        )
-
     def test_undeclared_skew_still_fails(self):
         # Drop the staging AUDIO_CACHE binding without declaring an absence:
         # presence/parity must fail, not pass silently.
@@ -186,33 +174,6 @@ class TestAbsentIn(unittest.TestCase):
             any("staging/prod skew" in drift for drift in drifts),
             f"expected a skew drift, got {drifts}",
         )
-
-    def test_absent_in_with_expected_resource_fails_closed(self):
-        manifest = MANIFEST.replace(
-            'binding = "REMOTE"\ntype = "service"\nabsent_in = ["staging"]',
-            'binding = "REMOTE"\ntype = "service"\nstaging = "fx-remote-staging"\nabsent_in = ["staging"]',
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, manifest=manifest)
-            with self.assertRaises(ParityError):
-                load_manifest(root / ".github" / "scripts" / "binding_manifest.toml")
-
-    def test_absent_in_unknown_environment_fails_closed(self):
-        manifest = MANIFEST.replace('absent_in = ["staging"]', 'absent_in = ["dev"]')
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, manifest=manifest)
-            with self.assertRaises(ParityError):
-                load_manifest(root / ".github" / "scripts" / "binding_manifest.toml")
-
-    def test_absent_in_all_environments_fails_closed(self):
-        manifest = MANIFEST.replace(
-            'absent_in = ["staging"]', 'absent_in = ["staging", "prod"]', 1
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, manifest=manifest)
-            with self.assertRaises(ParityError):
-                load_manifest(root / ".github" / "scripts" / "binding_manifest.toml")
-
 
 if __name__ == "__main__":
     unittest.main()

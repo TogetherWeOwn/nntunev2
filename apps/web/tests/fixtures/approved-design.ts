@@ -21,6 +21,13 @@ const fixtures = new URL('./approved-design/', import.meta.url);
 const audioDirectory = new URL('../../../../fixtures/cc0/approved-design-silence/', import.meta.url);
 const { tracks: [silence] } = JSON.parse(readFileSync(new URL('manifest.json', audioDirectory), 'utf8'));
 const audio = readFileSync(new URL(silence.file, audioDirectory));
+const currentTrackId = '11111111-2222-4333-8444-555555555555';
+const lyrics = [
+	{ tMs: 92_000, text: 'Silver light bends over the water' },
+	{ tMs: 96_000, text: 'The harbor lamps return to blue' },
+	{ tMs: 100_000, text: 'Wait for the northern light' },
+	{ tMs: 105_000, text: 'Along the shore till morning' }
+];
 
 const catalogue = [
 	['north', 'Northern Drift', 'Aurora Signals', 272, 2026],
@@ -36,19 +43,19 @@ const catalogue = [
 const rows = catalogue.map(([id, title, artist, duration, year], index) => {
 	const release_mbid = `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`;
 	return {
-		id, title, artist, release: title, release_mbid, duration_ms: duration * 1000, year,
+		id: index === 0 ? currentTrackId : id, art: id, title, artist, release: title, release_mbid, duration_ms: duration * 1000, year,
 		art_url: `https://art.nntune.com/v1/art/release/${release_mbid}/500`,
 		streamUrl: `/approved-design/${id}.flac`
 	};
 });
 
 export async function installApprovedDesignFixture(page: Page): Promise<void> {
-	await page.addInitScript(() => {
+	await page.addInitScript((trackId) => {
 		const context = 'approved-design-fixture';
 		sessionStorage.setItem('nntune.library.auth-context.v1', context);
-		localStorage.setItem(`nntune.library.favorites.v1.${context}`, JSON.stringify(['north', 'bloom']));
+		localStorage.setItem(`nntune.library.favorites.v1.${context}`, JSON.stringify([trackId, 'bloom']));
 		localStorage.setItem('nntune:sound-preference:v1', JSON.stringify({ version: 1, volume: .72, muted: false }));
-	});
+	}, currentTrackId);
 	await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
 	await page.route('**/v1/releases', (route) => route.fulfill({ json: [{
 		mbid: rows[0].release_mbid, title: 'Catalogue fixture album', release_type: 'Album'
@@ -60,11 +67,14 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 		})),
 		next_cursor: null, retention: 'account_lifetime'
 	} }));
+	await page.route(`**/v1/tracks/${currentTrackId}/lyrics`, (route) => route.fulfill({ json: {
+		trackId: currentTrackId, source: 'lrclib', synced: true, instrumental: false, lines: lyrics, plain: null
+	} }));
 	await page.route('**/v1/releases/*/art?size=*', (route) => {
 		const id = new URL(route.request().url()).pathname.split('/')[3];
 		const row = rows.find(({ release_mbid }) => release_mbid === id);
 		if (!row) return route.fulfill({ status: 404 });
-		return route.fulfill({ path: fileURLToPath(new URL(`${row.id}.webp`, fixtures)), contentType: 'image/webp' });
+		return route.fulfill({ path: fileURLToPath(new URL(`${row.art}.webp`, fixtures)), contentType: 'image/webp' });
 	});
 	await page.route('**/approved-design/*.flac', (route) => {
 		const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');

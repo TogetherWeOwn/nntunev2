@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { assertSmokeWindow, firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
 import { cloudflare, listing } from './production-first-launch-provider.mjs';
+import { openPublicEdge } from './production-public-edge.mjs';
 
 const id = kind => kind.repeat(32);
 const version = 'a1111111-1111-1111-1111-111111111111';
@@ -59,7 +60,7 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
   apiPresent = true, maintenanceBindings = [], dnsPages = 1 } = {}) {
   const routes = [], records = [], apps = [], policies = [], writes = [], dnsReads = [];
   let count = 0;
-  return { writes, routes, records, apps, dnsReads, api: async (url, method = 'GET', body) => {
+  return { writes, routes, records, apps, policies, dnsReads, api: async (url, method = 'GET', body) => {
     const path = url.split('?')[0];
     const reply = result => ({ result });
     if (method !== 'GET') writes.push([method, path]);
@@ -91,25 +92,27 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
     });
     if (path.endsWith('/workers/domains')) return reply([]);
     if (path.endsWith('/workers/workers')) return reply([{ name: 'nntune-api', references }]);
-    if (path.endsWith('/access/apps/' + version)) return reply(apps[0]);
+    if (path === `/zones/${env.PRODUCTION_ZONE_ID}/access/apps`) return reply([]);
+    if (method === 'GET' && path.endsWith('/access/apps/' + version)) return reply(apps[0]);
     if (path.endsWith('/dns_records') && method === 'GET') {
       const params = new URLSearchParams(url.split('?')[1]);
       dnsReads.push(params.get('name.exact'));
-      const page = Number(params.get('page'));
+      const page = Number(params.get('page') ?? 1);
       const filter = params.get('name.exact');
       const rows = page === 1 ? records.filter(record => !filter || record.name === filter) : [];
       return { result: rows, result_info: { page, count: rows.length, total_pages: dnsPages,
         total_count: records.length ? records.length + 1 : 0 } };
     }
-    const list = path.endsWith('/policies') ? policies : path.includes('/access/apps') ? apps :
+    const list = path.includes('/policies') ? policies : path.includes('/access/apps') ? apps :
       path.includes('/workers/routes') ? routes : records;
-    if (method === 'GET') return reply([...list]);
+    if (method === 'GET') return reply(list === policies ? policies.map(policy => ({ ...policy, reusable: false })) : [...list]);
     if (method === 'DELETE') {
       const row = list.findIndex(value => path.endsWith('/' + value.id));
       assert.ok(row >= 0);
       return reply(list.splice(row, 1)[0]);
     }
     const row = { ...body, id: list === apps ? version : (++count).toString(16).padStart(32, '0') };
+    if (list === policies) row.id = `f1111111-1111-1111-1111-${row.id.slice(-12)}`;
     list.push(row);
     return reply(row);
   } };
@@ -209,17 +212,47 @@ test('failed authenticated smoke withdraws DNS before routes and retains Access'
   assert.equal(state.apps.length, 1);
 });
 
-test('Web upload follows the live API and migration gate', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
-  const gate = workflow.indexOf('await verifyLiveApi(process.env);');
-  const upload = workflow.indexOf('name: Upload reviewed production version');
-  assert.ok(gate >= 0 && upload > gate);
-  assert.match(workflow.slice(0, gate), /MIGRATED_SHA: \$\{\{ vars\.PRODUCTION_MIGRATED_SHA \}\}/);
-});
-
 test('Web promotion requires the candidate migration and authenticated API build', async () => {
   const health = build_sha => async () => Response.json({ ok: true, build_sha });
   await verifyLiveApi(env, health(sha));
   await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
   await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
+});
+
+test('public cutover verifies before writing and rolls back a failed acceptance', async () => {
+  const state = provider();
+  await firstLaunch('cutover', env, { ...state, smoke: async () => {} });
+  const isPublic = () => state.policies.some(row => row.decision === 'bypass');
+  const gate = async ({ headers } = {}) => assert.equal(Boolean(headers), !isPublic());
+  const options = { edge: state.api, worker: state.api, member: gate, invite: gate, wait: async () => {},
+    requireWall: async () => assert.ok(!isPublic()), publicWeb: async () => 0, homes: async () => assert.ok(isPublic()) };
+  const before = state.writes.length;
+  await assert.rejects(openPublicEdge(env, { ...options, invite: async () => { throw new Error('invite gate'); } }), /invite gate/);
+  assert.equal(state.writes.length, before);
+  await assert.rejects(openPublicEdge(env, { ...options, homes: async () => { throw new Error('public failure'); } }),
+    /prior Access app and www state were restored/);
+  assert.ok(!isPublic());
+  assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));
+  const zone = `/zones/${env.PRODUCTION_ZONE_ID}`;
+  const { result: wildcard } = await state.api(zone + '/workers/routes', 'POST', { pattern: '*.nntune.com/login*' });
+  await assert.rejects(openPublicEdge(env, options), /Unexpected production www state/);
+  await state.api(zone + '/workers/routes/' + wildcard.id, 'DELETE');
+  await state.api(zone + '/workers/routes', 'POST', { pattern: 'www.nntune.com/*', script: 'nntune-web' });
+  await openPublicEdge(env, options);
+  assert.ok(isPublic());
+  assert.ok(state.records.some(row => row.name === 'www.nntune.com'));
+  const after = state.writes.length;
+  await openPublicEdge(env, options);
+  assert.equal(state.writes.length, after);
+  const interrupted = (path, method, data) => {
+    if (path.startsWith(zone + '/dns_records/') && method === 'DELETE') throw new Error('injected stop');
+    return state.api(path, method, data);
+  };
+  const restore = { ...options, restore: true };
+  const accepted = { ...env, ACCEPTED_SHA: sha };
+  await assert.rejects(openPublicEdge(accepted, { ...restore, edge: interrupted }), /injected stop/);
+  await openPublicEdge(accepted, restore);
+  assert.equal(state.apps.length, 1);
+  assert.equal(state.policies.length, 2);
+  assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));
 });

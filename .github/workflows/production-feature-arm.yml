@@ -13,10 +13,16 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, music-fixture-scope, music-fixture-admit, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
+        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, music-fixture-scope, music-fixture-admit, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm, art-route, art-unroute]
       sha:
-        description: Full protected main SHA
+        description: Full main commit SHA for the approved phase
         required: true
+        type: string
+      staging_restoration_run_id:
+        description: Same-SHA protected staging restoration before the fresh release journey, if restored
+        type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
         type: string
 
 permissions:
@@ -37,22 +43,36 @@ jobs:
     name: Verify the protected feature-arm dispatch
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      verify_staging: ${{ contains(fromJSON('["app-migrate","api-arm","api-disarm"]'), inputs.phase) }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.sha != github.sha
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Require an exact protected main dispatch with green CI
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
+          PHASE: ${{ inputs.phase }}
           UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' || vars.ART_PRODUCTION_ENABLED != '' || vars.PRODUCTION_ART_PUBLIC_ORIGIN != '' || vars.PRODUCTION_MB_WORKER_SHA != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$UNPROTECTED_FULFILMENT" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$DEPLOY_SHA" != "$GITHUB_SHA" ]]; then
+            [[ "$PHASE" =~ ^(app-migrate|api-arm|api-disarm|stream-arm|stream-disarm|mb-deploy|mb-disarm|music-fixture-scope|music-fixture-admit)$ ]] ||
+              { echo '::error::This phase requires the dispatched main commit'; exit 1; }
+            git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+            git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/production-feature-arm.yml
+          fi
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
   # This dedicated Environment holds no secrets. The expression sees any
   # repository or organization fallbacks and passes only a boolean to the runner.
@@ -71,9 +91,38 @@ jobs:
           FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' || secrets.PRODUCTION_MUSIC_P1_FIXTURE_PLAN != '' || secrets.PRODUCTION_PRIVATE_LISTENING_COHORT != '' }}
         run: '[[ "$FALLBACK_CUSTODY" == false ]]'
 
+  staging-evidence:
+    name: Verify the selected release on staging
+    needs: preflight
+    if: needs.preflight.outputs.verify_staging == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the same-SHA staging deployment, journey and live build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: python3 -I ci/staging_admission.py verify-release
+
   production:
     name: Apply the protected production phase
-    needs: [preflight, secret-scope]
+    needs: [preflight, secret-scope, staging-evidence]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.secret-scope.result == 'success' &&
+      (needs.staging-evidence.result == 'success' ||
+       (needs.preflight.outputs.verify_staging == 'false' && needs.staging-evidence.result == 'skipped'))
     runs-on: ubuntu-latest
     # The deploy step refuses to activate unless its full recovery reserve remains inside this limit.
     timeout-minutes: 90
@@ -100,11 +149,6 @@ jobs:
       PRODUCTION_REQUEST_FULFILMENT_SHA: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ inputs.phase == 'api-arm' && vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
-      PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-      PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-      PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
-      PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
-      PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
       PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED || 'false' }}
       PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE: ${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE || '' }}
       PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT }}
@@ -136,8 +180,26 @@ jobs:
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Recheck staging writers after production approval
+        if: needs.preflight.outputs.verify_staging == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+        run: python3 -I ci/staging_admission.py recheck-release-writers
+      - &select-production-commit
+        name: Select the approved production commit
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+          git switch --detach "$DEPLOY_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -153,6 +215,12 @@ jobs:
       - name: Apply the authorized app database change inside the reviewed backup window
         if: contains(fromJSON('["app-migrate","owner-bootstrap","owner-bootstrap-restore","owner-invite-reissue","owner-invite-revoke","music-fixture-scope","music-fixture-admit"]'), inputs.phase)
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
@@ -179,6 +247,12 @@ jobs:
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD }}
@@ -194,6 +268,12 @@ jobs:
       - name: Install the scoped request queue and fulfilment writer grants
         if: inputs.phase == 'fulfilment-database'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.PRODUCTION_REQUEST_FULFILMENT_MIGRATOR_URL }}
         run: |
           set -euo pipefail
@@ -209,6 +289,12 @@ jobs:
       - name: Provision the two cache-disabled ingest Hyperdrives within the login connection limits
         if: inputs.phase == 'ingest-hyperdrive'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_HYPERDRIVE_API_TOKEN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD }}
@@ -225,6 +311,12 @@ jobs:
         id: prior
         if: inputs.phase == 'api-arm' || inputs.phase == 'api-disarm'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           STATE: ${{ inputs.phase == 'api-arm' && 'arm' || 'off' }}
@@ -236,6 +328,9 @@ jobs:
           PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
           PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
           PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
+          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
+          PRODUCTION_MB_WORKER_SHA: ${{ vars.PRODUCTION_MB_WORKER_SHA }}
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
           PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
@@ -283,6 +378,12 @@ jobs:
       - name: Deploy the API arm state, read it back and smoke the apex
         if: inputs.phase == 'api-arm' || inputs.phase == 'api-disarm'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           # The edge token reads zone, Workers and Hyperdrive state; only Wrangler gets the deploy token.
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
@@ -292,6 +393,8 @@ jobs:
           PRODUCTION_INVITES_REQUIRED: "true"
           PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_POLICY: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_POLICY || '' }}
@@ -361,6 +464,7 @@ jobs:
           if [[ "$STATE" == arm && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then playback=true; fi
           # Refuse before any traffic moves if the serving Stream holds different custody.
           if [[ "$playback" == true ]]; then timeout 120 node ci/production-feature-arm.mjs custody:arm; fi
+          timeout 120 node ci/production-feature-arm.mjs subsonic-off
           # Recheck the stream host's mapping and route state as late as possible before activation.
           if [[ "$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true ]]; then
             timeout 120 node ci/production-feature-arm.mjs stream-domain:arm
@@ -423,6 +527,12 @@ jobs:
       - name: Verify the serving API MusicBrainz reader and its live Hyperdrive
         if: (inputs.phase == 'api-arm' || inputs.phase == 'api-disarm') && vars.PRODUCTION_MB_HYPERDRIVE_ID != ''
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
@@ -436,6 +546,12 @@ jobs:
         id: stream-prior
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           STATE: ${{ inputs.phase == 'stream-arm' && 'arm' || 'off' }}
@@ -446,15 +562,15 @@ jobs:
       - name: Install pinned Worker Rust for Stream
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
-      - name: Prepare canonical Worker tools for Stream
+      - name: Prepare pinned Stream tools
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
-        run: python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build Stream with canonical tools
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         run: |
           set -euo pipefail
           (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-stream.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log" stream
           git diff --exit-code -- Cargo.lock
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
@@ -467,6 +583,12 @@ jobs:
       - name: Deploy the Stream playback state and read it back
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           # The account-scoped Workers deploy token the API phase already uses.
@@ -529,6 +651,12 @@ jobs:
         id: mb-prior
         if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
@@ -538,15 +666,20 @@ jobs:
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
           PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           STATE: ${{ inputs.phase == 'mb-deploy' && 'arm' || 'off' }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$DEPLOY_SHA"
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
           node ci/production-feature-arm.mjs "mb-verify:$STATE" | grep -E '^MB_VERSION=([a-f0-9-]{36}|absent)$' |
             sed 's/^MB_VERSION=/version=/' >> "$GITHUB_OUTPUT"
       - name: Deploy the private MusicBrainz Worker and verify its version
         if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
         env:
+          # Moved here from job env (workflow-policy: secrets reach steps only).
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
+          PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
+          PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
@@ -581,6 +714,23 @@ jobs:
           echo '::error::MusicBrainz deployment was not confirmed.'
           exit 1
 
+      - name: Reconcile the public artwork route
+        if: inputs.phase == 'art-route' || inputs.phase == 'art-unroute'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
+          PRODUCTION_MB_WORKER_SHA: ${{ vars.PRODUCTION_MB_WORKER_SHA }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          STATE: ${{ inputs.phase == 'art-route' && 'arm' || 'off' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$DEPLOY_SHA"
+          node ci/production-feature-arm.mjs "art-route:$STATE" >> "$GITHUB_STEP_SUMMARY"
+          echo "Production artwork route $STATE confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
+
   recover:
     # GitHub force-stops a cancelled job's steps after about five minutes and a timed-out job at once, so
     # recovery runs as its own job, after the production job exits, still under the deploy-production lock.
@@ -600,8 +750,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - *select-production-commit
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false

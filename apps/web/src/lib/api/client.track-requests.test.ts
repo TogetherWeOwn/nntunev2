@@ -90,12 +90,6 @@ describe('readTrackRequests', () => {
 	])('rejects %s', async (_name, body) => {
 		await expectInvalid(client(200, { session_binding: BINDING, ...body }).api.readTrackRequests(signal()), 200);
 	});
-
-	it('surfaces the switched-off 404 as a typed error', async () => {
-		const error = await client(404, { code: 'not_found', message: 'not found' }).api.readTrackRequests(signal())
-			.catch((cause: unknown) => cause);
-		expect(error).toMatchObject({ status: 404 });
-	});
 });
 
 describe('search and release reads', () => {

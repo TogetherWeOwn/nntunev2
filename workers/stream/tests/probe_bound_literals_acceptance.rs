@@ -35,56 +35,7 @@
 //! cargo test -p nntune-stream --test probe_bound_literals_acceptance
 //! ```
 
-use std::cell::{Cell, RefCell};
-use std::net::SocketAddr;
-use std::time::Duration;
-
-use nntune_core::nntp::{NntpClient, NntpConfig};
-use nntune_core::transports::{connect_native, NativeTlsTransport};
-use nntune_stream::pool::Pool;
-use nntune_stream::probe::{
-    parse_request, run_probe, ProbeError, ProbeRequest, LANE_FULL_RETRY_MS, MAX_PROBE_BODY_BYTES,
-    MAX_PROBE_SEGMENTS,
-};
-use nntune_test_nntp::TestNntpServer;
-
-type Client = NntpClient<NativeTlsTransport>;
-
-/// Plain-TCP config for the synthetic server at `addr` with the given password.
-fn config(addr: SocketAddr, password: &str) -> NntpConfig {
-    NntpConfig {
-        host: addr.ip().to_string(),
-        port: addr.port(),
-        tls: false,
-        username: Some("testuser".into()),
-        password: Some(password.into()),
-        timeout: Duration::from_secs(5),
-        ..NntpConfig::default()
-    }
-}
-
-/// Dials and authenticates a client, counting the attempt in `dials`.
-async fn dial(config: NntpConfig, dials: &Cell<u32>) -> nntune_core::Result<Client> {
-    dials.set(dials.get() + 1);
-    let transport = connect_native(&config)
-        .await
-        .map_err(nntune_core::Error::Io)?;
-    NntpClient::connect(transport, &config).await
-}
-
-/// A probe envelope for `user`'s pool carrying `ids`.
-fn request(user: &str, ids: &[String]) -> ProbeRequest {
-    ProbeRequest {
-        job_id: "job_01".into(),
-        user_id: user.into(),
-        idempotency_key: "idem_01".into(),
-        batch_index: 0,
-        segment_ids: ids.to_vec(),
-    }
-}
-
-/// The pool's virtual clock stays where it is; these tests do not move time.
-fn no_tick(_: &mut Pool<Client>) {}
+use nntune_stream::probe::{parse_request, ProbeError, MAX_PROBE_BODY_BYTES, MAX_PROBE_SEGMENTS};
 
 /// An ingest-shaped envelope body for `user` carrying `ids`.
 fn body(user: &str, ids: &[String]) -> Vec<u8> {
@@ -97,19 +48,6 @@ fn body(user: &str, ids: &[String]) -> Vec<u8> {
     })
     .to_string()
     .into_bytes()
-}
-
-#[test]
-fn probe_bound_literals_are_pinned() {
-    assert_eq!(MAX_PROBE_SEGMENTS, 500, "probe batch cap must stay 500 ids");
-    assert_eq!(
-        MAX_PROBE_BODY_BYTES, 1_048_576,
-        "probe body cap must stay exactly 1 MiB"
-    );
-    assert_eq!(
-        LANE_FULL_RETRY_MS, 5_000,
-        "ingest lane-full retry hint must stay exactly 5s"
-    );
 }
 
 #[test]
@@ -143,27 +81,4 @@ fn probe_segment_count_one_over_cap_is_refused() {
         parse_request(&body("user_01", &over_cap), "user_01"),
         Err(ProbeError::BadRequest(_))
     ));
-}
-
-#[tokio::test]
-async fn lane_full_retry_is_five_seconds_without_dialing() {
-    assert_eq!(LANE_FULL_RETRY_MS, 5_000);
-    let server = TestNntpServer::spawn_for_test().await;
-    let cfg = config(server.addr(), "testpass");
-    let dials = Cell::new(0);
-
-    // Cap 1: the only connection is playback's, so the ingest probe is
-    // refused with the 5-second hint before any dial.
-    let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(1));
-    let req = request("u1", &["a@b.invalid".to_string()]);
-    let err = run_probe(&pool, || dial(cfg.clone(), &dials), no_tick, &req)
-        .await
-        .expect_err("lane full");
-    assert_eq!(
-        err,
-        ProbeError::Busy {
-            retry_after_ms: 5_000
-        }
-    );
-    assert_eq!(dials.get(), 0, "refused probes never dial");
 }

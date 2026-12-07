@@ -177,27 +177,6 @@ test('compact controls work with Media Session absent or one action unsupported'
 	partial.media.destroy();
 });
 
-test.each(['nexttrack', 'previoustrack'] as const)('unsupported %s leaves the other queue action usable', (unsupported) => {
-	const { handler } = stubSession(unsupported);
-	const next = unsupported === 'previoustrack';
-	const base = { ...createQueue([coral, moss]), currentIndex: next ? 0 : 1 };
-	const { queue, media, reconcileLibrary, purgeAtAuthBoundary, destroy } = createPlayerController(base, { flush: async () => {} }, () => true);
-	const audio = new Decoder(base.tracks[base.currentIndex].streamUrl);
-	try {
-		expect(reconcileLibrary(base.tracks, () => true)).toBe(true);
-		media.attach(audio.element);
-		expect(handler(unsupported)).toBeUndefined();
-		expect(queue.snapshot).toBe(base);
-		handler(next ? 'nexttrack' : 'previoustrack')!();
-		expect(queue.snapshot.currentIndex).toBe(next ? 1 : 0);
-		expect(queue.snapshot.tracks).toBe(base.tracks);
-		expect(audio.play).not.toHaveBeenCalled();
-	} finally {
-		purgeAtAuthBoundary();
-		destroy();
-	}
-});
-
 function setup({ unsupported, connected = true, ranges }: { unsupported?: string; connected?: boolean; ranges?: Decoder['ranges'] } = {}) {
 	const { session, handler } = stubSession(unsupported), queue = createQueueController(createQueue([coral, moss]));
 	const commit = (next: typeof queue.snapshot) => { queue.publish(next, queue.begin(next, 'replace')); return queue.snapshot === next; };

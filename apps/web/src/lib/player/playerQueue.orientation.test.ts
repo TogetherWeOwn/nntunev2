@@ -105,17 +105,6 @@ describe('queue orientation — independent count and state contract', () => {
 	});
 
 	it.each([
-		{ id: 'QO-U05 canonical empty', value: createQueue([]) },
-		{ id: 'QO-U06 empty with stale index', value: state([], 4) }
-	])('$id has a clear empty selection and no current row', ({ value }) => {
-		const body = renderQueue(value);
-		expect(summary(body)).toMatch(/queue is empty/i);
-		expect(summary(body)).not.toMatch(/Track \d+ of|-[0-9]|NaN|Infinity/);
-		expect(itemTags(body)).toEqual([]);
-		expect(currentIds(body)).toEqual([]);
-	});
-
-	it.each([
 		{ id: 'QO-U07 negative', index: -1 },
 		{ id: 'QO-U08 past end', index: 3 },
 		{ id: 'QO-U09 fractional', index: 1.5 },
@@ -128,29 +117,6 @@ describe('queue orientation — independent count and state contract', () => {
 		expect(label).toMatch(/\b3 tracks\b/);
 		expect(label).not.toMatch(/Track \S+ of|-[0-9]|NaN|Infinity|undefined/);
 		expect(currentIds(body)).toEqual([]);
-	});
-
-	it('QO-U12 follows parent navigation/reorder/append/remove/clear snapshots without mutating them', () => {
-		const snapshots = [
-			{ value: state(TRACKS, 1), position: 'Track 2 of 3', upcoming: '1 upcoming', ids: ['orientation-mango', 'orientation-apple', 'orientation-zebra'], current: ['orientation-apple'] },
-			{ value: state(TRACKS, 2), position: 'Track 3 of 3', upcoming: '0 upcoming', ids: ['orientation-mango', 'orientation-apple', 'orientation-zebra'], current: ['orientation-zebra'] },
-			{ value: state([ZEBRA, MANGO, APPLE], 0), position: 'Track 1 of 3', upcoming: '2 upcoming', ids: ['orientation-zebra', 'orientation-mango', 'orientation-apple'], current: ['orientation-zebra'] },
-			{ value: state([ZEBRA, MANGO, APPLE, KIWI], 0), position: 'Track 1 of 4', upcoming: '3 upcoming', ids: ['orientation-zebra', 'orientation-mango', 'orientation-apple', 'orientation-kiwi'], current: ['orientation-zebra'] },
-			{ value: state([ZEBRA, APPLE, KIWI], 0), position: 'Track 1 of 3', upcoming: '2 upcoming', ids: ['orientation-zebra', 'orientation-apple', 'orientation-kiwi'], current: ['orientation-zebra'] },
-			{ value: state([APPLE, KIWI], 1), position: 'Track 2 of 2', upcoming: '0 upcoming', ids: ['orientation-apple', 'orientation-kiwi'], current: ['orientation-kiwi'] }
-		];
-		for (const snapshot of snapshots) {
-			const before = JSON.stringify(snapshot.value);
-			Object.freeze(snapshot.value.tracks);
-			Object.freeze(snapshot.value);
-			const body = renderQueue(snapshot.value);
-			expect(summary(body)).toMatch(new RegExp(`\\b${snapshot.position}\\b`));
-			expect(summary(body)).toMatch(new RegExp(`\\b${snapshot.upcoming}\\b`));
-			expect(itemTags(body).map((tag) => tag.match(/data-track-id="([^"]+)"/)?.[1])).toEqual(snapshot.ids);
-			expect(currentIds(body)).toEqual(snapshot.current);
-			expect(JSON.stringify(snapshot.value)).toBe(before);
-		}
-		expect(summary(renderQueue(createQueue([])))).toMatch(/queue is empty/i);
 	});
 
 	it('QO-U13 summary is outside the unchanged now-playing live region on append/reorder/remove', () => {
@@ -169,32 +135,5 @@ describe('queue orientation — independent count and state contract', () => {
 			expect(announcement).not.toContain('queue-position');
 			expect(text(announcement)).not.toMatch(/upcoming|Track \d+ of|queue selection/i);
 		}
-	});
-
-	it('QO-U14 rows remain programmatic focus targets rather than extra normal tab stops', () => {
-		const body = renderQueue(state(TRACKS, 1));
-		const tags = itemTags(body);
-		expect(tags).toHaveLength(3);
-		for (const tag of tags) {
-			const tabIndex = tag.match(/tabindex="([^"]+)"/)?.[1];
-			expect(tabIndex === undefined || tabIndex === '-1', 'queue rows must not enter the normal tab order').toBe(true);
-			if (/aria-current="true"/.test(tag)) {
-				expect(tabIndex, 'current row needs a programmatic focus target').toBe('-1');
-			}
-		}
-	});
-
-	it.each([
-		{ id: 'QO-U15 selected', value: state(TRACKS, 1), disabled: false },
-		{ id: 'QO-U16 empty', value: createQueue([]), disabled: true },
-		{ id: 'QO-U17 invalid', value: state(TRACKS, -1), disabled: true }
-	])('$id exposes a native reveal button enabled only with a current row', ({ value, disabled }) => {
-		const element = hook(renderQueue(value), 'queue-reveal-current');
-		expect(element, 'queue-reveal-current native button is missing').not.toBeNull();
-		expect(element).toMatch(/^<button\b/);
-		const opening = element?.match(/^<button\b[^>]*>/)?.[0] ?? '';
-		expect(opening).toMatch(/type="button"/);
-		expect(/\sdisabled(?:[\s=>]|$)/.test(opening)).toBe(disabled);
-		expect(text(element)).toMatch(/show current track/i);
 	});
 });

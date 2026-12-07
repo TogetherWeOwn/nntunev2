@@ -251,12 +251,15 @@ impl PrivateSource for Source {
         assert_eq!(grant.lease_epoch, Some(self.lease_epoch));
         assert_eq!(grant.track_id, self.track_id);
         (self.is_current() && self.fault != Fault::Denied).then(|| {
+            let mut pins = self.fixture.pins();
+            if self.track_id == "other-track" {
+                pins.reference_id = id(10);
+            }
             let reference = if self.fault == Fault::WrongReference {
                 id(8)
             } else {
-                id(9)
+                pins.reference_id
             };
-            let mut pins = self.fixture.pins();
             if self.fault == Fault::WrongDigest {
                 pins.plaintext_sha256[0] ^= 1;
             }

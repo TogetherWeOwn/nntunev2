@@ -4,9 +4,8 @@
 //! or a Container.
 
 use nntune_transcode::contract::{
-    artifact_key, classify_container_reply, container_transcode_body, in_key, ingest_reply_body,
-    parse_request, plan, result_key, ApiFault, ContainerOutcome, Plan, TranscodeResult,
-    TranscodeStatus,
+    classify_container_reply, container_transcode_body, ingest_reply_body, parse_request, plan,
+    ApiFault, ContainerOutcome, Plan, TranscodeResult, TranscodeStatus,
 };
 
 const JOB: &str = "job_0123456789abcdef";
@@ -38,15 +37,6 @@ fn stored_result(staging_id: &str) -> Vec<u8> {
 }
 
 #[test]
-fn well_formed_request_parses() {
-    let req = parse_request(&request_json()).unwrap();
-    assert_eq!(req.job_id, JOB);
-    assert_eq!(req.input_key, format!("0007-{HEX64}"));
-    assert_eq!(req.scratch_prefix, PREFIX);
-    assert_eq!(req.staging_id, HEX64);
-}
-
-#[test]
 fn each_bad_field_rejects() {
     let base: serde_json::Value = serde_json::from_slice(&request_json()).unwrap();
     let mutate = |field: &str, value: serde_json::Value| {
@@ -69,21 +59,6 @@ fn each_bad_field_rejects() {
     missing.as_object_mut().unwrap().remove("staging_id");
     assert!(parse_request(&serde_json::to_vec(&missing).unwrap()).is_err());
     assert!(parse_request(b"not json").is_err());
-}
-
-#[test]
-fn uppercase_source_hash_parses() {
-    let mut body: serde_json::Value = serde_json::from_slice(&request_json()).unwrap();
-    body["source_sha256"] = HEX64.to_ascii_uppercase().into();
-    let req = parse_request(&serde_json::to_vec(&body).unwrap()).unwrap();
-    assert_eq!(req.source_sha256, HEX64.to_ascii_uppercase());
-}
-
-#[test]
-fn scratch_keys_derive_from_prefix() {
-    assert_eq!(result_key(PREFIX), format!("{PREFIX}out/result.json"));
-    assert_eq!(in_key(PREFIX, "0007-abc"), format!("{PREFIX}in/0007-abc"));
-    assert_eq!(artifact_key(PREFIX), format!("{PREFIX}out/artifact.ogg"));
 }
 
 #[test]

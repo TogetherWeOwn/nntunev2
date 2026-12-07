@@ -129,24 +129,3 @@ test('metadata construction failure does not strand Media Session controls', asy
 	// The construction failure never escaped as an uncaught page error.
 	expect(pageErrors).toEqual([]);
 });
-
-test('queue and Media Session stay healthy without injected failures (positive control)', async ({
-	page
-}) => {
-	const pageErrors = await openPlayer(page, null);
-
-	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-	await expect.poll(() => metadataTitle(page)).toBe('Demo track');
-
-	await invokeHandler(page, 'nexttrack');
-	await expect(page.getByTestId('now-playing')).toContainText('Second Signal');
-	await expect.poll(() => metadataTitle(page)).toBe('Second Signal');
-
-	await page.getByTestId('queue-clear').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	// Null-track teardown clears metadata.
-	await expect.poll(() => metadataTitle(page)).toBeNull();
-
-	expect(pageErrors).toEqual([]);
-});

@@ -13,7 +13,6 @@
 	import { appShortcutActions, handleAppShortcut } from './appShortcuts.js';
 	import { setAppPlayer } from './appPlayerContext.js';
 	import { createPlayerController } from './controller.svelte.js';
-	import { registerAppPlayerMount } from './mountedAppPlayer.js';
 	import { createQueue, currentTrack as queueCurrentTrack } from './queue.js';
 </script>
 <script lang="ts">
@@ -82,11 +81,10 @@
 	});
 	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
-		const unregister = registerAppPlayerMount();
 		const storage = browserStorage('local');
 		media.restoreRepeat(storage);
 		media.speed.restore(storage);
-		return () => { unregister(); clearMiniPlayerHint(); player.destroy(); };
+		return () => { clearMiniPlayerHint(); player.destroy(); };
 	});
 </script>
 <svelte:window onkeydown={onShortcutKeydown} />

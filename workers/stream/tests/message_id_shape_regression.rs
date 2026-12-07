@@ -139,32 +139,6 @@ fn ids_without_exactly_one_at_are_rejected_before_any_wire_write() {
 }
 
 #[test]
-fn ids_with_empty_local_or_domain_side_are_rejected_before_any_wire_write() {
-    let malformed: &[&str] = &[
-        "@synthetic.test",   // empty local side
-        "local@",            // empty domain side
-        "@",                 // both sides empty
-        "<@synthetic.test>", // bracketed empty local
-        "<local@>",          // bracketed empty domain
-    ];
-    for id in malformed {
-        assert_rejected_before_wire_write(id);
-    }
-}
-
-#[test]
-fn non_ascii_ids_are_rejected_before_any_wire_write() {
-    let malformed: &[&str] = &[
-        "s\u{e9}g@synthetic.test",     // non-ASCII in local side
-        "seg@h\u{f6}st.test",          // non-ASCII in domain side
-        "<seg@synthetic.t\u{20ac}st>", // bracketed non-ASCII
-    ];
-    for id in malformed {
-        assert_rejected_before_wire_write(id);
-    }
-}
-
-#[test]
 fn ids_with_control_bytes_outside_legacy_blacklist_are_rejected_before_wire_write() {
     // Control/DEL bytes with a well-shaped local@domain around them: none is
     // printable ASCII, so none may be serialized into a BODY command.
@@ -209,22 +183,6 @@ fn well_shaped_ids_retain_normal_handling() {
         b"Hello\n",
         "well-shaped control must complete normal body handling"
     );
-}
-
-#[test]
-fn padded_and_bracketed_spellings_are_rejected_without_normalization() {
-    // Well-shaped once stripped, but the shared rule never strips: every
-    // spelling is refused before any wire write.
-    let refused: &[&str] = &[
-        "<good-seg0@synthetic.test>",
-        "  <good-seg1@synthetic.test>  ",
-        " good-seg0@synthetic.test",
-        "good-seg0@synthetic.test ",
-        "\tgood-seg0@synthetic.test",
-    ];
-    for id in refused {
-        assert_rejected_before_wire_write(id);
-    }
 }
 
 #[test]

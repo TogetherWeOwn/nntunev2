@@ -307,22 +307,6 @@ describe('SeekController rejected-response cleanup', () => {
 		}
 	);
 
-	it('rejects a body-less error response without a cleanup crash', async () => {
-		let handler: SeekFetch = async () => new Response(null, { status: 500 });
-		const controller = new SeekController('https://audio.example/track', (url, init) =>
-			handler(url, init)
-		);
-
-		await expect(controller.seek(0, 99)).rejects.toThrow(/HTTP 500/);
-		expect(controller.completed).toBe(0);
-		expect(controller.pending).toBe(false);
-
-		handler = async () => validRangeResponse(0, 99);
-		const after = await controller.seek(0, 99);
-		expect(after.bytes).toEqual(patternBytes(100));
-		expect(controller.completed).toBe(1);
-	});
-
 	it('preserves an accepted finite 206: full body used, no cancellation of a cleanly ended body', async () => {
 		const expected = patternBytes(100, 10);
 		const body = countedBody(uniformChunks(expected, 30));

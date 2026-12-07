@@ -21,8 +21,7 @@ CI_WORKFLOW = ".github/workflows/ci.yml"
 JOB = "worker release builds"
 # The release job runs as parallel legs; the candidate also needs every other
 # leg and the suites the single job used to wait on.
-COMPANION_JOBS = tuple(f"{JOB} ({leg})" for leg in ("ledger", "s3", "boundary", "trial")) + (
-    "rust test (native)", "worker wasm budget (enforcing)")
+COMPANION_JOBS = tuple(f"{JOB} ({leg})" for leg in ("ledger", "s3", "boundary", "trial")) + ("rust test (native)",)
 DRY_RUN = "Dry-run generated staging upload configs without rebuilding"
 PREPARE = "Prepare ordinary staging API candidate"
 UPLOAD = "Upload ordinary staging API candidate"

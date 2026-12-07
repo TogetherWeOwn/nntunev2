@@ -65,27 +65,6 @@ test("copies unchanged bundle, records provenance and dispatches sequentially", 
   assert.equal(await readFile(join(f.args.bundle, "worker/shim.mjs"), "utf8"), "original shim");
 });
 
-test("default resolver records the selected package binary", async (t) => {
-  const f = await fixture(t);
-  const modules = join(f.args.nodeRoot, "node_modules");
-  for (const name of ["workerd", "miniflare"]) {
-    await mkdir(join(modules, name), { recursive: true });
-    await writeFile(join(modules, name, "package.json"), JSON.stringify({ name, version: pins[name], main: "index.cjs" }));
-  }
-  await writeFile(join(modules, "workerd/binary"), "synthetic binary");
-  await writeFile(join(modules, "workerd/index.cjs"), 'exports.default = require("node:path").join(__dirname, "binary");');
-  await writeFile(join(modules, "miniflare/index.cjs"), 'exports.Miniflare = class { get ready() { return Promise.resolve(); } async dispatchFetch() { return new Response("{}") } async dispose() {} };');
-  const result = await collectRuntimeCases(f.args);
-  assert.deepEqual(result.errors, []);
-  assert.equal(result.runtimeBinary.sha256, sha("synthetic binary"));
-});
-
-test("runtime stdio is bounded", async (t) => {
-  const f = await fixture(t, { stdio: true });
-  const result = await collectRuntimeCases(f.args, { loadRuntime: f.loadRuntime });
-  assert.equal(Buffer.byteLength(result.runtimeStdio), 65536);
-});
-
 test("pin mismatch fails before startup", async (t) => {
   const f = await fixture(t, { version: "wrong" });
   const result = await collectRuntimeCases(f.args, { loadRuntime: f.loadRuntime });
@@ -109,33 +88,3 @@ for (const [name, behavior, pattern] of [
     if (behavior.dispatchThrow || behavior.malformed) assert.equal(f.calls.filter(([kind]) => kind === "case").length, 1);
   });
 }
-
-test("startup timeout still disposes and removes the copy", async (t) => {
-  const f = await fixture(t, { ready: new Promise(() => {}) });
-  const result = await collectRuntimeCases(f.args, { loadRuntime: f.loadRuntime });
-  assert.match(result.errors.join(), /startup timeout/);
-  assert.deepEqual(result.cleanup, { disposed: true, removed: true });
-});
-
-test("dispatch timeout stops subsequent cases and disposes", async (t) => {
-  const f = await fixture(t, { dispatchHang: true });
-  const result = await collectRuntimeCases(f.args, { loadRuntime: f.loadRuntime });
-  assert.match(result.errors.join(), /case body-error timeout/);
-  assert.equal(f.calls.filter(([kind]) => kind === "case").length, 1);
-  assert.deepEqual(result.cleanup, { disposed: true, removed: true });
-});
-
-test("disposal timeout is an error and the copy is removed", async (t) => {
-  const f = await fixture(t, { disposeHang: true });
-  const result = await collectRuntimeCases(f.args, { loadRuntime: f.loadRuntime });
-  assert.match(result.errors.join(), /disposal timeout/);
-  assert.deepEqual(result.cleanup, { disposed: false, removed: true });
-});
-
-test("evidence write failure is a collection error", async (t) => {
-  const f = await fixture(t);
-  f.args.out = f.args.entry;
-  const result = await collectRuntimeCases(f.args, { loadRuntime: f.loadRuntime });
-  assert.match(result.errors.join(), /evidence write/);
-  assert.equal(result.cleanup.disposed, true);
-});

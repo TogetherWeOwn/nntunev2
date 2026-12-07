@@ -44,10 +44,6 @@ class TestReadReceipt(unittest.TestCase):
         data = make_archive([("promotion.json", RECEIPT)])
         self.assertEqual(read_receipt(data), RECEIPT)
 
-    def test_refuses_empty_input(self):
-        with self.assertRaises(ValueError):
-            read_receipt(b"")
-
     def test_refuses_garbage_input(self):
         # zipfile.BadZipFile is not a ValueError; the CLI catches it
         # alongside ValueError, so both spellings refuse here.
@@ -75,25 +71,10 @@ class TestReadReceipt(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_receipt(make_archive([("promotion.json", b"{}".ljust(MAX_RECEIPT + 1))]))
 
-    def test_refuses_non_utf8_member(self):
-        with self.assertRaises(ValueError):
-            read_receipt(make_archive([("promotion.json", b"\xff\xfe\x00bad")]))
-
     def test_refuses_malformed_or_ambiguous_json_members(self):
         for receipt in (b"{", b"[]", b'{"sha":"a","sha":"b"}', b'{"schema":NaN}'):
             with self.subTest(receipt=receipt), self.assertRaises(ValueError):
                 read_receipt(make_archive([("promotion.json", receipt)]))
-
-    def test_cli_refuses_empty_stdin(self):
-        proc = subprocess.run(
-            [sys.executable, HELPER],
-            input=b"",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=60,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

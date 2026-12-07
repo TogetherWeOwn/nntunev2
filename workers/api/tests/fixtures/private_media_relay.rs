@@ -47,6 +47,7 @@ fn media_relay_fixture() -> (Harness, Request, HashMap<String, String>) {
     h.store
         .browser_receipt
         .replace(Some(browser_playback_relay::BrowserReceipt {
+            recording_mbid: None,
             user_id: USER.into(),
             session_binding: session_binding(&claims),
             lease,

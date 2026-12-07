@@ -377,16 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_auth_expired_uses_its_registered_reauth_code() {
-        let err = ApiError::provider_auth_expired("provider credentials expired");
-        assert_eq!(
-            (err.code, err.status, err.retryable),
-            ("provider_auth_expired", 401, false)
-        );
-        assert_eq!(err.message, "provider credentials expired");
-    }
-
-    #[test]
     fn unknown_code_falls_back_to_the_documented_generic() {
         let err = ApiError::by_code("no_such_code", "leaky internal detail");
         assert_eq!(

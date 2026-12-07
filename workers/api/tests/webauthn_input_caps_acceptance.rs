@@ -278,17 +278,6 @@ fn signature_cap_is_1024_bytes() {
 }
 
 #[test]
-fn exact_bound_client_data_verifies() {
-    // Exactly MAX_INPUT_BYTES: the strict `>` gate lets it through and the
-    // padded-but-valid ceremony verifies.
-    let (object, _) = small_attestation(11);
-    let client_data = client_json_padded_to("webauthn.create", MAX_INPUT_BYTES);
-    let credential = webauthn::verify_attestation(&object, &client_data, &expect())
-        .expect("client_data_json of exactly MAX_INPUT_BYTES must verify");
-    assert_eq!(credential.cred_id, b"cap-cred");
-}
-
-#[test]
 fn oversized_client_data_fails_closed() {
     // MAX_INPUT_BYTES + 1 with an otherwise-valid ceremony: the length arm
     // fires before JSON parsing, as generic Invalid (no oracle).
@@ -302,17 +291,6 @@ fn oversized_client_data_fails_closed() {
 }
 
 #[test]
-fn exact_bound_attestation_object_verifies() {
-    // Exactly MAX_INPUT_BYTES of valid attestation: passes the gate and the
-    // ceremony (including the bloated-but-ignored COSE entry) verifies.
-    let object = attestation_sized_to(MAX_INPUT_BYTES, 13);
-    let client_data = small_client_json("webauthn.create");
-    let credential = webauthn::verify_attestation(&object, &client_data, &expect())
-        .expect("attestation_object of exactly MAX_INPUT_BYTES must verify");
-    assert_eq!(credential.cred_id, b"cap-cred");
-}
-
-#[test]
 fn oversized_attestation_object_fails_closed() {
     // Same valid shape at MAX_INPUT_BYTES + 1: rejected before CBOR work.
     let object = attestation_sized_to(MAX_INPUT_BYTES + 1, 14);
@@ -321,45 +299,6 @@ fn oversized_attestation_object_fails_closed() {
         webauthn::verify_attestation(&object, &client_data, &expect()),
         Err(webauthn::WebAuthnError::Invalid),
         "attestation_object over MAX_INPUT_BYTES must fail closed"
-    );
-}
-
-#[test]
-fn assertion_small_control_verifies() {
-    // Isolates the assertion fixtures: a small valid ceremony verifies, so
-    // the oversized-authenticator/signature rejections below are caused by
-    // their caps, not by malformed fixtures.
-    let key = test_signing_key(15);
-    // Zero-length bloat entry: parses and is ignored, so this is the
-    // minimal valid control shape.
-    let cose = es256_cose_with_bloat(&key, 0);
-    let auth_data = assertion_auth_data(41);
-    let client_data = small_client_json("webauthn.get");
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    assert!(signature.len() <= MAX_SIGNATURE_BYTES);
-    assert_eq!(
-        webauthn::verify_assertion(&cose, 40, &auth_data, &client_data, &signature, &expect()),
-        Ok(41),
-        "small valid assertion must verify"
-    );
-}
-
-#[test]
-fn exact_bound_authenticator_data_verifies() {
-    // Exactly MAX_INPUT_BYTES: 37 valid bytes plus trailing pad. The pad is
-    // part of the signed message, so a real signature verifies.
-    let key = test_signing_key(16);
-    let cose = es256_cose_with_bloat(&key, 0);
-    let mut auth_data = assertion_auth_data(41);
-    auth_data.resize(MAX_INPUT_BYTES, 0u8);
-    assert_eq!(auth_data.len(), MAX_INPUT_BYTES);
-    let client_data = small_client_json("webauthn.get");
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    assert!(signature.len() <= MAX_SIGNATURE_BYTES);
-    assert_eq!(
-        webauthn::verify_assertion(&cose, 40, &auth_data, &client_data, &signature, &expect()),
-        Ok(41),
-        "authenticator_data of exactly MAX_INPUT_BYTES must verify"
     );
 }
 

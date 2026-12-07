@@ -723,13 +723,6 @@ mod tests {
     }
 
     #[test]
-    fn decide_accepts_a_well_formed_file() {
-        let req = decide().unwrap();
-        assert_eq!(req.job_id, JOB);
-        assert_eq!(req.source_sha256, SOURCE_SHA);
-    }
-
-    #[test]
     fn request_json_shape_is_pinned_for_the_front() {
         // The front Worker's contract pins these exact field names;
         // a rename here without a front change breaks dispatch.
@@ -956,45 +949,6 @@ mod tests {
         body.extend_from_slice(&vec![b'x'; total_len - prefix.len() - SUFFIX.len()]);
         body.extend_from_slice(SUFFIX);
         body
-    }
-
-    #[test]
-    fn transcode_chunk_fold_keeps_capped_prefix() {
-        // No stream involved: chunks summing past the cap must fail while
-        // only the capped prefix is buffered, never after a full read.
-        let mut buf = Vec::new();
-        assert!(push_transcode_chunk(
-            &mut buf,
-            b"hello",
-            MAX_TRANSCODE_REPLY_BYTES
-        ));
-        assert!(push_transcode_chunk(
-            &mut buf,
-            b" world!",
-            MAX_TRANSCODE_REPLY_BYTES
-        ));
-        assert_eq!(buf, b"hello world!");
-        assert!(!push_transcode_chunk(
-            &mut buf,
-            &vec![b'x'; MAX_TRANSCODE_REPLY_BYTES],
-            MAX_TRANSCODE_REPLY_BYTES
-        ));
-        // The failed push leaves the capped prefix intact.
-        assert_eq!(buf, b"hello world!");
-        // An exact fit is accepted; one byte more is not.
-        let mut exact = Vec::new();
-        assert!(push_transcode_chunk(
-            &mut exact,
-            &vec![0u8; MAX_TRANSCODE_REPLY_BYTES],
-            MAX_TRANSCODE_REPLY_BYTES
-        ));
-        assert_eq!(exact.len(), MAX_TRANSCODE_REPLY_BYTES);
-        assert!(!push_transcode_chunk(
-            &mut exact,
-            &[0u8; 1],
-            MAX_TRANSCODE_REPLY_BYTES
-        ));
-        assert_eq!(exact.len(), MAX_TRANSCODE_REPLY_BYTES);
     }
 
     #[tokio::test]

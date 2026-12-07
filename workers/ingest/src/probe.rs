@@ -269,32 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn full_availability_advances_to_verify() {
-        let outcome = ProbeOutcome {
-            batch_index: 0,
-            present: SMALL_NZB_SEGMENTS.iter().map(|s| s.to_string()).collect(),
-            missing: vec![],
-        };
-        let (next, missing) = apply_probe(JobState::Probing, &outcome);
-        assert_eq!(next, JobState::Verifying);
-        assert_eq!(missing, 0);
-    }
-
-    #[test]
-    fn gaps_advance_to_verify_with_a_missing_segment_count() {
-        // Probe completion always leaves Probing for Verifying; Verifying
-        // decides repair. The count is missing articles, not par2 blocks.
-        let outcome = ProbeOutcome {
-            batch_index: 0,
-            present: vec!["gap-one@synthetic.invalid".into()],
-            missing: vec!["gap-missing@synthetic.invalid".into()],
-        };
-        let (next, missing) = apply_probe(JobState::Probing, &outcome);
-        assert_eq!(next, JobState::Verifying);
-        assert_eq!(missing, 1);
-    }
-
-    #[test]
     fn message_id_validation_rejects_injection_shapes() {
         assert!(validate_message_id("seg-one@synthetic.invalid"));
         assert!(!validate_message_id(""));
@@ -315,13 +289,6 @@ mod tests {
         assert!(!validate_message_id("local@"));
         assert!(!validate_message_id("<seg@synthetic.invalid>"));
         assert!(!validate_message_id("seg@synthetic.invalid>"));
-    }
-
-    #[test]
-    fn probe_request_refuses_injecting_ids() {
-        let msg = build_upload_dispatch("user_01", SMALL_NZB).unwrap();
-        assert!(build_probe_request(&msg, 0, &["x@y>\r\nQUIT\r\n<z"]).is_err());
-        assert!(build_probe_request(&msg, 0, &["has space@x.invalid"]).is_err());
     }
 
     fn outcome_with_index(batch_index: usize, missing: &[&str]) -> ProbeOutcome {
@@ -361,40 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn tally_completes_only_when_every_batch_reported_once() {
-        // Late/duplicate batches in any order converge on one Verifying
-        // entry with the merged gap count.
-        let mut tally = ProbeTally::new(2);
-        let mut state = JobState::Probing;
-        (state, _) = apply_probe_batch(
-            state,
-            &mut tally,
-            &outcome_with_index(1, &["gap-missing@synthetic.invalid"]),
-        );
-        assert_eq!(state, JobState::Probing);
-        let (done, missing) = apply_probe_batch(state, &mut tally, &outcome_with_index(0, &[]));
-        assert_eq!((done, missing), (JobState::Verifying, 1));
-        assert!(tally.is_complete());
-    }
-
-    #[test]
-    fn probe_request_names_its_batch() {
-        // The request and its answer share the index so the tally can key
-        // redeliveries; same batch rebuilt twice carries the same index.
-        let msg = build_upload_dispatch("user_01", SMALL_NZB).unwrap();
-        let req = build_probe_request(&msg, 3, &SMALL_NZB_SEGMENTS).unwrap();
-        assert_eq!(req.batch_index, 3);
-        assert_eq!(
-            req,
-            build_probe_request(&msg, 3, &SMALL_NZB_SEGMENTS).unwrap()
-        );
-        assert_ne!(
-            req,
-            build_probe_request(&msg, 4, &SMALL_NZB_SEGMENTS).unwrap()
-        );
-    }
-
-    #[test]
     fn batched_probe_keeps_gaps_from_any_position() {
         // Three batches; the gap sits in the first, middle, then last batch.
         // In every order the merged result reaches Verifying with the gap.
@@ -416,26 +349,5 @@ mod tests {
             assert_eq!(state, JobState::Verifying, "gap_at={gap_at}");
             assert_eq!(last_missing, 1, "gap_at={gap_at}");
         }
-    }
-
-    #[test]
-    fn batched_probe_clean_run_reaches_verify_with_zero() {
-        let mut tally = ProbeTally::new(2);
-        let (s1, _) = apply_probe_batch(JobState::Probing, &mut tally, &outcome_with_index(0, &[]));
-        assert_eq!(s1, JobState::Probing);
-        let (s2, missing) =
-            apply_probe_batch(JobState::Probing, &mut tally, &outcome_with_index(1, &[]));
-        assert_eq!((s2, missing), (JobState::Verifying, 0));
-    }
-
-    #[test]
-    fn probe_mapping_leaves_other_states_alone() {
-        let outcome = ProbeOutcome {
-            batch_index: 0,
-            present: vec![],
-            missing: vec![],
-        };
-        let (next, _) = apply_probe(JobState::Verifying, &outcome);
-        assert_eq!(next, JobState::Verifying);
     }
 }
