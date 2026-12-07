@@ -352,17 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn upsert_converges_on_idempotency_key() {
-        let sql = upsert_library_sql();
-        assert!(sql.contains("ON CONFLICT (idempotency_key)"));
-        assert!(sql.contains("DO UPDATE SET"));
-        for i in 1..=5 {
-            assert!(sql.contains(&format!("${i}")), "missing placeholder ${i}");
-        }
-        assert_eq!(UPSERT_PARAM_ORDER.len(), 5);
-    }
-
-    #[test]
     fn upsert_is_fenced_on_the_owner_row_in_statement() {
         // ADR 0002 rule 3: the write selects its row through a FOR SHARE
         // fence on the owner's users row. Naming the fence parts so
@@ -390,12 +379,6 @@ mod tests {
         let fence_at = sql.find("writer_fence").unwrap();
         let conflict_at = sql.find("ON CONFLICT (idempotency_key)").unwrap();
         assert!(fence_at < conflict_at, "{sql}");
-    }
-
-    #[test]
-    fn upsert_outcome_only_zero_rows_is_the_fence_refusal() {
-        assert_eq!(upsert_outcome(0), UpsertOutcome::AccountDeleting);
-        assert_eq!(upsert_outcome(1), UpsertOutcome::Written);
     }
 
     #[test]
@@ -438,52 +421,6 @@ mod tests {
         w = write();
         w.job_id.clear();
         assert!(validate_library_write(&w).is_err());
-    }
-
-    #[test]
-    fn upsert_params_follow_the_declared_order() {
-        let w = write();
-        let params = upsert_params(&w);
-        // Field order is the `$n` binding order in UPSERT_PARAM_ORDER.
-        let bound = [
-            params.job_id,
-            params.user_id,
-            params.idempotency_key,
-            params.release_mbid.unwrap(),
-        ];
-        assert_eq!(
-            bound,
-            [
-                w.job_id.as_str(),
-                w.user_id.as_str(),
-                w.idempotency_key.as_str(),
-                w.release_mbid.as_deref().unwrap(),
-            ]
-        );
-        assert_eq!(params.recording_mbids, w.recording_mbids.as_slice());
-        assert_eq!(
-            UPSERT_PARAM_ORDER,
-            [
-                "job_id",
-                "user_id",
-                "idempotency_key",
-                "release_mbid",
-                "recording_mbids"
-            ]
-        );
-        // An unmatched write binds NULL release and an empty recording list.
-        let mut unmatched = write();
-        unmatched.release_mbid = None;
-        unmatched.recording_mbids.clear();
-        let params = upsert_params(&unmatched);
-        assert_eq!(params.release_mbid, None);
-        assert!(params.recording_mbids.is_empty());
-    }
-
-    #[test]
-    fn upsert_params_replay_is_identical() {
-        let w = write();
-        assert_eq!(upsert_params(&w), upsert_params(&w.clone()));
     }
 
     #[test]

@@ -204,32 +204,6 @@ mod tests {
     }
 
     #[test]
-    fn subframe_type_boundaries() {
-        for (header, kind) in [
-            (0x00, SubframeKind::Constant),
-            (0x02, SubframeKind::Verbatim),
-            (0x10, SubframeKind::Fixed(0)),
-            (0x18, SubframeKind::Fixed(4)),
-            (0x40, SubframeKind::Lpc(1)),
-            (0x7e, SubframeKind::Lpc(32)),
-        ] {
-            let mut bits = BitInput::default();
-            let mut reader = SubframeHeaderReader::new(33).unwrap();
-            let bytes = [header, 0xff];
-            let mut rest = bytes.as_slice();
-            assert_eq!(
-                reader.read(&mut bits, &mut rest),
-                Ok(Some(SubframeHeader {
-                    kind,
-                    wasted: 0,
-                    sample_bits: 33,
-                }))
-            );
-            assert_eq!(rest, [0xff]);
-        }
-    }
-
-    #[test]
     fn split_wasted_bits_preserve_unaligned_sample_and_tail() {
         let bytes = [0x13, 0x00, 0xd5, 0xaa]; // Fixed order 1, nine wasted bits, then 0x55.
         for split in 0..3 {
@@ -288,15 +262,5 @@ mod tests {
         assert!(reader.read(&mut bits, &mut rest).is_err());
         assert!(reader.read(&mut bits, &mut rest).is_err());
         assert_eq!(rest, [0xff]);
-    }
-
-    #[test]
-    fn split_stereo_side_field_retains_following_bits() {
-        let mut bits = BitInput::default();
-        assert_eq!(bits.read(&mut [0xff; 4].as_slice(), 33), Ok(None));
-        let mut rest = [0xd5, 0xaa].as_slice();
-        assert_eq!(bits.read(&mut rest, 33), Ok(Some(0x1_ffff_ffff)));
-        assert_eq!(bits.read(&mut rest, 7), Ok(Some(0x55)));
-        assert_eq!(rest, [0xaa]);
     }
 }

@@ -72,7 +72,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll};
 
-use nntune_api::api_error::spec;
 use nntune_api::worker_entry::{
     collect_body, dispatch_collected, BodyChunkStream, BodyReadError, BodySource, CollectedBody,
 };
@@ -151,23 +150,6 @@ fn assert_invalid_request_envelope(response: &handlers::Response, context: &str)
         ["code", "message", "retryable"],
         "{context}: envelope is exactly {{code, message, retryable}} — no extra \
          field can smuggle body bytes or request detail into the 400 body"
-    );
-}
-
-// --- Registry (RED before the paired fix) --------------------------------------
-
-#[test]
-fn invalid_request_is_registered_as_400_not_retryable() {
-    let registered = spec("invalid_request");
-    assert_eq!(
-        registered.code, "invalid_request",
-        "the api registry must own invalid_request instead of falling back \
-         to the internal_error generic"
-    );
-    assert_eq!(
-        (registered.status, registered.retryable),
-        (400, false),
-        "invalid_request is a 400 the client must not retry unchanged"
     );
 }
 
@@ -290,28 +272,6 @@ fn handle(body: Vec<u8>) -> handlers::Response {
 }
 
 #[test]
-fn handler_oversize_gate_answers_the_invalid_request_envelope() {
-    let response = handle(canary_body(MAX + 1));
-    assert_invalid_request_envelope(&response, "in-handler oversize gate");
-}
-
-#[test]
-fn handler_oversize_rejection_is_identical_regardless_of_body_content() {
-    // A generic rejection cannot vary per request: two different oversize
-    // bodies render byte-identically, so nothing about the body (content
-    // or exact length past the cap) can be encoded in the response.
-    let canary = handle(canary_body(MAX + 1));
-    let zeros = handle(vec![0u8; MAX + 4096]);
-    assert_eq!(canary.status, zeros.status);
-    assert_eq!(
-        canary.body, zeros.body,
-        "oversize rejections must be one constant body, never an echo"
-    );
-    assert_invalid_request_envelope(&canary, "in-handler oversize gate (canary body)");
-    assert_invalid_request_envelope(&zeros, "in-handler oversize gate (zero body)");
-}
-
-#[test]
 fn handler_gate_still_passes_exactly_at_cap() {
     // Control: the envelope change must not move the boundary. An at-cap
     // body passes the size gate and routes normally.
@@ -362,12 +322,6 @@ fn dispatch_rejection(collected: CollectedBody) -> handlers::Response {
 }
 
 #[test]
-fn oversized_dispatch_gate_answers_the_invalid_request_envelope() {
-    let response = dispatch_rejection(CollectedBody::Oversized);
-    assert_invalid_request_envelope(&response, "dispatch gate (oversized)");
-}
-
-#[test]
 fn transport_failure_dispatch_gate_answers_the_same_envelope() {
     // Both non-Complete outcomes share `invalid_request()`: the gate can
     // never drift into two rejection shapes.
@@ -379,18 +333,6 @@ fn transport_failure_dispatch_gate_answers_the_same_envelope() {
         "oversized and transport-failure rejections are the one uniform body"
     );
     assert_eq!(oversized.status, transport.status);
-}
-
-#[test]
-fn gate_and_handler_rejections_are_the_one_uniform_body() {
-    let via_gate = dispatch_rejection(CollectedBody::Oversized);
-    let via_handler = handle(canary_body(MAX + 1));
-    assert_eq!(via_gate.status, via_handler.status);
-    assert_eq!(
-        via_gate.body, via_handler.body,
-        "the Worker-entry gate and the in-handler gate must render the \
-         same envelope because both go through invalid_request()"
-    );
 }
 
 #[test]

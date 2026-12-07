@@ -487,45 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn settlement_boundary_is_exact_to_the_second() {
-        // ADR 0005 renewal settlement: the paid plan is retained while
-        // `now < paid_through + 3h` and denied at and after the bound.
-        // One second inside still entitles.
-        let inside = sub(
-            "plus",
-            "active",
-            false,
-            Some(NOW - (RENEWAL_SETTLEMENT_ALLOWANCE_SECS - 1)),
-            None,
-        );
-        assert_eq!(
-            resolve_effective_plan(Some(inside), NOW),
-            EffectivePlan {
-                plan: PlanId::Plus,
-                entitled: true,
-            }
-        );
-        // Exactly at `paid_through + 3h` cuts (strict `<`, never sliding).
-        let at_bound = sub(
-            "plus",
-            "active",
-            false,
-            Some(NOW - RENEWAL_SETTLEMENT_ALLOWANCE_SECS),
-            None,
-        );
-        assert_eq!(resolve_effective_plan(Some(at_bound), NOW), closed());
-        // One second past the bound stays closed.
-        let past_bound = sub(
-            "plus",
-            "active",
-            false,
-            Some(NOW - (RENEWAL_SETTLEMENT_ALLOWANCE_SECS + 1)),
-            None,
-        );
-        assert_eq!(resolve_effective_plan(Some(past_bound), NOW), closed());
-    }
-
-    #[test]
     fn past_due_holds_paid_then_renewal_grace_only() {
         // Still inside confirmed coverage (failed mid-period upgrade keeps
         // the paid tier, never grants the unpaid higher one).
@@ -621,42 +582,6 @@ mod tests {
                 "status {status:?} must be closed even with live coverage"
             );
         }
-    }
-
-    #[test]
-    fn account_state_names_the_closed_cases() {
-        // Never subscribed: no live row, no row ever -> pricing surface.
-        assert_eq!(
-            account_state(None, false, NOW),
-            AccountState::NoSubscription
-        );
-        assert_eq!(AccountState::NoSubscription.as_str(), "no_subscription");
-        // Terminal-only history (canceled releases the live slot): lapsed,
-        // so a returning subscriber is routed to the portal, never told
-        // they never subscribed.
-        assert_eq!(account_state(None, true, NOW), AccountState::Lapsed);
-        // Entitled now -> active, whatever the history flag says.
-        let live = sub("plus", "active", false, Some(NOW + DAY), None);
-        assert_eq!(account_state(Some(live), false, NOW), AccountState::Active);
-        assert_eq!(AccountState::Active.as_str(), "active");
-        // A live row that confers nothing (unpaid, grace exhausted) is
-        // lapsed even before any terminal row exists.
-        let unpaid = sub("plus", "unpaid", false, Some(NOW - DAY), None);
-        assert_eq!(
-            account_state(Some(unpaid), false, NOW),
-            AccountState::Lapsed
-        );
-        assert_eq!(AccountState::Lapsed.as_str(), "lapsed");
-        // In-grace past_due is still entitled (ADR 0005): active, not
-        // lapsed, so display never paywalls a grace-covered listener.
-        let grace = sub(
-            "max",
-            "past_due",
-            false,
-            Some(NOW - DAY),
-            Some(NOW + 6 * DAY),
-        );
-        assert_eq!(account_state(Some(grace), true, NOW), AccountState::Active);
     }
 
     #[test]

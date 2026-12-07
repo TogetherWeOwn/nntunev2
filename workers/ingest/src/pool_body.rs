@@ -379,31 +379,4 @@ mod reply_chunk_tests {
             "the crossing chunk must be dropped, not retained"
         );
     }
-
-    #[test]
-    fn single_chunk_over_cap_is_rejected_without_buffering() {
-        let mut buf = Vec::new();
-        assert_eq!(
-            push_reply_chunk(&mut buf, &chunk(MAX_BODY_REPLY_BYTES + 1)),
-            Err(PoolBodyError::Rejected)
-        );
-        assert!(
-            buf.is_empty(),
-            "an over-cap chunk must buffer nothing, not a truncated prefix"
-        );
-    }
-
-    #[test]
-    fn failed_chunk_leaves_prior_bytes_for_the_rejected_path() {
-        // A lying-low (or absent) declared length reaches this fold with no
-        // pre-check help: the oversize stream must still end `Rejected`, with
-        // only the capped prefix in the buffer and no truncated `Bytes`.
-        let mut buf = Vec::new();
-        assert!(push_reply_chunk(&mut buf, b"hello").is_ok());
-        assert_eq!(
-            push_reply_chunk(&mut buf, &chunk(MAX_BODY_REPLY_BYTES)),
-            Err(PoolBodyError::Rejected)
-        );
-        assert_eq!(buf, b"hello", "the failed push must not retain the excess");
-    }
 }

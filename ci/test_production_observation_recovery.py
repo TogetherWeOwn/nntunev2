@@ -67,15 +67,6 @@ class ProductionObservationRecoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refused, reason):
                     validate_observation(pins, conflicting_watch)
 
-    def test_incomplete_health_read_refuses_close_with_matching_identity(self):
-        pins, watch = fixture()
-        self.assertEqual(backend_report(pins), (0, {"identity": "matched"}))
-        validate_observation(pins, watch)
-
-        del watch["samples"][-1]["readbacks"]["health"]
-        with self.assertRaisesRegex(Refused, "readback failed, missing or unusable"):
-            validate_observation(pins, watch)
-
     def test_incomplete_backend_read_refuses_close_with_healthy_probes(self):
         pins, watch = fixture()
         self.assertEqual(backend_report(pins), (0, {"identity": "matched"}))

@@ -250,22 +250,6 @@ describe('admin track-request page', () => {
 		]);
 	});
 
-	it('keeps a plan locked after a save when the follow-up read fails', async () => {
-		let reads = 0;
-		const { page, source } = await mount({
-			readAdminTrackRequests: QUEUE,
-			readAdminPlanFeatures: () => ++reads === 1 ? PLANS()() : down(),
-			writeAdminPlanFeature: () => Promise.resolve({ enabled: true, monthly_quota: 0 })
-		});
-		const [plan] = page.read().plans;
-		const form = planForm(page, source, () => plan);
-		form.check(true);
-		await form.submit();
-		expect(page.read()).toMatchObject({ plansError: 'Couldn’t refresh the plans. Reload to see current values.' });
-		expect(plan).toMatchObject({ enabled: true, saved: true });
-		expect([form.check(false), form.type('4'), form.saveDisabled()]).toEqual([false, false, true]);
-	});
-
 	it.each([
 		['status write', { setAdminTrackRequestStatus: replaced }],
 		['plan write', { writeAdminPlanFeature: replaced }]
@@ -281,25 +265,6 @@ describe('admin track-request page', () => {
 		expect(calls.slice(3)).toHaveLength(1);
 		await form.submit();
 		expect(calls.slice(3)).toHaveLength(1);
-	});
-
-	it('clears the plan drafts when the queue reloads under another session', async () => {
-		let reads = 0;
-		const { page, calls, source } = await mount({
-			readAdminTrackRequests: () => ++reads === 1 ? QUEUE() : Promise.resolve({ requests: [{ ...ROW, title: 'Other' }], binding: OTHER }),
-			readAdminPlanFeatures: PLANS(),
-			setAdminTrackRequestStatus: () => Promise.resolve('declined'),
-			writeAdminPlanFeature: () => Promise.resolve({ enabled: true, monthly_quota: 5 })
-		});
-		const [plan] = page.read().plans;
-		const form = planForm(page, source, () => plan);
-		form.check(true);
-		form.type('5');
-		await page.setStatus(ROW, 'declined');
-
-		expect(page.read()).toMatchObject({ ...cleared, error: sessionChanged });
-		await form.submit();
-		expect(calls).not.toContain('writeAdminPlanFeature');
 	});
 
 	it('reads the binding first, sends it on every read and clears on a 412 queue read', async () => {

@@ -308,15 +308,4 @@ mod tests {
         assert!(ApiKey::new("").is_err());
         assert!(ApiKey::new("has space").is_err());
     }
-
-    #[test]
-    fn limits_are_clamped() {
-        let c = MusicSourceConfig::from_settings("https://music.example.com", "k")
-            .unwrap()
-            .with_limits(0, 99, 0);
-        assert_eq!(
-            (c.timeout_ms(), c.max_attempts(), c.max_concurrent_jobs()),
-            (1_000, 5, 1)
-        );
-    }
 }

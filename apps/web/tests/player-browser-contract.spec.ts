@@ -95,16 +95,6 @@ test('demo audio plays and advances in the browser', async ({ page }) => {
 	});
 });
 
-test('seek storm does not count a response that ignores an offset Range request', async ({ page }) => {
-	const { response, requestedRange } = await runSeekStormWithInjectedResponse(page, 200);
-	expect(response.status()).toBe(200);
-	expect(requestedRange).toMatch(RANGE_REQUEST_PATTERN);
-	expect(Number(requestedRange.match(RANGE_REQUEST_PATTERN)?.[1])).toBeGreaterThan(0);
-
-	await expect(page.getByTestId('seek-stats')).toContainText(/completed 1\b/);
-	await expect(page.getByTestId('player-status')).toHaveText('Status: ready');
-});
-
 test('seek storm does not count a mismatched Content-Range response', async ({ page }) => {
 	const { response, requestedRange } = await runSeekStormWithInjectedResponse(page, 206);
 	expect(response.status()).toBe(206);

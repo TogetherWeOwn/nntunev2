@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage, requireApiAccount, tryMintTestAccount, waitForHydration } from '../helpers/accounts.js';
 import { assertServingBuildMatchesPromotion } from '../helpers/build-identity-live.js';
-import { cwvSampleResult, emptyCwvSample, isDemoAudioPreload, measureColdPage } from '../helpers/cwv.js';
+import { cwvSampleResult, cwvTargets, emptyCwvSample, isDemoAudioPreload, measureColdPage } from '../helpers/cwv.js';
 
 const controlTimeout = { timeout: 5_000 };
 
@@ -112,6 +112,11 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
       const label = result === 'incomplete' ? `${result} (${sample.stage})` : result;
       composition.push(`| ${path} | ${Object.entries(sample.byType ?? {}).sort((a, b) => b[1] - a[1]).map(([type, bytes]) => `${type} ${bytes}`).join(', ') || 'unavailable'} |`);
       publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${label} |`);
+      if (result !== 'within targets') {
+        const over = Object.entries(cwvTargets).filter(([name, limit]) => (sample[name as keyof typeof cwvTargets] ?? Infinity) > limit)
+          .map(([name, limit]) => `${name} ${sample[name as keyof typeof cwvTargets] ?? 'unavailable'} over budget ${limit}`);
+        console.log(`::warning title=CWV cold-load::${path} ${over.length ? over.join(', ') : label}`);
+      }
     }
   }
 

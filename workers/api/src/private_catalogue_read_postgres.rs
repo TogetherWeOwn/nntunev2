@@ -361,9 +361,36 @@ async fn resolves_only_the_committed_scoped_publication() {
             .is_none());
     }
     reader.batch_execute("ROLLBACK").await.unwrap();
+    // Resolve pipelines its snapshot reads and SET LOCAL. Each outcome must
+    // leave the pooled connection idle with its session settings intact.
+    let session_state = async |db: &Client| {
+        let show = async |setting| {
+            db.query_one(&format!("SHOW {setting}"), &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0)
+        };
+        (
+            show("transaction_isolation").await,
+            show("statement_timeout").await,
+        )
+    };
+    let idle = session_state(&reader).await;
     let resolved = resolve(&mut reader, configured, token, current)
         .await
         .unwrap();
+    assert_eq!(session_state(&reader).await, idle);
+    // A custody mismatch drops the final snapshot after SET LOCAL.
+    let wrong_root = custody::PlaybackRoot {
+        secret: &[18; 32],
+        ..root
+    };
+    assert!(service(configured)
+        .resolve(&mut reader, &issued, token, &wrong_root, || current)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(session_state(&reader).await, idle);
     assert_eq!(resolved.read.pins().media_version, original_pins.version);
     browser_cases::receipt_retries(
         &mut reader,
@@ -390,6 +417,7 @@ async fn resolves_only_the_committed_scoped_publication() {
         }
         let playback = resolve(&mut reader, configured, token, current).await;
         assert_eq!(playback.is_some(), state == "race", "{state}");
+        assert_eq!(session_state(&reader).await, idle, "{state}");
     }
 }
 

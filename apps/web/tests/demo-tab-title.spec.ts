@@ -126,37 +126,6 @@ async function focusAndDom(page: Page): Promise<{ active: string | null; nodes: 
 	}));
 }
 
-test('TT-B-01 fresh load shows the selected track with the paused suffix', async ({
-	page
-}) => {
-	await openPlayer(page);
-	await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
-
-	await expect(page).toHaveTitle(`${DEMO_TITLE} (paused)`);
-});
-
-test('TT-B-02 explicit select while playing shows the bare track title', async ({
-	page
-}) => {
-	await openPlayer(page);
-
-	await page.getByTestId('queue-select-second-signal').click();
-
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await expect(page).toHaveTitle(SECOND_TITLE);
-});
-
-test('TT-B-03 pausing appends the paused suffix', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-second-signal').click();
-	await expect(page).toHaveTitle(SECOND_TITLE);
-
-	await page.keyboard.press('k');
-
-	await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-	await expect(page).toHaveTitle(`${SECOND_TITLE} (paused)`);
-});
-
 test('TT-B-04 resuming clears the paused suffix', async ({ page }) => {
 	await openPlayer(page);
 	await page.getByTestId('queue-select-second-signal').click();

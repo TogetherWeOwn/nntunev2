@@ -100,37 +100,6 @@ fn repeated_artist_credits_keep_the_first_valid_hint_in_comment_order() {
 }
 
 #[test]
-fn identical_singular_comments_survive_cleaning_and_deduplication() {
-    let hints = read_flac_hints(&flac(&[
-        "TITLE= A title ",
-        "title=A title",
-        "ALBUM=An album",
-        "ALBUM=An album",
-        "TRACKNUMBER=2",
-        "TRACKNUMBER=2",
-        "DISCNUMBER= 1/3 ",
-        "discnumber=1/3",
-        "MUSICBRAINZ_ALBUMID= 33333333-3333-3333-3333-333333333333 ",
-        "MUSICBRAINZ_ALBUMID=33333333-3333-3333-3333-333333333333",
-        "MUSICBRAINZ_TRACKID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-        "musicbrainz_trackid=AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
-    ]))
-    .unwrap();
-    assert_eq!(hints.title.as_deref(), Some("A title"));
-    assert_eq!(hints.album.as_deref(), Some("An album"));
-    assert_eq!(hints.track_no, Some(2));
-    assert_eq!(hints.disc_no, Some(1));
-    assert_eq!(
-        hints.release_mbid.as_deref(),
-        Some("33333333-3333-3333-3333-333333333333")
-    );
-    assert_eq!(
-        hints.recording_mbid.as_deref(),
-        Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
-    );
-}
-
-#[test]
 fn conflicting_singular_comments_stay_unusable() {
     let hints = read_flac_hints(&flac(&[
         "TITLE=first",

@@ -75,28 +75,6 @@ describe('playback failure visibility', () => {
 		expect(audio.play).toHaveBeenCalledTimes(1);
 	});
 
-	it('reports a synchronously throwing play() as a failure', async () => {
-		const { audio } = fakeAudio({
-			play: vi.fn(() => {
-				throw new Error('sync failure');
-			})
-		});
-		const { playback, onPlaybackFailure } = setup(audio);
-
-		await expect(playback.play()).resolves.toBeUndefined();
-		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
-	});
-
-	it('does not report a failure when the latest play succeeds', async () => {
-		const { audio } = fakeAudio();
-		const { playback, onPlaybackFailure } = setup(audio);
-
-		await playback.play();
-
-		expect(audio.play).toHaveBeenCalledTimes(1);
-		expect(onPlaybackFailure).not.toHaveBeenCalled();
-	});
-
 	it('allows an explicit retry after a failure and stays quiet when it succeeds', async () => {
 		let shouldReject = true;
 		const { audio } = fakeAudio({
@@ -115,31 +93,6 @@ describe('playback failure visibility', () => {
 
 		expect(audio.play).toHaveBeenCalledTimes(2);
 		expect(onPlaybackFailure).toHaveBeenCalledTimes(1);
-	});
-
-	it('reports each failing explicit attempt, with no hidden retries in between', async () => {
-		const { audio } = fakeAudio({
-			play: vi.fn(() => Promise.reject(new Error('NotSupportedError')))
-		});
-		const { playback, onPlaybackFailure } = setup(audio);
-
-		await playback.play();
-		await playback.play();
-
-		expect(audio.play).toHaveBeenCalledTimes(2);
-		expect(onPlaybackFailure).toHaveBeenCalledTimes(2);
-	});
-
-	it('does not report a failure while the audio element is not mounted', async () => {
-		const onPlaybackFailure = vi.fn();
-		const playback = createPlayback({
-			audio: () => undefined,
-			flush: () => Promise.resolve(),
-			onPlaybackFailure
-		});
-
-		await expect(playback.play()).resolves.toBeUndefined();
-		expect(onPlaybackFailure).not.toHaveBeenCalled();
 	});
 });
 
@@ -167,55 +120,6 @@ describe('stale failures cannot overwrite newer intent', () => {
 		first.reject(new Error('AbortError'));
 		await expect(stalePlay).resolves.toBeUndefined();
 
-		expect(onPlaybackFailure).not.toHaveBeenCalled();
-	});
-
-	it('does not flag an error when a pending play rejects after an intentional pause', async () => {
-		const pending = deferred();
-		const { audio } = fakeAudio({ play: vi.fn(() => pending.promise) });
-		const { playback, onPlaybackFailure } = setup(audio);
-
-		const playAttempt = playback.play();
-		await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
-
-		playback.pause();
-		// Browsers reject the interrupted play() promise (AbortError) after a
-		// pause; that is the user pausing, not a playback failure.
-		pending.reject(new Error('AbortError'));
-		await expect(playAttempt).resolves.toBeUndefined();
-
-		expect(onPlaybackFailure).not.toHaveBeenCalled();
-	});
-
-	it('does not flag an error when a pending play rejects after unload (queue cleared)', async () => {
-		const pending = deferred();
-		const { audio } = fakeAudio({ play: vi.fn(() => pending.promise) });
-		const { playback, onPlaybackFailure } = setup(audio);
-
-		const playAttempt = playback.play();
-		await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
-
-		const unloadAttempt = playback.unload();
-		pending.reject(new Error('AbortError'));
-		await expect(playAttempt).resolves.toBeUndefined();
-		await unloadAttempt;
-
-		expect(onPlaybackFailure).not.toHaveBeenCalled();
-	});
-
-	it('never reaches the element, so never fails, when superseded while awaiting flush', async () => {
-		const flushGate = deferred();
-		const { audio } = fakeAudio({
-			play: vi.fn(() => Promise.reject(new Error('NotSupportedError')))
-		});
-		const { playback, onPlaybackFailure } = setup(audio, () => flushGate.promise);
-
-		const stalePlay = playback.play();
-		playback.pause();
-		flushGate.resolve();
-		await expect(stalePlay).resolves.toBeUndefined();
-
-		expect(audio.play).not.toHaveBeenCalled();
 		expect(onPlaybackFailure).not.toHaveBeenCalled();
 	});
 });

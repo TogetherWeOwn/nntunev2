@@ -403,3 +403,69 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         "open"
     );
 }
+
+#[tokio::test]
+async fn member_admission_charges_the_first_live_supporter_within_the_budget() {
+    // Its own database: admission counts every human job.
+    let database = "nntune_member_fulfilment_ci";
+    let mbid = |n: usize| format!("b0b00000-0000-4000-8000-0000000000{n:02}");
+    let mut seed = String::from(
+        "INSERT INTO users (id, email, created_at, deleting_at) VALUES \
+           ('fs-a', 'fs-a@example.test', 1, NULL), ('fs-b', 'fs-b@example.test', 1, NULL), \
+           ('fs-gone', 'fs-gone@example.test', 1, now());",
+    );
+    let requests = [
+        ("a1", "fs-a"),
+        ("a2", "fs-a"),
+        ("a3", "fs-a"),
+        ("b1", "fs-gone fs-b"),
+    ];
+    let requests = requests
+        .into_iter()
+        .chain([("gone", "fs-gone"), ("bq", "fs-b")]);
+    for (n, (id, supporters)) in requests.enumerate() {
+        seed += &format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) \
+             VALUES ('{id}', 'recording', '{}', 'Song', {n});",
+            mbid(n)
+        );
+        for (at, user) in supporters.split(' ').enumerate() {
+            seed += &format!(
+                "INSERT INTO track_request_supporters (request_id, user_id, requested_at) \
+                 VALUES ('{id}', '{user}', {at});"
+            );
+        }
+    }
+    connect_to(database)
+        .await
+        .batch_execute(&seed)
+        .await
+        .unwrap();
+    let pg = connect_to(database).await;
+    // bq is in flight: fs-b's load, one unfinished job, admitted at NOW.
+    let store = PgFulfilmentStore::new(connect_to(database).await);
+    assert!(admit(&store, "bq", &mbid(5), Origin::Human).await);
+    let admitted = |max_concurrent, max_jobs_per_hour, now| {
+        let budget = super::fair_share::SourceBudget {
+            max_concurrent,
+            max_jobs_per_hour,
+        };
+        let pg = &pg;
+        async move {
+            let picked = super::postgres::member_admissions(pg, budget, now)
+                .await
+                .unwrap();
+            picked.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        }
+    };
+    // b1 is fs-b's (first live supporter), so it waits behind fs-a's second
+    // request; the deleting supporter's own request and the mapped bq never
+    // come back.
+    assert_eq!(admitted(8, 600, NOW + 7200).await, ["a1", "a2", "b1", "a3"]);
+    // The unfinished job uses one of a slot's two places, at any hour.
+    assert_eq!(admitted(1, 600, NOW + 7200).await, ["a1"]);
+    // The rolling hour counts the job admitted at NOW, then lets it go.
+    assert_eq!(admitted(8, 2, NOW + 1).await, ["a1"]);
+    assert!(admitted(8, 1, NOW + 1).await.is_empty());
+    assert_eq!(admitted(8, 1, NOW + 3600).await, ["a1"]);
+}

@@ -73,8 +73,6 @@ own vendor and shared chunk placement.
 
 The cold-load targets are 150,000 B raw and 60,000 B gzip per route, with
 40,000 B gzip for route-specific code.
-`apps/web/tests/web-vitals.spec.ts` measures LCP, INP, CLS and the JS fetched
-on the preview build, advisory on a miss and failing on a missing measurement.
 After the split, the cold browser runs measured the following JS, gzipped
 through startup network idle. [Route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145189147818)
 
@@ -143,8 +141,7 @@ Follow-up after the shell, public-page, and member-screen redesigns land:
 ## Related gates
 
 - Accessibility: `apps/web/tests/accessibility-axe.spec.ts` (axe, zero
-  serious/critical per route) runs in the `web-a11y` CI job and inside
-  the full `web-e2e` suite. Splitting must not hide content from that
+  serious/critical per route) runs in the full `web-e2e` suite. Splitting must not hide content from that
   scan; lazy chunks still render before the scan's readiness checks.
 - Visual screenshot baselines are deferred until the next shell rebuild;
   when they land, add them per route so a split does not silently change

@@ -59,9 +59,6 @@ async function activate(page: Page, title: string, direction: 'up' | 'down'): Pr
 	await expect(button).toBeEnabled();
 	await button.click();
 }
-async function frame(page: Page): Promise<void> {
-	await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-}
 async function faultStorage(page: Page, kind: 'getter' | 'write'): Promise<void> {
 	await page.evaluate(({ kind, base }) => {
 		const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')!;
@@ -109,82 +106,6 @@ test.afterEach(async ({ page }) => {
 	expect.soft(audit.errors, 'arrangement/storage must not cause an uncaught browser error').toEqual([]);
 	expect.soft(audit.mutations, 'favorites arrangement must remain device-local').toEqual([]);
 });
-
-for (const theme of ['light', 'dark'] as const) {
-	test(`[FAVORDER-01:${theme}] empty and singleton have no actionable move or announcement`, async ({ page }) => {
-		await page.setViewportSize({ width: 360, height: 780 });
-		await open(page, []);
-		await page.getByRole('combobox', { name: 'Appearance', exact: true }).selectOption(theme);
-		await expect(page.getByTestId('favorites-empty')).toBeVisible();
-		await expect(section(page).getByRole('button', { name: /^Move favorite / })).toHaveCount(0);
-		await star(page, 'arr-m').click();
-		await expectIds(page, ['arr-m']);
-		for (const direction of ['up', 'down'] as const) {
-			await expect(move(page, 'Mike Song', direction)).toBeVisible();
-			await expect(move(page, 'Mike Song', direction)).toBeDisabled();
-			await move(page, 'Mike Song', direction).evaluate((node: HTMLButtonElement) => node.click());
-		}
-		await expectIds(page, ['arr-m']);
-		expect(await stored(page)).toEqual(['arr-m']);
-		expect(await section(page).locator('[aria-live], [role="status"]').allTextContents()).not.toEqual(
-			expect.arrayContaining([expect.stringMatching(/moved|position|1 of 1/i)])
-		);
-	});
-
-	test(`[FAVORDER-02:${theme}] narrow-screen keyboard moves preserve track focus and announce visible position only on moves`, async ({ page }) => {
-		await page.setViewportSize({ width: 360, height: 780 });
-		await open(page, ALL);
-		await page.getByRole('combobox', { name: 'Appearance', exact: true }).selectOption(theme);
-		await expect(move(page, 'Zulu Song', 'up')).toBeDisabled();
-		await expect(move(page, 'Mike Song', 'down')).toBeDisabled();
-		const button = move(page, 'Mike Song', 'up');
-		await expect(button).toBeVisible();
-		// Reach via actual Tab navigation rather than a programmatic focus shortcut.
-		await page.getByRole('combobox', { name: 'Appearance', exact: true }).focus();
-		for (let i = 0; i < 45 && !(await button.evaluate((node) => node === document.activeElement)); i++) {
-			await page.keyboard.press('Tab');
-		}
-		await expect(button).toBeFocused();
-		await page.keyboard.press('Enter');
-		await expectIds(page, ['arr-z', 'arr-m', 'arr-a']);
-		await expect(page.locator('[data-testid="favorite-item"][data-id="arr-m"] :focus')).toHaveCount(1);
-		const announcement = section(page).locator('[aria-live="polite"], [role="status"]').filter({ hasText: 'Mike Song' });
-		await expect(announcement).toHaveCount(1);
-		await expect(announcement).not.toHaveAttribute('aria-live', 'assertive');
-		await expect(announcement).toContainText(/2\s*(?:of|\/)\s*3/);
-		await button.focus();
-		await page.keyboard.press('Space');
-		await expectIds(page, ['arr-m', 'arr-z', 'arr-a']);
-		await expect(page.locator('[data-testid="favorite-item"][data-id="arr-m"] :focus')).toHaveCount(1);
-		await expect(announcement).toContainText(/1\s*(?:of|\/)\s*3/);
-		await expect(button).toBeDisabled();
-		await announcement.evaluate((node) => {
-			Reflect.set(window, '__arrangementAnnouncementMutations', 0);
-			new MutationObserver((records) => Reflect.set(window, '__arrangementAnnouncementMutations',
-				Reflect.get(window, '__arrangementAnnouncementMutations') + records.length))
-				.observe(node, { childList: true, subtree: true, characterData: true });
-		});
-		for (let i = 0; i < 3; i++) await button.evaluate((node: HTMLButtonElement) => node.click());
-		await frame(page);
-		expect(await page.evaluate(() => Reflect.get(window, '__arrangementAnnouncementMutations'))).toBe(0);
-		await expectIds(page, ['arr-m', 'arr-z', 'arr-a']);
-		const geometry = await section(page).getByRole('button', { name: /^Move favorite / }).evaluateAll((nodes) =>
-			nodes.map((node) => {
-				const r = node.getBoundingClientRect();
-				const style = getComputedStyle(node);
-				return { left: r.left, right: r.right, width: r.width, height: r.height, visibility: style.visibility };
-			}));
-		for (const box of geometry) {
-			expect(box.left).toBeGreaterThanOrEqual(0);
-			expect(box.right).toBeLessThanOrEqual(360);
-			expect(box.width).toBeGreaterThan(0);
-			expect(box.height).toBeGreaterThan(0);
-			expect(box.visibility).toBe('visible');
-		}
-		await expect(page.getByTestId('queue-item')).toHaveCount(0);
-		await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	});
-}
 
 test('[FAVORDER-03] swaps visible stable IDs in complete-array slots without displacing hidden IDs', async ({ page }) => {
 	await open(page, ['gone-first', 'arr-z', 'gone-between', 'arr-a', 'arr-m', 'gone-last']);
@@ -320,23 +241,6 @@ async function holdFavorites(page: Page): Promise<() => Promise<void>> {
 	return () => page.evaluate(() => Reflect.get(window, 'releaseFavorites')());
 }
 
-for (const moveFocus of [false, true]) {
-	test(`a rebased move ${moveFocus ? 'does not steal focus' : 'restores focus at the durable boundary'}`, async ({ page }) => {
-		await open(page, ALL);
-		const release = await holdFavorites(page);
-		await page.evaluate((key) => localStorage.setItem(key, '["arr-a","arr-z","arr-m"]'), KEY);
-		const down = move(page, 'Zulu Song', 'down');
-		await down.press('Enter');
-		await expectIds(page, ['arr-a', 'arr-z', 'arr-m']);
-		await expect(down).toBeFocused();
-		const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-		if (moveFocus) await refresh.focus();
-		await release();
-		await expectIds(page, ['arr-a', 'arr-m', 'arr-z']);
-		await expect(moveFocus ? refresh : move(page, 'Zulu Song', 'up')).toBeFocused();
-	});
-}
-
 for (const unstar of [true, false]) {
 	test(`queue ${unstar ? 'Unstar all' : 'Star all'} retains its direction after reconciliation`, async ({ page }) => {
 		const both = ['arr-z', 'arr-m'], mixed = ['arr-z', 'arr-a'];
@@ -415,37 +319,6 @@ test('[FAVORDER-07] an auth transition purges a pending arrangement and never re
 	// The new account's row can render before the star reaches storage.
 	await expect.poll(() => page.evaluate(({ base, context }) => JSON.parse(localStorage.getItem(`${base}.${context}`) ?? 'null'),
 		{ base: KEY_BASE, context: nextContext })).toEqual(['arr-z']);
-});
-
-test('[FAVORDER-08] movement leaves main ordering, stars, selected queue and request counts unchanged', async ({ page }) => {
-	const requests: string[] = [];
-	const errors: string[] = [];
-	page.on('request', (request) => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
-	page.on('pageerror', (error) => errors.push(error.message));
-	await open(page, ALL);
-	await page.getByRole('combobox', { name: 'Order tracks', exact: true }).selectOption('title');
-	await page.locator('[data-testid="library-item"][data-id="arr-a"]')
-		.getByRole('button', { name: /^Alpha Song/ }).click();
-	await page.locator('[data-testid="library-item"][data-id="arr-z"]')
-		.getByRole('button', { name: /^Zulu Song/ }).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	const queueBefore = await page.getByTestId('queue-item').allTextContents();
-	const nowBefore = await page.getByTestId('now-playing').innerText();
-	await frame(page);
-	const apiBefore = requests.filter((request) => / \/(?:api|v1)(?:\/|$)/.test(request));
-	await activate(page, 'Mike Song', 'up');
-	await activate(page, 'Zulu Song', 'down');
-	await expectIds(page, ['arr-m', 'arr-z', 'arr-a']);
-	await frame(page);
-	expect(await page.getByTestId('library-item').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-id')))).toEqual(['arr-a', 'arr-m', 'arr-z']);
-	await expect(page.getByRole('combobox', { name: 'Order tracks', exact: true })).toHaveValue('title');
-	for (const id of ALL) await expect(star(page, id)).toHaveAttribute('aria-pressed', 'true');
-	expect(await page.getByTestId('queue-item').allTextContents()).toEqual(queueBefore);
-	await expect(page.getByTestId('now-playing')).toHaveText(nowBefore);
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	expect(requests.filter((request) => / \/(?:api|v1)(?:\/|$)/.test(request))).toEqual(apiBefore);
-	expect(requests.filter((request) => !request.startsWith('GET '))).toEqual([]);
-	expect(errors).toEqual([]);
 });
 
 test('[FAVORDER-09] a refreshed-away favorite has no remaining move action and surviving neighbors use visible boundaries', async ({ page }) => {

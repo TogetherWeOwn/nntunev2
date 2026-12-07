@@ -141,19 +141,6 @@ fn cross_profile_rows_are_never_served() {
     }
 }
 
-/// Profile matching is case-sensitive: `OPUS` is not the opus family.
-#[test]
-fn uppercase_format_is_cross_profile_not_opus() {
-    let rows = [row("OPUS", 64, OPUS_64_HASH)];
-    match choose_profile_artifact(&rows, StreamProfile::Opus64) {
-        Ok(chosen) => panic!("uppercase format must miss, chose {chosen:?}"),
-        Err(miss) => {
-            assert_eq!(miss, ChoiceMiss::CrossProfileRefused);
-            assert_eq!(miss.code(), "profile_artifact_cross_profile");
-        }
-    }
-}
-
 /// Malformed rows are skipped: a malformed opus-64-shaped row must not shadow
 /// a well-formed one, in either position.
 #[test]

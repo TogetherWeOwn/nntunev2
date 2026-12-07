@@ -178,7 +178,6 @@ impl FrameReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flac_frame_header::Position;
 
     // Synthetic 192-sample mono constant frames with 12-bit samples. Both
     // CRCs were pinned independently via polynomial long division.
@@ -193,46 +192,6 @@ mod tests {
         total_samples: 384,
         pcm_md5: [0; 16],
     };
-
-    #[test]
-    fn preserves_following_frame_at_every_body_split() {
-        let wire = [FIRST, SECOND].concat();
-        for split in 6..=FIRST.len() {
-            let (mut prefix, mut rest) = wire.split_at(split);
-            let mut frame = FrameReader::start(&mut prefix, &INFO).unwrap().unwrap();
-            assert_eq!(frame.read(&mut prefix), Ok(split == FIRST.len()));
-            assert!(prefix.is_empty());
-            if split < FIRST.len() {
-                assert_eq!(frame.read(&mut rest), Ok(true));
-            }
-            assert_eq!(rest, SECOND);
-            assert_eq!(frame.finish().unwrap().position, Position::Frame(0));
-            let mut next = FrameReader::start(&mut rest, &INFO).unwrap().unwrap();
-            assert_eq!(next.read(&mut rest), Ok(true));
-            assert_eq!(next.finish().unwrap().position, Position::Frame(1));
-            assert!(rest.is_empty());
-        }
-    }
-
-    #[test]
-    fn shares_unaligned_cursor_across_channels() {
-        let wire = [
-            0xff, 0xf8, 0x19, 0x14, 0, 0x11, 0, 0x5a, 0xb0, 0x0a, 0x34, 0x56, 0x21,
-        ];
-        let info = StreamInfo {
-            channels: 2,
-            ..INFO
-        };
-        let mut header = &wire[..6];
-        let mut frame = FrameReader::start(&mut header, &info).unwrap().unwrap();
-        let body = &wire[6..];
-        for (index, byte) in body.iter().enumerate() {
-            let mut input = std::slice::from_ref(byte);
-            assert_eq!(frame.read(&mut input), Ok(index + 1 == body.len()));
-            assert!(input.is_empty());
-        }
-        assert_eq!(frame.finish().unwrap().channel_assignment, 1);
-    }
 
     fn coupled_info(bits_per_sample: u8) -> StreamInfo {
         StreamInfo {

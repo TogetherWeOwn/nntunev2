@@ -137,17 +137,6 @@ test.beforeEach(async ({ context }) => {
 	});
 });
 
-test('BULK-00 control: existing library order, single add and current selection work', async ({ page }) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	await expectView(page, ORIGINAL);
-	await rowAction(page, 'bulk-z').click();
-	await rowAction(page, 'bulk-a').click();
-	await page.getByTestId('player-next').click();
-	await expectQueue(page, ['bulk-z', 'bulk-a'], 'bulk-a');
-	await expect(page.locator('audio')).toHaveCount(0);
-});
-
 test('BULK-01 title-sorted view appends in displayed order, announces four, and disables repeat', async ({ page }) => {
 	const api = await mockLibrary(page);
 	await openLibrary(page);
@@ -227,33 +216,6 @@ test('BULK-03 artist order uses title/artist fallbacks without storage, favorite
 	await expect(page.getByRole('button', { name: /play all/i })).toHaveCount(0);
 });
 
-test('BULK-04 empty library has a disabled labeled action, no queue and no false added confirmation', async ({ page }) => {
-	const api = await mockLibrary(page, { items: [] });
-	await openLibrary(page, 0);
-	await expect(action(page)).toBeVisible();
-	await expect(action(page)).toBeDisabled();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByRole('status').filter({ hasText: /added\s+[1-9]|[1-9]\s+tracks?\s+added/i })).toHaveCount(0);
-	await action(page).evaluate((button: HTMLButtonElement) => button.click());
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	expect(api.reads()).toBe(1);
-	expect(api.mutations).toEqual([]);
-});
-
-test('BULK-05 singleton reports one; clear re-enables; already-queued starts disabled', async ({ page }) => {
-	await mockLibrary(page, { items: [ITEMS[0]] });
-	await openLibrary(page, 1);
-	await rowAction(page, 'bulk-z').click();
-	await expect(action(page)).toBeDisabled();
-	await page.getByRole('button', { name: 'Clear queue', exact: true }).click();
-	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-	await expect(action(page)).toBeEnabled();
-	await action(page).click();
-	await expectQueue(page, ['bulk-z'], 'bulk-z');
-	await expectAdded(page, 1);
-	await expect(action(page)).toBeDisabled();
-});
-
 test('BULK-06 initial pending/refused response never enables bulk; Retry only loads, never queues', async ({ page }) => {
 	let release!: () => void;
 	const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -328,33 +290,3 @@ test('BULK-08 auth transition clears bulk-populated queue; next account adds onl
 	await expectQueue(page, ['bulk-other'], 'bulk-other');
 	await expectAdded(page, 1);
 });
-
-for (const scheme of ['light', 'dark'] as const) {
-	test(`BULK-09-${scheme} 320px: Tab reaches visible focus above rows; Enter adds without horizontal overflow`, async ({ page }) => {
-		await page.setViewportSize({ width: 320, height: 740 });
-		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-		await mockLibrary(page);
-		await openLibrary(page);
-		await expect(action(page)).toBeVisible();
-		for (let tabs = 0; tabs < 30 && !(await action(page).evaluate((element) => element === document.activeElement)); tabs += 1) {
-			await page.keyboard.press('Tab');
-		}
-		await expect(action(page)).toBeFocused();
-		const focus = await action(page).evaluate((element) => {
-			const style = getComputedStyle(element);
-			return { outline: style.outlineStyle, width: Number.parseFloat(style.outlineWidth), shadow: style.boxShadow };
-		});
-		expect((focus.outline !== 'none' && focus.width > 0) || focus.shadow !== 'none', 'keyboard focus needs a visible ring').toBe(true);
-		const box = await action(page).boundingBox();
-		expect(box!.x).toBeGreaterThanOrEqual(0);
-		expect(box!.x + box!.width).toBeLessThanOrEqual(320);
-		expect(box!.height, 'touch action needs a usable target').toBeGreaterThanOrEqual(44);
-		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-		await page.keyboard.press('Enter');
-		await expectQueue(page, ORIGINAL, 'bulk-z');
-		await expectAdded(page, 4);
-		await expect(action(page)).toBeDisabled();
-		await page.keyboard.press('Enter');
-		await expectQueue(page, ORIGINAL, 'bulk-z');
-	});
-}

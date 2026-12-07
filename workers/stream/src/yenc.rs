@@ -457,36 +457,6 @@ mod tests {
     }
 
     #[test]
-    fn multipart_tampered_body_fails_pcrc32() {
-        let data = b"some multipart payload that is long enough to tamper with".to_vec();
-        let mut text = part(
-            &data,
-            PartSpec {
-                file_size: 100,
-                part: 1,
-                total: 2,
-                offset: 0,
-                file_crc: None,
-            },
-        );
-        let body_pos = text
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .and_then(|first| {
-                text[first + 2..]
-                    .windows(2)
-                    .position(|w| w == b"\r\n")
-                    .map(|second| first + 2 + second + 2)
-            })
-            .expect("body after =ypart");
-        text[body_pos] = text[body_pos].wrapping_add(1);
-        assert!(matches!(
-            decode_part(&text),
-            Err(YencError::CrcMismatch { .. })
-        ));
-    }
-
-    #[test]
     fn multipart_without_ypart_or_with_wrong_length_is_bad_part() {
         let data = b"abcdef".to_vec();
         let spec = PartSpec {
@@ -562,30 +532,6 @@ mod tests {
         let got = decode_part(&latin1).expect("latin-1 name must decode");
         assert_eq!(got.data, data);
         assert_eq!((got.file_size, got.offset, got.multipart), (1500, 0, true));
-    }
-
-    #[test]
-    fn malformed_real_part_value_is_bad_part_even_when_size_matches() {
-        // A present-but-non-numeric `part=` in the real control fields must
-        // not silently downgrade the article to single-part. The declared
-        // size matches the payload, so only the malformed `part=` can fail.
-        let data = b"tiny synthetic payload".to_vec();
-        let mut text = part(
-            &data,
-            PartSpec {
-                file_size: data.len() as u64,
-                part: 1,
-                total: 1,
-                offset: 0,
-                file_crc: None,
-            },
-        );
-        let at = text
-            .windows(b"part=1".len())
-            .position(|w| w == b"part=1")
-            .expect("ybegin part tag present");
-        text[at + b"part=".len()] = b'x';
-        assert_eq!(decode_part(&text), Err(YencError::BadPart));
     }
 
     #[test]

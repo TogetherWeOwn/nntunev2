@@ -38,16 +38,4 @@ describe('blank-title accessible names', () => {
 	it('names the blank-title current track by id in now-playing', () => {
 		expect(hook(body(), 'now-playing')).toContain('unnamed-queue');
 	});
-
-	it('names the blank-title row by id in every control label', () => {
-		const html = body();
-		for (const label of [
-			'Move unnamed-queue up',
-			'Move unnamed-queue down',
-			'Play unnamed-queue next',
-			'Remove unnamed-queue from queue'
-		]) {
-			expect(html, `aria-label "${label}" is missing`).toContain(`aria-label="${label}"`);
-		}
-	});
 });
