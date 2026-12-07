@@ -6,7 +6,8 @@ The [MIT License](./LICENSE) in this repository applies **only to the source cod
 
 TWO Gaming LLC owns the following marks and brand assets, whether registered or unregistered:
 
-- The names **NNTune** and **NNTune v2**. TODO(owner): any logos or wordmarks.
+- The names **NNTune** and **NNTune v2**.
+- The NNTune logo and app icon (including `apps/web/src/lib/assets/favicon.svg`) and any other NNTune logos or wordmarks.
 
 ## Forks and derivative projects
 
@@ -27,6 +28,7 @@ Using the NNTune v2 name, wordmark, logo, icons, or branding in your own project
 The only official NNTune v2 websites and distributions are:
 
 - Websites: [nntune.com](https://nntune.com).
+- Source: the [TogetherWeOwn](https://github.com/TogetherWeOwn) GitHub organization.
 
 ## Contact
 

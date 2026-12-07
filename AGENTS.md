@@ -10,7 +10,6 @@ NNTune v2 is serverless music streaming on Cloudflare from one shared, admin-cur
 - **Playback just works.** FLAC first, then an official video where one exists, otherwise the track is unavailable and hidden. Caps refuse new playback but let the current track finish.
 - **Cheap to run.** A cost improvement that is worth doing is done now, even when today's saving is small.
 - **Measured.** Cloudflare Web Analytics on every page, an error reference on every error a member sees, and sampled telemetry that is never a billing authority.
-- TODO(owner): confirm the order of these priorities.
 
 ## A note from Ricky
 
