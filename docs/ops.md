@@ -192,11 +192,7 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- Prod hostname `nntune.com` (decided 2026-10-21, repo variable
-  `PRODUCTION_DOMAIN`; no record yet): the apex attaches to the web
-  prod Worker after the staging end-to-end run passes on the new
-  hostname, with `www` redirecting to the apex (see the production
-  seed precondition).
+- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;
@@ -740,21 +736,57 @@ applies use the same `apply_migration.py` path once their gate opens.
 
 Migration 0028 adds `users.role` (`member` default). The admin API can
 change roles only for an existing admin, and an admin can never change
-their own role through it — so the **first** admin in each environment is
-promoted by this reviewed operator step, run by the migrator role, never
-self-serve:
+their own role through it. The [protected owner invitation](ops/personal-production.md)
+can create the first admin during signup.
 
-**Ordering (do not reorder):** the owner account must exist and be
-promoted **before** `INVITES_REQUIRED` is flipped on in that
-environment. Once invites are required, signup needs a code, codes are
-issued by an admin, and with no admin promoted yet nobody — including the
-owner — can sign up. The flip is a separate operator env action taken
-last, on the invite-management work, after a first invite can be issued.
+Production first launch keeps `PRODUCTION_INVITES_REQUIRED=true` and issues
+the owner's email-bound invitation. The owner redeems it and enrolls a passkey. If the
+owner is still a member after signup, apply any pending app migrations with
+`app-migrate`, then run the protected `production-feature-arm` phase
+`owner-bootstrap` on the reviewed main SHA. The phase refuses a ledger with
+pending migrations. Use the same backup, restore rehearsal, database
+admission window and migrator credential custody as `app-migrate`; the
+admission must also carry `"phase": "owner-bootstrap"` (or
+`"owner-bootstrap-restore"`), so one window cannot authorize the other. Add
+`PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production Environment
+for this phase only. The workflow's `secret-scope` job runs without an
+Environment. It refuses repository or organization secrets with custody names
+that the production job could otherwise resolve as fallbacks.
+Each invitation can promote once, and its audit row records the invitation.
+Use the digest of the redeemed launch invitation or its protected replacement.
+Confirm the owner has redeemed it and enrolled a passkey. The transaction verifies the redeemed
+email-bound invitation, the enrolled passkey and the absence of another
+admin, then records only the role change and its audit. Withdraw the digest
+and migrator custody after the run. If it needs undo before the new admin
+issues any invites, use the same protected procedure with
+`owner-bootstrap-restore` and a fresh review and a backup taken at least
+five minutes after the promotion, whose rehearsal restore shows the
+promotion's audit row. The protected restore only undoes the account's latest
+role change. Both phases write `user.role_changed` with
+`via=protected-owner-bootstrap` and the invite ID. Confirm the role and audit
+state using read-only queries after either run.
 
-Run in one transaction (replace the email; epoch seconds for `at`):
+If the routed API's first-owner invitation expired unused, run
+`owner-invite-reissue` with its own backup, restore rehearsal and reviewed
+database admission. Set `PRODUCTION_OWNER_INVITE_ROTATION_SHA256` in the
+production Environment to the original digest and the fresh replacement digest,
+separated by a colon. Keep the replacement plaintext in approved custody for
+the bound recipient. The transaction inherits the original email and issues a
+24-hour invite only if that address has no account or live invite and the
+database has no admin. A replay preserves the expiry.
+
+To undo an unredeemed replacement, dispatch `owner-invite-revoke` with a fresh
+phase-specific admission and the same two digests. Confirm the original row
+and affected invite state by digest after either phase, then withdraw custody.
+The owner redeems the replacement with their usual email and passkey flow
+before `owner-bootstrap`.
+
+To promote an existing staging account, run the reviewed operator step in
+one transaction (replace the email and use epoch seconds for `at`):
 
 ```sql
 BEGIN;
+LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
 -- Precondition: exactly one row, currently a member.
 SELECT id, role FROM users WHERE email = '<owner-email>';
 -- The audit insert reads from the promotion itself, so no promotion
@@ -775,9 +807,20 @@ COMMIT;
 
 (`user_id` is the promoted account: for this one operator-run change
 there is no acting user, and `details.via` records that it was the
-bootstrap rather than an admin-API write.) After promotion, the owner
-signs in normally and every further role change goes through
+staging bootstrap.) The owner then signs in normally. After any applicable
+protected production bootstrap or restore, routine role changes go through
 `PUT /v1/admin/users/{id}/role`, which writes its own audit row.
+
+The protected staging signup journey doesn't need a staging owner. Its
+fixture step (`.github/scripts/staging_signup_invites.py`) creates
+`staging-signup-issuer` once ever, with an audit row, and issues the
+journey invites from it. This staging admin has no passkey, and its email
+field is not an address, so no sign-in request can name it. Because it
+counts as an admin,
+staging can't use the bound owner invite. Promote a staging owner with
+the operator step above. If the issuer is later demoted or deleted, or
+gets a passkey, the step fails and names that check. It never promotes
+or recreates the issuer.
 
 ### Admin-issued invites
 
@@ -797,11 +840,15 @@ code material is never stored, logged, or audited. A code is consumed
 atomically inside signup completion only, so an abandoned signup
 leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
-Every invalid code — unknown, expired, revoked, spent, email-mismatch
-or the issuer's own email — gets the same generic signup error.
-Flipping `INVITES_REQUIRED` on stays the last operator step, after
-the bootstrap above and after a first invite has been issued and
-redeemed end-to-end in that environment.
+Signup requires a valid invite and reports expired, used, revoked and inactive-issuer refusals.
+Member-kind invites require current paid coverage at issuance and redemption,
+including when the issuing member later becomes an admin. Admin-kind invites
+from current admins are exempt from the paid-plan requirement.
+Signup refuses issuerless codes except for the protected owner
+invitation. Private first launch keeps `PRODUCTION_INVITES_REQUIRED=true`
+through owner enrollment. Verify that the live API requires invites
+before removing Cloudflare Access. See the
+[protected first-launch runbook](ops/personal-production.md).
 
 `POST /v1/admin/invites/batch` accepts a JSON object with `count` (1–50)
 and optional `expires_in_days` (the same bounds and default as single issue).
@@ -949,7 +996,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | Repair service (ingest `REPAIR_CONTAINER` target) | `nntune-repair-staging` | `nntune-repair` |
 | Transcode service (ingest `TRANSCODE_CONTAINER` target) | `nntune-transcode-staging` | `nntune-transcode` |
 | MB service (ingest `MB_API` target; per-env `name` committed in `workers/mb/wrangler.toml:24,:61,:80`) | `nntune-mb-staging` | `nntune-mb-production` |
-| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` (decided 2026-10-21; apex attach after staging E2E PASS, `www` redirects to apex) |
+| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` and `www.nntune.com` serve the public home after the public edge cutover. Other `www` page requests use the apex. |
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
@@ -1168,8 +1215,7 @@ on default builds. An explicitly configured cohort uses `owner_user_id`, up
 to eight `invite_ids`, and a shared `expires_at` in Unix seconds. Use the
 existing administrator account and email-bound single invites it issued in
 the same environment. Carry only ledger IDs in configuration. Keep invite
-links and actual cohort configuration in private custody. Keep
-`INVITES_REQUIRED` enabled for invite-only environments independently.
+links and actual cohort configuration in private custody. Signup always requires a valid invite.
 The cohort setting restricts Library, catalogue and play grants to the named
 cohort while set. Regular account and billing routes retain their own access
 rules. Unset the cohort setting to use the regular paid playback gate.
@@ -1197,6 +1243,36 @@ access-only evidence. Run the existing paid signup-arrival case with the
 cohort setting absent, since it expects the Billing destination. Preserve the
 same serving build identity when qualifying the two configurations.
 Apply the existing staging promotion checklist to any release candidate.
+
+## Isolated PR test sites
+
+Label the same-repository PR `test-site-build` and record its current head and
+successful `deploy-test-site` build run. The artifact expires after one day.
+The deployment requires an exact-head GitHub approval from an organization
+member or a reviewed entry in [the test-site policy](../ci/test-site-admission.json)
+on protected `main`. A policy entry records the independent review and binds
+the PR number, full head SHA, lane and build run. A new head or build requires
+fresh admission. An unresolved member change request blocks either path.
+
+Dispatch `deploy-test-site.yml` on `main` for the reviewed source:
+
+```sh
+gh workflow run deploy-test-site.yml -R TogetherWeOwn/nntunev2 --ref main \
+  -f lane="pr${pr}" -f pr="$pr" -f sha="$head_sha" -f build_run="$build_run"
+```
+
+Keep the deploy job's `SMOKE PASS` line with the PR evidence. It identifies the
+`workers.dev` site and deployed SHA. After recording proof, dispatch
+`test-site-sweep.yml` on `main` with `only=ts-nntunev2-pr<N>` and verify the
+removal log. The hourly sweep also cleans up closed, merged, idle or expired
+sites. Each NNTune site has a disposable PlanetScale database and runtime
+login, Hyperdrive, R2, a queue, KV and Worker-local secrets.
+
+Both workflows use the staging environment's
+`TEST_SITE_CLOUDFLARE_API_TOKEN` for the Cloudflare account with the test
+subdomain. It can manage Worker scripts, R2, Queues, KV and Hyperdrive, and
+explicitly has KV read permission for the sweep inventory. The workflows
+publish with empty routes and use workers.dev for the site hostname.
 
 ## Staging promotion checklist
 
@@ -1309,12 +1385,15 @@ Prerequisites:
   custody, and `nntune-stream-staging` holds the same `PLAY_GRANT_SECRET`.
 - `stream-staging.nntune.com` is a Workers custom domain on
   `nntune-stream-staging`. The operator attaches it in Cloudflare because the
-  deploy token cannot write DNS; Stream deploys leave it attached. It has no
-  Access application: the Worker serves only grant-bearing
-  `GET /play/{track_id}` requests. When [artwork](artwork.md) is armed, an API
-  Worker route also serves anonymous cached art at `/v1/art/*` on this
-  hostname. After any Stream deploy, an unauthenticated `GET /play/x` must
-  answer 401.
+  deploy token cannot write DNS. Stream deploys leave it attached. The hostname
+  has no Access application. Stream verifies playback grants on
+  `GET /play/{track_id}` and forwards the exact Sonari completion `POST` to the
+  API for signature verification. When [artwork](artwork.md) is armed, an API
+  Worker route also serves anonymous cached art at `/v1/art/*` on this hostname.
+  After a Stream deploy, verify that `GET /play/x` without a grant and a
+  completion `POST` with both signature headers and an invalid tag return 401.
+  An unconfigured callback receiver returns 404 for the `POST`. `GET` on
+  `/v1/internal/request-fulfilment/source-callback` always returns 404.
 - `GET /v1/tracks` and `GET /v1/tracks/{id}` read the catalogue mirror, so
   they answer 503 until the [MB staging mirror](#operator-runbook-enabling-staging-mb--staging-ingest)
   is armed.
@@ -1330,131 +1409,48 @@ plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
 
-### Gate incident reporting
+### Paid billing staging (Stripe test mode)
 
-`gate-incidents.yml` scans completed main-branch `deploy`, `e2e-staging`
-and `deploy-production` runs every ten minutes (or on manual dispatch from
-`main`), without the privileged `workflow_run` trigger. Existing `deploy`
-runs triggered by either `push` or `workflow_dispatch` are included; schedule
-is not a supported event for that workflow. All sources must be completed,
-same-repository main-branch runs with a valid SHA. Its separate
-issue-writer job opens one
-`incident` issue per workflow/job key, comments on repeats and closes it
-with a recovery comment after a successful job with its required evidence
-step. Unconfigured/skipped smoke and skipped deployment jobs do not recover
-an incident. Ordering is per gate: a newer run that skips the gate cannot
-erase its earlier failure or recovery. Each keyed issue records its last
-source run/attempt, including after closure; issue activity time is not a
-proxy for failure time. Older evidence cannot close/reopen a newer episode.
-Recurrence reopens the existing keyed issue. Repeat and recovery comments carry
-an occurrence identity: retries reconcile delivery before skipping a recorded
-source, including when a write succeeded but its response was lost. Initial
-issue creation is the opening notification, not an additional repeat comment.
-Delivery intent, occurrence and progress cursor are persisted on the issue
-before posting. Comment receipt lookup uses the read-only GraphQL comments
-connection, with at most ten requests per reconciliation, **including failed
-oversize reads**. Pages start at at most 100 complete bodies; the hard HTTP
-response limit remains 2,097,152 bytes (the reader requests one extra byte to
-detect overflow). A byte-saturated read halves the page size, down to one,
-without moving the cursor. Bodies and receipt markers are never truncated.
-The reduced size and last examined cursor are saved on budget exhaustion and
-reused on later invocations; old state without a size starts at 100. A single
-comment response still exceeding the byte limit leaves delivery pending and
-prints a fixed diagnostic requiring manual investigation. It never marks
-delivery successful or prevents unrelated gates from being processed. Other
-API errors, including refusals, still fail the reporting job.
+Set the repository variables `PAID_BILLING_STAGING_ENABLED=true` and
+`STRIPE_PORTAL_CONFIGURATION_STAGING=bpc_...` to arm the
+[paid-invite journey](paid-invite-acceptance.md) on staging. The next protected
+`deploy.yml` push deploys the staging API with `INVITES_REQUIRED = "true"`,
+`PAID_INVITE_BILLING = "1"` and that test portal configuration. An empty or
+`false` arm leaves all three unset; any other arm value, or an arm without a
+`bpc_` id, fails the job before a config is written. Nothing here selects live
+mode: the Worker accepts only `sk_test_` keys and refuses live objects.
 
-Reaching the request budget saves progress and defers only that gate, rather
-than assuming an unexamined receipt absent. Later scans resume the persisted
-intent even when its source run has left the recent-run window. **Newer
-transitions deferred behind it are not queued.** After the old intent drains,
-a missed newer transition can require deliberate run-ID replay after checking
-newer evidence; repeated scans are not an all-occurrence delivery guarantee.
-Existing issues without delivery state migrate by scanning from the beginning;
-subsequent occurrences retain the last completed delivery's lower bound.
-Accumulated comment history has no fixed lifetime count ceiling, subject to
-these byte, request and catch-up limits. A delivered marker prevents duplicate
-notifications after a lost response or failed final PATCH; recovery closes only
-after delivery is confirmed. Keep existing gate keys stable.
-The existing MB/ingest job names are observed only; reporting does not
-enable those lanes or change their retirement/qualification holds.
+The operator puts `STRIPE_SECRET_KEY` (test mode) and `STRIPE_WEBHOOK_SECRET`
+in the staging API Worker's secret custody; the deploy never writes them. Put
+them in place and seed `plan_prices` before setting the arm: without the
+secrets, purchases refuse per request and the hourly reconcile logs
+`paid invite reconcile did not complete` each hour. Arming also turns on the
+paid plan list, the paid webhook handler and `canChangePlan: false` for staging
+accounts. Signup is already invite-only. To disarm, unset the arm variable and
+push. Production workflows never set these; production billing needs its own
+reviewed live-mode slice.
 
-This observer reads job/step conclusions only, never logs, artifacts or
-triggering-run code. Issues carry the source SHA, attempt URL, fixed gate
-name, failing step numbers and expected-versus-observed job conclusion.
-Numeric journey counts remain in the linked gate summary; absence from the
-jobs API is not a fabricated measurement. A manual promotion's source SHA
-is not its selected target SHA; consult that run's preflight for the target.
-Reporting success is neither staging qualification nor production approval.
+### LRCLIB lyrics takedown
 
-The observer needs only `contents: read`, `actions: read` and job-scoped
-`issues: write` with the existing workflow token. The `incident` label must
-exist. API failures fail the reporting job; inspect the observer's Actions
-run if an expected incident is absent. The inherited all-state labelled-issue
-listing is bounded to ten REST pages of 100 rows: it succeeds only below
-1,000 listed rows, and **exactly 1,000 also refuses**, because no shorter final
-page established completeness. Listed pull requests count toward this ceiling,
-even though they are excluded from incident matching. Saturation prevents
-pending reconciliation as well as new delivery; this observer does not claim
-population-scale or all-history coverage. The existing incident intake owns
-routing issues to an accountable responder; an issue alone is not a hold
-owner. The Actions-only reporting schedule performs API reads and issue
-writes; it never starts staging resources, alarms, probes or keep-alive,
-and introduces no always-on staging/preview runtime or new credential.
+Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
+Apply migration `0074` and deploy the API through the protected production
+release. A reauthenticated administrator then sends
+`PUT /v1/admin/settings/lyrics_enabled` with `{"value":1}` in production.
+Record the update and verify member and TWO Music reads. To disable lyrics, send
+`{"value":0}` and verify a previously cached track returns 404 on revalidation.
 
-Each scan considers the latest 100 created runs per workflow and selects
-trusted completed runs updated within the last hour, at most ten total.
-The snapshot is collected before writing, then processed oldest source first
-so observed failures followed by recovery leave an incident trail. The runs
-listing exposes the latest attempt, not every attempt: a failure rerun green
-between scans can be missed; exhaustive attempt delivery is not claimed.
-Newer completed sources outside that one-hour candidate window still supply
-per-gate supersession evidence from the same history snapshot, even with no
-prior incident or after closure. Skipped/unevidenced gates do not supersede.
-At most ten such additional sources are read before any writes; exceeding
-that evidence bound fails the scan. Repeated scans reconcile missing delivery
-without repeating a delivered occurrence. A saturated recent history window
-or more than ten candidates also fails before writes, rather than silently
-truncating. Inspect reporting failures promptly: Actions schedules
-can be delayed, and an outage beyond one hour or a rerun older than the latest
-100 created runs requires deliberate run-ID replay after checking newer
-evidence. The scan is bounded catch-up, not durable all-history delivery.
+On a removal request, block the track first. Reauthenticate as an administrator
+and send a `PUT` to
+`/v1/admin/tracks/{track_id}/lyrics/takedown` from the same-origin browser session.
+Send `{"requesting_org":"Example Rights Holder","requested_at_ms":1796426880000}`
+with the request date in Unix milliseconds. Include `lrclib_id` as a positive
+integer when known. Record only the organisation name. The API records when
+it acted, blocks any matching cached provider IDs and purges their lyrics.
+Keep the track ID and request reference, then verify `404 lyrics_removed`
+as a member while lyrics are enabled.
 
-There is no scheduled production promotion workflow here: production is
-manual-only. Consequently there is no scheduled six-hour production-hold
-detector. Completed failed/cancelled promotion attempts are reported, but
-an attempt still waiting on an environment approval is not completed and
-is not detected by this observer. Do not claim unattended hold coverage.
-
-For an authorized read-only assessment of a completed main-branch run,
-use the `gate-incidents.yml` manual dispatch on `main` with
-`mode=run-id-dry-run` and `run_id=<run-id>`. The ID must be a positive ASCII
-decimal without leading zeros, at most 20 digits. This uses the same trusted
-checkout, main-ref guard and `gate-incident-writer` serialization as normal
-reporting. It invokes the existing reporter with `--run-id` and **always**
-`--dry-run`; there is no dispatch boolean or mode that enables targeted writes.
-The default `mode=recent` requires an empty run ID and retains the scheduled
-one-hour reporting lane. Unsupported modes, ambiguous inputs and invalid IDs
-fail before invoking the reporter; they never fall back to writing.
-
-Dry runs perform REST GETs and read-only GraphQL queries. The Actions log keeps
-all planned issue actions, including unrelated gates and pending-delivery
-reconciliation, plus holds, supersession and refusal diagnostics; do not filter
-the report down to one alert. A read refusal fails the job, not a successful
-empty assessment. No observed source is executed and no artifacts are fetched.
-Offline selector and API-fixture tests run in the required `release-proof` CI
-job; neither reporting mode starts staging or production resources.
-
-This read-only route does not authorize a dispatch, a write-capable replay or
-incident closure. Before any separately admitted write route, verify the exact
-run/attempt/SHA, trusted reporter revision, newest qualifying evidence, complete
-all-state incident/pending intents and the entire action set under serialization.
-The historical CLI still supports writes; do not run it from a host to bypass
-the workflow or an incident hold. Legacy job success is not paid-product
-admission, safe-target qualification, measured counts/skip/budget or identity
-proof, nor bounded startup/use-window/cleanup evidence. Preserve each incident's
-recovery contract and qualification holds. A successful dry-run never triggers
-writes automatically, and an observer success alone is not verified recovery.
+Reply within two business days. Route formal legal letters, litigation threats
+and licensing demands to MausBot after blocking the track.
 
 ### Production seed precondition (one-time)
 
@@ -1528,6 +1524,20 @@ route proof. If `main` moved, qualify the new commit first. Use the replacement
 run's approval check in step 3 and record verified seed readback on completion.
 The release outcome stays pending until the existing release procedure has
 complete evidence. See the [first private release handoff](#first-private-release-handoff).
+
+### Maintenance page releases after first launch
+
+The styled candidate is `ci/production-maintenance/release-worker.mjs`.
+Rehearsals of older commits without that module use the pinned first-launch `worker.mjs`.
+Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
+Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
+verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
+Exclude other Worker and route writers through readback. In the production Environment, pin
+`PRODUCTION_MAINTENANCE_RELEASE_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
+`PRODUCTION_MAINTENANCE_BASE_DEPLOYMENT` (the current deployment ID).
+Record the resulting deployment ID. To roll back, retain the SHA and baseline, set the mode to
+`rollback` and pin that deployed ID in `PRODUCTION_MAINTENANCE_LIVE_DEPLOYMENT`.
+Verify restored health and clear the pins before app promotion. Reconcile ambiguous writes against provider history.
 
 ### Production Worker secret-shape gate
 
@@ -1616,15 +1626,22 @@ Record the recovery entry point, operator, triggers and 30-minute watch before p
 ### Post-cutover releases
 
 Once the apex is routed, `production-first-launch` refuses `migrate` and `api`.
-Release one green main SHA, with a passed staging push deploy, in order. Each
-dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
-temporary production Environment authority that is withdrawn afterwards.
+After [release approval](../CONTRIBUTING.md#production-releases), cut a green `main` SHA.
+Set repo variables `RELEASE_STAGING_HOLD_SHA` to the candidate and `RELEASE_STAGING_HOLD_STARTED_AT` to `date +%s`.
+Drain staging writers and turn off the private journey, playback, upload and Stream arms.
+Keep the hold and staging endpoints stable through production rollout. A hold cannot cross an app migration staging has already applied.
+Run `gh workflow run deploy.yml -R TogetherWeOwn/nntunev2 --ref main -f release_sha="$sha"` and pass its `staging_release_run_id` to app migration, API and Web.
+A green push deploy can qualify while it still serves the held SHA and passes source checks.
+Dispatch from protected `main` with matching workflow bytes. CI warns at two hours. Clear both variables at HANDBACK.
+Production rechecks the hold and intervening workflow writers after Environment approval.
 
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
-   `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
-   phases refuse them); afterwards, whatever the outcome, delete both and revoke the migrator
-   password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
+   `PRODUCTION_DATABASE_ADMISSION` are scoped to that dispatch or to a separate
+   `owner-bootstrap`, `owner-bootstrap-restore`, `owner-invite-reissue`,
+   `owner-invite-revoke`, `music-fixture-scope` or `music-fixture-admit` dispatch.
+   After each run, delete both secrets and revoke the migrator password.
+   The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
    `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
    with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before
    `window.start` and kept a day past `window.end`; the window lasts at most an hour:
@@ -1647,20 +1664,24 @@ temporary production Environment authority that is withdrawn afterwards.
    exact SHA, reads it back, smokes the apex and restores the prior version if
    it cannot confirm. After confirmation, roll back by reverting on main and
    releasing the revert through these same steps.
+   `production-feature-arm` dispatches from current main and passes the qualified `sha`: any
+   ancestor of the dispatch commit with one green push `ci-ok` and unchanged workflow bytes.
+   `app-migrate`, `api-arm` and `api-disarm` also need the staging admission; `stream-arm`,
+   `stream-disarm`, `mb-deploy`, `mb-disarm`, `music-fixture-scope` and `music-fixture-admit`
+   need only the green `ci-ok`. Every other phase keeps requiring the dispatched main head.
+   Nothing locks main; each phase builds the approved commit.
 3. **Web**: set `PRODUCTION_MIGRATED_SHA` to the same SHA and
    `PRODUCTION_PROMOTE_ADMISSION` to `post-cutover` in the production
    Environment, then dispatch `deploy-production` `promote` without a smoke run.
    (`first-launch-smoke` selects the retired first-launch smoke receipt, whose
    enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
-   verify-release`) needs green exact-SHA CI and one attempt of the same-SHA push
-   deploy run whose Web and API deploy steps, journey and evidence gate passed in
-   order. No other staging writer may finish after those deploys start, and
-   staging must still serve the SHA, so promote before the next main push.
-   The admission gate accepts `staging_restoration_run_id` when a comparison
-   failed to restore itself. Use the same-SHA protected `restore` dispatch
-   that completed after the comparison, then rerun all jobs on the staging
-   push before promotion. The restore witness must pass before the new deploy
-   starts.
+   verify-release`) checks the hold, exact-SHA CI (if the shared main CI slot replaced that commit's run, re-run its cancelled `ci` run first), Web and API deploys followed by the full journey, and live staging SHAs.
+   Intervening writers, producer or policy drift, and migration manifest changes invalidate qualification.
+   A release also accepts a staging run that failed only at the journey
+   job's `Enforce staging cold-load CWV` step, after the journey and its
+   evidence gate passed, with every other job successful or skipped. Any other
+   failure refuses.
+   After a failed comparison restore, run protected `restore` before the hold. Requalify and pass `staging_restoration_run_id` to each phase.
 
    The upload refuses unless `/healthz` already serves the SHA. Custody uses
    `maintenance` for the first application promotion and `previous` afterwards;
@@ -1803,56 +1824,6 @@ stay in the old `e2e-staging` group and cannot replace a pending run in
   Draining first also keeps an already queued push from immediately
   undoing the rollback. If the queue cannot be drained and kept clear, do
   not start a pre-lock rerun.
-
-### Offline staging writer timing
-
-Use this summary for automatic `main` pushes whose source uses the
-`deploy-staging-main` workflow lock. Select attempt 1. Its run `created_at`
-is the submission time, while a rerun needs a different time origin.
-Save the [Actions run attempt][timing-run] as `run.json` and its complete
-[attempt jobs listing][timing-jobs] as `jobs.json` from the same snapshot.
-Use the attempt-specific jobs endpoint. Its scope is needed when a job
-omits `run_attempt`.
-If the listing is paginated, combine every page under `jobs` and retain
-`total_count`. Compute the summary locally from the saved JSON.
-
-```sh
-jq -n --slurpfile run run.json --slurpfile jobs jobs.json '{run: $run[0], jobs: $jobs[0]}' |
-  python3 -I ci/incident_report.py --staging-timing
-```
-
-- `wait_before_first_job_seconds` is the earliest executing job's
-  `started_at` minus the run's `created_at`. It includes time waiting for
-  admission and for the first runner. The timestamps alone cannot attribute
-  that wait to one cause.
-- `observed_writer_seconds` is the latest executing job's `completed_at`
-  minus that same first start, once the attempt is complete. The span
-  includes idle gaps between jobs and any same-run verification. Overlapping
-  jobs count once. The workflow holds the writer through those gaps, so
-  this is a lower bound on lock occupancy. Actions provides no lock acquire
-  or release timestamp. The summary excludes queued and skipped jobs and
-  cancellations without a runner. It uses neither `run_started_at` nor
-  `updated_at` as a lock boundary.
-
-The JSON retains the run ID, attempt, source SHA, run status and conclusion,
-and job count. A pending attempt with zero jobs has an unknown wait so far
-and no observed writer span. A rejected attempt with zero jobs also has two
-`null` durations. Attribute a terminal zero-job failure to a full queue only
-with the corresponding workflow annotation. Once work starts on an active
-attempt, the first wait can be observed while the finished span remains
-`null`. Treat this as operational evidence only. Qualification still uses the
-[attempt-bound staging admission receipt](../ci/staging-admission.md).
-
-Worked examples with synthetic Actions metadata. All times are UTC.
-
-| Attempt | `status` / `conclusion` | Run `created_at` | Job `started_at` → `completed_at` | Wait before first job | Observed writer span |
-| --- | --- | --- | --- | ---: | ---: |
-| 10/1 ran | `completed` / `success` | 10:00 | Gate 10:12 → 10:13, journey 10:20 → 10:32 | 720 s | 1,200 s |
-| 11/1 still pending | `pending` / `null` | 10:00 | `[]` | `null` | `null` |
-| 12/1 rejected before jobs | `completed` / `failure` | 10:00 | `[]` | `null` | `null` |
-
-[timing-run]: https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt
-[timing-jobs]: https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
 
 ### Offline staging Worker submission checks
 

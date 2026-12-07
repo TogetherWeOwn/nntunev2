@@ -1,7 +1,8 @@
-import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
 import { createCurrentTrackFavorite } from '#lib/player/currentTrackFavorite.svelte.js';
 import type { TrackLyrics } from '#lib/player/LyricsPanel.svelte';
+import { activeLyricIndex, parseTrackLyrics } from '#lib/player/lyrics.js';
 import { createQueue, nextTrack, type Track } from '#lib/player/queue.js';
 import { clearMiniPlayerHint } from '#lib/shell/mini-player.js';
 import { render } from 'svelte/server';
@@ -10,7 +11,7 @@ import NowPlaying from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { state: {} } }));
-vi.mock('#lib/player/AppPlayer.svelte', () => ({ getAppPlayer: vi.fn() }));
+vi.mock('#lib/player/appPlayerContext.js', () => ({ getAppPlayer: vi.fn() }));
 
 // These tracks deliberately share display metadata: only the selected ID counts.
 const tracks: Track[] = ['first', 'second'].map((id) => ({
@@ -40,8 +41,10 @@ function supplied(trackId: string, ...texts: string[]): TrackLyrics {
 	};
 }
 
+const lyricSummary = /<summary\b[^>]*>(?:<!--[^>]*-->|<svg\b[^>]*aria-hidden="true"[^>]*>.*?<\/svg>|\s)*Lyrics<\/summary>/s;
+
 function expectNoLyrics(body: string) {
-	expect(body).not.toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
+	expect(body).not.toMatch(lyricSummary);
 }
 
 it('omits Lyrics without a matching non-empty result', () => {
@@ -60,9 +63,10 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 	const html = body(
 		supplied('first', 'Paper moon', '', '<em>Blue signal\nNorth window</em>', 'Last mirror')
 	);
-	const [, attributes = '', content = ''] = html.match(/<details\b([^>]*)>\s*(<summary\b[^>]*>Lyrics<\/summary>.*?)<\/details>/s) ?? [];
+	const [, attributes = '', content = ''] = [...html.matchAll(/<details\b([^>]*)>(.*?)<\/details>/gs)]
+		.find(([, , panel]) => lyricSummary.test(panel)) ?? [];
 	expect(attributes).not.toMatch(/\sopen\b/);
-	expect(content).toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
+	expect(content).toMatch(lyricSummary);
 	const list = content.match(/<ol\b[^>]*>(.*?)<\/ol>/s)?.[1] ?? '';
 	expect(Array.from(list.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs), ([, text]) => text)).toEqual([
 		'Paper moon',
@@ -70,6 +74,7 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 		'Last mirror'
 	]);
 	expect(html).not.toContain('<em>');
+	expect(list).toMatch(/<li\b[^>]*aria-current="true"[^>]*>Paper moon<\/li>/);
 });
 
 it('drops stale text when the queue advances or clears and accepts the new selected result', () => {
@@ -88,4 +93,17 @@ it('drops stale text when the queue advances or clears and accepts the new selec
 	const empty = body(second);
 	expectNoLyrics(empty);
 	expect(empty).not.toContain('New line');
+});
+
+it('uses the camelCase lyrics contract and clears the highlight at an empty cue', () => {
+	const id = '11111111-2222-4333-8444-555555555555';
+	const result = {
+		trackId: id, source: 'lrclib', synced: true, instrumental: false, plain: 'First\nLast',
+		lines: [{ tMs: 500, text: 'First' }, { tMs: 1000, text: '' }, { tMs: 1500, text: 'Last' }]
+	};
+	const parsed = parseTrackLyrics(id, result);
+	expect(parsed?.lines).toEqual(result.lines);
+	expect([0, 500, 1010, 1510].map((time) => activeLyricIndex(parsed?.lines ?? [], time))).toEqual([-1, 0, 1, 2]);
+	expect(parseTrackLyrics('11111111-2222-4333-8444-555555555556', result)).toBeNull();
+	expect(parseTrackLyrics(id, { ...result, trackId: undefined, track_id: id })).toBeNull();
 });

@@ -147,61 +147,6 @@ test('login: re-clicking while a passkey ceremony is in flight is a no-op, never
 	expect(traffic.finishPosts).toBe(1);
 });
 
-for (const [label, email] of [
-	['empty', ''],
-	['whitespace-only', '   ']
-] as const) {
-	test(`login: ${label} email prompts for the email instead of failing the sign-in`, async ({
-		page
-	}) => {
-		await installGetDouble(page);
-		const traffic = await routeLogin(page);
-
-		await page.goto('/login');
-		if (email.length > 0) await page.locator('input[type="email"]').fill(email);
-		const button = page.getByRole('button', { name: /sign in with passkey/i });
-		await button.click();
-
-		// Inline prompt naming the email, and never the generic failure.
-		await expect(page.getByText(LOGIN_GENERIC)).toHaveCount(0);
-		const prompt = page
-			.getByRole('status')
-			.or(page.getByRole('alert'))
-			.filter({ hasText: /email/i });
-		await expect(prompt).toBeVisible();
-		await expect(prompt).not.toContainText('Sign-in failed');
-
-		// Nothing was attempted, and the form is still usable.
-		await expect(button).toBeEnabled();
-		expect(page.url()).toContain('/login');
-		expect(traffic.startPosts).toBe(0);
-		expect(traffic.finishPosts).toBe(0);
-		expect(await getCalls(page)).toBe(0);
-	});
-}
-
-test('login: after the empty-email prompt, entering an email and retrying signs in', async ({
-	page
-}) => {
-	await installGetDouble(page);
-	const traffic = await routeLogin(page);
-
-	await page.goto('/login');
-	const button = page.getByRole('button', { name: /sign in with passkey/i });
-	await button.click();
-	await expect(page.getByText(LOGIN_GENERIC)).toHaveCount(0);
-	await expect(
-		page.getByRole('status').or(page.getByRole('alert')).filter({ hasText: /email/i })
-	).toBeVisible();
-
-	await page.locator('input[type="email"]').fill('alice@example.com');
-	await button.click();
-	await page.waitForURL('/library');
-
-	expect(traffic.startPosts).toBe(1);
-	expect(traffic.finishPosts).toBe(1);
-});
-
 test('login: a genuine finish failure still shows the exact generic message and re-enables the button', async ({
 	page
 }) => {

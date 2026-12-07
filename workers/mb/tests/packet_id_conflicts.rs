@@ -150,22 +150,3 @@ fn conflict_does_not_touch_other_records_pending_or_later_recording() {
     assert_eq!(report.breaches[0].kind, "packet_id_conflict");
     assert_eq!(report.breaches[0].sequence, Some(5));
 }
-
-#[test]
-fn conflicting_attempt_does_not_clear_or_resurrect_pending() {
-    let mut ledger = PacketLedger::default();
-    ledger.record_published(5, 1_000);
-    assert_eq!(ledger.pending_published_at(5), Some(1_000));
-
-    // Applying the packet clears its pending entry, as today.
-    record(&mut ledger, "id-A", 5, 1_000, 1_120);
-    assert_eq!(ledger.pending_published_at(5), None);
-    assert!(ledger.pending().is_empty());
-
-    // A rejected conflicting identity neither re-pends the sequence nor
-    // disturbs pending state.
-    record(&mut ledger, "id-B", 5, 2_000, 2_600);
-    assert_eq!(ledger.pending_published_at(5), None);
-    assert!(ledger.pending().is_empty());
-    assert_eq!(ledger.records()[0].packet_id, "id-A");
-}

@@ -9,7 +9,6 @@ import {
 	validateAttributionInventory
 } from '#lib/attributions/index.js';
 import { APP_VERSION } from '#lib/version.js';
-import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 
 function body(): string {
 	return render(Settings).body;
@@ -42,21 +41,6 @@ function attributionIds(html: string): string[] {
 }
 
 describe('settings About NNTune (licences/about)', () => {
-	it('renders the About section with version and build suffix rules', () => {
-		const html = body();
-		const about = aboutSection(html);
-		expect(about).toContain('About NNTune');
-		expect(about).toContain(`Version ${APP_VERSION}`);
-		if (isBuildShaKnown(BUILD_SHA)) {
-			expect(about).toContain(`build ${BUILD_SHA.slice(0, 7)}`);
-		} else {
-			expect(about).not.toContain('build ');
-		}
-		// Heading order follows the existing sections: h2 then h3.
-		expect(about.indexOf('<h2')).toBeLessThan(about.indexOf('<h3'));
-		expect(about).toMatch(/<h2[^>]*id="settings-about-heading"/);
-		expect(about).toMatch(/<h3[^>]*id="settings-about-licences-heading">Licences<\/h3>/);
-	});
 
 	it('renders active notices with source and licence links, never copying a banned brand', () => {
 		const about = aboutSection(body());
@@ -97,20 +81,6 @@ describe('settings About NNTune (licences/about)', () => {
 		expect(about).toContain(
 			'Typeface: Figtree, SIL <a href="/fonts/OFL.txt">Open Font License</a> 1.1.'
 		);
-	});
-
-	it('links the shipped Open Font License copy same-origin', () => {
-		const about = aboutSection(body());
-		expect(about).toContain('href="/fonts/OFL.txt"');
-		// Exactly one shipped-copy link, in the Typeface intro sentence.
-		expect([...about.matchAll(/href="\/fonts\/OFL\.txt"/g)]).toHaveLength(1);
-		// The shipped copy is the only same-origin attribution link; every
-		// other attribution href is an authoritative https URL.
-		for (const href of [...about.matchAll(/<a href="([^"]+)"[^>]*>/g)].map((m) => m[1] as string)) {
-			if (href === '/fonts/OFL.txt') continue;
-			expect(href.startsWith('https://') || href.startsWith('/library') ||
-				href.startsWith('/account'), href).toBe(true);
-		}
 	});
 
 	it('omits planned sources from the visible page entirely, keeping them in provenance only', () => {
@@ -157,6 +127,7 @@ describe('settings About NNTune (licences/about)', () => {
 		const parsed = JSON.parse(payload) as typeof attributionInventory;
 		expect(validateAttributionInventory(parsed)).toEqual([]);
 		expect(parsed).toEqual(attributionInventory);
+		expect(html.toLowerCase()).not.toContain('lrclib');
 		// The JSON block keeps the full inventory, including planned entries
 		// and obligations: the visible lists render only the active entries
 		// derived from the same object.

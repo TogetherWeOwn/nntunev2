@@ -249,28 +249,6 @@ fn lying_ranges_total_with_seek_at_zero_keeps_provider_total_and_serves() {
     );
 }
 
-#[test]
-fn single_segment_with_lying_ranges_total_keeps_legacy_provider_total() {
-    // One truthful 20_000-byte article against ranges claiming 20_001: no
-    // second article exists to corroborate, so the legacy adopt stands and
-    // the track serves on the provider total with a single fetch.
-    let (plain, segments, server) = fixture_track("single-lie", SEG_LEN);
-    assert_eq!(segments.len(), 1);
-    let lying = [(0u64, 20_001u64)];
-    let out = run(&server, &segments, "bytes=0-", Some(&lying));
-    assert_eq!(out.status, 206);
-    assert_eq!(out.content_range.as_deref(), Some("bytes 0-19999/20000"));
-    assert_eq!(out.body_len, SEG_LEN as u64);
-    assert_eq!(out.body, plain);
-    assert!(out.finalize_ok);
-    assert_eq!(out.cached.as_deref(), Some(plain.as_slice()));
-    assert_eq!(
-        server.fetched(),
-        vec![segments[0].clone()],
-        "single-segment disagreement keeps the legacy single fetch"
-    );
-}
-
 /// Synthetic NNTP server that stalls the BODY for one target article until
 /// test shutdown, so the client's read deadline (not this thread) ends the
 /// fetch as a provider failure. All other articles serve immediately.

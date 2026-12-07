@@ -220,7 +220,7 @@ async fn scoped_writer_locks_and_publishes_without_base_updates() {
         .await
         .unwrap();
     let policy = fixture.policy(ISSUER);
-    assert!(page(&reader, RECIPIENT, &policy, None)
+    assert!(page(&reader, RECIPIENT, &policy, None, None)
         .await
         .unwrap()
         .is_some_and(|entries| entries.is_empty()));
@@ -262,7 +262,7 @@ async fn scoped_writer_locks_and_publishes_without_base_updates() {
         for probe in LOCK_PROBES {
             observer.query_one(*probe, &[]).await.unwrap();
         }
-        let listed = page(&reader, RECIPIENT, &policy, None)
+        let listed = page(&reader, RECIPIENT, &policy, None, None)
             .await
             .unwrap()
             .expect("committed admission must remain readable");
@@ -354,7 +354,10 @@ async fn scoped_writer_locks_and_publishes_without_base_updates() {
             .unwrap(),
         1
     );
-    assert!(page(&reader, RECIPIENT, &policy, None).await.unwrap().is_none());
+    assert!(page(&reader, RECIPIENT, &policy, None, None)
+        .await
+        .unwrap()
+        .is_none());
     // An in-flight grant on the last table must leave the earlier guards in place.
     assert_contract_refuses_concurrent_grant(
         &observer,

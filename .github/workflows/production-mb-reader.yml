@@ -44,17 +44,25 @@ jobs:
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
-          for workflow in ci deploy; do
-            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
-            [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
-            gate="ci-ok"
-            if [[ "$workflow" == deploy ]]; then gate='post-deploy-e2e / full journey (signup → library → meter → limits)'; fi
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq "[.jobs[] | select(.name == \"$gate\" and .conclusion == \"success\")] | if length == 1 then .[0].head_sha else empty end" | grep -Fx "$GITHUB_SHA"
-          done
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
+          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$GITHUB_SHA"
+          # The staging deploy must pass except for the Web cold-load budget, which says nothing about this reader.
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure")) | .id else empty end')"
+          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '
+            "post-deploy-e2e / full journey (signup → library → meter → limits)" as $journey
+            | select(.total_count == (.jobs | length))
+            | select([.jobs[] | select(.name != $journey and .conclusion != "success" and .conclusion != "skipped")] | length == 0)
+            | [.jobs[] | select(.name == $journey and .status == "completed")] | select(length == 1) | .[0]
+            | select([.steps[] | select(.name == "Run full journey" and .conclusion == "success")] | length == 1)
+            | select([.steps[] | select(.name == "Enforce journey evidence gate (all-skipped must fail)" and .conclusion == "success")] | length == 1)
+            | select([.steps[] | select(.conclusion != "success" and .conclusion != "skipped")] | all(.name == "Enforce staging cold-load CWV"))
+            | .head_sha' | grep -Fx "$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false

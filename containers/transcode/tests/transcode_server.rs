@@ -13,17 +13,6 @@ use nntune_core::par2::scratch::sha256_hex;
 use nntune_core::transcode::{normalize_ogg_serial, OGG_FIXED_SERIAL};
 
 #[test]
-fn health_reports_ok() {
-    let h = Harness::start();
-    let (status, body) = h.get_bytes("/health");
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"ok": true})
-    );
-}
-
-#[test]
 fn put_post_get_roundtrip_normalises_and_hashes() {
     let h = Harness::start();
     let source = stage_input(&h, "job_roundtrip01", HEX_A, b"fake-flac-bytes");

@@ -71,7 +71,10 @@ test('admits only a limited read login and caps staging before provisioning prod
   assert.match(sqlCalls[0], /reserved_connections[\s\S]*>= 22/);
   assert.match(sqlCalls[0], /SELECT WITH GRANT OPTION/);
   assert.match(sqlCalls[1], /CREATE ROLE nntune_mb_production_reader LOGIN NOINHERIT CONNECTION LIMIT 6 PASSWORD 'SCRAM-SHA-256\$4096:/);
-  assert.match(sqlCalls[1], /GRANT SELECT ON public\.mb_artist,.*public\.mb_url TO nntune_mb_production_reader/);
+  assert.match(sqlCalls[1], /'mb_artist',.*'mb_url'/);
+  assert.match(sqlCalls[1], /GRANT SELECT ON %I\.%I TO %I/);
+  assert.match(sqlCalls[1], /GRANT USAGE ON SCHEMA mb_pruned TO nntune_mb_production_reader/);
+  assert.match(sqlCalls[2], /c.relname NOT IN \('mb_build_artifact', 'mb_cc0_refresh_state', 'mb_cutover_active'\)/);
   assert.match(sqlCalls[2], /pg_auth_members/);
   assert.match(sqlCalls[2], /has_any_column_privilege/);
   assert.match(sqlCalls[2], /default_transaction_read_only/);
@@ -92,4 +95,33 @@ test('requires direct reader access before changing pools and exact provider rea
   assert.deepEqual(unauthenticated.writes, ['grant-reader']);
   const wrongCap = fixture({ liveCap: 6 });
   await assert.rejects(wrongCap.run, /config readback differs/);
+});
+
+test('staging gate tolerates only the Web cold-load budget failing', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const workflow = readFileSync(new URL('../.github/workflows/production-mb-reader.yml', import.meta.url), 'utf8');
+  const program = workflow.match(/actions\/runs\/\$run_id\/jobs\?per_page=100" --jq '\n([\s\S]*?\| \.head_sha)' \| grep -Fx "\$GITHUB_SHA"\n      - uses/)[1];
+  const sha = 'a'.repeat(40);
+  const journey = 'post-deploy-e2e / full journey (signup → library → meter → limits)';
+  const step = (name, conclusion = 'success') => ({ name, conclusion });
+  const steps = (cwv = 'failure', run = 'success', extra = []) => [step('Run full journey', run),
+    step('Enforce journey evidence gate (all-skipped must fail)'), step('Enforce staging cold-load CWV', cwv),
+    step('Record candidate admission receipt', 'skipped'), ...extra];
+  const run = (jobs, total = jobs.length) => execFileSync('jq', ['-r', program], {
+    input: JSON.stringify({ total_count: total, jobs }), encoding: 'utf8' }).trim();
+  const job = (over = {}) => ({ name: journey, status: 'completed', conclusion: 'failure', head_sha: sha,
+    steps: steps(), ...over });
+  const other = conclusion => ({ name: 'staging-api', status: 'completed', conclusion, head_sha: sha, steps: [] });
+  assert.equal(run([other('success'), other('skipped'), job()]), sha);
+  assert.equal(run([other('success'), job({ conclusion: 'success', steps: steps('success') })]), sha);
+  assert.equal(run([other('failure'), job()]), '');
+  assert.equal(run([other('cancelled'), job()]), '');
+  assert.equal(run([other('success')]), '');
+  assert.equal(run([job(), job()]), '');
+  assert.equal(run([job()], 101), '');
+  assert.equal(run([job({ status: 'in_progress' })]), '');
+  assert.equal(run([job({ steps: steps('failure', 'failure') })]), '');
+  assert.equal(run([job({ steps: steps('skipped', 'skipped') })]), '');
+  assert.equal(run([job({ steps: steps('failure', 'success', [step('Sanitize failure artifacts', 'failure')]) })]), '');
 });

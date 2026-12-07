@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { beforeNavigate } from '$app/navigation';
@@ -174,12 +175,12 @@
 }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Create an invite</title></svelte:head>
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Create an invite</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Create an invite</h1>
 	<p><a href="/admin/invites">Back to invite ledger</a></p>
 	{#if invite}
 		<section aria-labelledby="new-invite-heading">
-			<h2 id="new-invite-heading">{batch ? `Batch: ${invite.count} ${invite.count === 1 ? 'invite' : 'invites'}` : 'Your invite link'}</h2>
+			<h2 class="nt-workbench-heading" id="new-invite-heading">{batch ? `Batch: ${invite.count} ${invite.count === 1 ? 'invite' : 'invites'}` : 'Your invite link'}</h2>
 			<p id="link-help">{batch
 				? 'Share these single-use links privately. Once hidden or after you leave, they can’t be shown again.'
 				: 'Share this single-use link privately. Once hidden or after you leave, it can’t be shown again.'}</p>
@@ -198,7 +199,7 @@
 			</div>
 		</section>
 	{:else if owner}
-		<form onsubmit={issue} autocomplete="off">
+		<form class="nt-signed-card" onsubmit={issue} autocomplete="off">
 			<label for="invite-mode">Issuance mode</label>
 			<select id="invite-mode" bind:value={batch} disabled={!!request}>
 				<option value={false}>Single invite</option>

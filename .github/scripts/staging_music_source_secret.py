@@ -17,6 +17,7 @@ URL_NAME = "MUSIC_SOURCE_BASE_URL"
 KEY_NAME = "MUSIC_SOURCE_API_KEY"
 OWNER_NAME = "REQUEST_FULFILMENT_OWNER_ID"
 BEARER_NAME = "REQUEST_FULFILMENT_INGEST_BEARER"
+CALLBACK_NAME = "MUSIC_SOURCE_CALLBACK"
 OWN_FILE = "music-source.json"
 EARLIER_FILES = (
     ("PRIVATE_S3_OUTCOME", "private-staging-s3.json"),
@@ -62,7 +63,8 @@ def read_settings(environ):
         raise SystemExit(f"{OWNER_NAME} is absent or invalid.")
     if not re.fullmatch(r"[\x21-\x7e]{1,512}", bearer):
         raise SystemExit(f"{BEARER_NAME} is absent or invalid.")
-    return {URL_NAME: url, KEY_NAME: key, OWNER_NAME: owner, BEARER_NAME: bearer}
+    return {URL_NAME: url, KEY_NAME: key, OWNER_NAME: owner, BEARER_NAME: bearer,
+            CALLBACK_NAME: environ.get(CALLBACK_NAME) or "{}"}
 
 
 def main(environ):

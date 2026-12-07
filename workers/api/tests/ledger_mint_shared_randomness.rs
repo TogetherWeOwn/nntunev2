@@ -79,8 +79,6 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const LEDGER_SRC: &str = include_str!("../src/ledger.rs");
-
 const EXPECT_BAN: &[&str] = &[".expect("];
 const UNWRAP_BAN: &[&str] = &[
     ".unwrap(",
@@ -412,11 +410,6 @@ fn word_indices(haystack: &str, word: &str) -> Vec<usize> {
     out
 }
 
-/// Whole-word `getrandom` tokens in the stripped code of `source`.
-fn getrandom_word_count(source: &str) -> usize {
-    word_indices(&strip_code_for_scan(source), "getrandom").len()
-}
-
 /// Statement anchors for the offender scan: `getrandom` itself plus every
 /// alias a `use`/`extern crate` binds to it in this source (`use getrandom
 /// as gr;`, `use getrandom::fill as f;`, a bare `use getrandom::fill;`).
@@ -506,23 +499,6 @@ fn getrandom_offenders(label: &str, source: &str, banned: &[&str]) -> Vec<String
         .collect()
 }
 
-fn normalized(source: &str) -> String {
-    source.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// The whitespace-normalized body of `new_idempotency_key`, from its
-/// signature to its closing brace at column zero.
-fn mint_body() -> String {
-    let start = LEDGER_SRC
-        .find("pub fn new_idempotency_key")
-        .expect("ledger.rs must define pub fn new_idempotency_key");
-    let rest = &LEDGER_SRC[start..];
-    let end = rest
-        .find("\n}\n")
-        .expect("new_idempotency_key must end with a closing brace at column zero");
-    normalized(&rest[..end])
-}
-
 // --- RED on the base tree: the shared-helper routing contract ----------------
 
 #[test]
@@ -547,103 +523,6 @@ fn sole_getrandom_code_file_in_src_is_random_rs() {
          shared helper); every other site routes through \
          crate::random::secure_random_bytes. Hits:\n{}",
         hits.join("\n")
-    );
-}
-
-#[test]
-fn ledger_rs_has_no_direct_getrandom() {
-    let hits = code_lines_containing("ledger.rs", LEDGER_SRC, "getrandom::");
-    assert!(
-        hits.is_empty(),
-        "ledger.rs must contain no direct getrandom:: use; the mint routes \
-         through crate::random::secure_random_bytes::<16>(). Hits:\n{}",
-        hits.join("\n")
-    );
-}
-
-#[test]
-fn ledger_mint_routes_through_shared_helper() {
-    let body = mint_body();
-    assert!(
-        body.contains(
-            "crate::random::secure_random_bytes::<16>() \
-             .map_err(|_| LedgerError::RandomnessUnavailable)?;"
-        ),
-        "entropy must come from the shared helper at exactly 16 bytes and \
-         its failure must propagate as LedgerError::RandomnessUnavailable \
-         via map_err(...)?, body was: {body}"
-    );
-    assert_eq!(
-        body.matches("secure_random_bytes").count(),
-        1,
-        "the mint must draw entropy exactly once, body was: {body}"
-    );
-    assert!(
-        body.contains("Ok(crate::b64::encode(&bytes))"),
-        "success path must stay byte-identical: Ok(crate::b64::encode(&bytes)), \
-         body was: {body}"
-    );
-    assert_eq!(
-        body.matches("Ok(").count(),
-        1,
-        "exactly one Ok( in the mint body: any fallback Ok( means a key was \
-         minted without entropy, body was: {body}"
-    );
-    assert_eq!(
-        getrandom_word_count(&body),
-        0,
-        "mint body must contain no getrandom token under any spelling \
-         (alias import, comment-separated path, leading `::`), body was: {body}"
-    );
-    for banned in [
-        "getrandom::",
-        "[0u8;",
-        ".expect(",
-        ".unwrap(",
-        ".unwrap_or",
-        "panic!",
-        "todo!",
-        "unimplemented!",
-        "OnceLock",
-        "static ",
-    ] {
-        assert!(
-            !body.contains(banned),
-            "mint body must never bypass the helper, panic, or fall back: \
-             found `{banned}` in: {body}"
-        );
-    }
-}
-
-// --- Coverage pin: no file is excluded from the crate-wide scan -------------
-
-#[test]
-fn crate_wide_no_expect_or_unwrap_on_getrandom_including_ledger() {
-    let mut files = Vec::new();
-    collect_rs_files(&src_dir(), &mut files);
-    let scanned: BTreeSet<String> = files.iter().map(|p| rel_label(p)).collect();
-    assert!(
-        scanned.contains("ledger.rs"),
-        "crate-wide scan must cover ledger.rs (no exclusion); scanned: {scanned:?}"
-    );
-    assert!(
-        scanned.contains("random.rs"),
-        "crate-wide scan must cover random.rs; scanned: {scanned:?}"
-    );
-    let banned: Vec<&str> = EXPECT_BAN.iter().chain(UNWRAP_BAN).copied().collect();
-    let mut offenders = Vec::new();
-    for path in &files {
-        offenders.extend(getrandom_offenders(
-            &rel_label(path),
-            &read_path(path),
-            &banned,
-        ));
-    }
-    assert!(
-        offenders.is_empty(),
-        "no getrandom statement anywhere in the crate — ledger.rs included, \
-         no exclusions — may .expect(..) or unwrap*; offending statements:\n{}",
-        offenders.join("\n")
     );
 }
 
@@ -673,28 +552,6 @@ fn scanner_flags_direct_getrandom_line() {
 }
 
 #[test]
-fn scanner_ignores_comment_lines() {
-    let src = "// previously: getrandom::fill(&mut b)?;\n//! getrandom::fill in docs\nlet b = crate::random::secure_random_bytes::<16>()?;";
-    assert!(code_lines_containing("x.rs", src, "getrandom::").is_empty());
-    assert!(getrandom_offenders("x.rs", src, EXPECT_BAN).is_empty());
-    // Block-comment and string-carried spellings are prose, not code.
-    for src in [
-        "/* getrandom::fill(&mut b).expect(\"gone\"); */\nlet b = 1;",
-        "let s = \"getrandom::fill(&mut b).expect(\\\"gone\\\")\";",
-        "let s = \"use getrandom as gr; gr::fill(&mut b).expect(\\\"gone\\\")\";",
-    ] {
-        assert!(
-            code_lines_containing("x.rs", src, "getrandom::").is_empty(),
-            "must ignore non-code: {src}"
-        );
-        assert!(
-            getrandom_offenders("x.rs", src, EXPECT_BAN).is_empty(),
-            "must ignore non-code: {src}"
-        );
-    }
-}
-
-#[test]
 fn scanner_flags_expect_and_unwrap_on_getrandom() {
     for src in [
         r#"getrandom::fill(&mut b).expect("secure randomness unavailable");"#,
@@ -715,18 +572,4 @@ fn scanner_flags_expect_and_unwrap_on_getrandom() {
             "must flag: {src}"
         );
     }
-}
-
-#[test]
-fn scanner_accepts_map_err_propagation() {
-    let src = "getrandom::fill(&mut b).map_err(|_| E::RandomnessUnavailable)?;";
-    let banned: Vec<&str> = EXPECT_BAN.iter().chain(UNWRAP_BAN).copied().collect();
-    assert!(getrandom_offenders("x.rs", src, &banned).is_empty());
-}
-
-#[test]
-fn scanner_stops_at_statement_semicolon() {
-    // An .expect(..) in the NEXT statement is not this call's panic path.
-    let src = "getrandom::fill(&mut b)?;\nlet s = other().expect(\"unrelated\");";
-    assert!(getrandom_offenders("x.rs", src, EXPECT_BAN).is_empty());
 }

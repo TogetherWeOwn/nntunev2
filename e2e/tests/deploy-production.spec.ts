@@ -515,7 +515,7 @@ test.describe('production seed gate (exact checked-in block, stubbed wrangler)',
     expect(script).toContain('npx wrangler deployments list');
     expect(script).not.toContain('${{');
     expect(productionWorkflow.split('\njobs:\n')[0]!).toContain(
-      'WRANGLER_VERSION: 4.162.0',
+      'WRANGLER_VERSION: 4.170.0',
     );
     // Pin the WORKER_NAME the seed step binds, the same way WRANGLER_VERSION
     // is pinned: the step must wire the production worker name, and the

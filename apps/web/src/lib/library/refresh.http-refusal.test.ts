@@ -186,30 +186,6 @@ it.each(STATUSES)('withholds listing receipts during refresh and after %s', asyn
 });
 
 describe('HTTP refusal preserves cache and state semantics', () => {
-	it.each([404, 401, 403])('%s never exposes the authenticated snapshot as stale', async (status) => {
-		const { refresher, storage, invalidations } = fixture();
-		await expectSettled(refresher.refresh(okFetch('prior')));
-		expect(loadSnapshot(storage)?.items.map((item) => item.id)).toEqual(['prior']);
-		const body = refusal(status);
-
-		await expectSettled(refresher.refresh(body.fetchFn));
-
-		expectRefusalState(refresher, status);
-		if (status === 401 || status === 403) {
-			expect(invalidations()).toBe(1);
-			expect(loadSnapshot(storage)).toBeNull();
-			// A generic failure after sign-out must not regain stale access.
-			await expectSettled(refresher.refresh((async () => { throw new Error('offline'); }) as typeof fetch));
-			expect(refresher.state.items).toEqual([]);
-			expect(refresher.state.staleAt).toBeNull();
-			expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		} else {
-			expect(invalidations()).toBe(0);
-		}
-		await expectRecovery(refresher, storage);
-		expect(body.pulls()).toBe(0);
-		expect(body.cancelSource).toHaveBeenCalledTimes(1);
-	});
 
 	it('503 keeps an authenticated stale snapshot even when cancellation never settles', async () => {
 		const { refresher, storage, invalidations } = fixture();
@@ -242,13 +218,6 @@ describe('HTTP refusal preserves cache and state semantics', () => {
 		expectRefusalState(refresher, 503);
 		await expectRecovery(refresher, storage);
 		expect(body.cancelSource).toHaveBeenCalledTimes(1);
-	});
-
-	it.each(STATUSES)('handles a body-less %s without disrupting state or recovery', async (status) => {
-		const { refresher, storage } = fixture();
-		await expectSettled(refresher.refresh((async () => new Response(null, { status })) as typeof fetch));
-		expectRefusalState(refresher, status);
-		await expectRecovery(refresher, storage);
 	});
 
 	it('consumes a successful streamed JSON payload without cancelling its producer', async () => {

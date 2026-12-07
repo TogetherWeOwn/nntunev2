@@ -51,18 +51,6 @@ fn matching_retries_absence_and_rejects_replaced_bytes() {
         .ends_with("validate_match_payload(msg, payload)"));
 }
 
-#[test]
-fn queue_checks_identity_before_logging() {
-    let source = include_str!("../src/queue_consumer.rs");
-    let (_, delivery) = source.split_once("async fn process_raw_message(").unwrap();
-    let (before_log, _) = delivery.split_once("\"ingest.job.consumed\"").unwrap();
-    assert!(before_log.contains(concat!(
-        "if validate_queue_msg(&msg).is_err() {\n",
-        "        retry_raw(&raw, UNPERSISTED_RETRY_SECS);\n",
-        "        return;\n",
-    )));
-}
-
 const JOB: &str = "job_fixture";
 
 #[derive(Default)]

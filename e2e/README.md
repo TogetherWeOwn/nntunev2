@@ -595,8 +595,8 @@ never counts as proof of the public UI signup.
 ## Staging cold-load Web Vitals
 
 Each post-deploy run prints a route table to the job log and Actions summary.
-The probe runs after journey admission and checks the live build identity
-before and after collection.
+The probe runs after the journey passes and before candidate admission.
+It verifies the live build identity before and after collection.
 It covers the landing page, sign-in, signup, pricing and the public player
 demo, plus Home, Library and Now Playing with a fresh QA account. Now Playing
 measures the signed-in empty player on a cold entry. The magic-link handoff
@@ -607,12 +607,21 @@ blocked. The measurement uses the staging Access route proxy. It sums the
 gzip-9 sizes of decoded HTTP response bodies through hydration and the initial
 network-idle checkpoint, and reports the JavaScript subtotal. This makes the
 weight comparable across response encodings. It includes the document and
-startup data, and excludes redirect bodies, request headers and resources
+startup data, including the demo's intentionally missing artwork responses
+and the full audio preload response if Chromium stops reading after getting
+the metadata. It excludes redirect bodies, request headers and resources
 fetched after the checkpoint. LCP, INP and CLS are lab samples from
-`web-vitals`, with a real appearance or account-menu input and a one-second
-post-input observation window. The proxy and runner affect timing.
+`web-vitals`. The probe
+uses keyboard navigation on the landing page, types in the auth forms,
+changes appearance on Pricing and Now Playing, toggles the demo radio
+setting, and opens the account menu on Home and Library. Layout shifts are
+observed for one second after the control action. The proxy and runner affect
+timing.
 
-The report compares each route with 100,000 page gzip bytes, 1,000 ms LCP,
-100 ms INP and 0.02 CLS. Missing evidence is printed as `unavailable`.
-Metrics and missing samples are report-only while collecting the baseline.
-The report contains route names and numbers, with raw Playwright traces off.
+Each route must stay at or below 100,000 page gzip bytes, 1,000 ms LCP,
+100 ms INP and 0.02 CLS. An over-budget metric, missing measurement,
+timeout or build identity failure raises a `CWV cold-load` warning annotation. The step
+is non-blocking: the run and release admission stay green.
+The report labels routes with no usable control separately from a missing
+measurement. It contains fixed route names, numbers and status labels, with
+raw Playwright traces off.

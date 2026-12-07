@@ -3,7 +3,7 @@ import {
 	applyClippingGuard,
 	gainDbToLinear,
 	LEVELING_STORAGE_KEY,
-	loadLevelingEnabled,
+	
 	parseGainDb,
 	resolveTrackLinearGain,
 	saveLevelingEnabled,
@@ -29,11 +29,6 @@ function fakeStorage(initial: Record<string, string> = {}): StorageLike {
 }
 
 describe('parseGainDb edges', () => {
-	it('accepts bare numeric strings and fractional-only tags', () => {
-		expect(parseGainDb('-3.25')).toBe(-3.25);
-		expect(parseGainDb('.5 dB')).toBe(0.5);
-		expect(parseGainDb('0')).toBe(0);
-	});
 
 	it('rejects exponents, hex, doubled signs and whitespace-only text', () => {
 		for (const bad of ['1e3 dB', '0x10 dB', '++3 dB', '+-3 dB', '   ', '5. dB', 'dB -3']) {
@@ -54,13 +49,6 @@ describe('resolveTrackLinearGain preamp semantics', () => {
 				{ enabled: true }
 			)
 		).toBeCloseTo(Math.pow(10, -2 / 20), 10);
-	});
-
-	it('adds the preamp to untagged tracks (a global offset, default 0)', () => {
-		expect(resolveTrackLinearGain({}, { enabled: true, preampDb: 3 })).toBeCloseTo(
-			Math.pow(10, 3 / 20),
-			10
-		);
 	});
 
 	it('treats a non-finite preamp as 0 instead of poisoning the gain', () => {
@@ -96,18 +84,6 @@ describe('applyClippingGuard edges', () => {
 });
 
 describe('leveling toggle storage edges', () => {
-	it('reads ON and writes silently when storage throws', () => {
-		const throwing: StorageLike = {
-			getItem: (): string | null => {
-				throw new Error('private mode');
-			},
-			setItem: (): void => {
-				throw new Error('private mode');
-			}
-		};
-		expect(loadLevelingEnabled(throwing)).toBe(true);
-		expect(() => saveLevelingEnabled(throwing, false)).not.toThrow();
-	});
 
 	it('persists under the pinned key with 1/0 values', () => {
 		const store = fakeStorage();

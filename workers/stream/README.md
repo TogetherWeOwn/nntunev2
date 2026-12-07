@@ -57,10 +57,10 @@ Pool semantics (`pool.rs`):
 
 ## Public play route (`GET /play/{track_id}`, play_route.rs)
 
-The Worker's only public route. Everything else — any other method or path,
-including the Durable Object paths — is the deliberate `404`
-(`routes::decide_public_route`). The portable core (`play_route::serve_play`
-over `play.rs`) is fixture-proven end to end in
+The public routes serve playback and forward the signed Sonari completion
+notice. Other methods and paths, including Durable Object paths, return `404`
+(`routes::decide_public_route`). The portable playback core
+(`play_route::serve_play` over `play.rs`) is fixture-proven end to end in
 `tests/play_route_acceptance.rs`; the wasm32 adapter (`runtime.rs`) renders
 the same decisions against R2.
 
@@ -106,6 +106,14 @@ the same decisions against R2.
   binding (`wrangler secret put PLAY_GRANT_SECRET` per environment; the
   api Worker signs with the same value). Missing or empty fails closed:
   `500 internal_error`, no bytes.
+
+## Sonari completion callback
+
+Stream forwards `POST /v1/internal/request-fulfilment/source-callback` to the
+API service binding. It refuses query strings and forwards at most 4096
+original body bytes with `x-signature-timestamp` and `x-signature`. The API
+verifies the signature and timestamp before looking up the owner's job. The
+relay returns an empty response with the API's `204`, `400`, `401`, or `404`,+or `503` if the receiver is unavailable or returns another status.
 
 ## Upstream timeouts and circuit breaker
 

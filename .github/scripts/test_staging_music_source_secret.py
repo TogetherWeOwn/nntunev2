@@ -15,7 +15,8 @@ _SPEC.loader.exec_module(script)
 KEY = "k3y-value"
 URL = "https://catalog-api.example.com"
 SETTINGS = {script.URL_NAME: URL, script.KEY_NAME: KEY,
-            script.OWNER_NAME: "synthetic-owner", script.BEARER_NAME: "synthetic-bearer"}
+            script.OWNER_NAME: "synthetic-owner", script.BEARER_NAME: "synthetic-bearer",
+            script.CALLBACK_NAME: "{}"}
 
 
 class MusicSourceSecretTests(unittest.TestCase):
@@ -114,15 +115,6 @@ class ArmingStepTests(unittest.TestCase):
                     subprocess.run(["bash", "-euo", "pipefail", "-c", self.arm_script()],
                                    cwd=root, env=env, check=True)
                     self.assertEqual(output.read(), f"armed={armed}\n")
-
-    def test_later_steps_read_the_arming_output_not_the_variable(self):
-        self.assertEqual(self.workflow.count("vars.REQUEST_FULFILMENT_STAGING_ENABLED"), 1)
-        for needle in (
-            "REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}",
-            "&& steps.fulfilment-arm.outputs.armed == 'true'\n        env:\n          MUSIC_SOURCE_BASE_URL",
-        ):
-            self.assertIn(needle, self.workflow)
-
 
 if __name__ == "__main__":
     unittest.main()

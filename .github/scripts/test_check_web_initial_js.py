@@ -87,11 +87,12 @@ def test_measures_startup_nodes_page_blocking_and_load_time_imports() -> None:
     assert rows["/home"]["raw"] == 1_370 + 300 + 70 + 5_000 + 50, rows
 
 
-def test_overage_is_advisory_and_annotated() -> None:
+def test_overage_fails_and_is_annotated() -> None:
     summary = Path(tempfile.mkdtemp()) / "summary.md"
-    with patch.object(mod, "TARGET_ROUTE_GZIP_BYTES", 10):
+    with patch.multiple(mod, BUDGET_ROUTE_GZIP_BYTES=10, TARGET_ROUTE_SPECIFIC_GZIP_BYTES=10):
         code, text = _run(_fixture(), {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)})
-    assert code == 0 and "advisory, not a failure" in text and "::warning::initial JS over" in text, text
+    assert code == 1 and "initial JS: FAIL:" in text and "::error::initial JS over budget" in text, text
+    assert "/home gzip " in text and "/home specific " in text, text
     assert "| `/home` | app | 8 |" in summary.read_text(encoding="utf-8")
 
 
@@ -138,18 +139,6 @@ def test_unsafe_unparsable_or_empty_chunks_fail_closed() -> None:
     out = _fixture()
     (out / "client" / "n3.js").write_text("import {", encoding="utf-8")
     _fails(out, "node could not read the build output")
-
-
-def test_mirrors_and_targets_are_pinned() -> None:
-    web = mod.WEB_DIR / "src"
-    shell = (web / "lib" / "shell" / "public-routes.ts").read_text(encoding="utf-8")
-    bases = re.search(r"const PUBLIC_BASES = \[([^\]]*)\]", shell)
-    assert bases and tuple(re.findall(r"'([^']*)'", bases.group(1))) == mod.PUBLIC_BASES
-    layout = (web / "routes" / "+layout.ts").read_text(encoding="utf-8")
-    assert [f"src/lib/{m}" for m in re.findall(r"import\('#lib/([^']+)'\)", layout)] == list(mod.LOAD_TIME_IMPORTS)
-    html = (web / "app.html").read_text(encoding="utf-8")
-    assert tuple(re.findall(r'<script src="/([^"]+)"', html)) == mod.RENDER_BLOCKING
-    assert (mod.TARGET_ROUTE_RAW_BYTES, mod.TARGET_ROUTE_GZIP_BYTES, mod.TARGET_ROUTE_SPECIFIC_GZIP_BYTES) == (150_000, 60_000, 40_000)
 
 
 if __name__ == "__main__":

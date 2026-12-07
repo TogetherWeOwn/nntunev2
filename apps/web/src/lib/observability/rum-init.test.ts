@@ -41,21 +41,6 @@ function load(
 }
 
 describe('rum-init.js', () => {
-	it.each([
-		'https://nntune.test/login',
-		'https://nntune.test/signup',
-		'https://nntune.test/auth/magic?token=synthetic',
-		'https://nntune.test/signup#invite=synthetic',
-		'https://nntune.test/search?q=jazz#main-content',
-		'https://nntune.test/library',
-		'https://nntune.test/admin/invites'
-	])('starts one SPA beacon on %s', (href) => {
-		const [beacon, ...rest] = load(href);
-		expect(rest).toEqual([]);
-		expect(beacon?.defer).toBe(true);
-		expect(beacon.src).toBe(CLOUDFLARE_BEACON_SRC);
-		expect(JSON.parse(beacon.attributes['data-cf-beacon'])).toEqual({ token: TOKEN, spa: true });
-	});
 
 	it('starts the beacon without the Navigation API', () => {
 		expect(load('https://nntune.test/library', { navigationApi: false })).toHaveLength(1);

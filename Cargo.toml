@@ -6,3 +6,29 @@ members = ["crates/nntune-backup", "crates/nntune-core", "crates/nntune-config",
 # if the scaffold card unifies the workspace.
 exclude = ["workers/api", "workers/ingest", "workers/mb", "workers/repair", "workers/transcode"]
 resolver = "2"
+
+# Repo blueprint: shared package metadata and lints. Inert until a member opts in
+# with `edition.workspace = true` / `[lints] workspace = true`; no member does yet,
+# because `unwrap_used` under CI's `-D warnings` would fail existing crates.
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/TogetherWeOwn/nntunev2"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+# Lower priority so the specific lints below win over the group.
+all = { level = "warn", priority = -1 }
+# Leftover debugging and unfinished code must not reach main.
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# A panic in production code is a bug report; return an error instead.
+unwrap_used = "warn"
+# Every `#[allow]` must say why.
+allow_attributes_without_reason = "warn"
+# Output goes through the logger so it can be filtered.
+print_stdout = "warn"
+print_stderr = "warn"

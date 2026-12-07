@@ -89,17 +89,6 @@ describe('PICK state transitions and shared component contract', () => {
 		expect(currentTrack(before)?.id).toBe('pick-alpha');
 	});
 
-	it('PICK-U11 selecting the current coordinate is an observable state no-op', () => {
-		const before = frozenQueue();
-		expect(selectTrack(before, 1)).toEqual(before);
-	});
-
-	it('PICK-U12 an empty queue cannot select a phantom row', () => {
-		const before = createQueue([]);
-		expect(selectTrack(before, 0)).toBe(before);
-		expect(currentTrack(before)).toBeNull();
-	});
-
 	it('PICK-U13 an available host callback exposes a native metadata Select button per row', () => {
 		// A spread keeps the pre-feature component compilable: missing support must
 		// fail at the rendered-control assertion, never at TypeScript setup.

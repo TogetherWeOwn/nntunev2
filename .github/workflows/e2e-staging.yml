@@ -31,8 +31,7 @@ on:
         type: boolean
         required: true
       expected_sha:
-        # Promotion SHA from the push-triggered deploy run (deploy.yml passes
-        # github.sha). The build-identity spec compares GET /api/build with
+        # Promotion SHA from deploy.yml. The build-identity spec compares GET /api/build with
         # this value; a source checkout is never consulted. Optional so
         # monitoring triggers (which never call this workflow) keep working;
         # the spec fails closed when it is absent on a configured run.
@@ -106,13 +105,14 @@ concurrency:
 jobs:
   e2e:
     name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }} # Exact name used by staging admission.
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.post_deploy && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.post_deploy && 46 || 10 }}
     environment: {name: staging, deployment: false}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check staging configuration
@@ -155,7 +155,7 @@ jobs:
           PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
         run: python3 -EsB .github/scripts/staging_signup_invites.py
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.staging.outputs.configured == 'true'
         timeout-minutes: 10
         with:
@@ -232,8 +232,7 @@ jobs:
           # production): at most 2 connections per run, 8+ stay free.
           # Legs read it via e2e/helpers/provider-budget.ts (hard max 10).
           E2E_NNTP_MAX_CONNECTIONS: '2'
-          # Promotion SHA from the push-triggered deploy run (inputs.expected_sha,
-          # set by deploy.yml from github.sha) — never a source checkout. The
+          # The expected SHA comes from the deploy caller. The
           # build-identity spec fails closed when it is absent or malformed.
           EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
@@ -260,13 +259,32 @@ jobs:
           SHARED_CATALOGUE_PUBLISHED: ${{ vars.SHARED_CATALOGUE_PUBLISHED }}
         run: node scripts/enforce-journey-evidence.mjs
 
+      - name: Enforce staging cold-load CWV
+        id: cwv-gate
+        if: ${{ success() && steps.journey-gate.outcome == 'success' }}
+        # A cold-load miss is a warning annotation, never a release blocker.
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
+          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
+        run: |
+          status=0
+          timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv" || status=$?
+          if [ "$status" -ne 0 ]; then echo "::warning title=CWV cold-load::cold-load CWV check exited $status; see the route table in the job summary for the metric, value and budget"; fi
+          exit "$status"
+
       # This is a separate product predicate, not a new meaning of legacy
       # green. Empty reviewed applicability policy produces INCOMPLETE, never
       # acceptance. Only fixed labels, hashes and live identities are uploaded;
       # raw JUnit, account data and failure diagnostics stay out of this artifact.
       - name: Record candidate admission receipt
         id: receipt
-        if: ${{ !cancelled() && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
+        if: ${{ !cancelled() && github.event_name == 'push' && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
         env:
           API_DEPLOYED: ${{ inputs.api_deployed }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
@@ -422,17 +440,12 @@ jobs:
             e2e/test-results/
           retention-days: 7
 
-      - name: Report staging cold-load CWV
-        if: ${{ !cancelled() && (steps.journey.outcome == 'success' || steps.journey.outcome == 'failure') }}
-        timeout-minutes: 5
-        env:
-          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
-          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
-          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
-        run: |
-          if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
-            echo '::warning::Staging CWV collection failed or timed out.'
-          fi
+  production-public-smoke:
+    name: Production public homepage and sign-in smoke
+    if: github.event_name == 'schedule' && vars.PRODUCTION_PUBLIC_EDGE_OPEN == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: node bin/production-public-smoke.mjs

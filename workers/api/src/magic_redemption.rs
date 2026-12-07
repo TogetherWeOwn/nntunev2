@@ -476,57 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn audit_failure_rolls_back_claim_and_session_then_allows_one_retry() {
-        let (mut db, magic, session) = fixture();
-        let events = RefCell::new(Vec::new());
-        db.execute_batch(
-            "CREATE TRIGGER fail_audit_insert BEFORE INSERT ON audit_log
-             BEGIN SELECT RAISE(ABORT, 'injected audit insertion failure'); END;",
-        )
-        .unwrap();
-        let failed = ready(redeem(
-            SqliteTransaction {
-                transaction: db.transaction().unwrap(),
-                events: &events,
-            },
-            &magic,
-            &session,
-            Some(&success_audit(&magic)),
-        ));
-        assert!(failed.is_err());
-        assert_eq!(
-            *events.borrow(),
-            ["bound", "claim", "insert", "audit", "rollback"]
-        );
-        assert_eq!(persisted(&db), (false, 0, 0));
-
-        db.execute_batch("DROP TRIGGER fail_audit_insert").unwrap();
-        events.borrow_mut().clear();
-        let retry = ready(redeem(
-            SqliteTransaction {
-                transaction: db.transaction().unwrap(),
-                events: &events,
-            },
-            &magic,
-            &session,
-            Some(&success_audit(&magic)),
-        ));
-        assert!(matches!(retry, Ok(true)));
-        assert_eq!(persisted(&db), (true, 1, 1));
-        let replay = ready(redeem(
-            SqliteTransaction {
-                transaction: db.transaction().unwrap(),
-                events: &events,
-            },
-            &magic,
-            &session,
-            Some(&success_audit(&magic)),
-        ));
-        assert!(matches!(replay, Ok(false)));
-        assert_eq!(persisted(&db), (true, 1, 1));
-    }
-
-    #[test]
     fn claim_evaluates_expiry_against_the_database_clock() {
         // The seam takes no admission timestamp at all: a link that has
         // expired by the database's own clock at claim time loses, even

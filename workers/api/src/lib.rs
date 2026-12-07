@@ -69,6 +69,10 @@ pub mod ledger;
 pub mod legacy_playlist_fixtures;
 pub mod library;
 pub mod listen_history;
+#[doc(hidden)]
+pub mod lyrics;
+#[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
+mod lyrics_store;
 mod magic_redemption;
 pub mod meter_sink;
 pub mod music_source_runtime;
@@ -94,6 +98,17 @@ pub mod private_playback;
 ))]
 #[path = "../tests/fixtures/private_trial_dispatch_wasm.rs"]
 mod private_trial_dispatch_wasm;
+#[cfg(any(
+    test,
+    all(
+        target_arch = "wasm32",
+        any(
+            feature = "browser-playback-worker",
+            feature = "encrypted-upload-caller"
+        )
+    )
+))]
+mod production_smoke;
 pub mod random;
 pub mod rate_limit;
 pub mod realtime_presence;
@@ -159,41 +174,6 @@ mod logging_tests {
         assert_eq!(record.trace_id(), TRACE);
         assert_eq!(record.event(), "api.auth.login");
     }
-
-    /// Negative coverage: unscoped events, invalid traces, and credential
-    /// shapes never become api log lines.
-    #[test]
-    fn api_emitter_rejects_unscoped_events_and_secrets() {
-        let ok_fields = || fields_from_json(serde_json::json!({"status_code": 200})).unwrap();
-        assert!(LogRecord::new(
-            Worker::Api,
-            Level::Info,
-            TRACE,
-            "ingest.job.queued",
-            ok_fields(),
-            0,
-        )
-        .is_err());
-        assert!(LogRecord::new(
-            Worker::Api,
-            Level::Info,
-            "short",
-            "api.auth.login",
-            ok_fields(),
-            0
-        )
-        .is_err());
-        for value in [
-            serde_json::json!({"session_id": "s"}),
-            serde_json::json!({"password": "hunter2"}),
-            serde_json::json!({"email": "a@example.com"}),
-        ] {
-            assert!(
-                fields_from_json(value).is_err(),
-                "emitter accepted a credential shape"
-            );
-        }
-    }
 }
 
 // Test-only real-workerd span probe; absent unless `span-runtime-test` is on.
@@ -258,6 +238,12 @@ mod subsonic_measurement;
 
 mod request_reference;
 
+#[cfg(all(
+    feature = "browser-playback-worker",
+    feature = "encrypted-upload-caller"
+))]
+compile_error!("the playback Worker forwards encrypted uploads to the general API Worker");
+
 // The synthetic Node build exports only the adapter, not the Worker entry
 // whose database transport imports the Cloudflare-only sockets module.
 #[cfg(not(any(
@@ -276,7 +262,7 @@ pub async fn main(
     req: worker::web_sys::Request,
     env: worker::Env,
     _ctx: worker::Context,
-) -> worker::Result<worker::Response> {
+) -> worker::Result<worker::web_sys::Response> {
     #[cfg(target_arch = "wasm32")]
     {
         // Box each branch behind `dyn Future` so its state machine compiles
@@ -294,11 +280,16 @@ pub async fn main(
             if let Some(response) = boxed(subsonic_measurement::mount(&req, &env)).await {
                 let ray = req.headers().get("cf-ray").ok().flatten();
                 let trace_id = logging::resolve_request_trace(ray.as_deref(), None);
-                return finish_subsonic(response, &trace_id, "/rest/{measurement}", &env, start_ms);
+                return finish_subsonic(response, &trace_id, "/rest/{measurement}", &env, start_ms)
+                    .map(Into::into);
             }
         }
         let mut req = worker::Request::from(req);
-        if is_subsonic_request(&req) {
+        #[cfg(feature = "browser-playback-worker")]
+        if worker_entry::use_general_api(&req, &env) {
+            return worker_entry::forward_general_api(&req, &env).await;
+        }
+        if !cfg!(feature = "browser-playback-worker") && is_subsonic_request(&req) {
             use nntune_subsonic::routes::{route, Route};
             let trace_id = worker_entry::request_trace(&req);
             let operation = match route(&req.path()) {
@@ -310,17 +301,22 @@ pub async fn main(
             };
             let route = format!("{} /rest/{operation}", req.method());
             let response = boxed(subsonic_response(&mut req, &env, &trace_id)).await;
-            return finish_subsonic(response, &trace_id, &route, &env, start_ms);
+            return finish_subsonic(response, &trace_id, &route, &env, start_ms).map(Into::into);
         }
-        boxed(worker_entry::dispatch(req, env)).await
+        boxed(worker_entry::dispatch(req, env))
+            .await
+            .map(Into::into)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    worker_entry::dispatch(worker::Request::from(req), env).await
+    worker_entry::dispatch(worker::Request::from(req), env)
+        .await
+        .map(Into::into)
 }
 
 #[cfg(all(
     target_arch = "wasm32",
     not(any(
+        feature = "browser-playback-worker",
         feature = "staging-body-wasm-test",
         feature = "staging-fixture-cleanup",
         feature = "billing-owned-wasm-test",

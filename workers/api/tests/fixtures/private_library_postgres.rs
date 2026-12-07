@@ -81,6 +81,60 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     let owner = session(ISSUER).await;
     let unrelated = session(OTHER_MEMBER).await;
     let outsider = session("catalogue-other").await;
+    let playback_preflight = async |req: &Request, correct_binding: bool| {
+        let (claims, _) = ctx.authenticate(req, false).await.unwrap();
+        let binding = session_binding(&claims);
+        browser_play_binding(&ctx, &claims, correct_binding.then_some(binding.as_str())).await
+    };
+    for (user, access) in [
+        (RECIPIENT, BrowserPlayAccess::Allowed),
+        (ISSUER, BrowserPlayAccess::Allowed),
+        ("catalogue-other", BrowserPlayAccess::Denied),
+    ] {
+        assert_eq!(store.browser_play_access(user, policy).await, Some(access));
+    }
+    assert!(playback_preflight(&request, true).await.is_ok());
+    assert_eq!(
+        playback_preflight(&outsider, true)
+            .await
+            .unwrap_err()
+            .status,
+        403
+    );
+    assert_eq!(
+        playback_preflight(&outsider, false)
+            .await
+            .unwrap_err()
+            .status,
+        412
+    );
+    writer
+        .execute(
+            "UPDATE users SET deleting_at = now() WHERE id = $1",
+            &[&RECIPIENT],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.browser_play_access(RECIPIENT, policy).await,
+        Some(BrowserPlayAccess::Deleting)
+    );
+    for correct_binding in [true, false] {
+        assert_eq!(
+            playback_preflight(&request, correct_binding)
+                .await
+                .unwrap_err()
+                .status,
+            409
+        );
+    }
+    writer
+        .execute(
+            "UPDATE users SET deleting_at = NULL WHERE id = $1",
+            &[&RECIPIENT],
+        )
+        .await
+        .unwrap();
     for path in ["/api/library", "/v1/library"] {
         let for_path = |req: &Request| Request {
             path: path.into(),
@@ -142,7 +196,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     ] {
         assert!(!stage_admission(&tx, config, attempt).await.unwrap());
     }
-    assert!(page(&tx, RECIPIENT, policy, None)
+    assert!(page(&tx, RECIPIENT, policy, None, None)
         .await
         .unwrap()
         .is_some_and(|entries| entries.is_empty()));
@@ -399,8 +453,15 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .await
         .unwrap();
     assert_eq!(handle(&ctx, &request).await.status, 403);
+    assert_eq!(
+        store.browser_play_access(RECIPIENT, policy).await,
+        Some(BrowserPlayAccess::Denied)
+    );
     assert!(art_releases(&writer, RECIPIENT, policy).await.unwrap().is_empty());
-    assert!(page(&writer, RECIPIENT, policy, None).await.unwrap().is_none());
+    assert!(page(&writer, RECIPIENT, policy, None, None)
+        .await
+        .unwrap()
+        .is_none());
     playlist_membership::assert_denied(
         private_playlists::route(
             &ctx,

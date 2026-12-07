@@ -19,16 +19,16 @@ function runtimePackage(
 /** Direct web build/test tools: classified, but not claimed as shipped runtime packages. */
 export const WEB_TOOL_PACKAGES = [
 	'@axe-core/playwright', '@playwright/test', '@sveltejs/vite-plugin-svelte',
-	'svelte-check', 'terser', 'typescript', 'vite', 'vitest', 'wrangler'
+	'@typescript/native', 'svelte-check', 'terser', 'typescript', 'vite', 'vitest', 'wrangler'
 ] as const;
 
 /** First-party, JSON-serializable inventory; see docs/attributions.md for scope and upkeep. */
 export const attributionInventory: AttributionInventory = {
 	schemaVersion: 1,
 	entries: [
-		runtimePackage('svelte', '^5.58.0', '5.58.0',
+		runtimePackage('svelte', '5.58.0', '5.58.0',
 			'https://github.com/sveltejs/svelte', 'https://github.com/sveltejs/svelte/blob/main/LICENSE.md'),
-		runtimePackage('@sveltejs/kit', '^3.4.0', '3.4.0',
+		runtimePackage('@sveltejs/kit', '^3.4.1', '3.4.1',
 			'https://github.com/sveltejs/kit', 'https://github.com/sveltejs/kit/blob/main/LICENSE'),
 		runtimePackage('@sveltejs/adapter-cloudflare', '^8.0.2', '8.0.2',
 			'https://github.com/sveltejs/kit/tree/main/packages/adapter-cloudflare',
@@ -55,7 +55,7 @@ export const attributionInventory: AttributionInventory = {
 			licenseUrl: 'https://musicbrainz.org/doc/About/Data_License',
 			notice: 'MusicBrainz core catalogue data is planned, not yet consumed by product reads; the replacement mirror has not completed import or activated reads.',
 			obligations: 'Inactive. CC0 does not require attribution. Core data only, including URL relationships; supplementary tags, genres, ratings, annotations and hourly Live Data Feed packets are not covered by this entry and must not enter the paid product mirror. Recheck the consumed dataset and mirror activation before activation; serve product reads from the mirror.',
-			evidence: ['workers/mb/src/lib.rs', 'docs/adr/0007-mb-mirror.md', 'AGENTS.md']
+			evidence: ['workers/mb/src/lib.rs', 'docs/adr/0007-mb-mirror.md', 'docs/guardrails.md']
 		},
 		{
 			id: 'cover-art', name: 'Referenced cover art', kind: 'artwork', status: 'planned', license: 'third-party-rights',
@@ -63,21 +63,14 @@ export const attributionInventory: AttributionInventory = {
 			licenseUrl: 'https://musicbrainz.org/doc/Cover_Art_Archive',
 			notice: 'Cover art has separate third-party rights; catalogue availability is not a redistribution licence. Not yet consumed; the catalogue mirror has not activated reads.',
 			obligations: 'Inactive. Rights-flagged references only in this inventory, not a licence grant. No new caching, copying or redistribution is authorized; review rights and any new cache separately.',
-			evidence: ['workers/mb/src/lib.rs', 'apps/web/src/lib/player/artwork.ts', 'AGENTS.md']
+			evidence: ['workers/mb/src/lib.rs', 'apps/web/src/lib/player/artwork.ts', 'docs/guardrails.md']
 		},
 		{
 			id: 'listenbrainz', name: 'ListenBrainz dumps', kind: 'data', status: 'planned', license: 'CC0-1.0',
 			sourceUrl: 'https://listenbrainz.org/data/', licenseUrl: 'https://listenbrainz.org/data/',
 			notice: 'ListenBrainz dumps are planned, not integrated or consumed by this feature.',
 			obligations: 'Inactive. Recheck the integrated dataset and its CC0 terms before activation; this entry does not authorize integration.',
-			evidence: ['AGENTS.md', 'docs/attributions.md']
-		},
-		{
-			id: 'lrclib', name: 'LRCLIB', kind: 'data', status: 'planned', license: 'not-assessed',
-			sourceUrl: 'https://lrclib.net/', licenseUrl: 'https://lrclib.net/docs',
-			notice: 'LRCLIB is planned, not integrated. No lyrics licence is asserted.',
-			obligations: 'Inactive. Service documentation is a provenance pointer, not a content licence. Assess lyrics rights and applicable terms before any integration; a server software licence does not clear lyrics rights.',
-			evidence: ['docs/attributions.md']
+			evidence: ['docs/guardrails.md', 'docs/attributions.md']
 		}
 	]
 };

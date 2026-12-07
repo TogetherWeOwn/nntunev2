@@ -185,7 +185,7 @@ handler tests in `src/handlers.rs`, and the offline deployment workflow tests in
 `e2e/tests/api-deploy-outcome.spec.ts`. CI runs these on GitHub Actions; no local
 full-suite transcript substitutes for exact-head Actions evidence.
 
-This follows [AGENTS.md Clean-room, YouTube and MetaBrainz guardrails](../../AGENTS.md#clean-room-youtube-and-metabrainz-guardrails):
+This follows [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md):
 CC0 core only, no NC enrichment, no new art caching, and no YouTube playback or
 clean-room UI changes. The M1 contract remains additive and unchanged.
 
@@ -648,8 +648,14 @@ python3 scripts/check-subsonic-fixtures.py
 ```
 
 These commands mirror the `api` job and the “Validate golden fixtures and
-exercise synthetic DNS” step of `nzb-guard`. `fmt` resolves no dependencies.
+exercise synthetic DNS” step of `public-text`. `fmt` resolves no dependencies.
 `cargo test -p nntune-subsonic` also runs under `rust-test --workspace`.
 [CI workflow](../../.github/workflows/ci.yml)
 
 Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
+
+## Track lyrics
+
+`GET /v1/tracks/{track_id}/lyrics` accepts a private publication UUID or a
+catalogue recording MBID. Use a session or an `ntk_` bearer with `library:read`.
+[OpenAPI contract](openapi.yaml) · [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)

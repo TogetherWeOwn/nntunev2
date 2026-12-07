@@ -33,3 +33,7 @@ tokio = { version = "1", features = ["full"] }
 [lib]
 name = "nntune_core"
 path = "src/lib.rs"
+
+[[example]]
+name = "seal_subsonic_test_site"
+path = "tests/fixtures/seal_subsonic_test_site.rs"

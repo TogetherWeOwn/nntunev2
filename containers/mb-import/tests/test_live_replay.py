@@ -12,6 +12,7 @@ from unittest.mock import patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent))
 import live_replay as replay
+import staging_replay_deploy as deploy
 from live_source import BASELINE, connect
 from refresh import RefreshError, TABLES
 from test_live_source import seed_fixture
@@ -156,7 +157,7 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
             self.backfill()
 
-    def postgres_mirror(self, legacy=False):
+    def postgres_mirror(self, legacy=False, compact=False):
         """Load the expected ETL output; legacy drops the rows of link types added since the first import."""
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
@@ -164,7 +165,10 @@ class ReplayTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, admin, clear=True))
         self.assertEqual(sql("SELECT current_database(), current_user, pg_is_in_recovery()"),
                          "nntune_mb_import_ci|postgres|f")
-        dbname = f"mb_live_fixture_{os.getpid()}"
+        if compact:
+            sql('CREATE ROLE "compact-reader" LOGIN; CREATE ROLE compact_replay LOGIN;')
+            self.addCleanup(sql, 'DROP ROLE "compact-reader", compact_replay;', env=admin)
+        dbname = "nntune_mb_prune_rehearsal" if compact else f"mb_live_fixture_{os.getpid()}"
         sql(f"CREATE DATABASE {dbname}")
         self.addCleanup(sql, f"DROP DATABASE {dbname}", env=admin)
         os.environ["PGDATABASE"] = dbname
@@ -180,6 +184,13 @@ class ReplayTest(unittest.TestCase):
             sql(f"COPY mb_{table} ({names.replace(' ', ',')},updated_at) FROM STDIN;\n{contents}\\.\n")
         (sequence, digest), timestamp, _ = self.base
         sql(f"INSERT INTO {replay.STATE} VALUES (true,{sequence},31,'{timestamp.isoformat()}','{digest}')")
+        if compact:
+            for migration in ("0070_mb_recording_credits.sql", "0071_mb_url_link_indexes.sql"):
+                sql((TESTS.parents[2] / "migrations" / migration).read_text())
+            sql("CREATE EXTENSION roaringbitmap WITH SCHEMA public;")
+            connection = os.environ.copy()
+            for name in ("prune-mirror.sql", "compact-delta.sql"):
+                deploy.compact_sql(connection, (TESTS.parent / name).read_bytes(), f"{sequence}|31|{digest}", "a" * 64)
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_link_backfill_lets_replay_remove_backfilled_links(self):
@@ -225,6 +236,61 @@ class ReplayTest(unittest.TestCase):
         self.assertFalse(replay.stage_packet(self.db, self.packet, self.work))
         self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
         self.assertEqual(sql(f"SELECT xmin,sequence FROM {replay.STATE}"), witness)
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_compact_rollback_retry_and_replay_noop(self):
+        self.postgres_mirror(compact=True)
+        admin = os.environ.copy()
+        role_tables = ", ".join(f"public.mb_{name}" for name in TABLES)
+        sql(f'GRANT SELECT ON {role_tables} TO "compact-reader";')
+        self.assertTrue(deploy.compact_artifact(admin, "a" * 64))
+        deploy.activate_compact(admin, "compact_replay")
+        self.assertEqual(sql("""SELECT has_schema_privilege('compact-reader','mb_pruned','USAGE'),
+            has_table_privilege('compact-reader','mb_pruned.mb_track_pages','SELECT'),
+            has_table_privilege('compact-reader','mb_pruned.delta_track','INSERT'),
+            has_table_privilege('compact-reader','mb_pruned.mb_cc0_refresh_state','SELECT')"""), "t|t|f|f")
+        deploy.undo_compact(admin)
+        self.assertEqual(sql("""SELECT to_regclass('mb_pruned.mb_cutover_active') IS NULL,
+            has_schema_privilege('compact-reader','mb_pruned','USAGE')"""), "t|f")
+        deploy.activate_compact(admin, "compact_replay")
+        compact_state = replay.COMPACT_STATE
+        sql(f"""CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
+            CREATE TRIGGER reject_refresh BEFORE UPDATE ON {compact_state}
+                FOR EACH ROW EXECUTE FUNCTION refuse_checkpoint();""")
+        release = "55555555-5555-4555-8555-555555555555"
+        recording = "88888888-8888-4888-8888-888888888888"
+        change_packet = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest,
+                               (*self.packet.changes,
+                                change("recording", "u", {"id": "50"}, {"name": "New title"})))
+        self.assertTrue(replay.stage_packet(self.db, change_packet, self.work, compact=True))
+        with self.assertRaisesRegex(RefreshError, "outbox_mirror_layout_changed"):
+            replay.publish(self.db, self.work)
+        with patch.dict(os.environ, {"PGUSER": "compact_replay"}):
+            with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+                replay.publish(self.db, self.work, compact=True)
+        self.assertEqual(replay.mirror_state(compact=True), self.base[0])
+        self.assertEqual(sql("SELECT count(*) FROM mb_pruned.delta_recording"), "0")
+        self.assertEqual(sql("SELECT count(*) FROM mb_pruned.delta_track"), "0")
+
+        sql(f"DROP TRIGGER reject_refresh ON {compact_state}")
+        with patch.dict(os.environ, {"PGUSER": "compact_replay"}):
+            self.assertEqual(replay.publish(self.db, self.work, compact=True)[0], change_packet.sequence)
+        self.assertEqual(sql(f"SELECT title FROM mb_pruned.mb_recording_lookup(ARRAY['{recording}'::uuid])"),
+                         "New title")
+        self.assertEqual(sql("SELECT count(*) FROM mb_pruned.mb_recording_search('A recording',25,0)"
+                             f" WHERE mbid='{recording}'"), "0")
+        self.assertEqual(sql("SELECT label FROM mb_pruned.mb_recording_search('New title',1,0)"), "New title")
+        self.assertEqual(sql(f"SELECT string_agg(medium_no::text, ',' ORDER BY medium_no)"
+                             f" FROM mb_pruned.mb_tracks_for_release('{release}')"), "3,3")
+        witness = sql(f"SELECT xmin,sequence FROM {compact_state}")
+        self.assertFalse(replay.stage_packet(self.db, change_packet, self.work, compact=True))
+        self.assertEqual(replay.publish(self.db, self.work, compact=True)[0], change_packet.sequence)
+        self.assertEqual(sql(f"SELECT xmin,sequence FROM {compact_state}"), witness)
+        deploy.retire_row_layout(admin)
+        self.assertEqual(sql("SELECT to_regclass('public.mb_track') IS NULL"), "t")
+        self.assertEqual(sql("SELECT label FROM mb_pruned.mb_recording_search('New title',1,0)",
+                             env={**admin, "PGUSER": "compact-reader"}), "New title")
 
 
 if __name__ == "__main__":

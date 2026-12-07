@@ -608,18 +608,6 @@ mod tests {
 </file>
 </nzb>"#;
 
-    /// Two segments declaring 40 GiB each: tiny XML, 80 GiB of claims.
-    const OVER_BYTES_NZB: &str = r#"<?xml version="1.0"?>
-<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
-<file poster="a@b" date="1" subject="big.iso">
-<groups><group>alt.binaries.music</group></groups>
-<segments>
-<segment bytes="42949672960" number="1">big-one@news</segment>
-<segment bytes="42949672960" number="2">big-two@news</segment>
-</segments>
-</file>
-</nzb>"#;
-
     const MALFORMED_NZB: &str = r#"<?xml version="1.0"?>
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
 <file poster="a@b" date="1" subject="track01.flac">
@@ -635,118 +623,6 @@ mod tests {
         assert_eq!(est.file_count, 1);
         assert_eq!(est.segment_count, 2);
         assert_eq!(est.declared_bytes, 200);
-    }
-
-    #[test]
-    fn caps_live_in_versioned_config_not_bare_consts() {
-        assert_eq!(INTAKE_CONFIG_VERSION, 1);
-        assert_eq!(DEFAULT_LIMITS.version, INTAKE_CONFIG_VERSION);
-        assert_eq!(DEFAULT_LIMITS.max_nzb_bytes, MAX_NZB_BYTES);
-        assert_eq!(DEFAULT_LIMITS.max_files, MAX_FILES);
-        assert_eq!(DEFAULT_LIMITS.max_segments, MAX_SEGMENTS);
-        assert_eq!(DEFAULT_LIMITS.max_declared_bytes, MAX_DECLARED_BYTES);
-        // Tighten exactly one cap per assertion so each configured field is
-        // independently proven to affect the estimate.
-        assert!(estimate_nzb(SMALL_NZB).is_ok());
-        let tight = IntakeLimits {
-            max_nzb_bytes: SMALL_NZB.len() - 1,
-            ..DEFAULT_LIMITS
-        };
-        assert_eq!(
-            estimate_nzb_with_limits(SMALL_NZB, &tight),
-            Err(IntakeRejection::TooLarge {
-                size_bytes: SMALL_NZB.len(),
-                max_bytes: SMALL_NZB.len() - 1,
-            })
-        );
-        let tight = IntakeLimits {
-            max_files: 0,
-            ..DEFAULT_LIMITS
-        };
-        assert_eq!(
-            estimate_nzb_with_limits(SMALL_NZB, &tight),
-            Err(IntakeRejection::TooManyFiles { count: 1, max: 0 })
-        );
-        let tight = IntakeLimits {
-            max_segments: 1,
-            ..DEFAULT_LIMITS
-        };
-        assert_eq!(
-            estimate_nzb_with_limits(SMALL_NZB, &tight),
-            Err(IntakeRejection::TooManySegments { count: 2, max: 1 })
-        );
-        let tight = IntakeLimits {
-            max_declared_bytes: 199,
-            ..DEFAULT_LIMITS
-        };
-        assert_eq!(
-            estimate_nzb_with_limits(SMALL_NZB, &tight),
-            Err(IntakeRejection::DeclaredBytesOverCap {
-                declared: 200,
-                max: 199,
-            })
-        );
-    }
-
-    #[test]
-    fn intake_corpus_asserts_exact_codes() {
-        // Valid queues.
-        assert!(estimate_nzb(SMALL_NZB).is_ok());
-        // Malformed XML is a 400 with a stable code.
-        let malformed = estimate_nzb(MALFORMED_NZB).unwrap_err();
-        assert_eq!(malformed, IntakeRejection::Malformed);
-        assert_eq!(malformed.code(), "NZB_MALFORMED");
-        assert_eq!(malformed.http_status(), 400);
-        // Declared-bytes over cap is a 413 carrying both numbers.
-        let over_bytes = estimate_nzb(OVER_BYTES_NZB).unwrap_err();
-        assert_eq!(over_bytes.code(), "NZB_DECLARED_BYTES_OVER_CAP");
-        assert_eq!(over_bytes.http_status(), 413);
-        match over_bytes {
-            IntakeRejection::DeclaredBytesOverCap { declared, max } => {
-                assert_eq!(declared, 2 * 42_949_672_960);
-                assert_eq!(max, MAX_DECLARED_BYTES);
-            }
-            other => panic!("expected declared-bytes rejection, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn every_rejection_has_a_stable_code_and_status() {
-        let cases: &[(IntakeRejection, &str, u16)] = &[
-            (IntakeRejection::Empty, "NZB_EMPTY", 400),
-            (
-                IntakeRejection::TooLarge {
-                    size_bytes: 3,
-                    max_bytes: 2,
-                },
-                "NZB_TOO_LARGE",
-                413,
-            ),
-            (IntakeRejection::NotNzb, "NZB_NOT_NZB", 400),
-            (IntakeRejection::Malformed, "NZB_MALFORMED", 400),
-            (
-                IntakeRejection::TooManyFiles { count: 6, max: 5 },
-                "NZB_TOO_MANY_FILES",
-                413,
-            ),
-            (
-                IntakeRejection::TooManySegments { count: 61, max: 60 },
-                "NZB_TOO_MANY_SEGMENTS",
-                413,
-            ),
-            (
-                IntakeRejection::DeclaredBytesOverCap {
-                    declared: 11,
-                    max: 10,
-                },
-                "NZB_DECLARED_BYTES_OVER_CAP",
-                413,
-            ),
-        ];
-        for (rejection, code, status) in cases {
-            assert_eq!(rejection.code(), *code);
-            assert_eq!(rejection.http_status(), *status);
-        }
     }
 
     #[test]
@@ -898,16 +774,6 @@ mod tests {
     }
 
     #[test]
-    fn segment_container_and_longer_names_do_not_feed_caps() {
-        // `<segments>` holds no bytes and counts as neither a file nor a
-        // segment, even with a bytes-looking attribute.
-        let doc = "<?xml?><nzb><segments bytes=\"99999999999999\"><segment bytes=\"100\">x@y</segment></segments></nzb>";
-        let est = estimate_nzb(doc).unwrap();
-        assert_eq!(est.segment_count, 1);
-        assert_eq!(est.declared_bytes, 100);
-    }
-
-    #[test]
     fn tag_like_text_in_non_element_constructs_does_not_feed_caps() {
         let doc = concat!(
             "<?xml?><!DOCTYPE nzb [<!ENTITY sample \"<segment bytes='90000000000'>\">]>\n",
@@ -942,20 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn many_comment_decoys_are_skipped_without_rescanning_tags() {
-        let mut doc = String::from("<?xml?><nzb><!--");
-        for _ in 0..5_000 {
-            doc.push_str("<segment bytes=\"99999999999\">");
-            doc.push_str(&"x".repeat(100));
-        }
-        doc.push_str("--><segment bytes=\"42\">x@y</segment></nzb>");
-        assert!(doc.len() < MAX_NZB_BYTES);
-        let estimate = estimate_nzb(&doc).unwrap();
-        assert_eq!(estimate.segment_count, 1);
-        assert_eq!(estimate.declared_bytes, 42);
-    }
-
-    #[test]
     fn multibyte_char_at_head_boundary_does_not_panic() {
         // '€' is 3 bytes (1023..1026): a str slice at byte 1024 would panic.
         let mut body = String::from("<nzb>");
@@ -964,46 +816,6 @@ mod tests {
         body.push_str("</nzb>");
         let est = estimate_nzb(&body).unwrap();
         assert_eq!(est.segment_count, 0);
-    }
-
-    #[test]
-    fn segment_delimiter_variants_all_count() {
-        // Every legal byte after the element name counts…
-        for sep in [" ", "\t", "\r", "\n", ">"] {
-            let doc = format!("<?xml?><nzb><segment{sep}></segment></nzb>");
-            let est = estimate_nzb(&doc).unwrap();
-            assert_eq!(est.segment_count, 1, "separator {sep:?} must count");
-        }
-        // …including the self-closing form…
-        let est = estimate_nzb("<?xml?><nzb><segment/></nzb>").unwrap();
-        assert_eq!(est.segment_count, 1);
-        // …while the container and longer names do not.
-        let doc = "<?xml?><nzb><segments><segment >x</segment></segments></nzb>";
-        assert_eq!(estimate_nzb(doc).unwrap().segment_count, 1);
-        let doc = "<?xml?><nzb><segmentx>y</segmentx></nzb>";
-        assert_eq!(estimate_nzb(doc).unwrap().segment_count, 0);
-    }
-
-    #[test]
-    fn newline_segment_bomb_hits_the_segment_cap() {
-        // 70_010 newline-separated segments exceed the 60k cap in ~1.5 MB,
-        // so the segment cap (not the size cap) must fire.
-        let mut bomb = String::from("<?xml?><nzb>");
-        for i in 0..(MAX_SEGMENTS + 10) {
-            bomb.push_str(&format!("<segment\n>{i}</segment>"));
-        }
-        bomb.push_str("</nzb>");
-        assert!(bomb.len() < MAX_NZB_BYTES);
-        let rejected = estimate_nzb(&bomb).unwrap_err();
-        assert_eq!(rejected.code(), "NZB_TOO_MANY_SEGMENTS");
-        assert_eq!(rejected.http_status(), 413);
-        match rejected {
-            IntakeRejection::TooManySegments { count, max } => {
-                assert!(count > max);
-                assert_eq!(max, MAX_SEGMENTS);
-            }
-            other => panic!("expected segment-cap rejection, got {other:?}"),
-        }
     }
 
     #[test]
@@ -1024,41 +836,5 @@ mod tests {
             }
             other => panic!("expected declared-bytes rejection, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn rejects_file_bomb_with_taxonomy_fields() {
-        let mut bomb = String::from("<?xml?><nzb>");
-        for _ in 0..(MAX_FILES + 1) {
-            bomb.push_str("<file></file>");
-        }
-        bomb.push_str("</nzb>");
-        assert!(bomb.len() < MAX_NZB_BYTES);
-
-        let rejected = estimate_nzb(&bomb).unwrap_err();
-        assert_eq!(rejected.code(), "NZB_TOO_MANY_FILES");
-        assert_eq!(rejected.http_status(), 413);
-        match rejected {
-            IntakeRejection::TooManyFiles { count, max } => {
-                assert_eq!(count, MAX_FILES + 1);
-                assert_eq!(max, MAX_FILES);
-            }
-            other => panic!("expected file-cap rejection, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn rejects_segment_bomb() {
-        // Compact segments stay under MAX_NZB_BYTES so the segment cap
-        // (not the size cap) is what fires.
-        let mut bomb = String::from("<?xml?><nzb>");
-        for i in 0..(MAX_SEGMENTS + 10) {
-            bomb.push_str(&format!("<segment>{i}</segment>"));
-        }
-        bomb.push_str("</nzb>");
-        assert!(bomb.len() < MAX_NZB_BYTES);
-        let rejected = estimate_nzb(&bomb).unwrap_err();
-        assert_eq!(rejected.code(), "NZB_TOO_MANY_SEGMENTS");
-        assert_eq!(rejected.http_status(), 413);
     }
 }

@@ -88,16 +88,35 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     start: impl FnOnce(ResponseRange) -> Result<Option<W>, ApiError>,
     report: impl FnOnce(DeliveredInterval),
 ) -> Result<(), ApiError> {
-    let unavailable = ApiError::upstream_unavailable;
     let now_unix = now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ApiError::unauthorized())?;
-    let (grant, digest) = grant::verify_private(
+    let verified = grant::verify_private(
         request.token.as_deref().unwrap_or(""),
         secret,
         now_unix.as_secs(),
     )
     .map_err(|_| ApiError::unauthorized())?;
+    serve_verified(request, verified, source, now, start, report).await
+}
+
+/// The Worker verifies the bearer before setting up request cancellation.
+/// Check the clock again when the pump starts without redoing the signature.
+async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
+    request: &PlayRouteRequest,
+    (grant, digest): (Grant, String),
+    source: Option<&S>,
+    now: impl Fn() -> SystemTime,
+    start: impl FnOnce(ResponseRange) -> Result<Option<W>, ApiError>,
+    report: impl FnOnce(DeliveredInterval),
+) -> Result<(), ApiError> {
+    let unavailable = ApiError::upstream_unavailable;
+    let cutoff = UNIX_EPOCH
+        .checked_add(Duration::from_secs(grant.exp_unix))
+        .ok_or_else(ApiError::unauthorized)?;
+    if now() >= cutoff {
+        return Err(ApiError::unauthorized());
+    }
     if grant.track_id != request.track_id {
         return Err(ApiError::forbidden());
     }
@@ -123,9 +142,6 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         mut pins,
         media,
     } = resolved;
-    let cutoff = UNIX_EPOCH
-        .checked_add(Duration::from_secs(grant.exp_unix))
-        .ok_or_else(ApiError::unauthorized)?;
     pins.usable_until = pins.usable_until.min(cutoff);
     let until = pins.usable_until;
     let len = pins.plaintext_len;
@@ -241,10 +257,20 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     });
     let mut writer: Option<W> = None;
     let mut delivery = Delivery::new(size, |served| {
+        // The signed URL can name a recording MBID. Settlement uses the
+        // verified publication reference, which also keys the privacy mark.
+        let id = format!("{:032x}", u128::from_be_bytes(reference));
         report(DeliveredInterval {
             user_id: grant.user_id.clone(),
             play_id: grant.play_id.clone().expect("v4 has a play id"),
-            track_id: grant.track_id.clone(),
+            track_id: format!(
+                "{}-{}-{}-{}-{}",
+                &id[..8],
+                &id[8..12],
+                &id[12..16],
+                &id[16..20],
+                &id[20..]
+            ),
             start: offset,
             end: offset + served,
             file_bytes: Some(len),

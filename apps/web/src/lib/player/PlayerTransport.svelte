@@ -1,8 +1,9 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import type { PlaybackStatus } from './mediaController.js';
 
-	let { playbackStatus, playCurrent, pauseCurrent, retryCurrent, compact = false, large = false, previous, next, hasNext }: {
+	let { playbackStatus, playCurrent, pauseCurrent, retryCurrent, compact = false, large = false, previous, next, hasNext, before, after }: {
 		playbackStatus: PlaybackStatus;
 		playCurrent: () => Promise<void>;
 		pauseCurrent: () => void;
@@ -12,12 +13,15 @@
 		previous: () => void;
 		next: () => void;
 		hasNext: boolean;
+		before?: Snippet;
+		after?: Snippet;
 	} = $props();
 	const canPause = $derived(playbackStatus === 'playing' || playbackStatus === 'starting');
 	const playLabel = $derived(playbackStatus === 'error' || playbackStatus === 'retrying' ? 'Retry playback' : canPause ? 'Pause' : 'Play');
 </script>
 
 <div class="nt-player-transport" class:compact class:large role="group" aria-label="Playback controls">
+	{@render before?.()}
 	{#if compact}
 		<button class="nt-player-icon" type="button" aria-label="Previous track" title="Previous track"
 			onclick={previous}><Icon name="skip-back" size={18} /></button>
@@ -40,6 +44,7 @@
 			disabled={!hasNext}
 			onclick={next}><Icon name="skip-forward" size={18} /></button>
 	{/if}
+	{@render after?.()}
 </div>
 
 <style>
@@ -64,6 +69,14 @@
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
 	}
-	.large .play-pause { --nt-player-icon-size: 3.25rem; }
-	@media (max-width: 799px) { .compact:not(.large) { gap: 0; } }
+	.large { gap: 1rem; --nt-player-icon-size: 2.65rem; }
+	.large .play-pause { --nt-player-icon-size: 3.55rem; }
+	@media (max-width: 799px) {
+		.compact:not(.large) { gap: 0; --nt-player-icon-size: 2.1rem; }
+		.compact:not(.large) .play-pause { --nt-player-icon-size: 2.14rem; }
+	}
+	@media (width <= 40rem) {
+		.large { gap: .65rem; }
+		.large .play-pause { --nt-player-icon-size: 3rem; }
+	}
 </style>
