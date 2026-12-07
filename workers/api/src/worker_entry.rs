@@ -7324,6 +7324,29 @@ impl Store for PgStore {
         .await
     }
 
+    async fn catalogue_search(
+        &self,
+        query: &crate::catalogue_search::SearchQuery,
+    ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_search::search_mirror(&tx, query)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_search");
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn service_catalogue_tracks(
         &self,
         user_id: &str,
@@ -10498,6 +10521,7 @@ pub(crate) fn route_path(
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
         (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
+        (Method::Get, "/v1/search") => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }

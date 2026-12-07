@@ -76,7 +76,7 @@ pub(super) async fn exercise(
         open(writer, bot, BOT_KEY, track, "guild-1", true).await,
         ServiceOpen::Renewal
     ));
-    let catalogue = async |db: &Client, user, key, recording, cursor, limit| {
+    let catalogue = async |db: &Client, user, key, recordings, cursor, limit| {
         service_tracks(
             db,
             user,
@@ -84,7 +84,7 @@ pub(super) async fn exercise(
             service.policy.unwrap(),
             scope,
             ServiceTrackQuery {
-                recording,
+                recordings,
                 cursor,
                 limit,
             },
@@ -97,7 +97,7 @@ pub(super) async fn exercise(
     assert_eq!(page[0].0, track);
     assert_eq!(page[0].1.recording_mbid, recording);
     assert_eq!(
-        catalogue(writer, bot, BOT_KEY, Some(recording), None, Some(1)).await,
+        catalogue(writer, bot, BOT_KEY, Some(&[recording]), None, Some(1)).await,
         page
     );
     let cursor = crate::catalogue::TrackCursor::after(&page[0].1).unwrap();

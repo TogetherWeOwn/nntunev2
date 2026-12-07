@@ -186,7 +186,7 @@ pub(crate) async fn service_key_access(
 }
 
 pub struct ServiceTrackQuery<'a> {
-    pub recording: Option<&'a str>,
+    pub recordings: Option<&'a [&'a str]>,
     pub cursor: Option<&'a TrackCursor>,
     pub limit: Option<usize>,
 }
@@ -230,7 +230,7 @@ pub(crate) async fn service_tracks(
                 (&None::<&str>, Type::TEXT),
                 (&credential, Type::TEXT),
                 (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
-                (&query.recording, Type::TEXT),
+                (&query.recordings, Type::TEXT_ARRAY),
                 (&query.cursor.map(|c| c.release_mbid.as_str()), Type::TEXT),
                 (&query.cursor.map(|c| c.medium_no), Type::INT2),
                 (&query.cursor.map(|c| c.track_no), Type::INT2),

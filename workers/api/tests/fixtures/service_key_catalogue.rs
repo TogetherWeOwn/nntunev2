@@ -31,8 +31,8 @@ impl ServiceCatalogueFixture {
             .iter()
             .filter(|row| {
                 query
-                    .recording
-                    .is_none_or(|mbid| row.recording_mbid == mbid)
+                    .recordings
+                    .is_none_or(|mbids| mbids.contains(&row.recording_mbid.as_str()))
             })
             .cloned()
             .collect();
