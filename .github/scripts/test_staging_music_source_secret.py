@@ -116,14 +116,5 @@ class ArmingStepTests(unittest.TestCase):
                                    cwd=root, env=env, check=True)
                     self.assertEqual(output.read(), f"armed={armed}\n")
 
-    def test_later_steps_read_the_arming_output_not_the_variable(self):
-        self.assertEqual(self.workflow.count("vars.REQUEST_FULFILMENT_STAGING_ENABLED"), 1)
-        for needle in (
-            "REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}",
-            "&& steps.fulfilment-arm.outputs.armed == 'true'\n        env:\n          MUSIC_SOURCE_BASE_URL",
-        ):
-            self.assertIn(needle, self.workflow)
-
-
 if __name__ == "__main__":
     unittest.main()

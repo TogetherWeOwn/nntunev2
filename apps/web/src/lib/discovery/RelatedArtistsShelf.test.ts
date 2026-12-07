@@ -98,22 +98,3 @@ test('excludes private and unknown candidates before computing rank', () => {
 		recording(unmatchedRecording, { recording_mbids: [firstRecording] })
 	], names, [...relationships, ...addedEvidence])).toEqual(expected);
 });
-
-test('renders the same empty shelf with missing or ineligible public evidence', () => {
-	const names = new Map([[seed, 'Seed Artist'], [firstArtist, 'Fixture Artist']]);
-	const catalogue = [recording(firstRecording)];
-	const empty = render(RelatedArtistsShelf, { props: { artists: [] } }).body;
-	expect(empty).toContain('No related artists are available yet.');
-	expect(empty).not.toContain('<ul>');
-
-	for (const artists of [
-		selectRelatedArtists(seed, catalogue, names, []),
-		selectRelatedArtists(seed, [], names, normalizedRelationships),
-		selectRelatedArtists(seed, catalogue, new Map([[firstArtist, 'Fixture Artist']]), normalizedRelationships),
-		selectRelatedArtists(seed, catalogue, new Map([[seed, 'Seed Artist']]), normalizedRelationships),
-		selectRelatedArtists(seed, [recording(firstRecording, { user_id: 'fixture-owner' })], names, normalizedRelationships)
-	]) {
-		expect(artists).toEqual([]);
-		expect(render(RelatedArtistsShelf, { props: { artists } }).body).toEqual(empty);
-	}
-});

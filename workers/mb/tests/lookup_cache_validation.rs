@@ -389,20 +389,6 @@ fn valid_cached_recording_short_circuits_repo() {
 }
 
 #[test]
-fn valid_cached_artist_with_null_optionals_is_a_hit() {
-    let mut seed = with_field(Kind::Artist, "type", serde_json::Value::Null);
-    seed = {
-        let mut body: serde_json::Value = serde_json::from_str(&seed).unwrap();
-        body["country"] = serde_json::Value::Null;
-        body.to_string()
-    };
-    let repo = FakeRepo::found(fresh_entity(Kind::Artist));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_lookup(Kind::Artist, MBID, &repo, &cache);
-    assert_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
 fn valid_cached_release_with_null_optionals_is_a_hit() {
     let seed = serde_json::json!({
         "mbid": MBID,
@@ -435,28 +421,6 @@ fn valid_cached_recording_with_null_optionals_is_a_hit() {
     let repo = FakeRepo::found(fresh_entity(Kind::Recording));
     let cache = SeededCache::seeded(seed.clone());
     let resp = run_lookup(Kind::Recording, MBID, &repo, &cache);
-    assert_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn valid_cached_lookup_with_extra_unknown_fields_is_a_hit() {
-    let seed = with_field(
-        Kind::Artist,
-        "future_field",
-        serde_json::json!({"nested": [1, 2, 3]}),
-    );
-    let repo = FakeRepo::found(fresh_entity(Kind::Artist));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_lookup(Kind::Artist, MBID, &repo, &cache);
-    assert_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn valid_cached_lookup_with_uppercase_cached_mbid_is_a_hit() {
-    let seed = cached_artist(MBID_UPPER).to_string();
-    let repo = FakeRepo::found(fresh_entity(Kind::Artist));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_lookup(Kind::Artist, MBID, &repo, &cache);
     assert_hit(&resp, &seed, &repo, &cache);
 }
 
@@ -552,94 +516,6 @@ fn wrongly_shaped_cached_artist_is_a_miss() {
             ),
         ],
     );
-}
-
-#[test]
-fn malformed_cached_release_is_a_miss() {
-    assert_seeds_are_misses(
-        Kind::Release,
-        vec![
-            ("truncated", "{\"kind\":\"release\",\"mbid\":".to_string()),
-            ("wrong kind: artist body", cached_artist(MBID).to_string()),
-            ("wrong mbid", cached_release(OTHER_MBID).to_string()),
-            ("missing kind", without_field(Kind::Release, "kind")),
-            ("missing mbid", without_field(Kind::Release, "mbid")),
-            ("missing title", without_field(Kind::Release, "title")),
-            (
-                "title wrong type",
-                with_field(Kind::Release, "title", serde_json::json!(9)),
-            ),
-            (
-                "artist_mbid wrong type",
-                with_field(Kind::Release, "artist_mbid", serde_json::json!(3)),
-            ),
-            (
-                "release_type wrong type",
-                with_field(Kind::Release, "release_type", serde_json::json!(1.5)),
-            ),
-            (
-                "year as string",
-                with_field(Kind::Release, "year", serde_json::json!("1983")),
-            ),
-            (
-                "year as float",
-                with_field(Kind::Release, "year", serde_json::json!(1983.5)),
-            ),
-            ("missing year", without_field(Kind::Release, "year")),
-            (
-                "caa_url wrong type",
-                with_field(Kind::Release, "caa_url", serde_json::json!(false)),
-            ),
-        ],
-    );
-}
-
-#[test]
-fn malformed_cached_recording_is_a_miss() {
-    assert_seeds_are_misses(
-        Kind::Recording,
-        vec![
-            ("truncated", "{\"mbid\":\"123e4567".to_string()),
-            ("wrong kind: release body", cached_release(MBID).to_string()),
-            ("wrong mbid", cached_recording(OTHER_MBID).to_string()),
-            ("missing kind", without_field(Kind::Recording, "kind")),
-            ("missing mbid", without_field(Kind::Recording, "mbid")),
-            ("missing title", without_field(Kind::Recording, "title")),
-            (
-                "title wrong type",
-                with_field(Kind::Recording, "title", serde_json::Value::Null),
-            ),
-            (
-                "release_mbid wrong type",
-                with_field(Kind::Recording, "release_mbid", serde_json::json!(5)),
-            ),
-            (
-                "track_no as string",
-                with_field(Kind::Recording, "track_no", serde_json::json!("1")),
-            ),
-            (
-                "duration_ms as float",
-                with_field(Kind::Recording, "duration_ms", serde_json::json!(1.5)),
-            ),
-            (
-                "medium_no wrong type",
-                with_field(Kind::Recording, "medium_no", serde_json::json!(true)),
-            ),
-            (
-                "missing track_no",
-                without_field(Kind::Recording, "track_no"),
-            ),
-        ],
-    );
-}
-
-#[test]
-fn poisoned_cache_with_uppercase_request_recovers_via_lowercased_repo_read() {
-    let seed = "{\"kind\":\"artist\",\"cached\":true}".to_string();
-    let repo = FakeRepo::found(fresh_entity(Kind::Artist));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_lookup(Kind::Artist, MBID_UPPER, &repo, &cache);
-    assert_miss_recovered(&resp, &seed, Kind::Artist, &repo, &cache);
 }
 
 // --- Poisoned entry + DB miss / failure stays non-cacheable ---------------

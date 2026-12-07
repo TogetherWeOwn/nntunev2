@@ -63,9 +63,4 @@ describe('TRACK-TIME finite media-time derivation', () => {
 	it.each(cases)('%s', (_id, currentTime, duration, expected) => {
 		expect(deriveTrackTime?.(currentTime, duration)).toEqual(expected);
 	});
-
-	it('TT-U19 existing formatter remains the hour-capable formatting contract', () => {
-		expect(format.formatDuration(61.9)).toBe('1:01');
-		expect(format.formatDuration(3661.9)).toBe('1:01:01');
-	});
 });

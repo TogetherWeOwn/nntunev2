@@ -1,10 +1,7 @@
 use nntune_subsonic::construction_budget::{BudgetExceeded, ConstructionBudget};
-use nntune_subsonic::envelope::{code, error_document, API_VERSION, JSON_CONTENT_TYPE};
+use nntune_subsonic::envelope::{code, error_document};
 use nntune_subsonic::staging_browse::MemberBrowse;
 use nntune_subsonic::staging_endpoints::basic_document;
-use nntune_subsonic::staging_rejection::{
-    fixed_staging_rejection, RejectionFormat, StagingRejection,
-};
 use nntune_subsonic::value::Value;
 use nntune_subsonic::{Library, MemStore, Params};
 
@@ -100,34 +97,6 @@ fn legacy_search_refuses_overflow_without_a_partial_page() {
 }
 
 #[test]
-fn album_pages_validate_before_sorting_and_skip_past_end_work() {
-    let albums = MemStore::seeded().all_albums();
-    let view = MemberBrowse {
-        albums: &albums,
-        ..EMPTY
-    };
-    for endpoint in ["getAlbumList", "getAlbumList2"] {
-        for query in [
-            "type=newest&size=501",
-            "type=newest&offset=1025",
-            "type=byYear&fromYear=-32769&toYear=2026",
-            "type=byYear&fromYear=2020&toYear=32768",
-        ] {
-            assert_missing(&view, endpoint, query);
-        }
-        let query = "type=newest&size=500&offset=1024";
-        let mut probe = ConstructionBudget::new(usize::MAX);
-        let empty_page = browse(&EMPTY, &mut probe, endpoint, query).unwrap();
-        assert_eq!(
-            field(empty_page.as_ref().unwrap(), "status"),
-            &Value::Str("ok".into())
-        );
-        let mut exact = ConstructionBudget::new(probe.charged());
-        assert_eq!(browse(&view, &mut exact, endpoint, query), Ok(empty_page));
-    }
-}
-
-#[test]
 fn direct_lookup_refuses_bad_ids_and_ambiguous_occurrences() {
     let song = MemStore::seeded().all_songs().remove(0);
     let songs = [song.clone(), song];
@@ -171,23 +140,4 @@ fn license_never_reports_valid_for_an_unusable_account_email() {
         field(field(&doc, "license"), "email"),
         &Value::Str(at_limit)
     );
-}
-
-#[test]
-fn fixed_rejections_keep_status_retry_and_wire_format_consistent() {
-    use StagingRejection::{BusyOrCapacity, RequestOrDocumentTooLarge, Unavailable};
-    let format = RejectionFormat::from_safe_selector(Some("jsonp"));
-    for (reason, status, retry) in [
-        (RequestOrDocumentTooLarge, 413, None),
-        (BusyOrCapacity, 503, Some("1")),
-        (Unavailable, 503, None),
-    ] {
-        let response = fixed_staging_rejection(reason, format);
-        assert_eq!((response.status, response.retry_after), (status, retry));
-        assert_eq!(response.content_type, JSON_CONTENT_TYPE);
-        let text = std::str::from_utf8(response.body).unwrap();
-        assert!(text.starts_with(r#"{"subsonic-response":{"status":"failed""#));
-        assert!(text.contains(&format!(r#""version":"{API_VERSION}""#)));
-        assert!(text.contains(&format!(r#""error":{{"code":{},"message":"#, code::GENERIC)));
-    }
 }

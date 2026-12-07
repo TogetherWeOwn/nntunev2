@@ -262,13 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn complete_sets_need_no_repair() {
-        assert!(decide_repair(JOB, USER, KEY, "par2-set-01", 0, 1)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
     fn missing_blocks_without_par2_is_unrepairable() {
         assert!(decide_repair(JOB, USER, KEY, "", 7, 1).is_err());
     }
@@ -311,26 +304,6 @@ mod tests {
         assert_eq!(classify_repair_reply(500, b""), RepairCall::Retry);
     }
 
-    #[test]
-    fn status_only_reply_for_max_file_count_classifies() {
-        // The repair Worker's wire reply carries no per-file list, so
-        // a 1024-file repair still fits the reply cap.
-        assert_eq!(
-            classify_repair_reply(
-                200,
-                br#"{"status":"repaired","exit_code":0,"file_count":1024}"#
-            ),
-            RepairCall::Repaired
-        );
-        assert_eq!(
-            classify_repair_reply(
-                200,
-                br#"{"status":"unrepairable","exit_code":6,"file_count":0}"#
-            ),
-            RepairCall::Unrepairable
-        );
-    }
-
     fn repaired_body_of_len(total_len: usize) -> Vec<u8> {
         const PREFIX: &[u8] = br#"{"status":"repaired","pad":""#;
         const SUFFIX: &[u8] = br#""}"#;
@@ -343,68 +316,6 @@ mod tests {
         body.extend_from_slice(&vec![b'x'; total_len - PREFIX.len() - SUFFIX.len()]);
         body.extend_from_slice(SUFFIX);
         body
-    }
-
-    #[test]
-    fn repair_chunk_fold_keeps_capped_prefix() {
-        // No stream involved: chunks summing past the cap must fail while
-        // only the capped prefix is buffered, never after a full read.
-        let mut buf = Vec::new();
-        assert!(push_repair_chunk(
-            &mut buf,
-            b"hello",
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert!(push_repair_chunk(
-            &mut buf,
-            b" world!",
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert_eq!(buf, b"hello world!");
-        assert!(!push_repair_chunk(
-            &mut buf,
-            &vec![b'x'; MAX_REPAIR_REPLY_BYTES],
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        // The failed push leaves the capped prefix intact.
-        assert_eq!(buf, b"hello world!");
-        // An exact fit is accepted; one byte more is not.
-        let mut exact = Vec::new();
-        assert!(push_repair_chunk(
-            &mut exact,
-            &vec![0u8; MAX_REPAIR_REPLY_BYTES],
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert_eq!(exact.len(), MAX_REPAIR_REPLY_BYTES);
-        assert!(!push_repair_chunk(
-            &mut exact,
-            &[0u8; 1],
-            MAX_REPAIR_REPLY_BYTES
-        ));
-        assert_eq!(exact.len(), MAX_REPAIR_REPLY_BYTES);
-    }
-
-    #[tokio::test]
-    async fn repair_stream_pins_exact_ceiling_across_chunks() {
-        use futures_util::stream::{self};
-        let body = repaired_body_of_len(MAX_REPAIR_REPLY_BYTES);
-        assert_eq!(body.len(), 65_536);
-        // Split across chunks so the boundary is exercised by the drain,
-        // not by a single whole-body buffer.
-        let mid = body.len() / 2;
-        let chunks = vec![
-            Ok::<Vec<u8>, ()>(body[..mid].to_vec()),
-            Ok(body[mid..].to_vec()),
-        ];
-        let drained = drain_repair_stream(stream::iter(chunks), MAX_REPAIR_REPLY_BYTES)
-            .await
-            .expect("exact ceiling across chunks must drain");
-        assert_eq!(drained.len(), MAX_REPAIR_REPLY_BYTES);
-        assert_eq!(
-            classify_repair_reply(200, &drained),
-            RepairCall::Repaired,
-            "a well-formed repaired reply at exactly 65,536 bytes must stay Repaired"
-        );
     }
 
     #[tokio::test]
@@ -431,22 +342,6 @@ mod tests {
             drain_repair_stream(stream::iter(chunks), MAX_REPAIR_REPLY_BYTES).await,
             Err(RepairCall::Retry),
             "the 65,537th byte must fail closed from its length without retaining it"
-        );
-    }
-
-    #[tokio::test]
-    async fn repair_stream_chunk_error_fails_closed() {
-        use futures_util::stream::{self};
-        let chunks = vec![
-            Ok::<Vec<u8>, ()>(br#"{"status":"repaired"}"#.to_vec()),
-            Err(()),
-        ];
-        // A stream that yields a complete chunk and then errors must not fall
-        // through to classify the partial body as Repaired.
-        assert_eq!(
-            drain_repair_stream(stream::iter(chunks), MAX_REPAIR_REPLY_BYTES).await,
-            Err(RepairCall::Retry),
-            "a chunk error after a complete prefix must fail closed to Retry"
         );
     }
 

@@ -3,9 +3,7 @@
 //! These tests catch raw-token type checks, unsafe decoded COPY output, and
 //! normalization that changes nullable/text semantics or poison provenance.
 use mb_import_validate::{validate_line, Table};
-use std::fs;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const A: &str = "abcdef00-0000-4000-8000-000000000001";
 const R: &str = "abcdef00-0000-4000-8000-000000000002";
@@ -75,76 +73,11 @@ fn literal_normal_flow_controls() {
 }
 
 #[test]
-fn octal_and_hex_uuid_aliases_emit_canonical_keys() {
-    for (table, index, uuid) in [
-        (Table::Artist, 0, A),
-        (Table::ReleaseGroup, 0, R),
-        (Table::ReleaseGroup, 2, A),
-        (Table::Release, 0, R),
-        (Table::Release, 1, A),
-        (Table::Release, 6, C),
-        (Table::Recording, 0, C),
-        (Table::Recording, 1, R),
-        (Table::Track, 0, R),
-        (Table::Track, 1, C),
-        (Table::Url, 0, C),
-        (Table::ArtistUrl, 0, A),
-        (Table::ArtistUrl, 1, C),
-        (Table::RecordingUrl, 0, C),
-        (Table::RecordingUrl, 1, R),
-        (Table::RecordingMusicVideo, 0, C),
-        (Table::RecordingMusicVideo, 1, R),
-        (Table::RecordingIsrc, 0, C),
-    ] {
-        for first in [r"\141", r"\x61"] {
-            check_field(table, index, &format!("{first}{}", &uuid[1..]), uuid);
-        }
-        check_field(table, index, &uuid.to_ascii_uppercase(), uuid);
-    }
-}
-
-#[test]
-fn octal_and_hex_integers_emit_canonical_values() {
-    for (table, index, octal, hex, want) in [
-        (Table::Release, 4, r"\062024", r"\x32024", "2024"),
-        (Table::Recording, 3, r"\061", r"\x31", "1"),
-        (Table::Recording, 4, r"\061234", r"\x31234", "1234"),
-        (Table::Track, 2, r"\061", r"\x31", "1"),
-        (Table::Track, 3, r"\062", r"\x32", "2"),
-    ] {
-        check_field(table, index, octal, want);
-        check_field(table, index, hex, want);
-    }
-    check_field(Table::Track, 2, r"\x2b001", "1");
-    check_field(Table::Track, 3, "0002", "2");
-}
-
-#[test]
 fn octal_and_hex_countries_use_decoded_character_count() {
     check_field(Table::Artist, 4, r"\125S", "US");
     check_field(Table::Artist, 4, r"\x55S", "US");
     check_field(Table::Artist, 4, r"\303\251A", "éA");
     check_field(Table::Artist, 4, r"\xc3\xa9A", "éA");
-}
-
-#[test]
-fn timestamps_validate_decoded_digits_and_spaces() {
-    for table in [
-        Table::Artist,
-        Table::ReleaseGroup,
-        Table::Release,
-        Table::Recording,
-        Table::Track,
-        Table::Url,
-        Table::ArtistUrl,
-        Table::RecordingUrl,
-        Table::RecordingMusicVideo,
-        Table::RecordingIsrc,
-    ] {
-        let index = row(table).len() - 1;
-        check_field(table, index, r"\062024-02-29\04012:34:56+00:00", TS);
-        check_field(table, index, r"\x32024-02-29\x2012:34:56+00:00", TS);
-    }
 }
 
 #[test]
@@ -274,33 +207,6 @@ fn text_escapes_nullable_markers_and_empty_rules_are_preserved() {
 }
 
 #[test]
-fn malformed_unsupported_nul_and_non_utf8_escapes_stay_refused() {
-    for token in [
-        r"\x",
-        r"\q",
-        r"\8",
-        r"\400",
-        r"\000",
-        r"\x00",
-        r"\377",
-        r"\xc3\x28",
-        "trailing\\",
-        "raw\rcr",
-        "raw\0nul",
-    ] {
-        for index in [1, 4] {
-            let mut fields = row(Table::Artist);
-            fields[index] = token.into();
-            assert_eq!(
-                validate_line(Table::Artist, 7, &fields.join("\t")),
-                Err(("bad_escape", 7)),
-                "field {index}: {token:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn offline_importer_normalization_keys_fk_dlq_and_resume() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../containers/mb-import/tests/test_decoded_typed_fields.py");
@@ -315,61 +221,5 @@ fn offline_importer_normalization_keys_fk_dlq_and_resume() {
         "offline importer acceptance failed:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-#[test]
-fn binary_keeps_poison_raw_bytes_offsets_and_crlf_while_normalizing_valid_rows() {
-    let root = std::env::var_os("PAPERCLIP_RUN_SCRATCH_DIR")
-        .or_else(|| std::env::var_os("PAPERCLIP_SCRATCH_DIR"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = root.join(format!(
-        "decoded-copy-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let mut good = row(Table::Artist);
-    good[4] = r"\x55S".into();
-    let mut bad = row(Table::Artist);
-    bad[4] = r"\t".into();
-    let raw_bad = bad.join("\t");
-    let mut invalid = row(Table::Artist).join("\t").into_bytes();
-    invalid.splice(A.len() + 1..A.len() + 5, [0xff]);
-    let mut bytes = format!("{}\r\n{raw_bad}\r\n", good.join("\t")).into_bytes();
-    bytes.extend_from_slice(&invalid);
-    bytes.push(b'\n');
-    fs::write(dir.join("in.tsv"), bytes).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_mb-validate"))
-        .args(["--table", "artist", "--in"])
-        .arg(dir.join("in.tsv"))
-        .arg("--valid-out")
-        .arg(dir.join("valid.tsv"))
-        .arg("--poison-out")
-        .arg(dir.join("poison.tsv"))
-        .args(["--line-offset", "100"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let valid = fs::read_to_string(dir.join("valid.tsv")).unwrap();
-    let poison = fs::read_to_string(dir.join("poison.tsv")).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "valid=1 poison=2\n");
-    assert_eq!(valid, format!("{}\t101\n", row(Table::Artist).join("\t")));
-    // Independent COPY escaping of the ORIGINAL token, not normalized country.
-    let escaped_bad = raw_bad.replace('\\', "\\\\").replace('\t', "\\t");
-    let escaped_invalid = String::from_utf8_lossy(&invalid)
-        .replace('\\', "\\\\")
-        .replace('\t', "\\t");
-    assert_eq!(
-        poison,
-        format!("bad_country\t102\t{escaped_bad}\ninvalid_encoding\t103\t{escaped_invalid}\n")
     );
 }

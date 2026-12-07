@@ -331,6 +331,19 @@ class OtherEventBaselineTests(Graph):
                 env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/x", "GITHUB_SHA": self.merge}
                 self.assert_base(self.helper(**env), self.main_tip)
 
+    def test_shared_main_slot_compares_against_last_tested_commit(self):
+        # main_tip never got its own CI run: the shared slot replaced it.
+        env = self.push_env(self.main_tip)
+        self.assert_base(self.helper(**env), self.main_tip)
+        result = self.helper(**env, CI_MAIN_TESTED_BASE=self.old)
+        self.assert_base(result, self.old)
+        drift = self.gate(self.outputs(result)["base_sha"])
+        self.assertEqual(1, drift.returncode, drift.stdout)
+        self.assertIn("missing-search-path: 0031_a.sql", drift.stdout)
+        for label, tested in (("not an ancestor", self.pr_tip), ("missing", "3" * 40), ("short", self.old[:10])):
+            with self.subTest(label):
+                self.assert_closed(self.helper(**env, CI_MAIN_TESTED_BASE=tested))
+
     def test_queue_requires_pinned_head_and_ancestor_base(self):
         env = {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_SHA": self.merge}
         result = self.helper(**env)

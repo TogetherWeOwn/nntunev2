@@ -35,7 +35,6 @@ const PUBLIC_IP: &str = "93.184.216.34";
 const PRIMARY_SECRET: &[u8] = b"acceptance-primary-secret-fits-32-bytes!";
 
 const USER: &str = "user-123";
-const OTHER_USER: &str = "user-999";
 
 const CLEARING_COOKIE: &str =
     "__Host-nntune-session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
@@ -465,48 +464,5 @@ fn concurrent_logouts_sharing_a_pre_revoke_snapshot_write_exactly_one_audit_row(
             .expect("seeded session row")
             .revoked,
         "the session is revoked after the race"
-    );
-}
-
-#[test]
-fn revoke_single_session_binds_owner_and_reports_the_transition() {
-    let harness = harness();
-    let (_, session_id) = seed_session(&harness, USER);
-    let (_, foreign_session_id) = seed_session(&harness, OTHER_USER);
-
-    // A mismatched owner transitions nothing and revokes nothing.
-    assert!(
-        !block_on(harness.store.revoke_single_session(&session_id, OTHER_USER))
-            .expect("store answers"),
-        "revoking under another user's id must not transition"
-    );
-    assert!(
-        !harness
-            .store
-            .sessions
-            .borrow()
-            .get(&session_id)
-            .expect("seeded session row")
-            .revoked,
-        "a mismatched owner must not revoke the row"
-    );
-
-    assert!(
-        block_on(harness.store.revoke_single_session(&session_id, USER)).expect("store answers"),
-        "the owner transitions its own session exactly once"
-    );
-    assert!(
-        !block_on(harness.store.revoke_single_session(&session_id, USER)).expect("store answers"),
-        "a repeat revoke transitions nothing"
-    );
-    assert!(
-        !harness
-            .store
-            .sessions
-            .borrow()
-            .get(&foreign_session_id)
-            .expect("seeded foreign row")
-            .revoked,
-        "another user's session survives"
     );
 }

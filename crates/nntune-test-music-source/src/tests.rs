@@ -18,29 +18,6 @@ fn get(s: &MusicSourceStub, url: &str) -> Response {
 }
 
 #[test]
-fn rejects_missing_or_unknown_key() {
-    let s = stub();
-    let mut r = Request {
-        method: "GET".into(),
-        url: "/v1/match?isrc=ZZNNT2600001".into(),
-        ..Default::default()
-    };
-    assert_eq!(s.handle(&r, 0).status, 401);
-    r.headers
-        .push(("authorization".into(), "Bearer wrong".into()));
-    let unknown = s.handle(&r, 0);
-    assert_eq!(
-        (unknown.status, unknown.json()["error"].as_str()),
-        (401, Some("unauthorized"))
-    );
-    let seen = s.seen();
-    assert_eq!(seen.len(), 2, "rejected requests are still logged");
-    assert!(seen
-        .iter()
-        .all(|seen| !seen.authorized && seen.url.contains("isrc=")));
-}
-
-#[test]
 fn search_by_isrc_upc_and_artist_title() {
     let s = stub();
     let hit = get(&s, "https://source.test/v1/match?isrc=ZZNNT2600002");

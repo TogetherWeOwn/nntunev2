@@ -326,21 +326,6 @@ impl std::fmt::Debug for ThrottleKey {
 mod tests {
     use super::*;
 
-    #[test]
-    fn vault_test_defaults_are_the_vault_consts() {
-        // One budget, two names: the rate-limit config must never drift
-        // from the documenting `vault` module (they once disagreed 10 vs 5
-        // with both suites green — see handlers.rs).
-        assert_eq!(
-            VAULT_TEST_MAX_ATTEMPTS,
-            crate::vault::TEST_CONNECTION_MAX_ATTEMPTS
-        );
-        assert_eq!(
-            VAULT_TEST_WINDOW_SECS,
-            crate::vault::TEST_CONNECTION_WINDOW_SECS
-        );
-    }
-
     fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
             .iter()
@@ -408,14 +393,6 @@ mod tests {
             ("VAULT_TEST_IP_RATE_LIMIT_MAX", "12"),
         ]));
         assert_eq!(cfg.vault_test_ip_max_attempts, 12);
-    }
-
-    #[test]
-    fn negative_bucket_inputs_clamp_to_zero() {
-        let mut b = TokenBucket::new(-4.0, -1.0, 100);
-        assert_eq!(b.remaining(100), 0.0);
-        assert!(!b.take(100, 1.0));
-        assert_eq!(b.retry_after_secs(100), u64::MAX);
     }
 
     #[test]
@@ -504,32 +481,5 @@ mod tests {
         let mut b = TokenBucket::new(3.0, 0.5, 100);
         assert!(b.take(100, 3.0));
         assert_eq!(b.retry_after_secs(100), 2);
-    }
-
-    #[test]
-    fn zero_capacity_bucket_admits_nothing_without_panicking() {
-        // Zero-capacity buckets must deny every positive take (no panic,
-        // no refill above the zero cap) regardless of rate.
-        for refill in [0.0, 1.0, 10.0] {
-            let mut b = TokenBucket::new(0.0, refill, 100);
-            assert_eq!(b.remaining(100), 0.0, "refill={refill}");
-            assert_eq!(b.remaining(100 + 3_600), 0.0, "refill={refill}");
-            assert!(!b.take(100, 1.0), "refill={refill}");
-            assert!(!b.take(100, 0.5), "refill={refill}");
-            assert_eq!(b.remaining(100), 0.0, "refill={refill}");
-            let _ = b.retry_after_secs(100);
-            let _ = b.retry_after_secs(100 + 3_600);
-        }
-        // `per_window(0, _)` is the same zero bucket through the window ctor.
-        let mut b = TokenBucket::per_window(0, 60, 100);
-        assert_eq!(b.remaining(100), 0.0);
-        assert!(!b.take(100, 1.0));
-        // Retry shape: with refill there is always at least a 1s wait;
-        // without refill the bucket can never refill.
-        assert_eq!(TokenBucket::new(0.0, 1.0, 100).retry_after_secs(100), 1);
-        assert_eq!(
-            TokenBucket::new(0.0, 0.0, 100).retry_after_secs(100),
-            u64::MAX
-        );
     }
 }

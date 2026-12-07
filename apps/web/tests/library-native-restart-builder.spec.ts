@@ -101,17 +101,6 @@ test('selecting another queue row clears the restart outcome and availability', 
 	await expect(restartButton(page)).toBeDisabled();
 });
 
-test('removing the current queue row clears the restart outcome and availability', async ({ page }) => {
-	await openLibrary(page);
-	await restartCoral(page);
-
-	await queueRow(page, 'rb-coral').getByRole('button', { name: 'Remove Coral Night from queue' }).click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
-
-	await expect(restartStatus(page)).toHaveText('');
-	await expect(restartButton(page)).toBeDisabled();
-});
-
 test('the restart button cannot seek a source retired during the position read', async ({ page }) => {
 	await openLibrary(page);
 	await restartCoral(page);

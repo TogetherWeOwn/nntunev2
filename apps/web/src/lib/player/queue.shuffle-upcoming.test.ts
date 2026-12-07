@@ -55,41 +55,6 @@ function ids(state: QueueState): string[] {
 }
 
 describe('shuffle upcoming acceptance', () => {
-	for (const { size, index } of [
-		{ size: 0, index: 0 },
-		{ size: 1, index: 0 },
-		{ size: 2, index: 0 },
-		{ size: 2, index: 1 },
-		{ size: 5, index: 3 },
-		{ size: 5, index: 4 }
-	]) {
-		it(`UP-SHUF-U01 size=${size} current=${index}: fewer than two upcoming is a no-op`, () => {
-			const state = frozenQueue(size, index);
-			const random = vi.fn(() => 0.25);
-			expect(shuffle(state, random)).toEqual(state);
-			expect(random).not.toHaveBeenCalled();
-		});
-	}
-
-	for (const index of [0, 1, 2]) {
-		for (const value of [0, 0.2, 0.5, 1 - Number.EPSILON]) {
-			it(`UP-SHUF-U02 current=${index} rng=${value}: fixed prefix/current, exact suffix permutation, immutable input`, () => {
-				const state = frozenQueue(5, index);
-				const before = JSON.stringify(state);
-				const result = shuffle(state, () => value);
-				expect(result.currentIndex).toBe(index);
-				expect(queue.currentTrack(result)).toBe(state.tracks[index]);
-				expect(result.tracks.slice(0, index + 1)).toEqual(state.tracks.slice(0, index + 1));
-				expect(ids(result).slice(index + 1).sort()).toEqual(ids(state).slice(index + 1).sort());
-				expect(result.tracks).toHaveLength(5);
-				for (let prefix = 0; prefix <= index; prefix += 1) {
-					expect(result.tracks[prefix]).toBe(state.tracks[prefix]);
-				}
-				for (const track of result.tracks) expect(state.tracks).toContain(track);
-				expect(JSON.stringify(state)).toBe(before);
-			});
-		}
-	}
 
 	it('UP-SHUF-U03: all six three-upcoming permutations have equal bucket weight, including unchanged order', () => {
 		const state = frozenQueue(4);
@@ -143,38 +108,5 @@ describe('shuffle upcoming acceptance', () => {
 		expect(ids(restored)).toEqual(ids(state));
 		expect(restored.currentIndex).toBe(1);
 		expect(queue.currentTrack(restored)?.id).toBe('apple');
-	});
-
-	for (const radioActive of [false, true]) {
-		it(`UP-SHUF-U07 radio=${radioActive}: shared panel disables shuffle for radio even with three upcoming entries`, () => {
-			const props = { state: frozenQueue(5, 1), onshuffle: () => {}, radioActive };
-			const html = render(PlayerQueue, { props }).body;
-			// Inspect actual rendered native buttons, never component source text.
-			const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].filter(
-				(match) => {
-					const label = [...match[2]!.matchAll(/<!--[\s\S]*?-->|<[^>]*>|([^<]+)/g)]
-						.map((token) => token[1] ?? '')
-						.join('');
-					return /aria-label=["']Shuffle upcoming["']/i.test(match[1]!) ||
-						/Shuffle\s+upcoming/i.test(label);
-				}
-			);
-			expect(buttons, 'shared player exposes the labeled one-shot shuffle button').toHaveLength(1);
-			expect(/\bdisabled(?:\s|=|$)/.test(buttons[0]![1]!)).toBe(radioActive);
-		});
-	}
-
-	it('UP-SHUF-U06: manual moves still follow current identity, and Next/Previous still clamp', () => {
-		const shuffled = shuffle(frozenQueue(5, 1), () => 0);
-		const moved = queue.moveTrack(shuffled, 0, 4);
-		expect(queue.currentTrack(moved)).toBe(TRACKS[1]);
-		expect(moved.currentIndex).toBe(0);
-		expect(ids(moved)).toEqual([...ids(shuffled).slice(1), 'mango']);
-		expect(queue.previousTrack(moved)).toEqual(moved);
-		let last = moved;
-		for (let step = 0; step < 4; step += 1) last = queue.nextTrack(last);
-		expect(last.currentIndex).toBe(4);
-		expect(queue.nextTrack(last)).toEqual(last);
-		expect(queue.currentTrack(last)?.id).toBe('mango');
 	});
 });

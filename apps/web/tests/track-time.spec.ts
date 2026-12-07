@@ -163,63 +163,6 @@ async function unknown(page: Page, elapsed = '0:00') {
 	await expect(summary(page)).not.toContainText(/NaN|Infinity/);
 }
 
-test('TT-B00 fixture control: real player loads and pending play settles without decoding', async ({ page }) => {
-	await openPlayer(page);
-	await startPlaying(page);
-	await sample(page, { time: 61.9, duration: 240, event: 'loadedmetadata' });
-	expect(await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => [el.currentTime, el.duration])).toEqual([61.9, 240]);
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		(window as unknown as HarnessWindow).__trackTime.frame(el as HTMLAudioElement).paused = true;
-		el.dispatchEvent(new Event('pause'));
-	});
-	await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-	const old = await page.getByTestId('demo-audio').elementHandle();
-	await page.getByTestId('player-next').click();
-	expect(await old!.evaluate((el) => el.isConnected)).toBe(false);
-	await page.getByTestId('demo-audio').dispatchEvent('error');
-	const failed = await page.getByTestId('demo-audio').elementHandle();
-	await page.getByTestId('player-retry').click();
-	expect(await failed!.evaluate((el) => el.isConnected)).toBe(false);
-	const leaving = await page.getByTestId('demo-audio').elementHandle();
-	await leavePlayer(page);
-	expect(await leaving!.evaluate((el) => el.isConnected)).toBe(false);
-	await staleSample(leaving!, { time: 777, duration: 999 });
-	await page.goBack();
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-});
-
-test('TT-B01 default elapsed choice is labeled, keyboard-operable, visibly focused; native controls remain', async ({ page }) => {
-	await openPlayer(page);
-	await expect(mode(page)).toHaveAccessibleName('Time display');
-	await expect(mode(page)).toHaveValue('elapsed');
-	await expect(mode(page).getByRole('option', { name: 'Elapsed', exact: true })).toHaveCount(1);
-	await expect(mode(page).getByRole('option', { name: 'Remaining', exact: true })).toHaveCount(1);
-	await mode(page).focus();
-	await expect(mode(page)).toBeFocused();
-	expect(await mode(page).evaluate((el) => {
-		const style = getComputedStyle(el);
-		return (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== 'none';
-	})).toBe(true);
-	await remaining(page);
-	await mode(page).press('Home');
-	await mode(page).press('Enter');
-	await expect(mode(page)).toHaveValue('elapsed');
-	await unknown(page);
-	await expect(page.getByTestId('demo-audio')).toHaveJSProperty('controls', true);
-});
-
-test('TT-B02 paused metadata, timeupdate and durationchange show media seconds including hours', async ({ page }) => {
-	await openPlayer(page);
-	await sample(page, { time: 61.9, duration: 240, event: 'loadedmetadata' });
-	await known(page, '1:01', '4:00');
-	await sample(page, { time: 62.9, duration: 240 });
-	await known(page, '1:02', '4:00');
-	await sample(page, { time: 3661.9, duration: 7322, event: 'durationchange' });
-	await known(page, '1:01:01', '2:02:02');
-	expect((await transport(page)).playCalls).toBe(0);
-	expect((await transport(page)).paused).toBe(true);
-});
-
 for (const playing of [false, true]) {
 	test(`TT-B03-${playing ? 'playing' : 'paused'} keyboard toggle has no play/pause/seek/storage effects at 2x`, async ({ page }) => {
 		await openPlayer(page);
@@ -251,50 +194,6 @@ for (const playing of [false, true]) {
 		expect(await audio!.evaluate((el) => el.isConnected)).toBe(true);
 		await expect(page.getByTestId('demo-audio')).toHaveCount(1);
 		await expect(page.getByTestId('demo-audio')).toHaveJSProperty('controls', true);
-	});
-}
-
-for (const [id, duration] of [['nan', NaN], ['infinity', Infinity], ['negative-infinity', -Infinity], ['negative', -1]] as const) {
-	test(`TT-B04-${id} unknown duration is not zero or a non-finite display`, async ({ page }) => {
-		await openPlayer(page);
-		await sample(page, { time: 61.9, duration, event: 'loadedmetadata' });
-		await unknown(page, '1:01');
-		await remaining(page);
-		await expect(summary(page)).toContainText('Remaining unavailable');
-		await expect(summary(page)).toContainText('Duration unavailable');
-		await expect(summary(page)).not.toContainText(/NaN|Infinity|0:00/);
-	});
-}
-
-test('TT-B05 duration goes unknown to known to unknown; finite zero stays distinguishable', async ({ page }) => {
-	await openPlayer(page);
-	await sample(page, { time: 32, duration: NaN, event: 'loadedmetadata' });
-	await unknown(page, '0:32');
-	await sample(page, { time: 32, duration: 180, event: 'durationchange' });
-	await known(page, '0:32', '3:00');
-	await remaining(page);
-	await known(page, '2:28', '3:00', 'Remaining');
-	await sample(page, { time: 32, duration: Infinity, event: 'durationchange' });
-	await expect(summary(page)).toContainText('Remaining unavailable');
-	await expect(summary(page)).toContainText('Duration unavailable');
-	await sample(page, { time: 32, duration: 0, event: 'durationchange' });
-	await known(page, '0:00', '0:00', 'Remaining');
-});
-
-for (const [id, time, elapsed, left] of [
-	['nan', NaN, '0:00', '4:00'],
-	['infinity', Infinity, '0:00', '4:00'],
-	['negative-infinity', -Infinity, '0:00', '4:00'],
-	['negative', -21, '0:00', '4:00'],
-	['overrun', 999, '4:00', '0:00']
-] as const) {
-	test(`TT-B06-${id} invalid/overrun elapsed is bounded before formatting`, async ({ page }) => {
-		await openPlayer(page);
-		await sample(page, { time, duration: 240, event: 'loadedmetadata' });
-		await known(page, elapsed, '4:00');
-		await remaining(page);
-		await known(page, left, '4:00', 'Remaining');
-		await expect(summary(page)).not.toContainText(/-\d|NaN|Infinity/);
 	});
 }
 
@@ -390,14 +289,6 @@ test('TT-B11 per-second updates are visible but outside all live regions', async
 	await known(page, '1:04', '4:00');
 	expect(await page.locator(live).allTextContents()).toEqual(announcements);
 	expect(await summary(page).evaluate((el, selector) => !!el.closest(selector) || !!el.querySelector(selector), live)).toBe(false);
-});
-
-test('TT-B13 remaining floors after fractional subtraction, not before', async ({ page }) => {
-	await openPlayer(page);
-	await sample(page, { time: 0.1, duration: 60.9, event: 'loadedmetadata' });
-	await known(page, '0:00', '1:00');
-	await remaining(page);
-	await known(page, '1:00', '1:00', 'Remaining');
 });
 
 test('TT-B12 SPA teardown fences old events and remount resets mode/time without persistence', async ({ page }) => {

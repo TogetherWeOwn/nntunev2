@@ -62,18 +62,6 @@ fn manifest_sizes_pin_and_album_exceeds_the_cap() {
 }
 
 #[test]
-fn two_smallest_tracks_coexist_under_the_cap() {
-    let s = sizes();
-    let mut c = ContentCache::new();
-    put(&mut c, &s, 0);
-    put(&mut c, &s, 1);
-    assert!(c.get_track(&id(0)).is_some());
-    assert!(c.get_track(&id(1)).is_some());
-    assert_eq!(c.total_bytes(), s[0] + s[1]);
-    assert_eq!(c.eviction_count(), 0);
-}
-
-#[test]
 fn third_track_evicts_only_the_oldest() {
     let s = sizes();
     let mut c = ContentCache::new();

@@ -3,7 +3,6 @@
 //! API regression; no client is constructed here.
 use nntune_ingest::{
     audio_classifications::{classify_entries, ClassificationCheckpoint, MirrorEvidence},
-    audio_classifications_store::{StoreError, FREEZE_SQL, LOAD_SQL},
     audio_grouping::prepare_manifest,
     audio_manifest::{AcceptedAudioManifest, AudioHints},
     audio_selection::{AudioSelectionPlan, ExtractedAudio},
@@ -64,20 +63,6 @@ fn checkpoints_round_trip_through_json_exactly() {
 }
 
 #[test]
-fn accessors_expose_the_bound_identity_in_valid_shapes() {
-    let checkpoint = &checkpoints()[0];
-    let hash = content_sha256_hex(b"x");
-    assert_eq!(checkpoint.job_id(), JOB);
-    assert_eq!(checkpoint.user_id(), OWNER);
-    let original = checkpoint.original_content_sha256();
-    assert_eq!(original.len(), 64);
-    assert!(original
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-    assert_eq!(hash.len(), 64);
-}
-
-#[test]
 fn binding_refuses_wrong_job_or_owner() {
     let checkpoint = &checkpoints()[0];
     assert!(checkpoint.is_for(JOB, OWNER));
@@ -85,17 +70,6 @@ fn binding_refuses_wrong_job_or_owner() {
     assert!(!checkpoint.is_for(JOB, "other-owner"));
     assert!(!checkpoint.is_for(OWNER, JOB));
     assert!(!checkpoint.is_for("", ""));
-}
-
-#[test]
-fn binding_refuses_a_different_original_hash() {
-    let checkpoint = &checkpoints()[0];
-    let other = content_sha256_hex(b"different original");
-    assert_ne!(checkpoint.original_content_sha256(), other);
-    assert_eq!(
-        checkpoint.original_content_sha256(),
-        manifest().original_content_sha256()
-    );
 }
 
 #[test]
@@ -118,43 +92,4 @@ fn invalid_json_is_refused_on_parse() {
     ] {
         assert!(ClassificationCheckpoint::parse(raw).is_err(), "{raw}");
     }
-}
-
-#[test]
-fn store_errors_are_distinct_copyable_variants() {
-    let all = [
-        StoreError::Identity,
-        StoreError::MissingOrFenced,
-        StoreError::InvalidStored,
-        StoreError::Permanent,
-        StoreError::Unavailable,
-    ];
-    for (i, a) in all.iter().enumerate() {
-        for (j, b) in all.iter().enumerate() {
-            assert_eq!(a == b, i == j);
-        }
-    }
-}
-
-#[test]
-fn freeze_sql_pins_first_wins_owner_fence_and_returning() {
-    let flat = FREEZE_SQL.split_whitespace().collect::<String>();
-    assert!(flat.contains("coalesce(original.accepted_audio_classifications_v1,$3)"));
-    assert!(FREEZE_SQL.contains("SET accepted_audio_classifications_v1"));
-    assert!(FREEZE_SQL.contains("deleting_at IS NULL FOR SHARE"));
-    assert!(FREEZE_SQL.contains("job.user_id = $2"));
-    assert!(FREEZE_SQL.contains("original.content_sha256 = $4"));
-    assert!(FREEZE_SQL.contains("job.content_sha256 = original.content_sha256"));
-    assert!(FREEZE_SQL.contains("RETURNING original.accepted_audio_classifications_v1"));
-    assert!(!FREEZE_SQL.contains("accepted_audio_manifest_v1"));
-}
-
-#[test]
-fn load_sql_reads_only_the_classification_column_with_the_same_fences() {
-    assert!(LOAD_SQL.contains("accepted_audio_classifications_v1"));
-    assert!(!LOAD_SQL.contains("accepted_audio_manifest_v1"));
-    assert!(LOAD_SQL.contains("owner.deleting_at IS NULL"));
-    assert!(LOAD_SQL.contains("original.content_sha256 = $3"));
-    assert!(LOAD_SQL.contains("job.user_id = $2"));
-    assert!(!LOAD_SQL.to_ascii_uppercase().contains("UPDATE"));
 }

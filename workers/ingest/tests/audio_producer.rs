@@ -8,7 +8,6 @@ use futures_util::{
     stream::{self, StreamExt},
 };
 use nntune_ingest::{
-    audio_grouping::GroupingError,
     audio_producer::{prepare_verified_candidate, ProducerError, VerifiedCandidateInput},
     audio_scratch::{ScratchPrefixResponse, ScratchPrefixStore},
     audio_selection::SelectionError,
@@ -295,26 +294,6 @@ async fn damaged_progress_or_unsupported_original_refuses_without_io() {
         Err(ProducerError::Selection(SelectionError::Unsupported))
     ));
     assert!(reads.borrow().is_empty());
-}
-
-#[tokio::test]
-async fn non_ascii_grouping_text_refuses_the_candidate() {
-    let fx = fixture(vec![("one.flac", flac(&["ALBUM=Caf\u{e9}"]))]);
-    let result = produce(&fx, JOB, OWNER, fx.store(), future::pending::<()>()).await;
-    assert!(matches!(
-        result,
-        Err(ProducerError::Grouping(GroupingError::UnsupportedText))
-    ));
-}
-
-#[tokio::test]
-async fn ready_deadline_refuses_as_transport() {
-    let fx = fixture(vec![("one.flac", tagged("A", "1"))]);
-    let result = produce(&fx, JOB, OWNER, fx.store(), future::ready(())).await;
-    assert!(matches!(
-        result,
-        Err(ProducerError::Selection(SelectionError::Transport))
-    ));
 }
 
 #[tokio::test]

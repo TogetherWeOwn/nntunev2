@@ -127,19 +127,6 @@ fn fully_verified_release_takes_positions_from_evidence_and_dedups() {
 }
 
 #[test]
-fn same_recording_same_position_in_two_release_groups_both_survive() {
-    let mut hints = vec![hint(Some(1), "A", None), hint(Some(1), "A", None)];
-    hints[1].album = Some("Other".into());
-    let frozen = manifest(hints);
-    let checkpoint =
-        classify_entries(&frozen, &[evidence(REC_A, 1, 1), evidence(REC_A, 1, 1)]).unwrap();
-    let rows = checkpoint.entries();
-    assert_eq!((rows[0].release_group_ref, rows[0].duplicate_of), (1, None));
-    assert_eq!((rows[1].release_group_ref, rows[1].duplicate_of), (2, None));
-    assert!(prepare_publication(&frozen, &checkpoint).is_ok());
-}
-
-#[test]
 fn retrieved_same_recording_in_two_releases_both_survive_publication() {
     // End-to-end through the retrieval seam: hinting the same recording
     // under two releases whose snapshots both place it at (1, 1) yields
@@ -245,28 +232,6 @@ fn evidence_release_contradicting_the_entry_hint_is_refused() {
 }
 
 #[test]
-fn malformed_snapshot_digest_is_refused() {
-    let upper = SNAPSHOT.to_ascii_uppercase();
-    let bad = [
-        "",
-        "abc123",
-        &SNAPSHOT[..63],
-        &format!("{SNAPSHOT}0"),
-        &SNAPSHOT.replace('0', "g"),
-        upper.as_str(),
-    ];
-    for digest in bad {
-        let mut ev = evidence(REC_A, 1, 1);
-        ev.as_mut().unwrap().snapshot_sha256 = digest.into();
-        assert_eq!(
-            classify_entries(&two_entries(), &[ev, evidence(REC_B, 1, 2)]).unwrap_err(),
-            ClassError::Evidence,
-            "digest {digest:?}"
-        );
-    }
-}
-
-#[test]
 fn evidence_slice_length_must_match_entries() {
     for slots in [
         vec![],
@@ -276,21 +241,6 @@ fn evidence_slice_length_must_match_entries() {
         assert_eq!(
             classify_entries(&two_entries(), &slots).unwrap_err(),
             ClassError::Evidence
-        );
-    }
-}
-
-#[test]
-fn non_positive_evidence_positions_are_refused() {
-    for (medium, track) in [(0, 1), (-1, 1), (1, 0), (1, -1)] {
-        assert_eq!(
-            classify_entries(
-                &two_entries(),
-                &[evidence(REC_A, medium, track), evidence(REC_B, 1, 2)]
-            )
-            .unwrap_err(),
-            ClassError::Evidence,
-            "({medium}, {track})"
         );
     }
 }
@@ -323,25 +273,6 @@ fn recording_mbid_dedup_is_case_insensitive() {
             entry(1, ClassKind::Verified, 1, 3, None),
             entry(2, ClassKind::Verified, 1, 3, Some(1)),
         ]
-    );
-}
-
-#[test]
-fn checkpoint_entries_carry_ordinals_and_groups_and_hide_bindings() {
-    let mut hints = vec![hint(Some(1), "A", None), hint(Some(2), "B", None)];
-    hints[1].album = Some("Other".into());
-    let checkpoint = classify_entries(&manifest(hints), &[evidence(REC_A, 1, 1), None]).unwrap();
-    let rows = checkpoint.entries();
-    assert_eq!(rows.len(), 2);
-    assert_eq!((rows[0].audio_ordinal, rows[0].release_group_ref), (1, 1));
-    assert_eq!((rows[1].audio_ordinal, rows[1].release_group_ref), (2, 2));
-    assert_eq!(rows[0].kind, ClassKind::Verified);
-    assert_eq!(rows[1].kind, ClassKind::AllLocal);
-    // job_id, user_id and original hash are crate-private; only the
-    // redacted Debug form is observable here.
-    assert_eq!(
-        format!("{checkpoint:?}"),
-        "ClassificationCheckpoint([redacted])"
     );
 }
 

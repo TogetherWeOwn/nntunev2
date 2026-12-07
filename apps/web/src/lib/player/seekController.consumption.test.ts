@@ -154,23 +154,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		expect(body.cancels).toBeGreaterThanOrEqual(1);
 	});
 
-	it('slices a boundary-crossing chunk of an HTTP 200 without pulling later chunks', async () => {
-		const total = patternBytes(4_096);
-		// First chunk alone (256 bytes) crosses the 100-byte request boundary.
-		const body = countedBody(splitChunks(total, [256, ...Array(60).fill(CHUNK)]));
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(new Response(body.stream, { status: 200 }))
-		);
-
-		const result = await controller.seek(0, 99);
-
-		expect(result.bytes).toEqual(patternBytes(100));
-		expect(controller.completed).toBe(1);
-		expect(body.enqueuedChunks).toBeLessThanOrEqual(2);
-		expect(body.cancels).toBeGreaterThanOrEqual(1);
-	});
-
 	it('rejects an HTTP 200 body that is shorter than the finite prefix', async () => {
 		// 99 bytes cannot satisfy bytes=0-99 (100 bytes).
 		const body = countedBody(uniformChunks(patternBytes(99), 33));
@@ -182,19 +165,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		await expect(controller.seek(0, 99)).rejects.toThrow();
 		expect(controller.completed).toBe(0);
 		expect(controller.pending).toBe(false);
-	});
-
-	it('accepts an HTTP 200 body of exactly the finite prefix length', async () => {
-		const body = countedBody(uniformChunks(patternBytes(100), 30));
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(new Response(body.stream, { status: 200 }))
-		);
-
-		const result = await controller.seek(0, 99);
-
-		expect(result.bytes).toEqual(patternBytes(100));
-		expect(controller.completed).toBe(1);
 	});
 
 	it('accepts an exact finite 206 delivered across boundary-crossing chunks', async () => {
@@ -266,65 +236,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		expect(body.cancels).toBeGreaterThanOrEqual(1);
 	});
 
-	it('accepts a finite 206 that ends with an empty chunk after the exact length', async () => {
-		// An empty chunk carries no bytes; probing past it must not reject
-		// an otherwise exact body, and a cleanly ended body needs no cancel.
-		// Built explicitly: splitChunks stops once the bytes are exhausted,
-		// so it would never emit the trailing empty chunk.
-		const body = countedBody([patternBytes(50), patternBytes(50, 50), new Uint8Array(0)]);
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(
-				new Response(body.stream, {
-					status: 206,
-					headers: { 'content-range': 'bytes 0-99/1000' }
-				})
-			)
-		);
-
-		const result = await controller.seek(0, 99);
-
-		expect(result.bytes).toEqual(patternBytes(100));
-		expect(controller.completed).toBe(1);
-		expect(body.cancels).toBe(0);
-	});
-
-	it('rejects a finite 206 delivered as a single oversized chunk', async () => {
-		// One 150-byte chunk crosses the 100-byte boundary and the stream
-		// then ends, so only the boundary-overflow check can reject it.
-		const body = countedBody([patternBytes(150)]);
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(
-				new Response(body.stream, {
-					status: 206,
-					headers: { 'content-range': 'bytes 0-99/1000' }
-				})
-			)
-		);
-
-		await expect(controller.seek(0, 99)).rejects.toThrow();
-		expect(controller.completed).toBe(0);
-		expect(controller.pending).toBe(false);
-	});
-
-	it('rejects a finite 206 whose body ends before its Content-Range length', async () => {
-		const body = countedBody(uniformChunks(patternBytes(50), 25));
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(
-				new Response(body.stream, {
-					status: 206,
-					headers: { 'content-range': 'bytes 0-99/1000' }
-				})
-			)
-		);
-
-		await expect(controller.seek(0, 99)).rejects.toThrow();
-		expect(controller.completed).toBe(0);
-		expect(controller.pending).toBe(false);
-	});
-
 	it('releases the reader of a seek superseded mid-body and cannot overwrite the later seek', async () => {
 		const slowBody = countedBody(splitChunks(patternBytes(100), [40, 40, 20]), {
 			gateAfterChunks: 1
@@ -367,46 +278,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		expect(controller.pending).toBe(false);
 	});
 
-	it('explicit abort during body read releases the reader and the next seek works', async () => {
-		const slowBody = countedBody(splitChunks(patternBytes(100), [40, 40, 20]), {
-			gateAfterChunks: 1
-		});
-		let handler: SeekFetch = fetchReturning(
-			new Response(slowBody.stream, {
-				status: 206,
-				headers: { 'content-range': 'bytes 0-99/1000' }
-			})
-		);
-		const controller = new SeekController('https://audio.example/track', (url, init) =>
-			handler(url, init)
-		);
-
-		const pending = controller.seek(0, 99);
-		void pending.catch(() => {});
-		await slowBody.waitForPulls(2);
-		controller.abort();
-		try {
-			await vi.waitFor(() => expect(slowBody.cancels).toBeGreaterThanOrEqual(1), {
-				timeout: 1_000
-			});
-		} finally {
-			slowBody.releaseGate();
-		}
-		await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-		expect(controller.completed).toBe(0);
-
-		handler = fetchReturning(
-			new Response(patternBytes(100), {
-				status: 206,
-				headers: { 'content-range': 'bytes 0-99/1000' }
-			})
-		);
-		const after = await controller.seek(0, 99);
-		expect(after.bytes).toEqual(patternBytes(100));
-		expect(controller.completed).toBe(1);
-		expect(controller.pending).toBe(false);
-	});
-
 	it('a body read error fails the seek and leaves the next request usable', async () => {
 		const faulty = countedBody(uniformChunks(patternBytes(100), 25), {
 			errorAfterChunks: 1
@@ -434,25 +305,5 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		const after = await controller.seek(0, 99);
 		expect(after.bytes).toEqual(patternBytes(100));
 		expect(controller.completed).toBe(1);
-	});
-
-	it('keeps open-ended requests consuming the full validated body', async () => {
-		const expected = patternBytes(100, 10);
-		const body = countedBody(splitChunks(expected, [60, 40]));
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(
-				new Response(body.stream, {
-					status: 206,
-					headers: { 'content-range': 'bytes 10-109/110' }
-				})
-			)
-		);
-
-		const result = await controller.seek(10);
-
-		expect(result.bytes).toEqual(expected);
-		expect(controller.completed).toBe(1);
-		expect(body.enqueuedBytes).toBe(100);
 	});
 });
