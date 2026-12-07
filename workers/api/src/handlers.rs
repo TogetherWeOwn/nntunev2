@@ -6038,6 +6038,7 @@ where
             response
         }
         Ok(Lookup::Removed) => serialized_json_response(404, lyrics::REMOVED.into()),
+        Ok(Lookup::Disabled) => serialized_json_response(404, lyrics::DISABLED.into()),
         Ok(Lookup::Missing) => serialized_json_response(404, lyrics::NOT_FOUND.into()),
         Err(_) => unavailable(),
     }
@@ -26872,7 +26873,7 @@ pub(crate) mod tests {
         assert_eq!(body["settings"]["invite_default_expiry_days"], 7);
         assert_eq!(body["settings"]["invite_member_min_paid_months"], 3);
         assert_eq!(body["settings"]["invite_member_per_window"], 2);
-        assert_eq!(body["settings"]["lyrics_enabled"], 0);
+        assert_eq!(body["settings"]["lyrics_enabled"], 1);
     }
 
     #[test]
@@ -29423,6 +29424,12 @@ pub(crate) mod tests {
         assert_eq!(
             (removed.status, removed.body.as_str()),
             (404, r#"{"error":"lyrics_removed"}"#)
+        );
+        set(crate::lyrics::Lookup::Disabled);
+        let disabled = call("*");
+        assert_eq!(
+            (disabled.status, disabled.body.as_str()),
+            (404, r#"{"error":"lyrics_disabled"}"#)
         );
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert!(

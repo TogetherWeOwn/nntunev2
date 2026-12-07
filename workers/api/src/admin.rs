@@ -89,7 +89,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => 7,
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
-            SettingKey::LyricsEnabled => 0,
+            SettingKey::LyricsEnabled => 1,
         }
     }
 
