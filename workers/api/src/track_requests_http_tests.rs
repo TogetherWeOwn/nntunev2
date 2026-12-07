@@ -257,7 +257,7 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
         .contains(&("x-plan-limit".into(), "track_requests_month=1".into())));
     assert!(refused
         .extra_headers
-        .contains(&("x-plan-reset".into(), "next-utc-month".into())));
+        .contains(&("x-plan-reset".into(), "billing-period".into())));
     // Re-asking for what they already support costs nothing.
     let repeat = ask(&h, &plus, "recording", SONG_A);
     assert_eq!(
@@ -406,6 +406,7 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     for (path, payload, status) in [
         (path, json!([true, 3]), 422),
         (path, json!({"enabled": true, "monthly_quota": 10_001, "expected_revision": 1}), 422),
+        (path, json!({"enabled": true, "monthly_quota": -2, "expected_revision": 1}), 422),
         (
             "/v1/admin/plan-features/free/track_requests",
             json!({"enabled": true, "monthly_quota": 1, "expected_revision": 1}),

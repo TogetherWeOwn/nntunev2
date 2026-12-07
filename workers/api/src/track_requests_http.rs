@@ -61,7 +61,8 @@ struct StatusBody {
 #[serde(deny_unknown_fields)]
 struct PlanFeatureBody {
     enabled: bool,
-    monthly_quota: Option<u32>,
+    /// -1 is unlimited; null reads as 0.
+    monthly_quota: Option<i32>,
     /// The plan feature revision the page last saw (0 for no row).
     expected_revision: u64,
 }
@@ -147,6 +148,30 @@ where
     Ok((claims, tr::allowance(false, &effective, &features)))
 }
 
+/// Spent units, the spendable limit (`None`: unlimited) and the window
+/// end for a caller with `allowance`.
+async fn spend_state<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    allowance: Allowance,
+) -> Result<(u32, Option<u32>, u64), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let window = ctx.store.track_request_window(user_id, ctx.now);
+    let window = window.await.map_err(|_| internal())?;
+    let used = ctx.store.track_request_usage(user_id, window);
+    let used = used.await.map_err(|_| internal())?;
+    let limit = match allowance {
+        Allowance::Monthly { limit, .. } if limit != tr::UNLIMITED => Some(limit),
+        _ => None,
+    };
+    Ok((used, limit, window.1))
+}
+
 /// Eligible member with a parsed JSON object body and a rate slot claimed
 /// under the deletion fence (a fenced account claims none).
 async fn eligible_post<S, M, D, N, T>(
@@ -219,20 +244,17 @@ where
             .sweep_track_requests(ctx.now, Some(&claims.user_id))
             .await;
     }
-    let month = tr::month_window(ctx.now);
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
-            let used = match ctx.store.track_request_usage(&claims.user_id, month).await {
-                Ok(used) => used,
-                Err(_) => return internal(),
-            };
-            let (limit, remaining) = match allowance {
-                Allowance::Unlimited | Allowance::OwnerOnly => (None, None),
-                Allowance::Monthly { limit, .. } => (Some(limit), Some(limit.saturating_sub(used))),
+            let (used, limit, resets_at) = match spend_state(ctx, &claims.user_id, allowance).await
+            {
+                Ok(state) => state,
+                Err(resp) => return resp,
             };
             serde_json::json!({
-                "limit": limit, "used": used, "remaining": remaining, "resets_at": month.1,
+                "limit": limit, "used": used,
+                "remaining": limit.map(|limit| limit.saturating_sub(used)), "resets_at": resets_at,
             })
         }
     };
@@ -738,9 +760,9 @@ where
     }
     if body
         .monthly_quota
-        .is_some_and(|quota| quota > tr::MAX_MONTHLY_QUOTA)
+        .is_some_and(|quota| !(tr::UNLIMITED_QUOTA..=tr::MAX_MONTHLY_QUOTA).contains(&quota))
     {
-        return validation_failed("monthly_quota must be 0 to 10000");
+        return validation_failed("monthly_quota must be -1 (unlimited) or 0 to 10000");
     }
     match ctx
         .store
