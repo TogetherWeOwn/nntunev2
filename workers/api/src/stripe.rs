@@ -58,6 +58,12 @@ use subtle::ConstantTimeEq;
 )]
 pub(crate) mod payment_evidence;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "plan upgrades are not wired to a handler yet")
+)]
+pub(crate) mod plan_upgrade;
+
 /// Stripe API host. The transport builds `https://` URLs from this; the
 /// value is pinned here (not per-call) so a test asserts the host.
 pub const STRIPE_API_BASE: &str = "https://api.stripe.com";
