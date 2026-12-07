@@ -6749,12 +6749,12 @@ impl Store for PgStore {
     async fn insert_subsonic_credential(
         &self,
         row: &crate::subsonic_lifecycle::PreparedCredential,
-        session: &crate::session::SessionClaims,
+        session: Option<&crate::session::SessionClaims>,
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
                 let mut client = self.connect().await?;
-                subsonic_pg::insert(&mut client, row, session).await
+                subsonic_pg::insert_for(&mut client, row, session).await
             },
             TOTAL_TIMEOUT_MS,
         )
