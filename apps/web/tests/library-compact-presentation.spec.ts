@@ -51,19 +51,22 @@ async function openStickyQueue(page: Page) {
 	return { bar, title, next };
 }
 
-test('queue drawer plays a selected track from another route', async ({ page }) => {
+test('queue panel plays a selected track from another route', async ({ page }) => {
 	const { bar, title, next } = await openStickyQueue(page);
 	const queue = bar.getByRole('button', { name: 'Queue', exact: true });
+	await expect(queue).toHaveAttribute('aria-pressed', 'false');
 	await queue.press('Enter');
-	const drawer = page.getByRole('dialog', { name: 'Playback queue' });
-	const successor = drawer.getByRole('button', { name: next.title, exact: true });
+	await expect(queue).toHaveAttribute('aria-pressed', 'true');
+	const panel = page.getByTestId('right-panel');
+	const successor = panel.getByRole('button', { name: `Play ${next.title}` });
 	await successor.press('Enter');
-	await expect(successor).toHaveAttribute('aria-current', 'true');
+	await expect(panel.getByTestId('queue-item').filter({ hasText: next.title })).toHaveAttribute('aria-current', 'true');
 	await expect(title).toContainText(next.title);
 	await expect(page.getByTestId('audio-player')).toHaveJSProperty('paused', false);
 	await page.keyboard.press('Escape');
-	await expect(drawer).toBeHidden();
+	await expect(panel).toHaveCount(0);
 	await expect(queue).toBeFocused();
+	await expect(queue).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('breakpoint changes preserve the decoder, live regions and focus', async ({ page }) => {

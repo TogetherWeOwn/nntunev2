@@ -5,6 +5,9 @@
 	import TrackLikeButton from '../library/TrackLikeButton.svelte';
 	import type { TrackLikeControls } from '../library/track-like-controls.js';
 	import { pruneSelection, selectRange, selectAllDisplayed, toggleSelected } from '../library/selection.js';
+	import Icon from '../design/Icon.svelte';
+	import { formatDuration } from '../format.js';
+	import Artwork from './Artwork.svelte';
 	import ShuffleUpcoming from './ShuffleUpcoming.svelte';
 	import QueueFilter from './QueueFilter.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
@@ -14,6 +17,8 @@
 
 	interface Props {
 		state: QueueState;
+		/** Side-panel presentation: art rows, Now playing and Next in queue, no workbench strip. */
+		panel?: boolean;
 		/** Transport stays with the host page: called when Next is activated. */
 		onnext?: () => void;
 		/** Queue-only edit: the host must not restart playback. */
@@ -94,6 +99,7 @@
 	// Renamed locally: a `state` binding would shadow the `$state` rune.
 	let {
 		state: queue,
+		panel = false,
 		onnext,
 		onshuffle,
 		radioActive = false,
@@ -431,6 +437,7 @@
 			.map((track, index) => ({ track, index }))
 			.filter(({ track }) => matchesQuery(track, normalizedQuery))
 	);
+	const shown = $derived(panel ? visibleEntries.filter(({ index }) => index >= Math.max(selectedIndex, 0)) : visibleEntries);
 	/**
 	 * Explicit reveal only: bound to the Show-current-track button's click.
 	 * Clears a hiding filter first, then focuses/reveals the real row.
@@ -751,7 +758,7 @@
 {#if oninsert || onreorder}
 	<h2 tabindex="-1" data-queue-heading bind:this={menuHeading}>Queue</h2>
 {/if}
-<p data-testid="now-playing" role={liveRegions ? 'status' : undefined}>
+<p class:nt-visually-hidden={panel} data-testid="now-playing" role={liveRegions ? 'status' : undefined}>
 	{#if current}
 		<!-- String expression: Svelte trims the leading space of ` — ` after
 			{#if}, rendering an asymmetric `Title— Artist`. -->
@@ -761,7 +768,7 @@
 	{/if}
 </p>
 
-<p data-testid="queue-position">
+<p class:nt-visually-hidden={panel} data-testid="queue-position">
 	{#if trackCount === 0}
 		Queue selection: Queue is empty
 	{:else if selectedIndex < 0}
@@ -773,8 +780,9 @@
 </p>
 
 <!-- Keep the live region mounted; refresh only its content for equal-title actions. -->
-<p data-testid="queue-announcement" role={liveRegions ? 'status' : undefined}>{#key announcementVersion}{announcement}{/key}</p>
+<p class:nt-visually-hidden={panel} data-testid="queue-announcement" role={liveRegions ? 'status' : undefined}>{#key announcementVersion}{announcement}{/key}</p>
 
+{#if !panel}
 <button
 	type="button"
 	data-testid="player-next"
@@ -806,6 +814,7 @@
 <p data-testid="queue-filter-count" role={liveRegions ? 'status' : undefined}>
 	{visibleEntries.length} of {trackCount} tracks
 </p>
+{/if}
 
 {#if trackCount > 0 && visibleEntries.length === 0}
 	<!--
@@ -835,8 +844,9 @@
 	</div>
 {/if}
 
+{#if panel && trackCount > 0}{@render clearQueue()}{/if}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: list-scoped selection shortcuts preserve native input handling. -->
-<ol aria-label="Playback queue" bind:this={list}
+<ol class:panel aria-label="Playback queue" bind:this={list}
 	data-testid="queue-drop-target"
 	data-accepts-tracks={oninsert ? '' : undefined}
 	onkeydown={listKey}
@@ -845,7 +855,10 @@
 >
 	<!-- Stable track identity preserves keyboard focus through reorders. The
 		store guarantees uniqueness: addTrack dedupes and restoreQueue rejects duplicates. -->
-	{#each visibleEntries as { track, index } (track.id)}
+	{#each shown as { track, index } (track.id)}
+		{#if panel && (index === selectedIndex || index === selectedIndex + 1)}
+			<li class="queue-label">{index === selectedIndex ? 'Now playing' : 'Next in queue'}</li>
+		{/if}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions: rows are programmatic targets, not tab stops; modifier-click selects without activating controls. -->
 		<li
 			class="queue-row"
@@ -881,7 +894,19 @@
 					ondragstart={(event) => startTrackDrag(event, interactionsUnavailable ? [] : batchFor(track.id), list)}
 				>Reorder</button>
 			{/if}
-			{displayTitle(track)}{#if track.artist}{' — '}{track.artist}{/if}
+			{#if panel}
+				<button type="button" class="queue-play" aria-label="Play {displayTitle(track)}{track.artist ? ' — ' + track.artist : ''}" onclick={() => onplaynow?.(track.id)}>
+					<span class="queue-art" aria-hidden="true"><Artwork src={track.artworkUrl} /></span>
+					<span class="queue-text">
+						<strong>{displayTitle(track)}</strong>
+						{#if track.artist}<small>{track.artist}</small>{/if}
+					</span>
+					{#if index === selectedIndex}<span class="queue-marker" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
+				</button>
+				{#if track.durationMs}<span class="queue-time">{formatDuration(track.durationMs / 1000)}</span>{/if}
+			{:else}
+				{displayTitle(track)}{#if track.artist}{' — '}{track.artist}{/if}
+			{/if}
 			{#if oninsert || onreorder}
 				<button type="button" class="queue-more" data-testid="queue-more" aria-haspopup="menu"
 					aria-label="More actions for {displayTitle(track)}" aria-disabled={interactionsUnavailable}
@@ -921,7 +946,7 @@
 				disabled={index === 0}
 				onclick={(event) => reportMove(event.currentTarget, index, index - 1)}
 			>
-				Up
+				{#if panel}<span class="queue-up"><Icon name="chevron-down" size={16} /></span>{:else}Up{/if}
 			</button>
 			<button
 				type="button"
@@ -930,9 +955,9 @@
 				disabled={index === trackCount - 1}
 				onclick={(event) => reportMove(event.currentTarget, index, index + 1)}
 			>
-				Down
+				{#if panel}<Icon name="chevron-down" size={16} />{:else}Down{/if}
 			</button>
-			{#if trackCount > 1}
+			{#if trackCount > 1 && !panel}
 				<button
 					type="button"
 					aria-label="Move {displayTitle(track)} to top"
@@ -950,19 +975,21 @@
 					Bottom
 				</button>
 			{/if}
-			<button
-				type="button"
-				aria-label="Play {displayTitle(track)} next"
-				onclick={() => onplaynext?.(index)}
-			>
-				Next
-			</button>
+			{#if !panel}
+				<button
+					type="button"
+					aria-label="Play {displayTitle(track)} next"
+					onclick={() => onplaynext?.(index)}
+				>
+					Next
+				</button>
+			{/if}
 			<button
 				type="button"
 				aria-label="Remove {displayTitle(track)} from queue"
 				onclick={(event) => void reportRemove(event, index)}
 			>
-				Remove
+				{#if panel}<Icon name="x" size={16} />{:else}Remove{/if}
 			</button>
 			{#if onselect}
 				<button
@@ -1002,16 +1029,18 @@
 		focusable status line, never a control, tab stop or modal. Focused
 		only by explicit remove/clear recovery, never on render.
 	-->
-	<p data-testid="queue-empty-focus" tabindex="-1" bind:this={emptyTarget}>Queue is empty</p>
+	{#if panel}
+		<div class="queue-empty">
+			<h3 data-testid="queue-empty-focus" tabindex="-1" bind:this={emptyTarget}>Queue is empty</h3>
+			<p>Songs you play or queue line up here.</p>
+			<a class="nt-button" href="/search">Find music</a>
+		</div>
+	{:else}
+		<p data-testid="queue-empty-focus" tabindex="-1" bind:this={emptyTarget}>Queue is empty</p>
+	{/if}
 {/if}
 
-<button
-	type="button"
-	disabled={queue.tracks.length === 0}
-	onclick={requestClear}
->
-	Clear queue
-</button>
+{#if !panel}{@render clearQueue()}{/if}
 
 {#if pending !== null && pendingValid}
 	<!-- A fieldset keeps the prompt a labelled group without a dialog trap:
@@ -1045,6 +1074,17 @@
 	stays reserved for real queue changes. -->
 <p data-testid="queue-confirm-feedback" aria-live={liveRegions ? 'polite' : undefined}>{#key cancelNoteVersion}{cancelNote}{/key}</p>
 
+{#snippet clearQueue()}
+	<button
+		type="button"
+		class:queue-clear={panel}
+		disabled={queue.tracks.length === 0}
+		onclick={requestClear}
+	>
+		Clear queue
+	</button>
+{/snippet}
+
 {#if trackMenu}
 	{#key trackMenu}
 		<ContextMenu request={trackMenu} onclose={() => (trackMenu = null)} />
@@ -1052,6 +1092,32 @@
 {/if}
 
 <style>
+	ol.panel { margin: 0; padding: 0; list-style: none; }
+	.panel .queue-label { margin-block: var(--nt-space-3) var(--nt-space-1); padding-inline: var(--nt-space-3); font-weight: var(--nt-weight-strong); }
+	.panel .queue-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; padding-inline-end: var(--nt-space-1); border-radius: var(--nt-radius); }
+	.panel .queue-row:hover { background: var(--nt-surface-hover); }
+	.panel .queue-row > button { border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; }
+	.panel .queue-row > button:is(:hover, :focus-visible) { color: var(--nt-fg); }
+	.panel .queue-row > .queue-play { display: grid; grid-template-columns: 3rem minmax(0, 1fr) auto; align-items: center; gap: var(--nt-space-2); min-height: 3.5rem; padding: var(--nt-space-1) var(--nt-space-2); color: var(--nt-fg); text-align: start; }
+	.queue-art :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--nt-radius-md); }
+	.queue-text { display: grid; min-inline-size: 0; }
+	.queue-text :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.queue-text small, .queue-time { color: var(--nt-fg-muted); }
+	.panel [aria-current='true'] .queue-text strong { color: var(--nt-accent); }
+	.queue-marker { display: inline-flex; align-items: end; gap: 2px; block-size: 1rem; color: var(--nt-accent); }
+	.queue-marker i { inline-size: 3px; background: currentColor; border-radius: 1px; block-size: 60%; }
+	.queue-marker i:nth-child(2) { block-size: 100%; }
+	.queue-time { padding-inline: var(--nt-space-2); font-variant-numeric: tabular-nums; }
+	.panel .queue-row > button:not(.queue-play) { display: inline-grid; place-items: center; inline-size: 0; min-block-size: 2rem; padding: 0; overflow: hidden; border-radius: 50%; opacity: 0; }
+	.panel .queue-row:is(:hover, :focus-within) > button:not(.queue-play) { inline-size: 2rem; opacity: 1; }
+	.panel .queue-row > button:disabled { visibility: hidden; }
+	.queue-up { display: inline-grid; transform: rotate(180deg); }
+	@media (hover: none) { .panel .queue-row > button:not(.queue-play) { inline-size: 2rem; opacity: 1; } }
+	.queue-clear { float: inline-end; margin-inline-start: var(--nt-space-3); padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; text-decoration: underline; cursor: pointer; }
+	.queue-clear:disabled { display: none; }
+	.queue-empty { display: grid; justify-items: center; gap: var(--nt-space-2); padding: var(--nt-space-5) var(--nt-space-3); text-align: center; }
+	.queue-empty :is(h3, p) { margin: 0; }
+	.queue-empty p { color: var(--nt-fg-muted); }
 	ol { min-height: 48px; }
 	.queue-grip { cursor: grab; min-height: 40px; touch-action: none; }
 	.queue-more, .queue-batch-select { min-width: 40px; min-height: 40px; }

@@ -9,6 +9,7 @@
  */
 
 import type { LibraryItem } from './cache.js';
+import { libraryArt } from './art.js';
 import { displayArtist, displayTitle } from './order.js';
 import { addTrack, type QueueState } from '../player/queue.js';
 
@@ -204,12 +205,15 @@ export function appendSelection(
 			continue;
 		}
 		const album = typeof item.release === 'string' ? item.release.trim() : '';
+		const artworkUrl = libraryArt(item, 500);
 		next = addTrack(next, {
 			id: item.id,
 			title: displayTitle(item),
 			...(typeof item.title !== 'string' || !item.title.trim() ? { titleIsFallback: true } : {}),
 			artist: displayArtist(item) ?? '',
 			...(album ? { album } : {}),
+			...(artworkUrl ? { artworkUrl } : {}),
+			...(typeof item.duration_ms === 'number' && item.duration_ms > 0 ? { durationMs: item.duration_ms } : {}),
 			streamUrl: ''
 		});
 		added += 1;
