@@ -131,6 +131,10 @@ describe('search and release reads', () => {
 
 		await expectInvalid(client(200, { ...body, release: { ...body.release, mbid: RECORDING } })
 			.api.readTrackRequestRelease(RELEASE, signal()), 200);
+		await expect(client(200, { ...body, release: { ...body.release, open_request: true, requesters: 2 } })
+			.api.readTrackRequestRelease(RELEASE, signal())).resolves.toMatchObject({ release: { requesters: 2 } });
+		await expect(client(200, { ...body, release: { ...body.release, requesters: -1 } })
+			.api.readTrackRequestRelease(RELEASE, signal())).rejects.toBeDefined();
 		await expect(client(200, { ...body, release: { ...body.release, open_request: true } })
 			.api.readTrackRequestRelease(RELEASE, signal())).resolves.toMatchObject({ release: { open_request: true } });
 		for (const bad of [{ available: 'no' }, { open_request: false }, { supporting: false },
