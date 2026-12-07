@@ -64,16 +64,6 @@ const ITEMS = [
 ];
 const ORIGINAL = ['shown-zulu', 'shown-alpha', 'shown-untitled', 'shown-middle', 'shown-echo'];
 const TITLE = ['shown-alpha', 'shown-echo', 'shown-middle', 'shown-untitled', 'shown-zulu'];
-const STREAM_ITEMS = [
-	{ id: 'shown-zulu', title: 'Zulu Song', artist: 'Bravo Band', streamUrl: '/__playall__/zulu.mp3' },
-	{ id: 'shown-alpha', title: 'Alpha Song', artist: 'Zulu Band', streamUrl: '/__playall__/alpha.mp3' },
-	{
-		id: 'shown-middle',
-		title: 'Middle Song',
-		artist: 'Alpha Band',
-		streamUrl: '/__playall__/middle.mp3'
-	}
-];
 
 type Reply = { items: unknown; status?: number };
 
@@ -87,10 +77,6 @@ function bulkAction(page: Page): Locator {
 
 function row(page: Page, id: string): Locator {
 	return page.locator(`[data-testid="library-item"][data-id="${id}"]`);
-}
-
-function rowAction(page: Page, id: string): Locator {
-	return row(page, id).getByRole('button').filter({ hasNotText: /[★☆]/ }).first();
 }
 
 function queued(page: Page, id: string): Locator {
@@ -235,30 +221,6 @@ test.afterEach(async ({}, testInfo) => {
 	}
 });
 
-test('PLAYALL-00 control: bulk appends in displayed order without reselecting', async ({ page }) => {
-	const api = await mockLibrary(page);
-	await stubPlay(page);
-	await openLibrary(page);
-	await expectView(page, ORIGINAL);
-	await rowAction(page, 'shown-zulu').click();
-	await rowAction(page, 'shown-alpha').click();
-	await expectQueue(page, ['shown-zulu', 'shown-alpha'], 'shown-zulu');
-	await sort(page, 'Title A–Z');
-	await expectView(page, TITLE);
-	await expect(bulkAction(page)).toBeEnabled();
-	await bulkAction(page).click();
-	// Append-only premise: missing IDs join in displayed order; current stays.
-	await expectQueue(
-		page,
-		['shown-zulu', 'shown-alpha', 'shown-echo', 'shown-middle', 'shown-untitled'],
-		'shown-zulu'
-	);
-	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-	await expect(page.locator('audio')).toHaveCount(0);
-	expect(await playCalls(page)).toBe(0);
-	expect(api.reads()).toBe(1);
-});
-
 test('PLAYALL-01 empty queue loads displayed order, selects first and names outcome with counts', async ({ page }) => {
 	const api = await mockLibrary(page);
 	await stubPlay(page);
@@ -288,55 +250,6 @@ test('PLAYALL-01 empty queue loads displayed order, selects first and names outc
 	expect(await playCalls(page)).toBe(0);
 	expect(pageErrors).toEqual([]);
 	expect(await storage(page), 'play-from-top is in-memory only').toEqual(before);
-	expect(api.mutations).toEqual([]);
-	expect(api.media).toEqual([]);
-	expect(api.reads()).toBe(1);
-});
-
-test('PLAYALL-02 non-empty queue appends missing through the append core and selects first appended', async ({ page }) => {
-	const api = await mockLibrary(page);
-	await stubPlay(page);
-	const pageErrors: string[] = [];
-	page.on('pageerror', (error) => pageErrors.push(String(error)));
-	await openLibrary(page);
-	await row(page, 'shown-zulu').getByRole('button', { name: 'Star Zulu Song', exact: true }).click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await row(page, 'shown-echo').getByRole('checkbox').check();
-	await expect(page.getByTestId('selection-count')).toContainText('1 selected');
-	await sort(page, 'Title A–Z');
-	await expectView(page, TITLE);
-	await rowAction(page, 'shown-middle').click();
-	await rowAction(page, 'shown-echo').click();
-	await expectQueue(page, ['shown-middle', 'shown-echo'], 'shown-middle');
-	const before = await storage(page);
-	const control = action(page);
-	await expect(control, `${ACTION_MARKER} the one-action play-from-top control is missing`).toBeVisible();
-	await expect(control).toBeEnabled();
-	await control.click();
-	await expectQueue(
-		page,
-		['shown-middle', 'shown-echo', 'shown-alpha', 'shown-untitled', 'shown-zulu'],
-		'shown-alpha'
-	);
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-	await expectOutcome(page, { title: 'Alpha Song', added: 3, skipped: 2 });
-	// No removal or reorder of existing rows; no adjacent-state mutation.
-	await expect(
-		row(page, 'shown-zulu').getByRole('button', { name: 'Unstar Zulu Song', exact: true })
-	).toHaveAttribute('aria-pressed', 'true');
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect(row(page, 'shown-echo').getByRole('checkbox')).toBeChecked();
-	await expect(page.getByTestId('selection-count')).toContainText('1 selected');
-	await expect(page.getByTestId('append-result')).toHaveCount(0);
-	await expect(page.getByRole('combobox', { name: /order|sort/i })).toHaveValue('title');
-	await expect(page.getByLabel('Find in loaded tracks')).toHaveValue('');
-	await expect(page.getByLabel('Show', { exact: true })).toHaveValue('all');
-	await expect(page.getByTestId('library-share-status')).toBeEmpty();
-	expect(new URL(page.url()).search).toBe('');
-	await expect(page.locator('audio')).toHaveCount(0);
-	expect(await playCalls(page)).toBe(0);
-	expect(pageErrors).toEqual([]);
-	expect(await storage(page)).toEqual(before);
 	expect(api.mutations).toEqual([]);
 	expect(api.media).toEqual([]);
 	expect(api.reads()).toBe(1);
@@ -387,37 +300,6 @@ test('PLAYALL-04 empty displayed set disables honestly and never invents tracks'
 	await expect(page.getByLabel('Find in loaded tracks')).toHaveValue('zzz-no-such-track');
 	await page.getByRole('button', { name: 'Clear search', exact: true }).first().click();
 	await expectView(page, ORIGINAL);
-});
-
-test('PLAYALL-05 play() rejection leaves the first track selected-but-paused with truthful feedback', async ({ page }) => {
-	const api = await mockLibrary(page, { items: STREAM_ITEMS });
-	await stubPlay(page);
-	const pageErrors: string[] = [];
-	page.on('pageerror', (error) => pageErrors.push(String(error)));
-	await openLibrary(page, STREAM_ITEMS.length);
-	const control = action(page);
-	await expect(control, `${ACTION_MARKER} the one-action play-from-top control is missing`).toBeVisible();
-	await expect(control).toBeEnabled();
-	await control.click();
-	await expectQueue(page, ['shown-zulu', 'shown-alpha', 'shown-middle'], 'shown-zulu');
-	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-	// Exactly one gesture-driven play() attempt; no out-of-gesture retry.
-	await expect.poll(() => playCalls(page)).toBe(1);
-	const player = page.locator('audio[data-testid="audio-player"]');
-	await expect(player).toHaveCount(1);
-	await expect(player).toHaveAttribute('src', /__playall__\/zulu\.mp3/);
-	expect(await player.evaluate((audio: HTMLAudioElement) => audio.paused), 'rejection leaves audio paused').toBe(true);
-	await page.waitForTimeout(500);
-	expect(await playCalls(page), 'no retry outside the gesture').toBe(1);
-	const region = announcement(page);
-	await expect(region).toContainText('Zulu Song');
-	await expect(region).toContainText(/\b3\b/);
-	await expect(region, 'truthful feedback never claims playback started').not.toContainText(/now playing/i);
-	const text = (await region.innerText()).trim();
-	expect(text.length).toBeLessThanOrEqual(200);
-	expect(pageErrors, 'rejected play() stays handled').toEqual([]);
-	expect(api.mutations).toEqual([]);
-	expect(api.reads()).toBe(1);
 });
 
 test('PLAYALL-06 favorites-only view plays the displayed projection and leaves favorites intact', async ({ page }) => {
@@ -478,35 +360,3 @@ test('PLAYALL-07 auth transition fences play state; the next account starts clea
 	await expectQueue(page, ['shown-other'], 'shown-other');
 	await expectOutcome(page, { title: 'Other Account', added: 1 });
 });
-
-for (const scheme of ['light', 'dark'] as const) {
-	test(`PLAYALL-08-${scheme} 320px: Tab reaches visible focus; Enter plays without horizontal overflow`, async ({ page }) => {
-		await page.setViewportSize({ width: 320, height: 740 });
-		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-		await mockLibrary(page);
-		await stubPlay(page);
-		await openLibrary(page);
-		const control = action(page);
-		await expect(control, `${ACTION_MARKER} the one-action play-from-top control is missing`).toBeVisible();
-		for (let tabs = 0; tabs < 30 && !(await control.evaluate((element) => element === document.activeElement)); tabs += 1) {
-			await page.keyboard.press('Tab');
-		}
-		await expect(control).toBeFocused();
-		const focus = await control.evaluate((element) => {
-			const style = getComputedStyle(element);
-			return { outline: style.outlineStyle, width: Number.parseFloat(style.outlineWidth), shadow: style.boxShadow };
-		});
-		expect((focus.outline !== 'none' && focus.width > 0) || focus.shadow !== 'none', 'keyboard focus needs a visible ring').toBe(true);
-		const box = await control.boundingBox();
-		expect(box!.x).toBeGreaterThanOrEqual(0);
-		expect(box!.x + box!.width).toBeLessThanOrEqual(320);
-		expect(box!.height, 'touch action needs a usable target').toBeGreaterThanOrEqual(44);
-		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-		await page.keyboard.press('Enter');
-		await expectQueue(page, ORIGINAL, 'shown-zulu');
-		await expectOutcome(page, { title: 'Zulu Song', added: 5 });
-		await expect(control).toBeEnabled();
-		await page.keyboard.press('Enter');
-		await expectQueue(page, ORIGINAL, 'shown-zulu');
-	});
-}

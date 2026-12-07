@@ -24,12 +24,14 @@ fn service_key_plays_take_the_private_path_only_when_armed() {
         let json = serde_json::from_str(&resp.body).unwrap_or(serde_json::Value::Null);
         (resp.status, json, resp.retry_after)
     };
-    let start = serde_json::json!({"track_id": "track-9", "session_id": "guild-1"});
+    let recording = "12345678-2222-4333-8444-555555555555";
+    let start = serde_json::json!({"track_id": recording, "session_id": "guild-1"});
     // Unarmed private storage never consults the service path.
     let (ordinary, ..) = call(start.clone());
     assert!(h.store.service_open_calls.borrow().is_empty());
     h.store.browser_playback_armed.set(true);
     let receipt = browser_playback_relay::BrowserReceipt {
+        recording_mbid: Some(recording.into()),
         user_id: "user-plays-1".into(),
         session_binding: format!("service:{credential}"),
         lease: crate::playback::LeaseRow {
@@ -71,22 +73,28 @@ fn service_key_plays_take_the_private_path_only_when_armed() {
     assert_eq!(body["heartbeat_interval_secs"], serde_json::Value::Null);
     assert_eq!(
         body["stream_url"],
-        serde_json::json!(h.config.stream_url("track-9"))
+        serde_json::json!(h.config.stream_url(recording))
     );
     let (status, _, retry_after) = call(start.clone());
     assert_eq!((status, retry_after), (429, Some(40)));
     assert_eq!(call(start.clone()).0, 403, "not admitted to this account");
     assert_eq!(call(start.clone()).0, 403, "a receipt for another account");
     let renewal = serde_json::json!({
-        "track_id": "track-9", "session_id": "guild-1", "play_id": receipt.lease.play_id,
+        "track_id": recording, "session_id": "guild-1", "play_id": receipt.lease.play_id,
     });
     assert_eq!(call(renewal).0, 409);
     assert_eq!(call(start.clone()).0, ordinary, "an ordinary account");
     let calls = h.store.service_open_calls.borrow().clone();
     assert_eq!(calls.len(), 6);
     let expected = |renewal| {
-        let ids = ("user-plays-1", credential.as_str(), "track-9", "guild-1");
-        (ids.0.into(), ids.1.into(), ids.2.into(), ids.3.into(), renewal)
+        let ids = ("user-plays-1", credential.as_str(), recording, "guild-1");
+        (
+            ids.0.into(),
+            ids.1.into(),
+            ids.2.into(),
+            ids.3.into(),
+            renewal,
+        )
     };
     assert_eq!(calls[0], expected(false));
     assert_eq!(calls[4], expected(true));

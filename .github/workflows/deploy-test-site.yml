@@ -63,7 +63,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: {version: 10.34.7}
       - &node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: '24', package-manager-cache: false}
       - run: python3 -I .github/scripts/worker_rust_provenance.py rust
       - run: python3 -I .github/scripts/worker_tools.py install
@@ -83,12 +83,15 @@ jobs:
           cd "$RUNNER_TEMP/site-build"
           "$GITHUB_WORKSPACE/ci/locked-wrangler/npx" wrangler deploy app.mjs --dry-run --name nntune-test-site-build \
             --compatibility-date 2026-10-01 --compatibility-flags nodejs_als --outdir "$RUNNER_TEMP/site-artifact/bundle"
+      - name: Prepare pinned Stream tools
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'subsonic'
+        run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build Stream and the synthetic fixture sealer
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'subsonic'
         run: |
           set -euo pipefail
           (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-stream.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-stream.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-stream.log" stream
           cargo build --locked -p nntune-core --example seal_subsonic_test_site
           git diff --exit-code -- Cargo.lock
           cp -a workers/stream/build "$RUNNER_TEMP/site-artifact/stream"
@@ -136,7 +139,7 @@ jobs:
             .head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and
             .event == "pull_request" and .conclusion == "success" and .path == ".github/workflows/deploy-test-site.yml" and
             any(.pull_requests[]; .number == $pr and .base.ref == "main" and .head.sha == $sha)' >/dev/null
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact',
           github-token: '${{ github.token }}', run-id: '${{ inputs.build_run || github.run_id }}'}
       - *pnpm

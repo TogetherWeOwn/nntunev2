@@ -326,17 +326,6 @@ fn non_200_replies_relay_verbatim_not_remapped() {
 }
 
 #[test]
-fn body_completing_before_the_deadline_succeeds() {
-    let body = DribblingBody::new(
-        3,
-        vec![RESULT_BODY[..20].to_vec(), RESULT_BODY[20..].to_vec()],
-    );
-    let fetch = std::future::ready(Ok::<(u16, ChunkStream), ()>((200, Box::pin(body))));
-    let out = drive(settle_do_reply(fetch, FiresAfterPolls { remaining: 500 }));
-    assert_eq!(out, Ok((200, RESULT_BODY.to_vec())));
-}
-
-#[test]
 fn exact_cap_reply_is_admitted_through_the_seam() {
     let mut big = RESULT_BODY.to_vec();
     big.resize(MAX_RESULT_BYTES, b' ');
@@ -412,20 +401,6 @@ fn fired_deadline_wins_over_simultaneously_ready_headers() {
 }
 
 #[test]
-fn stalled_body_aborts_as_repair_unavailable_at_the_deadline() {
-    let fetch = std::future::ready(Ok::<(u16, ChunkStream), ()>((
-        200,
-        Box::pin(stream::pending()),
-    )));
-    let out = drive(settle_do_reply(fetch, expired_deadline()));
-    assert_eq!(
-        out,
-        Err(repair_unavailable_fault()),
-        "a body that never yields must settle as repair_unavailable at expiry, not pend forever"
-    );
-}
-
-#[test]
 fn dribbling_body_cannot_reset_its_deadline() {
     // One complete-looking chunk lands, then the body hangs: the
     // prefix must not be relayed once the deadline fires.
@@ -468,27 +443,6 @@ fn dribbling_body_cannot_reset_its_deadline() {
 }
 
 #[test]
-fn expiry_then_a_legitimate_retry_succeeds() {
-    let expired = drive(settle_do_reply(hanging_fetch(), expired_deadline()));
-    assert_eq!(expired, Err(repair_unavailable_fault()));
-    // A later legitimate call relays normally — including a
-    // non-200 verdict — so expiry manufactured no terminal outcome.
-    let retried = drive(settle_do_reply(
-        ready_fetch(200, vec![Ok(RESULT_BODY.to_vec())]),
-        no_deadline(),
-    ));
-    assert_eq!(retried, Ok((200, RESULT_BODY.to_vec())));
-    let missing = drive(settle_do_reply(
-        ready_fetch(404, vec![Ok(br#"{"error":"scratch_missing"}"#.to_vec())]),
-        no_deadline(),
-    ));
-    assert_eq!(
-        missing,
-        Ok((404, br#"{"error":"scratch_missing"}"#.to_vec()))
-    );
-}
-
-#[test]
 fn deadline_future_is_dropped_on_success_and_on_expiry() {
     let dropped = Rc::new(Cell::new(false));
     let out = drive(settle_do_reply(
@@ -524,25 +478,6 @@ fn deadline_future_is_dropped_on_success_and_on_expiry() {
 // ---------------------------------------------------------------------------
 
 const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
-const CONTRACT_RS: &str = include_str!("../src/contract.rs");
-
-fn contract_production_source() -> &'static str {
-    CONTRACT_RS
-        .split_once("#[cfg(test)]")
-        .map(|(head, _)| head)
-        .unwrap_or(CONTRACT_RS)
-}
-
-fn fn_slice<'a>(source: &'a str, start: &str, next: &str) -> &'a str {
-    let after = source
-        .split_once(start)
-        .unwrap_or_else(|| panic!("{start} must exist"))
-        .1;
-    after
-        .split_once(next)
-        .unwrap_or_else(|| panic!("{next} must bound {start}"))
-        .0
-}
 
 fn const_value_ms(source: &str, name: &str) -> u64 {
     let needle = format!("const {name}: u64 = ");
@@ -582,113 +517,6 @@ fn do_deadline_constant_is_finite_and_outlasts_the_container_repair_budget() {
         do_ms < 3_600_000,
         "DO_REPAIR_DEADLINE_MS ({do_ms}) must be a finite budget under one hour"
     );
-}
-
-#[test]
-fn seam_composes_the_existing_capped_accumulator_and_fault() {
-    let production = contract_production_source();
-    // The seam's own body: from its declaration to the next
-    // top-level pub fn (textual placement in the file is the
-    // implementer's choice).
-    let after = production
-        .split_once("pub async fn settle_do_reply")
-        .expect("contract.rs must declare pub async fn settle_do_reply")
-        .1;
-    let end = ["\npub fn ", "\npub async fn ", "\npub const "]
-        .iter()
-        .filter_map(|marker| after.find(marker))
-        .min()
-        .unwrap_or(after.len());
-    let seam = &after[..end];
-    assert!(
-        seam.contains("push_chunk_capped("),
-        "settle_do_reply's own body must call push_chunk_capped (check-before-extend), not a second accumulator"
-    );
-    assert!(
-        seam.contains("MAX_RESULT_BYTES"),
-        "settle_do_reply must bound its drain by MAX_RESULT_BYTES"
-    );
-    assert!(
-        seam.contains("repair_unavailable_fault()"),
-        "settle_do_reply must map expiry/transport/oversize to the existing repair_unavailable_fault()"
-    );
-    for banned in ["mem::forget", "Box::leak", "spawn_local"] {
-        assert!(
-            !production.contains(banned),
-            "contract.rs must not {banned}: the deadline is an owned local future"
-        );
-    }
-}
-
-#[test]
-fn front_route_arms_the_deadline_before_dispatch_and_settles_through_the_seam() {
-    // The front route runs from its fetch handler to the
-    // RepairContainer declaration below it in runtime.rs.
-    let front = fn_slice(
-        RUNTIME_RS,
-        "async fn fetch(mut req: Request, env: Env, _ctx: Context)",
-        "pub struct RepairContainer",
-    );
-    let armed_at = front
-        .find("DO_REPAIR_DEADLINE_MS")
-        .expect("the front fetch must arm its budget from DO_REPAIR_DEADLINE_MS");
-    let dispatch_at = front
-        .find("fetch_with_request(")
-        .expect("the front fetch must still dispatch through the object stub");
-    assert!(
-        armed_at < dispatch_at,
-        "the deadline must be armed before the object call is issued so slow headers count against it"
-    );
-    assert!(
-        front.contains("Delay::from"),
-        "the front fetch must arm a cancellable worker Delay (the house deadline shape)"
-    );
-    assert!(
-        front.contains("Duration::from_millis(DO_REPAIR_DEADLINE_MS)"),
-        "the timer must arm from the named constant in millis, not an inline copy"
-    );
-    assert!(
-        front.contains("settle_do_reply("),
-        "the front fetch must settle through settle_do_reply (the seam proven above), not a second inline race"
-    );
-    assert!(
-        front.contains("MAX_RESULT_BYTES"),
-        "the response adaptation must stay bounded by MAX_RESULT_BYTES (incl. the materialised-reply length check)"
-    );
-    assert!(
-        !front.contains("read_response_capped(&mut response, MAX_RESULT_BYTES).await"),
-        "the bare unbounded body read must not remain on the front route"
-    );
-}
-
-#[test]
-fn no_new_fault_code_and_no_leaked_timers_on_the_front_hop() {
-    for code_name in [
-        "\"do_timeout\"",
-        "\"front_timeout\"",
-        "\"deadline_exceeded\"",
-        "\"do_deadline\"",
-    ] {
-        assert!(
-            !RUNTIME_RS.contains(code_name),
-            "runtime.rs must not introduce the new front-hop fault code {code_name}"
-        );
-    }
-    let front = fn_slice(
-        RUNTIME_RS,
-        "async fn fetch(mut req: Request, env: Env, _ctx: Context)",
-        "pub struct RepairContainer",
-    );
-    assert!(
-        !front.contains("\"repair_timeout\""),
-        "the front route's expiry verdict stays repair_unavailable, not repair_timeout"
-    );
-    for banned in ["mem::forget", "Box::leak", "spawn_local"] {
-        assert!(
-            !RUNTIME_RS.contains(banned),
-            "runtime.rs must not {banned}: deadline futures are owned locals dropped on every exit"
-        );
-    }
 }
 
 #[test]

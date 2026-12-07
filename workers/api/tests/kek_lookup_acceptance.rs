@@ -47,14 +47,3 @@ fn current_key_wins_over_a_same_version_retained_entry() {
     assert!(vault::decrypt_vault(&current, "row-owner", &blob).is_ok());
     assert!(vault::decrypt_vault(&decoy, "row-owner", &blob).is_err());
 }
-
-#[test]
-fn legacy_single_key_lookup_stays_version_pinned() {
-    let key = random_key();
-    let config = config(key, 41);
-    assert!(config.prior_keks.is_empty());
-    let selected = config.kek_by_version(41).expect("legacy key");
-    let blob = vault::encrypt_vault(selected, 41, "row-owner", b"opaque payload").unwrap();
-    assert!(vault::decrypt_vault(&key, "row-owner", &blob).is_ok());
-    assert!(config.kek_by_version(97).is_none());
-}

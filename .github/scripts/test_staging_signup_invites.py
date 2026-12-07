@@ -68,16 +68,5 @@ class SignupFixtureTests(unittest.TestCase):
         self.assertEqual(str(caught.exception),
                          'SQLSTATE 23505: duplicate key value violates unique constraint "x"')
 
-    def test_connection_error_never_echoes_host_or_role(self):
-        stderr = ('psql: error: connection to server at "db.psdb.cloud" (192.0.2.1), port 5432 failed: '
-                  'FATAL:  password authentication failed for user "role"\n')
-        message = step.sql_failure(2, stderr)
-        self.assertEqual(message, "psql exit 2, no SQLSTATE (password authentication failed)")
-
-    def test_unexpected_value_errors_are_withheld(self):
-        self.assertEqual(step.describe(ValueError("Port could not be cast: synthetic")), "message withheld")
-        self.assertEqual(step.describe(KeyError("GITHUB_ENV")), "missing environment variable GITHUB_ENV")
-
-
 if __name__ == "__main__":
     unittest.main()

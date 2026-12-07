@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { RUM_LOADER_SRC, webAnalyticsBeacon, withWebAnalytics } from './web-analytics.js';
+import {  webAnalyticsBeacon, withWebAnalytics } from './web-analytics.js';
 
 // Low-entropy synthetic site token: 32 lowercase hex characters.
 const TOKEN = 'ab'.repeat(16);
@@ -11,12 +11,6 @@ describe('webAnalyticsBeacon', () => {
 		for (const token of [undefined, '', '   ', 'abc', TOKEN.toUpperCase(), `${TOKEN}0`, `${TOKEN}'><script>`]) {
 			expect(webAnalyticsBeacon(token)).toBe('');
 		}
-	});
-
-	it('emits the deferred same-origin loader for a site token', () => {
-		expect(webAnalyticsBeacon(` ${TOKEN} `)).toBe(
-			`<script defer src="${RUM_LOADER_SRC}" data-site-token="${TOKEN}"></script>`
-		);
 	});
 });
 

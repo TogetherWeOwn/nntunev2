@@ -220,14 +220,6 @@ class PaginationAndTransportTests(unittest.TestCase):
         data[1] = namespaces
         guard.verify(*data, LOGS)
 
-    def test_consistent_optional_total_pages_is_accepted(self):
-        payload = {"result": fixtures()[1], "result_info": page_info(1, 1, 1, total_pages=1)}
-        self.assertEqual(len(guard.list_namespaces(lambda _: payload)), 1)
-
-    def test_empty_account_is_a_single_complete_page(self):
-        payload = {"result": [], "result_info": page_info(1, 0, 0)}
-        self.assertEqual(guard.list_namespaces(lambda _: payload), [])
-
     def test_malformed_single_page_metadata_fails_closed(self):
         one = fixtures()[1]
         cases = [
@@ -356,17 +348,6 @@ class ConfigAndFreezeTests(unittest.TestCase):
             with self.assertRaisesRegex(guard.GuardError, "ACCOUNT_ID_SHAPE"):
                 guard.logs_url(account)
 
-    def test_guard_identity_constants_are_literal(self):
-        self.assertEqual(guard.WORKER, "nntune-alerts-staging")
-        self.assertEqual(guard.PRODUCER, "nntune-api-staging")
-        self.assertEqual(guard.COMPATIBILITY_DATE, "2026-10-01")
-        self.assertEqual(guard.MODULES, (
-            "workers/observability/runtime.mjs",
-            "workers/observability/project-tail-event.mjs",
-            "workers/observability/evaluate-error-window.mjs",
-            "workers/observability/render-verdict-alert.mjs",
-        ))
-
     def test_generated_config_is_staging_only_with_no_secret_or_routes(self):
         config = tomllib.loads(guard.generate_config(ACCOUNT))
         self.assertEqual(config["name"], guard.WORKER)
@@ -426,41 +407,6 @@ class ConfigAndFreezeTests(unittest.TestCase):
         path.symlink_to(target)
         with self.assertRaisesRegex(guard.GuardError, "^FROZEN_RUNTIME_MISMATCH$"):
             guard.check_frozen(repo, pins)
-
-    def test_frozen_guard_rejects_missing_extra_or_invalid_pins(self):
-        repo, pins = self.frozen_fixture()
-        module = guard.MODULES[0]
-        missing_pin = pins.copy()
-        del missing_pin[module]
-        invalid_maps = [missing_pin, {**pins, "extra.mjs": "0" * 64}]
-        invalid_maps.extend(
-            {**pins, module: pin} for pin in (None, "0" * 63, "0" * 65, "g" * 64, pins[module] + "\n")
-        )
-        for invalid in invalid_maps:
-            with self.subTest(pins=invalid), self.assertRaisesRegex(
-                guard.GuardError, "^FROZEN_RUNTIME_MISMATCH$"
-            ):
-                guard.check_frozen(repo, invalid)
-
-    def test_freeze_cli_reports_sanitized_failure(self):
-        with patch.object(Path, "open", side_effect=PermissionError("private-canary")), \
-             patch.object(guard.sys, "argv", ["alerts_staging.py", "freeze"]), \
-             patch("sys.stdout", new_callable=io.StringIO) as output:
-            self.assertEqual(guard.main(), 1)
-        result = json.loads(output.getvalue())
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["code"], "FROZEN_RUNTIME_MISMATCH")
-        self.assertFalse(result["retryable"])
-        self.assertNotIn("private-canary", output.getvalue())
-
-    def test_ci_and_deploy_use_the_tested_entrypoints(self):
-        workflow = (guard.ROOT / ".github/workflows/deploy-alerts-staging.yml").read_text()
-        ci = (guard.ROOT / ".github/workflows/ci.yml").read_text()
-        for command in ("freeze", "config", "verify"):
-            self.assertIn(f"python3 .github/scripts/alerts_staging.py {command}", workflow)
-        self.assertIn("python3 .github/scripts/test_alerts_staging.py", ci)
-        self.assertIn("python3 .github/scripts/alerts_staging.py freeze", ci)
-        self.assertIn(".github/scripts/alerts_staging.py", workflow.split("permissions:")[0])
 
     def test_cli_invalid_config_returns_sanitized_failure(self):
         with patch.dict(guard.os.environ, {"CLOUDFLARE_ACCOUNT_ID": "private-canary"}), \

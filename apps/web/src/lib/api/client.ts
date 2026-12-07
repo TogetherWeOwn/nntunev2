@@ -355,6 +355,9 @@ export function isTrackRequestQuery(query: string): boolean {
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
+const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
+/** The member's plain view of a request; it never names the music source. */
+export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
 	id: string;
@@ -367,6 +370,7 @@ export type TrackRequest = {
 	resolved_at: number | null;
 	supporters: number;
 	fulfilment?: RequestFulfilment;
+	progress?: RequestProgress;
 };
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
@@ -427,8 +431,9 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment } = row;
-	const request = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress } = row;
+	const request: TrackRequest = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+	if (progress && REQUEST_PROGRESS.includes(progress)) request.progress = progress;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
 		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {

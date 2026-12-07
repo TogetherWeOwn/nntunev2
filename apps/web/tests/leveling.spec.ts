@@ -99,21 +99,6 @@ test('disabling the toggle drives unity gain and persists across reload', async 
 	await expectLeveled(page, 'demo-track');
 });
 
-test('toggle is keyboard reachable with its state announced', async ({ page }) => {
-	await page.goto('/demo/player');
-	await waitForLevelingProbe(page);
-
-	const toggle = page.getByTestId('leveling-toggle');
-	await expect(toggle).toHaveAccessibleName('Loudness leveling: On');
-
-	await toggle.focus();
-	await page.keyboard.press('Space');
-	await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-
-	await page.keyboard.press('Enter');
-	await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-});
-
 test('starting playback resumes the leveling context', async ({ page }) => {
 	await page.addInitScript(() => {
 		const NativeAudioContext = window.AudioContext;

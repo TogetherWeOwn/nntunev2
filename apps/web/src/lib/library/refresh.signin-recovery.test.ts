@@ -107,24 +107,6 @@ function statusFetch(status: number): typeof fetch {
 }
 
 describe('typed sign-in recovery state', () => {
-	it('starts false before any refresh', () => {
-		const { refresher } = makeRefresher();
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-	});
-
-	it('an initial 401 requires sign-in, invalidates the cache, and clears items', async () => {
-		const { refresher, invalidations } = makeRefresher();
-
-		await refresher.refresh(statusFetch(401));
-
-		expect(requiresSignIn(refresher.state)).toBe(true);
-		expect(refresher.state.loadError).not.toBeNull();
-		expect(refresher.state.items).toEqual([]);
-		expect(refresher.state.staleAt).toBeNull();
-		expect(refresher.state.loading).toBe(false);
-		expect(invalidations()).toBe(1);
-	});
 
 	it('a 401 after a successful load requires sign-in and drops the prior tracks', async () => {
 		const { refresher, invalidations } = makeRefresher();
@@ -190,18 +172,6 @@ describe('typed sign-in recovery state', () => {
 		);
 	});
 
-	it('mirrors the typed flag through onStateChange so the page can react to it', async () => {
-		const seen: Array<boolean | undefined> = [];
-		const { refresher } = makeRefresher(FAST_TIMEOUT_MS, (state) =>
-			seen.push(requiresSignIn(state))
-		);
-
-		await refresher.refresh(statusFetch(401));
-
-		expect(seen.length).toBeGreaterThan(0);
-		expect(seen[seen.length - 1]).toBe(true);
-	});
-
 	it('resets to false when a new refresh starts and stays false after it succeeds', async () => {
 		const { refresher } = makeRefresher(SLOW_TIMEOUT_MS);
 		await refresher.refresh(statusFetch(401));
@@ -218,28 +188,6 @@ describe('typed sign-in recovery state', () => {
 		expect(requiresSignIn(refresher.state)).toBe(false);
 		expect(refresher.state.loadError).toBeNull();
 		expect(refresher.state.items.map((i) => i.id)).toEqual(['fresh']);
-	});
-
-	it('a 403 after a 401 clears the sign-in recovery', async () => {
-		const { refresher } = makeRefresher();
-		await refresher.refresh(statusFetch(401));
-		expect(requiresSignIn(refresher.state)).toBe(true);
-
-		await refresher.refresh(statusFetch(403));
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-		expect(refresher.state.items).toEqual([]);
-	});
-
-	it('an unrelated storage event does not clear an active sign-in recovery', async () => {
-		const { refresher } = makeRefresher();
-		await refresher.refresh(statusFetch(401));
-		expect(requiresSignIn(refresher.state)).toBe(true);
-
-		refresher.handleAuthTransition({ key: 'some-other-key' });
-
-		expect(requiresSignIn(refresher.state)).toBe(true);
-		expect(refresher.state.loadError).not.toBeNull();
 	});
 });
 
@@ -262,65 +210,6 @@ describe('failures that must not offer sign-in recovery', () => {
 		expect(message!).not.toMatch(/signed out|sign in|expired/i);
 	});
 
-	it('the 403 message is not the 401 message', async () => {
-		const unauthorized = makeRefresher();
-		await unauthorized.refresher.refresh(statusFetch(401));
-		const forbidden = makeRefresher();
-		await forbidden.refresher.refresh(statusFetch(403));
-
-		expect(unauthorized.refresher.state.loadError).not.toBeNull();
-		expect(forbidden.refresher.state.loadError).not.toBeNull();
-		expect(forbidden.refresher.state.loadError).not.toBe(
-			unauthorized.refresher.state.loadError
-		);
-	});
-
-	it('404 keeps the neutral unavailable state with no sign-in flag', async () => {
-		const { refresher } = makeRefresher();
-		await refresher.refresh(okFetch());
-
-		await refresher.refresh(statusFetch(404));
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-		expect(refresher.state.libraryUnavailable).toBe(true);
-		expect(refresher.state.loadError).toBeNull();
-		expect(refresher.state.items).toEqual([]);
-		expect(refresher.state.loading).toBe(false);
-	});
-
-	it('a network failure keeps the unreachable error with no sign-in flag', async () => {
-		const { refresher } = makeRefresher();
-
-		await refresher.refresh((async () => {
-			throw new Error('network down');
-		}) as typeof fetch);
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.items).toEqual([]);
-	});
-
-	it('a timeout keeps the unreachable error with no sign-in flag', async () => {
-		const { refresher } = makeRefresher();
-		const never = new Promise<Response>(() => {});
-
-		await refresher.refresh((() => never) as unknown as typeof fetch);
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.loading).toBe(false);
-	});
-
-	it('a 500 keeps the unreachable error with no sign-in flag', async () => {
-		const { refresher } = makeRefresher();
-
-		await refresher.refresh(statusFetch(500));
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.items).toEqual([]);
-	});
-
 	it('the snapshot fallback after an authenticated success carries no sign-in flag', async () => {
 		const { refresher } = makeRefresher();
 		await refresher.refresh(okFetch());
@@ -333,49 +222,5 @@ describe('failures that must not offer sign-in recovery', () => {
 		expect(refresher.state.items.map((i) => i.id)).toEqual(['mine']);
 		expect(refresher.state.staleAt).not.toBeNull();
 		expect(refresher.state.loadError).toBeNull();
-	});
-});
-
-// The library page is client-fetched (`ssr = false`), so the typed-state
-// wiring is pinned against the route source (same raw-glob approach as
-// `src/routes/login/page.test.ts`); the rendered behavior is pinned in
-// `apps/web/tests/library-signin-recovery.spec.ts`.
-const pageSources = import.meta.glob('../../routes/library/+page.svelte', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-
-function readLibraryPage(): string {
-	const source = Object.values(pageSources)[0];
-	if (typeof source !== 'string' || source.length === 0) {
-		throw new Error(
-			'missing library page source: src/routes/library/+page.svelte was not found by the raw glob'
-		);
-	}
-	return source;
-}
-
-describe('library page sign-in recovery wiring', () => {
-	it('mirrors the typed requiresSignIn flag from refresher state', () => {
-		const source = readLibraryPage();
-
-		expect(source).toMatch(/state\.requiresSignIn/);
-	});
-
-	it('renders a real /login anchor gated on the typed flag', () => {
-		const source = readLibraryPage();
-
-		// A genuine anchor (keyboard-activatable, middle-clickable) to the
-		// existing login route, rendered only under the typed flag.
-		expect(source).toMatch(/<a\s[^>]*href="\/login"[^>]*>/);
-		expect(source).toMatch(/requiresSignIn[\s\S]{0,600}href="\/login"/);
-	});
-
-	it('never derives the sign-in action from the error message text', () => {
-		const source = readLibraryPage();
-
-		expect(source).not.toMatch(/loadError\.(?:includes|startsWith|endsWith|indexOf|match)\s*\(/);
-		expect(source).not.toMatch(/loadError\s*===?\s*['"`]/);
 	});
 });

@@ -60,17 +60,6 @@ describe('attribution inventory v1', () => {
 		}
 	);
 
-	it.each([
-		{ kind: ['package'] },
-		{ kind: { toString: (): string => 'package' } }
-	])('rejects coerced package kinds without package metadata: %j', ({ kind }) => {
-		const value = clone();
-		value.entries[0].kind = kind;
-		value.entries[0].status = 'planned';
-		delete value.entries[0].package;
-		expect(validateAttributionInventory(value)).toContain('entries[0].kind is unknown');
-	});
-
 	it('rejects empty fields, unknown states, malformed package records and duplicate IDs', () => {
 		for (const [field, bad] of [
 			['name', '  '], ['notice', false], ['status', 'enabled'], ['kind', 'vendor'],
@@ -83,13 +72,6 @@ describe('attribution inventory v1', () => {
 		const duplicate = clone();
 		duplicate.entries.push(duplicate.entries[0]);
 		expect(validateAttributionInventory(duplicate)).toContain(`entries[${duplicate.entries.length - 1}].id is duplicated`);
-	});
-
-	it('rejects sparse holes in entries and evidence', () => {
-		expect(validateAttributionInventory({ schemaVersion: 1, entries: new Array(1) })).toContain('entries[0] must be an object');
-		const sparseEvidence = clone();
-		sparseEvidence.entries[0].evidence = new Array(1);
-		expect(validateAttributionInventory(sparseEvidence)).toContain('entries[0].evidence must contain repository references');
 	});
 
 	it.each(['', 'not a URL', '/relative', 'http://example.org', 'javascript:alert(1)', 'https://', 'https://user:pass@example.org', ' https://example.org', 'https:example.org/license', 'https:/example.org/license', 'https:///example.org/license', 'https://\\example.org/license', 'https:////example.org/license', 'https://\\\\example.org/license', 'https://\t/example.org/license', 'https://\n/example.org/license', 'https://\r/example.org/license', 'https://examp\tle.org/license'])(

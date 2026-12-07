@@ -39,9 +39,6 @@
 
 	let { children, data }: LayoutProps = $props();
 
-	// Loaded by +layout.ts only for app routes; public pages never fetch it.
-	// Direct renders without Kit (SSR acceptance tests) pass no data.
-	const AppPlayer = $derived(data?.shellPlayer ?? null);
 	const focusedPlayer = $derived(page.route.id === '/now-playing');
 	setShellAppearance(() => appearanceControl);
 
@@ -204,6 +201,14 @@
 	// anything by itself; the only request it can ever send is the sign-out
 	// POST behind the account menu's Sign out control.
 	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
+	let retainedPlayer = $state.raw<LayoutProps['data']['shellPlayer']>(null);
+	const AppPlayer = $derived(data?.shellPlayer ?? retainedPlayer);
+	$effect.pre(() => {
+		// The shell owns the player lifetime. A member route can carry loader
+		// data without a player, including navigation from a preload.
+		if (isPublicRoute || page.route.id === null) retainedPlayer = null;
+		else if (data?.shellPlayer) retainedPlayer = data.shellPlayer;
+	});
 
 	type PrimaryDestination = 'home' | 'search' | 'library';
 

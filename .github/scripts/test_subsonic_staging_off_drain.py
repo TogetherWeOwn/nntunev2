@@ -220,7 +220,7 @@ class ReadbackTests(unittest.TestCase):
         self.assertNotIn(READ_TOKEN, before_cleanup + setup + invoke + after_cleanup + deploy + other_jobs)
         private_guard, private_steps = private.split("\n    steps:\n", 1)
         self.assertIn("environment:\n      name: staging\n", private_guard + "\n")
-        self.assertIn("github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true'", private_guard)
+        self.assertIn("github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true'", private_guard)
         self.assertNotIn(READ_TOKEN, private_guard)
         private_preflight, _ = private_steps.split("      - name: Observe opening private staging deployments\n", 1)
         for check in (

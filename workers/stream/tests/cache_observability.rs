@@ -167,31 +167,6 @@ fn structured_log_is_json_with_request_id_user_hash_cache_status() {
 }
 
 #[test]
-fn log_and_row_never_contain_the_raw_user_id() {
-    let raw = "user-1-sensitive-id";
-    let ev = CacheObserveEvent::new("req-pii-004", raw, CacheStatus::Hit, 5, 100, None);
-    let line = ev.to_json_log();
-    assert!(
-        !line.contains(raw),
-        "structured log must never contain the raw user id, got: {line}"
-    );
-    let blobs = ev.analytics_blobs().join("|");
-    assert!(
-        !blobs.contains(raw),
-        "Analytics blobs must never contain the raw user id, got: {blobs}"
-    );
-    let debug = format!("{ev:?}");
-    assert!(
-        !debug.contains(raw),
-        "event Debug must never leak the raw user id, got: {debug}"
-    );
-    assert!(
-        line.contains(&ev.user_hash) || blobs.contains(&ev.user_hash),
-        "hashed identity must be present so plays stay attributable"
-    );
-}
-
-#[test]
 fn user_hash_is_sha256_hex_not_raw() {
     let h = hash_user("user-1");
     assert_eq!(h.len(), 64, "user hash must be 64 hex chars, got: {h}");

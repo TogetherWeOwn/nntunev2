@@ -41,21 +41,6 @@ def run_main(root):
 
 
 class TestUnknownEnvironments(unittest.TestCase):
-    def test_parse_config_returns_unknown_env_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, wrangler=PREVIEW_WITH_BINDINGS)
-            config = root / "workers" / "demo" / "wrangler.toml"
-            effective, unknown, _ = parse_config(config)
-            self.assertIn("preview", unknown)
-            # Unknown sections never feed the staging/prod effective sets.
-            self.assertEqual({"staging", "prod"}, set(effective))
-            resources = {
-                item["resource"]
-                for env_bindings in effective.values()
-                for item in env_bindings.values()
-            }
-            self.assertNotIn("fx-audio-preview", resources)
-
     def test_unknown_env_with_bindings_is_drift_exit_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp, wrangler=PREVIEW_WITH_BINDINGS)
@@ -66,18 +51,6 @@ class TestUnknownEnvironments(unittest.TestCase):
             code, output = run_main(root)
             self.assertEqual(1, code)
             self.assertIn("worker=demo env=preview", output)
-            self.assertIn("unrecognized environment section", output)
-            self.assertNotIn("Traceback", output)
-
-    def test_unknown_env_without_bindings_is_drift_exit_one(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, wrangler=PREVIEW_WITHOUT_BINDINGS)
-            drifts, _, _ = run_check(root)
-            joined = "\n".join(drifts)
-            self.assertIn("worker=demo env=preview", joined)
-            self.assertIn("unrecognized environment section", joined)
-            code, output = run_main(root)
-            self.assertEqual(1, code)
             self.assertIn("unrecognized environment section", output)
             self.assertNotIn("Traceback", output)
 

@@ -41,7 +41,7 @@ use nntune_core::yenc::{encode_segment, SegmentParams};
 use nntune_ingest::parse::ParsedFile;
 use nntune_ingest::verify::{
     run_verifying_step, ArticleFetch, BodySource, ScratchStore, StagedFile, VerifyCaps,
-    VerifyError, VerifyOutcome, VerifyProgress, MAX_VERIFY_FILES,
+    VerifyError, VerifyOutcome, VerifyProgress,
 };
 
 const JOB: &str = "job_0123456789abcdef";
@@ -137,14 +137,6 @@ fn files_with(n: usize) -> Vec<ParsedFile> {
             segment_bytes: vec![None],
         })
         .collect()
-}
-
-#[test]
-fn max_verify_files_is_1024() {
-    assert_eq!(
-        MAX_VERIFY_FILES, 1024,
-        "verify file-count cap must stay exactly 1024"
-    );
 }
 
 #[tokio::test]

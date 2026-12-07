@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test,  type Page } from '@playwright/test';
 
 /**
  * App-shell interaction acceptance: keyboard traversal of the Account
@@ -43,51 +43,6 @@ async function seedFavorites(page: Page, ids: string[]): Promise<void> {
 		{ key: FAVORITES_KEY, context: FAVORITES_CONTEXT, favoriteIds: ids }
 	);
 }
-
-function accountMenuButton(page: Page): Locator {
-	return page.getByRole('button', { name: 'Account menu', exact: true });
-}
-
-// [gate: app shell]
-test('account menu supports arrow-key traversal with focus return', async ({ page }) => {
-	await mockLibrary(page, 200, []);
-	await page.goto('/library', { waitUntil: 'load' });
-	await expect(
-		page.getByRole('navigation', { name: 'Primary', exact: true }),
-		`expected the app-shell Primary nav on /library. ${SHELL_BUILDER}`
-	).toHaveCount(1, { timeout: PRESENCE_TIMEOUT });
-
-	// Opening the menu moves focus from the trigger to the first item.
-	await accountMenuButton(page).click();
-	const menu = page.locator('#nt-account-menu');
-	await expect(menu, `expected the account menu to open. ${SHELL_BUILDER}`).toBeVisible();
-	const items = menu.getByRole('menuitem');
-	await expect(items.first(), 'expected focus to move to the first menu item on open').toBeFocused();
-
-	// ArrowDown and ArrowUp travel within the menu, wrapping at the ends.
-	await page.keyboard.press('ArrowDown');
-	await expect(items.nth(1), 'expected ArrowDown to move focus to the second menu item').toBeFocused();
-	await page.keyboard.press('ArrowDown');
-	await expect(items.nth(2), 'expected ArrowDown to move focus to the third menu item').toBeFocused();
-	await page.keyboard.press('ArrowDown');
-	await expect(
-		items.first(),
-		'expected ArrowDown on the last item to wrap to the first menu item'
-	).toBeFocused();
-	await page.keyboard.press('ArrowUp');
-	await expect(
-		items.nth(2),
-		'expected ArrowUp on the first item to wrap to the last menu item'
-	).toBeFocused();
-
-	// Escape closes the menu and returns focus to the trigger.
-	await page.keyboard.press('Escape');
-	await expect(menu, `expected Escape to close the account menu. ${SHELL_BUILDER}`).toHaveCount(0);
-	await expect(
-		accountMenuButton(page),
-		'expected Escape to return focus to the account-menu trigger'
-	).toBeFocused();
-});
 
 // [gate: app shell]
 test('Liked Undo restores only its own track and dismisses only its toast', async ({

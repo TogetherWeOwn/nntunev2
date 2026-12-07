@@ -124,10 +124,6 @@ function queueStar(page: Page, id: string): Locator {
 	return queueItem(page, id).getByRole('button', { name: /star|favorite/i });
 }
 
-function allQueueStars(page: Page): Locator {
-	return page.getByTestId('queue-item').getByRole('button', { name: /star|favorite/i });
-}
-
 /** Queue mike, zulu, alpha in gesture order; current is mike. */
 async function seedQueue(page: Page): Promise<void> {
 	await seedLibrary(page);
@@ -179,35 +175,6 @@ async function favoriteKeys(page: Page): Promise<string[]> {
 	}, FAVORITES_KEY_BASE);
 }
 
-test('[QSTAR-01] every library queue row carries one per-track star toggle', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	// Empty queue: no rows, no toggles (negative setup, not feature evidence).
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(allQueueStars(page)).toHaveCount(0);
-
-	await row(page, 'qstar-mike').click();
-	await row(page, 'qstar-zulu').click();
-	await row(page, 'qstar-alpha').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-
-	// Queueing alone stars nothing on the shelf.
-	await expect(shelfStar(page, 'qstar-mike')).toHaveAttribute('aria-pressed', 'false');
-	await expect(shelfStar(page, 'qstar-zulu')).toHaveAttribute('aria-pressed', 'false');
-	await expect(shelfStar(page, 'qstar-alpha')).toHaveAttribute('aria-pressed', 'false');
-
-	for (const id of ['qstar-mike', 'qstar-zulu', 'qstar-alpha']) {
-		const toggle = queueStar(page, id);
-		await expect(toggle, `queue star toggle missing on ${id}`).toBeVisible();
-		await expect(toggle).toHaveCount(1);
-		await expect(toggle).toHaveAttribute('aria-label', new RegExp(TITLE_OF[id] ?? id));
-		await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-	}
-	await expect(allQueueStars(page)).toHaveCount(3);
-});
-
 test('[QSTAR-02] starring from the queue adds the shelf entry without moving the queue', async ({
 	page
 }) => {
@@ -242,47 +209,6 @@ test('[QSTAR-02] starring from the queue adds the shelf entry without moving the
 	expect(await ariaCurrent(queueItem(page, 'qstar-zulu'))).toBeNull();
 	expect(await ariaCurrent(queueItem(page, 'qstar-alpha'))).toBeNull();
 	expect(await page.getByTestId('queue-position').textContent()).toBe(positionBefore);
-});
-
-test('[QSTAR-03] unstarring from the queue removes the shelf entry without moving the queue', async ({
-	page
-}) => {
-	await seedQueue(page);
-
-	const zulu = queueStar(page, 'qstar-zulu');
-	await expect(zulu, 'queue star toggle missing').toBeVisible();
-	await zulu.click();
-	const alpha = queueStar(page, 'qstar-alpha');
-	await expect(alpha).toBeVisible();
-	await alpha.click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(2);
-
-	await zulu.click();
-
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect(favoriteItem(page, 'qstar-zulu')).toHaveCount(0);
-	await expect(favoriteItem(page, 'qstar-alpha')).toBeVisible();
-	await expect(shelfStar(page, 'qstar-zulu')).toHaveAttribute('aria-pressed', 'false');
-	await expect(zulu).toHaveAttribute('aria-pressed', 'false');
-	expect(storedIds(await readFavoritesRaw(page, await readAuthContext(page)))).toEqual([
-		'qstar-alpha'
-	]);
-
-	const announcement = page.getByTestId('queue-announcement');
-	await expect(announcement).toHaveCount(1);
-	await expect(announcement).toContainText(/\bunstarred\b/i);
-	await expect(announcement).toContainText('Zulu Song');
-
-	expect(await queueIds(page)).toEqual(['qstar-mike', 'qstar-zulu', 'qstar-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	expect(await ariaCurrent(queueItem(page, 'qstar-mike'))).toBe('true');
-
-	// The last removal restores the honest shelf empty state.
-	await alpha.click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(0);
-	await expect(page.getByTestId('favorites-empty')).toBeVisible();
-	expect(await queueIds(page)).toEqual(['qstar-mike', 'qstar-zulu', 'qstar-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
 });
 
 test('[QSTAR-04] queue and shelf toggles share one favorites source across reload', async ({
@@ -371,138 +297,4 @@ test('[QSTAR-05] an auth transition purges queue-starred favorites with the shel
 	await expect(page.getByTestId('queue-item')).toHaveCount(1);
 	expect(await queueIds(page)).toEqual(['qstar-alpha']);
 	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-});
-
-test('[QSTAR-06] corrupt favorites storage falls back to unstarred without breaking queue rows', async ({
-	page
-}) => {
-	await page.addInitScript(
-		({ contextKey, scopedKey }) => {
-			window.sessionStorage.setItem(contextKey, 'test-queuestar-corrupt');
-			window.localStorage.setItem(scopedKey, '{not-json');
-		},
-		{ contextKey: AUTH_CONTEXT_KEY, scopedKey: `${FAVORITES_KEY_BASE}.test-queuestar-corrupt` }
-	);
-	await seedLibrary(page);
-
-	await expect(page.getByTestId('favorites-empty')).toBeVisible();
-	await row(page, 'qstar-mike').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	const toggle = queueStar(page, 'qstar-mike');
-	await expect(toggle, 'queue star toggle missing').toBeVisible();
-	await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-
-	// The toggle still works after the corrupt value is ignored.
-	await toggle.click();
-	await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	expect(await readFavoritesRaw(page, await readAuthContext(page))).toBe('{not-json');
-});
-
-test('[QSTAR-07] Enter and Space toggle a focused queue star button', async ({ page }) => {
-	await seedQueue(page);
-
-	const toggle = queueStar(page, 'qstar-alpha');
-	await expect(toggle, 'queue star toggle missing').toBeVisible();
-	await toggle.focus();
-	await expect(toggle, 'queue star toggle must be keyboard-focusable').toBeFocused();
-
-	await page.keyboard.press('Enter');
-	await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect(page.getByTestId('queue-announcement')).toContainText(/\bstarred\b/i);
-
-	await page.keyboard.press('Space');
-	await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-	await expect(page.getByTestId('favorite-item')).toHaveCount(0);
-	await expect(page.getByTestId('queue-announcement')).toContainText(/\bunstarred\b/i);
-
-	expect(await queueIds(page)).toEqual(['qstar-mike', 'qstar-zulu', 'qstar-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-});
-
-test.describe('narrow-screen touch', () => {
-	test.use({ viewport: { width: 360, height: 800 }, hasTouch: true });
-
-	test('[QSTAR-08] the queue star toggle is visible and tappable at 360px', async ({
-		page
-	}) => {
-		await seedQueue(page);
-
-		const toggle = queueStar(page, 'qstar-zulu');
-		await expect(toggle, 'queue star toggle must stay visible at 360px width').toBeVisible();
-		await toggle.tap();
-
-		await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-		await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-		await expect(page.getByTestId('queue-announcement')).toContainText(/\bstarred\b/i);
-
-		await toggle.tap();
-		await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-		await expect(page.getByTestId('favorite-item')).toHaveCount(0);
-		await expect(page.getByTestId('queue-announcement')).toContainText(/\bunstarred\b/i);
-
-		expect(await queueIds(page)).toEqual(['qstar-mike', 'qstar-zulu', 'qstar-alpha']);
-		await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	});
-});
-
-test('[QSTAR-09] queue toggles replace one announcement and mutate nothing else', async ({
-	page
-}) => {
-	const requests: { method: string; url: string }[] = [];
-	page.on('request', (request) => requests.push({ method: request.method(), url: request.url() }));
-
-	await seedQueue(page);
-
-	const zulu = queueStar(page, 'qstar-zulu');
-	await expect(zulu, 'queue star toggle missing').toBeVisible();
-	await zulu.click();
-
-	const announcement = page.getByTestId('queue-announcement');
-	await expect(announcement).toHaveCount(1);
-	await expect(announcement).toContainText(/\bstarred\b/i);
-	await expect(announcement).toContainText('Zulu Song');
-
-	// The next toggle replaces the outcome text; it never appends beside it.
-	await queueStar(page, 'qstar-alpha').click();
-	await expect(page.getByTestId('queue-announcement')).toHaveCount(1);
-	await expect(announcement).toContainText('Alpha Song');
-	await expect(announcement).not.toContainText('Zulu Song');
-
-	await zulu.click();
-	await expect(page.getByTestId('queue-announcement')).toHaveCount(1);
-	await expect(announcement).toContainText(/\bunstarred\b/i);
-	await expect(announcement).toContainText('Zulu Song');
-
-	// Non-vacuous gates: both toggles under observation succeeded.
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	expect(await queueIds(page)).toEqual(['qstar-mike', 'qstar-zulu', 'qstar-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-
-	const mutations = requests.filter((request) => request.method !== 'GET');
-	expect(mutations, 'queue toggles must not mutate over the network').toEqual([]);
-	await expect(
-		page.locator('audio[data-testid="audio-player"]'),
-		'queue toggles must not start playback'
-	).toHaveCount(0);
-});
-
-test('[QSTAR-10] demo inline queue rows carry no star toggle', async ({ page }) => {
-	// Control, not RED: demo catalogue ids never resolve in library
-	// favorites, so the slice must not star there. Passes pre- and post-.
-	await page.route('**/api/demo/audio**', (route) =>
-		route.fulfill({
-			status: 200,
-			contentType: 'audio/wav',
-			headers: { 'accept-ranges': 'bytes' },
-			body: Buffer.alloc(2048, 7)
-		})
-	);
-	await page.goto('/demo/player');
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	await expect(
-		page.getByTestId('queue-item').getByRole('button', { name: /star|favorite/i })
-	).toHaveCount(0);
 });

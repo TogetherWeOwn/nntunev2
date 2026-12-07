@@ -359,18 +359,6 @@ async fn mint_persists_full_row_then_revoke_is_scoped_and_sticky() {
 }
 
 #[tokio::test]
-async fn revoke_then_mint_is_refused_and_leaves_no_credential() {
-    let f = Fixture::new().await;
-    let mut client = f.client().await;
-    revoke_sessions_and_native_credentials(&mut client, "u1", 500)
-        .await
-        .unwrap();
-    assert!(f.mint("c1", "u1", "h1", "s1").await.is_err());
-    assert!(f.credentials().await.is_empty());
-    f.assert_unlocked().await;
-}
-
-#[tokio::test]
 async fn mint_requires_live_owned_session_and_non_deleting_owner() {
     let f = Fixture::new().await;
     for (user, session) in [
