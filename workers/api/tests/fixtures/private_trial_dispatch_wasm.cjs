@@ -86,7 +86,7 @@ test('member artwork requires the flag and authentication before a fill', async 
   assert.equal((await dispatch(new Request(`${artist}?credit=1`), enabled)).status, 401);
 });
 
-test('only releases and relationships in the session library may fill artwork', async () => {
+test('releases and artists need the session library to fill artwork; any release group may', async () => {
   const database = 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci';
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
@@ -142,7 +142,7 @@ test('only releases and relationships in the session library may fill artwork', 
     HYPERDRIVE: new Hyperdrive(), MB_DB: new Hyperdrive(), ART_MB: new Fetcher(),
   };
   const art = (path) => dispatch(new Request(origin + '/v1/' + path, { headers: { cookie } }), env);
-  for (const path of [`releases/${id(21)}/art`, `release-groups/${id(22)}/art`, `artists/${id(23)}/image`]) {
+  for (const path of [`releases/${id(21)}/art`, `artists/${id(23)}/image`]) {
     assert.equal((await art(path)).status, 404);
   }
   assert.deepEqual(calls, []);
@@ -154,10 +154,13 @@ test('only releases and relationships in the session library may fill artwork', 
   assert.equal(group.headers.get('cache-control'), 'private, max-age=60');
   const artist = await art(`artists/${id(13)}/image?size=250&credit=1`);
   assert.deepEqual(await artist.json(), { license: 'CC BY 4.0' });
+  const open = await art(`release-groups/${id(22)}/art`);
+  assert.equal(open.headers.get('content-location'), `${publicOrigin}/v1/art/placeholder`);
   assert.deepEqual(calls, [
     [`/internal/art/release/${id(11)}`, '?size=500'],
     [`/internal/art/release-group/${id(12)}`, '?size=500'],
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
+    [`/internal/art/release-group/${id(22)}`, '?size=500'],
   ]);
 });
 
