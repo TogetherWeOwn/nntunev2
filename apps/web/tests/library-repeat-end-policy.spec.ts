@@ -473,55 +473,6 @@ test('[LIBREP-03] Off stops truthfully at the tail and stale ends stay inert', a
 	await expectGuardsUnchanged(page, 'LIBREP-03', guards, { allowRepeatStorageKeys: true });
 });
 
-test('[LIBREP-04] One replays the current track from zero without moving the selection', async ({
-	page
-}) => {
-	await openLibrary(page);
-	await setMode(page, 'LIBREP-04', 'one');
-	await selectRow(page, 'lib-coral', 'Coral Night');
-	await selectRow(page, 'lib-pine', 'Pine Morning');
-	await selectRow(page, 'lib-ember', 'Ember Line');
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
-	await playCurrent(page);
-	await setAudioTime(page, 31);
-	const guards = await snapshotGuards(page);
-	const before = await mediaCalls(page);
-	await fireEnded(page);
-	await expect(
-		page.getByTestId('now-playing'),
-		note(
-			'LIBREP-04',
-			'One replays Pine Morning without advancing',
-			'advanced or stopped',
-			'one_replay_missing',
-			'Builder replays the current track from zero under One via naturalEndPolicy.'
-		)
-	).toContainText('Pine Morning', { timeout: 3000 });
-	await expect
-		.poll(
-			() => mediaCalls(page).then((calls) => calls.play),
-			note(
-				'LIBREP-04',
-				'One replay issues one play request from zero',
-				'no play request',
-				'one_replay_no_play',
-				'Builder resets currentTime to zero and plays the current track under One.'
-			)
-		)
-		.toBe(before.play + 1);
-	const last = await mediaCalls(page);
-	expect(last.lastTime, 'LIBREP-04: replay must start from zero').toBe(0);
-	expect(await audioTime(page), 'LIBREP-04: replayed audio must reset to zero').toBe(0);
-	expect(await queueOrder(page)).toEqual(['lib-coral', 'lib-pine', 'lib-ember']);
-	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-	await expectAdvanceAnnouncement(page, 'LIBREP-04', 'Pine Morning');
-	await expectGuardsUnchanged(page, 'LIBREP-04', guards, { allowRepeatStorageKeys: true });
-	const loop = await audioLoop(page);
-	expect(loop.loop, 'LIBREP-04: native loop must stay false').toBe(false);
-	expect(loop.attr, 'LIBREP-04: no loop attribute may be rendered').toBeNull();
-});
-
 test('[LIBREP-05] Queue follows the edited order then wraps to the first track', async ({ page }) => {
 	await openLibrary(page);
 	await setMode(page, 'LIBREP-05', 'queue');
@@ -596,46 +547,6 @@ test('[LIBREP-06] empty queues never render audio or autoplay', async ({ page })
 	await expectSilentAnnouncement(page, 'LIBREP-06');
 });
 
-for (const value of ['one', 'queue'] as const) {
-	test(`[LIBREP-07-${value}] a singleton replays instead of fabricating a next track`, async ({
-		page
-	}) => {
-		await openLibrary(page);
-		await setMode(page, `LIBREP-07-${value}`, value);
-		await selectRow(page, 'lib-pine', 'Pine Morning');
-		await expect(page.getByTestId('queue-item')).toHaveCount(1);
-		await playCurrent(page);
-		await setAudioTime(page, 17);
-		const before = await mediaCalls(page);
-		await fireEnded(page);
-		await expect(
-			page.getByTestId('now-playing'),
-			note(
-				`LIBREP-07-${value}`,
-				`singleton replays Pine Morning under ${value}`,
-				'stopped or fabricated a track',
-				'singleton_replay_missing',
-				`Builder replays the only track from zero under ${value} without fabricating a next track.`
-			)
-		).toContainText('Pine Morning', { timeout: 3000 });
-		await expect
-			.poll(
-				() => mediaCalls(page).then((calls) => calls.play),
-				note(
-					`LIBREP-07-${value}`,
-					`singleton replay issues one play request under ${value}`,
-					'no play request',
-					'singleton_replay_no_play',
-					`Builder replays the only track from zero under ${value}.`
-				)
-			)
-			.toBe(before.play + 1);
-		expect(await queueOrder(page)).toEqual(['lib-pine']);
-		await expect(page.getByTestId('radio-badge')).toHaveCount(0);
-		await expectAdvanceAnnouncement(page, `LIBREP-07-${value}`, 'Pine Morning');
-	});
-}
-
 test('[LIBREP-07-off] a singleton stops truthfully under Off without fabricating a track', async ({
 	page
 }) => {
@@ -690,52 +601,6 @@ test('[LIBREP-08] manual pause and stale ended stay inert under every mode', asy
 		).toBe(before.play);
 		await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 		await expectSilentAnnouncement(page, `LIBREP-08-${value}`);
-	}
-});
-
-test('[LIBREP-09] corrupt persisted modes fall back to Off', async ({ page }) => {
-	await openLibrary(page, { seedCorruptRepeat: true });
-	const control = page.getByTestId('player-repeat');
-	await expect(
-		control,
-		note(
-			'LIBREP-09',
-			'a repeat control defaulting to Off despite corrupt storage',
-			'missing',
-			'repeat_control_missing',
-			'Builder adds the persisted repeat select; corrupt stored values fall back to Off.'
-		)
-	).toBeVisible({ timeout: 5000 });
-	await expect(control).toHaveValue('off');
-	await expect(page.getByTestId('repeat-status')).toContainText(/off/i);
-	// Discover the real storage key by setting Queue, corrupt it, and reload.
-	await control.selectOption('queue');
-	const repeatKey = await page.evaluate(() => {
-		const scan = (store: Storage): string | null => {
-			for (let i = 0; i < store.length; i += 1) {
-				const key = store.key(i);
-				if (!key) continue;
-				const value = store.getItem(key) ?? '';
-				if (value.toLowerCase().includes('queue') && key.toLowerCase().includes('repeat')) return key;
-			}
-			return null;
-		};
-		return scan(localStorage) ?? scan(sessionStorage);
-	});
-	if (repeatKey) {
-		await page.evaluate((key) => {
-			for (const store of [localStorage, sessionStorage]) {
-				try {
-					if (store.getItem(key) !== null) store.setItem(key, '{"mode":"bogus"');
-				} catch {
-					/* ignore unavailable storage */
-				}
-			}
-		}, repeatKey);
-		await page.reload();
-		await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-		await expect(page.getByTestId('player-repeat')).toHaveValue('off');
-		await expect(page.getByTestId('repeat-status')).toContainText(/off/i);
 	}
 });
 

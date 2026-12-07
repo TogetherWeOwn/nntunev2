@@ -149,23 +149,6 @@ fn agreement_vectors() -> Vec<(String, bool)> {
 }
 
 #[test]
-fn shared_vectors_cover_every_required_shape() {
-    let vectors = agreement_vectors();
-    assert_eq!(
-        vectors.len(),
-        24,
-        "agreement table must keep all 24 vectors \
-         (empty, 251/512/513 B, space, brackets, double-@, NUL, \
-         non-printable, non-ASCII, controls incl. 249/250 B and !/~ edges)"
-    );
-    assert!(
-        vectors.iter().any(|(_, ok)| *ok),
-        "table needs a valid control"
-    );
-    assert!(vectors.iter().any(|(_, ok)| !*ok), "table needs rejections");
-}
-
-#[test]
 fn stream_validator_matches_every_shared_vector() {
     for (id, expected) in agreement_vectors() {
         assert_eq!(

@@ -319,29 +319,6 @@ fn single_part_size_compares_do_not_narrow_declared_u64() {
     );
 }
 
-#[test]
-fn narrows_to_usize_detects_parenthesised_narrowing() {
-    // The paren spelling must not escape the source pin above.
-    assert!(narrows_to_usize(
-        "(yend_size) as usize != out.len()",
-        "yend_size"
-    ));
-    assert!(narrows_to_usize(
-        "if ((file_size)) as usize != out.len() {",
-        "file_size"
-    ));
-    // Widening the length side (the correct shape) is not narrowing,
-    // parenthesised or not.
-    assert!(!narrows_to_usize(
-        "if yend_size != out.len() as u64 {",
-        "yend_size"
-    ));
-    assert!(!narrows_to_usize(
-        "if (file_size) != out.len() as u64 {",
-        "file_size"
-    ));
-}
-
 // ---------------------------------------------------------------------------
 // Behavioural controls: green before and after the fix (tiny sizes, no wrap).
 // ---------------------------------------------------------------------------

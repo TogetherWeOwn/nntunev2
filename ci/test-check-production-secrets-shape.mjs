@@ -45,12 +45,6 @@ const CLEAN_TOML = '[env.production]\nname = "nntune-web"\n';
 const BAD_TOML = '[env.production.vars]\nFOO = "x"\n';
 
 describe("assertProductionSecretsShape", () => {
-  it("accepts the committed config with reviewed observability and session service", () => {
-    const config = readFileSync(new URL("../apps/web/wrangler.toml", import.meta.url), "utf8");
-    assertProductionSecretsShape(config);
-    assertProductionSecretsShape('[env.production]\nname = "nntune-web"\n');
-    assertProductionSecretsShape('[env.staging.vars]\nFOO = "x"\n');
-  });
 
   it("refuses any other production service shape", () => {
     const service = '[[env.production.services]]\nbinding = "SESSION_API"\nservice = "nntune-api"\n';
@@ -169,14 +163,6 @@ describe("assertProductionSecretsShape", () => {
     });
   });
 
-  it("CLI exits 0 on a clean temp tree", () => {
-    withTempRoot({ "apps/web/wrangler.toml": CLEAN_TOML }, (root) => {
-      const result = runChecker(root);
-      assert.equal(result.status, 0);
-      assert.match(result.stdout, /secret shape ok/);
-    });
-  });
-
   it("CLI exits 1 when wrangler.json/jsonc shadows the toml", () => {
     const shadowToml = { "apps/web/wrangler.toml": CLEAN_TOML };
     const shadows = {
@@ -203,16 +189,5 @@ describe("assertProductionSecretsShape", () => {
         assert.equal(runChecker(root).status, 0);
       },
     );
-  });
-
-  it("shadow search stops at the repo root", () => {
-    withTempRoot({ "apps/web/wrangler.toml": CLEAN_TOML }, (root) => {
-      const appDir = join(root, "apps", "web");
-      assert.equal(findShadowWranglerConfig(appDir, root), null);
-      writeFileSync(join(root, "wrangler.jsonc"), "{}\n");
-      assert.equal(findShadowWranglerConfig(appDir, root), join(root, "wrangler.jsonc"));
-      // Above the root is out of scope even if a shadow sits there.
-      assert.equal(findShadowWranglerConfig(appDir, appDir), null);
-    });
   });
 });

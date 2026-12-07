@@ -96,7 +96,7 @@ class ApiCandidateTests(unittest.TestCase):
         legs = job.split("        leg: [", 1)[1].split("]", 1)[0].split(", ")
         self.assertEqual(legs[0], "bundles")
         self.assertEqual([f"{JOB} ({leg})" for leg in legs[1:]], list(COMPANION_JOBS[:len(legs) - 1]))
-        self.assertEqual(COMPANION_JOBS[len(legs) - 1:], ("rust test (native)", "worker wasm budget (enforcing)"))
+        self.assertEqual(COMPANION_JOBS[len(legs) - 1:], ("rust test (native)",))
 
     def test_prepares_only_the_runtime_bundle_and_verifies_the_same_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -145,7 +145,7 @@ class ApiCandidateTests(unittest.TestCase):
             ("0", lambda a: a.jobs[0]["steps"].append(None), "invalid candidate CI step metadata"),
             ("0", lambda a: a.jobs[2].update(conclusion="failure"), r"worker release builds \(s3\) did not pass"),
             ("0", lambda a: a.jobs[1].update(status="in_progress", conclusion=None), r"\(ledger\) did not pass"),
-            ("0", lambda a: a.jobs.pop(), "worker wasm budget .enforcing. did not pass"),
+            ("0", lambda a: a.jobs.pop(), "rust test .native. did not pass"),
             ("0", lambda a: a.jobs[5].update(run_attempt=2), "rust test .native. did not pass"),
             ("0", lambda a: a.artifacts.clear(), "missing or ambiguous API build artifact"),
             ("0", lambda a: a.artifacts.extend(a.artifacts[:]), "missing or ambiguous API build artifact"),

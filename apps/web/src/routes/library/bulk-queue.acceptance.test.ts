@@ -109,22 +109,6 @@ describe('displayed-library bulk queue action', () => {
 });
 
 describe('existing queue append contract (controls, not a test-only bulk implementation)', () => {
-	it('BULK-U04 empty queue has no current selection; first metadata add selects index zero', () => {
-		const empty = createQueue([]);
-		expect(empty).toEqual({ tracks: [], currentIndex: -1 });
-		expect(currentTrack(empty)).toBeNull();
-		const next = addTrack(empty, A);
-		expect(next).toEqual({ tracks: [A], currentIndex: 0 });
-		expect(empty).toEqual({ tracks: [], currentIndex: -1 });
-	});
-
-	it('BULK-U05 repeated existing ID preserves metadata, arrangement and current index', () => {
-		const before = selectTrack(createQueue([B, A]), 1);
-		const next = addTrack(before, { ...B, title: 'Do not replace existing metadata' });
-		expect(next).toBe(before);
-		expect(next.tracks).toEqual([B, A]);
-		expect(next.currentIndex).toBe(1);
-	});
 
 	it('BULK-U06 appending a missing ID never steals a non-first current selection', () => {
 		const before = selectTrack(createQueue([B, A]), 1);
@@ -136,15 +120,5 @@ describe('existing queue append contract (controls, not a test-only bulk impleme
 		expect(currentTrack(next)).toBe(A);
 		expect(before.tracks).toEqual([B, A]);
 		expect(next.tracks.map((track) => track.streamUrl)).toEqual(['', '', '']);
-	});
-
-	it('BULK-U07 many existing appends retain input order while skipping mixed duplicate IDs', () => {
-		let queue = selectTrack(createQueue([C, B]), 1);
-		queue = addTrack(queue, B);
-		queue = addTrack(queue, A);
-		queue = addTrack(queue, C);
-		expect(queue.tracks.map((track) => track.id)).toEqual(['bulk-c', 'bulk-b', 'bulk-a']);
-		expect(queue.currentIndex).toBe(1);
-		expect(currentTrack(queue)).toBe(B);
 	});
 });

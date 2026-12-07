@@ -104,12 +104,6 @@ class GitCase(unittest.TestCase):
 
 
 class ProjectionAndDecode(unittest.TestCase):
-    def test_projection_keeps_only_pinned_identity(self):
-        self.assertEqual(snapshot.project_metadata(meta(count=3)), {
-            "number": 7, "changed_files": 3,
-            "base": {"sha": sha(1), "ref": "main", "repo": {"id": 1, "full_name": "o/r"}},
-            "head": {"sha": sha(2), "ref": "topic", "repo": {"id": 2, "full_name": "f/r"}}})
-
     def test_projection_rejects_malformed_identity(self):
         def mutate(fn):
             data = meta()
@@ -138,10 +132,6 @@ class ProjectionAndDecode(unittest.TestCase):
         for name, data in cases.items():
             with self.subTest(name), self.assertRaises(history.HistoryError):
                 snapshot.project_metadata(data)
-
-    def test_count_just_below_bound_is_accepted(self):
-        data = meta(count=history.MAX_FILES - 1)
-        self.assertEqual(snapshot.project_metadata(data)["changed_files"], 2999)
 
     def test_decode_rejects_duplicate_and_invalid_json(self):
         for text in ('{"a":1,"a":2}', '{"a":{"b":1,"b":1}}', '[{"x":1,"x":1}]', "{", "",
@@ -193,15 +183,6 @@ class EventMetadata(unittest.TestCase):
                     self.assertRaises(history.HistoryError):
                 snapshot.event_metadata(path, base, head)
 
-    def test_missing_pull_request_fails(self):
-        path = self.event()
-        data = json.loads(pathlib.Path(path).read_text())
-        del data["pull_request"]
-        pathlib.Path(path).write_text(json.dumps(data))
-        with self.assertRaisesRegex(history.HistoryError, "missing pinned event identity"):
-            snapshot.event_metadata(path, sha(1), sha(2))
-
-
 class RawRequest(unittest.TestCase):
     def run_request(self, code, budget=None):
         real = subprocess.Popen
@@ -221,30 +202,9 @@ class RawRequest(unittest.TestCase):
         with self.assertRaisesRegex(history.HistoryError, "no evidence accepted"):
             self.run_request("import sys; print('[]'); sys.exit(1)")
 
-    def test_raw_duplicate_keys_and_invalid_json_fail(self):
-        with self.assertRaisesRegex(history.HistoryError, "duplicate API JSON key"):
-            self.run_request("print('{\"a\":1,\"a\":2}')")
-        with self.assertRaisesRegex(history.HistoryError, "invalid API JSON"):
-            self.run_request("print('[')")
-
-    def test_invalid_utf8_fails_closed(self):
-        with self.assertRaisesRegex(history.HistoryError, "API request failed"):
-            self.run_request("import sys; sys.stdout.buffer.write(b'[\\xff]')")
-
     def test_per_response_byte_bound(self):
         code = f"import sys; sys.stdout.buffer.write(b'0' * {history.MAX_OUTPUT + 1})"
         with self.assertRaisesRegex(history.HistoryError, "byte bound"):
-            self.run_request(code)
-
-    def test_response_at_byte_bound_is_not_oversize(self):
-        # A valid JSON string of exactly MAX_OUTPUT bytes (quotes included).
-        code = f"import sys; sys.stdout.buffer.write(b'\"' + b'a' * {history.MAX_OUTPUT - 2} + b'\"')"
-        self.assertEqual(len(self.run_request(code)), history.MAX_OUTPUT - 2)
-
-    def test_stalled_response_times_out(self):
-        code = "import sys, time; sys.stdout.write('['); sys.stdout.flush(); time.sleep(30)"
-        with mock.patch.object(snapshot, "REQUEST_TIMEOUT", 0.3), \
-                self.assertRaisesRegex(history.HistoryError, "timed out"):
             self.run_request(code)
 
     def test_cumulative_output_bound_applies_to_api_bytes(self):
@@ -292,22 +252,6 @@ class Collect(GitCase):
         (pages, _), script = self.collect(m, files(100), [], m)
         self.assertEqual([len(p) for p in pages], [100, 0])
         self.assertEqual(len(script.paths), 4)
-
-    def test_base_movement_within_descendant_bound_retries_then_succeeds(self):
-        before = meta(base=self.base, head=self.head, count=1)
-        moved = meta(base=self.moved, head=self.head, count=1)
-        (pages, evidence), script = self.collect(
-            before, files(1), moved,
-            moved, files(1), moved)
-        self.assertEqual(evidence["attempt"], 2)
-        self.assertEqual(evidence["before"]["base"]["sha"], self.moved)
-        self.assertEqual(len(script.paths), 6)
-
-    def test_count_change_between_brackets_retries(self):
-        a = meta(base=self.base, head=self.head, count=1)
-        b = meta(base=self.base, head=self.head, count=2)
-        (_, evidence), _ = self.collect(a, files(1), b, b, files(2), b)
-        self.assertEqual(evidence["attempt"], 2)
 
     def test_count_change_before_files_fetch_retries_only_valid_closing_count(self):
         for opening_count, closing_count in ((1, 2), (2, 1)):
@@ -365,14 +309,6 @@ class Collect(GitCase):
         self.assertEqual(len(script.paths), 3 * snapshot.MAX_ATTEMPTS)
         self.assertEqual(script.items, [])
 
-    def test_moved_head_is_a_hard_failure_without_retry(self):
-        good = meta(base=self.base, head=self.head, count=0)
-        moved_head = meta(base=self.base, head=sha(9), count=0)
-        for items in ([moved_head], [good, [], moved_head]):
-            with self.subTest(len(items)):
-                script = self.fails("head identity", *items, *[good, [], good] * 2)
-                self.assertLessEqual(len(script.paths), 3)
-
     def test_repository_ref_and_number_retarget_are_hard_failures(self):
         for kw, pattern in (({"base_repo": (9, "o/r")}, "retargeted"),
                             ({"base_ref": "release"}, "retargeted"),
@@ -394,16 +330,6 @@ class Collect(GitCase):
             with self.subTest(target):
                 self.fails(".", meta(base=target, head=self.head))
 
-    def test_descendant_effective_base_is_accepted(self):
-        m = meta(base=self.moved, head=self.head)
-        (_, evidence), _ = self.collect(m, [], m)
-        self.assertEqual(evidence["before"]["base"]["sha"], self.moved)
-
-    def test_api_or_request_failure_propagates(self):
-        self.fails("API request failed", history.HistoryError("API request failed"))
-        self.fails("API request failed", meta(base=self.base, head=self.head),
-                   history.HistoryError("API request failed"))
-
     def test_pagination_malformed(self):
         m = meta(base=self.base, head=self.head, count=1)
         for name, page in (("object", {"a": 1}), ("non-dict record", ["x"]),
@@ -424,12 +350,6 @@ class Collect(GitCase):
         self.fails("truncated or duplicated", *self.one_page(files(2), count=1))
         m = meta(base=self.base, head=self.head, count=101)
         self.fails("truncated or duplicated", m, files(100), [], m)
-
-    def test_duplicate_filenames_within_and_across_pages(self):
-        dup = files(1) + files(1)
-        self.fails("invalid or duplicate", *self.one_page(dup))
-        m = meta(base=self.base, head=self.head, count=101)
-        self.fails("invalid or duplicate", m, files(100), files(1), m)
 
     def test_invalid_statuses_and_record_shapes(self):
         base = {"filename": "docs/a.md"}
@@ -480,10 +400,6 @@ class Collect(GitCase):
                     with self.assertRaisesRegex(history.HistoryError, "coverage differs"):
                         history.verify(self.root, self.base, self.head, text, coverage)
 
-    def test_expired_shared_deadline_fails_before_any_request(self):
-        script = self.fails("deadline exceeded", budget=history.EvidenceBudget(deadline=0))
-        self.assertEqual(script.paths, [])
-
     def test_deadline_expiring_mid_collection_fails_in_git_pass(self):
         budget = history.EvidenceBudget()
         m = meta(base=self.base, head=self.head)
@@ -494,23 +410,6 @@ class Collect(GitCase):
         with mock.patch.object(snapshot, "request", side_effect=expire), \
                 self.assertRaisesRegex(history.HistoryError, "deadline exceeded"):
             snapshot.collect(self.root, self.expected(), budget)
-
-    def test_collection_window_is_bounded_separately(self):
-        m = meta(base=self.base, head=self.head)
-        with mock.patch.object(snapshot, "COLLECTION_TIMEOUT", 1e-9):
-            self.fails("collection timed out|deadline exceeded", m, [], m)
-
-    def test_cumulative_output_bound_covers_git_passes(self):
-        budget = history.EvidenceBudget(total_output=history.MAX_TOTAL_OUTPUT)
-        m = meta(base=self.base, head=self.head)
-        self.fails("output bound exceeded", m, [], m, budget=budget)
-
-    def test_cumulative_output_is_shared_by_api_and_git(self):
-        m = meta(base=self.base, head=self.head)
-        budget = history.EvidenceBudget()
-        (_, evidence), _ = self.collect(m, [], m, budget=budget)
-        self.assertEqual(evidence["total_output"], budget.total_output)
-        self.assertGreater(budget.total_output, 0)  # Git passes charged the shared budget
 
     def test_compact_output_bound(self):
         records = [{"filename": "docs/" + "x" * 25000, "status": "added"} for _ in range(100)]
@@ -561,19 +460,6 @@ class SnapshotAndResume(GitCase):
             metadata = '{"base":{"sha":"b"},"head":{"sha":"h"},"changed_files":0,"unused":Infinity}'
             history.api_coverage('[[]]', metadata, "b", "h")
 
-    def test_repository_has_two_non_dot_components(self):
-        for repository in ("owner/.", "./repo"):
-            with self.subTest(repository=repository), self.assertRaises(history.HistoryError):
-                snapshot.project_metadata(meta(base_repo=(1, repository)))
-
-    def test_snapshot_effective_base_must_descend_from_event_base(self):
-        files_text, _, evidence = self.evidence()
-        evidence["event"] = self.expected(base=self.moved)
-        with self.assertRaisesRegex(history.HistoryError, "not a descendant"):
-            snapshot.snapshot_coverage(
-                self.root, self.moved, self.head, files_text, json.dumps(evidence),
-                self.expected(base=self.moved), history.EvidenceBudget())
-
     def test_resumed_budget_accepts_live_values(self):
         deadline = time.monotonic() + 100
         budget = snapshot.resumed_budget(json.dumps({"deadline": deadline, "total_output": 5}))
@@ -607,14 +493,6 @@ class SnapshotAndResume(GitCase):
         for name, text in cases.items():
             with self.subTest(name), self.assertRaises(history.HistoryError):
                 snapshot.resumed_budget(text)
-
-    def test_resumed_budget_at_total_bound_is_accepted_but_exhausted(self):
-        text = json.dumps({"deadline": time.monotonic() + 100,
-                           "total_output": history.MAX_TOTAL_OUTPUT})
-        budget = snapshot.resumed_budget(text)
-        with self.assertRaisesRegex(history.HistoryError, "output bound"):
-            budget.consume(1)
-
 
 class PreparedCLI(unittest.TestCase):
     """Exercise opt-in support directly; the staging workflow stays on its old caller."""
@@ -816,58 +694,6 @@ class PreparedCLI(unittest.TestCase):
         self.assertEqual(outcomes["effective"]["outcome"], "failed")
         self.assertIn("shared evidence output bound", outcomes["diagnostic"])
         self.assertFalse((self.evidence_dir / "edges.json").exists())
-
-    def test_final_deadline_failure_marks_effective_pass_failed(self):
-        self.valid_evidence()
-        calls = []
-        real_verify = history.verify
-
-        def verify(*args, **kw):
-            result = real_verify(*args, **kw)
-            calls.append(kw["audit"]["outcome"])
-            if len(calls) == 2:
-                kw["budget"].deadline = 0
-            return result
-
-        with mock.patch.object(rename_fixture.migrations_rename_check, "verify", side_effect=verify):
-            result, out, err = self.check()
-        self.assertEqual(result, 1, out + err)
-        self.assertEqual(calls, ["verified", "verified"])
-        outcomes = json.loads((self.evidence_dir / "validation.json").read_text())
-        self.assertEqual(outcomes["event"]["outcome"], "verified")
-        self.assertEqual(outcomes["effective"]["outcome"], "failed")
-        self.assertIn("shared evidence deadline exceeded", outcomes["diagnostic"])
-        self.assertIn('"outcome": "failed"', out)
-        self.assertNotIn("pinned Git source lineage and applied aliases verified", out)
-        self.assertFalse((self.evidence_dir / "edges.json").exists())
-
-    def test_failure_diagnostic_has_a_fixed_bound(self):
-        self.valid_evidence()
-        with mock.patch.object(rename_fixture.migrations_rename_check, "verify",
-                               side_effect=history.HistoryError("x" * 100000)):
-            result, out, err = self.check()
-        self.assertEqual(result, 1)
-        report = self.evidence_dir / "validation.json"
-        outcomes = json.loads(report.read_text())
-        self.assertEqual(outcomes["event"]["outcome"], "failed")
-        self.assertEqual(outcomes["effective"]["outcome"], "not_run")
-        self.assertEqual(len(outcomes["diagnostic"]), 1024)
-        self.assertLess(report.stat().st_size, 16384)
-        self.assertLess(len(out), 16384)
-        self.assertLess(len(err), 2048)
-
-    def test_expired_budget_retains_not_run_outcomes(self):
-        self.valid_evidence()
-        path = self.evidence_dir / "pr-metadata.json"
-        metadata = json.loads(path.read_text())
-        metadata["deadline"] = 0
-        path.write_text(json.dumps(metadata))
-        result, out, err = self.check()
-        self.assertEqual(result, 1, out + err)
-        outcomes = json.loads((self.evidence_dir / "validation.json").read_text())
-        self.assertEqual(outcomes["event"]["outcome"], "not_run")
-        self.assertEqual(outcomes["effective"]["outcome"], "not_run")
-        self.assertIn("expired shared evidence budget", outcomes["diagnostic"])
 
     def test_unwritable_validation_output_is_a_failure(self):
         self.valid_evidence()

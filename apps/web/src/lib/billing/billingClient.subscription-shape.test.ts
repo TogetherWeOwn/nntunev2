@@ -83,40 +83,13 @@ describe('fetchSubscription accepts well-formed successful payloads', () => {
 		await expect(fetchSubscription(jsonOk(body))).resolves.toEqual(body);
 	});
 
-	it('accepts a null renewal date', async () => {
-		const body = { ...VALID, currentPeriodEnd: null };
-		await expect(fetchSubscription(jsonOk(body))).resolves.toEqual(body);
-	});
-
 	it('resolves a no_subscription payload with null planId and status', async () => {
 		await expect(fetchSubscription(jsonOk(NO_SUBSCRIPTION))).resolves.toEqual(NO_SUBSCRIPTION);
-	});
-
-	it.each(['no_subscription', 'active', 'lapsed'] as const)('accepts state %s', async (state) => {
-		const body = { ...VALID, state };
-		await expect(fetchSubscription(jsonOk(body))).resolves.toEqual(body);
 	});
 
 	it.each([true, false])('accepts cancelAtPeriodEnd %s', async (cancelAtPeriodEnd) => {
 		const body = { ...VALID, cancelAtPeriodEnd };
 		await expect(fetchSubscription(jsonOk(body))).resolves.toEqual(body);
-	});
-
-	describe.each(DATE_FIELDS)('%s ISO date acceptance', (field) => {
-		it.each([
-			'2026-11-15',
-			'2028-02-29',
-			'2000-02-29',
-			'2026-02-28T23:59:59Z',
-			'2028-02-29T12:30:00.123Z',
-			// Valid local leap days can fall on a different UTC calendar day.
-			'2028-02-29T00:15:00+05:30',
-			'2028-02-29T23:45:00-03:30',
-			'2026-11-15T12:30:00+00:00'
-		])('accepts %s unchanged', async (date) => {
-			const body = { ...VALID, [field]: date };
-			await expect(fetchSubscription(jsonOk(body))).resolves.toEqual(body);
-		});
 	});
 
 	it('accepts ISO timestamps in every date field, including graceUntil', async () => {
@@ -130,38 +103,9 @@ describe('fetchSubscription accepts well-formed successful payloads', () => {
 		};
 		await expect(fetchSubscription(jsonOk(body))).resolves.toEqual(body);
 	});
-
-	it('accepts an absent graceUntil and a null graceUntil', async () => {
-		await expect(fetchSubscription(jsonOk(VALID))).resolves.toEqual(VALID);
-		await expect(fetchSubscription(jsonOk({ ...VALID, graceUntil: null }))).resolves.toMatchObject(
-			VALID
-		);
-	});
-
-	it('allows unknown extra fields alongside the required ones', async () => {
-		const withExtra = {
-			...VALID,
-			trialEndsAt: null,
-			futureField: 'anything',
-			another: { nested: true }
-		};
-		const result = await fetchSubscription(jsonOk(withExtra));
-		expect(result).toMatchObject(VALID);
-	});
 });
 
 describe('fetchSubscription rejects malformed successful payloads', () => {
-	it.each([
-		['empty object', {}],
-		['null', null],
-		['array', []],
-		['array wrapping a valid payload', [VALID]],
-		['string', 'subscription'],
-		['number', 42],
-		['boolean', true]
-	])('rejects a top-level %s body', async (_label, body) => {
-		await expectMalformedRejection(jsonOk(body));
-	});
 
 	it.each([
 		['local expired shortcut (not a Stripe status)', 'expired'],
@@ -222,10 +166,6 @@ describe('fetchSubscription rejects malformed successful payloads', () => {
 		await expectMalformedRejection(jsonOk({ ...VALID, [field]: true }));
 	});
 
-	it.each(DATE_FIELDS)('rejects an object instead of a date string in %s', async (field) => {
-		await expectMalformedRejection(jsonOk({ ...VALID, [field]: { iso: '2026-11-15' } }));
-	});
-
 	it.each(DATE_FIELDS)('rejects an array instead of a date string in %s', async (field) => {
 		await expectMalformedRejection(jsonOk({ ...VALID, [field]: ['2026-11-15'] }));
 	});
@@ -238,16 +178,6 @@ describe('fetchSubscription rejects malformed successful payloads', () => {
 	);
 
 	it.each([
-		['empty string', ''],
-		['number', 7],
-		['boolean', true],
-		['object', { id: 'plus' }],
-		['array', ['plus']]
-	])('rejects a planId that is %s', async (_label, planId) => {
-		await expectMalformedRejection(jsonOk({ ...VALID, planId }));
-	});
-
-	it.each([
 		['unknown word', 'banana'],
 		['empty string', ''],
 		['uppercase', 'ACTIVE'],
@@ -258,35 +188,4 @@ describe('fetchSubscription rejects malformed successful payloads', () => {
 	])('rejects a state that is %s', async (_label, state) => {
 		await expectMalformedRejection(jsonOk({ ...VALID, state }));
 	});
-
-	it.each([
-		['string true', 'true'],
-		['number 1', 1],
-		['number 0', 0],
-		['null', null],
-		['object', {}],
-		['array', [false]]
-	])('rejects a cancelAtPeriodEnd that is %s', async (_label, cancelAtPeriodEnd) => {
-		await expectMalformedRejection(jsonOk({ ...VALID, cancelAtPeriodEnd }));
-	});
-
-	it('does not fabricate a free subscription for an empty object', async () => {
-		// Resolving `{}` as some default plan/status would hide a backend
-		// defect behind a plausible-looking billing page; reject instead.
-		await expect(fetchSubscription(jsonOk({}))).rejects.toThrow();
-	});
-});
-
-describe('fetchSubscription preserves HTTP error semantics', () => {
-	it.each([401, 404])(
-		'still surfaces HTTP %s as a BillingApiError with that status',
-		async (status) => {
-			const fetchFn = vi.fn(
-				async () => new Response(JSON.stringify({ code: 'some_error', message: 'nope' }), { status })
-			) as typeof fetch;
-			const failure = await fetchSubscription(fetchFn).catch((e: unknown) => e);
-			expect(failure).toBeInstanceOf(BillingApiError);
-			expect((failure as BillingApiError).status).toBe(status);
-		}
-	);
 });

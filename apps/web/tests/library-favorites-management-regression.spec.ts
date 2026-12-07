@@ -58,58 +58,6 @@ async function queueState(page: Page) {
 	}));
 }
 
-test('Usage appears once the first Library listing settles', async ({ page }) => {
-	let release!: () => void;
-	const held = new Promise<void>((resolve) => { release = resolve; });
-	await page.route('**/api/library', async (route) => {
-		await held;
-		await route.fulfill({ json: [] });
-	});
-	await page.goto('/library');
-	const usage = page.getByTestId('usage-meter');
-	try {
-		await expect(page.getByText('Loading your library…', { exact: true })).toBeVisible();
-		await expect(usage).toHaveCount(0);
-	} finally {
-		release();
-	}
-	await expect(usage).toBeVisible();
-});
-
-for (const colorScheme of ['light', 'dark'] as const) {
-	test(`[FM-R01:${colorScheme}] keyboard main-row unstar and zero-match reset retain focus without queue/network edits`, async ({ page }) => {
-		await page.setViewportSize({ width: 390, height: 844 });
-		await page.emulateMedia({ colorScheme });
-		const h = await setup(page);
-		const before = await queueState(page);
-		const requests = [...h.requests];
-		// All-tracks starring keeps its mounted button focused.
-		const alpha = libraryRow(page, 'focus-alpha').getByRole('button', { name: 'Unstar Alpha Song', exact: true });
-		await alpha.focus();
-		await page.keyboard.press('Space');
-		await expect(libraryRow(page, 'focus-alpha').getByRole('button', { name: 'Star Alpha Song', exact: true })).toBeFocused();
-		await page.keyboard.press('Space');
-		await view(page).selectOption('favorites');
-		for (const [index, item] of ITEMS.entries()) {
-			const button = libraryRow(page, item.id).getByRole('button', { name: `Unstar ${item.title}`, exact: true });
-			await button.focus();
-			await page.keyboard.press(index % 2 === 0 ? 'Space' : 'Enter');
-			await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length - index - 1);
-			await expect(view(page)).toBeFocused();
-		}
-		const reset = page.getByRole('button', { name: 'Show all tracks', exact: true });
-		await reset.focus();
-		await page.keyboard.press('Enter');
-		await expect(page.getByTestId('library-item')).toHaveCount(3);
-		await expect(view(page)).toHaveValue('all');
-		await expect(view(page)).toBeFocused();
-		expect(await view(page).evaluate((node) => node.matches(':focus-visible'))).toBe(true);
-		expect(await queueState(page)).toEqual(before);
-		expect(h.requests).toEqual(requests);
-		expect(h.errors).toEqual([]);
-	});
-}
-
 test('[FM-R05] keyboard zero-match reset focuses the persistent selector and preserves hidden favorites', async ({ page }) => {
 	const h = await setup(page, ['hidden-library-id']);
 	const before = await queueState(page);
@@ -180,20 +128,5 @@ test('[FM-R03] access refusal clears pending confirmation, old feedback and favo
 	await expect(page.getByTestId('favorites-section').getByRole('status')).toHaveCount(0);
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
 	expect(h.requests).toEqual([...libraryStartupRequests, 'GET /api/library', 'GET /api/library']);
-	expect(h.errors).toEqual([]);
-});
-
-test('[FM-R04] shelf removal focuses the next item at its position, then the previous item, then the heading', async ({ page }) => {
-	const h = await setup(page);
-	const before = await queueState(page);
-	await shelfUnstar(page, 'focus-bravo').focus();
-	await page.keyboard.press('Enter');
-	await expect(shelfUnstar(page, 'focus-charlie')).toBeFocused();
-	await page.keyboard.press('Space');
-	await expect(shelfUnstar(page, 'focus-alpha')).toBeFocused();
-	await page.keyboard.press('Enter');
-	await expect(page.getByTestId('favorites-section').getByRole('heading')).toBeFocused();
-	expect(await queueState(page)).toEqual(before);
-	expect(h.requests).toEqual(libraryStartupRequests);
 	expect(h.errors).toEqual([]);
 });

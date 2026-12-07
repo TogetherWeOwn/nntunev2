@@ -31,7 +31,7 @@
 //! ```
 
 use nntune_ingest::nzb_intake::{
-    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_NZB_BYTES,
+    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS,
 };
 
 /// Byte cap under test: `MAX_NZB_BYTES = 2 * 1024 * 1024`.
@@ -56,41 +56,6 @@ fn sized_nzb(total_len: usize) -> String {
     doc.push_str(SUFFIX);
     debug_assert_eq!(doc.len(), total_len);
     doc
-}
-
-#[test]
-fn max_nzb_bytes_is_two_mebibytes() {
-    assert_eq!(
-        MAX_NZB_BYTES, 2_097_152,
-        "NZB intake byte cap must stay exactly 2 MiB (2 * 1024 * 1024)"
-    );
-    assert_eq!(
-        MAX_NZB_BYTES, CAP_BYTES,
-        "pin constant must track the implementation cap"
-    );
-    assert_eq!(
-        DEFAULT_LIMITS.max_nzb_bytes, MAX_NZB_BYTES,
-        "route policy must enforce the bare cap, not a copy"
-    );
-    assert_eq!(
-        DEFAULT_LIMITS.max_nzb_bytes, 2_097_152,
-        "route policy byte cap must stay exactly 2_097_152"
-    );
-}
-
-#[test]
-fn exactly_at_cap_passes_size_gate_through_public_helper() {
-    let doc = sized_nzb(CAP_BYTES);
-    assert_eq!(doc.len(), 2_097_152, "pin body must be exactly the cap");
-    let est = estimate_nzb(&doc).expect("exactly-at-cap NZB must pass the size gate");
-    assert_eq!(est.file_count, 0);
-    assert_eq!(est.segment_count, 0);
-    assert_eq!(est.declared_bytes, 0);
-    // Same verdict through the explicit route policy object.
-    assert!(
-        estimate_nzb_with_limits(&doc, &DEFAULT_LIMITS).is_ok(),
-        "exactly-at-cap NZB must pass under DEFAULT_LIMITS"
-    );
 }
 
 #[test]

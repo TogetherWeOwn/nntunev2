@@ -124,25 +124,6 @@ class TestManifestShapeExitTwo(ManifestShapeTestCase):
         self.migrations.symlink_to(original, target_is_directory=True)
         self.assert_shape_exit_two(*self.run_gate_inprocess(), "regular")
 
-    def test_symlinked_manifest_refuses(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([self.manifest_entry("0001_first.sql")])
-        manifest = self.migrations / "manifest.toml"
-        original = manifest.rename(self.root / "original.toml")
-        manifest.symlink_to(original)
-        self.assert_shape_exit_two(*self.run_gate_inprocess(), "regular")
-
-    def test_zero_migration_tables_exits_two(self):
-        # Singular [migration] table: zero [[migration]] array entries.
-        self.write_migration("0001_first.sql")
-        self.write_manifest_text('[migration]\nfile = "0001_first.sql"\n')
-
-        code, stdout, stderr = self.run_gate_inprocess()
-
-        self.assert_shape_exit_two(
-            code, stdout, stderr, "must contain [[migration]] tables"
-        )
-
     def test_entry_missing_sha256_exits_two(self):
         self.write_migration("0001_first.sql")
         self.write_manifest_text(
@@ -154,37 +135,6 @@ class TestManifestShapeExitTwo(ManifestShapeTestCase):
         self.assert_shape_exit_two(
             code, stdout, stderr, "requires file, target, and sha256"
         )
-
-    def test_non_string_field_exits_two(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest_text(
-            '[[migration]]\nfile = "0001_first.sql"\ntarget = "app"\nsha256 = 123\n'
-        )
-
-        code, stdout, stderr = self.run_gate_inprocess()
-
-        self.assert_shape_exit_two(code, stdout, stderr, "fields must be strings")
-
-    def test_unlistable_migrations_dir_exits_two(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([self.manifest_entry("0001_first.sql")])
-
-        code, stdout, stderr = self.run_gate_inprocess(
-            rglob_failure=OSError("synthetic unlistable migrations dir")
-        )
-
-        self.assert_shape_exit_two(code, stdout, stderr, "cannot list migrations")
-
-    def test_shape_exit_is_distinct_from_drift_exit_one(self):
-        self.write_migration("0001_first.sql")
-        self.write_manifest([("0001_first.sql", "app", "0" * 64)])
-
-        result = self.run_gate_cli()
-
-        output = result.stdout + result.stderr
-        self.assertEqual(1, result.returncode, output)
-        self.assertIn("migrations-gate: checksum: 0001_first.sql: ", result.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,7 @@ use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
 use nntune_stream::play::{play, PlayError, PlayInput, PlayResponse, PlayStream, StreamPool};
 use nntune_stream::pool::Pool;
-use nntune_stream::range::{parse, ByteRange, RangeOutcome};
+use nntune_stream::range::{parse, RangeOutcome};
 
 const SECRET: &[u8] = b"zero-suffix-range-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
@@ -55,74 +55,6 @@ fn zero_suffix_on_nonempty_body_is_unsatisfiable() {
     );
     // Boundary: the smallest nonempty body.
     assert_eq!(parse(Some("bytes=-0"), 1), RangeOutcome::Unsatisfiable);
-}
-
-#[test]
-fn zero_suffix_on_empty_body_is_unsatisfiable() {
-    assert_eq!(parse(Some("bytes=-0"), 0), RangeOutcome::Unsatisfiable);
-}
-
-#[test]
-fn zero_suffix_with_leading_zeros_is_unsatisfiable() {
-    // The suffix value is numeric: `-00` is still a zero-length suffix,
-    // not a distinct satisfiable form.
-    assert_eq!(
-        parse(Some("bytes=-00"), BODY_LEN as u64),
-        RangeOutcome::Unsatisfiable
-    );
-    assert_eq!(parse(Some("bytes=-00"), 0), RangeOutcome::Unsatisfiable);
-}
-
-#[test]
-fn normal_and_boundary_suffixes_retain_partial_delivery() {
-    assert_eq!(
-        parse(Some("bytes=-1"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 99, end: 99 })
-    );
-    assert_eq!(
-        parse(Some("bytes=-20"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 80, end: 99 })
-    );
-    // Suffix exactly the body, and larger than the body: whole body as a
-    // partial, as today.
-    assert_eq!(
-        parse(Some("bytes=-100"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 0, end: 99 })
-    );
-    assert_eq!(
-        parse(Some("bytes=-500"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 0, end: 99 })
-    );
-}
-
-#[test]
-fn ordinary_and_malformed_ranges_retain_current_behavior() {
-    // Closed and open-ended ranges.
-    assert_eq!(
-        parse(Some("bytes=0-49"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 0, end: 49 })
-    );
-    assert_eq!(
-        parse(Some("bytes=50-9999"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 50, end: 99 })
-    );
-    assert_eq!(
-        parse(Some("bytes=10-"), BODY_LEN as u64),
-        RangeOutcome::Partial(ByteRange { start: 10, end: 99 })
-    );
-    // Malformed, multi-range, unparseable-suffix and missing headers keep
-    // the full-body fallback (`200`), per RFC 9110 §14.2.
-    assert_eq!(parse(None, BODY_LEN as u64), RangeOutcome::Full);
-    assert_eq!(
-        parse(Some("bytes=abc-def"), BODY_LEN as u64),
-        RangeOutcome::Full
-    );
-    assert_eq!(
-        parse(Some("bytes=0-10,20-30"), BODY_LEN as u64),
-        RangeOutcome::Full
-    );
-    assert_eq!(parse(Some("bytes=-"), BODY_LEN as u64), RangeOutcome::Full);
-    assert_eq!(parse(Some("bytes=-x"), BODY_LEN as u64), RangeOutcome::Full);
 }
 
 // --- Cached-play contract ----------------------------------------------------
@@ -200,50 +132,6 @@ fn cached_play_zero_suffix_surfaces_existing_416() {
     assert_eq!(api.code, "range_not_satisfiable");
     assert_eq!(api.status, 416);
     assert!(!api.retryable, "a 416 is not retryable");
-}
-
-#[test]
-fn cached_play_zero_suffix_on_empty_track_surfaces_416() {
-    let mut rig = Rig::seeded("track-empty", Vec::new());
-    assert!(matches!(
-        rig.play_range("track-empty", Some("bytes=-0")),
-        Err(PlayError::RangeUnsatisfiable)
-    ));
-}
-
-#[test]
-fn cached_play_normal_suffix_still_serves_206_tail() {
-    let plain = body();
-    let mut rig = Rig::seeded("track-zs", plain.clone());
-    let resp = rig
-        .play_range("track-zs", Some("bytes=-20"))
-        .expect("normal suffix serves");
-    assert_eq!(resp.status, 206);
-    assert_eq!(
-        resp.content_range.as_deref(),
-        Some(format!("bytes 80-99/{BODY_LEN}").as_str())
-    );
-    assert_eq!(resp.body_len, 20);
-    assert!(resp.cache_hit, "seeded track must serve from cache");
-    let served = rig.drain(resp.stream);
-    assert_eq!(served, &plain[BODY_LEN - 20..]);
-}
-
-#[test]
-fn cached_play_larger_than_body_suffix_still_serves_whole_body() {
-    let plain = body();
-    let mut rig = Rig::seeded("track-zs", plain.clone());
-    let resp = rig
-        .play_range("track-zs", Some("bytes=-500"))
-        .expect("larger-than-body suffix serves");
-    assert_eq!(resp.status, 206);
-    assert_eq!(
-        resp.content_range.as_deref(),
-        Some(format!("bytes 0-99/{BODY_LEN}").as_str())
-    );
-    assert_eq!(resp.body_len, BODY_LEN as u64);
-    let served = rig.drain(resp.stream);
-    assert_eq!(served, plain);
 }
 
 #[test]

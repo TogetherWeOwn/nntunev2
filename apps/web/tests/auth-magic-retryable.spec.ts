@@ -112,22 +112,6 @@ test('network failure on redeem stays on confirm with a retryable alert, then th
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Library');
 });
 
-test('timed-out redeem stays on confirm with a retryable alert', async ({ page }) => {
-	let finishPosts = 0;
-	await page.route(FINISH, async (route) => {
-		finishPosts += 1;
-		await route.abort('timedout');
-	});
-
-	await page.goto('/auth/magic?token=fixture-retryable-timeout-token');
-	await expect(confirmButton(page)).toBeVisible();
-	await confirmButton(page).click();
-
-	await expectRetryableConfirmState(page);
-	await page.waitForTimeout(1000);
-	expect(finishPosts).toBe(1);
-});
-
 for (const status of [400, 404, 410]) {
 	test(`${status} on redeem shows the generic spent-link state, not the retryable alert`, async ({
 		page

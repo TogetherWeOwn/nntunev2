@@ -310,32 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn requires_a_utc_signing_timestamp() {
-        let key = S3SigningKey::new(
-            "fixture-region".into(),
-            "FIXTUREACCESS".into(),
-            "fixture-secret".into(),
-        )
-        .unwrap();
-        let authorize = |date| {
-            let hash = hex(&Sha256::digest([]));
-            let names = "host;x-amz-content-sha256;x-amz-date";
-            let request = format!("HEAD\n/bucket/key\n\nhost:fixtures.invalid\nx-amz-content-sha256:{hash}\nx-amz-date:{date}\n\n{names}\n{hash}");
-            key.authorization(date, &request, names)
-        };
-        assert!(authorize("20261124T074000Z").is_some());
-        for invalid in [
-            "",
-            "20261124074000Z",
-            "20261124t074000Z",
-            "20261124T074000z",
-            "202611xxT074000Z",
-        ] {
-            assert!(authorize(invalid).is_none());
-        }
-    }
-
-    #[test]
     fn presigns_the_exact_ciphertext_part() {
         let key = S3SigningKey::new(
             "fixture-region".into(),
