@@ -770,3 +770,75 @@ fn members_see_four_plain_progress_stages() {
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");
 }
+
+const SEED_KEY: &str = "seed-feed-key-0123456789abcdef0123456789";
+
+fn seed_call(h: &Harness, key: Option<&str>, payload: serde_json::Value) -> Response {
+    let req = Request {
+        method: "POST".into(),
+        path: "/v1/internal/track-requests".into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: payload.to_string().into_bytes(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+#[test]
+fn seed_route_takes_only_the_key_and_queues_idempotently_as_the_owner() {
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    let release = json!({"kind": "release", "mbid": RELEASE});
+
+    // No key configured: even the right-looking bearer is the unknown path.
+    assert_eq!(seed_call(&h, Some(SEED_KEY), release.clone()).status, 404);
+    // A configured key under the minimum length is as good as none.
+    h.config.track_requests_seed_key = Some("short".into());
+    assert_eq!(seed_call(&h, Some("short"), release.clone()).status, 404);
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+
+    for key in [None, Some(""), Some("wrong"), Some(&SEED_KEY[..SEED_KEY.len() - 1])] {
+        assert_eq!(seed_call(&h, key, release.clone()).status, 404, "{key:?}");
+    }
+    assert!(h.store.track_requests.borrow().is_empty());
+
+    let first = seed_call(&h, Some(SEED_KEY), release.clone());
+    assert_eq!(first.status, 201, "{}", first.body);
+    assert_eq!(body(&first)["outcome"], "created");
+    let again = seed_call(&h, Some(SEED_KEY), release.clone());
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(body(&again)["outcome"], "already_requested");
+    assert_eq!(body(&again)["id"], body(&first)["id"]);
+    assert_eq!(h.store.track_requests.borrow().len(), 1);
+    let supporters = h.store.track_supporters.borrow();
+    assert!(supporters.iter().all(|s| s.1 == "admin1"), "{supporters:?}");
+    drop(supporters);
+
+    let song = seed_call(&h, Some(SEED_KEY), json!({"kind": "recording", "mbid": SONG_A}));
+    assert_eq!(song.status, 201, "{}", song.body);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!({"kind": "artist", "mbid": SONG_A})).status, 422);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 422);
+}
+
+#[test]
+fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
+    let mut h = enabled();
+    seed_user(&h, "member1", "member@example.com");
+    h.config.track_requests_owner = Some("member1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let song = json!({"kind": "recording", "mbid": SONG_A});
+    assert_eq!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 404);
+
+    let h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    let mut h = h;
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    for _ in 0..30 {
+        assert_ne!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 429);
+    }
+    assert_eq!(seed_call(&h, Some(SEED_KEY), song).status, 429);
+}

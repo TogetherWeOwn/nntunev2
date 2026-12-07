@@ -14,6 +14,7 @@ use crate::track_requests::{
 };
 
 pub(super) const ME_PATH: &str = "/v1/me/track-requests";
+pub(super) const SEED_PATH: &str = "/v1/internal/track-requests";
 pub(super) const CREATE_PATH: &str = "/v1/track-requests";
 pub(super) const SEARCH_PATH: &str = "/v1/track-requests/search";
 pub(super) const RETRY_PATH: &str = "/v1/track-requests/retry";
@@ -25,6 +26,8 @@ pub(super) const ADMIN_PLAN_FEATURE_PREFIX: &str = "/v1/admin/plan-features/";
 
 const SEARCHES_PER_MINUTE: u64 = 30;
 const CREATES_PER_MINUTE: u64 = 20;
+const SEEDS_PER_MINUTE: u64 = 30;
+const SEED_KEY_MIN_LEN: usize = 32;
 /// Member-read sweeps per member per minute (each scans the shared
 /// ledger for that member's open requests).
 const SWEEPS_PER_MINUTE: u64 = 4;
@@ -442,6 +445,30 @@ where
         Ok(parts) => parts,
         Err(resp) => return resp,
     };
+    let owner = ctx.cfg.track_requests_owner.as_deref();
+    let allowance =
+        if owner.is_some() && (!ctx.cfg.track_requests_paid || owner == Some(&claims.user_id)) {
+            Allowance::OwnerOnly
+        } else {
+            allowance
+        };
+    queue_request(ctx, &claims.user_id, allowance, &body).await
+}
+
+/// Resolves the target in the mirror and files `user_id`'s request, or
+/// joins the open one. Shared by the member route and the seed route.
+async fn queue_request<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    allowance: Allowance,
+    body: &CreateBody,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
     let Some(kind) = TargetKind::parse(&body.kind) else {
         return validation_failed("kind must be recording or release");
     };
@@ -458,17 +485,10 @@ where
     let Ok(new_id) = random_id::<16>() else {
         return internal();
     };
-    let owner = ctx.cfg.track_requests_owner.as_deref();
-    let allowance =
-        if owner.is_some() && (!ctx.cfg.track_requests_paid || owner == Some(&claims.user_id)) {
-            Allowance::OwnerOnly
-        } else {
-            allowance
-        };
     let month = tr::month_window(ctx.now);
     let outcome = match ctx
         .store
-        .create_track_request(&claims.user_id, &target, allowance, month, ctx.now, &new_id)
+        .create_track_request(user_id, &target, allowance, month, ctx.now, &new_id)
         .await
     {
         Ok(outcome) => outcome,
@@ -500,6 +520,66 @@ where
             "artist_name": target.artist_name,
         }),
     )
+}
+
+/// True when the presented bearer is the seed key. Both sides are hashed
+/// first so neither the compare nor the length leaks through timing.
+pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) -> bool {
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+    let presented = authorization
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let (a, b) = (
+        Sha256::digest(configured.as_bytes()),
+        Sha256::digest(presented.as_bytes()),
+    );
+    configured.len() >= SEED_KEY_MIN_LEN && bool::from(a.ct_eq(&b))
+}
+
+/// `POST /v1/internal/track-requests` — the seed feeder files a request
+/// as the configured owner, through the same queue the owner's page uses.
+/// Authenticated by the `REQUEST_SEED_KEY` Worker secret alone; a missing
+/// key setting, or a missing or wrong bearer, is the plain unknown-path
+/// 404. Repeats join the open request, so the call is idempotent.
+pub(super) async fn seed<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (Some(key), Some(owner)) = (
+        ctx.cfg.track_requests_seed_key.as_deref(),
+        ctx.cfg.track_requests_owner.as_deref(),
+    ) else {
+        return not_found();
+    };
+    if !seed_key_matches(key, req.authorization.as_deref()) {
+        return not_found();
+    }
+    let Some(body) = object_body::<CreateBody>(req) else {
+        return validation_failed("invalid request");
+    };
+    let admin = match ctx.store.user_role(owner).await {
+        Ok(role) => crate::admin::is_admin_role(role.as_deref()),
+        Err(_) => return internal(),
+    };
+    match ctx.store.account_deleting(owner).await {
+        Ok(false) if admin => {}
+        Ok(_) => return not_found(),
+        Err(_) => return internal(),
+    }
+    match ctx
+        .store
+        .reserve_member_rate_limit(owner, "track_requests.seed", SEEDS_PER_MINUTE, ctx.now, 60)
+        .await
+    {
+        Ok(Some(true)) => queue_request(ctx, owner, Allowance::OwnerOnly, &body).await,
+        Ok(Some(false)) => throttled(60),
+        Ok(None) => not_found(),
+        Err(_) => internal(),
+    }
 }
 
 #[derive(Deserialize)]
