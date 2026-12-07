@@ -25,6 +25,7 @@ for (const { size, colorScheme, viewport } of variants) {
 
 		for (const { name, path, heading } of pages) {
 			test(`public visual snapshot — ${name}`, async ({ page }) => {
+				await page.addInitScript(() => matchMedia('(prefers-color-scheme: light)').matches && localStorage.setItem('nntune:appearance:v1', 'system'));
 				if (name === 'maintenance') {
 					await page.route(`**${path}`, async (route) => {
 						const request = route.request();

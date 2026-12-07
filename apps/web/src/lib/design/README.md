@@ -18,6 +18,10 @@ The second layer adds, never renames:
 - **Surface scale** (`--nt-surface-pane/hover/press/tint`, `--nt-scrim`,
   `--nt-shadow-overlay`, `--nt-hero-scrim`). Raised surfaces alias
   `--nt-bg-raised` so cards track the palette.
+- **Shell ramp** (`--nt-shell-page/pane/elevated/hover`): the neutral
+  greys behind the signed-in panes. The page is the darkest step and
+  shows through the gaps between panes; the top bar and player bar sit
+  on it with no fill.
 - **Type scale** (`--nt-text-2xs` … `--nt-text-display`, `--nt-leading-*`,
   `--nt-weight-body/strong/display`). Pairings: `2xs`/`xs`/`sm` with
   `--nt-leading-sm`; `base`/`lg`/`xl`/`2xl` with `--nt-leading-base`;
@@ -59,7 +63,7 @@ global reduce rule. Durations and times render with tabular figures.
 
 ## Icons (`icons.ts`, `Icon.svelte`)
 
-49 stencils for the R1/R2 surfaces on a 24-unit grid in `currentColor`.
+52 stencils for the R1/R2 surfaces on a 24-unit grid in `currentColor`.
 Stroked chrome at weight 2 with round caps; solid fills for transport
 glyphs, status dots and the liked heart. Hosts render through `Icon`:
 
