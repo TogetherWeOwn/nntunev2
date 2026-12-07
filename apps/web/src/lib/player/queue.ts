@@ -17,6 +17,7 @@ export interface Track {
 	streamUrl: string;
 	/** Null/missing artwork goes through the shared artwork fallback. */
 	artworkUrl?: string | null;
+	durationMs?: number;
 }
 
 export interface QueueState {

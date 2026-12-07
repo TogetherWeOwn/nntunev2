@@ -50,7 +50,7 @@ async function openLibrary(
 		HTMLMediaElement.prototype.play = () => new Promise<void>(() => {});
 		HTMLMediaElement.prototype.pause = () => {};
 	}, clipboard);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(
 		(options.items ?? ITEMS) instanceof Array ? ((options.items ?? ITEMS) as unknown[]).length : 0
 	);

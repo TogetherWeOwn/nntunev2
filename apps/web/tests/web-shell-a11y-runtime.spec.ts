@@ -15,7 +15,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 					])
 				})
 			);
-			await page.goto('/library');
+			await page.goto('/library/tracks');
 			const nowPlaying = page.getByTestId('now-playing');
 			await expect(nowPlaying).toContainText('Queue is empty');
 			await expect(page.getByRole('list', { name: 'Playback queue' })).toBeAttached();

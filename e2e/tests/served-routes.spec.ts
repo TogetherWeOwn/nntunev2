@@ -8,7 +8,7 @@ import { apiGet, applyAccountToPage } from '../helpers/accounts.js';
 // routes on every deploy, but no staging assertion proved they survived
 // promotion — the manifest was pinned only by the `apps/web` unit spec
 // (`pwa-manifest.spec.ts`, not staging evidence), and `/pricing` appeared
-// only as a fixture string. All four probes are no-auth by design — Access
+// only as a fixture string. All four probes are sessionless by design — Access
 // pair only, never an account session or bearer — so they are parallel-safe
 // and independent of the session-gating slice.
 //
@@ -64,9 +64,7 @@ test.describe('served web routes (no-auth, staging)', () => {
     ).toBe('NNTune');
   });
 
-  test('GET /api/demo/artwork serves image/svg+xml with immutable caching', async ({
-    request,
-  }) => {
+  test('GET /api/demo/artwork is denied to a guest (401)', async ({ request }) => {
     const baseURL = stagingBaseUrl('skip', 'served-artwork');
     if (!baseURL) {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
@@ -75,34 +73,11 @@ test.describe('served web routes (no-auth, staging)', () => {
     const headers = sessionlessHeaders('served-artwork');
     const url = `${baseURL}${API.demoArtwork}`;
     const res = await apiGet(request, url, headers, 'served-artwork');
-    const body = await res.body().catch(() => Buffer.alloc(0));
     assertNoAccessWall(
       { status: res.status(), headers: res.headers(), bodyText: '', url },
       'served-artwork',
     );
-    expect(res.status(), '[served-artwork] expected HTTP 200').toBe(200);
-    const contentType = res.headers()['content-type'] ?? '';
-    expect(
-      contentType,
-      '[served-artwork] artwork must serve content-type image/svg+xml',
-    ).toContain('image/svg+xml');
-    const cacheControl = res.headers()['cache-control'] ?? '';
-    expect(
-      cacheControl,
-      '[served-artwork] artwork must carry immutable caching (names only — no values logged)',
-    ).toMatch(/immutable/);
-    expect(
-      cacheControl,
-      '[served-artwork] artwork must be publicly cacheable (names only — no values logged)',
-    ).toMatch(/public/);
-    expect(
-      body.length,
-      '[served-artwork] artwork body is empty (not placeholder bytes)',
-    ).toBeGreaterThan(0);
-    expect(
-      body.subarray(0, 4).toString('ascii'),
-      '[served-artwork] artwork body is not SVG (missing <svg)',
-    ).toBe('<svg');
+    expect(res.status(), '[served-artwork] expected HTTP 401 for a guest').toBe(401);
   });
 
   test('GET /onboarding/provider and /onboarding/byop resolve to not-found (404)', async ({
@@ -150,7 +125,7 @@ test.describe('served web routes (no-auth, staging)', () => {
     ).toContainText(/page not found/i, { timeout: 15_000 });
   });
 
-  test('GET /pricing serves the plans page', async ({ page }) => {
+  test('GET /pricing sends a signed-out visitor to the sign-in page', async ({ page }) => {
     const baseURL = stagingBaseUrl('skip', 'served-pricing');
     if (!baseURL) {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
@@ -175,10 +150,10 @@ test.describe('served web routes (no-auth, staging)', () => {
       },
       'served-pricing',
     );
-    expect(response?.status(), '[served-pricing] pricing page did not return 200').toBe(200);
-    await expect(
-      page.getByRole('heading', { level: 1 }),
-      '[served-pricing] pricing page rendered no plans heading',
-    ).toContainText('Plans and pricing', { timeout: 15_000 });
+    expect(response?.status(), '[served-pricing] sign-in page did not return 200').toBe(200);
+    expect(
+      new URL(page.url()).pathname,
+      '[served-pricing] signed-out visitor was not sent to /login',
+    ).toBe('/login');
   });
 });

@@ -1,0 +1,132 @@
+import { ApiError } from '../api/errors.js';
+import { catalogueArt } from '../library/art.js';
+
+export type CatalogueArtist = { mbid: string; name: string; type: string | null; country: string | null };
+export type CatalogueAlbum = {
+	mbid: string; title: string; type: string | null; year: number | null;
+	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
+	/** Same-origin art path, or null when the server sent none or an untrusted one. */
+	art_url: string | null;
+};
+export type CatalogueTrack = {
+	mbid: string; title: string; artist: string | null; artist_mbid: string | null;
+	release_mbid: string | null; release: string | null; year: number | null; duration_ms: number | null;
+	medium_no: number | null; track_no: number | null; art_url: string | null;
+	/** True when the member can play it; false means show Request instead. */
+	available: boolean;
+};
+export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
+export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
+export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
+
+const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export const isMbid = (value: string) => MBID.test(value);
+const ROW_LIMIT = 500;
+type Json = Record<string, unknown>;
+
+const obj = (value: unknown): Json | null =>
+	typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : null;
+const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
+const id = (value: unknown) => (typeof value === 'string' && MBID.test(value) ? value.toLowerCase() : null);
+const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
+
+/** Rows that fail to parse are dropped; one bad row never hides the rest. */
+function rows<T>(value: unknown, parse: (row: Json) => T | null): T[] {
+	if (!Array.isArray(value)) return [];
+	return value.slice(0, ROW_LIMIT).flatMap((entry) => {
+		const row = obj(entry);
+		const parsed = row && parse(row);
+		return parsed ? [parsed] : [];
+	});
+}
+
+function artist(row: Json): CatalogueArtist | null {
+	const mbid = id(row.mbid), name = text(row.name);
+	return mbid && name ? { mbid, name, type: text(row.type), country: text(row.country) } : null;
+}
+
+function album(row: Json): CatalogueAlbum | null {
+	const mbid = id(row.mbid), title = text(row.title);
+	if (!mbid || !title) return null;
+	return {
+		mbid, title, type: text(row.type), year: count(row.year), artist_mbid: id(row.artist_mbid), artist: text(row.artist),
+		release_mbid: id(row.release_mbid), art_url: catalogueArt('release-group', mbid, row.art_url)
+	};
+}
+
+function track(row: Json): CatalogueTrack | null {
+	const mbid = id(row.mbid), title = text(row.title);
+	if (!mbid || !title || typeof row.available !== 'boolean') return null;
+	const release_mbid = id(row.release_mbid);
+	return {
+		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
+		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
+		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available
+	};
+}
+
+export function parseSearch(value: unknown): SearchResults {
+	const body = obj(value) ?? {};
+	return { query: text(body.query) ?? '', artists: rows(body.artists, artist), albums: rows(body.albums, album), tracks: rows(body.tracks, track) };
+}
+
+/** An artist or album page cannot render without its head row, so that failure throws. */
+export function parseArtist(value: unknown): ArtistDetail {
+	const body = obj(value) ?? {};
+	const head = artist(obj(body.artist) ?? {});
+	if (!head) throw new Error('Invalid artist');
+	return { artist: head, albums: rows(body.albums, album), top_tracks: rows(body.top_tracks, track) };
+}
+
+export function parseAlbum(value: unknown): AlbumDetail {
+	const body = obj(value) ?? {};
+	const head = album(obj(body.album) ?? {});
+	if (!head) throw new Error('Invalid album');
+	// The queue and now-playing bar read these, and album rows carry neither.
+	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
+	return { album: head, tracks };
+}
+
+type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
+
+export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number) {
+	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }) });
+	return parseSearch(await client.get(`/v1/search?${query}`, undefined, signal));
+}
+
+export async function readArtist(client: Reader, mbid: string, signal: AbortSignal) {
+	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
+	return parseArtist(await client.get(`/v1/artists/${mbid}`, undefined, signal));
+}
+
+export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal) {
+	if (!id(mbid)) throw new TypeError('Invalid album MBID');
+	return parseAlbum(await client.get(`/v1/release-groups/${mbid}`, undefined, signal));
+}
+
+/** A member's own row carries no `available` flag; a mirror fallback sets it. Unknown and non-member ids are one 404. */
+export async function readTrack(client: Reader, mbid: string, signal: AbortSignal): Promise<CatalogueTrack | null> {
+	if (!id(mbid)) return null;
+	try {
+		const row = obj(await client.get(`/v1/tracks/${mbid}`, undefined, signal));
+		return row && track({ available: true, ...row });
+	} catch (cause) {
+		if (cause instanceof ApiError && cause.status === 404) return null;
+		throw cause;
+	}
+}
+
+/** Fills `cache` for every id it lacks, a few requests at a time; null marks an id that cannot be resolved. */
+export async function readTracks(client: Reader, ids: readonly string[], signal: AbortSignal, cache = new Map<string, CatalogueTrack | null>()) {
+	const todo = [...new Set(ids)].filter((mbid) => !cache.has(mbid));
+	let next = 0;
+	const lane = async () => {
+		for (let mbid = todo[next++]; mbid; mbid = todo[next++]) cache.set(mbid, await readTrack(client, mbid, signal));
+	};
+	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
+	return cache;
+}
+
+/** `size` goes through the same art routes the library uses. */
+export const artPath = (art: string | null, size: 250 | 500 | 1200 = 500) => art && `${art}?size=${size}`;
+export const artistImagePath = (mbid: string, size: 250 | 500 | 1200 = 500) => artPath(catalogueArt('artist', mbid, `/v1/artists/${mbid}/image`), size);

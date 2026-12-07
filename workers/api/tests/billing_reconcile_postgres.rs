@@ -206,6 +206,7 @@ impl Fx {
 
     async fn fold(&self, user: &str, remote: &RemoteSubscription) -> ReconcileOutcome {
         let input = ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some(CUS.into()),
             live: self.live(user).await,
             bindings: bindings(),
@@ -216,6 +217,7 @@ impl Fx {
 
     async fn fold_target(&self, user: &str, remote: &RemoteSubscription) -> ReconcileOutcome {
         let input = ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some(CUS.into()),
             live: self.select(user, Some(&remote.subscription.id)).await,
             bindings: bindings(),
@@ -420,6 +422,7 @@ async fn exact_paid_periods_preserve_gaps_and_only_hydrate_owned_history() {
     let fold = |live| {
         reconcile_subscription(
             &ReconcileInput {
+                livemode: false,
                 stripe_customer_id: Some(CUS.into()),
                 live,
                 bindings: prices.clone(),
@@ -732,6 +735,7 @@ async fn insertion_conflicts_only_while_another_subscription_holds_the_slot() {
         let newcomer = format!("sub_new_{n}");
         fx.raw(&user, &holder, status, None).await;
         let input = ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some(CUS.into()),
             live: None,
             bindings: bindings(),

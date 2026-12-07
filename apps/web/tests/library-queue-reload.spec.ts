@@ -1,11 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl } from './helpers/library-test-audio.js';
 
 const sessionA = 'A'.repeat(43);
 const sessionB = 'E'.repeat(43);
 const queuePrefix = 'nntune.library.queue.v1.';
+const secondTrackAudio = libraryAudioUrl('second');
 const catalogue = [
 	{ id: 'first', title: 'First Song' },
-	{ id: 'second', title: 'Second Song', streamUrl: '/api/demo/audio' },
+	{ id: 'second', title: 'Second Song', streamUrl: secondTrackAudio },
 	{ id: 'third', title: 'Third Song' }
 ];
 const queueRows = (page: Page) => page.getByTestId('queue-item');
@@ -28,7 +30,7 @@ async function mockLibrary(page: Page) {
 }
 
 async function addTracks(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(listings(page)).toHaveCount(3);
 	for (const { id } of catalogue) await libraryRow(page, id).click();
 	await expect(queueRows(page)).toHaveCount(3);
@@ -36,7 +38,7 @@ async function addTracks(page: Page) {
 
 test('Library restores arranged order and selection only after authorization', async ({ page }) => {
 	const playback: string[] = [];
-	await page.route(/\/v1\/plays\/|\/api\/demo\/audio/, (route) => {
+	await page.route((url) => url.pathname.startsWith('/v1/plays/') || url.pathname === secondTrackAudio, (route) => {
 		playback.push(new URL(route.request().url()).pathname);
 		return route.abort();
 	});
@@ -47,7 +49,7 @@ test('Library restores arranged order and selection only after authorization', a
 	await page.getByRole('button', { name: 'Remove First Song from queue', exact: true }).click();
 	await expect(queueRows(page)).toHaveText([/Third Song/, /Second Song/]);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
-	await expect(page.getByTestId('audio-player')).toHaveAttribute('src', '/api/demo/audio');
+	await expect(page.getByTestId('audio-player')).toHaveAttribute('src', secondTrackAudio);
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['third', 'second'], currentId: 'second' }]);
 
 	const verifying = deferred(), release = deferred();
@@ -101,7 +103,7 @@ test('share verification preserves a pending route navigation and consumes the L
 		await route.fulfill({ json: {} });
 	});
 
-	const link = '/library?track=first&t=0';
+	const link = '/library/tracks?track=first&t=0';
 	try {
 		await page.goto(link);
 		await verifying.promise;

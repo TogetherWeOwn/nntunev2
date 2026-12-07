@@ -47,7 +47,7 @@ for (const exactJob of [false, true]) {
 			saved = putting;
 			await route.fulfill({ json: { target_id: target, ...(saved ? { liked_at: likedTrack.created_at } : { liked: false }) } });
 		});
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		const button = { name: 'Like Coral Horizon', exact: true };
 		const trackRow = page.getByTestId('library-item').filter({ hasText: 'Coral Horizon' });
 		const trackLike = trackRow.getByRole('button', button);
@@ -100,7 +100,7 @@ for (const cause of ['refused Like', 'failed sign-out']) {
 			await finish.promise;
 			await route.fulfill({ status: 503, json: {} });
 		});
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await page.getByTestId('library-item').filter({ hasText: 'Coral Horizon' }).getByRole('checkbox').check();
 		await page.getByRole('button', { name: 'Append selected', exact: true }).click();
 		const albums = page.getByRole('button', { name: 'Albums', exact: true });
@@ -275,7 +275,7 @@ test('track preferences replace a Like in Tracks, Queue and Liked Songs without 
 		signal = null;
 		return route.fulfill({ json: { ...target, cleared: true, session_binding: BINDING } });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	const row = page.getByTestId('library-item').filter({ hasText: 'Coral Horizon' });
 	const button = { name: 'Like Coral Horizon', exact: true };
 	const trackLike = row.getByRole('button', button);
@@ -299,7 +299,7 @@ test('track preferences replace a Like in Tracks, Queue and Liked Songs without 
 	await expect(star).toHaveAttribute('aria-pressed', 'false');
 	await page.goto('/library/liked');
 	await expect(page.getByText('No songs saved to this account yet.')).toBeVisible();
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
 	await preferences();
 	await expect(page.getByRole('menuitemcheckbox', { name: 'Hide', exact: true })).toHaveAttribute('aria-checked', 'true');
@@ -314,7 +314,7 @@ test('an auth fence invalidation dismisses the open preference menu without refr
 	await page.route('**/v1/me/taste/session', (route) => route.fulfill({
 		json: likes([{ kind: 'track', target_id: TRACK, signal: 'hide', until: null }])
 	}));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	const row = page.getByTestId('library-item').filter({ hasText: 'Coral Horizon' });
 	await expect(row.getByRole('button', { name: 'Like Coral Horizon', exact: true })).toBeVisible();
 	await row.getByTestId('track-more').click();

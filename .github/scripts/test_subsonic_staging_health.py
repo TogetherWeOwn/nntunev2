@@ -143,41 +143,6 @@ class HealthTests(unittest.TestCase):
         timed_out.kill.assert_called_once()
         timed_out.wait.assert_called_once()
 
-    def test_health_secrets_stay_in_the_manual_protected_main_job(self):
-        path = Path(__file__).parents[1] / "workflows/subsonic-staging-health.yml"
-        text = path.read_text()
-        for guard in (
-            "\non:\n  workflow_dispatch:\n    inputs:\n",
-            "\npermissions:\n  contents: read\n",
-            "github.ref == 'refs/heads/main' && github.ref_protected",
-            "github.workflow_sha == github.sha && github.run_attempt == 1",
-            "environment:\n      name: staging\n      deployment: false",
-            "ref: ${{ github.sha }}\n          persist-credentials: false",
-        ):
-            self.assertIn(guard, text)
-        self.assertNotIn("upload-artifact", text)
-        step = "      - name: Sample staging build health\n"
-        step += "        env:\n          EXPECTED_STAGING_BUILD_SHA: ${{ inputs.expected_health_sha }}\n"
-        for name in ACCESS:
-            step += f"          {name}: ${{{{ secrets.{name} }}}}\n"
-            self.assertEqual(text.count(name), 2)
-        self.assertIn(
-            step
-            + "        run: python3 -I .github/scripts/subsonic_staging_health.py\n",
-            text,
-        )
-        for other in path.parent.iterdir():
-            if other == path.with_name("subsonic-staging-measurement.yml"):
-                prefix, step = other.read_text().split("      - name: Validate dedicated credentials and the off deployment pin\n")
-                self.assertIn("environment:\n      name: staging\n      deployment: false", prefix)
-                for name in ACCESS:
-                    self.assertNotIn(name, prefix)
-                    self.assertEqual(step.count(name), 2)
-                    self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", step)
-            elif other != path and other.suffix in {".yml", ".yaml"}:
-                source = other.read_text()
-                self.assertFalse(any(name in source for name in ACCESS), other.name)
-
 
 if __name__ == "__main__":
     unittest.main()

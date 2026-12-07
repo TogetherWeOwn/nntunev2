@@ -1,0 +1,306 @@
+name: deploy-production
+
+# Every merge to main deploys production: migrations, then MusicBrainz, Stream, the
+# API and the web Worker. Nothing waits for a person. A bad release is fixed forward,
+# or reverted on main, which deploys the previous code again. workflow_dispatch
+# redeploys current main after a variable or secret change.
+#
+# Production values live only in the `production` Environment, whose one protection
+# is a main-only branch policy. Names, not values: docs/ops.md "Production deploys".
+# Migrations must be rollback-safe expand/contract changes; the Check workflow
+# enforces that before merge.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nntune-production
+  cancel-in-progress: false
+
+env:
+  CI: true
+  WRANGLER_SEND_METRICS: false
+  NODE_VERSION: "24"
+  PNPM_VERSION: 10.34.7
+
+jobs:
+  # Rust builds run side by side, without secrets, so the deploy job only uploads.
+  build:
+    name: build ${{ matrix.worker }}
+    # A manual run from another branch would deploy that branch to production.
+    if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        worker: [api, stream]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Worker Rust
+        run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - name: Prepare canonical Worker tools
+        run: python3 -I .github/scripts/worker_tools.py install ${{ matrix.worker == 'stream' && 'stream' || '' }}
+      - name: Build the Worker with canonical tools
+        run: |
+          set -euo pipefail
+          features=()
+          if [[ "$WORKER" == api ]]; then features=(--features encrypted-upload-caller); fi
+          lockfile=workers/$WORKER/Cargo.lock
+          if [[ "$WORKER" == stream ]]; then lockfile=Cargo.lock; fi
+          check=()
+          if [[ "$WORKER" == stream ]]; then check=(stream); fi
+          (cd "workers/$WORKER" && worker-build --release -- --locked "${features[@]}") 2>&1 | tee "$RUNNER_TEMP/worker.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker.log" "${check[@]}"
+          git diff --exit-code -- "$lockfile"
+        env:
+          WORKER: ${{ matrix.worker }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-${{ matrix.worker }}
+          path: workers/${{ matrix.worker }}/build
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: deploy production
+    needs: build
+    if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment:
+      name: production
+      url: https://nntune.com
+    # Code only: the Workers keep the secrets they already hold, so none are uploaded here.
+    # Switches and ids come from `production` Environment variables and render the same vars.
+    env:
+      DEPLOY_SHA: ${{ github.sha }}
+      PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
+      PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+      PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
+      PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
+      PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
+      REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
+      MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
+      HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
+      PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
+      PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
+      ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+      PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
+      PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED || 'false' }}
+      PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE }}
+      PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT }}
+      PRIVATE_PLAYBACK_PRODUCTION_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_LIBRARY }}
+      PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION }}
+      PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION }}
+      # A keyed hash of the playback secrets, copied from the live Workers' plain vars.
+      PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT }}
+      KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+      KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
+      KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # Main CI can publish repository caches from Boat.
+          package-manager-cache: false
+      - name: Install locked Wrangler
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: worker-api
+          path: workers/api/build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: worker-stream
+          path: workers/stream/build
+
+      - name: Apply pending app migrations
+        env:
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+          PRODUCTION_DB_RUNTIME_PASSWORD: ${{ secrets.PRODUCTION_DB_RUNTIME_PASSWORD }}
+          PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+          python3 -EsB .github/scripts/production_migrate.py verify-runtime
+          python3 -EsB .github/scripts/production_migrate.py apply
+
+      - name: Record what the live Workers hold
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: python3 -I ci/production_worker_state.py snapshot "$RUNNER_TEMP/worker-state.json"
+
+      # Only the Subsonic keyring is uploaded, and only while Subsonic is on; wrangler adds it to the
+      # secrets the API already holds.
+      - name: Deploy Stream and the API without touching their secrets
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          SUBSONIC_INDEX_PEPPER: ${{ secrets.PRODUCTION_SUBSONIC_INDEX_PEPPER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$RUNNER_TEMP/worker-state.json"
+          stream="$PWD/workers/stream/production.generated.json"
+          api="$PWD/workers/api/production.generated.json"
+          subsonic="$RUNNER_TEMP/api-subsonic-secrets.json"
+          trap 'rm -f -- "$stream" "$api" "$subsonic"' EXIT
+          api_secrets=()
+          if [[ "$PRODUCTION_SUBSONIC_ENABLED" == true ]]; then
+            [[ -n "$SUBSONIC_INDEX_PEPPER" ]] ||
+              { echo '::error::PRODUCTION_SUBSONIC_ENABLED needs the PRODUCTION_SUBSONIC_INDEX_PEPPER secret'; exit 1; }
+            jq -n '{SUBSONIC_INDEX_PEPPER: env.SUBSONIC_INDEX_PEPPER}' > "$subsonic"
+            api_secrets=(--secrets-file "$subsonic")
+          fi
+          verified=(--verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID"
+                    --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID"
+                    --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID")
+          if [[ -n "$PRODUCTION_MB_HYPERDRIVE_ID" ]]; then
+            verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")
+          fi
+          if [[ "$REQUEST_FULFILMENT_PRODUCTION_ENABLED" == true || "$MUSIC_P1_PRODUCTION_FIXTURE_ENABLED" == true ]]; then
+            verified+=(--verified-hyperdrive-id "$PRODUCTION_REQUEST_FULFILMENT_DB_ID")
+          fi
+          PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true PRODUCTION_INVITES_REQUIRED=true \
+            python3 -I ci/production-launch-config.py api "${verified[@]}" > "$api"
+          python3 -I ci/production-launch-config.py stream > "$stream"
+          # A deploy replaces a Worker's plain vars, so refuse one that would drop a live var.
+          python3 -I ci/production_worker_state.py check "$state" nntune-stream "$stream"
+          python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
+          export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api" "${api_secrets[@]}"
+
+      - name: Verify the Workers kept their secrets and serve this commit
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/production_worker_state.py verify "$RUNNER_TEMP/worker-state.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 15 https://nntune.com/healthz | grep -q "\"build_sha\":\"$DEPLOY_SHA\""; then
+              echo "Production API serves $DEPLOY_SHA (attempt $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo '::error::The production API does not report this commit'
+          exit 1
+
+      - name: Build the web Worker
+        working-directory: apps/web
+        env:
+          BUILD_SHA: ${{ github.sha }}
+        run: pnpm build
+
+      - name: Apply and verify production query redaction
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+        run: |
+          set -euo pipefail
+          # Versions upload omits Worker-level observability, so apply it first.
+          timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply
+          timeout -k 2s 15s python3 -I .github/scripts/production_web_redaction.py
+
+      # Uploading a version does not mutate routes, custom domains or cron triggers.
+      # Never use a full deploy here: it re-provisions the production hostname.
+      - name: Upload the web version and send it live
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          RUM_TOKEN: ${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -z "${RUM_TOKEN:-}" || "$RUM_TOKEN" =~ ^[0-9a-f]{32}$ ]] ||
+            { echo '::error::PRODUCTION_CF_WEB_ANALYTICS_TOKEN must be 32 lowercase hex'; exit 1; }
+          # Always write the token (unset is off): uploads inherit it otherwise.
+          secrets_file="$RUNNER_TEMP/web-secrets.json"
+          trap 'rm -f -- "$secrets_file"' EXIT
+          (umask 077; RUM_TOKEN="${RUM_TOKEN:-off}" jq -n '{CF_WEB_ANALYTICS_TOKEN: env.RUM_TOKEN}' > "$secrets_file")
+          npx wrangler versions upload --env production --secrets-file "$secrets_file" \
+            --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
+          version="$(sed -n 's/^Worker Version ID: //p' "$RUNNER_TEMP/web-upload.log" | tail -n 1)"
+          [[ "$version" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          npx wrangler versions deploy "$version@100%" --env production --yes
+
+      - name: Verify production serves this commit
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6; do
+            if node bin/smoke.mjs https://nntune.com --allow-indexable --expected-sha "$DEPLOY_SHA"; then
+              echo "production smoke ok (attempt $i)"
+              exit 0
+            fi
+            if [ "$i" -lt 6 ]; then sleep 10; fi
+          done
+          echo '::error::Production does not serve this commit'
+          exit 1
+
+      # Last, so an unreachable route never holds back the web release. wrangler deploy cannot add it:
+      # its `routes` key replaces every route the API holds. Needs Workers Routes edit on the zone.
+      - name: Route /rest/* to the API and check the Subsonic mount answers
+        if: env.PRODUCTION_SUBSONIC_ENABLED == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/production_subsonic_route.py
+          for i in 1 2 3 4 5 6; do
+            if curl -sS --max-time 15 'https://nntune.com/rest/ping?v=1.16.1&c=deploy&f=json' | grep -q 'subsonic-response'; then
+              echo "Subsonic answers on https://nntune.com/rest (attempt $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo '::error::https://nntune.com/rest/ping does not return a Subsonic response'
+          exit 1
+
+  status:
+    name: Publish the deploy / production status
+    needs: [build, deploy]
+    if: always() && !cancelled() && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DEPLOYED: ${{ needs.deploy.result == 'success' }}
+        with:
+          script: |
+            const ok = process.env.DEPLOYED === 'true';
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: ok ? 'success' : 'failure',
+              context: 'deploy / production',
+              description: ok ? 'Production deploy completed.' : 'Production deploy failed.',
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });

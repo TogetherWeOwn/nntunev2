@@ -81,10 +81,10 @@ nntune_trial_app;` in the same bootstrap transaction shape, then audit with
 the previous revision.
 
 Verify the new role over the pinned TLS route and complete the
-[disarmed Hyperdrive probe](../../docs/ops/private-staging-trial.md#stage-c2-hyperdrive-origin-connection)
+disarmed Hyperdrive probe (retired runbook)
 before using the login for the journey. Include its original OID and
 Hyperdrive binding in the stock target's disposal record. Follow the
-[stock withdrawal gate](../../docs/ops/private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal)
+stock withdrawal gate (retired runbook)
 and verify the role is absent before restoring any ambient database grants.
 
 ## Isolated cleanup login
@@ -106,7 +106,7 @@ winner retirement timestamp, so keep its credential scoped to this dedicated
 catalog and the protected runner. The runner applies the fixture and retention
 checks before making those writes. Verify the effective role and cross-database
 denial on the selected TLS path. Pair the role qualification with a qualified
-[runner transport and two-key S3 credential](../../docs/ops/private-staging-trial.md#protected-cleanup-dispatch).
+runner transport and two-key S3 credential (retired runbook).
 
 ## Rollout qualification
 

@@ -10,7 +10,7 @@ claim to record. The rendered files are committed under ``docs/ops/``
 and pinned by a test, so generator and output cannot drift apart.
 
 The app/mirror files record only merged-manifest migrations, so the
-staging gate is green immediately after the backfill. The pre-merge
+schema gate is green immediately after the backfill. The pre-merge
 rows live in separate per-PR files: apply a PR's file when that PR
 merges (its migration is already on staging), or record equivalently
 with ``apply_migration.py --record-only``.
@@ -162,7 +162,7 @@ FROZEN = {
 # rows keep satisfying the renamed entries. sha256 values are the
 # PR-head file bytes verified on 2026-11-03. NOT part of the app
 # backfill: recording them before their PR merges would (correctly)
-# fail the staging gate as unlisted rows.
+# fail the schema gate as unlisted rows.
 APPLIED_BEFORE_MERGE = [
     # TogetherWeOwn/nntunev2#922 (feat/admin-invites @ 074dff75)
     ("0030_invite_codes.sql",

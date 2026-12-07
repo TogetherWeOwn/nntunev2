@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 test('a duration armed in Library pauses the same player on return to a visible Home tab', async ({ page }) => {
 	await page.clock.install({ time: '2026-01-01T00:00:00Z' });
 	await page.clock.pauseAt('2026-01-01T00:01:00Z');
-	const coral = { id: 'coral', title: 'Coral', streamUrl: '/api/demo/audio?track=coral' };
+	const coral = { id: 'coral', title: 'Coral', streamUrl: libraryAudioUrl('coral') };
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [coral] }));
-	await page.goto('/library?track=coral&t=2');
+	await page.goto('/library/tracks?track=coral&t=2');
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const status = player.getByRole('status');
 	const timer = page.getByRole('region', { name: 'Sleep timer' });

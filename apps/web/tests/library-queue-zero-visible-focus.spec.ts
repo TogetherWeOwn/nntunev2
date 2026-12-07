@@ -36,7 +36,7 @@ async function seedQueue(page: Page): Promise<void> {
 			body: JSON.stringify(ITEMS)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await page.locator('[data-testid="library-item"][data-id="row-mike"]').click();
 	await page.locator('[data-testid="library-item"][data-id="row-zulu"]').click();

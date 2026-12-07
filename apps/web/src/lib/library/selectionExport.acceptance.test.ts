@@ -8,7 +8,7 @@ import { displayArtist, displayTitle } from './order.js';
  * Test-Author owned RED acceptance for SELECTEXPORT: export the selected
  * loaded tracks, in checkbox activation order, as a downloaded M3U or as
  * copied text from the library page selection UI. The Builder wires
- * `apps/web/src/routes/library/+page.svelte` to satisfy this file plus
+ * `apps/web/src/routes/library/tracks/+page.svelte` to satisfy this file plus
  * `apps/web/tests/library-selection-export.spec.ts`, and must not edit
  * either file. Suspected defects in either file go back to the Test Author.
  *

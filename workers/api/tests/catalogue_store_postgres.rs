@@ -715,14 +715,6 @@ async fn shared_memberships_use_production_queries_without_private_leaks() {
                 .len(),
                 usize::from(is_member)
             );
-            let recordings = app
-                .query(
-                    catalogue_member_release_recordings_statement(),
-                    &[&caller, &release],
-                )
-                .await
-                .unwrap();
-            assert_eq!(!recordings.is_empty(), is_member);
         }
         let page = app
             .query(library_page_statement(), &[&caller, &50_i64])
@@ -1519,10 +1511,10 @@ async fn nonempty_entities_fail_without_dialing_an_absent_binding() {
         assert!(s.catalogue_tracks("u1").await.is_err());
         assert_eq!(attempts.get(), expected_attempts);
         let (s, attempts) = store(true, configured).await;
-        assert!(s.catalogue_release("u1", RELEASE).await.is_err());
+        assert!(s.catalogue_release(RELEASE).await.is_err());
         assert_eq!(attempts.get(), expected_attempts);
         let (s, attempts) = store(true, configured).await;
-        assert!(s.catalogue_release_tracks("u1", RELEASE).await.is_err());
+        assert!(s.catalogue_release_tracks(RELEASE).await.is_err());
         assert_eq!(attempts.get(), expected_attempts);
     }
 }
@@ -1543,24 +1535,6 @@ async fn configured_library_connect_and_statement_failures_never_degrade() {
     );
     assert!(s.catalogue_library("u1").await.is_err());
     assert_eq!(attempts.get(), 1);
-}
-
-#[tokio::test]
-async fn release_membership_hides_nonmembers_before_mirror_state() {
-    for configured in [false, true] {
-        for mbid in ["malformed", OTHER_RELEASE] {
-            let (s, attempts) = store(true, configured).await;
-            assert!(s.catalogue_release("u1", mbid).await.unwrap().is_none());
-            assert_eq!(attempts.get(), 0);
-            let (s, attempts) = store(true, configured).await;
-            assert!(s
-                .catalogue_release_tracks("u1", mbid)
-                .await
-                .unwrap()
-                .is_empty());
-            assert_eq!(attempts.get(), 0);
-        }
-    }
 }
 
 #[tokio::test]
@@ -1597,6 +1571,40 @@ async fn mirror_client() -> Client {
         .await
         .unwrap();
     client
+}
+
+#[tokio::test]
+async fn library_batches_independent_mirror_hits() {
+    let mirror = mirror_client().await;
+    mirror
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
+             INSERT INTO mb_release (mbid, title, artist_mbid)
+                 VALUES ('{RELEASE}', 'Album', '{SNAPSHOT_ARTIST}');
+             INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234);
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 2, 4),
+                                         ('{OTHER_RELEASE}', '{RECORDING}', 1, 1);"
+        ))
+        .await
+        .unwrap();
+    let attempts = Rc::new(Cell::new(0));
+    let store =
+        catalogue_store_for_postgres_test(client(true).await, true, Ok(mirror), attempts.clone());
+    let rows = store.catalogue_library("u1").await.unwrap();
+
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(rows.len(), 4);
+    for row in &rows[..2] {
+        assert_eq!(row.recording_title.as_deref(), Some("Song"));
+        assert_eq!(row.duration_ms, Some(1234));
+        assert_eq!((row.medium_no, row.track_no), (Some(2), Some(4)));
+        assert_eq!(row.release_title.as_deref(), Some("Album"));
+        assert_eq!(row.artist_name.as_deref(), Some("Artist"));
+    }
+    assert_eq!(rows[2].recording_mbid.as_deref(), Some("stored-invalid"));
+    assert_eq!(rows[2].recording_title, None);
+    assert_eq!(rows[2].release_title.as_deref(), Some("Album"));
+    assert_eq!(rows[3].release_title, None);
 }
 
 #[tokio::test]
@@ -2541,4 +2549,17 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
             .unwrap();
         assert_eq!(found, None, "{missing}");
     }
+    // The test store hands out its one mirror client once, so each read needs its own store.
+    let other = keyset_store(&rows)
+        .await
+        .mirror_track(&keyset_ids(12).1)
+        .await
+        .unwrap();
+    assert_eq!(other.map(|row| row.release_mbid), Some(keyset_ids(12).0));
+    let absent = keyset_store(&rows)
+        .await
+        .mirror_track(&keyset_ids(99).1)
+        .await
+        .unwrap();
+    assert_eq!(absent, None);
 }

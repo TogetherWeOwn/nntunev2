@@ -312,9 +312,8 @@ The check reads one repeatable, read-only PostgreSQL snapshot. Exact counts
 scan the tables and each statement has a five-minute timeout. Output lists
 counts and probe outcomes. Exit `0` means the initial load matches the
 supplied evidence, `1` means a mismatch, and `2` means invalid input or an
-execution error. Attach the output and input to the existing
-[Operator handoff](../../docs/ops.md#operator-runbook-enabling-staging-mb--staging-ingest),
-where target identity, validator provenance and activation are evaluated.
+execution error. Attach the output and input to the import handoff, where
+target identity, validator provenance and activation are evaluated.
 
 ## Build and test
 
@@ -427,7 +426,9 @@ release title trigram and the release artist and group indexes, all of
 which remain.
 
 **Apply path: the protected `mb-replay-staging.yml` mirror modes.**
-Never run `apply_migration.py` against the mirror by hand. The forced
+That workflow was retired with the staging environment (owner decision,
+2026-12-07) and has no replacement yet; reconcile that before dispatching
+any mode below. Never run `apply_migration.py` against the mirror by hand. The forced
 command checks the manifest's `mirror` entries at the dispatched `main`
 SHA, holds the replay and refresh jobs' host locks for its whole run,
 and compares the live `public.mb_*` schema digest with the reviewed pins
@@ -451,10 +452,9 @@ schema and checkpoint; the first write dispatch consumes it. After any
 refusal or a restored backup, plan again and continue from its report.
 
 Run these steps only after the Rank 168 production release has finished.
-Production reuses this mirror through a read-only Hyperdrive
-([personal production](../../docs/ops/personal-production.md)), so
-follow the [production release](../../CONTRIBUTING.md#production-releases)
-gate with an announced catalogue read window.
+Production reuses this mirror through a read-only Hyperdrive; coordinate
+with the next [production deploy](../../docs/ops.md#production-deploys)
+with an announced catalogue read window.
 
 0. After any change to it, install `staging_replay_deploy.py` from `main`
    as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; mirror

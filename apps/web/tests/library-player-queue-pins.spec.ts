@@ -40,7 +40,7 @@ async function routeLibrary(page: Page, payload: { current: unknown }): Promise<
 
 async function seedLibrary(page: Page, payload: { current: unknown } = { current: ITEMS }) {
 	await routeLibrary(page, payload);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 }
 

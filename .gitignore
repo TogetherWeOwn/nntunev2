@@ -38,7 +38,6 @@ node_modules/
 /apps/*/build/
 dist/
 package-lock.json
-!scripts/prepush-tools/package-lock.json
 yarn.lock
 pnpm-lock.yaml
 # Web app ships its lockfile for reproducible installs until the monorepo
@@ -96,3 +95,11 @@ test-results/
 # (manifests are committed; audio bytes never are — see
 # docs/fixture-audio-licences.md).
 /.fixture-cache/
+
+# Repo blueprint: logs, agent plans and local tool state
+*.log
+.env*
+!.env.example
+.logs/
+.plans/
+.t3

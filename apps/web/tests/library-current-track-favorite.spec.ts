@@ -10,7 +10,7 @@ const star = (parent: Locator, track = north) => parent.getByRole('button', { na
 async function openLibrary(page: Page) {
 	await page.route('**/api/library', (route) => route.fulfill({ json: [north, south, east] }));
 	await page.route('**/test-audio/**', () => {});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	for (const track of [north, south]) await row(page, track.id).getByRole('button', { name: track.title, exact: true }).click();
 	await expect(favorite(page)).toHaveAccessibleName('Favorite North Wind');
 }

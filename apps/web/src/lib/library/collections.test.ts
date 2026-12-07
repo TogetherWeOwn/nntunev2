@@ -23,6 +23,13 @@ describe('member collections', () => {
 		expect((await loadCollections(client, 'all')).map((row) => row.kind)).toEqual(['Album', 'Artist', 'Artist']);
 	});
 
+	it('keeps a valid release_group_mbid and ignores anything else', async () => {
+		const group = 'ABCDEF00-0000-4000-8000-0000000000AA';
+		const rows = (value: unknown) => loadCollections(clientFor([{ ...release, release_group_mbid: value }]), 'albums');
+		expect((await rows(group))[0].releaseGroupMbid).toBe(group.toLowerCase());
+		expect((await rows('not-an-mbid'))[0]).not.toHaveProperty('releaseGroupMbid');
+	});
+
 	it('accepts only the exact matching release art path', async () => {
 		for (const art_url of [`https://art.invalid${path}`, `${path}?variant=2`, path.replace('0001/art', '0002/art')]) {
 			expect((await loadCollections(clientFor([{ ...release, art_url }]), 'albums'))[0].artPath).toBeNull();
@@ -58,8 +65,10 @@ it('accepts enabled member artwork only at the matching catalogue path', async (
 		.toEqual([[true, path], [true, artistPath]]);
 	expect(libraryArt({ release_mbid: id, art_url: cover }, 250)).toBe(`${path}?size=250`);
 	expect(libraryArt({ release_mbid: id, art_url: cover }, 500)).toBe(`${path}?size=500`);
-	const staging = cover.replace('art.nntune.com', 'stream-staging.nntune.com');
-	expect(libraryArt({ release_mbid: id, art_url: staging }, 250)).toBe(`${path}?size=250`);
+	for (const host of ['stream.nntune.com', 'stream-staging.nntune.com']) {
+		const art_url = cover.replace('art.nntune.com', host);
+		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBe(`${path}?size=250`);
+	}
 	for (const art_url of [path, `${cover}?size=250`, `${cover}#art`, cover.replace('art.nntune.com', 'art.example.test'),
 		cover.replace('art.nntune.com', 'art-staging.nntune.com'), cover.replace('art.nntune.com', 'staging.nntune.com'),
 		cover.replace('https://', 'https://member@'), cover.replace('0001/500', '0002/500')]) {

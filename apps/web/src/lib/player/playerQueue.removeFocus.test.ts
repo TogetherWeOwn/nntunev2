@@ -41,7 +41,7 @@ import {
  * Regression (must stay green before and after the build):
  *   pnpm test src/lib/player/queue.test.ts src/lib/player/playerQueue.test.ts \
  *     src/lib/player/playerQueue.a11y.test.ts src/lib/player/playerQueueContracts.test.ts \
- *     src/lib/player/playerQueue.orientation.test.ts src/routes/library/queue-announcement.test.ts
+ *     src/lib/player/playerQueue.orientation.test.ts src/routes/library/tracks/queue-announcement.test.ts
  * Also run pnpm check and the companion browser spec (see its header).
  * Expected on the pre-feature base: assertion RED for the missing
  * queue-empty-focus target, not an import/compile error. The Builder consumes

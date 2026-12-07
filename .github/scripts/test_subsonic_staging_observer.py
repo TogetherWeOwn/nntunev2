@@ -1,6 +1,5 @@
 """Exercise observer decisions and the credential boundary without a database."""
 
-import re
 import runpy
 import subprocess
 import unittest
@@ -239,32 +238,6 @@ class ObserverTests(unittest.TestCase):
         ):
             self.assertEqual(OBSERVER["main"](), 1)
         self.assertEqual(output.getvalue(), "staging-observer: UNSAFE category=shape\n")
-
-    def test_secret_referenced_only_by_manual_protected_main_observer(self):
-        workflows = Path(__file__).resolve().parents[1] / "workflows"
-        path = workflows / "subsonic-staging-observer.yml"
-        text = path.read_text()
-        self.assertRegex(
-            text, r"\non:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n"
-        )
-        for guard in (
-            "github.repository == 'TogetherWeOwn/nntunev2'",
-            "github.ref == 'refs/heads/main'",
-            "github.ref_protected",
-            "github.workflow_sha == github.sha",
-            "github.run_attempt == 1",
-        ):
-            self.assertIn(guard, text)
-        self.assertIn(
-            "environment:\n      name: staging\n      deployment: false", text
-        )
-        self.assertIn(
-            "ref: ${{ github.sha }}\n          persist-credentials: false", text
-        )
-        self.assertRegex(text, r"checkout@[0-9a-f]{40}\b")
-        self.assertEqual(re.findall(r"secrets\.([A-Z_]+)", text), [SECRET])
-        self.assertNotIn("/rest", text)
-        self.assertNotIn("upload-artifact", text)
 
 
 if __name__ == "__main__":

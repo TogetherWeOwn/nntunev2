@@ -7,7 +7,7 @@ const ITEMS = [
 	{ id: 'focus-charlie', title: 'Charlie Song' }
 ];
 const KEY = 'nntune.library.favorites.v1.focus-account';
-const libraryStartupRequests = ['GET /library/__data.json', 'GET /api/library'];
+const libraryStartupRequests = ['GET /library/tracks/__data.json', 'GET /api/library'];
 const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
 const shelfUnstar = (page: Page, id: string) => page.locator(`[data-testid="favorite-item"][data-id="${id}"]`).getByRole('button', { name: /^Unstar / });
 const view = (page: Page) => page.getByRole('combobox', { name: 'Show', exact: true });
@@ -38,7 +38,7 @@ async function setup(page: Page, initial = ITEMS.map((item) => item.id)) {
 		if (reply.hold) await reply.hold;
 		await route.fulfill({ status: reply.status, json: reply.items });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 	for (const item of ITEMS) await libraryRow(page, item.id).getByRole('button', { name: item.title, exact: true }).click();
 	await page.getByTestId('player-next').click();

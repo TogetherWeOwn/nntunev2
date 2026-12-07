@@ -1,14 +1,16 @@
 import { expect, test } from '@playwright/test';
 import { seekProofFailure, seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const items = ['Coral', 'Pine'].map((title, i) => ({
-	id: `seek-${i}`, title, artist: 'Synthetic audio', streamUrl: `/api/demo/audio?track=seek-${i}`
+	id: `seek-${i}`, title, artist: 'Synthetic audio', streamUrl: libraryAudioUrl(`seek-${i}`)
 }));
 
 test('pointer and keyboard seek the real layout decoder and follow its readback', async ({ page }) => {
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
 	const rangeResponse = page.waitForResponse((r) => r.url().endsWith(items[0].streamUrl) && r.status() === 206);
-	await page.goto(`/library?track=${items[0].id}&t=2`);
+	await page.goto(`/library/tracks?track=${items[0].id}&t=2`);
 	const region = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = page.getByTestId('audio-player');
 	const slider = region.getByRole('slider', { name: 'Seek', exact: true });
@@ -89,9 +91,9 @@ test('pointer and keyboard seek the real layout decoder and follow its readback'
 	expect(nonMedia).toEqual([]);
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => { release = resolve; });
-	await page.route(/\/api\/demo\/audio\?track=seek-1$/, async (route) => {
+	await page.route(`**${items[1].streamUrl}`, async (route) => {
 		await held;
-		await route.continue();
+		await route.fallback();
 	});
 	try {
 		await page.locator('[data-testid="library-item"][data-id="seek-1"]').getByRole('button', { name: /^Pine/ }).click();

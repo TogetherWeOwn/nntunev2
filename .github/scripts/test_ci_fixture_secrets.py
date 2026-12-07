@@ -25,8 +25,6 @@ from test_ci_pnpm_retry import split_jobs
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CI_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")
-E2E_STAGING_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "e2e-staging.yml")
-DEPLOY_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "deploy.yml")
 
 FIXTURE_SECRET_NAMES = (
     "NNTUNE_FIXTURE_R2_ACCESS_KEY_ID",
@@ -69,8 +67,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
         """Load the real workflows for every test."""
         self.ci = _read(CI_PATH)
         self.jobs = split_jobs(self.ci)
-        self.e2e_staging = _read(E2E_STAGING_PATH)
-        self.deploy = _read(DEPLOY_PATH)
 
     def test_fetching_jobs_receive_every_fixture_secret(self):
         """Only eligible fixture steps receive values, under their own names."""
@@ -101,10 +97,8 @@ class TestFixtureSecretWiring(unittest.TestCase):
         ]
         for job_id in ("rust-ingest",):
             job = self.jobs[job_id]
-            self.assertIn(
-                "    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), '" + job_id + "') }}",
-                job,
-            )
+            # No job-level condition: the Check aggregator requires the job on every run.
+            self.assertNotRegex(job, r"(?m)^    if:")
             guard = re.search(r"^      FIXTURE_SECRETS_ALLOWED: \$\{\{ (.+) \}\}$", job, re.M)
             self.assertIsNotNone(guard, job_id)
             for event, actor, head_repo, ref, expected in cases:
@@ -122,21 +116,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
                     expression = expression.replace("&&", " and ").replace("||", " or ")
                     self.assertRegex(expression, r"^(?:True|False|and|or|\s|[()])+$")
                     self.assertEqual(eval(expression, {"__builtins__": {}}), expected)
-
-    def test_staging_presence_gates_use_only_the_staging_environment(self):
-        for name in ("deploy.yml", "deploy-alerts-staging.yml"):
-            jobs = split_jobs(_read(os.path.join(REPO_ROOT, ".github", "workflows", name)))
-            read_only = {"gate", "staging-restoration-evidence"} if name == "deploy.yml" else {"gate"}
-            for job_id, job in jobs.items():
-                if job_id in read_only:
-                    self.assertIn("    environment:\n      name: staging\n      deployment: false\n", job, job_id)
-                else:
-                    self.assertNotIn("deployment: false", job, name + ":" + job_id)
-            if name == "deploy.yml":
-                witness = jobs["staging-restoration-evidence"]
-                self.assertIn("persist-credentials: false", witness)
-                self.assertNotRegex(witness, r"permissions:|wrangler|cargo|npm |worker-build")
-                self.assertEqual(witness.count("SUBSONIC_STAGING_WORKERS_READ_TOKEN"), 2)
 
     def test_non_fetching_jobs_receive_no_fixture_secrets(self):
         """Offline-only jobs stay secret-free.

@@ -257,7 +257,7 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
         .contains(&("x-plan-limit".into(), "track_requests_month=1".into())));
     assert!(refused
         .extra_headers
-        .contains(&("x-plan-reset".into(), "next-utc-month".into())));
+        .contains(&("x-plan-reset".into(), "billing-period".into())));
     // Re-asking for what they already support costs nothing.
     let repeat = ask(&h, &plus, "recording", SONG_A);
     assert_eq!(
@@ -406,6 +406,7 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     for (path, payload, status) in [
         (path, json!([true, 3]), 422),
         (path, json!({"enabled": true, "monthly_quota": 10_001, "expected_revision": 1}), 422),
+        (path, json!({"enabled": true, "monthly_quota": -2, "expected_revision": 1}), 422),
         (
             "/v1/admin/plan-features/free/track_requests",
             json!({"enabled": true, "monthly_quota": 1, "expected_revision": 1}),
@@ -768,4 +769,163 @@ fn members_see_four_plain_progress_stages() {
     assert_eq!(member_stage("open", Some("failed")), "not_found");
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");
+}
+
+const SEED_KEY: &str = "seed-feed-key-0123456789abcdef0123456789";
+
+fn seed_get(h: &Harness, key: Option<&str>) -> Response {
+    let req = Request {
+        method: "GET".into(),
+        path: "/v1/internal/track-requests".into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: Vec::new(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+fn seed_call(h: &Harness, key: Option<&str>, payload: serde_json::Value) -> Response {
+    let req = Request {
+        method: "POST".into(),
+        path: "/v1/internal/track-requests".into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: payload.to_string().into_bytes(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+#[test]
+fn seed_route_takes_only_the_key_and_queues_idempotently_as_the_owner() {
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    let release = json!({"kind": "release", "mbid": RELEASE});
+
+    // No key configured: even the right-looking bearer is the unknown path.
+    assert_eq!(seed_call(&h, Some(SEED_KEY), release.clone()).status, 404);
+    // A configured key under the minimum length is as good as none.
+    h.config.track_requests_seed_key = Some("short".into());
+    assert_eq!(seed_call(&h, Some("short"), release.clone()).status, 404);
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+
+    for key in [None, Some(""), Some("wrong"), Some(&SEED_KEY[..SEED_KEY.len() - 1])] {
+        assert_eq!(seed_call(&h, key, release.clone()).status, 404, "{key:?}");
+    }
+    assert!(h.store.track_requests.borrow().is_empty());
+
+    let first = seed_call(&h, Some(SEED_KEY), release.clone());
+    assert_eq!(first.status, 201, "{}", first.body);
+    assert_eq!(body(&first)["outcome"], "created");
+    let again = seed_call(&h, Some(SEED_KEY), release.clone());
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(body(&again)["outcome"], "already_requested");
+    assert_eq!(body(&again)["id"], body(&first)["id"]);
+    assert_eq!(h.store.track_requests.borrow().len(), 1);
+    let supporters = h.store.track_supporters.borrow();
+    assert!(supporters.iter().all(|s| s.1 == "admin1"), "{supporters:?}");
+    drop(supporters);
+
+    let song = seed_call(&h, Some(SEED_KEY), json!({"kind": "recording", "mbid": SONG_A}));
+    assert_eq!(song.status, 201, "{}", song.body);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!({"kind": "artist", "mbid": SONG_A})).status, 422);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 422);
+}
+
+#[test]
+fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
+    let mut h = enabled();
+    seed_user(&h, "member1", "member@example.com");
+    h.config.track_requests_owner = Some("member1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let song = json!({"kind": "recording", "mbid": SONG_A});
+    assert_eq!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 404);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 404);
+
+    let h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    let mut h = h;
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    for _ in 0..30 {
+        assert_ne!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 429);
+    }
+    assert_eq!(seed_call(&h, Some(SEED_KEY), song).status, 429);
+}
+
+#[test]
+fn seed_status_lists_the_owner_requests_for_the_key_only() {
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!({"kind": "release", "mbid": RELEASE})).status, 201);
+
+    for key in [None, Some("wrong")] {
+        assert_eq!(seed_get(&h, key).status, 404, "{key:?}");
+    }
+    let listed = seed_get(&h, Some(SEED_KEY));
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    let requests = body(&listed)["requests"].clone();
+    assert_eq!(requests.as_array().map(Vec::len), Some(1));
+    assert_eq!(requests[0]["mbid"], RELEASE);
+    assert!(requests[0].get("revision").is_none());
+    assert_eq!(requests[0]["progress"], "queued");
+}
+
+fn key_call(h: &Harness, key: &str, method: &str, path: &str, payload: Option<serde_json::Value>) -> Response {
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        cookie: None,
+        origin: None,
+        authorization: Some(format!("Bearer {key}")),
+        stripe_signature: None,
+        body: payload.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+    };
+    block_on(handle(&h.ctx(), &req))
+}
+
+fn mint_key(h: &Harness, cookie: &str, scope: &str) -> String {
+    let minted = mint_call(h, cookie, json!({"scopes": [scope], "ttl_secs": 3600}));
+    assert_eq!(minted.status, 201, "{}", minted.body);
+    mint_secret(&body(&minted))
+}
+
+#[test]
+fn a_service_key_files_and_reads_requests_as_its_own_account() {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    let owner = seed_admin(&h, "owner", "owner@example.test");
+    seed_user(&h, "bot", "bot@example.test");
+    seed_user(&h, "plain", "plain@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let bot_cookie = magic_login(&h, "bot@example.test");
+    let plain_cookie = magic_login(&h, "plain@example.test");
+    let key = mint_key(&h, &bot_cookie, "requests:write");
+    let plain_key = mint_key(&h, &plain_cookie, "requests:write");
+    let read_key = mint_key(&h, &bot_cookie, "library:read");
+    let ask = json!({"kind": "recording", "mbid": SONG_A});
+
+    assert_eq!(ask_bound(&h, &owner, Some(&binding_of(&h, &owner)), "recording", SONG_A).status, 201);
+    let joined = key_call(&h, &key, "POST", "/v1/track-requests", Some(ask.clone()));
+    assert_eq!((joined.status, body(&joined)["outcome"].clone()), (200, json!("joined")), "{}", joined.body);
+    let again = key_call(&h, &key, "POST", "/v1/track-requests", Some(ask.clone()));
+    assert_eq!((again.status, body(&again)["outcome"].clone()), (200, json!("already_requested")));
+    assert_eq!(h.store.track_supporters.borrow().iter().filter(|s| s.1 == "bot").count(), 1);
+
+    let listed = body(&key_call(&h, &key, "GET", "/v1/me/track-requests", None));
+    assert_eq!(listed["session_binding"], serde_json::Value::Null);
+    assert_eq!(listed["requests"][0]["mbid"], SONG_A);
+    assert_eq!(listed["requests"][0]["progress"], "queued");
+
+    // The scope, the account kind and the owner gate still apply.
+    assert_eq!(key_call(&h, &read_key, "POST", "/v1/track-requests", Some(ask.clone())).status, 403);
+    assert_eq!(key_call(&h, &plain_key, "POST", "/v1/track-requests", Some(ask)).status, 404);
+    assert_eq!(key_call(&h, &key, "POST", "/v1/track-requests/search", Some(json!({"query": "fixture"}))).status, 404);
 }

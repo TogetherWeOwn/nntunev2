@@ -311,14 +311,14 @@ async function startNativePlayback(page: Page) {
 async function openHome(page: Page) {
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 }
 
 test('a terminal native resource error offers explicit recovery and keeps native controls', async ({ page }) => {
 	await servePlaybackLibrary(page);
 	await page.route('**/api/demo/audio?track=coral', (route) => route.fulfill({ status: 404, body: '' }));
-	await page.goto(`/library?track=${playbackFixture.id}&t=2`);
+	await page.goto(`/library/tracks?track=${playbackFixture.id}&t=2`);
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	await expect(player.getByRole('status')).toContainText('This audio could not be loaded or played.');
 	await expect(player.getByRole('button', { name: 'Play', exact: true })).toHaveCount(0);
@@ -336,8 +336,8 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 		if (signal === 'local') {
 			await fixtures(page, [endpoint]);
 			await beginSecurity(page, 'logout');
-			await clientNavigate(page, '/library');
-		} else await page.goto('/library');
+			await clientNavigate(page, '/library/tracks');
+		} else await page.goto('/library/tracks');
 		const audio = await startNativePlayback(page);
 		if (typeof signal === 'number') await page.route('**/api/library', (route) => route.fulfill({ status: signal }), { times: 1 });
 		if (signal === 'Billing') {
@@ -356,6 +356,7 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 		await expect(page.locator('audio, [data-testid="library-now-playing"], [data-testid="mini-player"]')).toHaveCount(0);
 		expect(await audio.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
 		await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library', exact: true }).click();
+		await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 		await expect(page.getByTestId('library-item')).toHaveCount(1);
 		await expect(page.getByTestId('now-playing')).toHaveText('Queue is empty');
 		await expect(page.getByTestId('player-next')).toBeDisabled();
@@ -368,7 +369,7 @@ test('abandoned logout success resets the same-window replacement library and fe
 }) => {
 	const observed = await fixtures(page, ['/v1/session/logout', '/api/library']);
 	const endpoint = await beginSecurity(page, 'logout');
-	await clientNavigate(page, '/library');
+	await clientNavigate(page, '/library/tracks');
 	await expect(page.getByText('Loading your library…')).toBeVisible();
 	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 	observed.navigations.length = 0;
@@ -391,7 +392,7 @@ test('abandoned logout success resets the same-window replacement library and fe
 		email: null
 	});
 	expect.soft(observed.navigations, 'no event-driven navigation').toEqual([]);
-	expect.soft(new URL(page.url()).pathname).toBe('/library');
+	expect.soft(new URL(page.url()).pathname).toBe('/library/tracks');
 	expect(await requestCount(page, endpoint)).toBe(1);
 
 	// The library response that was already in flight cannot repopulate the
@@ -412,7 +413,7 @@ test('abandoned logout success resets the same-window replacement library and fe
 for (const { path, signIn } of [
 	{ path: '/home', signIn: 'Sign in to see your library.' },
 	{ path: '/library/liked', signIn: 'Sign in to see your liked tracks.' },
-	{ path: '/search?q=Juniper', signIn: 'Sign in to search your library.' }
+	{ path: '/search?q=Juniper', signIn: 'Sign in to search the catalogue.' }
 ]) {
 	for (const delivery of ['same-document', 'storage']) {
 		test(`${delivery} auth transition clears visible rows on ${path}`, async ({ page }) => {
@@ -420,6 +421,10 @@ for (const { path, signIn } of [
 			await page.route('**/api/library', (route) =>
 				route.fulfill({ json: [{ id: 'fixture-juniper', title: 'Juniper Track' }] })
 			);
+			await page.route('**/v1/search*', (route) => route.fulfill({ json: {
+				query: 'Juniper', artists: [], albums: [],
+				tracks: [{ mbid: '40000000-0000-4000-8000-000000000001', title: 'Juniper Track', available: true }]
+			} }));
 			let endpoint: string | null = null;
 			if (delivery === 'same-document') {
 				endpoint = await beginSecurity(page, 'logout');
@@ -439,12 +444,13 @@ for (const { path, signIn } of [
 			const row = main.getByRole('listitem').filter({ hasText: 'Juniper Track' });
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
 			if (path === '/home') {
-				await expect(main.getByRole('heading', { name: 'Juniper Track', exact: true })).toBeVisible();
 				for (const name of ['Discover your library', 'Liked tracks']) {
 					const shelf = main.getByRole('region', { name, exact: true });
 					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
 				}
 				await expect(recent).toBeVisible();
+			} else if (path.startsWith('/search') && endpoint !== null) {
+				// New reads are fenced while the logout is held, so no rows load.
 			} else {
 				await expect(row).toBeVisible();
 			}
@@ -471,7 +477,7 @@ test('abandoned revoke-all 401 purges and resets without any message or redirect
 }) => {
 	const observed = await fixtures(page, ['/v1/session/revoke-all', '/api/library']);
 	const endpoint = await beginSecurity(page, 'revoke-all');
-	await clientNavigate(page, '/library');
+	await clientNavigate(page, '/library/tracks');
 	await expect(page.getByText('Loading your library…')).toBeVisible();
 	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 	observed.navigations.length = 0;
@@ -491,7 +497,7 @@ test('abandoned revoke-all 401 purges and resets without any message or redirect
 	});
 	await expect(page.getByText(/session expired before other devices/i)).toHaveCount(0);
 	expect.soft(observed.navigations, 'no event-driven navigation').toEqual([]);
-	expect.soft(new URL(page.url()).pathname).toBe('/library');
+	expect.soft(new URL(page.url()).pathname).toBe('/library/tracks');
 	expect(await requestCount(page, endpoint)).toBe(1);
 
 	await release(page, '/api/library', 200, [{ id: 'late-track', title: 'Late arrival' }]);
@@ -515,7 +521,7 @@ test('abandoned security failure leaves the mounted replacement library untouche
 		})
 	);
 	const endpoint = await beginSecurity(page, 'logout');
-	await clientNavigate(page, '/library');
+	await clientNavigate(page, '/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Fresh Song');
 	const before = await storedState(page);
 	observed.navigations.length = 0;
@@ -528,7 +534,7 @@ test('abandoned security failure leaves the mounted replacement library untouche
 	await expect(page.getByRole('alert')).toHaveCount(0);
 	expect(await storedState(page)).toEqual(before);
 	expect.soft(observed.navigations).toEqual([]);
-	expect.soft(new URL(page.url()).pathname).toBe('/library');
+	expect.soft(new URL(page.url()).pathname).toBe('/library/tracks');
 	expect(await requestCount(page, endpoint)).toBe(1);
 	const probe = await probeSnapshot(page);
 	expect.soft(probe.rejections).toEqual([]);
@@ -550,7 +556,7 @@ test('a sign-in that lands before the delayed transition is intentionally expire
 	await page.addInitScript((key) => {
 		sessionStorage.setItem(key, 'new-session@example.com');
 	}, EMAIL);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('New Session Song');
 	expect(await readEmail(page)).toBe('new-session@example.com');
 
@@ -562,7 +568,7 @@ test('a sign-in that lands before the delayed transition is intentionally expire
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 	expect(await readEmail(page)).toBeNull();
 	expect(libraryPosts).toBe(1);
-	expect.soft(new URL(page.url()).pathname).toBe('/library');
+	expect.soft(new URL(page.url()).pathname).toBe('/library/tracks');
 });
 
 test('duplicate transitions settle with no requests, rebroadcasts or navigation', async ({
@@ -596,7 +602,7 @@ test('duplicate transitions settle with no requests, rebroadcasts or navigation'
 		},
 		{ email: EMAIL, transition: TRANSITION }
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song');
 
 	await actorLogout(page);
@@ -613,7 +619,7 @@ test('duplicate transitions settle with no requests, rebroadcasts or navigation'
 		seen.filter((entry) => entry === `setItem:${TRANSITION}`),
 		'receivers never rebroadcast'
 	).toEqual([]);
-	expect.soft(new URL(page.url()).pathname).toBe('/library');
+	expect.soft(new URL(page.url()).pathname).toBe('/library/tracks');
 });
 
 for (const denied of [['setItem', 'removeItem'], ['getItem']] as const) {
@@ -625,7 +631,7 @@ for (const denied of [['setItem', 'removeItem'], ['getItem']] as const) {
 		// Seed first: the denial below must not break the fixture setup, only
 		// the purge/broadcast the release triggers.
 		await breakStorage(page, [...denied]);
-		await clientNavigate(page, '/library');
+		await clientNavigate(page, '/library/tracks');
 		await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 		observed.navigations.length = 0;
 

@@ -30,7 +30,7 @@ import { anonymousApiGet, anonymousApiOptions, apiGet, apiPost } from '../helper
 // paths (`/healthz`, `/v1/*`) exactly like the session specs do
 // (`security-sign-out-everywhere.spec.ts`, `scoped-credentials.spec.ts`).
 //
-// NO file-level skip here by design (see demo-audio-contract.spec.ts): the
+// NO file-level skip here by design: the
 // offline describe pins the verdict contracts on every PR (via
 // `npm run test:unit`) with no staging, while each live test skips green
 // when STAGING_BASE_URL is unset and fails closed once it is configured:

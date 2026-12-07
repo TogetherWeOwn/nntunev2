@@ -217,7 +217,7 @@ flow never waits on CISO — ONLY these paths do. The verdict checks, at the
 exact implementation PR head:
 
 1. Threat-model §3–§6 mitigations present for every touched path.
-2. `gitleaks` + `ci-ok` + `pr-lint` green on that head; full-history scan clean.
+2. `gitleaks` + `Check` green on that head; full-history scan clean.
 3. No secret, token, KEK, DEK, or credential in code, tests, fixtures, logs, or
    error bodies (fixtures use synthetic creds from the NNTP test-server fixture corpus).
 4. Authz on every new endpoint (owner-or-permitted check; no existence oracles).
@@ -259,12 +259,13 @@ V1 lessons carried forward: per-user resource authorization precedes lookup (no
 existence oracles — cf. avatar-oracle fix); every credential-adjacent finding
 gets a card with exact head, never a bare comment.
 
-## 10. Demo-media surfaces (no auth by design)
+## 10. Demo-media surfaces (no handler auth by design)
 
 `apps/web` serves `/demo/player` and `/api/demo/{audio,artwork}` (plus
-`/api/demo/` 404-probe paths used only as broken-image fixtures) with
-explicitly no auth. This is intentional, not an auth gap, and holds ONLY
-while every bullet below stays true:
+`/api/demo/` 404-probe paths used only as broken-image fixtures). The web
+hook denies signed-out visitors by default (`GUEST_ROUTES`), so they are
+member-only, but the handlers themselves do no auth. This is intentional,
+not an auth gap, and holds ONLY while every bullet below stays true:
 
 - Synthetic bytes only: the audio handler serves deterministic PCM WAV
   bytes synthesized in `demoMedia.ts` (`?track=<id>` selects among
@@ -482,16 +483,25 @@ security finding requiring a CISO disposition before merge):
 
 ## 13. Future Worker deploy-lane rollback: trust assumptions (docs-only)
 
-**Status: staging-only backend Worker lanes exist; production deploys `apps/web` only.**
-`.github/workflows/deploy.yml` deploys `apps/web` and, through `staging-api`,
-the api Worker to staging; `.github/workflows/deploy-alerts-staging.yml`
-deploys the `workers/observability` alerts consumer to staging. No tracked
-workflow deploys the other Workers under `workers/`. This section records trust assumptions only. It grants
+**Status (2026-12-07, owner decision): every merge to `main` deploys api,
+mb, Stream and the web Worker to production directly through
+`.github/workflows/deploy-production.yml`; there is no staging deploy and
+no rollback automation — a bad release is fixed forward or reverted on
+`main` ([Production deploys](../ops.md#production-deploys)).
+`workers/observability`'s alerts consumer has no deploy lane (its staging
+target and `deploy-alerts-staging.yml` were both removed) and is not
+covered by this note. This section records trust assumptions only. It grants
 no deployment authorization, creates no lane, and changes neither the
 decided stack (§1) nor the standing review gate (§8).
 
-It is the trust companion to the procedure in `docs/ops.md` ("Future
-Worker deploy lanes: required rollback evidence", items 1–6). Procedure
+**Open question for Security:** the procedure this section was written as
+a trust companion to, `docs/ops.md` ("Future Worker deploy lanes: required
+rollback evidence", items 1–6), no longer exists — the lane it described
+is the one above, and it ships with no rollback mechanism. The
+re-run/rollback trust reasoning below (actors, artifact integrity, secret
+versions) describes a hypothetical redeploy-or-activate mechanism that may
+no longer apply; it needs a Security pass to confirm, retire, or restate
+against the current unconditional deploy, not a docs-only edit. Procedure
 and trust boundary agree: a Worker rollback never restores data or the
 state of connected resources (Hyperdrive config, KV/R2/Durable Object
 contents, Access policies; cf. `docs/ops.md`: "Rollback is never a data

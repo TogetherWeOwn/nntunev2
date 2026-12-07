@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 /**
  * DENSITY browser acceptance — protected test-only handoff.
- * Protected files: this spec and src/routes/library/density.acceptance.test.ts.
+ * Protected files: this spec and src/routes/library/tracks/density.acceptance.test.ts.
  * The paired build makes them green without editing them; suspected test
  * defects route back to the test author. Contract: library-density.acceptance.md.
  *
@@ -143,7 +143,7 @@ async function openLibrary(page: Page) {
 	await page.route('**/api/library', (route) => route.fulfill({
 		status: 200, contentType: 'application/json', body: JSON.stringify(ITEMS)
 	}));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect.poll(() => page.getByTestId('library-item').evaluateAll(
 		(rows) => rows.map((item) => item.getAttribute('data-id'))
 	)).toEqual(IDS);

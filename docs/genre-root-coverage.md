@@ -63,8 +63,7 @@ It demonstrates 4/5 = 80%, one uncovered artist, duplicate/case normalization,
 multi-root, null/unknown roots and an ignored non-playable artist. This numeric
 fixture result **does not pass the actual-ingested-set gate**.
 
-Actions runs `scripts/test_genre_root_coverage.py` in the `public-text` job, covered
-by `ci-ok`: fixture equality, duplicates, reordered inputs, multi-root, unknown and
+Actions runs `scripts/test_genre_root_coverage.py` in the `public-text` job: fixture equality, duplicates, reordered inputs, multi-root, unknown and
 non-playable memberships, empty denominator, malformed input, CLI exits, exact
 fractional percentages and below/at/above threshold boundaries. Full verification
 runs on GitHub Actions under [CONTRIBUTING.md](../CONTRIBUTING.md#verification-github-actions-first),

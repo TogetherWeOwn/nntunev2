@@ -123,7 +123,7 @@ test.describe.serial('player queue follows library-selection order', () => {
     await expect(status, 'NZB ingest did not complete').toContainText(/complete|ready|done/i, {
       timeout: 240_000,
     });
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await expect(
       page.getByTestId(TESTIDS.libraryItem).first(),
       'ingested track missing from library',
@@ -180,7 +180,7 @@ test.describe.serial('player queue follows library-selection order', () => {
     page.on('pageerror', (error) => pageErrorNames.push(error.name || 'Error'));
 
     await applyAccountToPage(page, account, baseURL);
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForHydration(page, 'player-queue-order');
     const rows = page.getByTestId(TESTIDS.libraryItem);
     await expect(

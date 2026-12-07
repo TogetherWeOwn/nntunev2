@@ -31,8 +31,8 @@ impl ServiceCatalogueFixture {
             .iter()
             .filter(|row| {
                 query
-                    .recording
-                    .is_none_or(|mbid| row.recording_mbid == mbid)
+                    .recordings
+                    .is_none_or(|mbids| mbids.contains(&row.recording_mbid.as_str()))
             })
             .cloned()
             .collect();
@@ -104,7 +104,7 @@ fn service_key_catalogue_routes_preserve_the_bare_array_and_page_by_recording() 
     assert!(last["next_cursor"].is_null());
     let service_track = format!("/v1/tracks/{}", bare[0]["mbid"].as_str().unwrap());
     assert_eq!(json(&service_track), bare[0]);
-    assert_eq!(call(&member_track).status, 404);
+    assert_eq!(json(&member_track)["available"], false);
     assert_eq!(call("/v1/tracks?cursor=").status, 422);
 
     h.store.service_catalogue.unavailable.set(true);

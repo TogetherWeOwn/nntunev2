@@ -28,7 +28,7 @@ async function open(page: Page, favoriteIds: string[]): Promise<void> {
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ITEMS) })
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expect(favorites(page)).toBeVisible();
 }

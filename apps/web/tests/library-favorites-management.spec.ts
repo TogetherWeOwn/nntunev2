@@ -138,11 +138,11 @@ async function setup(page: Page, initial = SEEDED, options: { initialReadFailure
 }
 
 async function open(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expectRows(page, ALL);
 }
 
-const libraryPageDataRequest = /^GET \/library\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/;
+const libraryPageDataRequest = /^GET \/library\/tracks\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/;
 
 async function queueState(page: Page) {
 	return page.evaluate(() => {
@@ -229,7 +229,7 @@ async function restore(page: Page) {
 }
 async function tabTo(page: Page, target: Locator) {
 	await expect(target).toBeVisible();
-	for (let i = 0; i < 84; i += 1) { // Includes the four Library type controls.
+	for (let i = 0; i < 120; i += 1) { // Includes the shell and Library type controls.
 		if (await target.evaluate((node) => node === document.activeElement)) break;
 		await page.keyboard.press('Tab');
 	}

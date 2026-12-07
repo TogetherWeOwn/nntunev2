@@ -1,0 +1,82 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import migration_rollback_safe as safe
+
+
+def reasons(sql):
+    return [reason for reason, _ in safe.violations(sql)]
+
+
+class ViolationTests(unittest.TestCase):
+    def test_additive_changes_are_allowed(self):
+        self.assertEqual(reasons("""
+            CREATE TABLE plays (id uuid PRIMARY KEY, at timestamptz NOT NULL DEFAULT now());
+            ALTER TABLE users ADD COLUMN nickname text;
+            ALTER TABLE users ADD COLUMN tier text NOT NULL DEFAULT 'free', ADD COLUMN seq bigint GENERATED ALWAYS AS IDENTITY;
+            ALTER TABLE users ADD CONSTRAINT users_tier CHECK (tier IS NOT NULL);
+            ALTER TABLE users ALTER COLUMN tier DROP NOT NULL;
+            ALTER TABLE users DROP CONSTRAINT users_tier;
+            ALTER TABLE users RENAME CONSTRAINT a TO b;
+            CREATE INDEX plays_at ON plays (at);
+            -- DROP TABLE commented_out;
+        """), [])
+
+    def test_destructive_changes_are_refused(self):
+        cases = {
+            "DROP TABLE IF EXISTS public.old_things;": "DROP TABLE",
+            "ALTER TABLE users DROP COLUMN legacy;": "DROP COLUMN",
+            "ALTER TABLE users DROP legacy;": "DROP COLUMN",
+            "ALTER TABLE users RENAME TO members;": "ALTER TABLE ... RENAME",
+            "ALTER TABLE users RENAME COLUMN a TO b;": "ALTER TABLE ... RENAME",
+            "ALTER TABLE users ALTER COLUMN a SET NOT NULL;": "SET NOT NULL",
+            "ALTER TABLE users ADD COLUMN a text NOT NULL;": "ADD COLUMN NOT NULL without DEFAULT",
+        }
+        for sql, reason in cases.items():
+            with self.subTest(sql=sql):
+                self.assertEqual(reasons(sql), [reason])
+
+    def test_drop_names_the_object(self):
+        self.assertEqual(safe.violations("ALTER TABLE users DROP COLUMN IF EXISTS legacy_flag;"),
+                         [("DROP COLUMN", "legacy_flag")])
+        self.assertEqual(safe.violations("DROP TABLE old_things;"), [("DROP TABLE", "old_things")])
+
+
+class RepositoryTests(unittest.TestCase):
+    def run_git(self, root, *args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    def repo(self, code, migration):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.run_git(root, "init", "-q", "-b", "main")
+        self.run_git(root, "config", "user.email", "ci@example.invalid")
+        self.run_git(root, "config", "user.name", "ci")
+        (root / "workers/api").mkdir(parents=True)
+        (root / "migrations").mkdir()
+        (root / "workers/api/lib.rs").write_text(code)
+        self.run_git(root, "add", ".")
+        self.run_git(root, "commit", "-q", "-m", "base")
+        (root / "migrations/0002_change.sql").write_text(migration)
+        self.run_git(root, "add", ".")
+        self.run_git(root, "commit", "-q", "-m", "change")
+        return root
+
+    def test_drop_of_a_name_the_base_still_uses_is_refused(self):
+        root = self.repo("SELECT legacy_flag FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
+        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
+    def test_drop_of_a_name_the_base_no_longer_uses_is_allowed(self):
+        root = self.repo("SELECT id FROM users", "ALTER TABLE users DROP COLUMN legacy_flag;")
+        self.assertEqual(safe.check(root, "HEAD~1"), [])
+
+    def test_rename_is_always_refused(self):
+        root = self.repo("SELECT id FROM users", "ALTER TABLE users RENAME COLUMN a TO b;")
+        self.assertEqual(len(safe.check(root, "HEAD~1")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

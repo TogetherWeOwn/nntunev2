@@ -247,7 +247,7 @@ async function open(
 			body: JSON.stringify(items)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 	await expect(section(page)).toBeVisible();
 	await expectFavoriteIds(

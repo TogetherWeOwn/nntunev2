@@ -1,0 +1,79 @@
+name: production-worker-5xx-alert
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Test or change the 5xx alerts or playback canary
+        required: true
+        type: choice
+        options: [proof, arm, disarm, canary-arm, canary-disarm]
+concurrency:
+  group: worker-5xx-${{ inputs.phase }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  preflight:
+    name: 5xx alert release preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require main
+        env:
+          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' }}
+        run: '[[ "$TRUSTED_MAIN" == true ]]'
+
+  proof:
+    name: Disposable 5xx delivery
+    needs: preflight
+    if: inputs.phase == 'proof'
+    environment: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: inputs.phase != 'disarm'
+        with: {version: '10.34.7'}
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.phase != 'disarm'
+        with: {node-version: '24', package-manager-cache: false}
+      - &install
+        run: pnpm install --frozen-lockfile
+        if: inputs.phase != 'disarm'
+        working-directory: apps/web
+      - name: Deliver and verify the test-only Discord alert
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+        run: python3 .github/scripts/worker_5xx_alerts.py proof
+
+  production:
+    name: Change production 5xx alert attachments
+    needs: preflight
+    if: inputs.phase != 'proof'
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - name: Apply and verify the selected alert settings
+        env:
+          PHASE: ${{ inputs.phase }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_5XX_ALERT_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+          MUSIC_CANARY_CONFIG: ${{ inputs.phase == 'canary-arm' && secrets.MUSIC_CANARY_CONFIG || '' }}
+        run: python3 .github/scripts/worker_5xx_alerts.py "$PHASE" "$GITHUB_SHA"

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Agent-dispatchable staging migration apply driver.
 
-Called by .github/workflows/migrations-staging-apply.yml. The workflow
-checks out two roots: ``--data-root`` (the dispatch-supplied ref, which
+Called by .github/scripts/production_migrate.py and the staging migration
+workflows. The caller checks out two roots: ``--data-root`` (the dispatch-supplied ref, which
 supplies only migration bytes, the manifest and migration SQL) and
 ``--trusted-root`` (the workflow's own ref, which supplies this driver,
 apply_migration.py and migration_history.py). Only the trusted root's

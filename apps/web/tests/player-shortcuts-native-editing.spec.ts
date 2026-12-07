@@ -47,7 +47,9 @@ async function openPlayer(page: Page) {
 async function readyPlayer(page: Page) {
 	await page.goto('/demo/player', { waitUntil: 'domcontentloaded' });
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	// Observable interaction proves hydration, rather than assuming SSR is ready.
+	// A click on server-rendered markup is lost, so wait for the root layout's hydration marker first.
+	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
+	// Observable interaction still proves the player hydrated, rather than assuming SSR is ready.
 	await page.getByTestId('shortcuts-button').click();
 	await expect(page.getByTestId('shortcuts-dialog')).toBeVisible();
 	await page.getByTestId('shortcuts-close').click();

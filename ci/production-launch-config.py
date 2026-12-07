@@ -23,7 +23,11 @@ UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
 MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
+ART_ORIGIN = "https://art.nntune.com"
 FULFILMENT_CRON = "*/5 * * * *"
+# The tick pulls each lossless file twice (hash, then seal), so a 16-track album spends far more than the default
+# 30 s of CPU. A tick killed at the default limit never releases its 30-minute run lease and stalls the queue.
+FULFILMENT_CPU_MS = 300_000
 
 
 def checked(env, key, pattern):
@@ -119,9 +123,8 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and optional_arm(env, "PRIVATE_PLAYBACK_PRODUCTION_ENABLED")):
             raise ValueError("The catalogue writer requires the production ingest and playback arms")
         bindings["REQUEST_FULFILMENT_INGEST_DB"] = checked(env, "PRODUCTION_REQUEST_FULFILMENT_DB_ID", HYPERDRIVE_ID)
-    if fulfilment_arm and (fixture_arm or not mirror_db
-                          or env.get("PRODUCTION_REQUEST_FULFILMENT_SHA") != env.get("DEPLOY_SHA")):
-        raise ValueError("Production fulfilment requires an exact SHA and mirror with the fixture off")
+    if fulfilment_arm and (fixture_arm or not mirror_db):
+        raise ValueError("Production fulfilment requires the mirror with the fixture off")
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {
@@ -152,8 +155,18 @@ def api_config(env, *, verified_hyperdrive_ids):
         if "HEADLESS_PLAYBACK" in variables:
             raise ValueError("MUSIC-P1 fixture needs headless playback off")
         variables["MUSIC_P1_FIXTURE_ENABLED"] = "1"
-    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
-        variables["SUBSONIC_REST_ENABLED"] = "1"
+    services = ([{"binding": "STREAM", "service": STREAM}]
+                if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else [])
+    if optional_arm(env, "ART_PRODUCTION_ENABLED"):
+        if not mirror_db:
+            raise ValueError("Production artwork needs the verified MusicBrainz mirror")
+        art_origin = env.get("PRODUCTION_ART_PUBLIC_ORIGIN") or ART_ORIGIN
+        if art_origin not in (ART_ORIGIN, STREAM_ORIGIN):
+            raise ValueError("Invalid production artwork origin")
+        variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
+        services.append({"binding": "ART_MB", "service": MB})
+    # Rendered both ways: a deploy drops live vars it omits, so "0" is how Subsonic is switched back off.
+    variables["SUBSONIC_REST_ENABLED"] = "1" if switch(env, "PRODUCTION_SUBSONIC_ENABLED") else "0"
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
@@ -177,8 +190,8 @@ def api_config(env, *, verified_hyperdrive_ids):
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
         "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
-        **({"services": [{"binding": "STREAM", "service": STREAM}]}
-           if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else {}),
+        **({"limits": {"cpu_ms": FULFILMENT_CPU_MS}} if fulfilment_arm else {}),
+        **({"services": services} if services else {}),
     }
 
 
@@ -224,12 +237,9 @@ def mb_config(env, *, verified_hyperdrive_ids):
         },
         "vars": variables,
     }
-    if env.get("PHASE") == "mb-disarm" and not verified_hyperdrive_ids:
-        variables["MB_STAGING_DISABLED"] = "1"
-        return config
     mirror = checked(env, "PRODUCTION_MB_HYPERDRIVE_ID", HYPERDRIVE_ID)
     old_mirror = bindings["MB_DB"]
-    if (env.get("PHASE") != "mb-deploy" or list(verified_hyperdrive_ids) != [mirror]
+    if (list(verified_hyperdrive_ids) != [mirror]
             or mirror in (old_mirror["staging"], old_mirror["prod"], env.get("PRODUCTION_API_HYPERDRIVE_ID"))):
         raise ValueError("Production MusicBrainz needs a distinct verified Hyperdrive")
     variables["ART_ENABLED"] = "1"
@@ -323,7 +333,10 @@ def custody_fingerprint(env):
     """Keyed by the random root key, so the published value reveals nothing about the secrets.
 
     API and Stream each carry it as a plain var; equal values prove both hold the same custody set.
+    The deploy never holds those secrets, so it reuses the value the live Workers already carry.
     """
+    if env.get("PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT"):
+        return checked(env, "PRIVATE_PLAYBACK_PRODUCTION_CUSTODY_FINGERPRINT", r"[0-9a-f]{64}")
     secrets = playback_secrets(env)
     message = "\0".join(("nntune-production-playback-custody-v1", secrets["PRIVATE_PLAYBACK_CUSTODY_SECRET"],
                           secrets["PLAY_GRANT_SECRET"], secrets["METER_SINK_SECRET"]))
@@ -453,9 +466,12 @@ def fulfilment_writer_secrets(env, secrets):
 def music_source_secrets(env):
     provider = checked(env, "PRODUCTION_MUSIC_SOURCE_BASE_URL",
                        r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
-    return {"MUSIC_SOURCE_BASE_URL": provider,
-            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
-            "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
+    secrets = {"MUSIC_SOURCE_BASE_URL": provider,
+               "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
+               "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
+    if env.get("PRODUCTION_REQUEST_SEED_KEY"):  # optional bearer for the seed feeder's owner-queue route
+        secrets["REQUEST_SEED_KEY"] = checked(env, "PRODUCTION_REQUEST_SEED_KEY", r"[A-Za-z0-9_-]{32,128}")
+    return secrets
 
 
 def edge_plan(env):

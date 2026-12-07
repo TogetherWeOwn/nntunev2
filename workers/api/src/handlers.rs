@@ -264,6 +264,12 @@ pub struct Config {
     /// path fails closed per-request (generic 500, so Stripe retries the
     /// webhook) while every other route keeps serving. Never hardcoded.
     pub stripe_secret_key: Option<String>,
+    /// The Stripe mode this worker serves: `false` (test, the default and
+    /// the only mode any deploy sets) or `true` (live). Every remote object
+    /// and price mapping must carry exactly this `livemode`; the bearer
+    /// prefix is validated against it at startup. Set only by
+    /// `STRIPE_LIVEMODE=1` in the Worker entry.
+    pub stripe_livemode: bool,
     /// Stripe webhook signing secret (`STRIPE_WEBHOOK_SECRET` Worker
     /// secret). `None` until provisioned; unprovisioned, the webhook route
     /// fails closed per-request (generic 500) before signature verification
@@ -274,6 +280,8 @@ pub struct Config {
     /// Requests are off until a flag and the owner secret are both set.
     pub(crate) track_requests: bool,
     pub(crate) track_requests_owner: Option<String>,
+    /// Bearer for the seed feeder's route (`REQUEST_SEED_KEY` Worker secret).
+    pub(crate) track_requests_seed_key: Option<String>,
     /// Paid members may request (`REQUEST_FULFILMENT_PAID_MEMBERS`, ADR 0018).
     pub(crate) track_requests_paid: bool,
     /// Play-grant HMAC secret shared with the stream Worker
@@ -395,11 +403,13 @@ impl Config {
             native_rest_pepper_version: 0,
             subsonic_index: None,
             stripe_secret_key: None,
+            stripe_livemode: false,
             stripe_webhook_secret: None,
             paid_invite_billing: false,
             stripe_portal_configuration: None,
             track_requests: false,
             track_requests_owner: None,
+            track_requests_seed_key: None,
             track_requests_paid: false,
             play_grant_secret: None,
             meter_sink_secret: None,
@@ -479,6 +489,20 @@ impl Config {
         self.stripe_secret_key = secret_key;
         self.stripe_webhook_secret = webhook_secret;
         self
+    }
+
+    /// Set the expected Stripe mode (see `stripe_livemode`).
+    pub fn with_stripe_livemode(mut self, livemode: bool) -> Self {
+        self.stripe_livemode = livemode;
+        self
+    }
+
+    /// True when a remote object's `livemode` is not the mode this worker
+    /// serves. Every billing admission check goes through here, so test
+    /// objects are refused on a live worker exactly as live objects are on
+    /// a test one.
+    pub(crate) fn stripe_mode_mismatch(&self, observed_livemode: bool) -> bool {
+        observed_livemode != self.stripe_livemode
     }
 
     pub(crate) fn paid_billing_enabled(&self) -> bool {
@@ -597,6 +621,11 @@ impl Config {
 /// Opaque storage failure: detail stays server-side.
 #[derive(Debug, Clone, Copy)]
 pub struct StoreError;
+
+pub struct PrivateAccessSession {
+    pub record: SessionRecord,
+    pub allowed: Result<bool, StoreError>,
+}
 
 pub(crate) const ADMIN_INVITE_BATCH_MAX: usize = 50;
 
@@ -1489,6 +1518,33 @@ pub trait Store {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
+
+    /// Fetch session and cohort state together when the store supports it.
+    /// Validate the returned session record before using its admission result.
+    fn session_with_private_access(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<PrivateAccessSession>, StoreError>> {
+        async move {
+            let Some(record) = self.session_by_id(id).await? else {
+                return Ok(None);
+            };
+            let allowed = if record.revoked || record.user_id != signed_user_id {
+                Ok(false)
+            } else {
+                self.private_listening_access(
+                    signed_user_id,
+                    &policy.owner_user_id,
+                    &policy.invite_ids,
+                )
+                .await
+            };
+            Ok(Some(PrivateAccessSession { record, allowed }))
+        }
+    }
+
     /// Conditional `UPDATE ... WHERE id AND rotation_counter = expected
     /// AND revoked = FALSE`: true iff exactly one row rotated.
     fn rotate_session_row(
@@ -1560,6 +1616,11 @@ pub trait Store {
     /// Default `Ok(false)` keeps out-of-tree `Store` impls compiling;
     /// production and the test fake override it.
     fn account_deleting(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Ok(false) }
+    }
+    /// Whether the user has a `service_accounts` row (migration 0072).
+    /// Fail-closed default; production and the test fake override it.
+    fn is_service_account(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
         async { Ok(false) }
     }
     /// Whether the account was ever admitted past signup: it holds a
@@ -1648,13 +1709,22 @@ pub trait Store {
         _plan_id: &str,
         _expected_revision: u64,
         _enabled: bool,
-        _monthly_quota: Option<u32>,
+        _monthly_quota: Option<i32>,
         _source_ip: &str,
         _now: u64,
     ) -> impl Future<Output = Result<crate::track_requests::PlanFeatureOutcome, StoreError>> {
         async { Err(StoreError) }
     }
-    /// Supporter rows the user created inside `[start, end)`.
+    /// The quota window holding `now` (`track_requests::quota_window_on`);
+    /// stores without billing data (the test fake) use the calendar month.
+    fn track_request_window(
+        &self,
+        _user_id: &str,
+        now: u64,
+    ) -> impl Future<Output = Result<(u64, u64), StoreError>> {
+        async move { Ok(crate::track_requests::month_window(now)) }
+    }
+    /// Spent units inside `[start, end)`; declined requests refund theirs.
     fn track_request_usage(
         &self,
         _user_id: &str,
@@ -2312,7 +2382,7 @@ pub trait Store {
     fn catalogue_releases(
         &self,
         _user_id: &str,
-    ) -> impl Future<Output = Result<Vec<crate::catalogue::ReleaseDbRow>, StoreError>> {
+    ) -> impl Future<Output = Result<Vec<crate::catalogue::ReleaseWithGroup>, StoreError>> {
         async { Ok(Vec::new()) }
     }
     /// Caller-member track-occurrence collection page (exact pairs only).
@@ -2349,6 +2419,19 @@ pub trait Store {
             ))
         }
     }
+    fn catalogue_search(
+        &self,
+        _query: &crate::catalogue_search::SearchQuery,
+    ) -> impl Future<Output = Result<crate::catalogue_search::SearchResults, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+    fn catalogue_page(
+        &self,
+        _kind: crate::catalogue_detail::Kind,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
+        async { Ok(None) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -2376,24 +2459,27 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
-    /// One release by MBID (`None` when unknown or non-member — the detail
-    /// handler answers 404 for both, indistinguishably).
+    /// One mirror release by MBID (`None` when the mirror does not know it).
     fn catalogue_release(
         &self,
-        _user_id: &str,
         _mbid: &str,
-    ) -> impl Future<Output = Result<Option<crate::catalogue::ReleaseDbRow>, StoreError>> {
+    ) -> impl Future<Output = Result<Option<crate::catalogue::ReleaseWithGroup>, StoreError>> {
         async { Ok(None) }
     }
-    /// One member release's tracks in album order (empty when the release
-    /// has no mirror occurrences yet — still a 200 with no tracks — and
-    /// empty for a non-member release, which the handler never reaches).
+    /// One mirror release's tracks in album order (empty when the release
+    /// has no mirror occurrences yet — still a 200 with no tracks).
     fn catalogue_release_tracks(
         &self,
-        _user_id: &str,
         _mbid: &str,
     ) -> impl Future<Output = Result<Vec<crate::catalogue::ReleaseTrackDbRow>, StoreError>> {
         async { Ok(Vec::new()) }
+    }
+    /// The first mirror occurrence of a recording, whoever owns it.
+    fn mirror_track(
+        &self,
+        _recording_mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue::TrackDbRow>, StoreError>> {
+        async { Ok(None) }
     }
 }
 
@@ -5278,7 +5364,12 @@ where
                     let selectable = crate::plan_limits::PlanId::parse_id(&row.id)
                         .is_some_and(|plan| plan != crate::plan_limits::PlanId::Free)
                         && purchase_bindings.as_ref().is_none_or(|bindings| {
-                            paid_invite_billing::selectable_test_price(bindings, &row.id).is_some()
+                            paid_invite_billing::selectable_price(
+                                bindings,
+                                ctx.cfg.stripe_livemode,
+                                &row.id,
+                            )
+                            .is_some()
                         });
                     serde_json::json!({
                         "id": row.id,
@@ -5311,6 +5402,29 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    if let Some(policy) = ctx
+        .cfg
+        .private_listening
+        .as_ref()
+        .filter(|policy| ctx.now < policy.expires_at && bearer.is_none_or(str::is_empty))
+    {
+        let token = session_cookie_value(req).ok_or_else(generic_auth)?;
+        let verified = session::VerifiedSession::verify(&ctx.cfg.session_keys(), &token, ctx.now)
+            .map_err(session_error_response)?;
+        let access = ctx
+            .store
+            .session_with_private_access(verified.session_id(), verified.signed_user_id(), policy)
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(generic_auth)?;
+        let claims = verified
+            .check_record(&access.record)
+            .map_err(session_error_response)?;
+        if !access.allowed.map_err(|_| internal())? {
+            return Err(private_listening_required());
+        }
+        return Ok(claims.user_id);
+    }
     let user_id = catalogue_identity(ctx, req, bearer).await?;
     ctx.private_listening_deadline(&user_id).await?;
     Ok(user_id)
@@ -5629,7 +5743,9 @@ where
     };
     let track_items =
         |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
-            rows.iter().map(crate::catalogue::track_response).collect()
+            rows.iter()
+                .map(|row| crate::catalogue::track_response(row, true))
+                .collect()
         };
     let (cursor, limit) = if query.is_empty() {
         (None, None)
@@ -5639,7 +5755,7 @@ where
         return validation_failed("invalid tracks query");
     };
     let service_query = crate::private_library::ServiceTrackQuery {
-        recording: None,
+        recordings: None,
         cursor: cursor.as_ref(),
         limit,
     };
@@ -5674,11 +5790,12 @@ where
     }))
 }
 
-/// `GET /v1/tracks/{recording_mbid}`: the caller's first member occurrence
-/// of one recording, in the `/v1/tracks` item shape. Only single-segment,
-/// well-formed MBIDs reach the store; malformed, unknown and non-member
-/// recordings are the same plain 404 (no oracle). Authentication posture
-/// matches [`catalogue_artists`].
+/// `GET /v1/tracks/{recording_mbid}`: one recording in the `/v1/tracks`
+/// item shape. The caller's first member occurrence is `available`; any
+/// other mirror recording reads its first mirror occurrence with `available`
+/// false. Only single-segment, well-formed MBIDs reach the store; malformed
+/// and mirror-unknown recordings are the same plain 404. Authentication
+/// posture matches [`catalogue_artists`].
 async fn catalogue_track<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -5698,8 +5815,9 @@ where
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
     }
+    let one = [mbid];
     let query = crate::private_library::ServiceTrackQuery {
-        recording: Some(mbid),
+        recordings: Some(&one),
         cursor: None,
         limit: Some(1),
     };
@@ -5708,11 +5826,133 @@ where
         Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
         Err(err) => Err(err),
     };
+    let (row, available) = match row {
+        Ok(Some(row)) => (Ok(Some(row)), true),
+        Ok(None) => (ctx.store.mirror_track(mbid).await, false),
+        Err(err) => (Err(err), false),
+    };
     match row {
-        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
+        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row, available)),
         Ok(None) => not_found(),
         Err(_) => unavailable(),
     }
+}
+
+/// `GET /v1/search`: the whole MusicBrainz catalogue; each track says
+/// whether the caller can play it. A bad query is a 422 after authentication.
+async fn catalogue_search<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
+        return validation_failed("invalid search query");
+    };
+    let Ok(mut found) = ctx.store.catalogue_search(&parsed).await else {
+        return unavailable();
+    };
+    let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+        Ok(available) => found
+            .tracks
+            .iter_mut()
+            .for_each(|t| t.available = available.contains(&t.mbid)),
+        Err(_) => return unavailable(),
+    }
+    catalogue_response(&serde_json::json!({
+        "query": parsed.q,
+        "artists": found.artists,
+        "albums": found.albums,
+        "tracks": found.tracks,
+    }))
+}
+
+/// `GET /v1/artists/{mbid}` and `GET /v1/release-groups/{mbid}`: a page from
+/// the whole catalogue, each track flagged playable or requestable. A
+/// malformed id is the same 404 as an unknown one.
+async fn catalogue_page<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::catalogue_detail::Kind;
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let kind = if req.path.starts_with("/v1/artists/") {
+        Kind::Artist
+    } else {
+        Kind::ReleaseGroup
+    };
+    let mbid = req.path.rsplit('/').next().unwrap_or_default();
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return not_found();
+    }
+    let page = match ctx.store.catalogue_page(kind, mbid).await {
+        Ok(Some(page)) => page,
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let recordings = page.recordings();
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
+        Ok(available) => catalogue_response(&page.render(&available)),
+        Err(_) => unavailable(),
+    }
+}
+
+/// Which recordings the caller can play: a service key reads the private
+/// publication `/v1/tracks` serves, anyone else the library ledger (own or shared).
+pub(crate) async fn available_recordings(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    bearer: Option<(&str, &str)>,
+    mbids: &[&str],
+) -> Result<std::collections::HashSet<String>, StoreError> {
+    if mbids.is_empty() {
+        return Ok(Default::default());
+    }
+    let service = crate::private_library::ServiceTrackQuery {
+        recordings: Some(mbids),
+        cursor: None,
+        limit: None,
+    };
+    if let Some(page) = catalogue_service_query(store, cfg, bearer, service).await? {
+        return Ok(page
+            .rows
+            .into_iter()
+            .map(|row| row.recording_mbid)
+            .collect());
+    }
+    use crate::track_requests::TargetKind::Recording;
+    let targets: Vec<_> = mbids
+        .iter()
+        .map(|mbid| (Recording, mbid.to_string()))
+        .collect();
+    let states = store.track_request_states(user_id, &targets).await?;
+    Ok(states
+        .into_iter()
+        .filter(|state| state.available)
+        .map(|state| state.mbid)
+        .collect())
 }
 
 async fn catalogue_service_query(
@@ -5816,15 +6056,16 @@ where
     }
 }
 
-/// `GET /v1/releases/{mbid}`: one member release plus its tracks in album
-/// order. Only single-segment, well-formed MBIDs reach the store (anything
-/// else — empty, nested, malformed — is the plain 404, indistinguishable
-/// from unknown); unknown and non-member releases are 404; store failure is
-/// the opaque 503 service-unavailable envelope.
+/// `GET /v1/releases/{mbid}`: any mirror release plus its tracks in album
+/// order, each flagged `available` when the caller can play it. Only
+/// single-segment, well-formed MBIDs reach the store (anything else —
+/// empty, nested, malformed — is the plain 404, indistinguishable from
+/// unknown); releases the mirror lacks are 404; store failure is the opaque
+/// 503 service-unavailable envelope.
 async fn catalogue_release<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    bearer: Option<&str>,
+    bearer: Option<(&str, &str)>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -5832,7 +6073,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
@@ -5846,16 +6087,20 @@ where
         }
         _ => return not_found(),
     };
-    let release = match ctx.store.catalogue_release(&user_id, mbid).await {
+    let release = match ctx.store.catalogue_release(mbid).await {
         Ok(release) => release,
         Err(_) => return unavailable(),
     };
     let Some(release) = release else {
         return not_found();
     };
-    match ctx.store.catalogue_release_tracks(&user_id, mbid).await {
-        Ok(tracks) => catalogue_response(&crate::catalogue::assemble_release_detail(
-            &release, &tracks,
+    let Ok(tracks) = ctx.store.catalogue_release_tracks(mbid).await else {
+        return unavailable();
+    };
+    let mbids: Vec<&str> = tracks.iter().map(|t| t.recording_mbid.as_str()).collect();
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+        Ok(available) => catalogue_response(&crate::catalogue::assemble_release_detail(
+            &release, &tracks, &available,
         )),
         Err(_) => unavailable(),
     }
@@ -8347,11 +8592,16 @@ struct PlayEndBody {
 /// another holder owns the row, which is left untouched. A grant already
 /// minted for the play stays valid until its own expiry, exactly as after
 /// a takeover; bytes it fetches are still metered to the account.
+///
+/// A service key's play id is a private browser id. Only a bearer may end
+/// one, and it needs no private-listening cohort: the key, the admission and
+/// the lease were checked when the play started.
 async fn play_end<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     user_id: &str,
     play_id: &str,
+    bearer: bool,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -8365,15 +8615,21 @@ where
     if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
         return account_deleting_response();
     }
-    let private_deadline = match ctx.private_listening_deadline(user_id).await {
-        Ok(deadline) => deadline,
-        Err(response) => return response,
+    let service_play = bearer && crate::private_playback::browser::is_browser_play(play_id);
+    let private_deadline = if service_play {
+        None
+    } else {
+        match ctx.private_listening_deadline(user_id).await {
+            Ok(deadline) => deadline,
+            Err(response) => return response,
+        }
     };
     let Some(body) = parse_body::<PlayEndBody>(req) else {
         return validation_failed("invalid request");
     };
-    if crate::private_playback::browser::is_browser_play(play_id)
-        || (is_private_play_id(play_id) && private_deadline.is_none())
+    if !service_play
+        && (crate::private_playback::browser::is_browser_play(play_id)
+            || (is_private_play_id(play_id) && private_deadline.is_none()))
     {
         return not_found();
     }
@@ -8416,9 +8672,10 @@ where
                 if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
                     return account_deleting_response();
                 }
-                let Ok(row) = ctx.store.playback_lease(user_id).await else {
+                let Ok(slots) = ctx.store.playback_lease_slots(user_id).await else {
                     return internal();
                 };
+                let row = crate::playback::holder_row(slots, play_id);
                 match LeaseHeartbeat::classify(
                     row.as_ref(),
                     &body.session_id,
@@ -8620,9 +8877,10 @@ where
         .store
         .load_reconcile_input(user_id, exact.then_some(subscription_id))
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| ())?
+        .in_mode(ctx.cfg.stripe_livemode);
     if ctx.cfg.paid_billing_enabled()
-        && (subscription.livemode
+        && (ctx.cfg.stripe_mode_mismatch(subscription.livemode)
             || input.stripe_customer_id.is_none()
             || input.stripe_customer_id != subscription.customer)
     {
@@ -8740,7 +8998,8 @@ where
         .await
         .map_err(|_| ())?;
     let paid_dispatch = ctx.cfg.paid_billing_enabled();
-    if paid_dispatch && (session.livemode || session.id != session_id) {
+    if paid_dispatch && (ctx.cfg.stripe_mode_mismatch(session.livemode) || session.id != session_id)
+    {
         return Err(());
     }
     if session.status.as_deref() != Some("complete")
@@ -8995,7 +9254,9 @@ where
     let renewal = event.event_type == "invoice.paid";
     let bound_update = ctx.cfg.paid_billing_enabled()
         && (renewal || event.event_type == "customer.subscription.updated");
-    if ctx.cfg.paid_billing_enabled() && (event.livemode || !(checkout || bound_update)) {
+    if ctx.cfg.paid_billing_enabled()
+        && (ctx.cfg.stripe_mode_mismatch(event.livemode) || !(checkout || bound_update))
+    {
         return json_response(200, serde_json::json!({"ok": true}));
     }
     // A claimant can die before reconciliation. Reprocess approved
@@ -9009,9 +9270,9 @@ where
         // Other verified events never reach Stripe or the billing writer.
         return json_response(200, serde_json::json!({"ok": true}));
     }
-    if event.livemode {
-        // A live-mode event on a test-mode worker is misconfiguration or
-        // a probe: alert, ack, and never call Stripe or touch state.
+    if ctx.cfg.stripe_mode_mismatch(event.livemode) {
+        // An event in the other Stripe mode is misconfiguration or a
+        // probe: alert, ack, and never call Stripe or touch state.
         billing_alert(
             ctx,
             &format!("stripe:{}", event.id),
@@ -9223,7 +9484,7 @@ where
         .await
         .map_err(|_| EnsureCheckoutError::Failed)?;
     if ctx.cfg.paid_billing_enabled()
-        && (session.livemode
+        && (ctx.cfg.stripe_mode_mismatch(session.livemode)
             || session.customer.as_deref() != Some(customer_id)
             || session.client_reference_id.as_deref() != Some(operation_id)
             || session.status.as_deref() != Some("open"))
@@ -9326,7 +9587,7 @@ where
     if ctx.cfg.paid_billing_enabled() {
         let binding = snapshot_customer_fresh(ctx, &op.user_id).await?;
         if session.id != session_id
-            || session.livemode
+            || ctx.cfg.stripe_mode_mismatch(session.livemode)
             || binding.is_none()
             || session.customer != binding
             || session.client_reference_id.as_deref() != Some(op.id.as_str())
@@ -9411,7 +9672,7 @@ where
         .await
         .map_err(|_| EnsureCheckoutError::Failed)?;
     if ctx.cfg.paid_billing_enabled()
-        && (recovered.livemode
+        && (ctx.cfg.stripe_mode_mismatch(recovered.livemode)
             || recovered.customer.as_deref() != Some(customer_id)
             || recovered.client_reference_id.as_deref() != Some(op.id.as_str()))
     {
@@ -9470,10 +9731,11 @@ where
     // Plan ids come only from `plan_prices`: an unmapped, unselectable,
     // or live-mode price disables the purchase (alert, no Stripe call),
     // it never mints a guess.
-    let selectable = input
-        .bindings
-        .iter()
-        .any(|binding| !binding.livemode && binding.selectable && binding.price_id == price_id);
+    let selectable = input.bindings.iter().any(|binding| {
+        binding.livemode == ctx.cfg.stripe_livemode
+            && binding.selectable
+            && binding.price_id == price_id
+    });
     if !selectable {
         billing_alert(ctx, user_id, BILLING_PURCHASE_UNAVAILABLE_ACTION).await;
         return Err(EnsureCheckoutError::Unavailable);
@@ -9873,6 +10135,7 @@ pub fn is_known_path(path: &str) -> bool {
             | "/v1/artists"
             | "/v1/releases"
             | "/v1/tracks"
+            | "/v1/search"
     )
 }
 
@@ -9896,6 +10159,13 @@ pub fn is_known_path(path: &str) -> bool {
 /// consults it for these paths.
 fn options_preflight_served(path: &str, headless_playback: bool) -> bool {
     if path == "/v1/admin" || path.starts_with("/v1/admin/") {
+        return false;
+    }
+    // Served only by the flag-gated arm, so a dormant flag keeps them 404.
+    if matches!(
+        path,
+        track_requests_http::ME_PATH | track_requests_http::CREATE_PATH
+    ) {
         return false;
     }
     if is_known_path(path) {
@@ -10152,7 +10422,7 @@ where
     match route {
         PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation, bearer)),
         PlayHeartbeat => Box::pin(play_heartbeat(ctx, req, user_id)),
-        PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id)),
+        PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id, bearer)),
         _ => unreachable!("playback routes only"),
     }
 }
@@ -10296,13 +10566,29 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
+        ("GET", path)
+            if ["/v1/artists/", "/v1/release-groups/"]
+                .iter()
+                .any(|prefix| {
+                    path.strip_prefix(prefix)
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+                }) =>
+        {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_page(ctx, req, bearer)).await;
+        }
+        ("GET", _) if bare_path == "/v1/search" => {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_search(ctx, req, bearer, query)).await;
+        }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)
             if path
                 .strip_prefix("/v1/releases/")
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
-            return heap_route(|| catalogue_release(ctx, req, bearer_user.as_deref())).await;
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_release(ctx, req, bearer)).await;
         }
         _ => {}
     }
@@ -10471,10 +10757,20 @@ where
             | requests::RETRY_PATH,
         ) if ctx.cfg.track_requests => preflight_response(),
         ("GET", requests::ME_PATH) if ctx.cfg.track_requests => {
-            heap_route(|| requests::me(ctx, req, expected_session_binding)).await
+            heap_route(|| requests::me(ctx, req, expected_session_binding, bearer_user.as_deref()))
+                .await
         }
         ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
-            heap_route(|| requests::create(ctx, req, expected_session_binding)).await
+            heap_route(|| {
+                requests::create(ctx, req, expected_session_binding, bearer_user.as_deref())
+            })
+            .await
+        }
+        ("POST", requests::SEED_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::seed(ctx, req)).await
+        }
+        ("GET", requests::SEED_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::seed_status(ctx, req)).await
         }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::search(ctx, req, expected_session_binding)).await
@@ -10843,9 +11139,12 @@ pub(crate) mod tests {
         /// Fulfilment job state by request id.
         track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
+        search_results: RefCell<crate::catalogue_search::SearchResults>,
+        detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
+        service_accounts: RefCell<HashSet<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
         ever_paid_users: RefCell<HashSet<String>>,
@@ -10892,7 +11191,7 @@ pub(crate) mod tests {
         /// ordering itself are pinned by the SQL regression test, not here.
         catalogue_library: RefCell<HashMap<String, Vec<crate::catalogue::LibraryDbRow>>>,
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
-        catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
+        catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseWithGroup>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
         service_catalogue: ServiceCatalogueFixture,
         lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
@@ -13045,8 +13344,8 @@ pub(crate) mod tests {
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .filter(|row| member.iter().any(|mbid| mbid == &row.mbid))
-                .filter_map(|row| row.artist_mbid.clone())
+                .filter(|release| member.iter().any(|mbid| mbid == &release.row.mbid))
+                .filter_map(|release| release.row.artist_mbid.clone())
                 .collect();
             Ok(self
                 .catalogue_artists
@@ -13059,7 +13358,7 @@ pub(crate) mod tests {
         async fn catalogue_releases(
             &self,
             user_id: &str,
-        ) -> Result<Vec<crate::catalogue::ReleaseDbRow>, StoreError> {
+        ) -> Result<Vec<crate::catalogue::ReleaseWithGroup>, StoreError> {
             if *self.fail_catalogue_reads.borrow() {
                 return Err(StoreError);
             }
@@ -13068,7 +13367,7 @@ pub(crate) mod tests {
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .filter(|row| member.iter().any(|mbid| mbid == &row.mbid))
+                .filter(|release| member.iter().any(|mbid| mbid == &release.row.mbid))
                 .cloned()
                 .collect())
         }
@@ -13112,6 +13411,19 @@ pub(crate) mod tests {
                 .cloned()
                 .collect())
         }
+        async fn catalogue_search(
+            &self,
+            _: &crate::catalogue_search::SearchQuery,
+        ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
+            Ok(self.search_results.borrow().clone())
+        }
+        async fn catalogue_page(
+            &self,
+            _: crate::catalogue_detail::Kind,
+            _: &str,
+        ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
+            Ok(self.detail_page.borrow().clone())
+        }
         async fn service_catalogue_tracks(
             &self,
             user: &str,
@@ -13123,38 +13435,24 @@ pub(crate) mod tests {
         }
         async fn catalogue_release(
             &self,
-            user_id: &str,
             mbid: &str,
-        ) -> Result<Option<crate::catalogue::ReleaseDbRow>, StoreError> {
+        ) -> Result<Option<crate::catalogue::ReleaseWithGroup>, StoreError> {
             if *self.fail_catalogue_reads.borrow() {
                 return Err(StoreError);
-            }
-            let Some(key) = crate::catalogue::enrichment_key(mbid) else {
-                return Ok(None);
-            };
-            if !self.fake_member_releases(user_id).iter().any(|m| m == &key) {
-                return Ok(None);
             }
             Ok(self
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .find(|row| row.mbid == mbid)
+                .find(|release| release.row.mbid.eq_ignore_ascii_case(mbid))
                 .cloned())
         }
         async fn catalogue_release_tracks(
             &self,
-            user_id: &str,
             mbid: &str,
         ) -> Result<Vec<crate::catalogue::ReleaseTrackDbRow>, StoreError> {
             if *self.fail_catalogue_reads.borrow() || *self.fail_catalogue_release_tracks.borrow() {
                 return Err(StoreError);
-            }
-            let Some(key) = crate::catalogue::enrichment_key(mbid) else {
-                return Ok(Vec::new());
-            };
-            if !self.fake_member_releases(user_id).iter().any(|m| m == &key) {
-                return Ok(Vec::new());
             }
             Ok(self
                 .catalogue_release_tracks
@@ -13162,6 +13460,23 @@ pub(crate) mod tests {
                 .get(mbid)
                 .cloned()
                 .unwrap_or_default())
+        }
+        async fn is_service_account(&self, user_id: &str) -> Result<bool, StoreError> {
+            Ok(self.service_accounts.borrow().contains(user_id))
+        }
+        async fn mirror_track(
+            &self,
+            recording_mbid: &str,
+        ) -> Result<Option<crate::catalogue::TrackDbRow>, StoreError> {
+            if *self.fail_catalogue_reads.borrow() {
+                return Err(StoreError);
+            }
+            Ok(self
+                .catalogue_tracks
+                .borrow()
+                .iter()
+                .find(|row| row.recording_mbid.eq_ignore_ascii_case(recording_mbid))
+                .cloned())
         }
         async fn account_deleting(&self, user_id: &str) -> Result<bool, StoreError> {
             if *self.fail_deleting_probe.borrow() {
@@ -13267,7 +13582,7 @@ pub(crate) mod tests {
             plan_id: &str,
             expected_revision: u64,
             enabled: bool,
-            monthly_quota: Option<u32>,
+            monthly_quota: Option<i32>,
             _source_ip: &str,
             now: u64,
         ) -> Result<crate::track_requests::PlanFeatureOutcome, StoreError> {
@@ -13307,7 +13622,15 @@ pub(crate) mod tests {
                 .track_supporters
                 .borrow()
                 .iter()
-                .filter(|(_, user, at)| user == user_id && (start..end).contains(at))
+                .filter(|(id, user, at)| {
+                    user == user_id
+                        && (start..end).contains(at)
+                        && self
+                            .track_requests
+                            .borrow()
+                            .iter()
+                            .any(|row| &row.id == id && row.status != "declined")
+                })
                 .count() as u32)
         }
         async fn member_track_requests(
@@ -13403,7 +13726,7 @@ pub(crate) mod tests {
                     .iter()
                     .find(|row| row.plan_id == plan_id)
                 {
-                    Some(row) if row.enabled => row.monthly_quota.unwrap_or(0),
+                    Some(row) if row.enabled => crate::track_requests::limit_of(row.monthly_quota),
                     _ => return Ok(CreateOutcome::NotEligible),
                 };
                 let used = self.track_request_usage(user_id, month).await?;
@@ -13786,6 +14109,7 @@ pub(crate) mod tests {
                 assert!(self.billing_rows.borrow_mut().remove(user_id).is_some());
             }
             Ok(crate::billing_reconcile::ReconcileInput {
+                livemode: false,
                 stripe_customer_id: self.billing_customers.borrow().get(user_id).cloned(),
                 live,
                 bindings: self.billing_bindings.borrow().clone(),
@@ -15102,35 +15426,56 @@ pub(crate) mod tests {
     /// subscription, one qualifying invoice. Returns the event body for
     /// redelivery tests.
     fn deliver_first_period(h: &Harness, event_id: &str) -> Vec<u8> {
+        deliver_first_period_in(h, event_id, false)
+    }
+
+    /// The first paid period delivered in one Stripe mode: the session,
+    /// subscription, invoice and event all carry `livemode`.
+    fn deliver_first_period_in(h: &Harness, event_id: &str, livemode: bool) -> Vec<u8> {
+        seed_first_period(h, livemode, livemode);
+        let body = checkout_completed_body(event_id, "cs_test_1", livemode);
+        webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
+        body
+    }
+
+    /// Seed the Stripe objects and operation of a first paid period; the
+    /// session's mode may differ from the rest to model a mismatched pointer.
+    fn seed_first_period(h: &Harness, livemode: bool, session_livemode: bool) {
         let period_start = BILLING_NOW;
         let period_end = BILLING_NOW + BILLING_PERIOD;
-        h.stripe.sessions.borrow_mut().insert(
-            "cs_test_1".to_string(),
-            test_session(
-                "cs_test_1",
-                "complete",
-                "paid",
-                Some("cus_test_1"),
-                Some("sub_test_1"),
-                Some("op_test_1"),
-            ),
+        let mut session = test_session(
+            "cs_test_1",
+            "complete",
+            "paid",
+            Some("cus_test_1"),
+            Some("sub_test_1"),
+            Some("op_test_1"),
         );
-        h.stripe.subscriptions.borrow_mut().insert(
-            "sub_test_1".to_string(),
-            test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS),
+        session.livemode = session_livemode;
+        h.stripe
+            .sessions
+            .borrow_mut()
+            .insert("cs_test_1".to_string(), session);
+        let mut subscription = test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS);
+        subscription.livemode = livemode;
+        h.stripe
+            .subscriptions
+            .borrow_mut()
+            .insert("sub_test_1".to_string(), subscription);
+        let mut invoice = test_invoice(
+            "in_test_1",
+            "cus_test_1",
+            "sub_test_1",
+            PRICE_PLUS,
+            period_start,
+            period_end,
+            period_start + 60,
         );
-        h.stripe.invoices.borrow_mut().insert(
-            "in_test_1".to_string(),
-            test_invoice(
-                "in_test_1",
-                "cus_test_1",
-                "sub_test_1",
-                PRICE_PLUS,
-                period_start,
-                period_end,
-                period_start + 60,
-            ),
-        );
+        invoice.livemode = livemode;
+        h.stripe
+            .invoices
+            .borrow_mut()
+            .insert("in_test_1".to_string(), invoice);
         block_on(h.store.create_checkout_operation(
             "op_test_1",
             "u1",
@@ -15138,10 +15483,50 @@ pub(crate) mod tests {
             Some("cus_test_1"),
         ))
         .expect("op insert");
-        let body = checkout_completed_body(event_id, "cs_test_1", false);
+    }
+
+    /// A worker explicitly configured for live mode: live bearer prefix,
+    /// live-mode price bindings.
+    fn live_stripe_harness() -> Harness {
+        let mut h = stripe_harness();
+        h.config.stripe_secret_key = Some("sk_live_synthetic".to_string());
+        h.config.stripe_livemode = true;
+        h.config.invites_required = true;
+        h.config.paid_invite_billing = true;
+        seed_billing_user(&h, "u1");
+        for binding in h.store.billing_bindings.borrow_mut().iter_mut() {
+            binding.livemode = true;
+        }
+        h
+    }
+
+    #[test]
+    fn live_configured_worker_activates_from_live_objects_and_refuses_test_ones() {
+        let h = live_stripe_harness();
+        deliver_first_period_in(&h, "evt_live_first", true);
+        let live = live_for(&h, "u1").expect("live-mode period activates");
+        assert_eq!(live.plan_id, "plus");
+
+        // Test-mode events and objects never reach a live worker's state.
+        let h = live_stripe_harness();
+        let body = deliver_first_period_in(&h, "evt_test_on_live", false);
+        assert!(!body.is_empty());
+        assert!(live_for(&h, "u1").is_none());
+        assert!(h.store.invoice_history.borrow().is_empty());
+        // Paid billing on: a wrong-mode event acks silently, no state.
+        assert_eq!(audits_with(&h, BILLING_UNKNOWN_CUSTOMER_ACTION), 0);
+    }
+
+    #[test]
+    fn live_configured_worker_refuses_a_test_session_behind_a_live_event() {
+        let h = live_stripe_harness();
+        // Everything is live and bound except the session the live event
+        // names: only its mode can refuse the delivery.
+        seed_first_period(&h, true, false);
+        let body = checkout_completed_body("evt_mixed", "cs_test_1", true);
         let resp = h.call_webhook(&body, Some(sign(&body, BILLING_NOW)));
-        webhook_ok(&resp);
-        body
+        assert_eq!(resp.status, 500, "refused retrieval retries, never acks");
+        assert!(live_for(&h, "u1").is_none() && h.store.invoice_history.borrow().is_empty());
     }
 
     #[test]
@@ -18021,6 +18406,7 @@ pub(crate) mod tests {
         anchor: Option<&str>,
     ) -> crate::billing_reconcile::ReconcileInput {
         crate::billing_reconcile::ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some("cus_test_1".to_string()),
             live: Some(crate::billing_reconcile::LiveRow {
                 stripe_subscription_id: "sub_test_1".to_string(),
@@ -22077,6 +22463,8 @@ pub(crate) mod tests {
     include!("../tests/fixtures/private_media_relay.rs");
     include!("../tests/fixtures/service_key_playback.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
+    include!("../tests/fixtures/catalogue_search.rs");
+    include!("../tests/fixtures/catalogue_detail.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {
@@ -23359,6 +23747,43 @@ pub(crate) mod tests {
             h.store.playback_leases.borrow()["user-plays-1"].expires_at,
             0
         );
+    }
+
+    #[test]
+    fn bearer_end_frees_a_service_key_play() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        let play_id = format!("private_browser_{}", "A".repeat(22));
+        h.store.playback_leases.borrow_mut().insert(
+            "user-plays-1".into(),
+            crate::playback::LeaseRow {
+                session_id: "bot-1".into(),
+                track_id: "track-9".into(),
+                play_id: play_id.clone(),
+                epoch: 3,
+                expires_at: NOW + 300,
+                continuation_deadline: NOW + 300,
+            },
+        );
+        let end = serde_json::json!({"session_id": "bot-1", "lease_epoch": 3});
+        let call = |now| {
+            bearer_play_at(
+                &h,
+                now,
+                &secret,
+                &end_path(&play_id),
+                end.clone(),
+                None,
+                None,
+            )
+        };
+        let (status, body) = call(NOW + 1);
+        assert_eq!((status, body["lease"].as_str()), (200, Some("released")));
+        assert_eq!(
+            h.store.playback_leases.borrow()["user-plays-1"].expires_at,
+            0
+        );
+        let (status, body) = call(NOW + 2);
+        assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
     }
 
     #[test]
@@ -27703,7 +28128,7 @@ pub(crate) mod tests {
         seed_library(&h, &friend_id);
         let library =
             |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, None);
-        for path in ["/api/library", "/v1/library"] {
+        for path in ["/api/library", "/v1/library", "/v1/tracks?limit=1"] {
             assert_eq!(library(path, None).status, 401);
             assert_eq!(library(path, Some(outsider.clone())).status, 403);
             assert_eq!(library(path, Some(owner.clone())).status, 200);
@@ -28872,15 +29297,14 @@ pub(crate) mod tests {
         let library_secret = mint(serde_json::json!(["library:read"]));
         let stream_secret = mint(serde_json::json!(["stream:read"]));
 
-        // In-scope bearer passes the gate (and then 404s: data routes do
-        // not exist yet, so default-deny holds). The 404 still proves the
-        // gate ran — `last_used_at` is recorded.
+        // In-scope bearer passes the gate (and then 422s: no search query).
+        // The 422 still proves the gate ran — `last_used_at` is recorded.
         let ok = h.call_bearer(
             "GET",
             "/v1/search",
             Some(format!("Bearer {library_secret}")),
         );
-        assert_eq!(ok.status, 404, "{}", ok.body);
+        assert_eq!(ok.status, 422, "{}", ok.body);
         let id = CAT_REC_A.to_owned();
         let lyrics = format!("/v1/tracks/{id}/lyrics");
         let takedown = format!("/v1/admin/tracks/{id}/lyrics/takedown");
@@ -28996,7 +29420,7 @@ pub(crate) mod tests {
         // session-cookie holders see no behavior change). With no data
         // routes yet this is the plain 404 — the same posture as before
         // this credential class existed — never a 401.
-        let missing = h.call_bearer("GET", "/v1/search", None);
+        let missing = h.call_bearer("GET", "/v1/playlists", None);
         assert_eq!(missing.status, 404, "{}", missing.body);
 
         // A valid session cookie with no bearer header likewise falls
@@ -29004,7 +29428,7 @@ pub(crate) mod tests {
         // with their session-or-bearer dispatch), never the bearer 401.
         let cookie_only = h.call_full(
             "GET",
-            "/v1/search",
+            "/v1/playlists",
             None,
             Some(cookie.clone()),
             Some(ORIGIN),
@@ -29117,7 +29541,7 @@ pub(crate) mod tests {
         let base = lookups();
         let header = Some(format!("Bearer ntk_{}", "0".repeat(43)));
         let refused = h.call_bearer("GET", "/v1/search", header);
-        let absent = h.call_bearer("GET", "/v1/search", None);
+        let absent = h.call_bearer("GET", "/v1/playlists", None);
         assert_eq!(refused.status, 404, "{}", refused.body);
         assert_eq!(absent.status, 404, "{}", absent.body);
         assert_eq!(
@@ -29157,10 +29581,9 @@ pub(crate) mod tests {
         assert_eq!(minted.status, 201, "{}", minted.body);
         let secret = mint_secret(&serde_json::from_str(&minted.body).unwrap());
 
-        // A valid bearer passes before exhaustion (404: gate passed, no
-        // data routes yet).
+        // A valid bearer passes before exhaustion (422: gate passed, no query).
         let ok = h.call_bearer("GET", "/v1/search", Some(format!("Bearer {secret}")));
-        assert_eq!(ok.status, 404, "{}", ok.body);
+        assert_eq!(ok.status, 422, "{}", ok.body);
 
         // Exhaust the per-minute pool directly (same key/action the gate
         // claims). The passing call above already holds one slot, so fill
@@ -32052,6 +32475,7 @@ pub(crate) mod tests {
     const CAT_REC_B: &str = "11111111-2222-3333-4444-555555555556";
     const CAT_RELEASE: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     const CAT_ARTIST: &str = "ffffffff-1111-2222-3333-444444444444";
+    const CAT_GROUP: &str = "99999999-1111-2222-3333-444444444444";
 
     fn matched_library_row(job: &str, rec: &str, ord: i64) -> crate::catalogue::LibraryDbRow {
         crate::catalogue::LibraryDbRow {
@@ -32382,13 +32806,16 @@ pub(crate) mod tests {
         h.store
             .catalogue_releases
             .borrow_mut()
-            .push(crate::catalogue::ReleaseDbRow {
-                mbid: CAT_RELEASE.to_string(),
-                title: "Catalogue Fixture".to_string(),
-                release_type: Some("Album".to_string()),
-                year: Some(1983),
-                artist_mbid: Some(CAT_ARTIST.to_string()),
-                artist_name: Some("Fixture Artist".to_string()),
+            .push(crate::catalogue::ReleaseWithGroup {
+                row: crate::catalogue::ReleaseDbRow {
+                    mbid: CAT_RELEASE.to_string(),
+                    title: "Catalogue Fixture".to_string(),
+                    release_type: Some("Album".to_string()),
+                    year: Some(1983),
+                    artist_mbid: Some(CAT_ARTIST.to_string()),
+                    artist_name: Some("Fixture Artist".to_string()),
+                },
+                release_group_mbid: Some(CAT_GROUP.to_string()),
             });
         h.store
             .catalogue_tracks
@@ -32649,7 +33076,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn track_read_is_member_scoped_for_sessions_and_scoped_bearers() {
+    fn track_read_flags_member_tracks_available_for_sessions_and_scoped_bearers() {
         let h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
         seed_user(&h, "u2", "b@example.com");
@@ -32669,6 +33096,7 @@ pub(crate) mod tests {
         let item: serde_json::Value = serde_json::from_str(&session.body).unwrap();
         assert_eq!(item["mbid"], recording.as_str());
         assert_eq!(item["release_mbid"], release.as_str());
+        assert_eq!(item["available"], true);
         // Uppercase spelling reads the same member track.
         let upper = h.call_full(
             "GET",
@@ -32700,10 +33128,19 @@ pub(crate) mod tests {
                 .status,
             403
         );
-        // Another member's track, an unknown recording, malformed and
-        // nested shapes are one indistinguishable 404.
+        // Another member's track reads from the mirror, not playable here.
+        let other = h.call_bearer(
+            "GET",
+            &format!("/v1/tracks/{other_recording}"),
+            Some(format!("Bearer {library}")),
+        );
+        assert_eq!(other.status, 200, "{}", other.body);
+        let item: serde_json::Value = serde_json::from_str(&other.body).unwrap();
+        assert_eq!(item["release_mbid"], other_release.as_str());
+        assert_eq!(item["available"], false);
+        // A recording the mirror lacks, malformed and nested shapes are one
+        // indistinguishable 404.
         for missing in [
-            format!("/v1/tracks/{other_recording}"),
             "/v1/tracks/00000000-0000-4000-8000-000000000000".to_string(),
             "/v1/tracks/not-an-mbid".to_string(),
             format!("/v1/tracks/{recording}/extra"),
@@ -32832,6 +33269,7 @@ pub(crate) mod tests {
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0]["mbid"], CAT_RELEASE);
         assert_eq!(releases[0]["artist"], "Fixture Artist");
+        assert_eq!(releases[0]["release_group_mbid"], CAT_GROUP);
         assert_eq!(
             releases[0]["art_url"],
             format!("/v1/releases/{CAT_RELEASE}/art")
@@ -32895,6 +33333,10 @@ pub(crate) mod tests {
         let cookie = magic_login(&h, "a@example.com");
         seed_catalogue(&h);
         seed_library(&h, "u1");
+        h.store
+            .track_own_audio
+            .borrow_mut()
+            .insert(("u1".into(), CAT_REC_A.into()));
         let resp = h.call_full(
             "GET",
             &format!("/v1/releases/{CAT_RELEASE}"),
@@ -32905,8 +33347,10 @@ pub(crate) mod tests {
         assert_eq!(resp.status, 200, "{}", resp.body);
         let detail: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
         assert_eq!(detail["release"]["mbid"], CAT_RELEASE);
+        assert_eq!(detail["release"]["release_group_mbid"], CAT_GROUP);
         assert_eq!(detail["tracks"].as_array().unwrap().len(), 1);
         assert_eq!(detail["tracks"][0]["mbid"], CAT_REC_A);
+        assert_eq!(detail["tracks"][0]["available"], true);
         // Unknown, malformed, empty, and nested shapes are one plain 404 —
         // no oracle distinguishes them.
         for path in [
@@ -32926,7 +33370,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn catalogue_collections_are_member_scoped() {
+    fn catalogue_collections_are_member_scoped_and_details_are_not() {
         const OTHER_RELEASE: &str = "bbbbbbbb-2222-3333-4444-555555555555";
         const OTHER_ARTIST: &str = "eeeeeeee-2222-3333-4444-555555555555";
         const OTHER_REC: &str = "22222222-3333-4444-5555-666666666666";
@@ -32952,13 +33396,16 @@ pub(crate) mod tests {
         h.store
             .catalogue_releases
             .borrow_mut()
-            .push(crate::catalogue::ReleaseDbRow {
-                mbid: OTHER_RELEASE.to_string(),
-                title: "Other Release".to_string(),
-                release_type: Some("Album".to_string()),
-                year: Some(1991),
-                artist_mbid: Some(OTHER_ARTIST.to_string()),
-                artist_name: Some("Other Artist".to_string()),
+            .push(crate::catalogue::ReleaseWithGroup {
+                row: crate::catalogue::ReleaseDbRow {
+                    mbid: OTHER_RELEASE.to_string(),
+                    title: "Other Release".to_string(),
+                    release_type: Some("Album".to_string()),
+                    year: Some(1991),
+                    artist_mbid: Some(OTHER_ARTIST.to_string()),
+                    artist_name: Some("Other Artist".to_string()),
+                },
+                release_group_mbid: None,
             });
         h.store
             .catalogue_tracks
@@ -33002,14 +33449,27 @@ pub(crate) mod tests {
                 resp.body
             );
         }
-        let forbidden = h.call_full(
+        h.store.catalogue_release_tracks.borrow_mut().insert(
+            OTHER_RELEASE.to_string(),
+            vec![crate::catalogue::ReleaseTrackDbRow {
+                recording_mbid: OTHER_REC.to_string(),
+                title: "Other Track".to_string(),
+                duration_ms: Some(180_000),
+                medium_no: Some(1),
+                track_no: Some(1),
+            }],
+        );
+        let unowned = h.call_full(
             "GET",
             &format!("/v1/releases/{OTHER_RELEASE}"),
             None,
             Some(cookie.clone()),
             Some(ORIGIN),
         );
-        assert_eq!(forbidden.status, 404, "{}", forbidden.body);
+        assert_eq!(unowned.status, 200, "{}", unowned.body);
+        let detail: serde_json::Value = serde_json::from_str(&unowned.body).unwrap();
+        assert_eq!(detail["tracks"][0]["mbid"], OTHER_REC);
+        assert_eq!(detail["tracks"][0]["available"], false);
         for path in ["/v1/artists", "/v1/releases", "/v1/tracks"] {
             let resp = h.call_full("GET", path, None, Some(cookie_b.clone()), Some(ORIGIN));
             assert_eq!(resp.status, 200, "{path}: {}", resp.body);
@@ -33025,7 +33485,9 @@ pub(crate) mod tests {
             Some(cookie_b),
             Some(ORIGIN),
         );
-        assert_eq!(stranger.status, 404, "{}", stranger.body);
+        assert_eq!(stranger.status, 200, "{}", stranger.body);
+        let detail: serde_json::Value = serde_json::from_str(&stranger.body).unwrap();
+        assert_eq!(detail["tracks"][0]["available"], false);
     }
 
     #[test]

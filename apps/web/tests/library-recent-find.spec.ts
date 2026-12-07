@@ -112,7 +112,7 @@ async function mockLibrary(page: Page, reply: LibraryReply = { items: ITEMS }) {
 }
 
 async function openLibrary(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expectRows(page, API_IDS);
 }
@@ -440,7 +440,7 @@ test('[RF-12] leaving via clear, refresh or navigation records the applied query
 
 	// Navigation preserves the bounded list; nothing is lost or duplicated.
 	await page.goto('/login');
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expectChips(page, ['gamma', 'beta']);
 	const fresh = await requireFind(page);

@@ -1,0 +1,100 @@
+name: deploy-test-site
+
+# Labeling a same-repository PR `preview:site` deploys its head to a disposable workers.dev
+# site, `ts-nntunev2-pr<n>`, and redeploys it on every push. There is no staging: this
+# is where a change runs before merge. Same-repository PRs only (the label needs write
+# access), and the `staging` Environment holds only these preview credentials, never
+# production ones. Teardown is test-site-sweep.yml and never runs PR code.
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-site-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and bundle the source
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview:site') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview:site')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: {version: 10.34.7}
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: '24', package-manager-cache: false}
+      - run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - run: python3 -I .github/scripts/worker_tools.py install
+      - env: {WRANGLER_SEND_METRICS: 'false'}
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/web install --frozen-lockfile
+          BUILD_SHA="$(git rev-parse HEAD)" pnpm --dir apps/web build
+          (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-api.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-api.log"
+          git diff --exit-code -- workers/api/Cargo.lock
+          mkdir "$RUNNER_TEMP/site-build" "$RUNNER_TEMP/site-artifact"
+          cp -a apps/web/.svelte-kit/cloudflare "$RUNNER_TEMP/site-artifact/assets"
+          cp .github/scripts/test_site_app.mjs "$RUNNER_TEMP/site-build/app.mjs"
+          ln -s "$GITHUB_WORKSPACE/apps/web/.svelte-kit" "$RUNNER_TEMP/site-build/web"
+          ln -s "$GITHUB_WORKSPACE/workers/api/build" "$RUNNER_TEMP/site-build/api"
+          cd "$RUNNER_TEMP/site-build"
+          "$GITHUB_WORKSPACE/ci/locked-wrangler/npx" wrangler deploy app.mjs --dry-run --name nntune-test-site-build \
+            --compatibility-date 2026-10-01 --compatibility-flags nodejs_als --outdir "$RUNNER_TEMP/site-artifact/bundle"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact', include-hidden-files: true, retention-days: 1}
+
+  deploy:
+    name: Deploy and smoke the test site
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: {name: staging, deployment: false}
+    env:
+      SITE_KEY: pr${{ github.event.pull_request.number }}
+      SOURCE: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Confirm the PR is still open and labeled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          state=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels \
+            --jq 'if .state == "OPEN" and any(.labels[]; .name == "preview:site") then "ok" else "stale" end')
+          if [ "$state" != "ok" ]; then
+            echo "PR #$PR_NUMBER is no longer open with preview:site; not deploying." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact'}
+      - *pnpm
+      - *node
+      - run: pnpm --dir apps/web install --frozen-lockfile --ignore-scripts
+      - env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TEST_SITE_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
+          TEST_SITE_KEY_SEED: ${{ secrets.TEST_SITE_KEY_SEED }}
+          TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+          WORKERS_DEV_SUBDOMAIN: ${{ vars.WORKERS_DEV_SUBDOMAIN }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/deploy_test_site.py "$SITE_KEY" "$SOURCE" "$WORKERS_DEV_SUBDOMAIN" \
+            "$RUNNER_TEMP/site-artifact" baseline | tee -a "$GITHUB_STEP_SUMMARY"

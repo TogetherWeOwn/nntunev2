@@ -23,6 +23,10 @@ const test = base.extend<{ hostPage: Page }, { hostOrigin: string }>({
 		});
 		try {
 			await server.listen();
+			// Transform the module graph before any test opens it; a cold on-demand compile in
+			// the first test's browser can outlast the readiness poll on a loaded host.
+			await server.environments.client.warmupRequest('/mount.ts');
+			await server.waitForRequestsIdle();
 			const address = server.httpServer?.address();
 			if (!address || typeof address === 'string') throw new Error('confirmation fixture has no TCP address');
 			await use(`http://127.0.0.1:${address.port}`);

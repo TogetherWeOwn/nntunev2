@@ -24,9 +24,8 @@
 //!   0001/0016). The app database and the mirror live on separate clusters
 //!   (ADR 0002 §1), so no single SQL statement can join them: the store
 //!   reads one app-side page ([`library_page_statement`], migration 0035)
-//!   plus three bounded mirror probes ([`library_recordings_statement`],
-//!   [`library_tracks_statement`], [`library_releases_statement`]) and joins
-//!   them in [`assemble_library_rows`]. A stored MBID that is malformed,
+//!   plus one batched mirror query ([`library_enrichment_statement`]) and
+//!   joins the results in [`assemble_library_rows`]. A stored MBID that is malformed,
 //!   uppercase, or absent from the mirror degrades that row's enrichment to
 //!   NULL — never the listing, never an error, and never a fill from tenant
 //!   file tags. The page statement carries no `text::uuid` cast at all (a
@@ -40,16 +39,18 @@
 //! - Authentication first: the dispatch owns session-or-bearer identity and
 //!   answers 401 before any store read. Owner ids never leave SQL: the
 //!   library page filters own OR NULL owner rows, the browse lists and the
-//!   release detail resolve only through the caller's ledger membership (ADR
-//!   0006 §6 — a non-member id returns 404 on detail reads and never appears
-//!   in a list), and no owner column is selected.
+//!   lists resolve only through the caller's ledger membership (ADR 0006 §6
+//!   — a non-member id never appears in a list), and no owner column is
+//!   selected. The release and track detail reads are the exception: they
+//!   serve any mirror id, with `available` false for what the caller cannot
+//!   play (owner decision superseding ADR 0006 §6's detail 404).
 //! - Lists are bounded first pages, not cursors: slice 1 has no query
 //!   transport (`handlers::Request` carries no query field), so every list
 //!   statement ends in `LIMIT $N` bound to [`CATALOGUE_MAX_PAGE_SIZE`]
 //!   (collections) or [`CATALOGUE_RELEASE_TRACKS_MAX`] (release detail,
 //!   mirroring the mirror worker's own recordings cap). The bound applies
-//!   to the response AFTER membership matching (exact-pair join, member
-//!   recordings filter), never to the membership input: the app-side
+//!   to the response AFTER membership matching (exact-pair join), never to
+//!   the membership input: the app-side
 //!   membership enumerations span the caller's whole ledger (one indexed
 //!   own-or-shared scan) so a first page never omits member rows that sort
 //!   inside it. Cursor paging needs the `Request` query-field churn and is
@@ -68,9 +69,9 @@
 //!   job row's FULL array (empty by design when unmatched), and
 //!   `release_mbid` mirrors the job row's release. Stream-id resolution
 //!   against these ids lands on a later play-path card.
-//! - Unknown releases read 404: the detail handler runs the release read
-//!   first (which doubles as the existence probe) and only then the tracks
-//!   read. A malformed `:mbid` never reaches SQL — the handler answers 404
+//! - Releases absent from the mirror read 404: the detail handler runs the
+//!   release read first (which doubles as the existence probe) and only then
+//!   the tracks read. A malformed `:mbid` never reaches SQL — the handler answers 404
 //!   after [`is_catalogue_mbid`] rejects it, so malformed and unknown ids
 //!   are indistinguishable (no oracle).
 
@@ -154,6 +155,15 @@ pub struct ReleaseDbRow {
     pub year: Option<i16>,
     pub artist_mbid: Option<String>,
     pub artist_name: Option<String>,
+}
+
+/// A [`ReleaseDbRow`] plus its release group, as the native `/v1/releases`
+/// reads return it. The group rides beside the row instead of inside it
+/// because Subsonic's memory budget charges `size_of::<ReleaseDbRow>()` per row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseWithGroup {
+    pub row: ReleaseDbRow,
+    pub release_group_mbid: Option<String>,
 }
 
 /// One `mb_track` occurrence (joined through to the artist) as the store
@@ -277,6 +287,7 @@ pub struct ReleaseResponse {
     pub year: Option<i16>,
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
+    pub release_group_mbid: Option<String>,
     pub art_url: Option<String>,
     /// `#rrggbb` of the release front cover, stored by the artwork cache.
     /// Filled after mapping; `None` when absent, unsuitable or not yet
@@ -301,6 +312,8 @@ pub struct TrackResponse {
     pub art_url: Option<String>,
     /// The release front cover colour, as on [`ReleaseResponse`].
     pub cover_dominant_color: Option<String>,
+    /// Whether the caller can play this recording.
+    pub available: bool,
 }
 
 /// Caller-visible library entry: the M1 row (`id`, `recording_mbids`,
@@ -348,7 +361,8 @@ pub fn artist_response(row: &ArtistDbRow) -> ArtistResponse {
 }
 
 /// Map one release row to its response.
-pub fn release_response(row: &ReleaseDbRow) -> ReleaseResponse {
+pub fn release_response(release: &ReleaseWithGroup) -> ReleaseResponse {
+    let row = &release.row;
     ReleaseResponse {
         mbid: row.mbid.clone(),
         title: row.title.clone(),
@@ -356,13 +370,14 @@ pub fn release_response(row: &ReleaseDbRow) -> ReleaseResponse {
         year: row.year,
         artist_mbid: row.artist_mbid.clone(),
         artist: row.artist_name.clone(),
+        release_group_mbid: release.release_group_mbid.clone(),
         art_url: release_art_path(&row.mbid),
         cover_dominant_color: None,
     }
 }
 
 /// Map one track occurrence row to its response.
-pub fn track_response(row: &TrackDbRow) -> TrackResponse {
+pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
     TrackResponse {
         mbid: row.recording_mbid.clone(),
         title: row.title.clone(),
@@ -375,6 +390,7 @@ pub fn track_response(row: &TrackDbRow) -> TrackResponse {
         medium_no: row.medium_no,
         art_url: release_art_path(&row.release_mbid),
         cover_dominant_color: None,
+        available,
     }
 }
 
@@ -409,12 +425,15 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
 /// Assemble one release detail from its release row plus its track rows
 /// (already in album order from [`release_tracks_statement`]). The release
 /// context (titles, artist, art path) fills every track: the tracks
-/// statement selects recording columns only.
+/// statement selects recording columns only. `available` holds the
+/// recordings the caller can play.
 pub fn assemble_release_detail(
-    release: &ReleaseDbRow,
+    release: &ReleaseWithGroup,
     tracks: &[ReleaseTrackDbRow],
+    available: &std::collections::HashSet<String>,
 ) -> ReleaseDetail {
     let detail = release_response(release);
+    let release = &release.row;
     ReleaseDetail {
         tracks: tracks
             .iter()
@@ -430,6 +449,7 @@ pub fn assemble_release_detail(
                 medium_no: track.medium_no,
                 art_url: detail.art_url.clone(),
                 cover_dominant_color: detail.cover_dominant_color.clone(),
+                available: available.contains(&track.recording_mbid),
             })
             .collect(),
         release: detail,
@@ -574,30 +594,28 @@ pub fn library_page_statement() -> &'static str {
     include_str!("library_page.sql").trim_end()
 }
 
-/// Mirror recording enrichment for one library page: titles and durations
-/// for the page's recording MBIDs. Mirror-database only (`mb_recording` is
-/// mirror-target, migrations 0001/0016): runs on the mirror connection.
-/// Parameters: the page's well-formed recording MBIDs ($1, `text[]` cast to
-/// `uuid[]` — the store pre-filters every element through
-/// [`is_catalogue_mbid`], so the cast cannot fail; the probe hits the
-/// primary-key index either way).
-pub fn library_recordings_statement() -> &'static str {
-    "SELECT mbid::text AS recording_mbid, title AS recording_title, duration_ms \
-     FROM mb_recording WHERE mbid = ANY($1::uuid[])"
-}
-
-/// Mirror occurrence enrichment for one library page: medium/track numbers
-/// for the page's (release, recording) pairs. Mirror-database only
-/// (`mb_track` is mirror-target, migration 0016). Parameters: the page's
-/// well-formed release MBIDs ($1) and recording MBIDs ($2), same cast and
-/// pre-filter as above. The two `ANY` probes are independent, so the result
-/// is a SUPERSET of the page's exact pairs (a recording that appears on
-/// two releases returns both rows); [`assemble_library_rows`] matches exact
-/// pairs only, so a track from another release never enriches this row.
-pub fn library_tracks_statement() -> &'static str {
-    "SELECT release_mbid::text AS release_mbid, recording_mbid::text AS recording_mbid, \
-     medium_no, track_no FROM mb_track \
-     WHERE release_mbid = ANY($1::uuid[]) AND recording_mbid = ANY($2::uuid[])"
+/// Batch the recording, occurrence and release probes in one mirror request.
+/// The caller binds validated release MBIDs ($1) and recording MBIDs ($2).
+/// Each arm returns independent hits so missing rows in one arm don't erase
+/// another arm's enrichment. Assembly still matches exact occurrence pairs.
+pub fn library_enrichment_statement() -> &'static str {
+    concat!(
+        "WITH releases AS (",
+        include_str!("library_release_enrichment.sql"),
+        ")\n",
+        "SELECT 'recording' AS kind, mbid::text AS recording_mbid,\n",
+        "       title AS recording_title, duration_ms, NULL::text AS release_mbid,\n",
+        "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
+        "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
+        "FROM mb_recording WHERE mbid = ANY($2::uuid[])\n",
+        "UNION ALL\n",
+        "SELECT 'track', recording_mbid::text, NULL, NULL, release_mbid::text,\n",
+        "       medium_no, track_no, NULL, NULL, NULL\n",
+        "FROM mb_track WHERE release_mbid = ANY($1::uuid[]) AND recording_mbid = ANY($2::uuid[])\n",
+        "UNION ALL\n",
+        "SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,\n",
+        "       release_title, artist_mbid, artist_name FROM releases",
+    )
 }
 
 /// Mirror release enrichment for one library page: titles with artists for
@@ -607,10 +625,7 @@ pub fn library_tracks_statement() -> &'static str {
 /// above). Both page branches carry release MBIDs, so an unmatched upload
 /// that names a release still enriches here.
 pub fn library_releases_statement() -> &'static str {
-    "SELECT r.mbid::text AS release_mbid, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
-     FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     WHERE r.mbid = ANY($1::uuid[])"
+    include_str!("library_release_enrichment.sql")
 }
 
 /// One app-side ledger row's release for the membership gate: the distinct
@@ -638,28 +653,6 @@ pub fn member_release_mbids(rows: &[MembershipReleaseRow]) -> Vec<String> {
     let mut mbids: Vec<String> = rows
         .iter()
         .filter_map(|row| enrichment_key(&row.release_mbid))
-        .collect();
-    mbids.sort();
-    mbids.dedup();
-    mbids
-}
-
-/// One app-side ledger row's recording for the per-release membership gate:
-/// a distinct recording MBID the caller owns on one release. Same no-cast
-/// discipline as [`MembershipReleaseRow`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MembershipReleaseRecordingRow {
-    pub recording_mbid: String,
-}
-
-/// Distinct well-formed recording MBIDs the caller owns on one release,
-/// sorted for a stable probe. Feeds the release detail's member-only track
-/// read (ADR 0006: a detail read that returns catalog ids resolves each one
-/// through the caller's memberships).
-pub fn member_recording_mbids(rows: &[MembershipReleaseRecordingRow]) -> Vec<String> {
-    let mut mbids: Vec<String> = rows
-        .iter()
-        .filter_map(|row| enrichment_key(&row.recording_mbid))
         .collect();
     mbids.sort();
     mbids.dedup();
@@ -753,29 +746,10 @@ pub fn catalogue_member_track_pairs_statement() -> &'static str {
      ORDER BY release_mbid ASC, recording_mbid ASC"
 }
 
-/// App-side distinct member recordings on one release for the release
-/// detail's track read: every own-or-shared recording on that release.
-/// Parameters: owner user id ($1), requested release MBID lowercased through
-/// [`enrichment_key`] ($2), same case-insensitive gate as
-/// [`catalogue_release_membership_statement`]. Uncapped like the other
-/// membership enumerations — a release's distinct recordings are bounded by
-/// the release itself — while the mirror read stays capped at
-/// [`CATALOGUE_RELEASE_TRACKS_MAX`].
-pub fn catalogue_member_release_recordings_statement() -> &'static str {
-    "SELECT DISTINCT u.recording_mbid AS recording_mbid \
-     FROM library l \
-     JOIN LATERAL (SELECT value AS recording_mbid \
-     FROM unnest(l.recording_mbids) AS u2(value)) AS u ON true \
-     WHERE (l.user_id = $1 OR l.user_id IS NULL) AND lower(l.release_mbid) = $2 \
-     AND coalesce(cardinality(l.recording_mbids), 0) > 0 \
-     ORDER BY recording_mbid ASC"
-}
-
-/// App-side membership probe for the release detail read. Parameters: owner
-/// user id ($1), requested release MBID lowercased through
-/// [`enrichment_key`] ($2). `lower()` keeps the check case-insensitive like
-/// the mirror's `::uuid` cast: one row means member, zero rows means the
-/// handler answers 404 before any mirror probe.
+/// App-side release membership probe. Parameters: owner user id ($1),
+/// requested release MBID lowercased through [`enrichment_key`] ($2).
+/// `lower()` keeps the check case-insensitive like the mirror's `::uuid`
+/// cast: one row means member.
 pub fn catalogue_release_membership_statement() -> &'static str {
     "SELECT 1 FROM library WHERE (user_id = $1 OR user_id IS NULL) AND lower(release_mbid) = $2 LIMIT 1"
 }
@@ -823,9 +797,21 @@ pub fn artists_list_statement() -> &'static str {
 /// ordered by MBID. Parameters: the caller's well-formed member release
 /// MBIDs ($1, same cast and pre-filter as above), row bound ($2,
 /// [`CATALOGUE_MAX_PAGE_SIZE`]).
+///
+/// Subsonic reads this one: its per-row byte charge stays exact, so the
+/// release group column lives only in [`releases_list_with_group_statement`].
 pub fn releases_list_statement() -> &'static str {
     "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
      r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
+}
+
+/// [`releases_list_statement`] plus each release's group, for `/v1/releases`.
+pub fn releases_list_with_group_statement() -> &'static str {
+    "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
+     r.artist_mbid::text AS artist_mbid, a.name AS artist_name, \
+     r.release_group_mbid::text AS release_group_mbid \
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
 }
@@ -864,26 +850,38 @@ pub fn tracks_list_statement() -> &'static str {
 /// the detail read's existence probe.
 pub fn release_read_statement() -> &'static str {
     "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     r.artist_mbid::text AS artist_mbid, a.name AS artist_name, \
+     r.release_group_mbid::text AS release_group_mbid \
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = $1::text::uuid"
 }
 
-/// One release's member recordings in true album order from `mb_track`
+/// One release's recordings in true album order from `mb_track`
 /// (migration 0016), not from `mb_recording`: the mirror keeps only one
 /// canonical release per recording there, and `mb_track` holds every
 /// appearance with its medium position — the mirror worker's
-/// `RELEASE_RECORDINGS_SQL` idiom. Parameters: release MBID ($1), the
-/// caller's well-formed member recording MBIDs on that release ($2, from
-/// [`member_recording_mbids` — a detail read that returns catalog ids
-/// resolves each one through the caller's memberships, ADR 0006), row
-/// bound ($3, [`CATALOGUE_RELEASE_TRACKS_MAX`]).
+/// `RELEASE_RECORDINGS_SQL` idiom. Parameters: release MBID ($1), row
+/// bound ($2, [`CATALOGUE_RELEASE_TRACKS_MAX`]).
 pub fn release_tracks_statement() -> &'static str {
     "SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, \
      t.medium_no, t.track_no \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     WHERE t.release_mbid = $1::text::uuid AND t.recording_mbid = ANY($2::uuid[]) \
-     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $3"
+     WHERE t.release_mbid = $1::text::uuid \
+     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2"
+}
+
+/// The first mirror occurrence of one recording, in [`tracks_list_statement`]'s
+/// columns, for a recording outside the caller's library. Parameters:
+/// recording MBID ($1, shape-checked by the handler).
+pub fn recording_occurrence_statement() -> &'static str {
+    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
+     rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
+     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     JOIN mb_release r ON r.mbid = t.release_mbid \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     WHERE t.recording_mbid = $1::text::uuid \
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1"
 }
 
 /// Largest `limit` a paged `GET /v1/tracks` request may ask for.
@@ -1243,13 +1241,16 @@ mod tests {
 
     #[test]
     fn release_detail_fills_track_context_from_release() {
-        let release = ReleaseDbRow {
-            mbid: GOOD_RELEASE.to_string(),
-            title: "Power, Corruption & Lies".to_string(),
-            release_type: Some("Album".to_string()),
-            year: Some(1983),
-            artist_mbid: Some("artist-mbid-here-0000-000000000000".to_string()),
-            artist_name: Some("New Order".to_string()),
+        let release = ReleaseWithGroup {
+            row: ReleaseDbRow {
+                mbid: GOOD_RELEASE.to_string(),
+                title: "Power, Corruption & Lies".to_string(),
+                release_type: Some("Album".to_string()),
+                year: Some(1983),
+                artist_mbid: Some("artist-mbid-here-0000-000000000000".to_string()),
+                artist_name: Some("New Order".to_string()),
+            },
+            release_group_mbid: Some(GOOD_MBID.to_string()),
         };
         let tracks = vec![ReleaseTrackDbRow {
             recording_mbid: GOOD_MBID.to_string(),
@@ -1258,8 +1259,13 @@ mod tests {
             medium_no: Some(1),
             track_no: Some(3),
         }];
-        let detail = assemble_release_detail(&release, &tracks);
+        let available = std::collections::HashSet::from([GOOD_MBID.to_string()]);
+        let detail = assemble_release_detail(&release, &tracks, &available);
         assert_eq!(detail.release.mbid, GOOD_RELEASE);
+        assert_eq!(
+            detail.release.release_group_mbid.as_deref(),
+            Some(GOOD_MBID)
+        );
         assert_eq!(
             detail.release.art_url.as_deref(),
             Some(format!("/v1/releases/{GOOD_RELEASE}/art").as_str())
@@ -1271,8 +1277,11 @@ mod tests {
         assert_eq!(track.release, "Power, Corruption & Lies");
         assert_eq!(track.artist.as_deref(), Some("New Order"));
         assert_eq!(track.art_url, detail.release.art_url);
+        assert!(track.available);
         // Empty track lists are a 200 with no tracks, never a 404.
-        assert!(assemble_release_detail(&release, &[]).tracks.is_empty());
+        assert!(assemble_release_detail(&release, &[], &available)
+            .tracks
+            .is_empty());
     }
 
     #[test]
@@ -1288,9 +1297,10 @@ mod tests {
             artist_mbid: None,
             artist_name: None,
         };
-        let track = track_response(&row);
+        let track = track_response(&row, false);
         assert_eq!(track.mbid, GOOD_MBID);
         assert_eq!((track.medium_no, track.track_no), (Some(2), Some(7)));
+        assert!(!track.available);
         assert_eq!(track.artist, None);
         assert_eq!(
             track.art_url.as_deref(),
@@ -1304,14 +1314,15 @@ mod tests {
         // database. Art URLs are built in Rust from our own origin.
         for statement in [
             library_page_statement(),
-            library_recordings_statement(),
-            library_tracks_statement(),
+            library_enrichment_statement(),
             library_releases_statement(),
             artists_list_statement(),
             releases_list_statement(),
+            releases_list_with_group_statement(),
             tracks_list_statement(),
             release_read_statement(),
             release_tracks_statement(),
+            recording_occurrence_statement(),
         ] {
             assert!(
                 !statement.contains("caa_url"),
@@ -1360,7 +1371,6 @@ mod tests {
         for statement in [
             catalogue_member_releases_statement(),
             catalogue_member_track_pairs_statement(),
-            catalogue_member_release_recordings_statement(),
             catalogue_release_membership_statement(),
         ] {
             assert!(
@@ -1373,14 +1383,9 @@ mod tests {
         // `is_catalogue_mbid`, so the cast cannot fail. Pin the cast shape
         // so a future edit cannot widen the probes to raw stored values.
         assert_eq!(
-            library_recordings_statement().matches("::uuid[]").count(),
-            1,
-            "recordings probe must cast exactly its MBID array"
-        );
-        assert_eq!(
-            library_tracks_statement().matches("::uuid[]").count(),
-            2,
-            "tracks probe must cast exactly its release and recording arrays"
+            library_enrichment_statement().matches("::uuid[]").count(),
+            4,
+            "enrichment must cast only its release and recording arrays"
         );
         assert_eq!(
             library_releases_statement().matches("::uuid[]").count(),
@@ -1404,8 +1409,8 @@ mod tests {
         );
         assert_eq!(
             release_tracks_statement().matches("::uuid").count(),
-            2,
-            "release tracks must cast exactly its release and member recording inputs"
+            1,
+            "release tracks must cast exactly its release input"
         );
     }
 
@@ -1436,19 +1441,11 @@ mod tests {
             !pairs.contains("LIMIT"),
             "member pairs must not cap the enumeration: {pairs}"
         );
-        let recordings = catalogue_member_release_recordings_statement();
-        assert!(recordings.contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
-        assert!(recordings.contains("lower(l.release_mbid) = $2"));
-        assert!(recordings.contains("unnest(l.recording_mbids)"));
-        assert!(
-            !recordings.contains("LIMIT"),
-            "member release recordings must not cap the enumeration: {recordings}"
-        );
         let membership = catalogue_release_membership_statement();
         assert!(membership.contains("(user_id = $1 OR user_id IS NULL) AND"));
         assert!(membership.contains("lower(release_mbid) = $2"));
         assert!(membership.ends_with("LIMIT 1"));
-        for statement in [releases, pairs, recordings] {
+        for statement in [releases, pairs] {
             assert!(
                 !statement.contains("mb_"),
                 "app-side membership must not name mirror tables: {statement}"
@@ -1505,23 +1502,6 @@ mod tests {
             member_pair_columns(&[]),
             (Vec::<String>::new(), Vec::<String>::new()),
             "no pairs bind two empty arrays (zero mirror rows)"
-        );
-        // Release-detail recordings normalize the same way: uppercase
-        // meets lowercase, poison never leaves.
-        let release_rows = vec![
-            MembershipReleaseRecordingRow {
-                recording_mbid: GOOD_MBID.to_string(),
-            },
-            MembershipReleaseRecordingRow {
-                recording_mbid: GOOD_MBID_UPPER.to_string(),
-            },
-            MembershipReleaseRecordingRow {
-                recording_mbid: "not-a-uuid".to_string(),
-            },
-        ];
-        assert_eq!(
-            member_recording_mbids(&release_rows),
-            vec![GOOD_MBID.to_string()]
         );
         let member = TrackDbRow {
             release_mbid: GOOD_RELEASE.to_ascii_uppercase(),

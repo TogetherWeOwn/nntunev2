@@ -90,11 +90,11 @@ test('catalogue collections expose member-scoped array contracts for a fresh acc
     expect(Array.isArray(rows), 'catalogue collection must be an array').toBe(true);
     if (!sharedPublished) expect(Array.isArray(rows) && rows.length === 0, 'fresh catalogue must be empty').toBe(true);
   }
-  // A valid but unowned MBID is not an empty successful release detail.
+  // A valid MBID the mirror lacks is not an empty successful release detail.
   const url = `${baseURL}/v1/releases/11111111-1111-4111-8111-111111111111`;
   const response = await apiGet(page.request, url, accessHeaders(), 'catalogue');
   await readApiBody(response, url, 'catalogue');
-  expect(response.status(), 'unowned release detail must be hidden').toBe(404);
+  expect(response.status(), 'release detail unknown to the mirror must be 404').toBe(404);
 });
 
 test('Library renders the real API state for a fresh account', async ({ page }) => {
@@ -108,7 +108,7 @@ test('Library renders the real API state for a fresh account', async ({ page }) 
         response.url() === `${baseURL}${API.library}` && response.request().method() === 'GET',
       { timeout: 30_000 },
     ),
-    page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 }),
+    page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 }),
   ]);
   const rows = catalogueLibraryRows(await readCatalogueJson(response), sharedPublished);
   expect(isDeepStrictEqual(rows, expected), 'browser Library must receive the same account rows as the versioned API').toBe(true);

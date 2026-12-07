@@ -226,7 +226,7 @@ test('invited playback keeps the arranged queue and seek position across Library
 
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(origin + '/home');
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	await expect(queue).toHaveCount(0);
 	await assertPlayback(start, '0:01');
 	await player.getByRole('button', { name: 'Forward 10 seconds', exact: true }).click();

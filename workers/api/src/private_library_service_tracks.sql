@@ -1,6 +1,6 @@
   AND t.mbid IS NOT NULL AND t.duration_ms > 0
   AND t.medium_no BETWEEN 1 AND 32767 AND t.track_no BETWEEN 1 AND 32767
-  AND ($10::text IS NULL OR t.mbid = $10::text::uuid)
+  AND ($10::text[] IS NULL OR t.mbid = ANY($10::text[]::uuid[]))
   AND ($11::text IS NULL OR (t.release_id, t.medium_no, t.track_no) > ($11::text::uuid, $12, $13))
   AND (w.environment_id, w.library_id, w.root_version_id) =
       ($18::text::uuid, $19::text::uuid, $17::text::uuid)
