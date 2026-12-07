@@ -773,6 +773,19 @@ fn members_see_four_plain_progress_stages() {
 
 const SEED_KEY: &str = "seed-feed-key-0123456789abcdef0123456789";
 
+fn seed_get(h: &Harness, key: Option<&str>) -> Response {
+    let req = Request {
+        method: "GET".into(),
+        path: "/v1/internal/track-requests".into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: Vec::new(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
 fn seed_call(h: &Harness, key: Option<&str>, payload: serde_json::Value) -> Response {
     let req = Request {
         method: "POST".into(),
@@ -842,4 +855,24 @@ fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
         assert_ne!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 429);
     }
     assert_eq!(seed_call(&h, Some(SEED_KEY), song).status, 429);
+}
+
+#[test]
+fn seed_status_lists_the_owner_requests_for_the_key_only() {
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!({"kind": "release", "mbid": RELEASE})).status, 201);
+
+    for key in [None, Some("wrong")] {
+        assert_eq!(seed_get(&h, key).status, 404, "{key:?}");
+    }
+    let listed = seed_get(&h, Some(SEED_KEY));
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    let requests = body(&listed)["requests"].clone();
+    assert_eq!(requests.as_array().map(Vec::len), Some(1));
+    assert_eq!(requests[0]["mbid"], RELEASE);
+    assert!(requests[0].get("revision").is_none());
+    assert_eq!(requests[0]["progress"], "queued");
 }
