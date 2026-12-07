@@ -21,6 +21,7 @@ function queuedTrack(track: CatalogueTrack): Track {
 	const art = artPath(track.art_url);
 	return {
 		id: track.mbid, title: track.title, artist: track.artist ?? '', streamUrl: '',
-		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {})
+		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {}),
+		...(track.duration_ms ? { durationMs: track.duration_ms } : {})
 	};
 }

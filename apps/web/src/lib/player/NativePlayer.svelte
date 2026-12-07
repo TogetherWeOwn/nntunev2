@@ -8,6 +8,7 @@
 	import PlayerSeek from './PlayerSeek.svelte';
 	import PlayerTransport from './PlayerTransport.svelte';
 	import type { PlaybackStatus } from './mediaController.js';
+	import { shellQueue } from '../shell/queue-panel.svelte.js';
 
 	let {
 		decoder, favoriteAction, sticky = false, expanded = false, openNowPlaying, volumeControls
@@ -20,20 +21,17 @@
 		expanded?: boolean;
 	} = $props();
 	const player = getAppPlayer();
-	const { queue, media, playQueued } = player;
+	const { media } = player;
 	const { absoluteSeek: seekState, seek, seekFeedback, restart: restartCurrentTrack, jump: jumpRelative } = media;
 	const { track: currentTrack, streamUrl } = $derived(player.selection);
 	const playbackStatus = $derived(player.transportStatus);
 	const progress = $derived($seekState.duration ? Math.min(1, $seekState.position / $seekState.duration) : 0);
 	const { restartCanSeek, restartStatus, restartStatusVersion, jumpStatus, jumpStatusVersion } = $derived($seekFeedback);
-	let drawer = $state<HTMLDialogElement>();
-	let queueOpen = $state(false);
-	let queueTrigger = $state<HTMLButtonElement>();
 	let volumeOpen = $state(false);
 	let volumeFocused = $state(false);
 	let volumeTrigger = $state<HTMLButtonElement>();
-	const drawerId = $props.id();
-	const volumeId = drawerId + '-volume';
+	const playerId = $props.id();
+	const volumeId = playerId + '-volume';
 
 	function closeVolume(event: KeyboardEvent): void {
 		if (event.key !== 'Escape' || !(volumeOpen || volumeFocused) || !volumeTrigger?.getClientRects().length) return;
@@ -42,24 +40,8 @@
 		volumeTrigger?.focus();
 	}
 
-	function closeQueue(): void {
-		queueOpen = false;
-		if (queueTrigger?.getClientRects().length) queueTrigger.focus();
-	}
-
-	function dismissQueueBackdrop(event: MouseEvent & { currentTarget: HTMLDialogElement }): void {
-		const dialog = event.currentTarget;
-		if ('closedBy' in HTMLDialogElement.prototype || event.target !== dialog) return;
-		const { left, right, top, bottom } = dialog.getBoundingClientRect();
-		if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dialog.close();
-	}
-
 	$effect(() => {
-		if (!sticky) {
-			drawer?.close();
-			queueOpen = false;
-			volumeOpen = false;
-		}
+		if (!sticky) volumeOpen = false;
 	});
 
 	const statusText: Record<PlaybackStatus, string> = {
@@ -128,11 +110,14 @@
 				</div>
 			</div>
 			{#if sticky}
-				<button class="nt-player-icon" type="button" aria-label="Queue" title="Queue" aria-haspopup="dialog"
-					bind:this={queueTrigger} aria-expanded={queueOpen} aria-controls={drawerId}
-					onclick={() => { drawer?.showModal(); queueOpen = drawer?.open ?? false; }}>
-					<Icon name="list-music" size={18} />
-				</button>
+				{#if shellQueue.wide}
+					<button class="nt-player-icon" class:active={shellQueue.open} type="button" id="nt-player-queue"
+						aria-label="Queue" title="Queue" aria-pressed={shellQueue.open} onclick={() => { shellQueue.open = !shellQueue.open; }}>
+						<Icon name="list-music" size={18} />
+					</button>
+				{:else}
+					<a class="nt-player-icon" href="/queue" id="nt-player-queue" aria-label="Queue" title="Queue"><Icon name="list-music" size={18} /></a>
+				{/if}
 				<a class="nt-player-icon nt-player-expand" id="nt-player-expand" href="/now-playing"
 					aria-label="Expand to Now Playing" title="Expand to Now Playing" onclick={openNowPlaying}>
 					<Icon name="maximize" size={18} />
@@ -159,30 +144,6 @@
 	{@render statusLines()}
 	{@render jumpExtension()}
 </section>
-
-{#if sticky}
-	<!-- svelte-ignore a11y_click_events_have_key_events (the dialog closes via Escape and the Close button) -->
-	<dialog id={drawerId} class="nt-queue-drawer" aria-label="Playback queue" bind:this={drawer}
-		closedby="any" onclick={dismissQueueBackdrop} onclose={closeQueue}>
-		<header>
-			<h2>Queue</h2>
-			<form method="dialog">
-				<button class="nt-player-icon" aria-label="Close queue" title="Close queue"><Icon name="x" size={18} /></button>
-			</form>
-		</header>
-		<ol hidden={!queueOpen}>
-			{#each queueOpen ? $queue.tracks : [] as track, index (track.id)}
-				<li>
-					<button class="nt-button nt-button--ghost" type="button" aria-current={index === $queue.currentIndex ? 'true' : undefined}
-						onclick={() => playQueued(track.id)}>
-						<strong>{displayTitle(track)}</strong>
-						{#if displayArtist(track)}<small>{displayArtist(track)}</small>{/if}
-					</button>
-				</li>
-			{/each}
-		</ol>
-	</dialog>
-{/if}
 
 {#snippet statusLines()}
 	<div class="nt-player-status">
@@ -293,26 +254,8 @@
 	.sticky .nt-player-actions { justify-self: end; gap: .24rem; }
 	.nt-volume-trigger { display: none; }
 
-	.nt-queue-drawer {
-		position: fixed;
-		inset: var(--nt-topbar-h) 0 calc(var(--nt-player-h) + var(--nt-tabbar-h)) auto;
-		margin: 0;
-		inline-size: min(var(--nt-panel-w), calc(100% - 1rem));
-		max-block-size: none;
-		padding: .9rem;
-		overflow: auto;
-		overscroll-behavior: contain;
-		background: var(--nt-surface-pane);
-		color: var(--nt-fg);
-		border: 1px solid var(--nt-border);
-		box-shadow: var(--nt-shadow-overlay);
-	}
-	.nt-queue-drawer::backdrop { background: var(--nt-scrim); }
-	.nt-queue-drawer header { display: flex; align-items: center; justify-content: space-between; }
-	.nt-queue-drawer ol { padding: 0; list-style: none; }
-	.nt-queue-drawer li button { display: grid; inline-size: 100%; text-align: start; overflow-wrap: anywhere; }
-	.nt-queue-drawer li button:hover { background: var(--nt-surface-hover); }
-	.nt-queue-drawer li button[aria-current] { color: var(--nt-accent); background: var(--nt-accent-tint); }
+	.nt-player-icon.active { position: relative; color: var(--nt-accent); }
+	.nt-player-icon.active::after { content: ''; position: absolute; inset: auto calc(50% - 2px) 3px; inline-size: 4px; block-size: 4px; border-radius: 50%; background: currentColor; }
 
 	@media (max-width: 799px) {
 		.nt-player-row.sticky {

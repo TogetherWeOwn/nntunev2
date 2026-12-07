@@ -108,7 +108,8 @@ for (const view of ['Tracks', 'Albums', 'outside the panel'] as const) {
 		await keyboardOpen(page);
 		await home.click();
 		await expect(page).toHaveURL(/\/home$/);
-		await expect(panel(page)).toHaveCount(0);
+		// The open queue follows the member: the shell panel replaces Library's own.
+		await expect(panel(page).getByRole('heading', { name: 'Queue', exact: true })).toBeVisible();
 		await expect(next(page)).toHaveCount(0);
 	});
 }

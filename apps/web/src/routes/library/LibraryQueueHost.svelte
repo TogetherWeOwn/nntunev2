@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick, type Snippet } from 'svelte';
+	import { shellQueue } from '#lib/shell/queue-panel.svelte.js';
 	import { readRightPanel, setRightPanel } from '#lib/shell/right-panel.js';
 	import Icon from '#lib/design/Icon.svelte';
 
@@ -44,6 +45,7 @@
 		if (projection.parentElement !== inline) inline.append(projection);
 		expanded = false;
 		releaseSlot();
+		shellQueue.open = false;
 		if (restoreToggle) (overviewToggle ?? toggle).focus();
 		else if (focusInPanel || active === toggle) {
 			if (target instanceof HTMLElement && projection.contains(target)) target.focus();
@@ -59,13 +61,27 @@
 		if (!available && expanded) {
 			expanded = false;
 			releaseSlot();
+			shellQueue.open = false;
 		}
+	});
+
+	// The player bar's Queue button drives the same panel through the shell state.
+	let wasOpen = false;
+	$effect(() => {
+		const want = shellQueue.open;
+		const ready = wide && available;
+		void tick().then(() => {
+			if (want && ready && !expanded) void togglePanel(false);
+			else if (!want && wasOpen && expanded) close(false);
+			wasOpen = want;
+		});
 	});
 
 	export async function togglePanel(moveFocus = true): Promise<void> {
 		if (expanded) return close(true);
 		if (!available || readRightPanel()) return;
 		if (!wide) return projection.focus();
+		if (moveFocus) shellQueue.open = true;
 		expanded = true;
 		setRightPanel(queuePanel);
 		await tick();
@@ -82,6 +98,7 @@
 	}
 
 	onMount(() => {
+		shellQueue.hosted = true;
 		const sizing = new ResizeObserver(() => {
 			wide = fit.offsetWidth > 0;
 			if (!wide && (expanded || document.activeElement === toggle)) close(false);
@@ -90,6 +107,7 @@
 		return () => {
 			sizing.disconnect();
 			releaseSlot();
+			shellQueue.hosted = false;
 		};
 	});
 </script>

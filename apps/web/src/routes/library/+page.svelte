@@ -696,6 +696,7 @@
 			artist: displayArtist(item) ?? '',
 			...(album ? { album } : {}),
 			...(artworkUrl ? { artworkUrl } : {}),
+			...(typeof item.duration_ms === 'number' && item.duration_ms > 0 ? { durationMs: item.duration_ms } : {}),
 			streamUrl: ''
 		};
 	}
