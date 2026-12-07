@@ -39,6 +39,11 @@ test('Worker and custom-domain inventories accept explicit null errors only on s
     result_info: { page: 1, total_count: 1 },
   }));
   assert.deepEqual(await listing(domainApi, domains), [{ hostname: 'other.example.test' }]);
+  const versions = `/accounts/${id('a')}/workers/scripts/nntune-api/versions?deployable=true`;
+  const versionApi = cloudflare('fixture-only', async () => Response.json({
+    success: true, errors: null, result: { items: [] },
+  }));
+  assert.deepEqual((await versionApi(versions)).result, { items: [] });
   for (const [endpoint, method, envelope] of [
     [path, 'GET', { success: false, errors: null }],
     [path, 'GET', { success: true }],
@@ -46,6 +51,7 @@ test('Worker and custom-domain inventories accept explicit null errors only on s
     [path, 'POST', { success: true, errors: null }],
     [path + '/' + id('b'), 'GET', { success: true, errors: null }],
     [path.replace('/workers/workers', '/workers/scripts/nntune-web/deployments'), 'GET', { success: true, errors: null }],
+    [versions.replace('/versions?deployable=true', '/versions/' + id('b')), 'GET', { success: true, errors: null }],
     [domains, 'POST', { success: true, errors: null }],
     [domains + '/' + id('b'), 'GET', { success: true, errors: null }],
     [domains, 'GET', { success: false, errors: null }],
