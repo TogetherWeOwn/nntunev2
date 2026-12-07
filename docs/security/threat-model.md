@@ -217,7 +217,7 @@ flow never waits on CISO — ONLY these paths do. The verdict checks, at the
 exact implementation PR head:
 
 1. Threat-model §3–§6 mitigations present for every touched path.
-2. `gitleaks` + `ci-ok` + `pr-lint` green on that head; full-history scan clean.
+2. `gitleaks` + `Check` green on that head; full-history scan clean.
 3. No secret, token, KEK, DEK, or credential in code, tests, fixtures, logs, or
    error bodies (fixtures use synthetic creds from the NNTP test-server fixture corpus).
 4. Authz on every new endpoint (owner-or-permitted check; no existence oracles).

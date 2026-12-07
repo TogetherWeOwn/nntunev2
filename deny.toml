@@ -2,8 +2,8 @@
 #
 # Reviewed dependency/security gate: `cargo deny check` must pass for every
 # committed lockfile (repo root workspace, workers/api, workers/ingest,
-# workers/mb, workers/repair) and is a required CI job wired fail-closed
-# into `ci-ok`.
+# workers/mb, workers/repair) and is the `cargo-deny` CI job, a
+# need of the required `Check`.
 # Findings are resolved by updating or replacing the dependency, never by
 # weakening this policy to get green.
 #

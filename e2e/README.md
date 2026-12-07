@@ -168,7 +168,7 @@ against the matrix expectations. Vector ids (`botgrant-NNN`, `boturl-NNN`,
 
 Push the PR branch and open a draft PR while work is incomplete. The
 `e2e-lint` job in [CI](../.github/workflows/ci.yml) runs harness typechecking,
-offline self-tests and spec discovery as part of `ci-ok`; these are not a
+offline self-tests and spec discovery; these are not a
 local CI-mirror checklist.
 
 Local tests are limited to focused reproduction of one failing test from

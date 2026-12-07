@@ -853,7 +853,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 
 ## Binding parity check
 
-CI job `binding-parity` (part of `ci-ok`) discovers Wrangler TOML, JSON and
+The `migrations-gate` CI job (binding-parity steps) discovers Wrangler TOML, JSON and
 JSONC configs recursively under `workers/` and `apps/`, then diffs mapped TOML
 configs against this inventory for staging and prod. JSON/JSONC configs are
 reported when unmapped and fail closed if mapped until parser support is added.
