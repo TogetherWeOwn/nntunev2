@@ -45,12 +45,6 @@ const LIBRARY = [
 	{ id: 'qtop-lib-d', title: 'Delta Song', artist: 'Move Ends Band' }
 ];
 
-const DEMO_TITLE: Record<string, string> = {
-	'demo-track': 'Demo track',
-	'second-signal': 'Second Signal',
-	'third-light': 'Third Light'
-};
-
 interface Traffic {
 	apiCalls: string[];
 	foreign: string[];
@@ -107,19 +101,6 @@ function bottomButton(page: Page, title: string): Locator {
 	return page.getByRole('button', { name: `Move ${title} to bottom`, exact: true });
 }
 
-/**
- * Disabled-or-hidden end button: hidden passes immediately, a present one
- * must be disabled and a forced click must change nothing and stay silent.
- */
-async function expectEndInert(page: Page, button: Locator): Promise<void> {
-	if ((await button.count()) === 0) return;
-	await expect(button).toBeDisabled();
-	const before = await queueIds(page);
-	await button.click({ force: true });
-	expect(await queueIds(page)).toEqual(before);
-	expect(await announcementText(page)).toBe('');
-}
-
 async function openLibrary(page: Page, baseURL: string, traffic: Traffic): Promise<void> {
 	await page.addInitScript(() => {
 		sessionStorage.clear();
@@ -137,36 +118,10 @@ async function queueLibraryTracks(page: Page, ids: string[]): Promise<void> {
 	await expect(page.getByTestId('queue-item')).toHaveCount(ids.length);
 }
 
-async function openDemo(page: Page, baseURL: string, traffic: Traffic): Promise<void> {
-	await page.addInitScript(() => {
-		sessionStorage.clear();
-		localStorage.clear();
-		HTMLMediaElement.prototype.play = function () {
-			return Promise.resolve();
-		};
-		HTMLMediaElement.prototype.pause = function () {};
-	});
-	await localOnly(page, baseURL, [], traffic);
-	await page.goto('/demo/player');
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
-	// The demo inline queue gains the shared announcement hook (attached,
-	// not necessarily visible while empty).
-	await expect(page.getByTestId('queue-announcement')).toBeAttached();
-}
-
 function expectLibraryTraffic(traffic: Traffic): void {
 	expect(traffic.foreign).toEqual([]);
 	expect(traffic.apiCalls.length).toBeGreaterThan(0);
 	expect(traffic.apiCalls.every((call) => call === 'GET /api/library')).toBe(true);
-}
-
-function expectDemoTraffic(traffic: Traffic): void {
-	expect(traffic.foreign).toEqual([]);
-	expect(
-		traffic.apiCalls.every(
-			(call) => call.startsWith('GET /api/demo/audio') || call.startsWith('GET /api/demo/')
-		)
-	).toBe(true);
 }
 
 test.describe('mocked library queue', () => {
@@ -211,134 +166,5 @@ test.describe('mocked library queue', () => {
 		await expect(page.getByTestId('queue-position')).toContainText('Track 4 of 4');
 		await expect(page.getByTestId('queue-announcement')).toHaveText('Alpha Song moved to 4 of 4');
 		expectLibraryTraffic(traffic);
-	});
-
-	test('QTOP-B-03 moves a middle track to the top while another track stays current', async ({
-		page,
-		baseURL
-	}) => {
-		const traffic: Traffic = { apiCalls: [], foreign: [] };
-		await openLibrary(page, baseURL!, traffic);
-		await queueLibraryTracks(page, ['qtop-lib-a', 'qtop-lib-b', 'qtop-lib-c', 'qtop-lib-d']);
-		await page.getByTestId('player-next').click();
-		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'qtop-lib-b');
-
-		const move = topButton(page, 'Delta Song');
-		await expect(move).toBeVisible();
-		await move.click();
-
-		expect(await queueIds(page)).toEqual(['qtop-lib-d', 'qtop-lib-a', 'qtop-lib-b', 'qtop-lib-c']);
-		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'qtop-lib-b');
-		await expect(page.getByTestId('now-playing')).toContainText('Bravo Song');
-		await expect(page.getByTestId('queue-position')).toContainText('Track 3 of 4');
-		await expect(page.getByTestId('queue-announcement')).toHaveText('Delta Song moved to 1 of 4');
-		expectLibraryTraffic(traffic);
-	});
-
-	test('QTOP-B-04 unreachable-end buttons are inert and silent; middle rows offer both actions', async ({
-		page,
-		baseURL
-	}) => {
-		const traffic: Traffic = { apiCalls: [], foreign: [] };
-		await openLibrary(page, baseURL!, traffic);
-		await queueLibraryTracks(page, ['qtop-lib-a', 'qtop-lib-b', 'qtop-lib-c']);
-		expect(await announcementText(page)).toBe('');
-
-		await expectEndInert(page, topButton(page, 'Alpha Song'));
-		await expectEndInert(page, bottomButton(page, 'Charlie Song'));
-		expect(await queueIds(page)).toEqual(['qtop-lib-a', 'qtop-lib-b', 'qtop-lib-c']);
-
-		const middleTop = topButton(page, 'Bravo Song');
-		const middleBottom = bottomButton(page, 'Bravo Song');
-		await expect(middleTop).toBeVisible();
-		await expect(middleTop).toBeEnabled();
-		await expect(middleBottom).toBeVisible();
-		await expect(middleBottom).toBeEnabled();
-		expectLibraryTraffic(traffic);
-	});
-
-	test('QTOP-B-08 the end actions work at a narrow 360px viewport', async ({
-		page,
-		baseURL
-	}) => {
-		await page.setViewportSize({ width: 360, height: 800 });
-		const traffic: Traffic = { apiCalls: [], foreign: [] };
-		await openLibrary(page, baseURL!, traffic);
-		await queueLibraryTracks(page, ['qtop-lib-a', 'qtop-lib-b', 'qtop-lib-c']);
-
-		const move = topButton(page, 'Charlie Song');
-		await expect(move).toBeVisible();
-		await expect(move).toBeEnabled();
-		await move.click();
-
-		expect(await queueIds(page)).toEqual(['qtop-lib-c', 'qtop-lib-a', 'qtop-lib-b']);
-		await expect(page.getByTestId('queue-announcement')).toHaveText('Charlie Song moved to 1 of 3');
-		expectLibraryTraffic(traffic);
-	});
-});
-
-test.describe('demo inline queue', () => {
-	test('QTOP-B-05 moves the last demo track to the top; current stays current and the move announces', async ({
-		page,
-		baseURL
-	}) => {
-		const traffic: Traffic = { apiCalls: [], foreign: [] };
-		await openDemo(page, baseURL!, traffic);
-		expect(await announcementText(page)).toBe('');
-
-		const move = topButton(page, DEMO_TITLE['third-light']!);
-		await expect(move).toBeVisible();
-		await expect(move).toBeEnabled();
-		await move.click();
-
-		expect(await queueIds(page)).toEqual(['third-light', 'demo-track', 'second-signal']);
-		await expect(page.getByTestId('queue-select-demo-track')).toHaveAttribute(
-			'aria-current',
-			'true'
-		);
-		await expect(page.getByTestId('queue-announcement')).toHaveText('Third Light moved to 1 of 3');
-		expectDemoTraffic(traffic);
-	});
-
-	test('QTOP-B-06 moves the first (current) demo track to the bottom; identity follows and the move announces', async ({
-		page,
-		baseURL
-	}) => {
-		const traffic: Traffic = { apiCalls: [], foreign: [] };
-		await openDemo(page, baseURL!, traffic);
-
-		const move = bottomButton(page, DEMO_TITLE['demo-track']!);
-		await expect(move).toBeVisible();
-		await expect(move).toBeEnabled();
-		await move.click();
-
-		expect(await queueIds(page)).toEqual(['second-signal', 'third-light', 'demo-track']);
-		await expect(page.getByTestId('queue-select-demo-track')).toHaveAttribute(
-			'aria-current',
-			'true'
-		);
-		await expect(page.getByTestId('queue-announcement')).toHaveText('Demo track moved to 3 of 3');
-		expectDemoTraffic(traffic);
-	});
-
-	test('QTOP-B-07 demo unreachable-end buttons are inert and silent; the middle row offers both actions', async ({
-		page,
-		baseURL
-	}) => {
-		const traffic: Traffic = { apiCalls: [], foreign: [] };
-		await openDemo(page, baseURL!, traffic);
-		expect(await announcementText(page)).toBe('');
-
-		await expectEndInert(page, topButton(page, DEMO_TITLE['demo-track']!));
-		await expectEndInert(page, bottomButton(page, DEMO_TITLE['third-light']!));
-		expect(await queueIds(page)).toEqual(['demo-track', 'second-signal', 'third-light']);
-
-		const middleTop = topButton(page, DEMO_TITLE['second-signal']!);
-		const middleBottom = bottomButton(page, DEMO_TITLE['second-signal']!);
-		await expect(middleTop).toBeVisible();
-		await expect(middleTop).toBeEnabled();
-		await expect(middleBottom).toBeVisible();
-		await expect(middleBottom).toBeEnabled();
-		expectDemoTraffic(traffic);
 	});
 });

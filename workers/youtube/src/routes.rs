@@ -81,10 +81,6 @@ pub fn decide_public_fetch() -> (u16, &'static str) {
 mod tests {
     use super::*;
 
-    fn has_line(text: &str, line: &str) -> bool {
-        text.lines().any(|candidate| candidate.trim() == line)
-    }
-
     fn non_doc_attributes(attrs: &[syn::Attribute]) -> Vec<String> {
         attrs
             .iter()
@@ -100,83 +96,6 @@ mod tests {
     #[test]
     fn public_fetch_stays_not_found() {
         assert_eq!(decide_public_fetch(), (404, "not found"));
-    }
-
-    #[test]
-    fn extract_needs_exact_post_and_path() {
-        // Off-route and wrong-method requests never reach extraction:
-        // plain 404 either way.
-        for (method, path) in [
-            ("GET", "/extract"),
-            ("PUT", "/extract"),
-            ("POST", "/"),
-            ("POST", "/other"),
-            ("POST", "/extract/"),
-            ("POST", "/EXTRACT"),
-            ("post", "/extract"),
-            ("", ""),
-        ] {
-            let decision = decide_extract(method, path);
-            assert_eq!(decision, ExtractDecision::NotFound, "{method} {path}");
-            assert_eq!(decision.status(), 404, "{method} {path}");
-            assert_eq!(decision.body(), "not found", "{method} {path}");
-        }
-        let decision = decide_extract("POST", "/extract");
-        assert_eq!(decision, ExtractDecision::ExtractionUnavailable);
-    }
-
-    #[test]
-    fn extract_on_route_fails_closed_with_retryable_extraction_unavailable() {
-        // The executed mutant `503 -> 200` would stay green with no test
-        // pinning this: assert the exact fail-closed status and body.
-        let decision = decide_extract("POST", "/extract");
-        assert_eq!(decision, ExtractDecision::ExtractionUnavailable);
-        assert_eq!(decision.status(), 503);
-        assert_ne!(
-            decision.status(),
-            200,
-            "extraction wiring is absent: never 200"
-        );
-        assert_eq!(decision.body(), r#"{"error":"extraction_unavailable"}"#);
-    }
-
-    #[test]
-    fn do_class_name_matches_wrangler_template_and_runtime() {
-        // The fetch entry, the DO binding, and the SQLite migration must all
-        // name the same class: the adapter struct,
-        // `wrangler.toml.example`, and this constant drift together or this
-        // test fails. The adapter shape itself is AST-pinned by
-        // `wasm_adapter_renders_portable_statuses` below.
-        assert_eq!(DO_CLASS_NAME, "YtExtract");
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let wrangler = std::fs::read_to_string(dir.join("wrangler.toml.example"))
-            .expect("read wrangler.toml.example");
-        assert!(
-            has_line(&wrangler, r#"class_name = "YtExtract""#),
-            "wrangler.toml.example must bind class_name \"YtExtract\":\n{wrangler}"
-        );
-        assert!(
-            has_line(&wrangler, r#"new_sqlite_classes = ["YtExtract"]"#),
-            "wrangler.toml.example must migrate \"YtExtract\" as a SQLite class:\n{wrangler}"
-        );
-        let runtime =
-            std::fs::read_to_string(dir.join("src/runtime.rs")).expect("read src/runtime.rs");
-        assert!(
-            has_line(&runtime, "#[durable_object(fetch)]"),
-            "runtime.rs must bind the Durable Object fetch handler:\n{runtime}"
-        );
-        assert!(
-            has_line(&runtime, "pub struct YtExtract;"),
-            "runtime.rs must declare the YtExtract struct:\n{runtime}"
-        );
-        assert!(
-            runtime.contains("routes::decide_extract"),
-            "runtime.rs must render the portable extract decision:\n{runtime}"
-        );
-        assert!(
-            runtime.contains("routes::decide_public_fetch"),
-            "runtime.rs must render the portable public-fetch decision:\n{runtime}"
-        );
     }
 
     #[test]

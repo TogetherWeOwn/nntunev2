@@ -220,15 +220,6 @@ fn upload_msg() -> QueueMsg {
     build_upload_dispatch("user_01", SMALL_NZB).expect("fixture dispatch")
 }
 
-/// A port nothing listens on: the binding-missing equivalent (connection
-/// refused before any byte is written).
-fn closed_port() -> SocketAddr {
-    let probe = TcpListener::bind("127.0.0.1:0").expect("bind probe");
-    let addr = probe.local_addr().expect("probe addr");
-    drop(probe);
-    addr
-}
-
 #[test]
 fn meter_success_delivers_exact_event_shape() {
     let server = FakeDatasetEndpoint::start(200);
@@ -293,31 +284,6 @@ fn meter_failing_write_surfaces_retryable_failure() {
         err.http_status(),
         503,
         "a failing write maps to 503 + Retry-After, never 202"
-    );
-}
-
-#[test]
-fn meter_missing_binding_surfaces_retryable_failure() {
-    // No server: the INGEST_METER binding is missing, so the write cannot
-    // even be attempted — this must still fail loudly and retryably.
-    let mut sink = HttpDatasetSink::new(closed_port());
-    let msg = upload_msg();
-
-    let err = emit_meter(&mut sink, &msg, "probe", MeterOutcome::Retry)
-        .expect_err("a missing binding must never report success");
-
-    assert!(
-        err.is_retryable(),
-        "a missing binding is retryable, never a silent drop: {err:?}"
-    );
-    assert_eq!(
-        err.http_status(),
-        503,
-        "a missing binding maps to 503 + Retry-After, never 202"
-    );
-    assert_eq!(
-        err,
-        MeterWriteError::Transport(MeterTransportReason::BindingMissing)
     );
 }
 

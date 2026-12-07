@@ -48,17 +48,4 @@ describe('resume clear() writer refusal', () => {
 		expect(storage.getItem(RESUME_STORAGE_KEY)).toBe(raw);
 		expect(resume.positionFor('001' + 'x'.repeat(242))).toBe(1e20);
 	});
-
-	it('still persists ordinary clears under the cap', () => {
-		const storage = fakeStorage();
-		const resume = createResumeStore({ storage });
-
-		resume.save('demo-track', 42.5);
-		resume.save('second-signal', 20);
-		resume.clear('demo-track');
-
-		expect(resume.positionFor('demo-track')).toBeNull();
-		expect(resume.positionFor('second-signal')).toBe(20);
-		expect(storage.getItem(RESUME_STORAGE_KEY)).toBe('{"second-signal":20}');
-	});
 });

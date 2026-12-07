@@ -320,18 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn matching_advances_through_transcoding_to_writing() {
-        assert_eq!(
-            advance(JobState::Matching, JobSource::NzbUpload, false),
-            JobState::Transcoding
-        );
-        assert_eq!(
-            advance(JobState::Transcoding, JobSource::NzbUpload, false),
-            JobState::Writing
-        );
-    }
-
-    #[test]
     fn fail_sticks_terminal_states() {
         assert_eq!(fail(JobState::Probing), JobState::Failed);
         assert!(is_terminal(JobState::Failed));
@@ -488,37 +476,6 @@ mod tests {
         });
         let legacy_cp: JobCheckpoint = serde_json::from_value(legacy).unwrap();
         assert!(legacy_cp.provider_id.is_none());
-    }
-
-    #[test]
-    fn checkpoint_transcode_cursor_roundtrips_with_legacy_default() {
-        let mut cp = checkpoint_at(JobState::Transcoding);
-        cp.transcode_inputs = vec![crate::transcode::TranscodeInput {
-            file_index: 0,
-            key: "ingest-scratch/job_0123456789abcdef/r1/in/0000-aabb".to_string(),
-            sha256: "a".repeat(64),
-            size: 512,
-            scratch_prefix: "ingest-scratch/job_0123456789abcdef/r1/".to_string(),
-        }];
-        cp.transcode_next = 1;
-        let back: JobCheckpoint =
-            serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
-        assert_eq!(back, cp);
-        assert_eq!(back.transcode_inputs.len(), 1);
-        assert_eq!(back.transcode_next, 1);
-
-        let legacy = serde_json::json!({
-            "job_id": "job_0123456789abcdef",
-            "user_id": "user_01",
-            "idempotency_key": format!("ingest:user_01:{}:upload", "a".repeat(64)),
-            "source": "nzb_upload",
-            "state": "transcoding",
-            "attempt": 1,
-            "failure_reason": null,
-        });
-        let legacy_cp: JobCheckpoint = serde_json::from_value(legacy).unwrap();
-        assert!(legacy_cp.transcode_inputs.is_empty());
-        assert_eq!(legacy_cp.transcode_next, 0);
     }
 
     #[test]

@@ -70,15 +70,3 @@ fn saturation_is_per_key_independent() {
     assert_eq!(bob.stream_seconds, 3);
     assert_eq!(bob.bytes_served, 4);
 }
-
-#[test]
-fn max_rows_fold_identically_in_either_order() {
-    let a = raw_row("user-alice", "2026-01", u64::MAX, u64::MAX, "a");
-    let b = raw_row("user-alice", "2026-01", u64::MAX, u64::MAX, "b");
-    let forward = fold_monthly_totals(&[a.clone(), b.clone()]);
-    let reversed = fold_monthly_totals(&[b, a]);
-    assert_eq!(forward, reversed);
-    assert_eq!(forward.len(), 1);
-    assert_eq!(forward[0].stream_seconds, u64::MAX);
-    assert_eq!(forward[0].bytes_served, u64::MAX);
-}

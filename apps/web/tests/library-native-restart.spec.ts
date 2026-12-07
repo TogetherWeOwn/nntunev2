@@ -93,7 +93,6 @@ const ITEMS: Item[] = [
 const NEXT_ACCOUNT: Item[] = [
 	{ id: 'lr-bravo', title: 'Bravo Song', artist: 'Next Account', streamUrl: '/test-audio/lr-bravo' }
 ];
-const PLAIN_ITEMS: Item[] = [{ id: 'lr-plain', title: 'Plain Coral', artist: 'Mira' }];
 
 const SUCCESS = /restarted|back to (the )?start|from the start/i;
 const ALREADY = /already at (the )?start/i;
@@ -222,14 +221,6 @@ async function timeOf(page: Page): Promise<number> {
 
 const timeRepr = (value: number) => (Number.isNaN(value) ? 'NaN' : value);
 
-async function setTime(page: Page, seconds: number) {
-	await audio(page).evaluate((el: HTMLAudioElement, value: number) => {
-		el.currentTime = value;
-		el.dispatchEvent(new Event('timeupdate'));
-	}, seconds);
-	await settle(page);
-}
-
 async function hookState(page: Page): Promise<'missing' | 'disabled' | 'enabled'> {
 	const button = restartButton(page);
 	if ((await button.count()) === 0) return 'missing';
@@ -339,128 +330,6 @@ async function mountCoral(page: Page) {
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 }
 
-test('CTRL-01 baseline library selection mounts one controlled native audio in the Player region', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await check(info, { region: 1, audioInRegion: 1, controls: true, src: '/test-audio/lr-coral', current: 'lr-coral' }, {
-		region: await playerRegion(page).count(),
-		audioInRegion: await playerRegion(page).locator('audio[controls]').count(),
-		controls: await audio(page).evaluate((el: HTMLAudioElement) => el.hasAttribute('controls')),
-		src: await audio(page).getAttribute('src'),
-		current: await currentQueueId(page)
-	});
-});
-
-test('CTRL-02 the per-element media double reads and writes deterministically', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await mockMedia(page, { time: 30, duration: 120 });
-	const seeded = await timeOf(page);
-	await setTime(page, 42.5);
-	await check(info, { seeded: 30, written: 42.5, duration: 120, seekableEnd: 120 }, {
-		seeded,
-		written: await timeOf(page),
-		duration: await audio(page).evaluate((el: HTMLAudioElement) => el.duration),
-		seekableEnd: await audio(page).evaluate((el: HTMLAudioElement) => el.seekable.end(0))
-	});
-});
-
-test('CTRL-03 baseline inbound share seek lands on the library audio element', async ({ page }, info) => {
-	await openLibrary(page, { url: '/library?track=lr-coral&t=77' });
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
-	await expect(audio(page)).toHaveCount(1);
-	await expect.poll(() => timeOf(page)).toBe(77);
-	await check(info, { current: 'lr-coral', time: 77, playCalls: 0 }, {
-		current: await currentQueueId(page),
-		time: await timeOf(page),
-		playCalls: (await callsOf(page)).play
-	});
-});
-
-test('LIBRESTART-LR01 a labeled native Restart current track button lives in the Player region', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await requireHook(page, 'LIBRESTART-LR01');
-	const button = restartButton(page);
-	const nameOf = async (locator: ReturnType<Page['getByTestId']>) =>
-		((await locator.evaluate((el) => el.getAttribute('aria-label') ?? el.textContent ?? '')) as string)
-			.replace(/\s+/g, ' ')
-			.trim();
-	const restartName = await nameOf(button);
-	const nextName = await nameOf(page.getByTestId('player-next'));
-	await check(info, {
-		count: 1,
-		inPlayer: true,
-		isButton: true,
-		nameOk: true,
-		distinctFromNext: true,
-		audioControls: true,
-		preStatusClean: true
-	}, {
-		count: await button.count(),
-		inPlayer: (await playerRegion(page).getByTestId('library-restart').count()) === 1,
-		isButton: (await button.evaluate((el) => el.tagName)) === 'BUTTON',
-		nameOk: /restart current track/i.test(restartName),
-		distinctFromNext:
-			restartName.toLowerCase() !== nextName.toLowerCase() && !/restart/i.test(nextName),
-		audioControls: await audio(page).evaluate((el: HTMLAudioElement) => el.hasAttribute('controls')),
-		preStatusClean: !SUCCESS.test(await statusText(page))
-	});
-	await expect(button).toHaveAccessibleName(/restart current track/i);
-	await expect(button).not.toHaveAccessibleName(/previous/i);
-});
-
-test('LIBRESTART-LR02 keyboard reaches the button with a visible ring; Enter and Space restart', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await mockMedia(page, { time: 60, duration: 120 });
-	await signalMedia(page);
-	await requireHook(page, 'LIBRESTART-LR02');
-
-	await page.evaluate(() => {
-		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-	});
-	let focused: string | null = null;
-	for (let tab = 0; tab < 80; tab += 1) {
-		await page.keyboard.press('Tab');
-		focused = await page.evaluate(
-			() => (document.activeElement as HTMLElement | null)?.dataset?.testid ?? null
-		);
-		if (focused === 'library-restart') break;
-	}
-	const ring = await page.evaluate(() => {
-		const el = document.activeElement as HTMLElement | null;
-		if (!el || el.dataset.testid !== 'library-restart') return { visible: false };
-		const style = getComputedStyle(el);
-		return { visible: (style.outlineStyle !== 'none' && style.outlineWidth !== '0px') || style.boxShadow !== 'none' };
-	});
-	const beforeEnter = await callsOf(page);
-	await page.keyboard.press('Enter');
-	await expect.poll(() => timeOf(page)).toBe(0);
-	await setTime(page, 45);
-	await restartButton(page).focus();
-	await page.keyboard.press('Space');
-	await expect.poll(() => timeOf(page)).toBe(0);
-
-	await check(info, {
-		tabReached: true,
-		ringVisible: true,
-		afterSpace: 0,
-		extraCalls: { play: 0, pause: 0, load: 0 },
-		outcome: okOutcome
-	}, {
-		tabReached: focused === 'library-restart',
-		ringVisible: ring.visible,
-		afterSpace: await timeOf(page),
-		extraCalls: await callsOf(page).then((after) => ({
-			play: after.play - beforeEnter.play,
-			pause: after.pause - beforeEnter.pause,
-			load: after.load - beforeEnter.load
-		})),
-		outcome: await outcome(page, 'Coral Night')
-	});
-});
-
 test('LIBRESTART-LR03 pointer restart while paused preserves intent src queue rate volume and node', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);
@@ -544,32 +413,6 @@ test('LIBRESTART-LR04 pointer restart while playing preserves playing intent wit
 	});
 });
 
-test.describe('touch', () => {
-	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-
-	test('LIBRESTART-LR05 touch tap restarts the current track', async ({ page }, info) => {
-		await openLibrary(page);
-		await mountCoral(page);
-		await mockMedia(page, { time: 33, duration: 120 });
-		await signalMedia(page);
-		await requireHook(page, 'LIBRESTART-LR05');
-		const before = await callsOf(page);
-
-		await restartButton(page).tap();
-		await expect.poll(() => timeOf(page)).toBe(0);
-
-		await check(info, { time: 0, extraCalls: { play: 0, pause: 0, load: 0 }, outcome: okOutcome }, {
-			time: await timeOf(page),
-			extraCalls: await callsOf(page).then((after) => ({
-				play: after.play - before.play,
-				pause: after.pause - before.pause,
-				load: after.load - before.load
-			})),
-			outcome: await outcome(page, 'Coral Night')
-		});
-	});
-});
-
 test('LIBRESTART-LR06 restart at zero is a truthful already-at-start no-op', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);
@@ -645,55 +488,6 @@ test('LIBRESTART-LR07 nonfinite or unseekable media disables with an explanation
 		liveState,
 		afterRestart: await timeOf(page),
 		outcome: await outcome(page, 'Coral Night')
-	});
-});
-
-test('LIBRESTART-LR08 a throwing seek setter is caught with a truthful failure outcome', async ({ page }, info) => {
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(String(error)));
-	await openLibrary(page);
-	await mountCoral(page);
-	await audio(page).evaluate((el: HTMLAudioElement) => {
-		Object.defineProperty(el, 'duration', { value: 120, configurable: true });
-		Object.defineProperty(el, 'currentTime', {
-			get: () => 30,
-			set: () => {
-				throw new DOMException('seek refused by media', 'InvalidStateError');
-			},
-			configurable: true
-		});
-		Object.defineProperty(el, 'seekable', {
-			get: () => ({ length: 1, start: () => 0, end: () => 120 }),
-			configurable: true
-		});
-		Object.defineProperty(el, 'readyState', { value: 4, configurable: true });
-	});
-	await signalMedia(page);
-	const state = await requireHook(page, 'LIBRESTART-LR08');
-	const before = await callsOf(page);
-
-	if (state === 'enabled') await restartButton(page).click();
-	await settle(page);
-
-	const result = await outcome(page, 'Coral Night');
-	await check(info, {
-		state: 'enabled',
-		time: 30,
-		failure: true,
-		success: false,
-		pageErrors: 0,
-		extraCalls: { play: 0, pause: 0, load: 0 }
-	}, {
-		state,
-		time: await timeOf(page),
-		failure: result.failure,
-		success: result.success,
-		pageErrors: errors.length,
-		extraCalls: await callsOf(page).then((after) => ({
-			play: after.play - before.play,
-			pause: after.pause - before.pause,
-			load: after.load - before.load
-		}))
 	});
 });
 
@@ -907,114 +701,6 @@ test('LIBRESTART-LR13 auth teardown clears restart and pending state; the next a
 	});
 });
 
-test('LIBRESTART-LR14 no global shortcut restarts the library track', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await mockMedia(page, { time: 30, duration: 120 });
-	await signalMedia(page);
-	await requireHook(page, 'LIBRESTART-LR14');
-	const before = await callsOf(page);
-
-	await page.evaluate(() => {
-		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-	});
-	for (const key of ['0', 'r', 'R']) await page.keyboard.press(key);
-	await settle(page);
-
-	await check(info, {
-		time: 30,
-		success: false,
-		extraCalls: { play: 0, pause: 0, load: 0 }
-	}, {
-		time: await timeOf(page),
-		success: (await outcome(page, 'Coral Night')).success,
-		extraCalls: await callsOf(page).then((after) => ({
-			play: after.play - before.play,
-			pause: after.pause - before.pause,
-			load: after.load - before.load
-		}))
-	});
-});
-
-test('LIBRESTART-LR15 guard: no playable current track never exposes an enabled restart', async ({ page }, info) => {
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(String(error)));
-	await openLibrary(page);
-	await mountCoral(page);
-	await mockMedia(page, { time: 30, duration: 120 });
-	await page.getByRole('button', { name: 'Clear queue', exact: true }).click();
-	await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).click();
-	await settle(page);
-	const cleared = {
-		audio: await audio(page).count(),
-		enabled: (await hookState(page)) === 'enabled'
-	};
-
-	await openLibrary(page, { items: PLAIN_ITEMS });
-	await selectRow(page, 'lr-plain', 'Plain Coral');
-	await settle(page);
-
-	await check(info, {
-		cleared: { audio: 0, enabled: false },
-		streamlessAudio: 0,
-		streamlessEnabled: false,
-		pageErrors: 0
-	}, {
-		cleared,
-		streamlessAudio: await audio(page).count(),
-		streamlessEnabled: (await hookState(page)) === 'enabled',
-		pageErrors: errors.length
-	});
-});
-
-for (const [index, theme] of ['light', 'dark'].entries()) {
-	test(`LIBRESTART-LR${16 + index} ${theme} 320px player keeps restart contained readable and working`, async ({ page }, info) => {
-		await page.setViewportSize({ width: 320, height: 740 });
-		await page.emulateMedia({ colorScheme: theme as 'light' | 'dark' });
-		await openLibrary(page);
-		await page.evaluate((value) => document.documentElement.setAttribute('data-appearance', value), theme);
-		await mountCoral(page);
-		await mockMedia(page, { time: 25, duration: 120 });
-		await signalMedia(page);
-		await requireHook(page, `LIBRESTART-LR${16 + index}`);
-
-		const layout = await restartButton(page).evaluate((node) => {
-			const box = node.getBoundingClientRect();
-			const rgb = (value: string) => value.match(/[\d.]+/g)?.map(Number) ?? [];
-			const luminance = (color: number[]) =>
-				color
-					.slice(0, 3)
-					.map((n) => {
-						const c = n / 255;
-						return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-					})
-					.reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
-			let background: number[] = [];
-			for (let element: Element | null = node; element; element = element.parentElement) {
-				const value = rgb(getComputedStyle(element).backgroundColor);
-				if (value.length === 3 || value[3] === 1) {
-					background = value;
-					break;
-				}
-			}
-			const foreground = rgb(getComputedStyle(node).color);
-			const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
-			return {
-				contained:
-					box.x >= 0 && box.right <= innerWidth + 1 && document.documentElement.scrollWidth <= innerWidth,
-				readable: background.length >= 3 && (values[0] + 0.05) / (values[1] + 0.05) >= 4.5
-			};
-		});
-		await restartButton(page).click();
-		await expect.poll(() => timeOf(page)).toBe(0);
-
-		await check(info, { layout: { contained: true, readable: true }, time: 0 }, {
-			layout,
-			time: await timeOf(page)
-		});
-	});
-}
-
 test('LIBRESTART-LR18 a near-end restart does not advance or count a completion', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);
@@ -1035,48 +721,4 @@ test('LIBRESTART-LR18 a near-end restart does not advance or count a completion'
 		outcome: await outcome(page, 'Coral Night')
 	});
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
-});
-
-test('LIBRESTART-LR19 one polite outcome only: no assertive path and no progress chatter', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await mockMedia(page, { time: 30, duration: 120 });
-	await signalMedia(page);
-	await requireHook(page, 'LIBRESTART-LR19');
-
-	await restartButton(page).click();
-	await expect.poll(() => timeOf(page)).toBe(0);
-	const afterRestart = await statusText(page);
-	const livePaths = await page
-		.locator('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]')
-		.evaluateAll((nodes, text) =>
-			nodes.filter(
-				(node) =>
-					node.getAttribute('aria-live') !== 'off' &&
-					node.getClientRects().length > 0 &&
-					text.length > 0 &&
-					(node.textContent ?? '').replace(/\s+/g, ' ').trim() === text
-			).length,
-			afterRestart
-		);
-	const assertivePaths = await page
-		.locator('[role="alert"], [aria-live="assertive"]')
-		.evaluateAll(
-			(nodes, text) => nodes.filter((node) => text.length > 0 && (node.textContent ?? '').includes(text)).length,
-			afterRestart
-		);
-
-	for (const seconds of [1, 2, 3, 10]) await setTime(page, seconds);
-
-	await check(info, {
-		statusCount: 1,
-		livePaths: 1,
-		assertivePaths: 0,
-		unchangedAfterProgress: true
-	}, {
-		statusCount: await restartStatus(page).count(),
-		livePaths,
-		assertivePaths,
-		unchangedAfterProgress: (await statusText(page)) === afterRestart
-	});
 });

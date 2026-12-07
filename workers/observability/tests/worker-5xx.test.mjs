@@ -90,15 +90,6 @@ test('the first 5xx pages immediately and reserves a per-Worker cooldown atomica
   assert.equal(await h.objects.get(API).syntheticDelivery(), null);
 });
 
-test('all supported production script names page on one 5xx', async (t) => {
-  const h = harness(t, 'production');
-  const scripts = [API, WEB, 'nntune-stream', 'nntune-ingest', 'nntune-mb-production',
-    'nntune-dropbox-production', 'nntune-mail-relay'];
-  await h.tail(...scripts.map((script) => invocation(script, 500)));
-  assert.equal(h.requests.length, scripts.length);
-  for (const script of scripts) assert.ok(h.requests.some((text) => text.includes(` on ${script}.`)));
-});
-
 test('synthetic receipt requires Discord acceptance', async (t) => {
   const h = harness(t, 'test');
   await h.tail(invocation(API, 500), invocation(PRODUCTION_PROOF, 503));

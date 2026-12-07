@@ -5,9 +5,9 @@ use crate::{
     private_catalogue_read::{lookup_scoped, PublicationScope},
     storage_digest_read::DigestReadTarget,
     worker_entry::{
-        acquire_slotted_playback_lease_with_expiry, acquire_sole_playback_lease_with_expiry,
-        classify_play_privacy, lock_playback_account, playback_privacy_mark,
-        query_playback_lease_row,
+        acquire_chosen_lease_slot, acquire_sole_playback_lease_with_expiry, classify_play_privacy,
+        lock_playback_account, mark_private_play, playback_privacy_mark, query_playback_lease_row,
+        query_playback_lease_slots, seal_lapsed_leases,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -537,61 +537,117 @@ impl PrivatePlayback<'_> {
             else {
                 return Ok(ServiceOpen::NotService);
             };
+            use futures_util::future::{join, join3, join4};
             let tx = db.read_committed().await.map_err(|_| StoreError)?;
-            tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS)
-                .await
-                .map_err(|_| StoreError)?;
-            if service_streams(&tx, user, false).await?.is_none() {
-                return Ok(ServiceOpen::NotService);
-            }
-            if renewal {
-                return Ok(ServiceOpen::Renewal);
-            }
             let start = seconds(now())?;
             let caller = PlaybackCaller::ServiceKey(credential.into());
-            if start >= policy.expires_at
+            let requested = crate::catalogue::enrichment_key(track);
+            if renewal
+                || start >= policy.expires_at
                 || !is_valid_key_field(session, 128)
-                || !lock_playback_account(&tx, user).await?
+                || requested.is_none()
             {
-                return Ok(ServiceOpen::Refused);
+                let (timeout, streams) = join(
+                    tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
+                    service_streams(&tx, user, false),
+                )
+                .await;
+                timeout.map_err(|_| StoreError)?;
+                return Ok(match streams? {
+                    None => ServiceOpen::NotService,
+                    Some(_) if renewal => ServiceOpen::Renewal,
+                    Some(_) => ServiceOpen::Refused,
+                });
             }
-            let Some(requested) = crate::catalogue::enrichment_key(track) else {
+            let Some(requested) = requested else {
                 return Ok(ServiceOpen::Refused);
             };
-            let matching = crate::private_library::service_tracks(
-                &tx,
-                user,
-                credential,
-                policy,
-                scope,
-                crate::private_library::ServiceTrackQuery {
-                    recording: Some(&requested),
-                    cursor: None,
-                    limit: Some(1),
-                },
+            // Each sequential statement costs a Hyperdrive round trip, so the
+            // admission reads and writes go in ordered flights on this
+            // transaction. The order is the lock order: account fence, key
+            // check, plan row, publication, then the lease writes. Any refusal
+            // below drops the transaction, rolling those writes back.
+            let (timeout, service, locked, matching) = join4(
+                tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
+                service_streams(&tx, user, false),
+                lock_playback_account(&tx, user),
+                crate::private_library::service_tracks(
+                    &tx,
+                    user,
+                    credential,
+                    policy,
+                    scope,
+                    crate::private_library::ServiceTrackQuery {
+                        recording: Some(&requested),
+                        cursor: None,
+                        limit: Some(1),
+                    },
+                ),
             )
-            .await?
-            .into_iter()
-            .next();
-            let canonical_track = matching
+            .await;
+            timeout.map_err(|_| StoreError)?;
+            if service?.is_none() {
+                return Ok(ServiceOpen::NotService);
+            }
+            if !locked? {
+                return Ok(ServiceOpen::Refused);
+            }
+            let matching = matching?.into_iter().next();
+            let track = matching
                 .as_ref()
                 .map(|(track, _)| track.as_str())
                 .unwrap_or(&requested);
-            if !caller
-                .authorized(&tx, policy, user, canonical_track)
-                .await?
-            {
+            let revoke = |table: &str| {
+                format!("UPDATE public.{table} l SET expires_at = 0 WHERE l.user_id = $1 AND l.expires_at > 0 AND l.browser_receipt->>'play' = l.play_id AND (l.browser_receipt->>'epoch')::bigint = l.epoch AND l.browser_receipt->>'service_credential' IS NOT NULL AND NOT EXISTS (SELECT FROM public.native_rest_credentials c WHERE c.id = l.browser_receipt->>'service_credential' AND c.user_id = $1 AND c.revoked_at IS NULL AND c.expires_at >= extract(epoch FROM statement_timestamp()) AND $2 = ANY (c.scopes))")
+            };
+            let (revoke_zero, revoke_extra) =
+                (revoke("playback_leases"), revoke("playback_lease_slots"));
+            let revoke_params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] = [
+                (&user, Type::TEXT),
+                (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
+            ];
+            let (
+                (authorized, streams, publication),
+                (revoked_zero, revoked_extra, sealed),
+                (slots, private),
+            ) = join3(
+                join3(
+                    caller.authorized(&tx, policy, user, track),
+                    service_streams(&tx, user, true),
+                    lookup_scoped(&tx, track, scope.publication, None, None),
+                ),
+                // A revoked, expired or descoped key's plays stop resolving at
+                // once; free their streams too, so a replacement key is not held.
+                join3(
+                    tx.execute_typed(&revoke_zero, &revoke_params),
+                    tx.execute_typed(&revoke_extra, &revoke_params),
+                    seal_lapsed_leases(&tx, user, start),
+                ),
+                join(
+                    query_playback_lease_slots(&tx, user),
+                    tx.query_typed_one(
+                        crate::preference_rows::private_session_active_statement(),
+                        &[(&user, Type::TEXT), (&session, Type::TEXT)],
+                    ),
+                ),
+            )
+            .await;
+            if !authorized? {
                 return Ok(ServiceOpen::Refused);
             }
-            let track = canonical_track;
-            let Some(max_streams) = service_streams(&tx, user, true).await? else {
+            let Some(max_streams) = streams? else {
                 return Ok(ServiceOpen::Refused);
             };
-            let Some((music, row)) =
-                lookup_scoped(&tx, track, scope.publication, None, None).await?
-            else {
+            let Some((music, row)) = publication? else {
                 return Ok(ServiceOpen::Refused);
             };
+            revoked_zero.map_err(|_| StoreError)?;
+            revoked_extra.map_err(|_| StoreError)?;
+            sealed?;
+            let slots = slots?;
+            let private: bool = private
+                .and_then(|row| row.try_get(0))
+                .map_err(|_| StoreError)?;
             let (Some(duration_ms), Some(version)) =
                 (duration(&row)?, music.locator.binding().storage_pin())
             else {
@@ -612,29 +668,31 @@ impl PrivatePlayback<'_> {
             )
             .min(policy.expires_at)
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
-            // A revoked, expired or descoped key's plays stop resolving at
-            // once; free their streams too, so a replacement key is not held.
-            for table in ["playback_leases", "playback_lease_slots"] {
-                tx.execute_typed(
-                    &format!("UPDATE public.{table} l SET expires_at = 0 WHERE l.user_id = $1 AND l.expires_at > 0 AND l.browser_receipt->>'play' = l.play_id AND (l.browser_receipt->>'epoch')::bigint = l.epoch AND l.browser_receipt->>'service_credential' IS NOT NULL AND NOT EXISTS (SELECT FROM public.native_rest_credentials c WHERE c.id = l.browser_receipt->>'service_credential' AND c.user_id = $1 AND c.revoked_at IS NULL AND c.expires_at >= extract(epoch FROM statement_timestamp()) AND $2 = ANY (c.scopes))"),
-                    &[(&user, Type::TEXT), (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT)],
-                )
-                .await
-                .map_err(|_| StoreError)?;
-            }
-            let (acquired, slot) = acquire_slotted_playback_lease_with_expiry(
-                &tx,
-                user,
-                session,
-                track,
-                &play,
-                start,
-                end,
-                end,
-                max_streams,
-                false,
+            // The privacy mark joins the lease write; a held slot rolls both back.
+            let (acquired, marked) = join(
+                acquire_chosen_lease_slot(
+                    &tx,
+                    &slots,
+                    user,
+                    session,
+                    track,
+                    &play,
+                    start,
+                    end,
+                    end,
+                    max_streams,
+                    false,
+                ),
+                async {
+                    if private {
+                        mark_private_play(&tx, user, &key, start).await
+                    } else {
+                        Ok(())
+                    }
+                },
             )
-            .await?;
+            .await;
+            let (acquired, slot) = acquired?;
             let epoch = match acquired {
                 LeaseAcquire::Acquired { epoch } => epoch,
                 LeaseAcquire::Held { retry_after_secs } => {
@@ -644,6 +702,7 @@ impl PrivatePlayback<'_> {
                     })
                 }
             };
+            marked?;
             let pins = ReceiptPins {
                 account_session: caller.account_session(user),
                 subsonic_credential: None,
@@ -660,7 +719,7 @@ impl PrivatePlayback<'_> {
                 bucket: scope.publication.bucket.into(),
                 version: version.into(),
                 duration_ms,
-                private: classify_play_privacy(&tx, user, session, &key, start).await?,
+                private,
             };
             let lease = LeaseRow {
                 session_id: session.into(),
@@ -670,18 +729,22 @@ impl PrivatePlayback<'_> {
                 expires_at: end,
                 continuation_deadline: end,
             };
-            let Some(receipt) = self
-                .receipt_for(&tx, &caller, user, lease, &pins, scope, seconds(now())?)
-                .await?
-            else {
-                return Ok(ServiceOpen::Refused);
-            };
             let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
             let slot = i32::try_from(slot).map_err(|_| StoreError)?;
-            if tx.execute_typed(
-                "WITH zero AS (UPDATE public.playback_leases SET browser_receipt = $3::text::jsonb WHERE user_id = $1 AND $2 = 0 RETURNING 1), extra AS (UPDATE public.playback_lease_slots SET browser_receipt = $3::text::jsonb WHERE user_id = $1 AND slot = $2 RETURNING 1) SELECT 1 FROM zero UNION ALL SELECT 1 FROM extra",
-                &[(&user, Type::TEXT), (&slot, Type::INT4), (&json, Type::TEXT)],
-            ).await.map_err(|_| StoreError)? != 1 {
+            // The receipt write and its re-check share a flight; a refused
+            // re-check drops the transaction before COMMIT.
+            let (receipt, written) = join(
+                self.receipt_for(&tx, &caller, user, lease, &pins, scope, seconds(now())?),
+                tx.execute_typed(
+                    "WITH zero AS (UPDATE public.playback_leases SET browser_receipt = $3::text::jsonb WHERE user_id = $1 AND $2 = 0 RETURNING 1), extra AS (UPDATE public.playback_lease_slots SET browser_receipt = $3::text::jsonb WHERE user_id = $1 AND slot = $2 RETURNING 1) SELECT 1 FROM zero UNION ALL SELECT 1 FROM extra",
+                    &[(&user, Type::TEXT), (&slot, Type::INT4), (&json, Type::TEXT)],
+                ),
+            )
+            .await;
+            let Some(receipt) = receipt? else {
+                return Ok(ServiceOpen::Refused);
+            };
+            if written.map_err(|_| StoreError)? != 1 {
                 return Err(StoreError);
             }
             tx.commit().await.map_err(|_| StoreError)?;

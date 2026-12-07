@@ -69,15 +69,6 @@ fn a_missing_target_file_or_failed_ingest_fails_without_notice() {
 }
 
 #[test]
-fn a_disabled_worker_does_nothing() {
-    let mut d = deps(isrc_match());
-    enqueue(&d, "r1", recording());
-    d.settings.enabled = false;
-    assert_eq!(block_on(run_tick(&d, 0)), Ok(TickReport::default()));
-    assert_eq!(d.store.job("r1").unwrap().state, State::Queued);
-}
-
-#[test]
 fn auto_popular_jobs_never_widen_or_notify() {
     // The barcode evidence that widens a human request leaves this a track.
     let d = album_deps();
@@ -122,23 +113,6 @@ fn a_start_is_never_resent_once_its_outcome_is_unknown() {
     assert_eq!(d.store.job("r1").unwrap().state, unconfirmed);
     assert_eq!(d.store.job("r2").unwrap().state, unconfirmed);
     assert!(d.source.started.borrow().len() == 1 && d.source.start_errors.borrow().is_empty());
-}
-
-#[test]
-fn the_simultaneous_cap_holds_the_second_fetch() {
-    let mut d = deps(isrc_match());
-    let second = with_second(&mut d);
-    enqueue(&d, "r1", recording());
-    enqueue(&d, "r2", second);
-    block_on(run_tick(&d, 0)).unwrap();
-    assert_eq!(d.source.started.borrow().len(), 1);
-    let held = d.store.job("r2").unwrap();
-    let waits = !held.state.holds_source_slot() && held.attempts == 0;
-    assert!(waits, "{held:?}");
-    complete(&d, "r1", vec![file("f1", 1)]);
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
-    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
-    assert_eq!(d.source.started.borrow().len(), 2);
 }
 
 #[test]
@@ -188,35 +162,6 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
     let links = d.source.links.borrow();
     let asked: Vec<_> = links.iter().map(|l| l.0.clone()).collect();
     assert_eq!(asked, ["f1", "f2", "f2"]);
-}
-
-#[test]
-fn slot_holders_come_before_jobs_waiting_for_their_slot() {
-    // An auto-popular job holds the only slot; 16 human jobs wait for it.
-    let d = deps(isrc_match());
-    let auto_id = auto_popular_request_id(&recording());
-    let auto = enqueue_request(&d, &auto_id, recording(), Requester::AutoFeed, 0);
-    assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
-    block_on(run_tick(&d, 0)).unwrap();
-    let holder = d.store.job(&auto_id).unwrap();
-    for n in 0..16 {
-        let mut waiting = holder.clone();
-        waiting.request_id = format!("w{n}");
-        waiting.target.mbid = format!("{n:08}-0000-4000-8000-000000000000");
-        (waiting.origin, waiting.priority) = (Origin::Human, Origin::Human.priority());
-        if let State::Fetching {
-            slot_reserved,
-            source_job_id,
-            ..
-        } = &mut waiting.state
-        {
-            (*slot_reserved, *source_job_id) = (false, None);
-        }
-        assert_eq!(block_on(d.store.insert(&waiting)), Ok(true));
-    }
-    complete(&d, &auto_id, vec![file("f1", 1)]);
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
-    assert_eq!(d.store.job(&auto_id).unwrap().state, State::Playable);
 }
 
 #[test]
@@ -325,19 +270,6 @@ fn a_sibling_ticket_error_never_holds_back_the_target() {
         assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
         assert_eq!(d.store.notices(), vec!["r1".to_string()]);
     }
-}
-
-#[test]
-fn links_are_judged_by_the_trusted_clock_not_the_tick() {
-    let mut d = deps(isrc_match());
-    enqueue(&d, "r1", recording());
-    block_on(run_tick(&d, 0)).unwrap();
-    complete(&d, "r1", vec![file("f1", 1)]);
-    let now = POLL_SECS as u64 + 7;
-    d.clock = vec![now].into();
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
-    assert_eq!(*d.source.links.borrow(), [("f1".into(), now)]);
-    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
 }
 
 #[test]

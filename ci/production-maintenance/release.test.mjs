@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import maintenance from './release-worker.mjs';
 import { release, verifyResponse } from './release.mjs';
 
 const seed = readFileSync(new URL('./worker.mjs', import.meta.url));
@@ -84,13 +85,12 @@ for (const condition of ['exact pins', 'foreign active', 'foreign prior', 'wrong
 }
 
 test('styled maintenance requires both negotiated response contracts', async () => {
-  const request = async (_url, options, vary = 'Accept') => {
-    const html = options.headers.accept === 'text/html';
-    return new Response(html ? '<h1>NNTune is temporarily unavailable.</h1>' : 'NNTune is temporarily unavailable.\n',
-      { status: 503, headers: { 'cache-control': 'no-store', 'x-robots-tag': 'noindex',
-        'content-type': html ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8', vary } });
-  };
+  const request = async (url, options) => maintenance.fetch(new Request(url, options));
   await verifyResponse('https://fixture.invalid', true, {}, request);
-  const missingVary = (url, options) => request(url, options, '');
+  const missingVary = async (url, options) => {
+    const response = await request(url, options);
+    response.headers.delete('vary');
+    return response;
+  };
   await assert.rejects(verifyResponse('https://fixture.invalid', true, {}, missingVary), /response headers differ/);
 });

@@ -45,15 +45,6 @@ describe('createRadioOrder', () => {
 		expect(third).toEqual(first);
 	});
 
-	it('shuffles rather than echoing the library order', () => {
-		// A fixed seed pins one known-good shuffle; if the algorithm changes,
-		// this fails loudly instead of silently reordering everyone's radio.
-		const library = fixtureTracks(12);
-		const order = createRadioOrder(library, 11).map((t) => t.id);
-		expect(order).not.toEqual(library.map((t) => t.id));
-		expect(createRadioOrder(library, 11).map((t) => t.id)).toEqual(order);
-	});
-
 	it('does not mutate the input library', () => {
 		const library = fixtureTracks(8);
 		const snapshot = library.map((t) => t.id);

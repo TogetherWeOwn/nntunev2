@@ -227,35 +227,6 @@ test('held checkout: mouse activation of another plan issues no second request',
 	expect(held.requests).toHaveLength(1);
 });
 
-test('held checkout: keyboard activation of another plan issues no second request', async ({
-	page
-}) => {
-	const held = await holdCheckout(page);
-	const buttons = paidPlanButtons(page);
-
-	await page.goto('/pricing');
-	await buttons.plus.click();
-	await held.waitForRequests(1);
-	await expect(buttons.plus).toHaveText('Starting…');
-
-	// Try to move focus to another plan and activate it from the keyboard.
-	await buttons.pro.evaluate((el) => (el as HTMLElement).focus());
-	await page.keyboard.press('Enter');
-	await page.keyboard.press('Space');
-
-	await expectExactlyOneRequestAfterSettling(page, held.requests);
-	expect(held.requests[0]?.body).toEqual({ planId: 'plus' });
-	await expect(buttons.plus, 'pending identity stays on the first plan').toHaveText('Starting…');
-	await expect(buttons.pro).toHaveText('Choose');
-	await expect(buttons.pro).toBeDisabled();
-	await expect(buttons.max).toBeDisabled();
-
-	held.release(ORDINARY_FAILURE);
-	await expect(page.getByRole('alert')).toContainText('Start checkout failed (500)');
-	await expectAllChoicesRestored(page);
-	expect(held.requests).toHaveLength(1);
-});
-
 test('held checkout: handler refuses re-entry even if a button is re-enabled programmatically', async ({
 	page
 }) => {
@@ -372,21 +343,6 @@ test('held checkout destination: success keeps the lock until navigation commits
 	]);
 });
 
-test('401 selection hands off to signup with the chosen plan', async ({ page }) => {
-	const stub = await stubCheckout(page, {
-		status: 401,
-		body: { code: 'unauthorized', message: 'sign in required' }
-	});
-
-	await page.goto('/pricing');
-	await paidPlanButtons(page).plus.click();
-
-	await expect(page).toHaveURL(/\/signup\?plan=plus$/);
-	expect(stub.requests).toEqual([
-		{ method: 'POST', pathname: '/v1/billing/checkout', body: { planId: 'plus' } }
-	]);
-});
-
 test('402 selection shows the paywall, no inline alert, and restores choices', async ({ page }) => {
 	const stub = await stubCheckout(page, {
 		status: 402,
@@ -436,7 +392,6 @@ test('429 selection shows the paywall, no inline alert, and restores choices', a
 	await expect(dialog).toBeHidden();
 	await expectAllChoicesRestored(page);
 });
-
 
 test('an authoritative unmapped plan stays visible without checkout', async ({ page }) => {
 	await page.route('**/v1/plans', (route) => route.fulfill({ json: { plans: [

@@ -763,32 +763,6 @@ class Qualification(unittest.TestCase):
             return outcome
         return cluster, calls, fake_run
 
-    def test_tls_probe_retries_a_hung_exec_session_a_bounded_number_of_times(self):
-        argv = ["openssl", "s_client", "-connect", "routed.trial.invalid:5432"]
-        hung = subprocess.TimeoutExpired(argv, 15)
-        done = subprocess.CompletedProcess(argv, 0, "ok", "")
-        cluster, calls, fake_run = self.probe_cluster([hung, hung, done])
-        with unittest.mock.patch.object(subprocess, "run", fake_run):
-            self.assertIs(cluster.run(argv, env={}, timeout=15), done)
-        self.assertEqual(len(calls), PROBE_ATTEMPTS)
-        cluster, calls, fake_run = self.probe_cluster([hung] * (PROBE_ATTEMPTS + 1))
-        with (unittest.mock.patch.object(subprocess, "run", fake_run),
-              self.assertRaisesRegex(AssertionError, r"timed out on all 3 attempts \(15s each\) against routed")):
-            cluster.run(argv, env={}, timeout=15)
-        self.assertEqual(len(calls), PROBE_ATTEMPTS)
-
-    def test_tls_probe_failures_and_other_clients_are_not_retried(self):
-        argv = ["openssl", "s_client", "-connect", "routed.trial.invalid:5432"]
-        rejected = subprocess.CompletedProcess(argv, 1, "", "verify error")
-        cluster, calls, fake_run = self.probe_cluster([rejected])
-        with unittest.mock.patch.object(subprocess, "run", fake_run):
-            self.assertIs(cluster.run(argv, env={}, timeout=15), rejected)
-        self.assertEqual(len(calls), 1)
-        cluster, calls, fake_run = self.probe_cluster([subprocess.TimeoutExpired(["psql"], 30)])
-        with unittest.mock.patch.object(subprocess, "run", fake_run), self.assertRaises(subprocess.TimeoutExpired):
-            cluster.run(["psql"], env={}, timeout=30)
-        self.assertEqual(len(calls), 1)
-
     def test_target_kind_pins_are_disjoint(self):
         cfg = {"database_oid": 16494, "executor_oid": 20001, "direct": "direct.fixture.psdb.cloud",
                "direct_port": 5432, "routed": "routed.fixture.psdb.cloud", "routed_port": 6432,

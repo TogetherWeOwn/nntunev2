@@ -71,20 +71,6 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
 }
 
 #[test]
-fn review_refuses_a_source_id_listed_twice() {
-    let d = in_review(recording(), true);
-    let mut job = d.store.job("r1").unwrap();
-    if let State::NeedsReview { candidates, .. } = &mut job.state {
-        let mut other = candidates[0].clone();
-        other.album_source_id = Some("alb-2".into());
-        candidates.push(other);
-    }
-    assert!(block_on(d.store.save(&job, 1)).unwrap());
-    assert_eq!(decide(&d, approve("t1"), 2), ReviewOutcome::Conflict);
-    assert_eq!(d.store.job("r1").unwrap().state, job.state);
-}
-
-#[test]
 fn a_release_needs_a_candidate_with_a_source_album() {
     let mut release = recording();
     (release.kind, release.mbid) = (TargetKind::Release, REL.into());

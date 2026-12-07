@@ -32,11 +32,14 @@ jobs:
     steps:
       - name: Require exact protected main and the Kofra receipt
         env:
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
           REF: ${{ inputs.ref }}
           PREFLIGHT: ${{ inputs.kofra_preflight }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ -z "$RELEASE_STAGING_HOLD_SHA" ]] ||
+            { echo '::error::Shared staging is reserved for a release.'; exit 1; }
           [[ "$GITHUB_REPOSITORY" == TogetherWeOwn/nntunev2 && "$GITHUB_REF" == refs/heads/main &&
              "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$REF" =~ ^[0-9a-f]{40}$ && "$REF" == "$GITHUB_SHA" && "$PREFLIGHT" =~ ^[1-9][0-9]{0,15}$ ]]
@@ -59,7 +62,7 @@ jobs:
 
   upload-identity:
     needs: admit
-    uses: $/.github/workflows/deploy.yml
+    uses: ./.github/workflows/deploy.yml
     with:
       private_trial_comparison_phase: upload
       private_trial_identity_mode: upload
@@ -80,7 +83,7 @@ jobs:
 
   serving-identities:
     needs: upload-identity
-    uses: $/.github/workflows/deploy.yml
+    uses: ./.github/workflows/deploy.yml
     with:
       private_trial_comparison_phase: all
       private_trial_identity_mode: all
@@ -88,7 +91,7 @@ jobs:
 
   app-identity:
     needs: serving-identities
-    uses: $/.github/workflows/deploy.yml
+    uses: ./.github/workflows/deploy.yml
     with:
       private_trial_comparison_phase: app
       private_trial_identity_mode: app
@@ -96,7 +99,7 @@ jobs:
 
   serial-bootstrap:
     needs: app-identity
-    uses: $/.github/workflows/deploy.yml
+    uses: ./.github/workflows/deploy.yml
     with:
       private_trial_comparison_phase: serial
     secrets: *deploy-secrets

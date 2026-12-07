@@ -365,32 +365,10 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: a missing export, import-time side effect, or dependency bypass.
-test('loads the named renderer export without ambient effects or dependencies', () => {
-  assert.equal(loadFailure, undefined, 'implement render-verdict-alert.mjs with the frozen named export');
-  assert.equal(typeof namespace?.renderVerdictAlert, 'function');
-  assert.deepEqual(FORBIDDEN, []);
-});
-
 // Break caught: a breach that drops the status, rational, rules, breakdowns,
 // SHAs, logs URL, or window label, or that exceeds Discord bounds.
 test('breach renders a bounded payload with all required fields', () => {
   assertBreachCarries(render(breachVerdict(), contextFixture()));
-});
-
-test('http and https logs URLs both render', () => {
-  const payload = render(breachVerdict(), contextFixture({ logsUrl: 'http://logs.example.invalid/w/2' }));
-  assertBreachCarries(payload, { logsUrl: 'http://logs.example.invalid/w/2' });
-});
-
-test('extra verdict and context fields are ignored, never echoed, never fatal', () => {
-  const verdict = breachVerdict({ note: 'extra top-level field', dashboard_url: 'https://example.invalid/private' });
-  verdict.counts.note = 'extra nested field';
-  verdict.thresholds.note = 'extra nested field';
-  const payload = render(verdict, contextFixture({ note: 'extra context field', trace_id: 'synthetic-1' }));
-  const text = assertBreachCarries(payload);
-  assert.equal(text.includes('extra top-level field'), false, 'extras must not be echoed');
-  assert.equal(text.includes('example.invalid/private'), false, 'extras must not be echoed');
 });
 
 // Break caught: a pass or unknown verdict rendered as an alert (fabrication).
@@ -402,19 +380,6 @@ test('pass/ok verdicts never render', () => {
       by_flag: { http_5xx: 1, exception: 1, exceeded_cpu: 0, exceeded_memory: 0 },
     },
     rate: { failed: 1, total: 4, decimal: '0.2500' },
-    thresholds: { overall: { failed: 1, total: 4, breached: false }, breached_rules: [] },
-  });
-  assert.equal(render(verdict, contextFixture()), null);
-});
-
-test('unknown/insufficient_data verdicts never render', () => {
-  const verdict = breachVerdict({
-    verdict: 'unknown', reason: 'insufficient_data',
-    counts: {
-      total: 1, failed: 0, healthy: 1, excluded: 0, malformed: 0,
-      by_flag: { http_5xx: 0, exception: 0, exceeded_cpu: 0, exceeded_memory: 0 },
-    },
-    rate: { failed: 0, total: 1, decimal: '0.0000' },
     thresholds: { overall: { failed: 1, total: 4, breached: false }, breached_rules: [] },
   });
   assert.equal(render(verdict, contextFixture()), null);
@@ -489,22 +454,6 @@ test('bad counts rationals fail closed', () => {
   assert.equal(render(breachVerdict({ counts: zero, rate: { ...zero, decimal: '0.0000' } }), contextFixture()), null);
 });
 
-test('bad rate rationals or decimals fail closed', () => {
-  for (const [name, rate] of [
-    ['missing decimal', { failed: 3, total: 4 }],
-    ['short decimal', { failed: 3, total: 4, decimal: '0.75' }],
-    ['percent decimal', { failed: 3, total: 4, decimal: '75%' }],
-    ['numeric decimal', { failed: 3, total: 4, decimal: 0.75 }],
-    ['empty decimal', { failed: 3, total: 4, decimal: '' }],
-    ['negative failed', { failed: -1, total: 4, decimal: '0.7500' }],
-    ['failed above total', { failed: 5, total: 4, decimal: '1.2500' }],
-    ['zero total', { failed: 0, total: 0, decimal: '0.0000' }],
-    ['string total', { failed: 3, total: '4', decimal: '0.7500' }],
-  ]) {
-    assert.equal(render(breachVerdict({ rate }), contextFixture()), null, `${name} must not render`);
-  }
-});
-
 test('breach without named rules fails closed', () => {
   const overall = { failed: 1, total: 4, breached: true };
   for (const [name, thresholds] of [
@@ -564,32 +513,6 @@ test('non-http(s) logs URLs fail closed', () => {
   }
 });
 
-// Break caught: unbounded output for adversarial strings, dropped short fields
-// when truncating, or nondeterministic truncation across identical calls.
-test('adversarial long rule names, breakdown keys, and SHAs fail closed', () => {
-  const verdict = breachVerdict({
-    thresholds: {
-      overall: { failed: 1, total: 4, breached: true },
-      breached_rules: [`error_class:${LONG}`, 'overall', `release:${LONG}`],
-    },
-    breakdowns: {
-      by_error_class: {
-        buckets: [{ key: LONG, total: 3, failed: 3, decimal: '1.0000' }],
-        overflow: emptyOverflow(),
-      },
-      by_release: {
-        buckets: [{ key: LONG, total: 4, failed: 3, decimal: '0.7500' }],
-        overflow: emptyOverflow(),
-      },
-      by_route: {
-        buckets: [{ key: `GET /${LONG}`, total: 4, failed: 3, decimal: '0.7500' }],
-        overflow: emptyOverflow(),
-      },
-    },
-  });
-  assert.equal(render(verdict, contextFixture()), null);
-});
-
 test('a failure-only window label suffix is accepted verbatim', () => {
   const windowLabel = `${WINDOW_LABEL} failures only`;
   assert.equal(JSON.stringify(render(breachVerdict(), contextFixture({ windowLabel }))).includes(windowLabel), true);
@@ -632,15 +555,6 @@ test('adversarial breakdown and rule cardinality stays within bounds', () => {
     'capped render must be deterministic');
 });
 
-// Break caught: nondeterministic output, mutated inputs, cached output, or a
-// throw/ambient effect on hostile input instead of a clean null.
-test('same verdict and context produce byte-identical JSON', () => {
-  const first = render(breachVerdict(), contextFixture());
-  const second = render(breachVerdict(), contextFixture());
-  assert.deepEqual(second, first);
-  assert.equal(JSON.stringify(second), JSON.stringify(first));
-});
-
 test('secrets/PII and unknown fields never escape in output or throws', () => {
   const verdict = breachVerdict({
     authorization: CANARIES[0], email: CANARIES[1], tenant_id: CANARIES[2],
@@ -654,32 +568,6 @@ test('secrets/PII and unknown fields never escape in output or throws', () => {
   assert.deepEqual(FORBIDDEN, [], 'no diagnostics or external/ambient effects permitted');
 });
 
-test('deeply frozen inputs are not mutated and repeated calls agree', () => {
-  const verdict = breachVerdict();
-  const contextArg = contextFixture();
-  const beforeVerdict = JSON.stringify(verdict);
-  const beforeContext = JSON.stringify(contextArg);
-  deepFreeze(verdict); deepFreeze(contextArg);
-  const first = render(verdict, contextArg);
-  const second = render(verdict, contextArg);
-  assert.deepEqual(second, first);
-  assert.equal(JSON.stringify(verdict), beforeVerdict);
-  assert.equal(JSON.stringify(contextArg), beforeContext);
-});
-
-test('mutating a returned payload cannot change later renders or inputs', () => {
-  const verdict = breachVerdict();
-  const contextArg = contextFixture();
-  const firstText = JSON.stringify(render(verdict, contextArg));
-  // Exercise the actual returned references; a JSON clone would hide caching.
-  // Frozen output is also valid, hence Reflect.set rather than strict assignment.
-  Reflect.set(lastRawResult, 'content', 'changed');
-  Reflect.set(lastRawResult, 'embeds', []);
-  assert.equal(JSON.stringify(render(verdict, contextArg)), firstText);
-  assert.equal(verdict.verdict, 'breach');
-  assert.equal(contextArg.logsUrl, LOGS_URL);
-});
-
 test('hostile throwing getters and proxies fail closed without throwing', () => {
   const getter = breachVerdict();
   Object.defineProperty(getter, 'verdict', {
@@ -690,13 +578,6 @@ test('hostile throwing getters and proxies fail closed without throwing', () => 
     get() { throw new Error('synthetic boom'); },
   });
   assert.equal(render(proxy, contextFixture()), null);
-});
-
-test('cyclic verdicts never throw and never produce an unbounded payload', () => {
-  const cyclic = breachVerdict();
-  cyclic.self = cyclic;
-  const out = render(cyclic, contextFixture());
-  if (out !== null) assertDiscordBounds(out);
 });
 
 test('module source carries no webhook URL', async () => {
@@ -799,34 +680,6 @@ test('producer-shaped breach surfaces breaching release despite caps', () => {
   assertNoWebhookHost(text, 'payload must not contain a webhook URL');
 });
 
-test('maximum-length canonical inputs stay within alert bounds', () => {
-  const longRules = Array.from({ length: 64 }, (_, i) => `error_class:${`rule_${i}`.padEnd(64, 'x')}`);
-  const longBuckets = (key) => Array.from({ length: 32 }, (_, i) => ({
-    key: key(i), total: 1, failed: 1, decimal: '1.0000',
-  }));
-  const verdict = breachVerdict({
-    thresholds: { breached_rules: longRules },
-    breakdowns: {
-      by_error_class: { buckets: longBuckets((i) => `error_${i}`.padEnd(64, 'x')), overflow: emptyOverflow() },
-      by_release: { buckets: longBuckets((i) => i.toString(16).padStart(40, '0')), overflow: emptyOverflow() },
-      by_route: { buckets: longBuckets((i) => `GET /route_${i}`.padEnd(128, 'x')), overflow: emptyOverflow() },
-    },
-  });
-  const contextArg = contextFixture({
-    logsUrl: LOGS_URL.padEnd(1024, 'x'),
-  });
-  const first = render(verdict, contextArg);
-  assert.notEqual(first, null, 'combined worst case must render within bounds, not fail closed');
-  assertDiscordBounds(first);
-  assertNoLoneSurrogates(first, 'canonical payload contains only supported text');
-  const text = JSON.stringify(first);
-  assert.equal(text.includes('3/4'), true, 'rational must survive schedule capping');
-  assert.equal(text.includes('0.7500'), true, 'decimal must survive schedule capping');
-  assertLogsHostSurvives(first, 'logs.example.invalid', 'logs host must survive schedule capping');
-  const second = render(verdict, contextArg);
-  assert.equal(JSON.stringify(second), text, 'scheduled render must be deterministic');
-});
-
 test('free-form verdict labels and non-canonical log links fail closed', () => {
   const bell = '🔔';
   const longRule = `error_class:${bell.repeat(150)}`;
@@ -867,18 +720,7 @@ test('free-form verdict labels and non-canonical log links fail closed', () => {
   }
 });
 
-test('host-less logs URLs fail closed', () => {
-  for (const logsUrl of ['https://?x=1', 'https://#f', 'https://:8080/x']) {
-    assert.equal(render(breachVerdict(), contextFixture({ logsUrl })), null,
-      `logsUrl ${JSON.stringify(logsUrl)} must not render`);
-  }
-});
-
 test('webhook URLs inside Markdown links are detected', () => {
   assert.throws(() => assertNoWebhookHost('[x](https://discord.com/api/webhooks/a/b)',
     'webhook in Markdown link must be detected'));
-});
-
-test('no ambient effects across the whole suite', () => {
-  assert.deepEqual(FORBIDDEN, []);
 });

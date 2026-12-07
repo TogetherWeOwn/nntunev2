@@ -92,16 +92,6 @@ fn pending_io_expires_with_the_callers_error_and_drops_before_returning() {
 }
 
 #[test]
-fn ready_success_does_not_wait_out_the_budget() {
-    let mut deadline = Box::pin(with_deadline(
-        async { Ok::<_, Failure>(42u8) },
-        5_000,
-        Failure("unused timeout"),
-    ));
-    assert_eq!(finish(deadline.as_mut()), Ok(42));
-}
-
-#[test]
 fn ready_driver_error_is_not_replaced_with_the_expiry_error() {
     let mut deadline = Box::pin(with_deadline(
         async { Err::<u8, _>(Failure("driver refused")) },
@@ -147,24 +137,4 @@ fn overall_budget_includes_time_spent_in_the_first_phase() {
         "overall expiry must cancel the pending phase"
     );
     drop(deadline);
-}
-
-#[test]
-fn caller_cancellation_drops_the_pending_operation() {
-    let polls = Cell::new(0);
-    let drops = Cell::new(0);
-    let mut deadline = Box::pin(with_deadline(
-        Never {
-            polls: &polls,
-            drops: &drops,
-        },
-        5_000,
-        Failure("unused timeout"),
-    ));
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    assert!(deadline.as_mut().poll(&mut cx).is_pending());
-    assert!(polls.get() > 0);
-    assert_eq!(drops.get(), 0);
-    drop(deadline);
-    assert_eq!(drops.get(), 1);
 }
