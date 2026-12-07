@@ -583,7 +583,7 @@ fn credential_issuance_requires_a_nonnegative_count_below_the_cap() {
     assert!(!credential_slot_available(i64::MAX).unwrap());
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub(super) async fn insert(
     client: &mut impl PgConnect,
     prepared: &crate::subsonic_lifecycle::PreparedCredential,
