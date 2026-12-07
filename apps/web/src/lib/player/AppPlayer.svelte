@@ -83,8 +83,8 @@
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(currentTrack !== null)}
-{#snippet favoriteAction(statusOnly: boolean)}
-	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} />{/if}
+{#snippet favoriteAction(statusOnly: boolean, compact = false)}
+	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} {compact} />{/if}
 {/snippet}
 {#if canPlay}
 	<div class="nt-wrap" bind:this={shortcutScope}>

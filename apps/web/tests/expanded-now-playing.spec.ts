@@ -221,7 +221,7 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 		page.getByTestId('player-bar').boundingBox(),
 		page.getByTestId('shell-tabbar').boundingBox()
 	]);
-	expect(mini!.y + mini!.height).toBeCloseTo(tabs!.y, 1);
+	expect(mini!.y + mini!.height + 8).toBeCloseTo(tabs!.y, 1);
 });
 
 async function prepareLogout(actor: Page) {

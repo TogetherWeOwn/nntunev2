@@ -68,7 +68,7 @@ test('queue drawer plays a selected track from another route', async ({ page }) 
 
 test('breakpoint changes preserve the decoder, live regions and focus', async ({ page }) => {
 	const fixture = { ...track, title: Array(12).fill(track.title).join(' '), artist: Array(4).fill(track.artist).join(' ') };
-	const { region, audio, seek, favorite, restart, feedback, mute } = await openPlayer(page, 800, 'light', fixture);
+	const { region, audio, seek, favorite, restart, feedback } = await openPlayer(page, 800, 'light', fixture);
 	const decoder = await audio.elementHandle();
 	const slider = await seek.elementHandle();
 	await restart.click();
@@ -93,17 +93,9 @@ test('breakpoint changes preserve the decoder, live regions and focus', async ({
 	await favorite.focus();
 	await page.setViewportSize({ width: 799, height: 900 });
 	await expect(favorite).toBeFocused();
-	await region.getByRole('button', { name: 'Volume and mute' }).click();
-	await mute.focus();
+	// The phone mini player has no volume popover; the system volume applies there.
 	await page.setViewportSize({ width: 800, height: 900 });
-	await expect(mute).toBeFocused();
-	await page.setViewportSize({ width: 799, height: 900 });
-	await expect(mute).toBeFocused();
-	const volumeButton = region.getByRole('button', { name: 'Volume and mute' });
-	await expect(volumeButton).toHaveAttribute('aria-expanded', 'true');
-	await mute.press('Escape');
-	await expect(volumeButton).toBeFocused();
-	await expect(mute).toBeHidden();
+	await expect(favorite).toBeFocused();
 	for (const [i, node] of live.entries()) {
 		expect(await node.evaluate((el, original) => el === original, announcements[i])).toBe(true);
 		await expect(node).toHaveText(texts[i]!);

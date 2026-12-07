@@ -15,7 +15,7 @@
 		decoder: Snippet;
 		volumeControls: Snippet<['controls' | 'status']>;
 		openNowPlaying?: (event: MouseEvent) => void;
-		favoriteAction?: Snippet<[statusOnly: boolean]>;
+		favoriteAction?: Snippet<[statusOnly: boolean, compact?: boolean]>;
 		sticky?: boolean;
 		expanded?: boolean;
 	} = $props();
@@ -24,6 +24,7 @@
 	const { absoluteSeek: seekState, seek, seekFeedback, restart: restartCurrentTrack, jump: jumpRelative } = media;
 	const { track: currentTrack, streamUrl } = $derived(player.selection);
 	const playbackStatus = $derived(player.transportStatus);
+	const progress = $derived($seekState.duration ? Math.min(1, $seekState.position / $seekState.duration) : 0);
 	const { restartCanSeek, restartStatus, restartStatusVersion, jumpStatus, jumpStatusVersion } = $derived($seekFeedback);
 	let drawer = $state<HTMLDialogElement>();
 	let queueOpen = $state(false);
@@ -89,6 +90,7 @@
 						{#if sourceIsFlac(streamUrl)}<span class="nt-format-micro"><FormatBadge micro /></span>{/if}
 						<span class="nt-visually-hidden">Now Playing</span>
 					</a>
+					{@render favoriteAction?.(false, true)}
 				</div>
 			{:else}
 				<p class="nt-player-identity" data-testid="library-now-playing">
@@ -102,6 +104,7 @@
 				{#key $seekState.attachment}<PlayerSeek state={$seekState} {seek} compact={sticky} />{/key}
 			</div>
 		{/if}
+		{#if sticky}<span class="nt-mini-progress" aria-hidden="true" style:--progress={progress}></span>{/if}
 		<div class="nt-player-actions">
 			{#if sticky && sourceIsFlac(streamUrl)}<span class="nt-format-desktop"><FormatBadge /></span>{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
@@ -144,7 +147,7 @@
 			aria-describedby={restartCanSeek ? undefined : 'library-restart-hint'} onclick={restartCurrentTrack}>
 			Restart current track
 		</button>
-		{#if !expanded}{@render favoriteAction?.(false)}{/if}
+		{#if !expanded && !sticky}{@render favoriteAction?.(false)}{/if}
 		{@render favoriteAction?.(true)}
 	</div>
 	{#key $seekState.attachment}
@@ -258,6 +261,9 @@
 		background: var(--nt-shell-page);
 	}
 	.sticky .nt-player-primary { inline-size: 100%; max-inline-size: 45rem; justify-self: center; }
+	.sticky [data-testid='mini-player'] { display: flex; align-items: center; min-inline-size: 0; }
+	.sticky .nt-player-track { min-inline-size: 0; }
+	.nt-mini-progress { display: none; }
 	.nt-player-track {
 		display: flex;
 		align-items: center;
@@ -310,34 +316,49 @@
 
 	@media (max-width: 799px) {
 		.nt-player-row.sticky {
-			grid-template-columns: minmax(0, 1fr) auto auto;
-			gap: .16rem;
-			padding: .15rem .48rem 0;
-			background: var(--nt-bg-raised);
-			border-block-start: 1px solid var(--nt-border);
-		}
-		.nt-player-track { gap: .43rem; min-block-size: 2.55rem; }
-		.sticky .nt-player-primary { display: contents; }
-		.sticky :global(.nt-player-transport) { grid-area: 1 / 2; }
-		.sticky :global(.nt-player-seek) { grid-area: 2 / 1 / auto / -1; }
-		.sticky .nt-player-actions { grid-area: 1 / 3; gap: 0; }
-		.nt-player-art { inline-size: 2.36rem; }
-		.nt-player-identity strong { font-size: .76rem; }
-		.nt-player-identity small { font-size: .67rem; }
-		.nt-format-micro { display: block; align-self: end; margin: 0 0 .35rem -.2rem; }
-		.nt-format-desktop { display: none; }
-		.nt-player-expand { display: none; }
-		.sticky .nt-volume-trigger { display: inline-grid; }
-		.sticky .nt-volume {
-			display: none;
-			position: absolute;
-			inset: auto .5rem calc(100% + .5rem) auto;
-			padding: .65rem;
-			border: 1px solid var(--nt-border);
-			border-radius: var(--nt-radius);
-			background: var(--nt-bg-raised);
+			position: fixed;
+			inset: auto var(--nt-space-2) calc(var(--nt-tabbar-h) + var(--nt-space-2));
+			grid-template-columns: minmax(0, 1fr) auto;
+			gap: 0;
+			block-size: 3.5rem;
+			max-inline-size: 40rem;
+			margin-inline: auto;
+			padding: 0 0 0 var(--nt-space-2);
+			overflow: hidden;
+			border-radius: var(--nt-radius-pane);
+			background: color-mix(in srgb, var(--nt-accent) 20%, var(--nt-surface-pane));
 			box-shadow: var(--nt-shadow-overlay);
 		}
-		.sticky .nt-volume:is(.volume-open, :focus-within) { display: block; }
+		.sticky [data-testid='mini-player'] { display: contents; }
+		.sticky .nt-player-track { grid-area: 1 / 1; }
+		.sticky .nt-player-primary { display: contents; }
+		.sticky :global(.nt-player-seek), .sticky .nt-player-actions,
+		.sticky :global(.nt-player-transport button:not([data-testid='player-play-pause'])) { display: none; }
+		.sticky :global(.nt-player-transport) { display: contents; }
+		.sticky :global(.nt-player-transport .play-pause), .sticky :global(button[data-testid='player-favorite'][aria-pressed]) {
+			inline-size: 3rem;
+			block-size: 3.5rem;
+			border: 0;
+			border-radius: 0;
+			background: transparent;
+			color: var(--nt-fg);
+		}
+		.sticky :global(.nt-player-transport .play-pause) { grid-area: 1 / 3; }
+		.sticky :global(button[data-testid='player-favorite']) { grid-area: 1 / 2; }
+		.sticky :global(button[data-testid='player-favorite'][aria-pressed='true']) { color: var(--nt-accent); }
+		.sticky :global(.play-pause svg) { inline-size: 1.75rem; block-size: 1.75rem; }
+		.sticky :global(:is(a, button):focus-visible) { outline-offset: -2px; }
+		.nt-mini-progress {
+			position: absolute;
+			inset: auto 0 0;
+			block-size: 2px;
+			background: linear-gradient(to right, var(--nt-accent) calc(var(--progress) * 100%), color-mix(in srgb, var(--nt-fg) 20%, transparent) 0);
+		}
+		.nt-player-track { gap: var(--nt-space-3); min-block-size: 3.5rem; }
+		.nt-player-art { inline-size: 2.5rem; }
+		.nt-player-art :global(img) { border-radius: var(--nt-radius-sm); }
+		.nt-player-identity strong { font-size: .875rem; font-weight: 700; }
+		.nt-player-identity small { font-size: .75rem; }
+				.nt-format-desktop { display: none; }
 	}
 </style>
