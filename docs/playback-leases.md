@@ -159,9 +159,11 @@ never match.
   lease.
 - The grant covers one fixed window: the track's duration plus slack,
   capped at 900 seconds and at the private-listening expiry.
-  `heartbeat_interval_secs` is `null`. Heartbeat, end and renewal (a
-  `play_id` in the body, which answers `409`) are not available for these
-  plays.
+  `heartbeat_interval_secs` is `null`. Heartbeat and renewal (a `play_id`
+  in the body, which answers `409`) are not available for these plays.
+- End works as in step 5 above (`POST /v1/plays/{play_id}/end`): it
+  frees the stream at once, so the next track on a new `session_id` does
+  not wait for the grant window to lapse.
 - Each `session_id` holds at most one play. Starting the next track on the
   same `session_id` replaces that play at once, and its old grant stops
   resolving. A new `session_id` takes a free stream, or gets `429` with

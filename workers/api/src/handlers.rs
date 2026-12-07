@@ -8440,11 +8440,16 @@ struct PlayEndBody {
 /// another holder owns the row, which is left untouched. A grant already
 /// minted for the play stays valid until its own expiry, exactly as after
 /// a takeover; bytes it fetches are still metered to the account.
+///
+/// A service key's play id is a private browser id. Only a bearer may end
+/// one, and it needs no private-listening cohort: the key, the admission and
+/// the lease were checked when the play started.
 async fn play_end<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     user_id: &str,
     play_id: &str,
+    bearer: bool,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -8458,15 +8463,21 @@ where
     if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
         return account_deleting_response();
     }
-    let private_deadline = match ctx.private_listening_deadline(user_id).await {
-        Ok(deadline) => deadline,
-        Err(response) => return response,
+    let service_play = bearer && crate::private_playback::browser::is_browser_play(play_id);
+    let private_deadline = if service_play {
+        None
+    } else {
+        match ctx.private_listening_deadline(user_id).await {
+            Ok(deadline) => deadline,
+            Err(response) => return response,
+        }
     };
     let Some(body) = parse_body::<PlayEndBody>(req) else {
         return validation_failed("invalid request");
     };
-    if crate::private_playback::browser::is_browser_play(play_id)
-        || (is_private_play_id(play_id) && private_deadline.is_none())
+    if !service_play
+        && (crate::private_playback::browser::is_browser_play(play_id)
+            || (is_private_play_id(play_id) && private_deadline.is_none()))
     {
         return not_found();
     }
@@ -10250,7 +10261,7 @@ where
     match route {
         PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation, bearer)),
         PlayHeartbeat => Box::pin(play_heartbeat(ctx, req, user_id)),
-        PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id)),
+        PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id, bearer)),
         _ => unreachable!("playback routes only"),
     }
 }
@@ -23534,6 +23545,43 @@ pub(crate) mod tests {
             h.store.playback_leases.borrow()["user-plays-1"].expires_at,
             0
         );
+    }
+
+    #[test]
+    fn bearer_end_frees_a_service_key_play() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        let play_id = format!("private_browser_{}", "A".repeat(22));
+        h.store.playback_leases.borrow_mut().insert(
+            "user-plays-1".into(),
+            crate::playback::LeaseRow {
+                session_id: "bot-1".into(),
+                track_id: "track-9".into(),
+                play_id: play_id.clone(),
+                epoch: 3,
+                expires_at: NOW + 300,
+                continuation_deadline: NOW + 300,
+            },
+        );
+        let end = serde_json::json!({"session_id": "bot-1", "lease_epoch": 3});
+        let call = |now| {
+            bearer_play_at(
+                &h,
+                now,
+                &secret,
+                &end_path(&play_id),
+                end.clone(),
+                None,
+                None,
+            )
+        };
+        let (status, body) = call(NOW + 1);
+        assert_eq!((status, body["lease"].as_str()), (200, Some("released")));
+        assert_eq!(
+            h.store.playback_leases.borrow()["user-plays-1"].expires_at,
+            0
+        );
+        let (status, body) = call(NOW + 2);
+        assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
     }
 
     #[test]
