@@ -87,6 +87,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         rendered = launch.api_config(env, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
+        self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
         for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -95,6 +96,7 @@ class ProductionLaunchConfig(unittest.TestCase):
             launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
         self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
+        self.assertNotIn("limits", launch.api_config(fixture, verified_hyperdrive_ids=bindings))
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
 
