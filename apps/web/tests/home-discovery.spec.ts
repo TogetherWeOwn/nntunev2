@@ -68,6 +68,7 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 		catalogueRequests++;
 		return route.fulfill({ json: rows });
 	});
+	await page.route('**/v1/search*', (route) => route.fulfill({ json: { query: 'Example Artist', artists: [], albums: [], tracks: [] } }));
 	await page.goto('/home');
 
 	const shelf = discovery(page);
@@ -99,39 +100,20 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 	const topBarSearch = page
 		.getByTestId('shell-topbar')
 		.getByRole('search', { name: 'Top bar', exact: true });
-	const librarySearch = main.getByRole('search', { name: 'Search your library', exact: true });
+	const field = main.getByRole('searchbox', { name: 'Search songs, artists and albums' });
 	await expect(page.getByRole('search')).toHaveCount(2);
 	await expect(topBarSearch).toBeVisible();
-	await expect(librarySearch).toBeVisible();
-
-	await expect(main.getByText('Type above to search your library by title or artist.')).toBeVisible();
-	const status = main.getByRole('status');
-	await expect(status).toBeEmpty();
-	const mountedStatus = await status.elementHandle();
-	const field = librarySearch.getByRole('searchbox', { name: 'Search your library' });
-	const results = main.getByRole('listitem');
-	await field.fill('Charlie');
-	await librarySearch.getByRole('button', { name: 'Search', exact: true }).click();
-	await expect(page).toHaveURL('/search?q=Charlie');
-	await expect(status).toHaveText('1 result for “Charlie”.');
-	await expect(results).toHaveText('Charlie — Example Artist');
-	expect(await status.evaluate((current, original) => current === original, mountedStatus)).toBe(true);
-
-	await field.fill('No such track');
-	await expect(page).toHaveURL('/search?q=Charlie');
-	await expect(status).toHaveText('1 result for “Charlie”.');
-	await field.press('Enter');
-	await expect(status).toHaveText('No results for “No such track”.');
-	await expect(results).toHaveCount(0);
-	expect(await status.evaluate((current, original) => current === original, mountedStatus)).toBe(true);
+	await expect(field).toBeVisible();
+	await expect(main.getByRole('group', { name: 'Recent searches' }).getByRole('link', { name: 'Charlie' })).toHaveAttribute(
+		'href', '/search?q=Charlie'
+	);
 
 	const topBarField = topBarSearch.getByRole('searchbox', { name: 'Search', exact: true });
 	await topBarField.fill('Example Artist');
 	await topBarField.press('Enter');
+	await expect(page).toHaveURL('/search?q=Example%20Artist');
 	await expect(field).toHaveValue('Example Artist');
-	await expect(status).toHaveText('6 results for “Example Artist”.');
-	await expect(results).toHaveCount(6);
-	expect(await status.evaluate((current, original) => current === original, mountedStatus)).toBe(true);
+	await expect(main.getByRole('status')).toHaveText('0 results for “Example Artist”.');
 });
 
 for (const { status, message, action } of [

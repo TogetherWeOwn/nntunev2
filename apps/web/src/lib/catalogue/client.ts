@@ -88,8 +88,8 @@ export function parseAlbum(value: unknown): AlbumDetail {
 
 type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
-export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal) {
-	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }) });
+export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number) {
+	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }) });
 	return parseSearch(await client.get(`/v1/search?${query}`, undefined, signal));
 }
 

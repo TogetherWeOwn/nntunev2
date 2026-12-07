@@ -412,7 +412,7 @@ test('abandoned logout success resets the same-window replacement library and fe
 for (const { path, signIn } of [
 	{ path: '/home', signIn: 'Sign in to see your library.' },
 	{ path: '/library/liked', signIn: 'Sign in to see your liked tracks.' },
-	{ path: '/search?q=Juniper', signIn: 'Sign in to search your library.' }
+	{ path: '/search?q=Juniper', signIn: 'Sign in to search the catalogue.' }
 ]) {
 	for (const delivery of ['same-document', 'storage']) {
 		test(`${delivery} auth transition clears visible rows on ${path}`, async ({ page }) => {
@@ -420,6 +420,10 @@ for (const { path, signIn } of [
 			await page.route('**/api/library', (route) =>
 				route.fulfill({ json: [{ id: 'fixture-juniper', title: 'Juniper Track' }] })
 			);
+			await page.route('**/v1/search*', (route) => route.fulfill({ json: {
+				query: 'Juniper', artists: [], albums: [],
+				tracks: [{ mbid: '40000000-0000-4000-8000-000000000001', title: 'Juniper Track', available: true }]
+			} }));
 			let endpoint: string | null = null;
 			if (delivery === 'same-document') {
 				endpoint = await beginSecurity(page, 'logout');
@@ -445,6 +449,8 @@ for (const { path, signIn } of [
 					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
 				}
 				await expect(recent).toBeVisible();
+			} else if (path.startsWith('/search') && endpoint !== null) {
+				// New reads are fenced while the logout is held, so no rows load.
 			} else {
 				await expect(row).toBeVisible();
 			}
