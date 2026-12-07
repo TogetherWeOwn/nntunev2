@@ -266,7 +266,7 @@
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
 			confirmed = true;
 			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid, outcome: created.outcome });
-			notice = createdNotice(created.outcome, title);
+			notice = createdNotice(created.outcome, title, summary?.quota?.limit === null);
 		}, (cause) => {
 			check = needsRecheck(cause);
 			if (cause instanceof ApiError) {

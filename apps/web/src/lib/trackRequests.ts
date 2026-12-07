@@ -43,10 +43,10 @@ export function trackRequestHint(state: TrackRequestState): string {
 	return [last, trackRequestAction(state) === 'available' ? '' : requestersLabel(state)].filter(Boolean).join(' · ');
 }
 
-/** The sentence for a confirmed create. Only a request the caller already backed is free. */
-export function createdNotice(outcome: CreatedTrackRequest['outcome'], title: string): string {
+/** The sentence for a confirmed create. Only a request the caller already backed is free; an unlimited admin spends nothing to count. */
+export function createdNotice(outcome: CreatedTrackRequest['outcome'], title: string, unlimited = false): string {
 	return outcome === 'already_requested' ? `You’ve already requested “${title}”. No request was used.`
-		: `Requested “${title}”. This used 1 of your requests this month.`;
+		: unlimited ? `Requested “${title}”.` : `Requested “${title}”. This used 1 of your requests this month.`;
 }
 
 /**

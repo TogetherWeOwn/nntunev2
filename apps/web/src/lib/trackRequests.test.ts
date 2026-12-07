@@ -48,6 +48,7 @@ describe('request wording', () => {
 	it('words each create outcome without promising a free vote or a skipped duplicate', () => {
 		expect(createdNotice('created', 'Coral')).toBe('Requested “Coral”. This used 1 of your requests this month.');
 		expect(createdNotice('joined', 'Coral')).toBe('Requested “Coral”. This used 1 of your requests this month.');
+		expect(createdNotice('created', 'Coral', true)).toBe('Requested “Coral”.');
 		expect(createdNotice('already_requested', 'Coral')).toBe('You’ve already requested “Coral”. No request was used.');
 		const copy = [REQUEST_COST_NOTE, createdNotice('created', 'Coral'), createdNotice('joined', 'Coral'),
 			trackRequestHint(state({ open_request: true, requesters: 2 })), trackRequestStateLabel('requested')].join(' ');
