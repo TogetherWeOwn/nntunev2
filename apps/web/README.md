@@ -25,8 +25,8 @@ Local tests are only for focused reproduction of one failing Actions test;
 select that test, not the entire frontend or Playwright suite. Heavy focused
 reproduction/builds use the guarded `boat` PATH wrapper with `--no-env`,
 source-only export and verified cleanup, never a heavy raw-host fallback.
-See [verification policy](../../CONTRIBUTING.md#verification-github-actions-first)
-for limits and exact-head Actions run/job evidence. Playwright's browser
+See AGENTS.md "Verifying" for limits and exact-head Actions run/job
+evidence. Playwright's browser
 and system-library requirements remain in `playwright.config.ts`.
 
 ## Bundle budget
@@ -68,32 +68,19 @@ findings are attached to the test report as warnings, not failures.
 ## Deploy
 
 The tracked Wrangler config is [`wrangler.toml`](wrangler.toml) in this
-directory (staging/production names, no backend bindings or secret values).
-[`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml) runs
-`staging-web` on pushes to `main` (no per-PR preview deploys). Its
-`gate` job checks for `CLOUDFLARE_API_TOKEN`; deploys also require the
-`CLOUDFLARE_ACCOUNT_ID` secret (names only; the full account ID stays private).
-`post-deploy-e2e` follows a successful `staging-web`, not `staging-api`.
+directory. Every merge to `main` deploys production directly: there is no
+staging deploy and no gate. `.github/workflows/deploy-production.yml`
+builds the web app, applies the web Worker's query-string redaction, then
+uploads and deploys the Worker version at 100% (versions upload/deploy, so
+routes stay untouched) before smoke-checking that `https://nntune.com`
+serves the deployed commit. See [Production deploys](../../docs/ops.md#production-deploys)
+for the full job and the standing `production` Environment values it reads.
 
-The same push runs the staging-only API Worker lane, `staging-api`, behind
-that token gate. API deploy steps skip unless all public Actions variables
-`HYPERDRIVE_ID_STAGING`, `API_RP_ID_STAGING` and `API_RP_ORIGIN_STAGING` are
-present. A configured deploy requires the fail-closed
-`workers/api/check_hyperdrive_cache.sh` gate (no `--allow-skip`), a canonical
-HTTPS origin matching the RP ID, and Hyperdrive staging-inventory parity.
-The generated API config sets `HYPERDRIVE_CACHING_DISABLED=1` only after the
-cache gate passes, and the deploy passes public `BUILD_SHA`.
-
-Lane existence or overall workflow success — even a successful `staging-api`
-job whose deploy steps skipped — is not a non-skipped API deploy or proof of
-exact-build health, activation or rollback. Follow the
-[per-Worker evidence contract](../../docs/ops.md#future-worker-deploy-lanes-required-rollback-evidence)
-alongside the [web staging checklist](../../docs/ops.md#staging-promotion-checklist).
-Operator-owned staging configuration and Worker-secret wiring, authorized
-Access credential injection, and backend binding activation, migrations,
-health and rollback acceptance remain outstanding. The other backend Workers
-(`ingest`, `stream`, `mb`, `repair`) still have no deploy lanes; production
-promotion remains separate and gated. See the [operations runbook](../../docs/ops.md).
+A same-repository PR labeled `preview:site` instead gets a disposable
+workers.dev site (`.github/workflows/deploy-test-site.yml`), rebuilt on every
+push while the label is on; this is where a web change runs before merge.
+The other backend Workers (`ingest`, `repair`, `transcode`) still have no
+deploy lane in `deploy-production.yml`.
 Locally, `pnpm --dir apps/web preview` serves the production build.
 
 Never commit secrets. `HYPERDRIVE_ID_STAGING`, `HYPERDRIVE_ID_PROD` and

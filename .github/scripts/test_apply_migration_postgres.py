@@ -38,7 +38,6 @@ import time
 from unittest.mock import patch
 
 import apply_migration
-import production_migrate
 
 
 TEST_URL = "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci"
@@ -67,191 +66,6 @@ def assert_psql_fails(env, sql):
                             capture_output=True, timeout=15)
     # Never print connection details or database stderr.
     assert result.returncode != 0, "expected psql to fail, but it succeeded"
-
-
-def run_owner_invitation_rotation_case(env, previous, row):
-    digest = hashlib.sha256(b"replacement-fixture").hexdigest()
-    competing = hashlib.sha256(b"competing-fixture").hexdigest()
-    oid = scalar(env, "SELECT oid FROM pg_database WHERE datname=current_database();")
-    run_psql(env, """
-        INSERT INTO public.users (id, email, created_at) VALUES ('member', 'member@example.test', 1);
-    """)
-
-    def rotate(phase, *, receipt_phase=None, replacement=digest, pending_migration=False):
-        authorization = {
-            "PHASE": phase,
-            "PRODUCTION_DATABASE_OID": oid,
-            "PRODUCTION_OWNER_INVITE_ROTATION_SHA256": f"{previous}:{replacement}",
-        }
-        target = (None, {"phase": receipt_phase or phase}, None, env, int(time.time()) + 60)
-        ledger_error = ValueError("Migration ledger incomplete") if pending_migration else None
-        with patch.object(production_migrate, "DATABASE", TEST_DB), \
-                patch.object(production_migrate, "successor_target", return_value=target), \
-                patch.object(production_migrate, "ledger_prefix", side_effect=ledger_error) as ledger:
-            production_migrate.rotate_bootstrap_invite(authorization)
-            ledger.assert_called_once_with(None, env, apply_migration.psql, complete=True)
-
-    def expect_refused(phase, **options):
-        before = row()
-        try:
-            rotate(phase, **options)
-        except (ValueError, apply_migration.ApplyError):
-            assert row() == before
-        else:
-            raise AssertionError("an ineligible invitation rotation succeeded")
-
-    reissue, revoke = "owner-invite-reissue", "owner-invite-revoke"
-    expect_refused(reissue, receipt_phase=revoke)
-    expect_refused(reissue, pending_migration=True)
-    expect_refused(revoke, replacement=competing)
-    rotate(reissue)
-    issued = row()
-    assert scalar(env, f"""
-        SELECT email = 'owner@example.test' AND kind = 'admin' AND NOT used
-          AND expires_at = created_at + 86400 AND revoked_at IS NULL
-        FROM public.invite_codes WHERE code_hash = '{digest}';
-    """) == "t"
-    rotate(reissue)
-    assert row() == issued, "a replay must preserve the initial expiry"
-    expect_refused(reissue, replacement=competing)
-    expect_refused(revoke, receipt_phase=reissue)
-    run_psql(env, f"UPDATE public.invite_codes SET used = true WHERE code_hash = '{digest}';")
-    expect_refused(revoke)
-    run_psql(env, f"UPDATE public.invite_codes SET used = false WHERE code_hash = '{digest}';")
-    rotate(revoke)
-    revoked = row()
-    rotate(revoke)
-    assert row() == revoked, "a revoke replay must preserve the original revocation"
-    assert scalar(env, f"""
-        SELECT (SELECT revoked_at IS NULL AND expires_at = 1 FROM public.invite_codes WHERE code_hash = '{previous}')
-          AND (SELECT revoked_at IS NOT NULL FROM public.invite_codes WHERE code_hash = '{digest}');
-    """) == "t"
-    expect_refused(reissue)
-    run_psql(env, "UPDATE public.users SET role = 'admin' WHERE id = 'member';")
-    expect_refused(reissue, replacement=competing)
-    run_psql(env, "UPDATE public.users SET role = 'member', email = 'owner@example.test' WHERE id = 'member';")
-    expect_refused(reissue, replacement=competing)
-    run_psql(env, "DELETE FROM public.users WHERE id = 'member';")
-    print("apply-migration-postgres: passed protected owner invitation rotation")
-
-
-def run_owner_invitation_case(env):
-    root = pathlib.Path(__file__).resolve().parents[2] / "migrations"
-    for name in ("0002_auth_vault.sql", "0006_account_deletion.sql", "0028_admin_foundation.sql",
-                 "0033_invite_codes.sql", "0060_invite_expiry_observation.sql"):
-        run_psql(env, (root / name).read_text())
-
-    email = "owner@example.test"
-    code = "A" * 22
-
-    def invite(address=email, value=code):
-        production_migrate.ensure_owner_invitation(env, address, value, apply_migration.psql)
-
-    def row():
-        return scalar(env, "SELECT row_to_json(i)::text FROM public.invite_codes i ORDER BY id;")
-
-    def expect_refused(address=email, value=code):
-        before = row()
-        try:
-            invite(address, value)
-        except ValueError:
-            assert row() == before
-        else:
-            raise AssertionError("an ineligible invitation was accepted")
-
-    invite()
-    initial = row()
-    invite()
-    assert row() == initial, "a live invite must not be extended"
-    run_psql(env, "UPDATE public.invite_codes SET expires_at = 1;")
-    expired = row()
-    expect_refused(email, "B" * 22)
-    expect_refused("other@example.test")
-    run_psql(env, "UPDATE public.invite_codes SET used = true;")
-    expect_refused()
-    run_psql(env, "UPDATE public.invite_codes SET used = false, revoked_at = 2;")
-    expect_refused()
-    run_psql(env, "UPDATE public.invite_codes SET revoked_at = NULL;")
-    invite()
-    assert scalar(env, """
-        SELECT count(*) = 1 AND min(expires_at) > extract(epoch FROM statement_timestamp())
-        FROM public.invite_codes;
-    """) == "t"
-    run_psql(env, "UPDATE public.invite_codes SET expires_at = 1;")
-    assert row() == expired, "renewal must change only the expiry"
-
-    run_psql(env, "UPDATE public.invite_codes SET expiry_observed_at = 2;")
-    expect_refused()
-    print("apply-migration-postgres: passed first-owner-invitation")
-    invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
-    run_owner_invitation_rotation_case(env, invite_hash, row)
-    run_psql(env, f"""
-        INSERT INTO public.users (id, email, created_at) VALUES ('owner', 'owner@example.test', 1);
-        UPDATE public.invite_codes SET used = true, redeemed_by = 'owner', redeemed_at = 2,
-            expires_at = 100, expiry_observed_at = NULL WHERE code_hash = '{invite_hash}';
-    """)
-
-    def bootstrap(*, digest=invite_hash, deadline=253402300799, backup_at=None, restore=False):
-        backup_at = int(time.time()) + 400 if backup_at is None else backup_at
-        production_migrate.set_bootstrap_owner_role(env, digest, deadline, backup_at, restore=restore)
-
-    def expect_bootstrap_refused(*, expected_error=ValueError, **kwargs):
-        audit_count = scalar(env, "SELECT count(*) FROM public.audit_log;")
-        owner_role = scalar(env, "SELECT role FROM public.users WHERE id = 'owner';")
-        try:
-            bootstrap(**kwargs)
-        except expected_error:
-            assert scalar(env, "SELECT count(*) FROM public.audit_log;") == audit_count
-            assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == owner_role
-        else:
-            raise AssertionError("an ineligible owner role change succeeded")
-
-    expect_bootstrap_refused()  # No passkey enrollment.
-    run_psql(env, """
-        INSERT INTO public.webauthn_credentials (cred_id, user_id, public_key, sign_count, registered_at)
-        VALUES ('test-credential', 'owner', decode('00', 'hex'), 0, 2);
-    """)
-    expect_bootstrap_refused(digest="0" * 64)
-    # The final SQL window guard aborts the transaction and psql reports the failure.
-    expect_bootstrap_refused(expected_error=apply_migration.ApplyError, deadline=1)
-    run_psql(env, "INSERT INTO public.users (id, email, created_at, role) VALUES ('other', 'other@example.test', 1, 'admin');")
-    expect_bootstrap_refused()
-    run_psql(env, "DELETE FROM public.users WHERE id = 'other';")
-
-    bootstrap()
-    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
-    expect_bootstrap_refused()
-    expect_bootstrap_refused(restore=True, backup_at=1)  # The restore backup predates the promotion.
-    expect_bootstrap_refused(restore=True, backup_at=int(time.time()) + 30)  # Inside the commit margin.
-    run_psql(env, """
-        INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
-        VALUES ('owner', 'user.role_changed', true, 'test', 9999999999, 'owner', '{"old":"admin","new":"admin"}');
-    """)
-    expect_bootstrap_refused(restore=True, backup_at=10000000400)  # A later role change supersedes it.
-    run_psql(env, """
-        UPDATE public.audit_log SET details = details || '{"via":"protected-owner-bootstrap","invite_id":0,
-            "old":"member","new":"admin"}' WHERE at = 9999999999;
-    """)
-    expect_bootstrap_refused(restore=True, backup_at=10000000400)  # Another invitation's promotion.
-    run_psql(env, "DELETE FROM public.audit_log WHERE at = 9999999999;")
-    run_psql(env, """
-        INSERT INTO public.invite_codes (code_hash, used, created_at, expires_at, issued_by)
-        VALUES (repeat('c', 64), false, 3, 100, 'owner');
-    """)
-    expect_bootstrap_refused(restore=True)  # The new admin has already issued an invitation.
-    run_psql(env, "DELETE FROM public.invite_codes WHERE issued_by = 'owner';")
-    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
-    bootstrap(restore=True, backup_at=int(time.time()) + 400)
-    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
-    expect_bootstrap_refused(restore=True)
-    expect_bootstrap_refused()  # One promotion per invite, even after a restore.
-    assert scalar(env, f"""
-        SELECT count(*) = 2 AND bool_and(subject_user_id = 'owner' AND ok
-            AND action = 'user.role_changed' AND details->>'via' = 'protected-owner-bootstrap'
-            AND details->'invite_id' = (SELECT to_jsonb(id) FROM public.invite_codes WHERE code_hash = '{invite_hash}'))
-        FROM public.audit_log;
-    """) == "t"
-    print("apply-migration-postgres: passed protected-owner-role-change")
 
 
 MIGRATIONS = {
@@ -627,7 +441,6 @@ def main():
 
         import apply_migration_runtime_cases
         apply_migration_runtime_cases.run(env, test_env)
-        run_owner_invitation_case(test_env)
     finally:
         run_psql(env, f"DROP DATABASE {TEST_DB};")
 

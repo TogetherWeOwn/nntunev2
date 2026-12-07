@@ -4,8 +4,6 @@ name: Staging ARM compatibility
 on:
   pull_request:
     paths:
-      - .github/workflows/deploy.yml
-      - .github/workflows/e2e-staging.yml
       - .github/workflows/staging-arm-compatibility.yml
       - 'apps/web/**'
       - e2e/package.json

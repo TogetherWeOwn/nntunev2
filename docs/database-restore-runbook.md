@@ -19,10 +19,16 @@ provenance/retention, target, grants and live consumers; retain the one-branch,
 no-extra-replica and ≤$10/month all-in bounds. The generic new-target procedure
 below is not permission to add an MB branch or spend. Validated import/readiness,
 reviewed replacement binding/manifest/contract alignment and separate activation
-acceptance must precede variable wiring, per the
-[enablement runbook](ops.md#operator-runbook-enabling-staging-mb--staging-ingest).
+acceptance must precede variable wiring.
 Do not reuse a retired ID or infer current shared-reader impact. App restore
 authority and the existing security/release gates are unchanged.
+
+**Open question (2026-12-07):** this runbook's "staging-first" policy
+predates the removal of the staging environment
+([Production deploys](ops.md#production-deploys)); it has not been
+reconciled with previews (ephemeral per-PR sites, not a standing restore
+target). Get a qualified decision before treating a restore rehearsal here
+as staging-equivalent evidence.
 
 ## 0. Scope and authority
 

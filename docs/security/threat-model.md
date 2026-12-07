@@ -482,16 +482,25 @@ security finding requiring a CISO disposition before merge):
 
 ## 13. Future Worker deploy-lane rollback: trust assumptions (docs-only)
 
-**Status: staging-only backend Worker lanes exist; production deploys `apps/web` only.**
-`.github/workflows/deploy.yml` deploys `apps/web` and, through `staging-api`,
-the api Worker to staging; `.github/workflows/deploy-alerts-staging.yml`
-deploys the `workers/observability` alerts consumer to staging. No tracked
-workflow deploys the other Workers under `workers/`. This section records trust assumptions only. It grants
+**Status (2026-12-07, owner decision): every merge to `main` deploys api,
+mb, Stream and the web Worker to production directly through
+`.github/workflows/deploy-production.yml`; there is no staging deploy and
+no rollback automation — a bad release is fixed forward or reverted on
+`main` ([Production deploys](../ops.md#production-deploys)).
+`workers/observability`'s alerts consumer has no deploy lane (its staging
+target and `deploy-alerts-staging.yml` were both removed) and is not
+covered by this note. This section records trust assumptions only. It grants
 no deployment authorization, creates no lane, and changes neither the
 decided stack (§1) nor the standing review gate (§8).
 
-It is the trust companion to the procedure in `docs/ops.md` ("Future
-Worker deploy lanes: required rollback evidence", items 1–6). Procedure
+**Open question for Security:** the procedure this section was written as
+a trust companion to, `docs/ops.md` ("Future Worker deploy lanes: required
+rollback evidence", items 1–6), no longer exists — the lane it described
+is the one above, and it ships with no rollback mechanism. The
+re-run/rollback trust reasoning below (actors, artifact integrity, secret
+versions) describes a hypothetical redeploy-or-activate mechanism that may
+no longer apply; it needs a Security pass to confirm, retire, or restate
+against the current unconditional deploy, not a docs-only edit. Procedure
 and trust boundary agree: a Worker rollback never restores data or the
 state of connected resources (Hyperdrive config, KV/R2/Durable Object
 contents, Access policies; cf. `docs/ops.md`: "Rollback is never a data

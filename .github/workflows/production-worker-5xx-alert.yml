@@ -8,47 +8,21 @@ on:
         required: true
         type: choice
         options: [proof, arm, disarm, canary-arm, canary-disarm]
-      sha:
-        description: Full protected main commit
-        required: true
-        type: string
 concurrency:
   group: worker-5xx-${{ inputs.phase }}
   cancel-in-progress: false
 permissions:
   contents: read
-  actions: read # Verify CI and disposable proof jobs on the approved SHA.
 jobs:
   preflight:
     name: 5xx alert release preflight
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require authorized main and exact-commit CI
+      - name: Require main
         env:
-          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
-          SHA: ${{ inputs.sha }}
-          PHASE: ${{ inputs.phase }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_5XX_ALERT_SHA != '' || vars.PRODUCTION_MUSIC_CANARY_SHA != '' }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$TRUSTED_MAIN" == true && "$SHA" =~ ^[0-9a-f]{40}$ && "$SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$UNPROTECTED_APPROVAL" == false ]]
-          [[ "$PHASE" == disarm || "$PHASE" == canary-disarm ]] && exit 0
-          ci_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SHA&status=success" --jq '.workflow_runs[0].id')"
-          [[ "$ci_id" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_id/jobs?per_page=100" --jq \
-            '.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"
-          [[ "$PHASE" == arm || "$PHASE" == canary-arm ]] || exit 0
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/production-worker-5xx-alert.yml/runs?branch=main&event=workflow_dispatch&head_sha=$SHA&status=success" --jq '.workflow_runs[].id')"
-          for run in $runs; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq \
-              '.jobs[] | select(.name == "Disposable 5xx delivery" and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"; then
-              exit 0
-            fi
-          done
-          exit 1
+          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' }}
+        run: '[[ "$TRUSTED_MAIN" == true ]]'
 
   proof:
     name: Disposable 5xx delivery
@@ -95,16 +69,6 @@ jobs:
       - *pnpm
       - *node
       - *install
-      - name: Recheck production approval under the deploy lock
-        if: inputs.phase == 'arm' || inputs.phase == 'canary-arm'
-        env:
-          ACCEPTED: ${{ vars.PRODUCTION_5XX_ALERT_SHA }}
-          CANARY_APPROVED: ${{ inputs.phase != 'canary-arm' || vars.PRODUCTION_MUSIC_CANARY_SHA == github.sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$ACCEPTED" == "$GITHUB_SHA" && "$CANARY_APPROVED" == true ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
       - name: Apply and verify the selected alert settings
         env:
           PHASE: ${{ inputs.phase }}

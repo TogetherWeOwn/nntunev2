@@ -38,8 +38,8 @@
 //
 // Policy: {script_name: 'nntune-api-staging', service: 'api', environment: 'staging',
 //          routes: string[], error_classes: string[]} — all five are required.
-// This v1 slice accepts ONLY that explicit producer/label triple (deploy.yml's
-// staging API). Each allowlist is finite (0..64 entries). Routes are canonical
+// This v1 slice accepts ONLY that explicit producer/label triple (the
+// staging API's deploy-time Tail config). Each allowlist is finite (0..64 entries). Routes are canonical
 // uppercase HTTP method + space + safe absolute path/template, <=128 characters;
 // no URL, query, fragment, whitespace/control or dynamic identifier expansion.
 // Error classes match [a-z][a-z0-9_]{0,63}. No coercion or policy defaults.

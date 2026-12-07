@@ -104,7 +104,7 @@ staging-only; the rest are every-environment deploy gates:
   `workers/api/check_hyperdrive_cache.sh`). This is a deploy gate, not API.
   Applies in every environment, not staging-only.
 - Changed after the examined head (verified at `82b622f2`): staging deploy
-  runs in the `staging-api` job of `.github/workflows/deploy.yml`.
+  ran in the retired staging API lane; production now deploys from `.github/workflows/deploy-production.yml`.
 
 ## Source index
 

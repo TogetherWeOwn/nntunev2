@@ -1,9 +1,6 @@
 """Offline tests for the Window 3 API configuration renderer."""
 
 import runpy
-import subprocess
-import tempfile
-import textwrap
 import tomllib
 import unittest
 from pathlib import Path
@@ -52,36 +49,6 @@ class ProgrammaticConfigTest(unittest.TestCase):
         ):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 render({**self.armed, **override})
-
-    def test_dispatch_requires_exact_protected_main_and_excludes_other_arms(self):
-        workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
-        step = workflow.read_text().split("        id: programmatic\n", 1)[1].split("\n      - ", 1)[0]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        stub = 'timeout() { echo live-ref >> "$GITHUB_OUTPUT.calls"; printf "%s\\trefs/heads/main\\n" "$CURRENT_MAIN"; }\nexport -f timeout\n'
-        sha = "a" * 40
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
-            env = {
-                "GITHUB_REPOSITORY": "TogetherWeOwn/nntunev2",
-                "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
-                "GITHUB_WORKFLOW_SHA": sha, "GITHUB_SHA": sha, "GITHUB_RUN_ATTEMPT": "1",
-                "GITHUB_OUTPUT": str(output), "CURRENT_MAIN": sha, "PINNED_REF": sha, "GH_TOKEN": "fixture",
-                "MODE": "arm", "OTHER_MODES_OFF": "true",
-                "TRIAL_UPLOAD_ARM": "", "PLAYBACK_ARM": "", "JOURNEY_ARM": "",
-            }
-            for override in ({}, {"MODE": "disarm"}, {"CURRENT_MAIN": "b" * 40},
-                             {"GITHUB_REF_PROTECTED": "false"}, {"GITHUB_RUN_ATTEMPT": "2"},
-                             {"OTHER_MODES_OFF": "false"}, {"TRIAL_UPLOAD_ARM": "true"},
-                             {"MODE": "off"}, {"PINNED_REF": ""}):
-                with self.subTest(override=override):
-                    output.write_text("")
-                    result = subprocess.run(["bash", "-c", stub + script], timeout=5,
-                                            cwd=ROOT, env=env | override, capture_output=True)
-                    expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
-                    self.assertEqual(result.returncode, 0 if expected else 1, result.stderr.decode())
-                    self.assertEqual(output.read_text(), expected)
-                    if not override:
-                        self.assertEqual(output.with_suffix(".calls").read_text(), "live-ref\n")
 
 
 class ProgrammaticOverlayTargetTest(unittest.TestCase):

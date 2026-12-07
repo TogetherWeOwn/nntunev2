@@ -144,8 +144,7 @@ Known limits of this slice: attestation `x5c` chains reject (no CA
 trust store yet); magic-link delivery needs the operator's
 `EMAIL_WEBHOOK_URL` (without it links are issued but not delivered, and
 passkey signup cannot complete its inbox-proof step);
-Staging deploy rides the `staging-api` lane in
-`.github/workflows/deploy.yml` (generated per-env wrangler config from
+Production deploys from `.github/workflows/deploy-production.yml` (generated per-env wrangler config from
 public repo variables, worker-build plumbing, `--var BUILD_SHA` wiring);
 Worker secrets and the staging variable values are Operator-wired, and the
 lane skips until they are.
@@ -181,8 +180,7 @@ before any mirror connection, whether or not the binding is configured.
 
 Regression coverage is in `tests/catalogue_store_postgres.rs` (real production
 store reads with disposable app rows and injected mirror acquisition), the
-handler tests in `src/handlers.rs`, and the offline deployment workflow tests in
-`e2e/tests/api-deploy-outcome.spec.ts`. CI runs these on GitHub Actions; no local
+handler tests in `src/handlers.rs`. CI runs these on GitHub Actions; no local
 full-suite transcript substitutes for exact-head Actions evidence.
 
 This follows [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md):

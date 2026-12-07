@@ -3,8 +3,8 @@
 Use one protected staging candidate for Web, API and Stream. Record the candidate
 commit, deployed identities and hosted job URL. Use synthetic audio, a synthetic
 invited account and Stripe test mode. Qualify live invoice history and effective
-database privileges before paid activation. Follow the [staging promotion checklist](ops.md#staging-promotion-checklist)
-and [M1 traceability matrix](m1-exit-traceability.md).
+database privileges before paid activation. Follow [Production deploys](ops.md#production-deploys)
+and the [M1 traceability matrix](m1-exit-traceability.md). This checklist predates billing's actual launch and needs a fresh look.
 
 The API CI case `paid_invite_signup_to_subscription_cap_and_lapse` rehearses
 the signup, signed Stripe deliveries, recovery of a selected renewal and
@@ -154,7 +154,7 @@ at the handoff.
    Follow [signup arrival](../e2e/tests/signup-arrival.spec.ts) for email-code
    and passkey handling. Confirm a second redemption refuses.
 2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Arm staging with
-   [`PAID_BILLING_STAGING_ENABLED`](ops.md#paid-billing-staging-stripe-test-mode),
+   `PAID_BILLING_STAGING_ENABLED`,
    then confirm `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test
    credentials and a test portal.
    Verify `plan_prices` against the provider account, currency, amount, interval

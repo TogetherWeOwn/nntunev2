@@ -1,6 +1,6 @@
 # Missing-track requests
 
-The [fulfilment queue](request-fulfilment-staging.md) serves the configured admin owner.
+The fulfilment queue serves the configured admin owner.
 With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
 under the policies below, and the queue admits their requests by demand
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
@@ -27,9 +27,8 @@ Switch-on order:
    only.
 2. Confirm the MusicBrainz mirror binding serves the target environment,
    then merge a reviewed PR that adds `TRACK_REQUESTS_ENABLED = "1"` to the
-   generated `[env.staging.vars]` block in `.github/workflows/deploy.yml`
-   (at production time, the reviewed production API Wrangler config). Never
-   set it in the dashboard: the next deploy replaces dashboard vars.
+   production API's `[vars]` in `workers/api/wrangler.toml`. Never set it in
+   the dashboard: the next deploy replaces dashboard vars.
 3. Confirm `GET /v1/admin/plan-features` shows every paid tier
    `enabled: false`.
 4. Enable tiers one by one with `PUT /v1/admin/plan-features/{plan}/track_requests`
@@ -144,8 +143,8 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
 
-Staging arms it only when the repository variable
-`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`: the deploy adds the
-var and both secrets from the protected `staging` environment, or fails.
+Production arms it only when the repository variable
+`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
+adds the var and both secrets from the `production` Environment, or fails.
 Switch-off: unset the variable and redeploy, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.

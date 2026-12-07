@@ -32,11 +32,5 @@ App and mirror state can come from different commits. Database scans, joins,
 deduplication, sorts, concurrent transactions across isolates, and cancellation
 or connection teardown remain outside the transfer bound.
 
-The separate staging measurement adapter also admits 1,024 rows per result.
-It shares one 262,144-octet source-text allowance across app membership and
-the three mirror results, checks both mirror encodings for UTF-8, and reserves
-charged projection capacity before streaming admitted rows. See the [staging
-construction charge](subsonic-staging-charge.md) for the ledger boundary.
-
 Catalogue work follows the Clean-room, YouTube and MetaBrainz guardrails in
 AGENTS.md; no catalogue source or licence policy is changed.

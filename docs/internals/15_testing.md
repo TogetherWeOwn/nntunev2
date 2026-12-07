@@ -4,7 +4,7 @@
 
 - Rust unit and integration tests sit next to each crate and Worker (`cargo test`); the standalone Workers use `--manifest-path workers/<name>/Cargo.toml`.
 - The web app uses Vitest and Svelte Check (`pnpm --dir apps/web test`, `pnpm --dir apps/web check`).
-- The Playwright harness in `e2e/` has offline self-tests (`npm run test:unit`) and the staging journey, which only runs in `deploy.yml` after a staging deploy.
+- The Playwright harness in `e2e/` has offline self-tests (`npm run test:unit`), which still run in CI. There is no staging deploy; point `E2E_BASE_URL` at a `preview:site` PR preview for a full-browser journey.
 - Deploy, admission and release tooling in `ci/` and `.github/scripts/` has Python and Node tests that CI runs.
 
 ## What to test
@@ -46,5 +46,6 @@ pins this section against `ci.yml`.
 
 Record the reviewed head SHA and exact-head **Actions run/job links** with
 conclusions as CI evidence, not local transcripts. Reviewers and the
-task owner use those links without waiving staging, rollback or
-production approval gates.
+task owner use those links without waiving required checks; a merge to
+`main` deploys production directly, so a green `Check` run is the last
+gate before a change ships.

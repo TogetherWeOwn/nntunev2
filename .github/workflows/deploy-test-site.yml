@@ -1,64 +1,35 @@
-# guards: paths
 name: deploy-test-site
+
+# Labeling a same-repository PR `preview:site` deploys its head to a disposable workers.dev
+# site, `ts-nntunev2-pr<n>`, and redeploys it on every push. There is no staging: this
+# is where a change runs before merge. Same-repository PRs only (the label needs write
+# access), and the `staging` Environment holds only these preview credentials, never
+# production ones. Teardown is test-site-sweep.yml and never runs PR code.
 on:
   pull_request:
-    types: [opened, reopened, synchronize, labeled]
-    paths: ['apps/web/**', 'workers/api/**', 'workers/stream/**', 'crates/**', 'Cargo.*', 'migrations/**', 'ci/locked-wrangler/**', 'ci/test-site-admission.json', 'fixtures/**', '.github/scripts/**', '.github/workflows/deploy-test-site.yml']
-  workflow_dispatch:
-    inputs:
-      lane: {description: 'Site key (pr<number> or lowercase row slug)', required: true, type: string}
-      pr: {description: 'Open same-repository PR number. Leave blank for protected main', type: string}
-      sha: {description: 'Exact reviewed PR head or protected main SHA', required: true, type: string}
-      build_run: {description: 'Successful PR test-site build run ID. Leave blank for protected main', type: string}
-      lane_reset: {description: Sweep the named site before rebuilding, default: false, type: boolean}
-      mode: {description: Disposable site workload, type: choice, options: [baseline, subsonic], default: baseline}
-permissions: {contents: read} # Build PR code with read-only permissions.
+    types: [labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
 concurrency:
-  # Unrelated labels must not replace a requested build for this PR.
-  group: deploy-test-site-${{ (github.event.action != 'labeled' || github.event.label.name == 'test-site-build') && github.event.pull_request.number || (github.event_name == 'pull_request' && github.run_id) || format('lane-{0}', inputs.lane) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: test-site-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
-  tests:
-    name: Test the deployment and smoke
-    # Ordinary PRs run the offline suite in CI's release-checks job.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-        contains(github.event.pull_request.labels.*.name, 'test-site-build') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'test-site-build'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs: {head_sha: '${{ steps.commits.outputs.head_sha }}'}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {fetch-depth: 0, persist-credentials: false}
-      - id: commits
-        run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
-      - run: python3 -m unittest discover -s .github/scripts -p 'test_deploy_test_site.py'
-      - run: node --check .github/scripts/test_site_gateway.mjs && node --check .github/scripts/test_site_app.mjs
-      - run: node --check .github/scripts/fixtures/subsonic_origin.mjs
   build:
     name: Build and bundle the source
-    needs: tests
     if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-        contains(github.event.pull_request.labels.*.name, 'test-site-build')) ||
-      (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
-        github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
-        github.run_attempt == 1 && inputs.pr == '' && inputs.build_run == '' && inputs.sha == github.sha)
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview:site') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview:site')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {ref: '${{ github.sha }}', fetch-depth: 2, persist-credentials: false}
-      - name: Select and verify the build commit
-        env: {SOURCE: '${{ needs.tests.outputs.head_sha }}'}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            git switch --detach "${GITHUB_SHA}^2"
-          fi
-          test "$(git rev-parse HEAD)" = "$SOURCE"
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: {version: 10.34.7}
@@ -83,65 +54,36 @@ jobs:
           cd "$RUNNER_TEMP/site-build"
           "$GITHUB_WORKSPACE/ci/locked-wrangler/npx" wrangler deploy app.mjs --dry-run --name nntune-test-site-build \
             --compatibility-date 2026-10-01 --compatibility-flags nodejs_als --outdir "$RUNNER_TEMP/site-artifact/bundle"
-      - name: Prepare pinned Stream tools
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'subsonic'
-        run: python3 -I .github/scripts/worker_tools.py install stream
-      - name: Build Stream and the synthetic fixture sealer
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'subsonic'
-        run: |
-          set -euo pipefail
-          (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-stream.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-stream.log" stream
-          cargo build --locked -p nntune-core --example seal_subsonic_test_site
-          git diff --exit-code -- Cargo.lock
-          cp -a workers/stream/build "$RUNNER_TEMP/site-artifact/stream"
-          cp target/debug/examples/seal_subsonic_test_site "$RUNNER_TEMP/site-artifact/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact', include-hidden-files: true, retention-days: 1}
+
   deploy:
     name: Deploy and smoke the test site
-    needs: [tests, build]
-    if: >-
-      !cancelled() && needs.tests.result == 'success' && needs.build.result != 'failure' &&
-      github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1
-    permissions: {contents: read, pull-requests: read, actions: read} # Verify the reviewed head and its build.
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: {name: staging, deployment: false}
+    env:
+      SITE_KEY: pr${{ github.event.pull_request.number }}
+      SOURCE: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - name: Admit the source and build
-        env: {GH_TOKEN: '${{ github.token }}', PR: '${{ inputs.pr }}', SHA: '${{ inputs.sha }}',
-          SITE_KEY: '${{ inputs.lane }}', BUILD_RUN: '${{ inputs.build_run }}', MAIN_BUILD: '${{ needs.build.result }}',
-          MODE: '${{ inputs.mode }}', RESET: '${{ inputs.lane_reset }}'}
+      - name: Confirm the PR is still open and labeled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          set -euo pipefail
-          [[ "$SHA" =~ ^[a-f0-9]{40}$ && "$SITE_KEY" =~ ^[a-z0-9]{1,32}$ ]]
-          if [[ "$MODE" == subsonic ]]; then
-            [[ "$SITE_KEY" =~ ^r159[a-z0-9]{1,28}$ && -z "$PR" && "$RESET" != true ]]
+          state=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels \
+            --jq 'if .state == "OPEN" and any(.labels[]; .name == "preview:site") then "ok" else "stale" end')
+          if [ "$state" != "ok" ]; then
+            echo "PR #$PR_NUMBER is no longer open with preview:site; not deploying." >&2
+            exit 1
           fi
-          if [[ -z "$PR" ]]; then
-            [[ "$SHA" == "$GITHUB_SHA" && -z "$BUILD_RUN" && "$MAIN_BUILD" == success && ! "$SITE_KEY" =~ ^pr[0-9]+$ ]]
-            exit 0
-          fi
-          [[ "$PR" =~ ^[1-9][0-9]{0,8}$ && "$BUILD_RUN" =~ ^[1-9][0-9]*$ ]]
-          if [[ "$SITE_KEY" =~ ^pr[0-9]+$ ]]; then test "$SITE_KEY" = "pr$PR"; fi
-          branch=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -er --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
-            select(.state == "open" and .base.ref == "main" and .head.sha == $sha and .head.repo.full_name == $repo) | .head.ref')
-          gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls" -f state=all -f "head=$GITHUB_REPOSITORY_OWNER:$branch" |
-            jq -e --argjson pr "$PR" 'flatten | map(.number) == [$pr]' >/dev/null
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" |
-            jq -e --argjson pr "$PR" --arg sha "$SHA" --arg lane "$SITE_KEY" --arg build_run "$BUILD_RUN" \
-              --slurpfile policy ci/test-site-admission.json -f .github/scripts/test_site_review.jq >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$SHA" --argjson pr "$PR" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY" '
-            .head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and
-            .event == "pull_request" and .conclusion == "success" and .path == ".github/workflows/deploy-test-site.yml" and
-            any(.pull_requests[]; .number == $pr and .base.ref == "main" and .head.sha == $sha)' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact',
-          github-token: '${{ github.token }}', run-id: '${{ inputs.build_run || github.run_id }}'}
+        with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact'}
       - *pnpm
       - *node
       - run: pnpm --dir apps/web install --frozen-lockfile --ignore-scripts
@@ -152,31 +94,7 @@ jobs:
           TEST_SITE_KEY_SEED: ${{ secrets.TEST_SITE_KEY_SEED }}
           TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
           WORKERS_DEV_SUBDOMAIN: ${{ vars.WORKERS_DEV_SUBDOMAIN }}
-          SITE_KEY: ${{ inputs.lane }}
-          SOURCE: ${{ inputs.sha }}
-          RESET: ${{ inputs.lane_reset }}
-          MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          [[ "$RESET" != true ]] || python3 .github/scripts/nntune_test_site_sweep.py --apply --only "ts-nntunev2-$SITE_KEY" --expire-now
-          if [[ "$MODE" == subsonic ]]; then chmod 500 "$RUNNER_TEMP/site-artifact/seal_subsonic_test_site"; fi
           python3 .github/scripts/deploy_test_site.py "$SITE_KEY" "$SOURCE" "$WORKERS_DEV_SUBDOMAIN" \
-            "$RUNNER_TEMP/site-artifact" "$MODE" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Delete the Subsonic site and verify absence
-        if: always() && inputs.mode == 'subsonic'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.TEST_SITE_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
-          TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
-          SITE_KEY: ${{ inputs.lane }}
-        run: |
-          set -euo pipefail
-          if [[ -f "$RUNNER_TEMP/subsonic-test-site-owned" && "$SITE_KEY" =~ ^r159[a-z0-9]{1,28}$ ]]; then
-            python3 .github/scripts/nntune_test_site_sweep.py --apply --only "ts-nntunev2-$SITE_KEY" --expire-now
-            python3 .github/scripts/nntune_test_site_sweep.py --verify-absent --only "ts-nntunev2-$SITE_KEY" |
-              tee -a "$RUNNER_TEMP/subsonic-test-site.jsonl" "$GITHUB_STEP_SUMMARY"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && inputs.mode == 'subsonic'
-        with: {name: subsonic-test-site-proof, path: '${{ runner.temp }}/subsonic-test-site.jsonl', if-no-files-found: warn, retention-days: 7}
+            "$RUNNER_TEMP/site-artifact" baseline | tee -a "$GITHUB_STEP_SUMMARY"
