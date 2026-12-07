@@ -259,12 +259,13 @@ V1 lessons carried forward: per-user resource authorization precedes lookup (no
 existence oracles — cf. avatar-oracle fix); every credential-adjacent finding
 gets a card with exact head, never a bare comment.
 
-## 10. Demo-media surfaces (no auth by design)
+## 10. Demo-media surfaces (no handler auth by design)
 
 `apps/web` serves `/demo/player` and `/api/demo/{audio,artwork}` (plus
-`/api/demo/` 404-probe paths used only as broken-image fixtures) with
-explicitly no auth. This is intentional, not an auth gap, and holds ONLY
-while every bullet below stays true:
+`/api/demo/` 404-probe paths used only as broken-image fixtures). The web
+hook denies signed-out visitors by default (`GUEST_ROUTES`), so they are
+member-only, but the handlers themselves do no auth. This is intentional,
+not an auth gap, and holds ONLY while every bullet below stays true:
 
 - Synthetic bytes only: the audio handler serves deterministic PCM WAV
   bytes synthesized in `demoMedia.ts` (`?track=<id>` selects among

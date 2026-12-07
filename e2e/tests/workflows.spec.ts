@@ -134,7 +134,6 @@ test.describe('credential scope (static pins)', () => {
       'health.spec.ts',
       'ingest-play-meter.spec.ts',
       'player-queue-order.spec.ts',
-      'demo-audio-contract.spec.ts',
       'demo-media-sessionless.spec.ts',
       'api-worker-anonymous.spec.ts',
       'served-routes.spec.ts',

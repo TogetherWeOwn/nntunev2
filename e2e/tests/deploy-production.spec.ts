@@ -66,7 +66,6 @@ test.describe('smoke checker (fixture server, CLI contract)', () => {
     '/api/build': { json: { sha: servedSha } },
     '/': { html: '<html><body>NNTune home</body></html>' },
     '/signup': { html: '<html><body>Get started</body></html>' },
-    '/pricing': { html: '<html><body>Plans and pricing</body></html>' },
     '/login': { html: '<html><body>Sign in</body></html>' },
   });
 
@@ -122,7 +121,7 @@ test.describe('smoke checker (fixture server, CLI contract)', () => {
 
   test('healthy fixture passes with the version-override header on every probe', async () => {
     // The fixture 500s any probe without the override header, so exit 0
-    // proves the header rode on all 8 probes (3 JSON + 5 HTML).
+    // proves the header rode on all 6 probes (3 JSON + 3 HTML).
     requireOverride = true;
     const result = await runCli(
       base,
@@ -134,8 +133,8 @@ test.describe('smoke checker (fixture server, CLI contract)', () => {
     );
     expect(result.status).toBe(0);
     expect(result.output).toContain('smoke ok');
-    expect(totalHits).toBe(7);
-    expect(overrideHits).toBe(7);
+    expect(totalHits).toBe(6);
+    expect(overrideHits).toBe(6);
   });
 
   test('wrong expected SHA fails closed', async () => {

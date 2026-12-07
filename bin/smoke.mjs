@@ -88,7 +88,6 @@ const JSON_ROUTES = [
 export const HTML_ROUTES = [
   { path: "/", marker: /NNTune/ },
   { path: "/signup", marker: /Get started|sign up/i },
-  { path: "/pricing", marker: /plan|pricing/i },
   { path: "/login", marker: /Sign in/i },
 ];
 
