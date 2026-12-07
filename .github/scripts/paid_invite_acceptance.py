@@ -1,8 +1,10 @@
 """Read-only admission and evidence checks for the protected staging journey."""
 
 import http.client
+import importlib.util
 import json
 import os
+import pathlib
 import re
 import sys
 
@@ -19,6 +21,21 @@ JOURNEY = (
     "admitted", "invited_signup", "payment_applied", "playback_and_meter",
     "playback_cap", "renewal", "cancellation_or_lapse", "teardown_verified",
 )
+
+
+def load_seed():
+    # Explicit sibling load: `python3 -I` keeps the script directory off sys.path.
+    path = pathlib.Path(__file__).with_name("plan_prices_seed.py")
+    spec = importlib.util.spec_from_file_location("plan_prices_seed", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+try:
+    SEED = load_seed()
+except OSError:
+    SEED = None  # main() refuses with the JSON contract
 
 
 class Refused(Exception):
@@ -65,7 +82,7 @@ def get_json(host, path, headers):
 
 
 def validate_evidence(evidence, sha, phase):
-    required = {"app", "environment", "origin", "build", "stripe_account", "checks"}
+    required = {"app", "environment", "origin", "build", "stripe_account", "checks", "plan_prices"}
     if phase == "finish":
         required.update(("checkout_session", "enrollment_id", "playback_receipt"))
     require(isinstance(evidence, dict) and evidence.keys() == required, "missing_evidence")
@@ -77,6 +94,10 @@ def validate_evidence(evidence, sha, phase):
     require(isinstance(checks, dict) and checks.keys() == set(names), "missing_evidence")
     require(all(checks[name] == sha for name in names), "wrong_build")
     require(matches(evidence["stripe_account"], r"acct_[A-Za-z0-9]{1,128}"), "stripe_account")
+    prices = evidence["plan_prices"]
+    require(isinstance(prices, dict) and prices.keys() == SEED.PLAN_CENTS.keys()
+            and all(matches(price, SEED.PRICE_ID) for price in prices.values())
+            and len(set(prices.values())) == len(prices), "price_unverified")
     if phase == "finish":
         require(matches(evidence["checkout_session"], r"cs_test_[A-Za-z0-9]{1,128}"),
                 "stripe_mode")
@@ -122,6 +143,12 @@ def verify_staging(evidence, sha, phase, env):
     account = get_json(STRIPE, "/v1/account", stripe)
     require(account.get("object") == "account" and account.get("id") == evidence["stripe_account"],
             "stripe_account")
+    for plan, price_id in evidence["plan_prices"].items():
+        try:
+            price = get_json(STRIPE, f"/v1/prices/{price_id}?expand%5B%5D=currency_options", stripe)
+            SEED.verify_price(price, plan, price_id, False)
+        except SEED.Refused:
+            raise Refused("price_unverified") from None
     if phase == "finish":
         session_id = evidence["checkout_session"]
         session = get_json(STRIPE, f"/v1/checkout/sessions/{session_id}", stripe)
@@ -130,7 +157,8 @@ def verify_staging(evidence, sha, phase, env):
         require(
             session.get("object") == "checkout.session" and session.get("id") == session_id
             and session.get("mode") == "subscription" and session.get("status") == "complete"
-            and session.get("payment_status") == "paid" and type(amount) is int and amount > 0,
+            and session.get("payment_status") == "paid" and session.get("currency") == "usd"
+            and type(amount) is int and amount > 0,
             "payment_unverified",
         )
         subscription_id = session.get("subscription")
@@ -140,12 +168,26 @@ def verify_staging(evidence, sha, phase, env):
         require(subscription.get("object") == "subscription"
                 and subscription.get("id") == subscription_id
                 and subscription.get("status") == "canceled", "teardown_unverified")
+        verify_subscription_price(subscription, evidence["plan_prices"], amount)
         verify_staging_build(sha, access)
+
+
+def verify_subscription_price(subscription, plan_prices, amount):
+    # The paid subscription must carry exactly one mapped price, charged at that plan's amount.
+    items = subscription.get("items")
+    data = items.get("data") if isinstance(items, dict) else None
+    require(isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
+            and data[0].get("quantity") == 1, "price_unverified")
+    price = data[0].get("price")
+    price_id = price.get("id") if isinstance(price, dict) else None
+    plans = [plan for plan, mapped in plan_prices.items() if mapped == price_id]
+    require(len(plans) == 1 and amount == SEED.PLAN_CENTS[plans[0]], "price_unverified")
 
 
 def main(argv, env, source):
     try:
         require(env.get("NNTUNE_PAID_INVITE_ACCEPTANCE") == "1", "disabled")
+        require(SEED is not None, "unreadable_evidence")
         require(argv in (["admit"], ["finish"]), "invalid_phase")
         phase = argv[0]
         sha = env.get("EXPECTED_BUILD_SHA")

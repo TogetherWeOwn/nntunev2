@@ -47,16 +47,22 @@ test('invited playback keeps its decoder and grant session across member navigat
 	await rail.getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(origin + '/home');
 	await expect.poll(position).toBeGreaterThan(initialPosition + 0.1);
-	await bar.getByRole('link', { name: 'Expand to Now Playing', exact: true }).click();
+	const expand = bar.getByRole('link', { name: 'Expand to Now Playing', exact: true });
+	await expand.click();
 	await expect(page).toHaveURL(origin + '/now-playing');
+	await expect(page.getByRole('heading', { name: first.title, exact: true })).toBeVisible();
+	await expect(bar).toHaveCount(0);
+	expect(await audio.evaluate((node, original) => node === original, decoder)).toBe(true);
 	await page
 		.getByTestId('expanded-controls')
 		.getByRole('button', { name: 'Pause', exact: true })
 		.click();
 	await expect.poll(paused).toBe(true);
 	const pausedAt = await position();
-	await page.goBack();
+	await page.getByRole('button', { name: 'Back', exact: true }).click();
 	await expect(page).toHaveURL(origin + '/home');
+	await expect(expand).toBeFocused();
+	await expect(bar.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
 	await rail.getByRole('link', { name: 'Your Library', exact: true }).click();
 	await expect(page).toHaveURL(origin + library.path);
 	await expect(page.getByTestId(library.item)).toHaveCount(tracks.length);

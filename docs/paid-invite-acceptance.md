@@ -29,18 +29,27 @@ Stripe. Run both phases during one protected staging window.
 Set `EXPECTED_BUILD_SHA` from the protected staging deploy's full commit
 SHA. Supply the staging Access service token as `CF_ACCESS_CLIENT_ID` and
 `CF_ACCESS_CLIENT_SECRET`. Use an approved test-mode
-`PAID_INVITE_STRIPE_READ_KEY` with read access to Balance, Account, Checkout
-Sessions and Subscriptions. Use a restricted key where available. Feed the
+`PAID_INVITE_STRIPE_READ_KEY` with read access to Balance, Account, Prices,
+Checkout Sessions and Subscriptions. Use a restricted key where available. Feed the
 private evidence JSON on stdin.
 
-    python3 -I .github/scripts/paid_invite_acceptance.py admit < admission.json
-    python3 -I .github/scripts/paid_invite_acceptance.py finish < completed.json
+    python3 -I -B .github/scripts/paid_invite_acceptance.py admit < admission.json
+    python3 -I -B .github/scripts/paid_invite_acceptance.py finish < completed.json
 
 Both records contain `app` (`nntune-v2`), `environment` (`staging`),
 `origin` (`https://staging.nntune.com`), `build` (the candidate SHA),
-`stripe_account` (the independently verified Stripe test account ID) and
-`checks` (an object mapping each observed check below to its verified full
-build SHA). The operator enters a check after verifying the underlying
+`stripe_account` (the independently verified Stripe test account ID),
+`plan_prices` (the `plus`, `pro` and `max` test price IDs that the operator
+confirms are seeded into staging `plan_prices`, for example from the seed's
+verify step; the runner never reads the database) and `checks` (an object
+mapping each observed check below to its verified full build SHA). Both phases
+read each mapped price (`expand[]=currency_options`) and refuse `price_unverified`
+unless it passes the [seed](../.github/scripts/plan_prices_seed.py) checks; an
+unknown price or a key without Prices access refuses `upstream_refused` or
+`access_denied`. `finish` also requires a USD Checkout and the subscription's
+single quantity-1 price to be mapped, with its plan amount equal to the paid
+Checkout total, so the run must use no tax, discount or extra quantity.
+The operator enters a check after verifying the underlying
 evidence. Keep the source observations and input JSON in the protected
 runner. Retain only the output verdict and protected job URL in the readout.
 
@@ -147,8 +156,7 @@ at the handoff.
 2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Arm staging with
    [`PAID_BILLING_STAGING_ENABLED`](ops.md#paid-billing-staging-stripe-test-mode),
    then confirm `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test
-   credentials and a test portal. Verify that the configured portal exists in the same Stripe
-   test account with period-end cancellation and subscription changes disabled.
+   credentials and a test portal.
    Verify `plan_prices` against the provider account, currency, amount, interval
    and usage type: capture `GET /v1/account` and each
    `GET /v1/prices/{id}?expand[]=currency_options` with the same staging test key
@@ -157,6 +165,17 @@ at the handoff.
    with `psql -X -f seed.sql` (it refuses repoints, a second selectable price and
    plan drift, and rolls back on any refusal). Admit only `POST /v1/billing/webhook` via the Access exception.
    Use a `2024-12-18.acacia` test destination for the three events below.
+   Verify the portal and that destination offline: capture
+   `GET /v1/billing_portal/configurations/{id}` and `GET /v1/webhook_endpoints/{id}` with the same
+   staging test key, outside the repo, wrapped as `{environment, expected_portal, portal, webhook}`
+   (take `expected_portal` from the deployed Worker's `STRIPE_PORTAL_CONFIGURATION`, not from the
+   capture), then run
+   `NNTUNE_STRIPE_CONFIG_VERIFY=1 python3 -I -B .github/scripts/stripe_portal_webhook_verify.py < config-evidence.json`.
+   It refuses unless the portal is the configured active test one, with subscription changes disabled
+   and cancellation at period end, and the destination is enabled at the staging
+   `/v1/billing/webhook` URL with exactly `checkout.session.completed`, `invoice.paid` and
+   `customer.subscription.updated`. It makes no network call, prints a result code only, and refuses
+   evidence containing any secret field.
    Check invalid signatures and checkout refusal without a portal.
 3. Deliver `checkout.session.completed` after checkout. Verify a replay
    preserves the subscription and invoice history. Confirm coverage and portal

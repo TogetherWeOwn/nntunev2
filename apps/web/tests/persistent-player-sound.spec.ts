@@ -1,12 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const key = 'nntune:sound-preference:v1';
 const tracks = [
-	{ id: 'sound-a', title: 'Sound A', streamUrl: '/api/demo/audio' },
-	{ id: 'sound-b', title: 'Sound B', streamUrl: '/api/demo/audio?track=second-signal' }
+	{ id: 'sound-a', title: 'Sound A', streamUrl: libraryAudioUrl('sound-a') },
+	{ id: 'sound-b', title: 'Sound B', streamUrl: libraryAudioUrl('sound-b') }
 ];
 
 async function openLibrary(page: Page) {
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: tracks }));
 	await page.goto('/library');
 	await page.getByTestId('library-item').filter({ hasText: 'Sound A' }).click();

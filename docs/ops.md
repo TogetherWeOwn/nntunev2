@@ -1418,7 +1418,11 @@ Set the repository variables `PAID_BILLING_STAGING_ENABLED=true` and
 `PAID_INVITE_BILLING = "1"` and that test portal configuration. An empty or
 `false` arm leaves all three unset; any other arm value, or an arm without a
 `bpc_` id, fails the job before a config is written. Nothing here selects live
-mode: the Worker accepts only `sk_test_` keys and refuses live objects.
+mode: no workflow sets `STRIPE_LIVEMODE`, so the Worker accepts only `sk_test_`
+keys and refuses live objects. An exact `STRIPE_LIVEMODE=1` flips the whole
+admission (key prefix, events, sessions, subscriptions, invoices and
+`plan_prices` rows must all be live) and is reserved for the live-launch
+release task.
 
 The operator puts `STRIPE_SECRET_KEY` (test mode) and `STRIPE_WEBHOOK_SECRET`
 in the staging API Worker's secret custody; the deploy never writes them. Put

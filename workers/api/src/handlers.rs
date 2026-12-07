@@ -264,6 +264,12 @@ pub struct Config {
     /// path fails closed per-request (generic 500, so Stripe retries the
     /// webhook) while every other route keeps serving. Never hardcoded.
     pub stripe_secret_key: Option<String>,
+    /// The Stripe mode this worker serves: `false` (test, the default and
+    /// the only mode any deploy sets) or `true` (live). Every remote object
+    /// and price mapping must carry exactly this `livemode`; the bearer
+    /// prefix is validated against it at startup. Set only by
+    /// `STRIPE_LIVEMODE=1` in the Worker entry.
+    pub stripe_livemode: bool,
     /// Stripe webhook signing secret (`STRIPE_WEBHOOK_SECRET` Worker
     /// secret). `None` until provisioned; unprovisioned, the webhook route
     /// fails closed per-request (generic 500) before signature verification
@@ -395,6 +401,7 @@ impl Config {
             native_rest_pepper_version: 0,
             subsonic_index: None,
             stripe_secret_key: None,
+            stripe_livemode: false,
             stripe_webhook_secret: None,
             paid_invite_billing: false,
             stripe_portal_configuration: None,
@@ -479,6 +486,20 @@ impl Config {
         self.stripe_secret_key = secret_key;
         self.stripe_webhook_secret = webhook_secret;
         self
+    }
+
+    /// Set the expected Stripe mode (see `stripe_livemode`).
+    pub fn with_stripe_livemode(mut self, livemode: bool) -> Self {
+        self.stripe_livemode = livemode;
+        self
+    }
+
+    /// True when a remote object's `livemode` is not the mode this worker
+    /// serves. Every billing admission check goes through here, so test
+    /// objects are refused on a live worker exactly as live objects are on
+    /// a test one.
+    pub(crate) fn stripe_mode_mismatch(&self, observed_livemode: bool) -> bool {
+        observed_livemode != self.stripe_livemode
     }
 
     pub(crate) fn paid_billing_enabled(&self) -> bool {
@@ -597,6 +618,11 @@ impl Config {
 /// Opaque storage failure: detail stays server-side.
 #[derive(Debug, Clone, Copy)]
 pub struct StoreError;
+
+pub struct PrivateAccessSession {
+    pub record: SessionRecord,
+    pub allowed: Result<bool, StoreError>,
+}
 
 pub(crate) const ADMIN_INVITE_BATCH_MAX: usize = 50;
 
@@ -1489,6 +1515,33 @@ pub trait Store {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
+
+    /// Fetch session and cohort state together when the store supports it.
+    /// Validate the returned session record before using its admission result.
+    fn session_with_private_access(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<PrivateAccessSession>, StoreError>> {
+        async move {
+            let Some(record) = self.session_by_id(id).await? else {
+                return Ok(None);
+            };
+            let allowed = if record.revoked || record.user_id != signed_user_id {
+                Ok(false)
+            } else {
+                self.private_listening_access(
+                    signed_user_id,
+                    &policy.owner_user_id,
+                    &policy.invite_ids,
+                )
+                .await
+            };
+            Ok(Some(PrivateAccessSession { record, allowed }))
+        }
+    }
+
     /// Conditional `UPDATE ... WHERE id AND rotation_counter = expected
     /// AND revoked = FALSE`: true iff exactly one row rotated.
     fn rotate_session_row(
@@ -1648,13 +1701,22 @@ pub trait Store {
         _plan_id: &str,
         _expected_revision: u64,
         _enabled: bool,
-        _monthly_quota: Option<u32>,
+        _monthly_quota: Option<i32>,
         _source_ip: &str,
         _now: u64,
     ) -> impl Future<Output = Result<crate::track_requests::PlanFeatureOutcome, StoreError>> {
         async { Err(StoreError) }
     }
-    /// Supporter rows the user created inside `[start, end)`.
+    /// The quota window holding `now` (`track_requests::quota_window_on`);
+    /// stores without billing data (the test fake) use the calendar month.
+    fn track_request_window(
+        &self,
+        _user_id: &str,
+        now: u64,
+    ) -> impl Future<Output = Result<(u64, u64), StoreError>> {
+        async move { Ok(crate::track_requests::month_window(now)) }
+    }
+    /// Spent units inside `[start, end)`; declined requests refund theirs.
     fn track_request_usage(
         &self,
         _user_id: &str,
@@ -5278,7 +5340,12 @@ where
                     let selectable = crate::plan_limits::PlanId::parse_id(&row.id)
                         .is_some_and(|plan| plan != crate::plan_limits::PlanId::Free)
                         && purchase_bindings.as_ref().is_none_or(|bindings| {
-                            paid_invite_billing::selectable_test_price(bindings, &row.id).is_some()
+                            paid_invite_billing::selectable_price(
+                                bindings,
+                                ctx.cfg.stripe_livemode,
+                                &row.id,
+                            )
+                            .is_some()
                         });
                     serde_json::json!({
                         "id": row.id,
@@ -5311,6 +5378,29 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    if let Some(policy) = ctx
+        .cfg
+        .private_listening
+        .as_ref()
+        .filter(|policy| ctx.now < policy.expires_at && bearer.is_none_or(str::is_empty))
+    {
+        let token = session_cookie_value(req).ok_or_else(generic_auth)?;
+        let verified = session::VerifiedSession::verify(&ctx.cfg.session_keys(), &token, ctx.now)
+            .map_err(session_error_response)?;
+        let access = ctx
+            .store
+            .session_with_private_access(verified.session_id(), verified.signed_user_id(), policy)
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(generic_auth)?;
+        let claims = verified
+            .check_record(&access.record)
+            .map_err(session_error_response)?;
+        if !access.allowed.map_err(|_| internal())? {
+            return Err(private_listening_required());
+        }
+        return Ok(claims.user_id);
+    }
     let user_id = catalogue_identity(ctx, req, bearer).await?;
     ctx.private_listening_deadline(&user_id).await?;
     Ok(user_id)
@@ -8620,9 +8710,10 @@ where
         .store
         .load_reconcile_input(user_id, exact.then_some(subscription_id))
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| ())?
+        .in_mode(ctx.cfg.stripe_livemode);
     if ctx.cfg.paid_billing_enabled()
-        && (subscription.livemode
+        && (ctx.cfg.stripe_mode_mismatch(subscription.livemode)
             || input.stripe_customer_id.is_none()
             || input.stripe_customer_id != subscription.customer)
     {
@@ -8740,7 +8831,8 @@ where
         .await
         .map_err(|_| ())?;
     let paid_dispatch = ctx.cfg.paid_billing_enabled();
-    if paid_dispatch && (session.livemode || session.id != session_id) {
+    if paid_dispatch && (ctx.cfg.stripe_mode_mismatch(session.livemode) || session.id != session_id)
+    {
         return Err(());
     }
     if session.status.as_deref() != Some("complete")
@@ -8995,7 +9087,9 @@ where
     let renewal = event.event_type == "invoice.paid";
     let bound_update = ctx.cfg.paid_billing_enabled()
         && (renewal || event.event_type == "customer.subscription.updated");
-    if ctx.cfg.paid_billing_enabled() && (event.livemode || !(checkout || bound_update)) {
+    if ctx.cfg.paid_billing_enabled()
+        && (ctx.cfg.stripe_mode_mismatch(event.livemode) || !(checkout || bound_update))
+    {
         return json_response(200, serde_json::json!({"ok": true}));
     }
     // A claimant can die before reconciliation. Reprocess approved
@@ -9009,9 +9103,9 @@ where
         // Other verified events never reach Stripe or the billing writer.
         return json_response(200, serde_json::json!({"ok": true}));
     }
-    if event.livemode {
-        // A live-mode event on a test-mode worker is misconfiguration or
-        // a probe: alert, ack, and never call Stripe or touch state.
+    if ctx.cfg.stripe_mode_mismatch(event.livemode) {
+        // An event in the other Stripe mode is misconfiguration or a
+        // probe: alert, ack, and never call Stripe or touch state.
         billing_alert(
             ctx,
             &format!("stripe:{}", event.id),
@@ -9223,7 +9317,7 @@ where
         .await
         .map_err(|_| EnsureCheckoutError::Failed)?;
     if ctx.cfg.paid_billing_enabled()
-        && (session.livemode
+        && (ctx.cfg.stripe_mode_mismatch(session.livemode)
             || session.customer.as_deref() != Some(customer_id)
             || session.client_reference_id.as_deref() != Some(operation_id)
             || session.status.as_deref() != Some("open"))
@@ -9326,7 +9420,7 @@ where
     if ctx.cfg.paid_billing_enabled() {
         let binding = snapshot_customer_fresh(ctx, &op.user_id).await?;
         if session.id != session_id
-            || session.livemode
+            || ctx.cfg.stripe_mode_mismatch(session.livemode)
             || binding.is_none()
             || session.customer != binding
             || session.client_reference_id.as_deref() != Some(op.id.as_str())
@@ -9411,7 +9505,7 @@ where
         .await
         .map_err(|_| EnsureCheckoutError::Failed)?;
     if ctx.cfg.paid_billing_enabled()
-        && (recovered.livemode
+        && (ctx.cfg.stripe_mode_mismatch(recovered.livemode)
             || recovered.customer.as_deref() != Some(customer_id)
             || recovered.client_reference_id.as_deref() != Some(op.id.as_str()))
     {
@@ -9470,10 +9564,11 @@ where
     // Plan ids come only from `plan_prices`: an unmapped, unselectable,
     // or live-mode price disables the purchase (alert, no Stripe call),
     // it never mints a guess.
-    let selectable = input
-        .bindings
-        .iter()
-        .any(|binding| !binding.livemode && binding.selectable && binding.price_id == price_id);
+    let selectable = input.bindings.iter().any(|binding| {
+        binding.livemode == ctx.cfg.stripe_livemode
+            && binding.selectable
+            && binding.price_id == price_id
+    });
     if !selectable {
         billing_alert(ctx, user_id, BILLING_PURCHASE_UNAVAILABLE_ACTION).await;
         return Err(EnsureCheckoutError::Unavailable);
@@ -13267,7 +13362,7 @@ pub(crate) mod tests {
             plan_id: &str,
             expected_revision: u64,
             enabled: bool,
-            monthly_quota: Option<u32>,
+            monthly_quota: Option<i32>,
             _source_ip: &str,
             now: u64,
         ) -> Result<crate::track_requests::PlanFeatureOutcome, StoreError> {
@@ -13307,7 +13402,15 @@ pub(crate) mod tests {
                 .track_supporters
                 .borrow()
                 .iter()
-                .filter(|(_, user, at)| user == user_id && (start..end).contains(at))
+                .filter(|(id, user, at)| {
+                    user == user_id
+                        && (start..end).contains(at)
+                        && self
+                            .track_requests
+                            .borrow()
+                            .iter()
+                            .any(|row| &row.id == id && row.status != "declined")
+                })
                 .count() as u32)
         }
         async fn member_track_requests(
@@ -13403,7 +13506,7 @@ pub(crate) mod tests {
                     .iter()
                     .find(|row| row.plan_id == plan_id)
                 {
-                    Some(row) if row.enabled => row.monthly_quota.unwrap_or(0),
+                    Some(row) if row.enabled => crate::track_requests::limit_of(row.monthly_quota),
                     _ => return Ok(CreateOutcome::NotEligible),
                 };
                 let used = self.track_request_usage(user_id, month).await?;
@@ -13786,6 +13889,7 @@ pub(crate) mod tests {
                 assert!(self.billing_rows.borrow_mut().remove(user_id).is_some());
             }
             Ok(crate::billing_reconcile::ReconcileInput {
+                livemode: false,
                 stripe_customer_id: self.billing_customers.borrow().get(user_id).cloned(),
                 live,
                 bindings: self.billing_bindings.borrow().clone(),
@@ -15102,35 +15206,56 @@ pub(crate) mod tests {
     /// subscription, one qualifying invoice. Returns the event body for
     /// redelivery tests.
     fn deliver_first_period(h: &Harness, event_id: &str) -> Vec<u8> {
+        deliver_first_period_in(h, event_id, false)
+    }
+
+    /// The first paid period delivered in one Stripe mode: the session,
+    /// subscription, invoice and event all carry `livemode`.
+    fn deliver_first_period_in(h: &Harness, event_id: &str, livemode: bool) -> Vec<u8> {
+        seed_first_period(h, livemode, livemode);
+        let body = checkout_completed_body(event_id, "cs_test_1", livemode);
+        webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
+        body
+    }
+
+    /// Seed the Stripe objects and operation of a first paid period; the
+    /// session's mode may differ from the rest to model a mismatched pointer.
+    fn seed_first_period(h: &Harness, livemode: bool, session_livemode: bool) {
         let period_start = BILLING_NOW;
         let period_end = BILLING_NOW + BILLING_PERIOD;
-        h.stripe.sessions.borrow_mut().insert(
-            "cs_test_1".to_string(),
-            test_session(
-                "cs_test_1",
-                "complete",
-                "paid",
-                Some("cus_test_1"),
-                Some("sub_test_1"),
-                Some("op_test_1"),
-            ),
+        let mut session = test_session(
+            "cs_test_1",
+            "complete",
+            "paid",
+            Some("cus_test_1"),
+            Some("sub_test_1"),
+            Some("op_test_1"),
         );
-        h.stripe.subscriptions.borrow_mut().insert(
-            "sub_test_1".to_string(),
-            test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS),
+        session.livemode = session_livemode;
+        h.stripe
+            .sessions
+            .borrow_mut()
+            .insert("cs_test_1".to_string(), session);
+        let mut subscription = test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS);
+        subscription.livemode = livemode;
+        h.stripe
+            .subscriptions
+            .borrow_mut()
+            .insert("sub_test_1".to_string(), subscription);
+        let mut invoice = test_invoice(
+            "in_test_1",
+            "cus_test_1",
+            "sub_test_1",
+            PRICE_PLUS,
+            period_start,
+            period_end,
+            period_start + 60,
         );
-        h.stripe.invoices.borrow_mut().insert(
-            "in_test_1".to_string(),
-            test_invoice(
-                "in_test_1",
-                "cus_test_1",
-                "sub_test_1",
-                PRICE_PLUS,
-                period_start,
-                period_end,
-                period_start + 60,
-            ),
-        );
+        invoice.livemode = livemode;
+        h.stripe
+            .invoices
+            .borrow_mut()
+            .insert("in_test_1".to_string(), invoice);
         block_on(h.store.create_checkout_operation(
             "op_test_1",
             "u1",
@@ -15138,10 +15263,50 @@ pub(crate) mod tests {
             Some("cus_test_1"),
         ))
         .expect("op insert");
-        let body = checkout_completed_body(event_id, "cs_test_1", false);
+    }
+
+    /// A worker explicitly configured for live mode: live bearer prefix,
+    /// live-mode price bindings.
+    fn live_stripe_harness() -> Harness {
+        let mut h = stripe_harness();
+        h.config.stripe_secret_key = Some("sk_live_synthetic".to_string());
+        h.config.stripe_livemode = true;
+        h.config.invites_required = true;
+        h.config.paid_invite_billing = true;
+        seed_billing_user(&h, "u1");
+        for binding in h.store.billing_bindings.borrow_mut().iter_mut() {
+            binding.livemode = true;
+        }
+        h
+    }
+
+    #[test]
+    fn live_configured_worker_activates_from_live_objects_and_refuses_test_ones() {
+        let h = live_stripe_harness();
+        deliver_first_period_in(&h, "evt_live_first", true);
+        let live = live_for(&h, "u1").expect("live-mode period activates");
+        assert_eq!(live.plan_id, "plus");
+
+        // Test-mode events and objects never reach a live worker's state.
+        let h = live_stripe_harness();
+        let body = deliver_first_period_in(&h, "evt_test_on_live", false);
+        assert!(!body.is_empty());
+        assert!(live_for(&h, "u1").is_none());
+        assert!(h.store.invoice_history.borrow().is_empty());
+        // Paid billing on: a wrong-mode event acks silently, no state.
+        assert_eq!(audits_with(&h, BILLING_UNKNOWN_CUSTOMER_ACTION), 0);
+    }
+
+    #[test]
+    fn live_configured_worker_refuses_a_test_session_behind_a_live_event() {
+        let h = live_stripe_harness();
+        // Everything is live and bound except the session the live event
+        // names: only its mode can refuse the delivery.
+        seed_first_period(&h, true, false);
+        let body = checkout_completed_body("evt_mixed", "cs_test_1", true);
         let resp = h.call_webhook(&body, Some(sign(&body, BILLING_NOW)));
-        webhook_ok(&resp);
-        body
+        assert_eq!(resp.status, 500, "refused retrieval retries, never acks");
+        assert!(live_for(&h, "u1").is_none() && h.store.invoice_history.borrow().is_empty());
     }
 
     #[test]
@@ -18021,6 +18186,7 @@ pub(crate) mod tests {
         anchor: Option<&str>,
     ) -> crate::billing_reconcile::ReconcileInput {
         crate::billing_reconcile::ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some("cus_test_1".to_string()),
             live: Some(crate::billing_reconcile::LiveRow {
                 stripe_subscription_id: "sub_test_1".to_string(),
@@ -27703,7 +27869,7 @@ pub(crate) mod tests {
         seed_library(&h, &friend_id);
         let library =
             |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, None);
-        for path in ["/api/library", "/v1/library"] {
+        for path in ["/api/library", "/v1/library", "/v1/tracks?limit=1"] {
             assert_eq!(library(path, None).status, 401);
             assert_eq!(library(path, Some(outsider.clone())).status, 403);
             assert_eq!(library(path, Some(owner.clone())).status, 200);
