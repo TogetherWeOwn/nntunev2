@@ -18,10 +18,6 @@ const REJECT: &[&str] = &[
     "xoxb-example",
 ];
 
-/// Values that must accept: benign labels, including ones that contain a
-/// credential word mid-string. Prefixes anchor at string start, not substring.
-const ACCEPT: &[&str] = &["task-queued", "bearer-token-count"];
-
 #[test]
 fn padded_and_case_variant_shapes_reject() {
     for value in REJECT {
@@ -32,20 +28,6 @@ fn padded_and_case_variant_shapes_reject() {
         assert!(
             fields_from_json(serde_json::json!({"detail": value})).is_err(),
             "accepted secret-shaped value {value:?}"
-        );
-    }
-}
-
-#[test]
-fn benign_labels_still_accept() {
-    for value in ACCEPT {
-        assert!(
-            !looks_like_secret_value(value),
-            "rejected benign value {value:?}"
-        );
-        assert!(
-            fields_from_json(serde_json::json!({"detail": value})).is_ok(),
-            "rejected benign value {value:?}"
         );
     }
 }

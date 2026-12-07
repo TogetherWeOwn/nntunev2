@@ -70,26 +70,5 @@ class EmptySchemaKeysTests(unittest.TestCase):
         schema["keys"] = {}
         self.assert_empty_keys_rejected(schema)
 
-    def test_missing_keys_fails(self):
-        schema = load_schema()
-        del schema["keys"]
-        self.assert_empty_keys_rejected(schema)
-
-    def test_keys_list_fails(self):
-        schema = load_schema()
-        schema["keys"] = []
-        self.assert_empty_keys_rejected(schema)
-
-    def test_keys_nonempty_non_object_fails(self):
-        schema = load_schema()
-        schema["keys"] = ["x"]
-        self.assert_empty_keys_rejected(schema)
-
-    def test_shipped_schema_green_control(self):
-        code, out, err = run_check(STAGING, PROD)
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("OK", out)
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

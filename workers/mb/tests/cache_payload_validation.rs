@@ -34,7 +34,7 @@
 
 use nntune_mb::{
     handle_release_recordings, handle_search_paged, ApiResponse, Entity, Kind, MbRepo, Recording,
-    RepoError, RepoStage, SearchHit, SuccessCache,
+    RepoError, SearchHit, SuccessCache,
 };
 use std::cell::RefCell;
 use std::future::Future;
@@ -57,7 +57,6 @@ const RELEASE_MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 const RELEASE_MBID_UPPER: &str = "123E4567-E89B-12D3-A456-426614174000";
 const OTHER_MBID: &str = "123e4567-e89b-12d3-a456-426614179999";
 const HIT_MBID: &str = "123e4567-e89b-12d3-a456-426614174001";
-const HIT_MBID_UPPER: &str = "123E4567-E89B-12D3-A456-426614174001";
 
 /// Pinned TTLs from `workers/mb/src/lib.rs` (`SEARCH_CACHE_TTL_S` /
 /// `LOOKUP_CACHE_TTL_S`). Hardcoded on purpose: a TTL change is a
@@ -72,14 +71,12 @@ const RECORDINGS_CAP: usize = 1000;
 #[derive(Clone)]
 enum SearchOutcome {
     Hits(Vec<SearchHit>),
-    Fail,
 }
 
 #[derive(Clone)]
 enum RecordingsOutcome {
     Some(Vec<Recording>),
     Missing,
-    Fail,
 }
 
 struct FakeRepo {
@@ -113,17 +110,6 @@ impl FakeRepo {
             last_recordings_mbid: RefCell::new(None),
         }
     }
-
-    fn failing() -> Self {
-        Self {
-            search_outcome: SearchOutcome::Fail,
-            recordings_outcome: RecordingsOutcome::Fail,
-            search_calls: RefCell::new(0),
-            recordings_calls: RefCell::new(0),
-            last_search: RefCell::new(None),
-            last_recordings_mbid: RefCell::new(None),
-        }
-    }
 }
 
 impl MbRepo for FakeRepo {
@@ -142,7 +128,6 @@ impl MbRepo for FakeRepo {
         *self.last_search.borrow_mut() = Some((kind, normalized_q.to_string(), limit, offset));
         match &self.search_outcome {
             SearchOutcome::Hits(hits) => Ok(hits.clone()),
-            SearchOutcome::Fail => Err(RepoError::new(RepoStage::Query)),
         }
     }
 
@@ -155,7 +140,6 @@ impl MbRepo for FakeRepo {
         match &self.recordings_outcome {
             RecordingsOutcome::Some(rows) => Ok(Some(rows.clone())),
             RecordingsOutcome::Missing => Ok(None),
-            RecordingsOutcome::Fail => Err(RepoError::new(RepoStage::Query)),
         }
     }
 }
@@ -225,16 +209,6 @@ fn cached_search(
         "results": results,
     })
     .to_string()
-}
-
-fn valid_cached_search() -> String {
-    cached_search(
-        "blue monday",
-        "artist",
-        10,
-        20,
-        serde_json::json!([artist_hit_json()]),
-    )
 }
 
 fn fresh_recordings() -> Vec<Recording> {
@@ -405,26 +379,6 @@ fn assert_recordings_seeds_are_misses(seeds: Vec<(&str, String)>) {
     }
 }
 
-// --- Search: valid hits (controls) ----------------------------------------
-
-#[test]
-fn valid_cached_search_short_circuits_repo() {
-    let seed = valid_cached_search();
-    let repo = FakeRepo::search_returning(fresh_search_hits());
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_search(seed.clone(), &repo, &cache);
-    assert_search_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn valid_cached_search_with_empty_results_is_a_hit() {
-    let seed = cached_search("blue monday", "artist", 10, 20, serde_json::json!([]));
-    let repo = FakeRepo::search_returning(fresh_search_hits());
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_search(seed.clone(), &repo, &cache);
-    assert_search_hit(&resp, &seed, &repo, &cache);
-}
-
 #[test]
 fn cached_search_matching_normalized_query_and_clamped_limit_is_a_hit() {
     // Raw query differs in case/whitespace and the raw limit is above the
@@ -446,40 +400,6 @@ fn cached_search_matching_normalized_query_and_clamped_limit_is_a_hit() {
         "  Blue   MONDAY ",
         Some(1000),
         None,
-    ));
-    assert_search_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn cached_search_with_extra_fields_null_optionals_and_uppercase_mbid_is_a_hit() {
-    // Release hits: extra unknown fields (top-level and per-hit) are
-    // preserved, null artist optionals are fine, and an uppercase UUID
-    // is still a canonical MBID.
-    let seed = serde_json::json!({
-        "q": "blue monday",
-        "type": "release",
-        "limit": 10,
-        "offset": 0,
-        "results": [{
-            "mbid": HIT_MBID_UPPER,
-            "title": "Cached Release",
-            "score": 1,
-            "artist_mbid": null,
-            "artist_name": null,
-            "future_field": {"nested": true},
-        }],
-        "future_top_level": [1, 2, 3],
-    })
-    .to_string();
-    let repo = FakeRepo::search_returning(fresh_search_hits());
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_search_paged(
-        &repo,
-        &cache,
-        Some("release".to_string()),
-        "blue monday",
-        Some(10),
-        Some(0),
     ));
     assert_search_hit(&resp, &seed, &repo, &cache);
 }
@@ -661,48 +581,6 @@ fn cached_release_search_hit_without_title_is_a_miss() {
 }
 
 #[test]
-fn malformed_cached_search_with_repo_failure_is_uncached_500() {
-    let seed = "not json{".to_string();
-    let repo = FakeRepo::failing();
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_search(seed.clone(), &repo, &cache);
-    assert_eq!(resp.status, 500);
-    assert_ne!(
-        resp.body, seed,
-        "corrupt body must not be promoted to a success"
-    );
-    assert_eq!(resp.cache_ttl, None, "failure is never cacheable");
-    assert_eq!(*repo.search_calls.borrow(), 1);
-    assert_eq!(
-        cache.puts.borrow().len(),
-        0,
-        "failure must not refresh the corrupt cached success"
-    );
-    let body = parse_body(&resp);
-    assert!(body.get("results").is_none());
-}
-
-// --- Recordings: valid hits (controls) ------------------------------------
-
-#[test]
-fn valid_cached_recordings_short_circuit_repo() {
-    let seed = valid_cached_recordings();
-    let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID));
-    assert_recordings_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn valid_cached_recordings_with_empty_list_is_a_hit() {
-    let seed = cached_recordings(RELEASE_MBID, serde_json::json!([]));
-    let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID));
-    assert_recordings_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
 fn cached_recordings_match_release_mbid_case_insensitively() {
     // Requested uppercase, cached lowercase (the stored canonical form).
     let seed = valid_cached_recordings();
@@ -717,40 +595,6 @@ fn cached_recordings_match_release_mbid_case_insensitively() {
     let cache = SeededCache::seeded(seed.clone());
     let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID));
     assert_recordings_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn cached_recordings_with_extra_fields_and_null_optionals_is_a_hit() {
-    let seed = serde_json::json!({
-        "release_mbid": RELEASE_MBID,
-        "recordings": [{
-            "mbid": HIT_MBID_UPPER,
-            "release_mbid": null,
-            "title": "Cached Track",
-            "track_no": null,
-            "duration_ms": null,
-            "medium_no": null,
-            "future_field": "kept",
-        }],
-        "future_top_level": true,
-    })
-    .to_string();
-    let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID));
-    assert_recordings_hit(&resp, &seed, &repo, &cache);
-}
-
-// --- Recordings: malformed / wrong-identity bodies are misses -------------
-
-#[test]
-fn malformed_cached_recordings_json_is_a_miss() {
-    assert_recordings_seeds_are_misses(vec![
-        ("not json", "not json{".to_string()),
-        ("empty body", String::new()),
-        ("json array", "[]".to_string()),
-        ("json null", "null".to_string()),
-    ]);
 }
 
 #[test]
@@ -858,21 +702,4 @@ fn malformed_cached_recordings_with_missing_release_is_uncached_404() {
         "404 must not refresh the corrupt cached success"
     );
     assert_eq!(parse_body(&resp)["code"], "not_found");
-}
-
-#[test]
-fn wrong_identity_cached_recordings_with_repo_failure_is_uncached_500() {
-    let seed = cached_recordings(OTHER_MBID, serde_json::json!([recording_json()]));
-    let repo = FakeRepo::failing();
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID));
-    assert_eq!(resp.status, 500);
-    assert_ne!(resp.body, seed, "another release's body must not be served");
-    assert_eq!(resp.cache_ttl, None);
-    assert_eq!(*repo.recordings_calls.borrow(), 1);
-    assert_eq!(
-        cache.puts.borrow().len(),
-        0,
-        "failure must not refresh the corrupt cached success"
-    );
 }

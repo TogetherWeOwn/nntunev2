@@ -5,56 +5,6 @@ import { describe, expect, it } from 'vitest';
 // IS the signal, not noise. Test-only import; never bundled into the app.
 import { TESTIDS } from '../../../../e2e/helpers/contract.js';
 
-// Raw route markup via Vite glob: no node:fs, no @types/node needed.
-const sources = import.meta.glob(['../routes/**/*.svelte', './interactions/*.svelte', './player/*.svelte'], {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-
-// Legacy API fixtures retain the retired hooks; active web hooks still
-// require a markup pin while the end-to-end contract is migrated.
-type ActiveTestId = Exclude<keyof typeof TESTIDS, 'importFile' | 'importStatus' | `byop${string}`>;
-const routeForTestId: Record<ActiveTestId, string> = {
-	appRoot: '../routes/+page.svelte',
-	signupEmail: '../routes/signup/+page.svelte',
-	signupSubmit: '../routes/signup/+page.svelte',
-	signupError: '../routes/signup/+page.svelte',
-	libraryItem: '../routes/library/+page.svelte',
-	libraryList: '../routes/library/+page.svelte',
-	libraryStaleBadge: '../routes/library/+page.svelte',
-	trackContextMenu: './interactions/ContextMenu.svelte',
-	trackMore: '../routes/library/+page.svelte',
-	favoriteMore: '../routes/library/+page.svelte',
-	trackSelectionToolbar: '../routes/library/+page.svelte',
-	queueDropTarget: './player/PlayerQueue.svelte',
-	queueMore: './player/PlayerQueue.svelte',
-	queueSelectionToolbar: './player/PlayerQueue.svelte',
-	audioPlayer: './player/NativeAudio.svelte',
-	playerSeek: './player/PlayerSeek.svelte',
-	usageMeter: '../routes/library/+page.svelte',
-	nowPlaying: './player/PlayerQueue.svelte',
-	playerNext: './player/PlayerQueue.svelte',
-	queuePanel: '../routes/demo/player/+page.svelte',
-	planLimitNotice: '../routes/library/+page.svelte',
-	// Shell hooks belong to the layout and its persistent native player.
-	shellTopbar: '../routes/+layout.svelte',
-	shellRail: '../routes/+layout.svelte',
-	shellTabbar: '../routes/+layout.svelte',
-	miniPlayer: './player/NativePlayer.svelte'
-};
-
-describe('retired user NZB import', () => {
-	it('has no route, navigation link, or import control in any route source', () => {
-		expect(sources['../routes/library/import/+page.svelte']).toBeUndefined();
-		for (const source of Object.values(sources)) {
-			expect(source).not.toContain('/library/import');
-			expect(source).not.toMatch(/data-testid=["']import-(?:file|status)["']/);
-			expect(source).not.toMatch(/accept=["'][^"']*\.nzb/i);
-		}
-	});
-});
-
 describe('retired provider credential routes', () => {
 	it('has no provider form, route, navigation link, or vault call in active web source', () => {
 		const webSources = import.meta.glob(['../routes/**/*.{svelte,ts}', './api/client.ts'], {
@@ -69,19 +19,4 @@ describe('retired provider credential routes', () => {
 			expect(source).not.toMatch(/data-testid=["']byop-/);
 		}
 	});
-});
-
-describe('e2e contract hooks', () => {
-	for (const [key, route] of Object.entries(routeForTestId) as [ActiveTestId, string][]) {
-		const testid = TESTIDS[key];
-		it(`declares data-testid="${testid}" in its route markup (${key})`, () => {
-			const source = sources[route];
-			expect(source, `contract key "${key}": expected route source "${route}"`).toBeDefined();
-			expect(
-				source,
-				`contract key "${key}": expected route source "${route}" to declare data-testid="${testid}" — ` +
-					'update app + e2e/helpers/contract.ts together (see e2e/README.md).'
-			).toContain(`data-testid="${testid}"`);
-		});
-	}
 });

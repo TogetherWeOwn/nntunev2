@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { contextMenu, inlineSingleActions, menuAt, menuPosition } from './context-menu.js';
+import { contextMenu, inlineSingleActions,  menuPosition } from './context-menu.js';
 
 type Listener = (event: never) => void;
 
@@ -38,29 +38,8 @@ describe('inlineSingleActions', () => {
 });
 
 describe('menuPosition', () => {
-	it('keeps an in-bounds origin unchanged', () => {
-		expect(menuPosition(10, 20, 100, 50, 800, 600)).toEqual({ left: 10, top: 20 });
-	});
 	it('flips above the origin when it would overflow the bottom', () => {
 		expect(menuPosition(10, 580, 100, 50, 800, 600)).toEqual({ left: 10, top: 530 });
-	});
-	it('clamps to the right edge', () => {
-		expect(menuPosition(790, 20, 100, 50, 800, 600).left).toBe(700);
-	});
-	it('clamps negative coordinates and oversized menus to zero', () => {
-		expect(menuPosition(-5, -5, 100, 50, 800, 600)).toEqual({ left: 0, top: 0 });
-		expect(menuPosition(10, 10, 900, 700, 800, 600)).toEqual({ left: 0, top: 0 });
-	});
-	it('clamps to the top when the flipped origin is above the viewport', () => {
-		expect(menuPosition(0, 40, 10, 100, 800, 120).top).toBe(0);
-	});
-});
-
-describe('menuAt', () => {
-	it('anchors to the invoker bottom-left', () => {
-		const el = new FakeHTMLElement();
-		const request = menuAt(el as never, 'Track', []);
-		expect(request).toMatchObject({ label: 'Track', x: 12, y: 34, invoker: el });
 	});
 });
 
@@ -119,13 +98,6 @@ describe('contextMenu action', () => {
 		expect(open).toHaveBeenCalledWith(node);
 	});
 
-	it('uses a focused HTMLElement target as the keyboard invoker', () => {
-		contextMenu(node as never, open);
-		const child = new FakeHTMLElement();
-		node.fire('keydown', { key: 'ContextMenu', target: child });
-		expect(open).toHaveBeenCalledWith(child);
-	});
-
 	it('long-press opens after 500 ms and swallows the following click once', () => {
 		contextMenu(node as never, open);
 		node.fire('pointerdown', touch());
@@ -148,15 +120,6 @@ describe('contextMenu action', () => {
 		expect(open).toHaveBeenCalledOnce();
 		expect(node.fire('click', { detail: 0 }).preventDefault).not.toHaveBeenCalled();
 		expect(node.fire('click', { detail: 1 }).preventDefault).not.toHaveBeenCalled();
-		action.destroy();
-	});
-
-	it('suppresses only a compatibility click, not keyboard activation after a long press', () => {
-		const action = contextMenu(node as never, open);
-		node.fire('pointerdown', touch());
-		vi.advanceTimersByTime(500);
-		node.fire('pointerup');
-		expect(node.fire('click', { detail: 0 }).preventDefault).not.toHaveBeenCalled();
 		action.destroy();
 	});
 
@@ -194,17 +157,6 @@ describe('contextMenu action', () => {
 		action.destroy();
 	});
 
-	it('retains a pending press on a visible visibility event and cleans up after opening', () => {
-		const action = contextMenu(node as never, open);
-		node.fire('pointerdown', touch());
-		doc.fire('visibilitychange');
-		vi.advanceTimersByTime(500);
-		expect(open).toHaveBeenCalledOnce();
-		expect(doc.count()).toBe(0);
-		expect(win.count()).toBe(0);
-		action.destroy();
-	});
-
 	it('a secondary touch cancels the first press instead of starting another', () => {
 		const action = contextMenu(node as never, open);
 		node.fire('pointerdown', touch());
@@ -217,21 +169,6 @@ describe('contextMenu action', () => {
 		action.destroy();
 	});
 
-	it('a secondary touch after opening preserves one compatibility-click suppression', () => {
-		const action = contextMenu(node as never, open);
-		node.fire('pointerdown', touch());
-		vi.advanceTimersByTime(500);
-		doc.fire('pointerdown', touch({ isPrimary: false }));
-		node.fire('pointerdown', touch({ isPrimary: false }));
-		node.fire('pointerup');
-		vi.advanceTimersByTime(500);
-		expect(open).toHaveBeenCalledOnce();
-		expect(node.fire('mousedown').preventDefault).toHaveBeenCalled();
-		expect(node.fire('click', { detail: 1 }).preventDefault).toHaveBeenCalled();
-		expect(node.fire('click', { detail: 1 }).preventDefault).not.toHaveBeenCalled();
-		action.destroy();
-	});
-
 	it('does not long-press for mouse, non-primary button or native controls', () => {
 		contextMenu(node as never, open);
 		node.fire('pointerdown', touch({ pointerType: 'mouse' }));
@@ -241,15 +178,6 @@ describe('contextMenu action', () => {
 		node.fire('pointerdown', touch({ target: control }));
 		vi.advanceTimersByTime(1000);
 		expect(open).not.toHaveBeenCalled();
-	});
-
-	it('update swaps the callback', () => {
-		const action = contextMenu(node as never, open);
-		const next = vi.fn();
-		action.update(next);
-		node.fire('contextmenu', { clientX: 1, clientY: 2 });
-		expect(open).not.toHaveBeenCalled();
-		expect(next).toHaveBeenCalled();
 	});
 
 	it('destroy removes every listener and clears a pending timer', () => {

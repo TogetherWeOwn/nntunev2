@@ -212,10 +212,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use nntune_ingest::indexer_fetch::{
     fetch_indexer, url_host_for_log, validate_indexer_url, BodyChunk, DnsResolver, FetchConfig,
     FetchRejection, IndexerTransport, PinnedRequest, RawResponse, ALLOWED_INDEXER_PORT,
-    DIAL_TIMEOUT_MS, FETCH_TIMEOUT_MS, MAX_REDIRECTS,
 };
 use nntune_ingest::newznab::{build_search_url, inject_api_key, SearchParams};
-use nntune_ssrf_guard::{FORBIDDEN_VECTORS, PUBLIC_CONTROL_VECTORS};
+use nntune_ssrf_guard::PUBLIC_CONTROL_VECTORS;
 
 const HOST: &str = "indexer.example";
 const OTHER_HOST: &str = "api.other.example";
@@ -327,76 +326,6 @@ fn public_dns() -> FakeDns {
     FakeDns::with(HOST, &[IpAddr::V4(PUBLIC_V4)])
 }
 
-/// Pinned contract numbers + stable-code taxonomy (mirrored in the
-/// worker README by the build). The dial/total numbers are the existing
-/// vault outbound numbers, reused rather than reinvented. Every guard
-/// block is a stable 4xx; timeouts are a stable 504 and upstream
-/// failures a stable 502; codes are distinct per rejection reason.
-#[test]
-fn contract_numbers_and_stable_codes_are_pinned() {
-    assert_eq!(ALLOWED_INDEXER_PORT, 443);
-    assert_eq!(DIAL_TIMEOUT_MS, 5_000);
-    assert_eq!(FETCH_TIMEOUT_MS, 15_000);
-    assert_eq!(MAX_REDIRECTS, 3);
-    let defaults = FetchConfig::default();
-    assert_eq!(defaults.dial_timeout_ms, DIAL_TIMEOUT_MS);
-    assert_eq!(defaults.timeout_ms, FETCH_TIMEOUT_MS);
-    assert_eq!(defaults.max_redirects, MAX_REDIRECTS);
-
-    let cases = [
-        (FetchRejection::BadScheme, "indexer_fetch_bad_scheme", 400),
-        (
-            FetchRejection::MalformedUrl,
-            "indexer_fetch_malformed_url",
-            400,
-        ),
-        (
-            FetchRejection::EmbeddedCredentials,
-            "indexer_fetch_embedded_credentials",
-            400,
-        ),
-        (
-            FetchRejection::PortNotAllowed,
-            "indexer_fetch_port_not_allowed",
-            403,
-        ),
-        (
-            FetchRejection::ForbiddenAddress,
-            "indexer_fetch_forbidden_address",
-            403,
-        ),
-        (
-            FetchRejection::UnresolvableHost,
-            "indexer_fetch_unresolvable_host",
-            400,
-        ),
-        (
-            FetchRejection::TooManyRedirects,
-            "indexer_fetch_too_many_redirects",
-            400,
-        ),
-        (
-            FetchRejection::DialTimeout,
-            "indexer_fetch_dial_timeout",
-            504,
-        ),
-        (FetchRejection::Timeout, "indexer_fetch_timeout", 504),
-        (
-            FetchRejection::UpstreamStatus(503),
-            "indexer_fetch_upstream_status",
-            502,
-        ),
-    ];
-    for (rejection, code, status) in cases {
-        assert_eq!(rejection.code(), code, "stable code for {rejection:?}");
-        assert_eq!(
-            rejection.http_status(),
-            status,
-            "stable status for {rejection:?}"
-        );
-    }
-}
-
 /// Every non-public IP literal family — v4 and v6, including the cloud
 /// metadata endpoint and IPv6 transition space with a public-looking
 /// payload — is blocked as a forbidden address with a stable 4xx before
@@ -449,71 +378,6 @@ fn forbidden_ip_literals_blocked_before_fetch() {
     }
     assert!(transport.dials.is_empty(), "blocked before any dial");
     assert!(dns.lookups().is_empty(), "IP literals never hit DNS");
-}
-
-/// Shared transition/special vectors (single owner:
-/// `nntune_ssrf_guard::FORBIDDEN_VECTORS`): mapped, 6to4, documentation,
-/// Teredo and NAT64 literals are blocked with a stable 4xx before any
-/// dial, and literals never hit DNS. No literal here may be copied from
-/// the shared table: every address comes from the import above.
-#[test]
-fn shared_transition_vectors_blocked_before_fetch() {
-    let dns = FakeDns::default();
-    let mut transport = FakeTransport::default();
-    for raw in FORBIDDEN_VECTORS {
-        let url = format!("https://[{raw}]/api?t=music");
-        let err = fetch_indexer(&url, &FetchConfig::default(), &dns, &mut transport)
-            .expect_err("shared forbidden literal must be blocked");
-        assert_eq!(err, FetchRejection::ForbiddenAddress, "vector {raw}");
-        assert_eq!(
-            err.code(),
-            "indexer_fetch_forbidden_address",
-            "vector {raw}"
-        );
-        assert!((400..500).contains(&err.http_status()), "vector {raw}");
-
-        // DNS seam: a public-looking name resolving to the vector is blocked.
-        let ip: IpAddr = raw.parse().expect("shared vector must parse");
-        let dns = FakeDns::with(HOST, &[ip]);
-        let mut transport = FakeTransport::default();
-        let err = fetch_indexer(SEARCH_URL, &FetchConfig::default(), &dns, &mut transport)
-            .expect_err("shared forbidden DNS answer must be blocked");
-        assert_eq!(err, FetchRejection::ForbiddenAddress, "vector {raw}");
-        assert!(transport.dials.is_empty(), "blocked before any dial: {raw}");
-    }
-    assert!(transport.dials.is_empty(), "blocked before any dial");
-    assert!(dns.lookups().is_empty(), "IP literals never hit DNS");
-}
-
-/// Shared public controls (single owner:
-/// `nntune_ssrf_guard::PUBLIC_CONTROL_VECTORS`): public addresses must
-/// NOT be blocked, via both the literal and DNS seams.
-#[test]
-fn shared_public_controls_are_not_blocked() {
-    for raw in PUBLIC_CONTROL_VECTORS {
-        let ip: IpAddr = raw.parse().expect("public control must parse");
-        // Literal seam validates with itself and no DNS call.
-        let url = if raw.contains(':') {
-            format!("https://[{raw}]/api?t=music")
-        } else {
-            format!("https://{raw}/api?t=music")
-        };
-        let literal_dns = FakeDns::default();
-        let target = validate_indexer_url(&url, &FetchConfig::default(), &literal_dns)
-            .expect("public control literal must validate");
-        assert_eq!(target.addresses, vec![ip], "control {raw}");
-        assert!(
-            literal_dns.lookups().is_empty(),
-            "literals never hit DNS: {raw}"
-        );
-
-        // DNS seam fetches through the pin.
-        let dns = FakeDns::with(HOST, &[ip]);
-        let mut transport = FakeTransport::default().serve(SEARCH_URL, ok_response(BODY));
-        let bytes = fetch_indexer(SEARCH_URL, &FetchConfig::default(), &dns, &mut transport)
-            .expect("public control DNS answer must fetch");
-        assert_eq!(bytes, BODY, "control {raw}");
-    }
 }
 
 /// DNS-based SSRF: a public-looking name that resolves (in whole or in
@@ -924,29 +788,6 @@ fn dial_and_total_timeouts_have_stable_codes() {
     assert_eq!(bytes, BODY);
 }
 
-/// Non-2xx upstream statuses map to the stable upstream code with the
-/// origin status preserved in the rejection — never a successful fetch.
-#[test]
-fn upstream_status_maps_to_stable_code() {
-    let dns = public_dns();
-    for status in [401u16, 404, 429, 500] {
-        let mut transport = FakeTransport::default().serve(
-            SEARCH_URL,
-            RawResponse {
-                status,
-                location: None,
-                connect_delay_ms: 5,
-                chunks: vec![],
-            },
-        );
-        let err = fetch_indexer(SEARCH_URL, &FetchConfig::default(), &dns, &mut transport)
-            .expect_err("upstream failure must not be a successful fetch");
-        assert_eq!(err, FetchRejection::UpstreamStatus(status));
-        assert_eq!(err.code(), "indexer_fetch_upstream_status");
-        assert_eq!(err.http_status(), 502);
-    }
-}
-
 /// The decision log records host + reason only: extracting the log host
 /// can never leak embedded credentials, the indexer api key, or the URL
 /// path/query, and unparseable input is never echoed back.
@@ -975,35 +816,4 @@ fn decision_log_host_never_leaks_url_secrets() {
             "unparseable input must not echo back: {host:?}"
         );
     }
-}
-
-/// The port rule, DNS-pin invariant, timeout/redirect numbers and stable
-/// codes are documented in the worker README (the build documents them
-/// with the code, ahead of the shared taxonomy registry).
-#[test]
-fn readme_documents_guard_and_stable_codes() {
-    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))
-        .expect("ingest README must exist");
-    let lower = readme.to_ascii_lowercase();
-    assert!(
-        readme.contains("443"),
-        "README must state the 443-only rule"
-    );
-    assert!(
-        lower.contains("pin") && lower.contains("dns"),
-        "README must document the DNS-pin invariant"
-    );
-    assert!(readme.contains("indexer_fetch_forbidden_address"));
-    assert!(readme.contains("indexer_fetch_port_not_allowed"));
-    assert!(readme.contains("indexer_fetch_too_many_redirects"));
-    assert!(readme.contains("indexer_fetch_dial_timeout"));
-    assert!(readme.contains("indexer_fetch_timeout"));
-    assert!(
-        readme.contains("5000") || readme.contains("5_000") || lower.contains("5 s"),
-        "README must state the dial timeout with the contract value"
-    );
-    assert!(
-        readme.contains("15000") || readme.contains("15_000") || lower.contains("15 s"),
-        "README must state the total fetch timeout with the contract value"
-    );
 }

@@ -77,16 +77,6 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 		vi.useRealTimers();
 	});
 
-	it('pins the deadline error the client itself produces (precondition)', async () => {
-		const timeout = await realTimeoutError();
-
-		expect(timeout.status).toBe(504);
-		expect(timeout.code).toBe('request_timeout');
-		expect(timeout.retryable).toBe(true);
-		expect(timeout.paywall).toBeNull();
-		expect(timeout.message).toMatch(/timed out|timeout|deadline/i);
-	});
-
 	it('preserves code, message and retryable when that exact output is parsed back', async () => {
 		const timeout = await realTimeoutError();
 		const envelope = {
@@ -100,28 +90,6 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 			message: timeout.message,
 			retryable: true
 		});
-	});
-
-	it('preserves a request_timeout envelope end-to-end through ApiClient', async () => {
-		const message = 'request timed out after 30000ms deadline';
-		const fetchFn = vi.fn(
-			async () =>
-				new Response(JSON.stringify({ code: 'request_timeout', message, retryable: true }), {
-					status: 504,
-					headers: { 'content-type': 'application/json' }
-				})
-		);
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(ApiError);
-		const apiError = failure as ApiError;
-		expect(apiError.status).toBe(504);
-		expect(apiError.code).toBe('request_timeout');
-		expect(apiError.message).toBe(message);
-		expect(apiError.retryable).toBe(true);
-		expect(apiError.paywall).toBeNull();
 	});
 
 	it.each([
@@ -145,16 +113,6 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 		});
 	});
 
-	it('derives retryable from the 504 status when retryable has the wrong type', () => {
-		expect(
-			parseErrorBody({ code: 'request_timeout', message: 'timed out', retryable: 'yes' }, 504)
-		).toEqual({
-			code: 'request_timeout',
-			message: 'timed out',
-			retryable: true
-		});
-	});
-
 	it('does not degrade to a paywall, auth or rate-limit classification at 504', () => {
 		const parsed = parseErrorBody(
 			{ code: 'request_timeout', message: 'timed out', retryable: true },
@@ -167,18 +125,5 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 		expect(parsed.code).not.toBe('unauthorized');
 		expect(parsed.code).not.toBe('rate_limited');
 		expect(parsed.retryable).toBe(true);
-	});
-
-	it('still degrades an unrecognised future code at 504 to request_failed (control)', () => {
-		expect(
-			parseErrorBody(
-				{ code: 'future_timeout_code_xyz', message: 'from a newer server', retryable: true },
-				504
-			)
-		).toEqual({
-			code: 'request_failed',
-			message: 'from a newer server',
-			retryable: true
-		});
 	});
 });

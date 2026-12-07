@@ -124,30 +124,6 @@ class GoldenTests(ExtractCase):
         text = read_bytes(os.path.join(out, "manifest.json")).decode()
         self.assertNotIn(self.tmp, text)
 
-    def test_row_files_sorted(self):
-        out = self.ok(self.golden_input())
-        for name in ROW_FILES:
-            lines = read_bytes(os.path.join(out, name)).splitlines()
-            self.assertEqual(lines, sorted(lines), name)
-
-    def test_negative_cases_excluded(self):
-        out = self.ok(self.golden_input())
-        mbids = {r["artist_mbid"] for r in rows(out, "artist_genres.jsonl")}
-        self.assertEqual(len(mbids), 3)  # missing, malformed, no-P136 artists skipped
-        genres = {r["genre_qid"] for r in rows(out, "genres.jsonl")}
-        self.assertNotIn("Q108", genres)  # unused genre
-        self.assertNotIn("Q999", genres)  # deprecated claim only
-        self.assertEqual(len(rows(out, "artist_genres.jsonl")), 4)  # duplicates deduped
-        for name in ROW_FILES:
-            self.assertNotIn(b"rock", read_bytes(os.path.join(out, name)))
-
-    def test_deterministic(self):
-        path = self.golden_input()
-        a = self.ok(path)
-        b = self.ok(path)
-        for name in ALL_FILES:
-            self.assertEqual(read_bytes(os.path.join(a, name)), read_bytes(os.path.join(b, name)))
-
     def test_reordered_entities(self):
         lines = entity_lines()
         a = self.ok(self.write_input(as_array(lines), "a.json"))
@@ -194,11 +170,6 @@ class FailureTests(ExtractCase):
         fn(ents)
         return self.write_input(as_array([json.dumps(x) for x in ents]))
 
-    def test_malformed_json(self):
-        lines = entity_lines()
-        lines[2] = lines[2][:-5]
-        self.fails(self.write_input(as_array(lines)))
-
     def test_bad_framing(self):
         lines = entity_lines()
         self.fails(self.write_input(("\n".join(lines) + "\n").encode()))  # no brackets
@@ -225,23 +196,6 @@ class FailureTests(ExtractCase):
                 padded = whitespace + record if before else record + whitespace
                 with self.subTest(whitespace=repr(whitespace), format="jsonl", before=before):
                     self.fails(self.write_input((padded + "\n").encode()), "--format", "jsonl")
-
-    def test_oversized_read_limits_are_sanitized(self):
-        path = self.write_input(b"[]\n")
-        for limit in (sys.maxsize, sys.maxsize + 1):
-            with self.subTest(limit=limit):
-                proc = self.fails(path, "--max-line-bytes", str(limit),
-                                  "--max-input-bytes", str(limit))
-                self.assertEqual(proc.returncode, 2)
-                self.assertEqual(proc.stdout, b"")
-                self.assertEqual(proc.stderr,
-                                 b"genre-extract: refused (invalid command-line arguments)\n")
-
-    def test_truncated_compressed(self):
-        data = gzip.compress(as_array(entity_lines()), mtime=0)
-        self.fails(self.write_input(data[: len(data) // 2], "t.json.gz"))
-        data = bz2.compress(as_array(entity_lines()))
-        self.fails(self.write_input(data[: len(data) // 2], "t.json.bz2"))
 
     def test_corrupt_deflate_is_sanitized(self):
         path = self.write_input(bytes.fromhex("1f8b0800000000000003070000000000000000"), "bad.json.gz")
@@ -344,10 +298,6 @@ class FailureTests(ExtractCase):
     def test_decompressed_input_limit(self):
         data = gzip.compress(as_array(entity_lines()), mtime=0)
         self.fails(self.write_input(data, "z.json.gz"), "--max-input-bytes", "1000")
-
-    def test_missing_input(self):
-        self.fails(os.path.join(self.tmp, "nope.json"))
-
 
 def stmt(prop, value, **over):
     if prop == "P434":

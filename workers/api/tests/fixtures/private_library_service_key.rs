@@ -123,6 +123,34 @@ pub(super) async fn exercise(
         .await
         .unwrap()
         .get(0);
+    // A start pipelines its lease sweeps with the admission checks; a refusal
+    // must roll every one of them back.
+    let leases = async |writer: &Client| -> Vec<String> {
+        writer
+            .query(
+                "SELECT format('%s %s %s %s %s', user_id, slot, play_id, epoch, expires_at) FROM (
+                 SELECT user_id, 0 AS slot, play_id, epoch, expires_at FROM public.playback_leases
+                 UNION ALL SELECT user_id, slot, play_id, epoch, expires_at FROM public.playback_lease_slots) l
+                 WHERE user_id = ANY ($1) ORDER BY 1",
+                &[&vec![bot, other]],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    };
+    // Lapse slot 0 so a committed seal would show as expiry 0.
+    let held: i64 = writer
+        .query_one(
+            "UPDATE public.playback_leases l SET expires_at = 1 FROM public.playback_leases o
+             WHERE l.user_id = $1 AND o.user_id = l.user_id RETURNING o.expires_at",
+            &[&bot],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let before = leases(writer).await;
     // Another member's grant, a real unadmitted track and a borrowed key refuse.
     for (user, key, track) in [
         (other, OTHER_KEY, recording),
@@ -136,10 +164,18 @@ pub(super) async fn exercise(
             ServiceOpen::Refused
         ));
     }
+    assert_eq!(leases(writer).await, before);
     writer
         .execute(
             "DELETE FROM public.tracks WHERE id = $1::text::uuid",
             &[&unadmitted],
+        )
+        .await
+        .unwrap();
+    writer
+        .execute(
+            "UPDATE public.playback_leases SET expires_at = $2 WHERE user_id = $1",
+            &[&bot, &held],
         )
         .await
         .unwrap();

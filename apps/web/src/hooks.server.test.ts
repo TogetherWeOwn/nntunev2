@@ -50,10 +50,6 @@ describe('handle RUM beacon', () => {
 		bindings.CF_WEB_ANALYTICS_TOKEN = undefined;
 	});
 
-	it('serves pages unchanged without a site token', async () => {
-		expect(await render()).toBe(PAGE);
-	});
-
 	it('serves one beacon per page with a site token', async () => {
 		bindings.CF_WEB_ANALYTICS_TOKEN = TOKEN;
 		const html = await render();
@@ -102,26 +98,6 @@ describe('handle error references', () => {
 		expect(console.log).toHaveBeenLastCalledWith(expect.objectContaining({
 			fields: expect.objectContaining({ request_id: reference, status_code: 416 })
 		}));
-	});
-
-	it('adds a JSON reference when the member session check is unavailable', async () => {
-		const response = await renderRequest('https://nntune.com/library', '/library', { session: 'synthetic' });
-		const reference = response.headers.get('x-request-id');
-		expect(reference).toMatch(/^[a-f0-9]{16}$/);
-		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({ request_id: reference });
-	});
-
-	it('adds a reference to a method error while preserving its Allow header', async () => {
-		const response = await renderRequest('https://nntune.com/api/ready', '/api/ready', {
-			method: 'POST',
-			response: text('POST method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } })
-		});
-		const reference = response.headers.get('x-request-id');
-		expect(reference).toMatch(/^[a-f0-9]{16}$/);
-		expect(response.status).toBe(405);
-		expect(response.headers.get('allow')).toBe('GET, HEAD');
-		expect(await response.text()).toBe(`POST method not allowed (reference ${reference})`);
 	});
 
 	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {

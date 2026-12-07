@@ -231,6 +231,8 @@ fn assert_bounded(piece: &str, name: &str) {
         // Statement helpers are statement calls too: a client escaping
         // the seam into a helper is invisible to the driver markers.
         "claim_rate_limit_slot(",
+        "rate_limit_exhausted(",
+        "claim_open_rate_limit_slot(",
         "delete_expired_rate_limit_slots(",
     ] {
         assert!(
@@ -418,10 +420,17 @@ fn rate_limit_pair_commits_both_claims_in_one_cancellation_safe_transaction() {
         .1;
     assert_eq!(
         in_transaction
-            .matches("claim_rate_limit_slot(&transaction,")
+            .matches("claim_open_rate_limit_slot(&transaction,")
             .count(),
         2,
         "both claims must run on the pair transaction handle"
+    );
+    assert_eq!(
+        in_transaction
+            .matches("rate_limit_exhausted(&transaction,")
+            .count(),
+        2,
+        "both exhausted counts must run on the pair transaction handle"
     );
     assert!(
         in_transaction.contains("delete_expired_rate_limit_slots(&transaction,"),
@@ -586,7 +595,8 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
         "reap_unverified_users_on",
         "prune_expired_challenges_on",
         "delete_expired_rate_limit_slots",
-        "claim_rate_limit_slot",
+        "rate_limit_exhausted",
+        "claim_open_rate_limit_slot",
         "complete_registration_on",
         "claim_single_use_on",
         "insert_credential_on",

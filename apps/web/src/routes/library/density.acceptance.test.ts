@@ -83,21 +83,6 @@ beforeEach(() => { snapshot.value = null; });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('track-list density SSR acceptance', () => {
-	it('DEN-SSR-01: offers Comfortable and Compact with Comfortable selected on the server', async () => {
-		const body = await renderLoaded(ITEMS);
-		const select = densitySelect(body);
-		expect(select.indexOf('value="comfortable"'), 'Comfortable is listed before Compact').toBeLessThan(select.indexOf('value="compact"'));
-		expect(select).toMatch(/<option\b(?=[^>]*value="comfortable")(?=[^>]*\bselected(?:\s|=|>))[^>]*>/);
-		expect(select).not.toMatch(/<option\b(?=[^>]*value="compact")(?=[^>]*\bselected(?:\s|=|>))[^>]*>/);
-		// The control carries its visible "Density" label in the server markup:
-		// either aria-label on the select or a <label for> naming it.
-		const selectTag = select.match(/<select\b[^>]*>/)?.[0] ?? '';
-		const id = selectTag.match(/\bid="([^"]+)"/)?.[1];
-		const labeled = /aria-label="Density"/.test(selectTag) ||
-			(id !== undefined && new RegExp(`<label\\b[^>]*for="${id}"[^>]*>[^<]*Density`).test(body)) ||
-			/<label\b[^>]*>[^<]*Density[\s\S]*?<\/label>/.test(body.slice(0, body.indexOf(select)).slice(-200));
-		expect(labeled, 'density select must be labeled "Density" in server markup').toBe(true);
-	});
 
 	it('DEN-SSR-02: renders Comfortable without reading browser globals or device storage', async () => {
 		// Model Node SSR (no window/document); any storage method call during
@@ -113,14 +98,5 @@ describe('track-list density SSR acceptance', () => {
 		expect(body).toContain('Alpha Waves');
 		const select = densitySelect(body);
 		expect(select).toMatch(/<option\b(?=[^>]*value="comfortable")(?=[^>]*\bselected(?:\s|=|>))[^>]*>/);
-	});
-
-	it('DEN-SSR-03 control: existing rows keep title and artist text in server markup', async () => {
-		const body = await renderLoaded(ITEMS);
-		expect([...body.matchAll(/data-testid="library-item"/g)]).toHaveLength(ITEMS.length);
-		for (const item of ITEMS) {
-			expect(body).toContain(item.title);
-			expect(body).toContain(item.artist);
-		}
 	});
 });

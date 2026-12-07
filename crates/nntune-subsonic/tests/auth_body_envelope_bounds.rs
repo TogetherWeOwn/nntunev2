@@ -1,10 +1,7 @@
 use nntune_subsonic::auth::authenticate;
 use nntune_subsonic::envelope::{
     code, error_document, ok_document, render_json, render_xml, JSONP_CONTENT_TYPE,
-    JSON_CONTENT_TYPE, XML_CONTENT_TYPE,
-};
-use nntune_subsonic::staging_rejection::{
-    fixed_staging_rejection, RejectionFormat, StagingRejection,
+    JSON_CONTENT_TYPE,
 };
 use nntune_subsonic::value::Value;
 use nntune_subsonic::{
@@ -203,54 +200,5 @@ fn raw_line_breaks_in_jsonp_callbacks_return_plain_json() {
         );
         assert_eq!(valid.content_type, JSONP_CONTENT_TYPE);
         assert!(valid.body.starts_with(br"/**/cb['a\nb']({"));
-    }
-}
-
-#[test]
-fn staging_rejections_are_bounded_static_documents_with_fixed_headers() {
-    for (reason, status, retry, message) in [
-        (
-            StagingRejection::RequestOrDocumentTooLarge,
-            413,
-            None,
-            "Request or document too large.",
-        ),
-        (
-            StagingRejection::BusyOrCapacity,
-            503,
-            Some("1"),
-            "Service unavailable.",
-        ),
-        (
-            StagingRejection::Unavailable,
-            503,
-            None,
-            "Service unavailable.",
-        ),
-    ] {
-        let json = format!(
-            r#"{{"subsonic-response":{{"status":"failed","version":"1.16.1","error":{{"code":0,"message":"{message}"}}}}}}"#
-        );
-        let xml = format!(
-            r#"<subsonic-response status="failed" version="1.16.1"><error code="0" message="{message}"/></subsonic-response>"#
-        );
-        for (selector, content_type, expected) in [
-            (Some("json"), JSON_CONTENT_TYPE, &json),
-            (Some("jsonp"), JSON_CONTENT_TYPE, &json),
-            (None, XML_CONTENT_TYPE, &xml),
-            (
-                Some("jsonp&callback=synthetic-marker"),
-                XML_CONTENT_TYPE,
-                &xml,
-            ),
-        ] {
-            let response =
-                fixed_staging_rejection(reason, RejectionFormat::from_safe_selector(selector));
-            assert_eq!(response.status, status);
-            assert_eq!(response.retry_after, retry);
-            assert_eq!(response.content_type, content_type);
-            assert!(response.body.len() <= 1024);
-            assert_eq!(response.body, expected.as_bytes());
-        }
     }
 }

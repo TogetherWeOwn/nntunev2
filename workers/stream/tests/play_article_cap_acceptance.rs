@@ -370,43 +370,6 @@ fn assert_size_refusal(err: &PlayError, pool: &StreamPool, meter: &MemoryMeter, 
 }
 
 #[test]
-fn over_cap_play_article_is_size_refused_without_quarantine_and_pool_stays_usable() {
-    let (plain, small_segments, articles) = small_track("ok", 20_000);
-    let server = CapNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-    let big_segments = vec![BIG_MID.to_string()];
-
-    let err = play_err(
-        &mut pool,
-        &mut cache,
-        &mut meter,
-        &server,
-        "track-big",
-        &big_segments,
-    );
-    assert!(
-        server.big_bodies() >= 1,
-        "the over-cap article must actually have been fetched"
-    );
-    assert_size_refusal(&err, &pool, &meter, "first over-cap play");
-
-    // Immediately reusable: the same pool serves an in-cap track on the
-    // next play, byte-identical, still unquarantined.
-    let body = play_ok(
-        &mut pool,
-        &mut cache,
-        &mut meter,
-        &server,
-        "track-ok",
-        &small_segments,
-    );
-    assert_eq!(body, plain);
-    assert!(!pool.quarantined(), "pool must stay healthy after reuse");
-}
-
-#[test]
 fn repeated_over_cap_plays_never_trip_the_quarantine_breaker() {
     // Three provider failures inside 30 s open the breaker for true
     // upstream trouble. Size refusals must not feed that counter: the

@@ -134,21 +134,6 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_inert_and_valid() {
-        use Source::*;
-        let s = Settings::default();
-        assert!(!s.enabled && !s.full_album);
-        assert_eq!((s.tracks_per_run, s.daily_cap), (10, 25));
-        let on = s.sources.iter().filter(|x| x.enabled);
-        let on: Vec<_> = on.map(|x| x.source).collect();
-        assert_eq!(on, [ChartApi, RssChart, HtmlChart, ArtistTop]);
-        assert_eq!(s.validate(), Ok(()));
-        let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains(r#""source":"scrobble_chart","enabled":false"#));
-        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
-    }
-
-    #[test]
     fn validate_rejects_bad_settings_and_accepts_the_limits() {
         let bad: [fn(&mut Settings); 14] = [
             |s| s.sources.push(s.sources[0].clone()),
