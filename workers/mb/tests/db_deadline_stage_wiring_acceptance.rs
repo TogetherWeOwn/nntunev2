@@ -206,9 +206,9 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
     );
     let connect_stages = http.matches("RepoStage::Connect").count();
     assert!(
-        connect_stages == 5,
+        connect_stages == 7,
         "binding/socket/config/connect_raw/SET failures must be staged Connect: \
-         expected exactly 5, found {connect_stages}"
+         expected exactly 7, found {connect_stages}"
     );
     let query_stages = http.matches("RepoStage::Query").count();
     assert!(
@@ -234,8 +234,8 @@ fn production_failures_are_staged_and_no_unit_repo_error_survives() {
     let connect = slice_between(&http, "async fn connect(", "impl MbRepo for PgRepo");
     let connect_in_connect = connect.matches("RepoStage::Connect").count();
     assert!(
-        connect_in_connect == 5,
-        "all 5 Connect stages must live in the connect slice, found {connect_in_connect}"
+        connect_in_connect == 7,
+        "all 7 Connect stages must live in the connect slice, found {connect_in_connect}"
     );
     let lookup = slice_between(&http, "async fn lookup(", "async fn search(");
     let lookup_query = lookup.matches("RepoStage::Query").count();
