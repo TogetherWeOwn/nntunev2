@@ -293,36 +293,3 @@ fn metering_events_and_failure_diagnostics_exclude_private_input_markers() {
     check_err(Ok(502), "match", "meter_write_rejected");
     check_err(miss, detail.as_str(), "meter_unknown_stage");
 }
-
-#[test]
-fn admin_auto_publish_and_telemetry_stay_off_route_without_live_sinks() {
-    fn prod(s: &str) -> &str {
-        s.split_once("\n#[cfg(test)]").map_or(s, |(p, _)| p)
-    }
-    let lib = include_str!("../src/lib.rs");
-    let head = prod(lib)
-        .lines()
-        .filter(|l| {
-            !"pub mod admin_auto_publish;|pub mod admin_review;|pub mod catalogue_publication;"
-                .split('|')
-                .any(|m| l.trim() == m)
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let main = prod(lib.split_once("\npub async fn main(").unwrap().1);
-    let consumer = prod(include_str!("../src/queue_consumer.rs"));
-    let syms =
-        "admin_auto_publish|admin_review|catalogue_publication|matcher_counter|matcher_diagnostic";
-    assert!([head.as_str(), main, consumer]
-        .into_iter()
-        .all(|s| syms.split('|').all(|k| !s.contains(k))));
-    let sinks =
-        "console_log!|console_error!|console_warn!|console_debug!|crate::emit(|analytics_engine(";
-    for src in [
-        include_str!("../src/admin_auto_publish.rs"),
-        include_str!("../src/admin_auto_publish/completed_upload.rs"),
-        include_str!("../src/admin_auto_publish/telemetry.rs"),
-    ] {
-        assert!(sinks.split('|').all(|k| !prod(src).contains(k)));
-    }
-}

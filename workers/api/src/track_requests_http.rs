@@ -85,6 +85,10 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 }
 
 fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
+    // Paid mode opens requests to members only; admin routes stay owner-only.
+    if config.track_requests_paid && !admin {
+        return true;
+    }
     // The native handler harness also exercises the dormant legacy policies.
     #[cfg(test)]
     if config.track_requests_owner.is_none() {
@@ -264,8 +268,17 @@ where
         Ok(progress) => progress,
         Err(_) => return internal(),
     };
+    let Ok(jobs) = ctx.store.member_request_job_states(&claims.user_id).await else {
+        return internal();
+    };
     for row in requests.as_array_mut().into_iter().flatten() {
         row.as_object_mut().and_then(|row| row.remove("revision"));
+        let id = row["id"].as_str().unwrap_or_default();
+        let stage = tr::member_stage(
+            row["status"].as_str().unwrap_or_default(),
+            jobs.get(id).map(String::as_str),
+        );
+        row["progress"] = serde_json::json!(stage);
         if let Some(item) = row["id"].as_str().and_then(|id| progress.remove(id)) {
             row["fulfilment"] = item;
         }
@@ -445,11 +458,13 @@ where
     let Ok(new_id) = random_id::<16>() else {
         return internal();
     };
-    let allowance = if ctx.cfg.track_requests_owner.is_some() {
-        Allowance::OwnerOnly
-    } else {
-        allowance
-    };
+    let owner = ctx.cfg.track_requests_owner.as_deref();
+    let allowance =
+        if owner.is_some() && (!ctx.cfg.track_requests_paid || owner == Some(&claims.user_id)) {
+            Allowance::OwnerOnly
+        } else {
+            allowance
+        };
     let month = tr::month_window(ctx.now);
     let outcome = match ctx
         .store
@@ -467,6 +482,7 @@ where
         CreateOutcome::SharedRequest => {
             return coded("conflict", "an earlier shared request is still open")
         }
+        CreateOutcome::NotFindable => return coded("conflict", "could not find this one"),
         CreateOutcome::QuotaExhausted { limit, .. } => {
             return plan_limit_refusal(crate::plan_limits::deny_track_requests_month(limit));
         }
@@ -513,6 +529,10 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
         Ok(parts) => parts,
         Err(resp) => return resp,
     };
+    // Paid members pass the owner gate; retry stays the owner's alone.
+    if ctx.cfg.track_requests_owner.as_deref() != Some(claims.user_id.as_str()) {
+        return not_found();
+    }
     if !valid_request_id(&body.id) || i64::try_from(body.expected_version).is_err() {
         return validation_failed("invalid request or version");
     }
@@ -735,7 +755,7 @@ where
     if plan_id == crate::plan_limits::PlanId::Free.as_str() {
         return validation_failed("the reserved free plan carries no features");
     }
-    if ctx.cfg.track_requests_owner.is_some() && body.enabled {
+    if ctx.cfg.track_requests_owner.is_some() && !ctx.cfg.track_requests_paid && body.enabled {
         return coded("forbidden", "paid track requests are disabled");
     }
     if body

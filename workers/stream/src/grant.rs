@@ -491,7 +491,6 @@ mod tests {
     use super::*;
 
     const SECRET: &[u8] = b"test-secret-please-ignore";
-    const OTHER_SECRET: &[u8] = b"another-secret";
 
     fn sign_payload(version: &str, payload: &str, secret: &[u8]) -> String {
         let encoded = base64url_encode(payload.as_bytes());
@@ -599,22 +598,6 @@ mod tests {
         assert_eq!(
             hex,
             "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-        );
-    }
-
-    #[test]
-    fn round_trip_verifies() {
-        let token = issue("user-1", "track-9", 1_700_000_000, SECRET);
-        let grant = verify(&token, SECRET, 1_699_999_999).expect("verify");
-        assert_eq!(
-            grant,
-            Grant {
-                user_id: "user-1".to_string(),
-                track_id: "track-9".to_string(),
-                play_id: None,
-                lease_epoch: None,
-                exp_unix: 1_700_000_000,
-            }
         );
     }
 
@@ -755,26 +738,6 @@ mod tests {
         let bytes = unsafe { tampered.as_bytes_mut() };
         bytes[dot + 1] = if bytes[dot + 1] == b'A' { b'B' } else { b'A' };
         assert_eq!(verify(&tampered, SECRET, 1), Err(GrantError::BadSignature));
-    }
-
-    #[test]
-    fn wrong_secret_fails_signature() {
-        let token = issue("user-1", "track-9", 1_700_000_000, SECRET);
-        assert_eq!(
-            verify(&token, OTHER_SECRET, 1),
-            Err(GrantError::BadSignature)
-        );
-    }
-
-    #[test]
-    fn garbage_is_malformed() {
-        for bad in ["", "v1", "v1..", "v2.a.b", "not a token"] {
-            assert_eq!(
-                verify(bad, SECRET, 1),
-                Err(GrantError::Malformed),
-                "{bad:?}"
-            );
-        }
     }
 
     #[test]

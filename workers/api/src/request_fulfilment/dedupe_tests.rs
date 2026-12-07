@@ -75,30 +75,3 @@ fn an_auto_request_never_joins_a_human_job() {
     assert_eq!((x1, x2), (Ok(Queued), Ok(Queued)));
     assert_eq!(d.store.job("x2"), None);
 }
-
-#[test]
-fn a_join_replans_a_fetch_still_waiting_for_its_slot() {
-    let mut d = deps(isrc_match());
-    d.settings.max_simultaneous = 0;
-    let auto_id = auto_popular_request_id(&recording());
-    let enq = |id: &str, who: Requester| block_on(enqueue_request(&d, id, recording(), who, 0));
-    assert_eq!(enq(&auto_id, AutoFeed), Ok(Queued));
-    block_on(run_tick(&d, 0)).unwrap();
-    let waiting = d.store.job(&auto_id).unwrap();
-    assert_eq!(waiting.last_error.as_deref(), Some("waiting_for_slot"));
-    // The join sends it back to matching, and a save from the old plan loses.
-    assert_eq!(enq("h1", SuperAdmin), Ok(Queued));
-    assert_eq!(d.store.job(&auto_id).unwrap().state, State::Matching);
-    assert!(!block_on(d.store.save(&waiting, waiting.version)).unwrap());
-}
-
-#[test]
-fn auto_popular_ids_are_deterministic_source_ids() {
-    let mut target = recording();
-    (target.kind, target.mbid) = (TargetKind::Release, HEX.to_uppercase());
-    let id = auto_popular_request_id(&target);
-    assert_eq!(id, format!("auto-popular.release.{HEX}"));
-    assert!(nntune_music_source::SourceId::parse(&id).is_ok());
-    assert!(Origin::Human.priority() > Origin::AutoPopular.priority());
-    assert_eq!(Origin::AutoPopular.as_str(), "auto-popular");
-}

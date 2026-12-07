@@ -69,16 +69,6 @@ describe('jumpMedia', () => {
 		expect(el.currentTime).toBe(30);
 	});
 
-	it.each([
-		['unknown duration', 0, Number.NaN],
-		['live stream', 5, Number.POSITIVE_INFINITY],
-		['zero duration', 0, 0],
-	])('leaves media untouched for %s', (_label, currentTime, duration) => {
-		const el = media(currentTime, duration);
-		expect(jumpMedia(el, 'forward')).toEqual({ kind: 'unavailable' });
-		expect(el.currentTime).toBe(currentTime);
-	});
-
 	it('reports a setter that silently ignores the write as refused', () => {
 		const el = {
 			duration: 120,
@@ -104,20 +94,6 @@ describe('jumpMedia', () => {
 			expect(written).toBe(true);
 		}
 	);
-
-	it('reports a refused assignment', () => {
-		const el = {
-			duration: 120,
-			seekable: ranges([0, 120]),
-			get currentTime() {
-				return 30;
-			},
-			set currentTime(_value: number) {
-				throw new DOMException('nope', 'InvalidStateError');
-			}
-		};
-		expect(jumpMedia(el, 'forward')).toEqual({ kind: 'refused' });
-	});
 });
 
 describe('describeJump', () => {

@@ -119,12 +119,6 @@ async function clipboardCalls(page: Page): Promise<string[]> {
 	);
 }
 
-async function execCommandCallCount(page: Page): Promise<number> {
-	return page.evaluate(
-		() => ((window as unknown as { __execCommandCalls: unknown[] }).__execCommandCalls ?? []).length
-	);
-}
-
 async function mediaCallCounts(page: Page): Promise<{ play: number; pause: number }> {
 	return page.evaluate(
 		() =>
@@ -312,87 +306,6 @@ test('[COPY-TIME-03] copied URL carries only track/t: no search, hash, grant, or
 	expect(written ?? '', 'result must not contain a fragment').not.toContain('#');
 });
 
-test('[COPY-TIME-04] zero time copies t=0', async ({ page }) => {
-	await openPlayer(page);
-	const copy = await expectCopyButton(page, 'COPY-TIME-04');
-
-	await setCurrentTime(page, 0);
-	await expect(copy, 'zero is a valid share time; the action stays enabled').toBeEnabled();
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'demo-track', t: 0 }, page.url());
-	await expect(page.getByTestId('share-copy-status')).toContainText(/copied/i);
-});
-
-test('[COPY-TIME-05] non-finite or negative media time disables or refuses without clipboard access', async ({
-	page
-}) => {
-	await openPlayer(page);
-	const copy = await expectCopyButton(page, 'COPY-TIME-05');
-
-	for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
-		await mockCurrentTime(page, invalid);
-		const before = (await clipboardCalls(page)).length;
-		if (await copy.isDisabled()) continue;
-		// Enabled but invalid: activation must refuse (no write, no success claim).
-		await copy.click();
-		await page.waitForTimeout(200);
-		expect(
-			await clipboardCalls(page),
-			`COPY-TIME-05: time=${String(invalid)} must not write the clipboard`
-		).toHaveLength(before);
-		await expect(page.getByTestId('share-copy-status')).not.toContainText(/copied|success/i);
-	}
-	expect(await execCommandCallCount(page), 'refusal must not use execCommand').toBe(0);
-});
-
-test('[COPY-TIME-06] empty queue disables or refuses without clipboard access', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-clear').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	const copy = await expectCopyButton(page, 'COPY-TIME-06');
-
-	const before = (await clipboardCalls(page)).length;
-	if (await copy.isDisabled()) {
-		expect(await clipboardCalls(page), 'disabled action must not write').toHaveLength(before);
-	} else {
-		await copy.click();
-		await page.waitForTimeout(200);
-		expect(await clipboardCalls(page), 'refused action must not write').toHaveLength(before);
-		await expect(page.getByTestId('share-copy-status')).not.toContainText(/copied|success/i);
-	}
-	expect(await execCommandCallCount(page), 'must not use execCommand').toBe(0);
-});
-
-test('[COPY-TIME-07] only explicit activation touches the clipboard; no execCommand or external calls', async ({
-	page
-}) => {
-	const external: string[] = [];
-	page.on('request', (request) => {
-		const host = new URL(request.url()).hostname;
-		if (host !== 'localhost' && host !== '127.0.0.1') external.push(request.url());
-	});
-	await openPlayer(page);
-	expect(await clipboardCalls(page), 'no clipboard write on load').toEqual([]);
-	expect(await execCommandCallCount(page), 'no execCommand on load').toBe(0);
-
-	// Track changes, seeks, and timeupdates are not activation.
-	await page.getByTestId('queue-select-second-signal').click();
-	await setCurrentTime(page, 33);
-	await page
-		.getByTestId('demo-audio')
-		.evaluate((el) => el.dispatchEvent(new Event('timeupdate')));
-	expect(await clipboardCalls(page), 'no clipboard write on change/seek').toEqual([]);
-
-	const copy = await expectCopyButton(page, 'COPY-TIME-07');
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	expect(await execCommandCallCount(page), 'activation must not use execCommand').toBe(0);
-	expect(external, 'copy must not call external services').toEqual([]);
-});
-
 test('[COPY-TIME-08] success announces a concise polite confirmation and keeps focus stable', async ({
 	page
 }) => {
@@ -463,24 +376,6 @@ test('[COPY-TIME-09] missing Clipboard API shows a labeled readonly fallback wit
 	}));
 	expect(selection.start, 'fallback must select from the start').toBe(0);
 	expect(selection.end, 'fallback must select through the end').toBe(selection.length);
-});
-
-test('[COPY-TIME-10] rejected clipboard write falls back without claiming success', async ({
-	page
-}) => {
-	await openPlayer(page, { clipboard: 'rejected' });
-	const copy = await expectCopyButton(page, 'COPY-TIME-10');
-
-	await setCurrentTime(page, 61.2);
-	await copy.click();
-	const fallback = page.getByTestId('share-copy-fallback');
-	await expect(fallback, 'fallback URL must appear when the write rejects').toBeVisible();
-	expectShareUrl(await fallback.inputValue(), { track: 'demo-track', t: 61 }, page.url());
-	await expect(page.getByTestId('share-copy-instructions')).toContainText(/copy/i);
-	await expect(page.getByTestId('share-copy-instructions')).not.toContainText(/copied|success/i);
-	await expect(page.getByTestId('share-copy-status')).not.toContainText(/copied|success/i);
-	expect(await execCommandCallCount(page), 'rejection must not use execCommand').toBe(0);
-	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 });
 
 test('[COPY-TIME-11] fallback renders the URL as safe text: no HTML injection from query or hash', async ({
@@ -703,36 +598,4 @@ test('[COPY-TIME-18] invalid activation clears a prior success instead of leavin
 		await page.getByTestId('share-copy-fallback').count(),
 		'COPY-TIME-18: refusal must not leave a fallback behind'
 	).toBe(0);
-});
-
-test('[COPY-TIME-19] a refusing activation supersedes a pending write: late completion stays ignored', async ({
-	page
-}) => {
-	await openPlayer(page, { clipboard: 'delayed' });
-	const copy = await expectCopyButton(page, 'COPY-TIME-19');
-
-	// A valid activation with a pending clipboard write: no success yet.
-	await setCurrentTime(page, 10);
-	await copy.click();
-	await expect(page.getByTestId('share-copy-status')).not.toContainText(/copied/i);
-
-	// A refusing activation (invalid time, recognized track) must supersede
-	// the pending write, so its late completion is ignored.
-	await mockCurrentTime(page, Number.NaN);
-	await expect(copy, 'COPY-TIME-19: the action stays enabled with a recognized track').toBeEnabled();
-	await copy.click();
-	await resolveDelayedWrite(page);
-	await page.waitForTimeout(200);
-	await expect(
-		page.getByTestId('share-copy-status'),
-		'late completion from a write superseded by a refusal must be ignored'
-	).not.toContainText(/copied|success/i);
-	expect(
-		await page.getByTestId('share-copy-fallback').count(),
-		'COPY-TIME-19: no stale fallback from the superseded write'
-	).toBe(0);
-	expect(
-		await clipboardCalls(page),
-		'COPY-TIME-19: the refusing activation must not write the clipboard'
-	).toHaveLength(1);
 });

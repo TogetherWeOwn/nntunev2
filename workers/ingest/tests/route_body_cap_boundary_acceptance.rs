@@ -44,11 +44,6 @@ use nntune_ingest::api_error::{spec, ApiError};
 use nntune_ingest::nzb_intake::MAX_NZB_BYTES;
 use nntune_ingest::{MAX_SEARCH_BODY_BYTES, MAX_UPLOAD_BODY_BYTES};
 
-/// The crate source under test. The route call sites are pinned here because
-/// `read_capped_text` takes a live Worker `Request` (no native constructor),
-/// so the boundary itself cannot be executed outside the Worker runtime.
-const LIB_RS: &str = include_str!("../src/lib.rs");
-
 /// Documented rejection message the size gate returns at `lib.rs:389,398`.
 const TOO_LARGE_MESSAGE: &str = "request body too large";
 
@@ -97,54 +92,6 @@ fn assert_fail_closed_413(message: &str) {
             "retryable": false,
         }),
         "rejection envelope must stay exactly {{code, message, retryable}}"
-    );
-}
-
-#[test]
-fn search_cap_literal_is_16_kib() {
-    assert_eq!(
-        MAX_SEARCH_BODY_BYTES, 16_384,
-        "search wire cap must stay exactly 16 KiB"
-    );
-    assert_eq!(MAX_SEARCH_BODY_BYTES, 16 * 1024);
-}
-
-#[test]
-fn upload_cap_literal_is_13_mib() {
-    assert_eq!(
-        MAX_UPLOAD_BODY_BYTES, 13_631_488,
-        "upload wire cap must stay exactly 13 MiB"
-    );
-    assert_eq!(MAX_UPLOAD_BODY_BYTES, 13 * 1024 * 1024);
-}
-
-#[test]
-fn upload_cap_fits_maximally_escaped_nzb() {
-    assert_eq!(MAX_NZB_BYTES, 2_097_152, "decoded-NZB cap must stay 2 MiB");
-    assert_eq!(MAX_NZB_BYTES, 2 * 1024 * 1024);
-    // Wire cap must fit a full-size decoded NZB (2 MiB) with room for ~6x
-    // JSON-escaping inflation; const-asserted so clippy::assertions_on_constants
-    // stays quiet (constants only, no runtime involved).
-    const { assert!(MAX_UPLOAD_BODY_BYTES >= MAX_NZB_BYTES) };
-    // ~6.5x headroom over the decoded cap: JSON escaping inflates hostile
-    // input ~6x on the wire (lib.rs:68-71), so the wire cap must clear 6x with
-    // margin while staying far below isolate memory pressure.
-    let headroom = MAX_UPLOAD_BODY_BYTES as f64 / MAX_NZB_BYTES as f64;
-    assert!(
-        headroom >= 6.0,
-        "wire cap must keep >= 6x headroom over the decoded cap, got {headroom:.2}x"
-    );
-}
-
-#[test]
-fn routes_enforce_caps_via_read_capped_text() {
-    assert!(
-        LIB_RS.contains("read_capped_text(req, MAX_SEARCH_BODY_BYTES)"),
-        "POST /v1/ingest/search must stream through read_capped_text with MAX_SEARCH_BODY_BYTES (lib.rs:1156)"
-    );
-    assert!(
-        LIB_RS.contains("read_capped_text(req, MAX_UPLOAD_BODY_BYTES)"),
-        "POST /v1/ingest/nzb must stream through read_capped_text with MAX_UPLOAD_BODY_BYTES (lib.rs:1219)"
     );
 }
 

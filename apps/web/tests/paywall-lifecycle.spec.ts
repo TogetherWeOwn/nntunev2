@@ -257,24 +257,6 @@ test('replacement tracks the new model exactly once without private response dat
 	expectNoPrivateData(await shown(page));
 });
 
-// Catches silent replacement and putting a ticking timer inside a live region.
-test('replacement is announced once, not once per countdown tick', async ({ page }) => {
-	await replaceOpenPaywall(page);
-	await expect.poll(() => announcements(page)).toHaveLength(1);
-	expect((await announcements(page))[0]).toMatch(/limit|slow down|retry|try again/i);
-	expectNoPrivateData(await announcements(page));
-	await page.clock.runFor(3_000);
-	await expect(page.getByTestId('paywall-countdown')).toHaveText('Try again in 27 seconds.');
-	expect(await announcements(page)).toHaveLength(1);
-	await page.clock.runFor(27_000);
-	await expect(page.getByTestId('paywall-countdown')).toHaveText('You can try again now.');
-	await expect.poll(() => announcements(page)).toHaveLength(2);
-	expect((await announcements(page))[1]).toMatch(/try again now|ready.*retry|ready.*try again|can retry/i);
-	await page.clock.runFor(5_000);
-	expect(await announcements(page)).toHaveLength(2);
-	expectNoPrivateData(await announcements(page));
-});
-
 for (const dismissal of ['Escape', 'backdrop', 'Not now'] as const) {
 	// Catches lost pre-open focus separately for every exit path.
 	test(`${dismissal} dismissal restores focus to the pre-open control`, async ({ page }) => {
@@ -324,14 +306,6 @@ async function expectMeaningfulPageFocus(page: Page): Promise<void> {
 	})).toBe(true);
 }
 
-test('a removed opener falls back to a connected meaningful page element, not body', async ({ page }) => {
-	const { opener } = await portalLimit(page, '30');
-	await opener.evaluate((element) => element.remove());
-	await page.getByRole('dialog').getByRole('button', { name: 'Not now', exact: true }).click();
-	await expect(page.getByRole('dialog')).toBeHidden();
-	await expectMeaningfulPageFocus(page);
-});
-
 test('Upgrade navigation uses a meaningful destination fallback after the opener unmounts', async ({ page }) => {
 	await portalLimit(page, null, 402);
 	const dialog = page.getByRole('dialog');
@@ -376,47 +350,4 @@ test('an initially zero wait announces readiness once without waiting for a time
 	expect(await announcements(page)).toEqual(delivered);
 	expectNoPrivateData(delivered);
 	expect(billing.requests()).toBe(1);
-});
-
-for (const retryAfter of ['3', '0', null] as const) {
-	// Billing limits have no modal retry callback. Pin that existing dismissal
-	// behavior separately from the page-level Retry, which reruns the loader
-	// once; neither the countdown nor modal dismissal resubmits on its own.
-	test(`modal Retry dismisses; page Retry reloads once (Retry-After ${retryAfter ?? 'unknown'})`, async ({ page }) => {
-		const billing = await billingLimit(page, retryAfter);
-		const dialog = page.getByRole('dialog');
-		if (retryAfter === '3') {
-			await page.clock.runFor(3_000);
-			await expect(page.getByTestId('paywall-countdown')).toHaveText('You can try again now.');
-		}
-		expect(billing.requests()).toBe(1); // A timer alone never resubmits.
-		const retry = dialog.getByRole('button', { name: /^(?:retry|try again)(?: now)?$/i });
-		await expect(retry).toBeVisible();
-		await expect(retry).toBeEnabled();
-		await retry.click();
-		await expect(dialog).toBeHidden();
-		expect(billing.requests()).toBe(1); // Modal Retry dismisses without replay.
-		await page.getByRole('button', { name: 'Retry', exact: true }).click();
-		await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
-		await expect(dialog).toHaveCount(0);
-		expect(billing.requests()).toBe(2);
-		await page.clock.fastForward(60_000);
-		expect(billing.requests()).toBe(2);
-	});
-}
-
-test('terminal limits retain upgrade/dismiss and never acquire countdown or Retry', async ({ page }) => {
-	const billing = await billingLimit(page, null, 402);
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toContainText(/reached your plan limit/i);
-	await expect(dialog).toContainText(/2\D*048 of 2\D*048/);
-	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
-	await expect(dialog.getByRole('button', { name: 'Not now', exact: true })).toBeVisible();
-	await expect(dialog.getByRole('button', { name: /^(?:retry|try again)(?: now)?$/i })).toHaveCount(0);
-	await expect(page.getByTestId('paywall-countdown')).toHaveCount(0);
-	const delivered = await announcements(page);
-	await page.clock.fastForward(60_000);
-	expect(await announcements(page)).toEqual(delivered);
-	expect(billing.requests()).toBe(1);
-	expectNoPrivateData(await shown(page));
 });

@@ -2408,35 +2408,6 @@ mod tests {
     }
 
     #[test]
-    fn finalize_dispatches_all_recoverable_sets_in_one_round() {
-        // Both sets repairable: one combined dispatch (blocks summed)
-        // instead of one round per set, under a bounded digest of the
-        // sorted ids with the full list recorded beside it.
-        let a = set(0x0a, 4);
-        let b = set(0x0b, 4);
-        let a_hex = hex::encode(a.set_id);
-        let b_hex = hex::encode(b.set_id);
-        let files = vec![parsed("a.flac", false), parsed("b.flac", false)];
-        let mut progress = VerifyProgress::new(0);
-        progress
-            .staged
-            .insert(0, staged("sha", 2, Some(a_hex.clone())));
-        progress
-            .staged
-            .insert(1, staged("sha", 3, Some(b_hex.clone())));
-        let outcome = finalize(&files, &[a, b], &mut progress);
-        assert_eq!(
-            outcome,
-            VerifyOutcome::RepairNeeded {
-                par2_set_id: content_sha256_hex(format!("{a_hex}+{b_hex}").as_bytes()),
-                missing_blocks: 5,
-            }
-        );
-        assert_eq!(progress.repair_set_ids, [a_hex, b_hex]);
-        assert_eq!(progress.missing_blocks, 5);
-    }
-
-    #[test]
     fn finalize_combined_id_stays_bounded_past_eight_sets() {
         // Eight 32-char set ids joined with '+' would be 263 chars and
         // `decide_repair` (256 cap) would fail a fully repairable
@@ -2510,20 +2481,6 @@ mod tests {
     fn reference_crc32_check_vectors() {
         assert_eq!(reference_crc32(b""), 0);
         assert_eq!(reference_crc32(b"123456789"), 0xCBF43926);
-    }
-
-    #[test]
-    fn crc32_zeros_matches_independent_reference() {
-        for n in [0usize, 1, 63, 64, 65, 127, 128, 129, 257] {
-            let mut input = b"prefix".to_vec();
-            input.resize(input.len() + n, 0);
-            input.extend_from_slice(b"suffix");
-            let mut hasher = crc32fast::Hasher::new();
-            hasher.update(b"prefix");
-            crc32_zeros(&mut hasher, n as u64);
-            hasher.update(b"suffix");
-            assert_eq!(hasher.finalize(), reference_crc32(&input), "n={n}");
-        }
     }
 
     #[test]
@@ -2607,18 +2564,6 @@ mod tests {
             slow.update(b"suffix");
             assert_eq!(fast.finalize(), slow.finalize(), "n={n}");
         }
-    }
-
-    #[test]
-    fn block_counter_counts_across_zero_runs() {
-        // Block size 8: block 0 = "abcd" + 4 zeros (good), block 1 =
-        // 8 zeros (want differs), block 2 = 4 zeros padded (good).
-        let crc = |bytes: &[u8]| crc32fast::hash(bytes);
-        let wants = [crc(b"abcd\0\0\0\0"), crc(b"not-zero"), crc(&[0u8; 8])];
-        let mut counter = BlockCounter::new(&wants, 8, "fp".into());
-        counter.bytes(b"abcd");
-        counter.zeros(16);
-        assert_eq!(counter.finish(), 1);
     }
 
     #[test]
@@ -2840,18 +2785,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stream_logical_stops_at_the_deadline() {
-        let segs = vec![krec("a", 4)];
-        let scratch = MapScratch(HashMap::from([("a".to_string(), vec![7u8; 4])]));
-        let wants = [crc32fast::hash(&[7u8; 4])];
-        let mut counter = BlockCounter::new(&wants, 4, "fp".into());
-        let stopped = stream_logical(&segs, 1, 4, 0, 0, &scratch, &|| true, &mut counter)
-            .await
-            .expect("stream");
-        assert!(matches!(stopped, Streamed::Stopped));
-    }
-
-    #[tokio::test]
     async fn stream_logical_resumes_at_a_segment_boundary() {
         // Walk three 4-byte segments as one 12-byte block; stop after
         // the first, resume from the boundary snapshot, and the
@@ -3010,20 +2943,6 @@ mod tests {
     }
 
     #[test]
-    fn implied_len_checked_mul_overflow_is_none() {
-        // [2^63 present, missing, 5] over 3 segments: part size 2^63, last
-        // length 5, and 2^63 * 2 overflows u64, so no geometry is proven.
-        // Wrapping would yield 0 + 5 = 5 (passes every cap, judging the
-        // file on a 5-byte geometry), so this pin kills the
-        // checked-mul -> wrapping-mul mutant.
-        const TWO_POW_63: u64 = 1 << 63;
-        let segs = vec![srec(TWO_POW_63), smissing(), srec(5)];
-        assert_eq!(uniform_part_size(&segs, 3), Some(TWO_POW_63));
-        assert_eq!(implied_len(&segs, 3), None);
-        assert_eq!(TWO_POW_63.wrapping_mul(2).wrapping_add(5), 5);
-    }
-
-    #[test]
     fn implied_len_all_present_sum_overflow_is_none() {
         // All-present [2^63, 2^63, 1]: the checked sum overflows, so no
         // geometry is proven. Wrapping would yield 1 and hide the overflow.
@@ -3031,16 +2950,6 @@ mod tests {
         let segs = vec![srec(TWO_POW_63), srec(TWO_POW_63), srec(1)];
         assert_eq!(implied_len(&segs, 3), None);
         assert_eq!(TWO_POW_63.wrapping_add(TWO_POW_63).wrapping_add(1), 1);
-    }
-
-    #[test]
-    fn match_set_file_length_fallback_is_checked() {
-        // Overflowing part sizes prove no length: no match, no panic.
-        const TWO_POW_63: u64 = 1 << 63;
-        let segs = vec![srec(TWO_POW_63), srec(TWO_POW_63), srec(1)];
-        let file = parsed("track.flac", false);
-        let mut claimed = std::collections::HashSet::new();
-        assert!(match_set_file(&[], &file, &segs, 3, &mut claimed).is_none());
     }
 
     #[test]

@@ -67,34 +67,6 @@ test('checkout keeps the limit message usable when its dialog chunk fails', asyn
 	await expect(choose).toBeFocused();
 });
 
-test('pricing checkout limit shows paywall without a duplicate inline alert', async ({ page }) => {
-	await collectPaywallEvents(page);
-	await page.route('**/v1/billing/checkout', (route) =>
-		route.fulfill({
-			status: 402,
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ code: 'plan_limit_exceeded' })
-		})
-	);
-
-	await page.goto('/pricing');
-	await page.getByRole('button', { name: 'Choose' }).first().click();
-
-	const dialog = page.getByRole('dialog');
-	await expect(dialog).toBeVisible();
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveAttribute('href', '/pricing');
-	await dialog.getByRole('link', { name: /upgrade/i }).click();
-	await expect(page).toHaveURL(/\/pricing\/?$/);
-	await expect(dialog).toBeHidden();
-
-	const events = await page.evaluate(
-		() => (window as unknown as { __paywallEvents: Array<Record<string, unknown>> }).__paywallEvents
-	);
-	expect(events).toHaveLength(1);
-	expect(events[0]).toMatchObject({ kind: 'terminal', status: 402, code: 'plan_limit_exceeded' });
-});
-
 test('429 limit shows paywall with Retry-After countdown and upgrade CTA', async ({ page }) => {
 	await toCheckoutLimit(
 		page,

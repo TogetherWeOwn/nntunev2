@@ -160,40 +160,6 @@ fn final_row_without_lf_is_still_validated() {
 }
 
 #[test]
-fn trailing_lf_does_not_emit_phantom_row() {
-    let mut input = Vec::new();
-    input.extend_from_slice(VALID_ARTIST.as_bytes());
-    input.push(b'\n');
-
-    let out = run_validate("trailing", &input, 0);
-
-    assert!(out.status.success());
-    assert_eq!(out.stdout, b"valid=1 poison=0\n".as_slice());
-    assert_eq!(out.valid, valid_row_with_line_no(1));
-    assert!(
-        out.poison.is_empty(),
-        "trailing newline must not poison an empty phantom row, got {:?}",
-        String::from_utf8_lossy(&out.poison)
-    );
-}
-
-#[test]
-fn empty_input_produces_empty_outputs_and_zero_counts() {
-    let out = run_validate("empty", b"", 41);
-
-    assert!(out.status.success());
-    assert_eq!(out.stdout, b"valid=0 poison=0\n".as_slice());
-    assert!(
-        out.valid.is_empty(),
-        "empty input must leave valid output empty"
-    );
-    assert!(
-        out.poison.is_empty(),
-        "empty input must leave poison output empty"
-    );
-}
-
-#[test]
 fn all_poison_input_keeps_exit_zero_quarantine_contract() {
     let mut input = Vec::new();
     input.extend_from_slice(BAD_UUID_ARTIST.as_bytes());

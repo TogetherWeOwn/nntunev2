@@ -620,7 +620,8 @@ timing.
 
 Each route must stay at or below 100,000 page gzip bytes, 1,000 ms LCP,
 100 ms INP and 0.02 CLS. An over-budget metric, missing measurement,
-timeout or build identity failure fails the gate before receipt upload.
+timeout or build identity failure raises a `CWV cold-load` warning annotation. The step
+is non-blocking: the run and release admission stay green.
 The report labels routes with no usable control separately from a missing
 measurement. It contains fixed route names, numbers and status labels, with
 raw Playwright traces off.

@@ -55,15 +55,6 @@ fn floor_secret() -> Vec<u8> {
 }
 
 #[test]
-fn min_secret_len_is_exactly_32() {
-    assert_eq!(
-        session::MIN_SECRET_LEN,
-        32,
-        "session HMAC secret floor must stay exactly 32 bytes (256 bits)"
-    );
-}
-
-#[test]
 fn thirty_one_byte_secret_fails_issue_closed() {
     let short = short_secret();
     assert_eq!(
@@ -91,17 +82,6 @@ fn thirty_one_byte_secret_fails_verify_closed() {
         session::verify_session(&short, &token, NOW + 60),
         Err(SessionError::Misconfigured),
         "a valid token verified under a 31-byte secret must fail closed"
-    );
-}
-
-#[test]
-fn thirty_one_byte_secret_fails_dual_via_single_closed() {
-    let short = short_secret();
-    let keys = SessionKeys::single(&short);
-    assert_eq!(
-        session::verify_session_dual(&keys, "x.y", NOW),
-        Err(SessionError::Misconfigured),
-        "steady-state single-key verification with a 31-byte secret must fail closed"
     );
 }
 

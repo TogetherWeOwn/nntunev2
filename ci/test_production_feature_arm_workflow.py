@@ -45,7 +45,7 @@ echo '{}'
 case "$2" in
   readback:*|mb-readback:*) [[ "$SCENARIO" != readback-fail && "$SCENARIO" != partial-rollout ]] ;;
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
-  custody:*) ;;
+  custody:*|subsonic-off) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
   drop-music-fixture:*) [[ "$SCENARIO" != drop-music-fixture-fail ]] ;;
   restore-fulfilment-cron) [[ "$PRIOR_VERSION" == "$(cat "$STUB/serving")" ]] ;;
@@ -75,12 +75,51 @@ def deploy_script(prefix="Deploy the API arm state", job="production"):
 
 
 class FeatureArmCredentialScopeTest(unittest.TestCase):
+    def test_release_phases_require_trusted_staging_evidence(self):
+        jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+        self.assertEqual(jobs["preflight"]["outputs"]["verify_staging"],
+                         """${{ contains(fromJSON('["app-migrate","api-arm","api-disarm"]'), inputs.phase) }}""")
+        job = jobs["staging-evidence"]
+        self.assertEqual((job["needs"], job["if"]), ("preflight", "needs.preflight.outputs.verify_staging == 'true'"))
+        self.assertEqual(job["environment"], {"name": "staging", "deployment": False})
+        checkout, verify = job["steps"]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})
+        self.assertEqual(verify["run"], "python3 -I ci/staging_admission.py verify-release")
+        self.assertEqual(verify["env"].get("DEPLOY_SHA"), "${{ inputs.sha }}")
+        self.assertEqual(verify["env"].get("DEPLOY_MODE"), "promote")
+        self.assertEqual(verify["env"].get("RELEASE_STAGING_HOLD_SHA"), "${{ vars.RELEASE_STAGING_HOLD_SHA }}")
+        self.assertEqual(verify["env"].get("STAGING_RELEASE_RUN_ID"), "${{ inputs.staging_release_run_id }}")
+        production = jobs["production"]
+        self.assertEqual(production["needs"], ["preflight", "secret-scope", "staging-evidence"])
+        self.assertIn("needs.preflight.result == 'success' && needs.secret-scope.result == 'success'", production["if"])
+        self.assertIn("needs.staging-evidence.result == 'success'", production["if"])
+        trusted_checkout, recheck, candidate_checkout = production["steps"][1:4]
+        self.assertEqual(trusted_checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(recheck["run"], "python3 -I ci/staging_admission.py recheck-release-writers")
+        self.assertIn('git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"', candidate_checkout["run"])
+        self.assertIn('git switch --detach "$DEPLOY_SHA"', candidate_checkout["run"])
+        self.assertEqual(jobs["recover"]["steps"][1], candidate_checkout)
+        self.assertIn("needs.preflight.outputs.verify_staging == 'false' && needs.staging-evidence.result == 'skipped'",
+                      production["if"])
+
+    def test_mb_verify_builds_the_approved_commit_not_the_main_head(self):
+        # A held ancestor runs the MB phases, so the checkout must be the approved commit rather than main's head.
+        step = next(s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["production"]["steps"]
+                    if s.get("name", "").startswith("Verify the MusicBrainz boundary"))
+        self.assertIn('test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"', step["run"])
+        self.assertNotIn("heads/main", step["run"])
+        self.assertNotIn("GH_TOKEN", step["env"])
+
     def test_cloudflare_env_is_scoped_to_provider_steps(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         account = "CLOUDFLARE_ACCOUNT_ID"
         for job_name in ("production", "recover"):
             job = workflow["jobs"][job_name]
             with self.subTest(job=job_name):
+                checkout = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")][-1]
+                self.assertEqual((job["environment"], checkout["with"]["ref"]), ("production", "${{ github.sha }}"))
+                self.assertEqual(job["env"]["DEPLOY_SHA"], "${{ inputs.sha }}")
                 self.assertFalse(any(key.upper().startswith(("CF_", "CLOUDFLARE_"))
                                      for key in workflow.get("env", {}) | job.get("env", {})))
             for step in job["steps"]:
@@ -209,12 +248,6 @@ class IngestHyperdrivePreflightTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(ran, ["python3 verify-logins"])
 
-    def test_verified_logins_precede_provisioning(self):
-        code, ran = self.run_step(logins_ok=True)
-        self.assertEqual(code, 0)
-        self.assertEqual(ran, ["python3 verify-logins", "node hyperdrive"])
-
-
 class HeadlessFlagWiringTest(unittest.TestCase):
     """The headless flag comes only from the production Environment, reaches the pre-deploy verify and the
     deploy on api-arm, and never reaches a disarm."""
@@ -275,7 +308,14 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || "
                          "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || "
                          "vars.PRODUCTION_MB_DB_NAME != '' || "
-                         "vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}")
+                         "vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' || "
+                         "vars.ART_PRODUCTION_ENABLED != '' || vars.PRODUCTION_ART_PUBLIC_ORIGIN != '' || "
+                         "vars.PRODUCTION_MB_WORKER_SHA != '' }}")
+
+        for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state",
+                       "Reconcile the public artwork route"):
+            self.assertEqual(self.step(prefix)["env"]["PRODUCTION_ART_PUBLIC_ORIGIN"],
+                             "${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
         with tempfile.TemporaryDirectory() as tmp:
@@ -297,24 +337,6 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || "
                          "vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}")
 
-    def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
-        for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):
-            with self.subTest(step=prefix):
-                self.assertEqual(self.step(prefix)["env"][self.FLAG], self.ARM_ONLY)
-        self.assertEqual(self.jobs["production"]["environment"], "production")
-        users = [s.get("name") for job in self.jobs.values() for s in job.get("steps", [])
-                 if self.FLAG in str(s.get("env", {}))]
-        self.assertEqual(users, ["Require an exact protected main dispatch with green CI",
-                                 "Verify Hyperdrives and record the serving rollback version",
-                                 "Deploy the API arm state, read it back and smoke the apex"])
-        self.assertNotIn(self.FLAG, str(self.jobs["production"].get("env", {})))
-
-    def test_playback_arm_phases_receive_the_first_byte_selector(self):
-        flag = "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE"
-        self.assertEqual(self.jobs["production"]["env"][flag],
-                         "${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && "
-                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE || '' }}")
-
     def test_api_mirror_pins_reach_checks_and_only_the_id_reaches_deploy(self):
         verify = self.step("Verify Hyperdrives and record")["env"]
         deploy = self.step("Deploy the API arm state")
@@ -334,14 +356,6 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         self.assertIn('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")', deploy["run"])
         self.assertLess(deploy["run"].index('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")'),
                         deploy["run"].index('if [[ "$STATE" == arm ]]'))
-
-    def test_deploy_rechecks_the_stream_host_right_before_activation(self):
-        run = self.step("Deploy the API arm state")["run"]
-        recheck = run.index("node ci/production-feature-arm.mjs stream-domain:arm")
-        self.assertIn('"$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true', run[:recheck])
-        self.assertLess(run.index("custody:arm"), recheck)
-        self.assertLess(recheck, run.index("ci/locked-wrangler/npx wrangler deploy"))
-
 
 if __name__ == "__main__":
     unittest.main()

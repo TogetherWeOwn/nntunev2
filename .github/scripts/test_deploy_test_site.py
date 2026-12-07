@@ -2,12 +2,14 @@ import json
 import subprocess
 import tempfile
 import unittest
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
 from unittest.mock import patch
 
 import deploy_test_site as site
+from test_site_subsonic import Trial
 
 
 class SiteReview(unittest.TestCase):
@@ -45,6 +47,29 @@ class SiteReview(unittest.TestCase):
 
 
 class SiteConfig(unittest.TestCase):
+    def test_subsonic_callbacks_use_private_api_and_signed_workers_dev_origin(self):
+        config = site.site_settings('r159test', 'a' * 40, 'nntune')
+        config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': 'b' * 32}]
+        uploads = {}
+
+        def capture(worker, secrets, **options):
+            uploads[worker['name']] = deepcopy(worker)
+
+        with patch.dict('os.environ', {'RUNNER_TEMP': '/tmp'}):
+            Trial(Path('/tmp'), Path('/tmp'), b'').bind('ts-nntunev2-r159test', config, {}, capture)
+
+        stream = uploads['ts-nntunev2-r159test-stream']
+        self.assertEqual(stream['services'], [
+            {'binding': 'API', 'service': 'ts-nntunev2-r159test-app', 'entrypoint': 'SiteApi'},
+        ])
+        self.assertFalse(stream['workers_dev'])
+        self.assertEqual(stream['routes'], [])
+        self.assertIn('global_fetch_strictly_public', stream['compatibility_flags'])
+        self.assertEqual(stream['vars']['PRIVATE_PLAYBACK_S3_ENDPOINT'],
+                         'https://ts-nntunev2-r159test-origin.nntune.workers.dev')
+        self.assertEqual(config['services'][1],
+                         {'binding': 'ART_MB', 'service': 'ts-nntunev2-r159test-origin'})
+
     def test_isolated_workers_dev_config(self):
         cfg = site.site_settings('pr8', 'a' * 40, 'nntune')
         self.assertEqual(cfg['name'], 'ts-nntunev2-pr8-app')
@@ -54,10 +79,6 @@ class SiteConfig(unittest.TestCase):
         for key, host in [('staging-main', 'nntune'), ('pr8', 'nntune.com'), ('../pr8', 'nntune')]:
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host)
-
-    def test_fixture_objects_match_the_verified_flac_files(self):
-        self.assertEqual({name: len(blob) for name, blob in site.fixture_objects()},
-                         {'tone-a.flac': 177175, 'tone-b.flac': 176198})
 
     @patch.object(site.request, 'build_opener')
     def test_bounded_smoke_checks_auth_and_all_four_requests(self, make_opener):

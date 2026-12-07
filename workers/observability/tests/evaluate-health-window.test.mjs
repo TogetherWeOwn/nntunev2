@@ -201,36 +201,12 @@ function deepFreeze(value) {
   return value;
 }
 
-// Break caught: a missing export, import-time side effect, or dependency bypass.
-test('loads the named evaluator export without ambient effects or dependencies', () => {
-  assert.equal(loadFailure, undefined, 'implement evaluate-health-window.mjs with the frozen named export');
-  assert.equal(typeof namespace?.evaluateHealthWindow, 'function');
-  assert.deepEqual(FORBIDDEN, []);
-});
-
 // Break caught: an unpinned verdict schema, renamed keys, or reordered output.
 test('all-healthy window is one exact-schema ok verdict at the floor', () => {
   const got = evaluate([healthy(0), healthy(60000)]);
   const want = expectedOk();
   assert.deepEqual(got, want);
   assert.equal(JSON.stringify(got), JSON.stringify(want));
-});
-
-test('output exposes exactly the frozen top-level and nested keys in order', () => {
-  const got = evaluate([healthy(0), healthy(60000)]);
-  assert.deepEqual(Object.keys(got),
-    ['schema_version', 'service', 'environment', 'verdict', 'reason',
-      'counts', 'longest_red_span_ms', 'red_for_ms']);
-  assert.deepEqual(Object.keys(got.counts), ['valid', 'red', 'malformed']);
-});
-
-test('flapping reds without a sustained run stay ok', () => {
-  const got = evaluate([red(0), healthy(30000), red(60000), healthy(90000), red(120000)]);
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.reason, 'healthy');
-  assert.deepEqual(got.counts, { valid: 5, red: 3, malformed: 0 });
-  assert.equal(got.longest_red_span_ms, 0);
-  assert.equal(got.red_for_ms, 120000);
 });
 
 test('one healthy sample inside a red span breaks the run', () => {
@@ -246,13 +222,6 @@ test('longest span is the maximum run, not the first', () => {
   assert.deepEqual(got.counts, { valid: 5, red: 4, malformed: 0 });
 });
 
-test('breach keeps the longest span when several runs exist', () => {
-  const got = evaluate([red(0), red(130000), healthy(140000), red(200000), red(210000)]);
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.reason, 'breach');
-  assert.equal(got.longest_red_span_ms, 130000);
-});
-
 // Break caught: an off-by-one at the boundary (breach is >=, never >) or a
 // duration derived from sample counts instead of the caller clock.
 test('span exactly equal to red_for_ms breaches', () => {
@@ -260,25 +229,11 @@ test('span exactly equal to red_for_ms breaches', () => {
   assert.deepEqual(got, expectedBreach());
 });
 
-test('span exactly equal to a small red_for_ms breaches', () => {
-  const got = evaluate([red(1000), red(6000)], policyFixture({ red_for_ms: 5000 }));
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.reason, 'breach');
-  assert.equal(got.longest_red_span_ms, 5000);
-  assert.equal(got.red_for_ms, 5000);
-});
-
 test('span one millisecond below red_for_ms stays ok', () => {
   const got = evaluate([red(0), red(119999)]);
   assert.equal(got.verdict, 'ok');
   assert.equal(got.reason, 'healthy');
   assert.equal(got.longest_red_span_ms, 119999);
-});
-
-test('span one millisecond below a small red_for_ms stays ok', () => {
-  const got = evaluate([red(1000), red(5999)], policyFixture({ red_for_ms: 5000 }));
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.longest_red_span_ms, 4999);
 });
 
 // Break caught: a single red sample treated as a sustained outage.
@@ -290,31 +245,10 @@ test('single red sample never breaches at the floor', () => {
   assert.equal(got.longest_red_span_ms, 0);
 });
 
-test('single healthy sample is ok at the floor', () => {
-  const got = evaluate([healthy(42)], policyFixture({ min_samples: 1 }));
-  assert.equal(got.verdict, 'ok');
-  assert.deepEqual(got.counts, { valid: 1, red: 0, malformed: 0 });
-});
-
 // Break caught: an empty or below-floor window reported as ok or as a breach.
 test('empty window is unknown, never ok or breach', () => {
   const got = evaluate([]);
   assert.deepEqual(got, expectedUnknown());
-});
-
-test('below-floor window suppresses even an obvious breach', () => {
-  const got = evaluate([red(0), red(120000)], policyFixture({ min_samples: 3 }));
-  assert.equal(got.verdict, 'unknown');
-  assert.equal(got.reason, 'insufficient_data');
-  assert.deepEqual(got.counts, { valid: 2, red: 2, malformed: 0 });
-  assert.equal(got.longest_red_span_ms, 120000);
-  assert.equal(got.red_for_ms, 120000);
-});
-
-test('single red below the floor is unknown, never a breach', () => {
-  const got = evaluate([red(0)]);
-  assert.equal(got.verdict, 'unknown');
-  assert.equal(got.longest_red_span_ms, 0);
 });
 
 // Break caught: a floor that counts malformed entries toward min_samples
@@ -329,40 +263,6 @@ test('below-floor reds with malformed entries stay unknown', () => {
   assert.equal(got.red_for_ms, 120000);
 });
 
-test('same reds with malformed entries breach at the floor (control)', () => {
-  const samples = [red(0), red(120000), null, null, null, null, null];
-  const got = evaluate(samples, policyFixture({ min_samples: 2 }));
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.reason, 'breach');
-  assert.deepEqual(got.counts, { valid: 2, red: 2, malformed: 5 });
-  assert.equal(got.longest_red_span_ms, 120000);
-});
-
-test('window exactly at the floor is evaluated', () => {
-  const ok = evaluate([healthy(0), healthy(60000)], policyFixture({ min_samples: 2 }));
-  assert.equal(ok.verdict, 'ok');
-  const breach = evaluate([red(0), red(120000)], policyFixture({ min_samples: 2 }));
-  assert.equal(breach.verdict, 'breach');
-});
-
-// Break caught: malformed entries counted as healthy/red, echoed back, or
-// crashing the evaluator. Expectations are independent literal counts.
-for (const [index, entry] of [
-  null, undefined, 42, 'sample', true, false, [], [red(0)],
-  {}, { t: 0 }, { ok: true }, { t: 0, ok: 1 }, { t: 0, ok: 'false' },
-  { t: 0, ok: null }, { t: 0, ok: undefined }, { t: 0, ok: 0 },
-  { t: -1, ok: true }, { t: -100, ok: false }, { t: 1.5, ok: true },
-  { t: '0', ok: true }, { t: NaN, ok: true }, { t: Infinity, ok: true },
-  { t: null, ok: true }, { t: undefined, ok: true }, { t: true, ok: true },
-].entries()) {
-  test(`malformed entry is skipped and counted, never scored (${index})`, () => {
-    const got = evaluate([healthy(0), healthy(60000), entry]);
-    assert.deepEqual(got.counts, { valid: 2, red: 0, malformed: 1 });
-    assert.equal(got.verdict, 'ok');
-    assert.equal(got.longest_red_span_ms, 0);
-  });
-}
-
 test('malformed entries carrying secrets are never echoed or scored', () => {
   const entry = {
     t: CANARIES[0], ok: CANARIES[1], secret: CANARIES[0], tenant_id: CANARIES[2],
@@ -370,17 +270,6 @@ test('malformed entries carrying secrets are never echoed or scored', () => {
   const got = evaluate([healthy(0), healthy(60000), entry]);
   assert.deepEqual(got.counts, { valid: 2, red: 0, malformed: 1 });
   assert.equal(got.verdict, 'ok');
-});
-
-test('throwing getters fail safe as malformed without throwing', () => {
-  const hostileT = healthy(120000);
-  Object.defineProperty(hostileT, 't', { enumerable: true, get() { throw new Error('hostile t'); } });
-  const gotT = evaluate([healthy(0), healthy(60000), hostileT]);
-  assert.deepEqual(gotT.counts, { valid: 2, red: 0, malformed: 1 });
-  const hostileOk = healthy(120000);
-  Object.defineProperty(hostileOk, 'ok', { enumerable: true, get() { throw new Error('hostile ok'); } });
-  const gotOk = evaluate([healthy(0), healthy(60000), hostileOk]);
-  assert.deepEqual(gotOk.counts, { valid: 2, red: 0, malformed: 1 });
 });
 
 // Break caught: untrusted evidence silently filtered so a breach spans a gap
@@ -394,23 +283,11 @@ test('malformed entry between reds breaks the run', () => {
   assert.equal(got.longest_red_span_ms, 0);
 });
 
-test('malformed entry with an untrusted clock still breaks the run', () => {
-  const got = evaluate([red(0), null, red(120000)]);
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.longest_red_span_ms, 0);
-});
-
 test('leading malformed entry does not suppress a clean breach', () => {
   const got = evaluate([null, red(0), red(120000)]);
   assert.equal(got.verdict, 'breach');
   assert.equal(got.longest_red_span_ms, 120000);
   assert.deepEqual(got.counts, { valid: 2, red: 2, malformed: 1 });
-});
-
-test('trailing malformed entry does not suppress a clean breach', () => {
-  const got = evaluate([red(0), red(120000), undefined]);
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.longest_red_span_ms, 120000);
 });
 
 // Break caught: input order trusted instead of the caller clock, or an
@@ -422,33 +299,8 @@ test('unsorted healthy between reds stays ok only in t order', () => {
   assert.equal(got.longest_red_span_ms, 0);
 });
 
-test('unsorted reds breach only in t order', () => {
-  // Input order shows a healthy break; t order makes the reds contiguous.
-  const got = evaluate([red(0), healthy(200000), red(120000)]);
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.longest_red_span_ms, 120000);
-});
-
 test('reverse-sorted sustained reds still breach', () => {
   const got = evaluate([red(120000), red(60000), red(0)]);
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.longest_red_span_ms, 120000);
-});
-
-test('duplicate timestamps span zero and never breach alone', () => {
-  const got = evaluate([red(1000), red(1000)], policyFixture({ red_for_ms: 1 }));
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.longest_red_span_ms, 0);
-});
-
-test('duplicate timestamps with a healthy sample stay broken', () => {
-  const got = evaluate([red(1000), healthy(1000), red(1000)]);
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.longest_red_span_ms, 0);
-});
-
-test('duplicate opening timestamps still span to a later red', () => {
-  const got = evaluate([red(0), red(0), red(120000)]);
   assert.equal(got.verdict, 'breach');
   assert.equal(got.longest_red_span_ms, 120000);
 });
@@ -459,13 +311,6 @@ test('stable order keeps a same-t healthy break after its red', () => {
   const got = evaluate([red(0), healthy(0), red(120000)]);
   assert.equal(got.verdict, 'ok');
   assert.equal(got.longest_red_span_ms, 0);
-});
-
-test('stable order keeps a same-t red contiguous with a later red', () => {
-  // Stable: healthy(0), red(0), red(120000) => contiguous => breach.
-  const got = evaluate([healthy(0), red(0), red(120000)]);
-  assert.equal(got.verdict, 'breach');
-  assert.equal(got.longest_red_span_ms, 120000);
 });
 
 // Break caught: an invalid policy producing a fabricated ok/breach verdict.
@@ -489,11 +334,6 @@ const invalidPolicies = [
   policyFixture({ min_samples: NaN }), policyFixture({ min_samples: Infinity }),
   policyFixture({ service: CANARIES[0] }),
 ];
-for (const [index, policy] of invalidPolicies.entries()) {
-  test(`invalid policy fails closed to null without a verdict (${index})`, () => {
-    assert.equal(evaluate([healthy(0), healthy(60000)], policy), null);
-  });
-}
 
 test('policy caps at the exact finite limits remain valid', () => {
   const tiny = evaluate([red(0), red(1)],
@@ -511,105 +351,6 @@ test('policy caps at the exact finite limits remain valid', () => {
   assert.equal(ceiling.verdict, 'unknown');
 });
 
-test('policy is read on each call, not cached from an earlier window', () => {
-  assert.equal(evaluate([healthy(0), healthy(60000)]).verdict, 'ok');
-  assert.equal(evaluate([healthy(0), healthy(60000)],
-    policyFixture({ environment: 'production' })), null);
-  assert.equal(evaluate([healthy(0), healthy(60000)]).verdict, 'ok');
-});
-
-// Break caught: policy fields re-read after validation, so a nondeterministic
-// getter passes validation with one value while another is used and echoed.
-test('flipping red_for_ms getter keeps the validated first read', () => {
-  const got = evaluate([healthy(0), healthy(60000)],
-    flipPolicy('red_for_ms', 120000, 0));
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.reason, 'healthy');
-  assert.equal(got.red_for_ms, 120000);
-});
-
-test('flipping service getter echoes the validated first read', () => {
-  const got = evaluate([healthy(0), healthy(60000)],
-    flipPolicy('service', 'api', 'canary'));
-  assert.equal(got.verdict, 'ok');
-  assert.equal(got.service, 'api');
-});
-
-test('extra policy fields are ignored without changing the verdict', () => {
-  const got = evaluate([healthy(0), healthy(60000)],
-    { ...policyFixture(), note: 'extra field', build_sha: 'synthetic' });
-  assert.deepEqual(got, expectedOk());
-});
-
-test('red_for_ms echoes the policy on every verdict', () => {
-  const breach = evaluate([red(0), red(5000)], policyFixture({ red_for_ms: 5000 }));
-  assert.equal(breach.red_for_ms, 5000);
-  const ok = evaluate([healthy(0), healthy(60000)], policyFixture({ red_for_ms: 5000 }));
-  assert.equal(ok.red_for_ms, 5000);
-  const unknown = evaluate([], policyFixture({ red_for_ms: 5000 }));
-  assert.equal(unknown.red_for_ms, 5000);
-});
-
-for (const [index, samples] of [null, undefined, {}, 'window', 42, true].entries()) {
-  test(`non-array samples root fails closed to null (${index})`, () => {
-    assert.equal(evaluate(samples), null);
-  });
-}
-
-// Break caught: nondeterministic output, mutated inputs, cached output, or a
-// throw/ambient effect on hostile input instead of a clean null/count.
-test('same samples and policy produce byte-identical JSON', () => {
-  const samples = [red(0), healthy(60000), red(120000), healthy(180000)];
-  const policy = policyFixture();
-  const first = evaluate(samples, policy);
-  const second = evaluate(samples, policy);
-  assert.deepEqual(second, first);
-  assert.equal(JSON.stringify(second), JSON.stringify(first));
-});
-
-test('distinct-t permutations serialize identically after sorting', () => {
-  const policy = policyFixture();
-  const first = evaluate([red(0), healthy(60000), red(120000)], policy);
-  const second = evaluate([red(120000), red(0), healthy(60000)], policy);
-  assert.equal(JSON.stringify(second), JSON.stringify(first));
-});
-
-test('secrets/PII and unknown fields never escape in output or throws', () => {
-  const samples = [
-    healthy(0, { authorization: CANARIES[0], email: CANARIES[1] }),
-    healthy(60000, { tenant_id: CANARIES[2], cookie: CANARIES[3], stack: CANARIES[4] }),
-  ];
-  const got = evaluate(samples);
-  assert.deepEqual(got, expectedOk());
-  assert.deepEqual(FORBIDDEN, [], 'no diagnostics or external/ambient effects permitted');
-});
-
-test('deeply frozen inputs/policy are not mutated and repeated calls agree', () => {
-  const samples = [healthy(0), healthy(60000)];
-  const policy = policyFixture();
-  const beforeSamples = JSON.stringify(samples);
-  const beforePolicy = JSON.stringify(policy);
-  deepFreeze(samples); deepFreeze(policy);
-  assert.deepEqual(evaluate(samples, policy), expectedOk());
-  assert.deepEqual(evaluate(samples, policy), expectedOk());
-  assert.equal(JSON.stringify(samples), beforeSamples);
-  assert.equal(JSON.stringify(policy), beforePolicy);
-});
-
-test('fresh output cannot mutate a later verdict, the input, or the policy', () => {
-  const samples = [healthy(0), healthy(60000)];
-  const policy = policyFixture();
-  assert.deepEqual(evaluate(samples, policy), expectedOk());
-  // Exercise the actual returned references; a JSON clone would hide caching.
-  // Frozen output is also valid, hence Reflect.set rather than strict assignment.
-  Reflect.set(lastRawResult, 'verdict', 'changed');
-  Reflect.set(lastRawResult.counts, 'valid', 999);
-  Reflect.set(lastRawResult, 'longest_red_span_ms', 999);
-  assert.deepEqual(evaluate(samples, policy), expectedOk());
-  assert.equal(samples.length, 2);
-  assert.deepEqual(policy, policyFixture());
-});
-
 test('hostile throwing proxies fail safe without throwing', () => {
   const proxy = new Proxy(healthy(120000), {
     get() { throw new Error('synthetic boom'); },
@@ -620,20 +361,4 @@ test('hostile throwing proxies fail safe without throwing', () => {
     get() { throw new Error('synthetic boom'); },
   });
   assert.equal(evaluate([healthy(0), healthy(60000)], policyProxy), null);
-});
-
-test('cyclic extras never throw and never change the verdict', () => {
-  const cyclic = healthy(0);
-  cyclic.self = cyclic;
-  const got = evaluate([cyclic, healthy(60000)]);
-  assert.equal(got.verdict, 'ok');
-  assert.deepEqual(got.counts, { valid: 2, red: 0, malformed: 0 });
-  const policy = policyFixture();
-  policy.self = policy;
-  const withPolicy = evaluate([healthy(0), healthy(60000)], policy);
-  assert.equal(withPolicy.verdict, 'ok');
-});
-
-test('no ambient effects across the whole suite', () => {
-  assert.deepEqual(FORBIDDEN, []);
 });

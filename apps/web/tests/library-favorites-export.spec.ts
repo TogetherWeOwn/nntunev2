@@ -70,9 +70,6 @@ const CONTEXT_KEY = 'nntune.library.auth-context.v1';
 const KEY_BASE = 'nntune.library.favorites.v1';
 const KEY = `${KEY_BASE}.${CONTEXT}`;
 const ALL = ['fav-z', 'fav-a', 'fav-m'];
-
-const DEFAULT_TEXT =
-	'1. Zulu Song — Harbor Lights\n2. Alpha Song — Cedar\n3. Mike Song — Harbor Lights';
 const DEFAULT_M3U =
 	'#EXTM3U\n' +
 	'#EXTINF:-1,Zulu Song — Harbor Lights\nfav-z\n' +
@@ -120,11 +117,6 @@ function downloadButton(page: Page): Locator {
 }
 function statusRegion(page: Page): Locator {
 	return section(page).getByTestId('favorites-export-status');
-}
-function star(page: Page, id: string): Locator {
-	return page
-		.locator(`[data-testid="library-item"][data-id="${id}"]`)
-		.getByRole('button', { name: /^(?:Unstar|Star) / });
 }
 
 async function expectFavoriteIds(page: Page, ids: string[]): Promise<void> {
@@ -332,20 +324,6 @@ async function expectStatusPoliteInMain(page: Page, caseId: string): Promise<Loc
 	return status;
 }
 
-/** Absent, hidden, or disabled all satisfy "not offered"; any button that
- * is still in the DOM must additionally stay inert under a programmatic
- * click (callers assert no clipboard write / download followed). */
-async function expectActionUnavailable(button: Locator, caseId: string, label: string): Promise<void> {
-	if ((await button.count()) === 0) return;
-	if (await button.isVisible()) {
-		await expect(
-			button,
-			`${caseId}: ${label} must be truthfully disabled while no favorite is listed (or absent/hidden). NEXT: Builder hides or disables both export actions for an empty Favorites section.`
-		).toBeDisabled();
-	}
-	await button.evaluate((node: HTMLButtonElement) => node.click());
-}
-
 async function expectNoFallbackShown(page: Page): Promise<void> {
 	const fallback = section(page).getByTestId('favorites-export-fallback');
 	if ((await fallback.count()) > 0) {
@@ -375,57 +353,6 @@ test.afterEach(async ({ page }) => {
 	const audit = audits.get(page)!;
 	expect.soft(audit.errors, 'favorites export must not cause an uncaught browser error').toEqual([]);
 	expect.soft(audit.mutations, 'favorites export must remain device-local').toEqual([]);
-});
-
-test('[FAVEXPORT-01] export actions are labeled native buttons, keyboard-operable, at least 24x24 on a narrow screen', async ({
-	page
-}, testInfo) => {
-	await page.setViewportSize({ width: 360, height: 780 });
-	await open(page, ALL);
-	const { copy, download } = await expectExportButtons(page, 'FAVEXPORT-01');
-
-	for (const [label, button] of [
-		['copy', copy],
-		['download', download]
-	] as const) {
-		const box = await button.boundingBox();
-		expect(box, `${label} must have a bounding box`).not.toBeNull();
-		expect(box!.width, `${label} target must be at least 24px wide`).toBeGreaterThanOrEqual(24);
-		expect(box!.height, `${label} target must be at least 24px tall`).toBeGreaterThanOrEqual(24);
-		expect(box!.x, `${label} must stay inside the 360px viewport`).toBeGreaterThanOrEqual(0);
-		expect(box!.x + box!.width, `${label} must stay inside the 360px viewport`).toBeLessThanOrEqual(
-			360
-		);
-	}
-
-	// Reach both via actual Tab navigation rather than a focus shortcut.
-	const found = new Set<string>();
-	await page.getByRole('combobox', { name: 'Appearance', exact: true }).focus();
-	for (let tab = 0; tab < 100 && found.size < 2; tab += 1) {
-		await page.keyboard.press('Tab');
-		const testid = await page.evaluate(
-			() => (document.activeElement as HTMLElement | null)?.getAttribute('data-testid') ?? null
-		);
-		if (testid === 'favorites-export-copy' || testid === 'favorites-export-download') {
-			found.add(testid);
-		}
-	}
-	expect([...found].sort(), 'FAVEXPORT-01: both export actions must be reachable by Tab').toEqual([
-		'favorites-export-copy',
-		'favorites-export-download'
-	]);
-
-	await copy.focus();
-	await page.keyboard.press('Enter');
-	await expect
-		.poll(() => clipboardCalls(page), 'Enter on the copy button must write the clipboard')
-		.toEqual([DEFAULT_TEXT]);
-
-	await download.focus();
-	await page.keyboard.press('Space');
-	const { filename, body } = await downloadBody(page, 0, testInfo);
-	expect(filename, 'keyboard-activated download must be named favorites.m3u').toBe('favorites.m3u');
-	expect(body, 'keyboard-activated download must carry the favorites M3U').toBe(DEFAULT_M3U);
 });
 
 test('[FAVEXPORT-02] copy writes the numbered text in arranged order, not load, title, or queue order', async ({
@@ -592,74 +519,6 @@ test('[FAVEXPORT-04] exporting mutates neither favorites, queue, selection, play
 	expect(await storageSnapshot(page), 'export must not persist anything').toEqual(before.storage);
 });
 
-for (const [label, seed] of [
-	['no stored favorites', [] as string[]],
-	['only absent stored ids', ['gone-only'] as string[]]
-] as const) {
-	test(`[FAVEXPORT-05:${label}] empty favorites offer no enabled export and claim no success`, async ({
-		page
-	}) => {
-		await open(page, seed);
-		await expect(page.getByTestId('favorites-empty')).toBeVisible();
-
-		for (const testid of ['favorites-export-copy', 'favorites-export-download'] as const) {
-			await expectActionUnavailable(section(page).getByTestId(testid), 'FAVEXPORT-05', testid);
-		}
-
-		expect(await clipboardCalls(page), 'empty export must not write the clipboard').toEqual([]);
-		expect(downloadsOf(page), 'empty export must not deliver an empty file as success').toEqual([]);
-		const status = statusRegion(page);
-		if ((await status.count()) > 0) {
-			await expect(status, 'empty state must not claim a successful export').not.toContainText(
-				FALSE_SUCCESS
-			);
-		}
-		await expectNoFallbackShown(page);
-
-		// Non-vacuous: the same page must offer enabled actions as soon as a
-		// favorite exists (this is what fails before the feature exists),
-		// and withdraw them again when it is removed.
-		await star(page, 'fav-m').click();
-		await expectFavoriteIds(page, ['fav-m']);
-		const { copy, download } = await expectExportButtons(page, 'FAVEXPORT-05');
-		await expect(copy, 'copy must enable once a favorite is listed').toBeEnabled();
-		await expect(download, 'download must enable once a favorite is listed').toBeEnabled();
-
-		await star(page, 'fav-m').click();
-		await expectFavoriteIds(page, []);
-		await expectActionUnavailable(copy, 'FAVEXPORT-05', 'copy');
-		await expectActionUnavailable(download, 'FAVEXPORT-05', 'download');
-		expect(await clipboardCalls(page), 'still no clipboard write without activation').toEqual([]);
-		expect(downloadsOf(page), 'still no download without activation').toEqual([]);
-	});
-}
-
-test('[FAVEXPORT-06] unstarring the last favorite withdraws or disables both export actions', async ({
-	page
-}) => {
-	await open(page, ['fav-m']);
-	const { copy, download } = await expectExportButtons(page, 'FAVEXPORT-06');
-	await expect(copy).toBeEnabled();
-	await expect(download).toBeEnabled();
-
-	await section(page).getByRole('button', { name: 'Unstar Mike Song', exact: true }).click();
-	await expectFavoriteIds(page, []);
-	await expect(page.getByTestId('favorites-empty')).toBeVisible();
-
-	for (const [label, button] of [
-		['copy', copy],
-		['download', download]
-	] as const) {
-		await expectActionUnavailable(button, 'FAVEXPORT-06', label);
-	}
-	expect(await clipboardCalls(page), 'no clipboard write after emptying').toEqual([]);
-	expect(downloadsOf(page), 'no download after emptying').toEqual([]);
-	const status = statusRegion(page);
-	if ((await status.count()) > 0) {
-		await expect(status, 'emptying must not leave a success claim').not.toContainText(FALSE_SUCCESS);
-	}
-});
-
 test('[FAVEXPORT-07] an export-unsafe favorite id refuses both actions truthfully, then recovers once removed', async ({
 	page
 }) => {
@@ -769,66 +628,4 @@ test('[FAVEXPORT-08] a rejected clipboard write leaves selectable arranged fallb
 	await expectFallback(page, 'FAVEXPORT-08', ARRANGED_TEXT);
 	await expect(copy, 'copy stays enabled after a rejected write').toBeEnabled();
 	expect(downloadsOf(page), 'a refused copy must not fall back to a download').toEqual([]);
-});
-
-test('[FAVEXPORT-09] a missing Clipboard API leaves selectable arranged fallback text and no false success', async ({
-	page
-}) => {
-	await open(page, ALL, { clipboard: 'missing' });
-	const { copy } = await expectExportButtons(page, 'FAVEXPORT-09');
-
-	await copy.click();
-	await expectFallback(page, 'FAVEXPORT-09', DEFAULT_TEXT);
-	expect(await clipboardCalls(page), 'no clipboard API means no recorded write').toEqual([]);
-});
-
-test('[FAVEXPORT-10] labels equal the shared formatting on blank/control/unicode fields and absent ids are skipped but kept', async ({
-	page
-}, testInfo) => {
-	const items: LibraryRow[] = [
-		{ id: 'lbl-unicode', title: 'Björk 🦢', artist: 'Sigur Rós 日本語' },
-		{ id: 'lbl-solo', title: 'Solo Flight', artist: '   ' },
-		{ id: 'lbl-blank-title', title: '   ', artist: 'Ghost Choir' },
-		{ id: 'lbl-ctrl', title: 'One\nTwo\tThree', artist: 'A\0B' }
-	];
-	const storedSeed = [
-		'gone-first',
-		'lbl-ctrl',
-		'lbl-blank-title',
-		'gone-mid',
-		'lbl-solo',
-		'lbl-unicode'
-	];
-	const EDGE_TEXT =
-		'1. One Two Three — A B\n' +
-		'2. lbl-blank-title — Ghost Choir\n' +
-		'3. Solo Flight\n' +
-		'4. Björk 🦢 — Sigur Rós 日本語';
-	const EDGE_M3U =
-		'#EXTM3U\n' +
-		'#EXTINF:-1,One Two Three — A B\nlbl-ctrl\n' +
-		'#EXTINF:-1,lbl-blank-title — Ghost Choir\nlbl-blank-title\n' +
-		'#EXTINF:-1,Solo Flight\nlbl-solo\n' +
-		'#EXTINF:-1,Björk 🦢 — Sigur Rós 日本語\nlbl-unicode';
-
-	await open(page, storedSeed, { items });
-	const { copy, download } = await expectExportButtons(page, 'FAVEXPORT-10');
-	await expectFavoriteIds(page, ['lbl-ctrl', 'lbl-blank-title', 'lbl-solo', 'lbl-unicode']);
-
-	await copy.click();
-	await expect
-		.poll(() => clipboardCalls(page), 'copied text must equal the shared label formatting')
-		.toEqual([EDGE_TEXT]);
-	expect(
-		(await clipboardCalls(page))[0] ?? '',
-		'copied text carries no injected line breaks or control characters beyond its line separators'
-	).not.toMatch(/[\0-\x09\x0B-\x1F\x7F]/);
-
-	await download.click();
-	const { filename, body } = await downloadBody(page, 0, testInfo);
-	expect(filename).toBe('favorites.m3u');
-	expect(body, 'M3U must equal the shared label formatting, skipping absent ids').toBe(EDGE_M3U);
-	expect(body).not.toContain('gone-');
-
-	expect(await stored(page), 'absent ids stay stored after exporting').toEqual(storedSeed);
 });

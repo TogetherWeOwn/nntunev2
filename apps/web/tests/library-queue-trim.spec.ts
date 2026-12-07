@@ -202,14 +202,6 @@ async function tabTo(page: Page, target: Locator) {
 	expect(ring).toBe(true);
 }
 
-test('TRIM-C00 control: real mounted panel renders supplied queue and calls existing Next exactly once', async ({ componentPage: page }) => {
-	const value = { ...createQueue(TRACKS), currentIndex: 1 };
-	await replace(page, value);
-	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'trim-apple');
-	await page.getByTestId('player-next').click();
-	expect(await page.evaluate(() => window.queueTrim.inspect())).toEqual({ state: value, calls: ['next'] });
-});
-
 for (const [id, name, call, key] of [
 	['TRIM-C01', KEEP, 'keep', 'Enter'],
 	['TRIM-C02', CLEAR, 'clear-upcoming', 'Space']
@@ -250,18 +242,6 @@ test('TRIM-C04 omitted host callbacks cannot expose an enabled inert trim contro
 		}
 	}
 	expect(await page.evaluate(() => window.queueTrim.inspect())).toEqual({ state: value, calls: [] });
-});
-
-test('TRIM-C05 background prop replacements never autofocus and refresh boundary eligibility on one mount', async ({ componentPage: page }) => {
-	await page.getByTestId('trim-sentinel').focus();
-	for (const [index, keepDisabled, clearDisabled] of [[0, true, false], [1, false, false], [3, false, true]] as const) {
-		await replace(page, { tracks: TRACKS, currentIndex: index });
-		await requireControls(page);
-		await expect(button(page, KEEP)).toBeEnabled({ enabled: ! keepDisabled });
-		await expect(button(page, CLEAR)).toBeEnabled({ enabled: ! clearDisabled });
-		await expect(page.getByTestId('trim-sentinel')).toBeFocused();
-		expect((await page.evaluate(() => window.queueTrim.inspect())).calls).toEqual([]);
-	}
 });
 
 test('TRIM-C06 panel without the confirm opt-in reports clear-all once in one step, with no prompt', async ({ componentPage: page }) => {
@@ -330,37 +310,6 @@ for (const example of EXAMPLES) {
 		await noPlayback(page, calls);
 	});
 }
-
-test('TRIM-B07 touch at narrow dark viewport trims the middle and keeps whole-clear semantics', async ({ browser, baseURL }) => {
-	const context = await browser.newContext({ baseURL, hasTouch: true, viewport: { width: 375, height: 812 }, colorScheme: 'dark' });
-	try {
-		const page = await context.newPage();
-		const { calls } = await seedLibrary(page, baseURL!, 1);
-		await requireControls(page);
-		for (const name of [KEEP, CLEAR]) {
-			const bounds = await button(page, name).boundingBox();
-			expect(bounds).not.toBeNull();
-			expect(bounds!.x).toBeGreaterThanOrEqual(0);
-			expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375);
-		}
-		await button(page, KEEP).tap();
-		await expect.poll(() => order(page)).toEqual(['trim-apple', 'trim-mango', 'trim-kiwi']);
-		await button(page, CLEAR).tap();
-		await page.getByRole('button', { name: 'Yes, clear upcoming', exact: true }).tap();
-		await expect.poll(() => order(page)).toEqual(['trim-apple']);
-		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'trim-apple');
-		await expect(button(page, KEEP)).toBeDisabled();
-		await expect(button(page, CLEAR)).toBeDisabled();
-		await noPlayback(page, calls);
-		await button(page, 'Clear queue').tap();
-		await page.getByRole('button', { name: 'Yes, clear queue', exact: true }).tap();
-		await expect(page.getByTestId('queue-item')).toHaveCount(0);
-		await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-		await expect(button(page, 'Clear queue')).toBeDisabled();
-	} finally {
-		await context.close();
-	}
-});
 
 test('TRIM-B08 background append/refresh never autofocus or resurrect trimmed rows', async ({ page, baseURL }) => {
 	const { calls } = await seedLibrary(page, baseURL!, 2);

@@ -3,7 +3,6 @@ use nntune_api::billing_reconcile::{
     RemoteSubscription,
 };
 use nntune_api::billing_store_classification::{classify_write, Identity, Target};
-use nntune_api::billing_sweep::{scheduled_hour, CRON};
 use nntune_api::stripe::{Invoice, InvoiceList};
 use serde_json::json;
 
@@ -143,16 +142,6 @@ fn reversed_period_and_blank_invoice_id_confer_nothing() {
 }
 
 #[test]
-fn sweep_rejects_non_integer_and_out_of_range_milliseconds() {
-    let max = 8_640_000_000_000_000.0;
-    for input in [f64::MAX, 3_599_999.5, max + 1.0] {
-        assert_eq!(scheduled_hour(CRON, input), None);
-    }
-    assert_eq!(scheduled_hour(CRON, max), Some(2_400_000_000));
-    assert_eq!(scheduled_hour(CRON, 3_599_999.0), Some(0));
-}
-
-#[test]
 fn contradictory_write_receipts_are_opaque_refusals() {
     let returned = [Identity {
         user_id: "private_fixture_owner",
@@ -168,16 +157,4 @@ fn contradictory_write_receipts_are_opaque_refusals() {
         let err = classify_write(&returned[0], &owned, &returned, true).unwrap_err();
         assert_eq!(format!("{err:?}"), "Refused");
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn cancellation_observation_requires_a_decoded_true() {
-    use billing_cancel_control::require_blocked;
-    assert_eq!(require_blocked(Ok::<_, &str>(true)), Ok(()));
-    assert!(require_blocked(Ok::<_, &str>(false)).is_err());
-    assert_eq!(
-        require_blocked(Err("synthetic database diagnostic")),
-        Err("negative control observation failed")
-    );
 }

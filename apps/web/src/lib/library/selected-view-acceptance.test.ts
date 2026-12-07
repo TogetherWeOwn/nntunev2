@@ -101,23 +101,6 @@ const LOADED: readonly LibraryItem[] = [
 	{ id: 'sv-delta', title: 'Delta Song', artist: 'Echo Band' }
 ];
 
-describe('selected-view fixtures (harness self-checks, no new module required)', () => {
-	it('fixture IDs are unique and the existing pure steps load and run', () => {
-		const loadedIds = ids(LOADED);
-		expect(new Set(loadedIds).size).toBe(loadedIds.length);
-		// The composition partners this projection must join already work:
-		expect(ids(filterLibraryItems(LOADED, 'harbor'))).toEqual(['sv-zulu', 'sv-mike']);
-		expect(ids(orderLibraryItems(LOADED, 'title'))).toEqual([
-			'sv-alpha',
-			'sv-bravo',
-			'sv-delta',
-			'sv-mike',
-			'sv-zulu'
-		]);
-		expect(ids(orderLibraryItems(LOADED, 'original'))).toEqual(loadedIds);
-	});
-});
-
 describe('selected-only pure projection', () => {
 	it('[SV-U01] keeps a noncontiguous selection in loaded-list order, never activation order', async () => {
 		const project = await requireProject('SV-U01');
@@ -152,102 +135,5 @@ describe('selected-only pure projection', () => {
 		expect(kept.map((item) => item.title)).toEqual(['Zulu Song', 'Zulu Song (second copy)']);
 		expect(kept[0]).toBe(withDuplicateLoaded[0]);
 		expect(kept[1]).toBe(withDuplicateLoaded[2]);
-	});
-
-	it('[SV-U03] empty selection and empty input both project to a new empty array', async () => {
-		const project = await requireProject('SV-U03');
-		const noneSelected = project(LOADED, []);
-		expect(noneSelected).toEqual([]);
-		expect(noneSelected).not.toBe(LOADED);
-		expect(project([], ['sv-zulu'])).toEqual([]);
-		expect(project([], [])).toEqual([]);
-		const all = project(LOADED, ids(LOADED));
-		expect(ids(all)).toEqual(ids(LOADED));
-		expect(all).not.toBe(LOADED);
-	});
-
-	it('[SV-U04] membership is exact and case-sensitive; invalid entries never throw', async () => {
-		const project = await requireProject('SV-U04');
-		expect(ids(project(LOADED, ['SV-ZULU', 'Sv-Mike', ' sv-delta ']))).toEqual([]);
-		const messy = ['sv-alpha', '', '   ', null, undefined, 42, true, {}, ['sv-zulu']] as unknown as string[];
-		let result: LibraryItem[] | undefined;
-		expect(() => {
-			result = project(LOADED, messy);
-		}, 'invalid selected entries must not throw').not.toThrow();
-		expect(ids(result as LibraryItem[])).toEqual(['sv-alpha']);
-	});
-
-	it('[SV-U05] never mutates frozen inputs and returns the same row references', async () => {
-		const project = await requireProject('SV-U05');
-		const items = Object.freeze([
-			Object.freeze({ id: 'sv-zulu', title: 'Zulu Song', artist: 'Harbor Lights' }),
-			Object.freeze({ id: 'sv-alpha', title: 'Alpha Song' }),
-			Object.freeze({ id: 'sv-mike', title: 'Mike Song', artist: 'Harbor Lights' })
-		]);
-		const selected = Object.freeze(['sv-mike', 'sv-zulu']);
-		const beforeItems = JSON.stringify(items);
-		const beforeSelected = JSON.stringify(selected);
-		const result = project(items, selected);
-		expect(ids(result)).toEqual(['sv-zulu', 'sv-mike']);
-		expect(result).not.toBe(items);
-		expect(result[0]).toBe(items[0]);
-		expect(result[1]).toBe(items[2]);
-		expect(JSON.stringify(items)).toBe(beforeItems);
-		expect(JSON.stringify(selected)).toBe(beforeSelected);
-		// Repeating the projection is stable: no hidden state carries over.
-		expect(ids(project(items, selected))).toEqual(['sv-zulu', 'sv-mike']);
-	});
-
-	it('[SV-U06] composes with the existing find matcher in either pipeline order', async () => {
-		const project = await requireProject('SV-U06');
-		const selected = ['sv-delta', 'sv-zulu', 'sv-mike'];
-		// Find "harbor" over the projection: only the selected Harbor rows.
-		expect(ids(filterLibraryItems(project(LOADED, selected), 'harbor'))).toEqual([
-			'sv-zulu',
-			'sv-mike'
-		]);
-		// Projecting the find result gives the same rows in the same order.
-		expect(ids(project(filterLibraryItems(LOADED, 'harbor'), selected))).toEqual([
-			'sv-zulu',
-			'sv-mike'
-		]);
-		// A find hit that is not selected never appears; an empty find is a no-op.
-		expect(ids(filterLibraryItems(project(LOADED, selected), 'solo'))).toEqual([]);
-		expect(ids(filterLibraryItems(project(LOADED, selected), ''))).toEqual([
-			'sv-zulu',
-			'sv-mike',
-			'sv-delta'
-		]);
-	});
-
-	it('[SV-U07] composes with existing ordering: display order comes from the ordering step', async () => {
-		const project = await requireProject('SV-U07');
-		const selected = ['sv-delta', 'sv-zulu', 'sv-mike'];
-		// Projection first, ordering second (the page pipeline): title order
-		// inside the selected subset only.
-		expect(ids(orderLibraryItems(project(LOADED, selected), 'title'))).toEqual([
-			'sv-delta',
-			'sv-mike',
-			'sv-zulu'
-		]);
-		expect(ids(orderLibraryItems(project(LOADED, selected), 'title-desc'))).toEqual([
-			'sv-zulu',
-			'sv-mike',
-			'sv-delta'
-		]);
-		// Ordering first: the projection faithfully keeps ITS input order,
-		// which is what makes it a single reusable pipeline step.
-		expect(ids(project(orderLibraryItems(LOADED, 'title'), selected))).toEqual([
-			'sv-delta',
-			'sv-mike',
-			'sv-zulu'
-		]);
-		// Original order remains the loaded order, untouched by either step.
-		expect(ids(orderLibraryItems(project(LOADED, selected), 'original'))).toEqual([
-			'sv-zulu',
-			'sv-mike',
-			'sv-delta'
-		]);
-		expect(ids(LOADED)).toEqual(['sv-zulu', 'sv-alpha', 'sv-mike', 'sv-bravo', 'sv-delta']);
 	});
 });

@@ -6,7 +6,7 @@ mb-import's streaming projection and disposable SQLite scratch conventions, not
 its URL-relationship allowlist. There is no network code, download, database
 connection, schema/migration allocation, worker route, cadence or enabled runtime.
 
-Compliance: [AGENTS.md “Clean-room, YouTube and MetaBrainz guardrails”](../../AGENTS.md#clean-room-youtube-and-metabrainz-guardrails).
+Compliance: [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md).
 Wikidata structured statements and labels are CC0; see
 [Wikidata licensing](https://www.wikidata.org/wiki/Wikidata:Licensing).
 Only P434, P136, P279 and the selected language's label are projected. This does

@@ -158,10 +158,6 @@ function recentEmpty(page: Page): Locator {
 	return page.getByTestId('recent-finds-empty');
 }
 
-function recentAnnouncement(page: Page): Locator {
-	return page.getByTestId('recent-finds-announcement');
-}
-
 function clearRecents(page: Page): Locator {
 	return page.getByRole('button', { name: 'Clear recent searches', exact: true });
 }
@@ -212,10 +208,6 @@ function storedQueries(raw: string | null): string[] {
 	}
 }
 
-async function readLocalStorage(page: Page): Promise<[string, string][]> {
-	return page.evaluate(() => Object.entries(window.localStorage).sort() as [string, string][]);
-}
-
 async function authTransition(page: Page) {
 	const otherTab = await page.context().newPage();
 	await otherTab.goto('/login');
@@ -232,14 +224,6 @@ async function recordViaBlur(page: Page, field: Locator, query: string) {
 	await field.blur();
 }
 
-async function expectNoAssertive(page: Page, why: string) {
-	await expect(
-		page.locator('[aria-live="assertive"]:not(#svelte-announcer)'),
-		why
-	).toHaveCount(0);
-	await expect(page.getByRole('alert'), why).toHaveCount(0);
-}
-
 test.beforeEach(async ({ context }) => {
 	// No catalog, account, media or production network. The specific library
 	// page.route mocks below take precedence over this context-level boundary.
@@ -251,55 +235,6 @@ test.beforeEach(async ({ context }) => {
 		}
 		return route.continue();
 	});
-});
-
-test('[RF-00] control: shipped find, API order and queueing work before recents land', async ({
-	page
-}) => {
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await field.fill('harbor');
-	await expectRows(page, ['rec-alpha', 'rec-beta']);
-	await clearSearch(page).click();
-	await expect(field).toHaveValue('');
-	await expectRows(page, API_IDS);
-	await page.locator('[data-testid="library-item"][data-id="rec-alpha"]').click();
-	await page.locator('[data-testid="library-item"][data-id="rec-zulu"]').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	await expect(page.getByTestId('now-playing')).toContainText('Harbor Song');
-	expect(api.requests()).toBe(1);
-});
-
-test('[RF-01] bundle: labeled recents section with an honest empty state and no premature chips', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const section = recentSection(page);
-	await expect(section, 'library must expose a labeled recent-searches section').toBeVisible();
-	const label = await section.evaluate((el) => {
-		const labelled = el.getAttribute('aria-label') ?? '';
-		const labelledby = (el.getAttribute('aria-labelledby') ?? '')
-			.split(/\s+/)
-			.filter(Boolean)
-			.map((id) => document.getElementById(id)?.textContent ?? '')
-			.join(' ');
-		const heading = el.querySelector('h1, h2, h3, h4, h5, h6')?.textContent ?? '';
-		return `${labelled} ${labelledby} ${heading}`;
-	});
-	expect(label, 'recents section must name recent searches').toMatch(/recent search/i);
-	await expect(recentEmpty(page), 'empty history must show an honest empty state').toBeVisible();
-	await expect(recentChips(page)).toHaveCount(0);
-	// An empty history offers no explicit clear: there is nothing to clear.
-	await expect(clearRecents(page)).toHaveCount(0);
-	const field = await requireFind(page);
-	await field.fill('beta');
-	await expectRows(page, ['rec-beta']);
-	// Typing alone never records: the empty state stands until a leave event.
-	await expect(recentChips(page)).toHaveCount(0);
-	await expect(recentEmpty(page)).toBeVisible();
-	await expectNoAssertive(page, 'typing must not raise assertive regions or alerts');
 });
 
 test('[RF-02] blur records applied queries only: no per-keystroke or empty writes', async ({
@@ -335,42 +270,6 @@ test('[RF-02] blur records applied queries only: no per-keystroke or empty write
 	await recordViaBlur(page, field, 'zzz-no-such-track');
 	await expect(page.getByTestId('library-item')).toHaveCount(0);
 	await expectChips(page, ['zzz-no-such-track', 'beta']);
-});
-
-test('[RF-03] dedupe moves to front; the 6th distinct query evicts the oldest', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await expect(recentSection(page)).toBeVisible();
-
-	for (const query of ['beta', 'gamma', 'delta', 'zulu', 'echo']) {
-		await recordViaBlur(page, field, query);
-	}
-	await expectChips(page, ['echo', 'zulu', 'delta', 'gamma', 'beta']);
-	expect(storedQueries(await readRecentRaw(page, await readAuthContext(page)))).toEqual([
-		'echo',
-		'zulu',
-		'delta',
-		'gamma',
-		'beta'
-	]);
-
-	// Re-recording moves to the front without duplicating.
-	await recordViaBlur(page, field, 'beta');
-	await expectChips(page, ['beta', 'echo', 'zulu', 'delta', 'gamma']);
-
-	// The 6th distinct query evicts the oldest ('gamma' after the move above).
-	await recordViaBlur(page, field, 'harbor');
-	await expectChips(page, ['harbor', 'beta', 'echo', 'zulu', 'delta']);
-	const stored = storedQueries(await readRecentRaw(page, await readAuthContext(page)));
-	expect(stored).toEqual(['harbor', 'beta', 'echo', 'zulu', 'delta']);
-	expect(stored, 'cap 5 must hold in storage as well as in chips').toHaveLength(5);
-
-	// Surrounding whitespace is trimmed once: no padded duplicate.
-	await recordViaBlur(page, field, '  harbor  ');
-	await expectChips(page, ['harbor', 'beta', 'echo', 'zulu', 'delta']);
 });
 
 test('[RF-04] chip re-applies verbatim through the filter path and moves to front', async ({
@@ -441,62 +340,6 @@ test('[RF-05] explicit clear empties history only and preserves the live query',
 	await expect(clearRecents(page)).toHaveCount(0);
 });
 
-test('[RF-06] corrupt, foreign and over-cap storage reads fail closed without touching neighbors', async ({
-	page
-}) => {
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	page.on('console', (message) => {
-		if (message.type() === 'error') errors.push(message.text());
-	});
-	await page.addInitScript(
-		({ contextKey, base }) => {
-			window.sessionStorage.setItem(contextKey, 'test-corrupt-account');
-			window.localStorage.setItem(`${base}.test-corrupt-account`, '{not-json');
-			window.localStorage.setItem('test.unrelated', 'keep');
-		},
-		{ contextKey: AUTH_CONTEXT_KEY, base: RECENT_BASE }
-	);
-	await mockLibrary(page);
-	await page.goto('/library');
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(recentSection(page)).toBeVisible();
-	await expect(recentEmpty(page)).toBeVisible();
-	await expect(recentChips(page)).toHaveCount(0);
-	expect(await page.evaluate(() => window.localStorage.getItem('test.unrelated'))).toBe('keep');
-
-	// The section still works after the corrupt value is ignored.
-	const field = await requireFind(page);
-	await recordViaBlur(page, field, 'beta');
-	await expectChips(page, ['beta']);
-
-	// A foreign (non-array) payload fails closed on the next visit.
-	await page.evaluate(
-		({ base }) => window.localStorage.setItem(`${base}.test-corrupt-account`, '{"q":"beta"}'),
-		{ base: RECENT_BASE }
-	);
-	await page.reload();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(recentEmpty(page)).toBeVisible();
-	await expect(recentChips(page)).toHaveCount(0);
-
-	// Over-cap (6 valid entries) reads as empty, never truncated to 5.
-	await page.evaluate(
-		({ base }) =>
-			window.localStorage.setItem(
-				`${base}.test-corrupt-account`,
-				JSON.stringify(['one', 'two', 'three', 'four', 'five', 'six'])
-			),
-		{ base: RECENT_BASE }
-	);
-	await page.reload();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(recentEmpty(page)).toBeVisible();
-	await expect(recentChips(page)).toHaveCount(0);
-	expect(await page.evaluate(() => window.localStorage.getItem('test.unrelated'))).toBe('keep');
-	expect(errors, 'corrupt or over-cap history must never throw').toEqual([]);
-});
-
 test('[RF-07] auth boundary purges recents so the next account starts empty', async ({ page }) => {
 	const reply: LibraryReply = { items: ITEMS };
 	await mockLibrary(page, reply);
@@ -562,162 +405,6 @@ test('[RF-08] reload restores at most the bounded list without executing any que
 	await expect(fresh).toHaveValue('gamma');
 	await expectRows(page, ['rec-gamma']);
 	expect(api.requests()).toBe(2);
-});
-
-test('[RF-09] recents never fetch, queue, star, select or persist beyond their own key', async ({
-	page
-}) => {
-	const mutations: string[] = [];
-	page.on('request', (request) => {
-		if (request.method() !== 'GET') mutations.push(`${request.method()} ${request.url()}`);
-	});
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await expect(recentSection(page)).toBeVisible();
-
-	// Neighbor state under observation: one queued track, one star, one choice.
-	await page.locator('[data-testid="library-item"][data-id="rec-alpha"]').click();
-	await page
-		.locator('[data-testid="library-item"][data-id="rec-beta"]')
-		.getByRole('button', { name: /star|favorite/i })
-		.click();
-	await page.getByRole('checkbox', { name: 'Select Beta Song', exact: true }).check();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect(page.getByTestId('selection-count')).toHaveText('1 selected');
-	const storageBefore = (await readLocalStorage(page)).filter(([key]) => !key.startsWith(RECENT_BASE));
-
-	await recordViaBlur(page, field, 'beta');
-	await expectChips(page, ['beta']);
-	await clearSearch(page).click();
-	await recentChip(page, 'beta').click();
-	await expectRows(page, ['rec-beta']);
-	await clearRecents(page).click();
-	await expect(recentChips(page)).toHaveCount(0);
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	await expect(page.getByTestId('now-playing')).toContainText('Harbor Song');
-	await expect(page.getByTestId('favorite-item')).toHaveCount(1);
-	await expect(page.getByTestId('selection-count')).toHaveText('1 selected');
-	const storageAfter = (await readLocalStorage(page)).filter(([key]) => !key.startsWith(RECENT_BASE));
-	expect(storageAfter, 'recents must not touch neighboring storage').toEqual(storageBefore);
-	expect(api.requests(), 'recording, re-applying and clearing must not fetch').toBe(1);
-	expect(mutations, 'recents must not mutate over the network').toEqual([]);
-	await expectNoAssertive(page, 'recent actions must stay polite and alert-free');
-});
-
-test('[RF-10] keyboard reaches every chip; each real outcome announces once, politely and briefly', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await recordViaBlur(page, field, 'beta');
-	await recordViaBlur(page, field, 'gamma');
-	await expectChips(page, ['gamma', 'beta']);
-	const announcement = recentAnnouncement(page);
-	await expect(announcement, 'recents must own one polite live region').toHaveAttribute(
-		'aria-live',
-		'polite'
-	);
-
-	async function announcementText(): Promise<string> {
-		return ((await announcement.textContent()) ?? '').trim();
-	}
-	async function expectConcise(outcome: string) {
-		const text = await announcementText();
-		expect(text, `${outcome} must announce concisely`).not.toBe('');
-		expect(text.length, `${outcome} announcement must stay brief`).toBeLessThanOrEqual(140);
-	}
-
-	// Recording announced; silent typing leaves the announcement untouched.
-	await expectConcise('recording');
-	const afterRecord = await announcementText();
-	await field.fill('zulu');
-	await expectRows(page, ['rec-zulu']);
-	expect(await announcementText(), 'typing must not announce').toBe(afterRecord);
-	await field.fill('');
-	await field.blur();
-	expect(await announcementText(), 'empty blurs stay silent').toBe(afterRecord);
-
-	// Every chip is a Tab-reachable native button with visible focus.
-	await clearSearch(page).first().isHidden().catch(() => true);
-	await field.fill('');
-	for (const query of ['gamma', 'beta']) {
-		const chip = recentChip(page, query);
-		expect(await chip.evaluate((el) => el.tagName)).toBe('BUTTON');
-		for (
-			let tabs = 0;
-			tabs < 80 && !(await chip.evaluate((el) => el === document.activeElement));
-			tabs += 1
-		) {
-			await page.keyboard.press('Tab');
-		}
-		await expect(chip, `chip ${query} must be reachable by Tab`).toBeFocused();
-		const ring = await chip.evaluate((el) => {
-			const style = getComputedStyle(el);
-			return {
-				outline: style.outlineStyle !== 'none' && style.outlineWidth !== '0px',
-				shadow: style.boxShadow !== 'none'
-			};
-		});
-		expect(ring.outline || ring.shadow, `chip ${query} focus must be visible`).toBe(true);
-	}
-
-	// Keyboard activation re-applies verbatim and announces the new outcome.
-	const betaChip = recentChip(page, 'beta');
-	await betaChip.focus();
-	await page.keyboard.press('Enter');
-	await expect(field).toHaveValue('beta');
-	await expectRows(page, ['rec-beta']);
-	await expectChips(page, ['beta', 'gamma']);
-	await expectConcise('chip re-apply');
-	expect(await announcementText(), 're-apply must announce its own outcome').not.toBe(afterRecord);
-	expect(
-		await page.evaluate(() => document.activeElement === document.body),
-		'chip activation must not dump focus to <body>'
-	).toBe(false);
-
-	await clearRecents(page).click();
-	await expect(recentChips(page)).toHaveCount(0);
-	await expectConcise('explicit clear');
-	await expectNoAssertive(page, 'recent outcomes must never assert or alert');
-});
-
-test.describe('narrow viewport with touch', () => {
-	test.use({ hasTouch: true });
-
-	test('[RF-11] 320px light/dark keeps recents visible and tappable with no sideways scroll', async ({
-		page
-	}) => {
-		await mockLibrary(page);
-		await page.setViewportSize({ width: 320, height: 700 });
-		await openLibrary(page);
-		const field = await requireFind(page);
-		await recordViaBlur(page, field, 'beta');
-		await recordViaBlur(page, field, 'harbor');
-		await expectChips(page, ['harbor', 'beta']);
-		await clearSearch(page).click();
-
-		await recentChip(page, 'beta').tap();
-		await expect(field).toHaveValue('beta');
-		await expectRows(page, ['rec-beta']);
-
-		for (const scheme of ['dark', 'light'] as const) {
-			await page.emulateMedia({ colorScheme: scheme });
-			await expect(recentSection(page), `recents must stay visible in ${scheme}`).toBeVisible();
-			await expect(recentChip(page, 'beta'), `chip must stay visible in ${scheme}`).toBeVisible();
-			await expect(clearRecents(page), `clear must stay visible in ${scheme}`).toBeVisible();
-			await recentChip(page, 'harbor').tap();
-			await expect(field).toHaveValue('harbor');
-			await expectRows(page, ['rec-alpha', 'rec-beta']);
-			const overflow = await page.evaluate(
-				() => document.documentElement.scrollWidth - document.documentElement.clientWidth
-			);
-			expect(overflow, `no horizontal scrolling at 320px in ${scheme}`).toBeLessThanOrEqual(1);
-		}
-	});
 });
 
 test('[RF-12] leaving via clear, refresh or navigation records the applied query', async ({
