@@ -5,9 +5,12 @@
  */
 
 import type {
-	CreatedTrackRequest, RequestProgress, TrackRequestQuota, TrackRequestRelease, TrackRequestState, TrackRequestStatus
+	CreatedTrackRequest, RequestFulfilment, RequestProgress, TrackRequest, TrackRequestQuota, TrackRequestRelease, TrackRequestState,
+	TrackRequestStatus
 } from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
+import { artPath } from './catalogue/client.js';
+import { catalogueArt } from './library/art.js';
 
 /**
  * - `available`: in the library, play it; there is nothing to request.
@@ -99,6 +102,36 @@ export const TRACK_REQUEST_STATUS_LABELS: Record<TrackRequestStatus, string> = {
 	fulfilled: 'Fulfilled',
 	declined: 'Declined'
 };
+
+export const TRACK_REQUEST_FULFILMENT_LABELS: Record<RequestFulfilment['state'], string> = {
+	queued: 'Queued', matching: 'Matching with MusicBrainz', needs_review: 'Match needs review',
+	fetching: 'Fetching', pulling: 'Downloading', ingesting: 'Adding to library',
+	failed: 'Failed', playable: 'Available'
+};
+
+export type RequestTone = 'queued' | 'progress' | 'available' | 'declined' | 'failed';
+
+const FULFILMENT_TONES: Record<RequestFulfilment['state'], RequestTone> = {
+	queued: 'queued', matching: 'progress', needs_review: 'progress', fetching: 'progress', pulling: 'progress',
+	ingesting: 'progress', failed: 'failed', playable: 'available'
+};
+const PROGRESS_TONES: Record<RequestProgress, RequestTone> = { queued: 'queued', fetching: 'progress', ready: 'available', not_found: 'failed' };
+const STATUS_TONES: Record<TrackRequestStatus, RequestTone> = { open: 'queued', fulfilled: 'available', declined: 'declined' };
+
+/** The chip for a request: the most specific state the Worker reported, then its tone. */
+export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'progress' | 'status'>): { label: string; tone: RequestTone } {
+	if (row.fulfilment) return { label: TRACK_REQUEST_FULFILMENT_LABELS[row.fulfilment.state], tone: FULFILMENT_TONES[row.fulfilment.state] };
+	if (row.progress) return { label: TRACK_REQUEST_PROGRESS_LABELS[row.progress], tone: PROGRESS_TONES[row.progress] };
+	return { label: TRACK_REQUEST_STATUS_LABELS[row.status], tone: STATUS_TONES[row.status] };
+}
+
+/** Release art; a track request names a recording, which has none. */
+export const requestArt = (kind: 'release' | 'recording', mbid: string) =>
+	kind === 'release' ? artPath(catalogueArt('release', mbid, `/v1/releases/${mbid}/art`), 250) : null;
+
+/** Where an available release request is found; the library filters its albums by title. */
+export const requestLibraryHref = (row: Pick<TrackRequest, 'kind' | 'title' | 'fulfilment' | 'progress' | 'status'>) =>
+	row.kind === 'release' && requestChip(row).tone === 'available' ? `/library?${new URLSearchParams({ album: row.title })}` : null;
 
 /** "3:07" (or "1:02:03"); empty when the mirror has no length. */
 export function formatTrackDuration(ms: number | null): string {

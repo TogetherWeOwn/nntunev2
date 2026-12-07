@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
+import { REQUEST_COST_NOTE, createdNotice, markRequested, quotaSpent, requestChip, requestLibraryHref, requestersLabel, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -96,5 +96,21 @@ describe('markRequested', () => {
 	it('returns the release unchanged when nothing matches', () => {
 		expect(markRequested(release, { ...created, kind: 'recording', mbid: 'rel' })).toBe(release);
 		expect(markRequested(release, { ...created, kind: 'release', mbid: 'a' })).toBe(release);
+	});
+});
+
+describe('requestChip', () => {
+	const row = { status: 'open', title: 'Low Tide', kind: 'release' } as const;
+	it('prefers the fulfilment state, then progress, then status', () => {
+		expect(requestChip({ ...row, fulfilment: { state: 'pulling', reason: null, retry_version: null }, progress: 'queued' })).toEqual({ label: 'Downloading', tone: 'progress' });
+		expect(requestChip({ ...row, progress: 'not_found' })).toEqual({ label: 'Couldn’t find this one', tone: 'failed' });
+		expect(requestChip(row)).toEqual({ label: 'Open', tone: 'queued' });
+		expect(requestChip({ status: 'declined' })).toEqual({ label: 'Declined', tone: 'declined' });
+	});
+
+	it('links only an available release to its library album', () => {
+		expect(requestLibraryHref({ ...row, status: 'fulfilled' })).toBe('/library?album=Low+Tide');
+		expect(requestLibraryHref(row)).toBeNull();
+		expect(requestLibraryHref({ ...row, kind: 'recording', status: 'fulfilled' })).toBeNull();
 	});
 });
