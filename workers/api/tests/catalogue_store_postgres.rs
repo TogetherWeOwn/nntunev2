@@ -1519,10 +1519,10 @@ async fn nonempty_entities_fail_without_dialing_an_absent_binding() {
         assert!(s.catalogue_tracks("u1").await.is_err());
         assert_eq!(attempts.get(), expected_attempts);
         let (s, attempts) = store(true, configured).await;
-        assert!(s.catalogue_release("u1", RELEASE).await.is_err());
+        assert!(s.catalogue_release(RELEASE).await.is_err());
         assert_eq!(attempts.get(), expected_attempts);
         let (s, attempts) = store(true, configured).await;
-        assert!(s.catalogue_release_tracks("u1", RELEASE).await.is_err());
+        assert!(s.catalogue_release_tracks(RELEASE).await.is_err());
         assert_eq!(attempts.get(), expected_attempts);
     }
 }
@@ -1543,24 +1543,6 @@ async fn configured_library_connect_and_statement_failures_never_degrade() {
     );
     assert!(s.catalogue_library("u1").await.is_err());
     assert_eq!(attempts.get(), 1);
-}
-
-#[tokio::test]
-async fn release_membership_hides_nonmembers_before_mirror_state() {
-    for configured in [false, true] {
-        for mbid in ["malformed", OTHER_RELEASE] {
-            let (s, attempts) = store(true, configured).await;
-            assert!(s.catalogue_release("u1", mbid).await.unwrap().is_none());
-            assert_eq!(attempts.get(), 0);
-            let (s, attempts) = store(true, configured).await;
-            assert!(s
-                .catalogue_release_tracks("u1", mbid)
-                .await
-                .unwrap()
-                .is_empty());
-            assert_eq!(attempts.get(), 0);
-        }
-    }
 }
 
 #[tokio::test]
@@ -2575,4 +2557,17 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
             .unwrap();
         assert_eq!(found, None, "{missing}");
     }
+    // The test store hands out its one mirror client once, so each read needs its own store.
+    let other = keyset_store(&rows)
+        .await
+        .mirror_track(&keyset_ids(12).1)
+        .await
+        .unwrap();
+    assert_eq!(other.map(|row| row.release_mbid), Some(keyset_ids(12).0));
+    let absent = keyset_store(&rows)
+        .await
+        .mirror_track(&keyset_ids(99).1)
+        .await
+        .unwrap();
+    assert_eq!(absent, None);
 }

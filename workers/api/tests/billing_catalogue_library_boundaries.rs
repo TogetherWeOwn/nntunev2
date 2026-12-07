@@ -41,7 +41,7 @@ fn release_detail_omits_art_for_malformed_release_identity() {
         medium_no: Some(1),
         track_no: Some(1),
     }];
-    let detail = assemble_release_detail(&release, &tracks);
+    let detail = assemble_release_detail(&release, &tracks, &Default::default());
     assert_eq!(detail.release.art_url, None);
     assert_eq!(detail.tracks[0].art_url, None);
 }

@@ -2459,24 +2459,27 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
-    /// One release by MBID (`None` when unknown or non-member — the detail
-    /// handler answers 404 for both, indistinguishably).
+    /// One mirror release by MBID (`None` when the mirror does not know it).
     fn catalogue_release(
         &self,
-        _user_id: &str,
         _mbid: &str,
     ) -> impl Future<Output = Result<Option<crate::catalogue::ReleaseDbRow>, StoreError>> {
         async { Ok(None) }
     }
-    /// One member release's tracks in album order (empty when the release
-    /// has no mirror occurrences yet — still a 200 with no tracks — and
-    /// empty for a non-member release, which the handler never reaches).
+    /// One mirror release's tracks in album order (empty when the release
+    /// has no mirror occurrences yet — still a 200 with no tracks).
     fn catalogue_release_tracks(
         &self,
-        _user_id: &str,
         _mbid: &str,
     ) -> impl Future<Output = Result<Vec<crate::catalogue::ReleaseTrackDbRow>, StoreError>> {
         async { Ok(Vec::new()) }
+    }
+    /// The first mirror occurrence of a recording, whoever owns it.
+    fn mirror_track(
+        &self,
+        _recording_mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue::TrackDbRow>, StoreError>> {
+        async { Ok(None) }
     }
 }
 
@@ -5740,7 +5743,9 @@ where
     };
     let track_items =
         |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
-            rows.iter().map(crate::catalogue::track_response).collect()
+            rows.iter()
+                .map(|row| crate::catalogue::track_response(row, true))
+                .collect()
         };
     let (cursor, limit) = if query.is_empty() {
         (None, None)
@@ -5785,11 +5790,12 @@ where
     }))
 }
 
-/// `GET /v1/tracks/{recording_mbid}`: the caller's first member occurrence
-/// of one recording, in the `/v1/tracks` item shape. Only single-segment,
-/// well-formed MBIDs reach the store; malformed, unknown and non-member
-/// recordings are the same plain 404 (no oracle). Authentication posture
-/// matches [`catalogue_artists`].
+/// `GET /v1/tracks/{recording_mbid}`: one recording in the `/v1/tracks`
+/// item shape. The caller's first member occurrence is `available`; any
+/// other mirror recording reads its first mirror occurrence with `available`
+/// false. Only single-segment, well-formed MBIDs reach the store; malformed
+/// and mirror-unknown recordings are the same plain 404. Authentication
+/// posture matches [`catalogue_artists`].
 async fn catalogue_track<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -5820,8 +5826,13 @@ where
         Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
         Err(err) => Err(err),
     };
+    let (row, available) = match row {
+        Ok(Some(row)) => (Ok(Some(row)), true),
+        Ok(None) => (ctx.store.mirror_track(mbid).await, false),
+        Err(err) => (Err(err), false),
+    };
     match row {
-        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
+        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row, available)),
         Ok(None) => not_found(),
         Err(_) => unavailable(),
     }
@@ -6045,15 +6056,16 @@ where
     }
 }
 
-/// `GET /v1/releases/{mbid}`: one member release plus its tracks in album
-/// order. Only single-segment, well-formed MBIDs reach the store (anything
-/// else — empty, nested, malformed — is the plain 404, indistinguishable
-/// from unknown); unknown and non-member releases are 404; store failure is
-/// the opaque 503 service-unavailable envelope.
+/// `GET /v1/releases/{mbid}`: any mirror release plus its tracks in album
+/// order, each flagged `available` when the caller can play it. Only
+/// single-segment, well-formed MBIDs reach the store (anything else —
+/// empty, nested, malformed — is the plain 404, indistinguishable from
+/// unknown); releases the mirror lacks are 404; store failure is the opaque
+/// 503 service-unavailable envelope.
 async fn catalogue_release<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    bearer: Option<&str>,
+    bearer: Option<(&str, &str)>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -6061,7 +6073,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
@@ -6075,16 +6087,20 @@ where
         }
         _ => return not_found(),
     };
-    let release = match ctx.store.catalogue_release(&user_id, mbid).await {
+    let release = match ctx.store.catalogue_release(mbid).await {
         Ok(release) => release,
         Err(_) => return unavailable(),
     };
     let Some(release) = release else {
         return not_found();
     };
-    match ctx.store.catalogue_release_tracks(&user_id, mbid).await {
-        Ok(tracks) => catalogue_response(&crate::catalogue::assemble_release_detail(
-            &release, &tracks,
+    let Ok(tracks) = ctx.store.catalogue_release_tracks(mbid).await else {
+        return unavailable();
+    };
+    let mbids: Vec<&str> = tracks.iter().map(|t| t.recording_mbid.as_str()).collect();
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+        Ok(available) => catalogue_response(&crate::catalogue::assemble_release_detail(
+            &release, &tracks, &available,
         )),
         Err(_) => unavailable(),
     }
@@ -10571,7 +10587,8 @@ where
                 .strip_prefix("/v1/releases/")
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
-            return heap_route(|| catalogue_release(ctx, req, bearer_user.as_deref())).await;
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_release(ctx, req, bearer)).await;
         }
         _ => {}
     }
@@ -13418,38 +13435,24 @@ pub(crate) mod tests {
         }
         async fn catalogue_release(
             &self,
-            user_id: &str,
             mbid: &str,
         ) -> Result<Option<crate::catalogue::ReleaseDbRow>, StoreError> {
             if *self.fail_catalogue_reads.borrow() {
                 return Err(StoreError);
             }
-            let Some(key) = crate::catalogue::enrichment_key(mbid) else {
-                return Ok(None);
-            };
-            if !self.fake_member_releases(user_id).iter().any(|m| m == &key) {
-                return Ok(None);
-            }
             Ok(self
                 .catalogue_releases
                 .borrow()
                 .iter()
-                .find(|row| row.mbid == mbid)
+                .find(|row| row.mbid.eq_ignore_ascii_case(mbid))
                 .cloned())
         }
         async fn catalogue_release_tracks(
             &self,
-            user_id: &str,
             mbid: &str,
         ) -> Result<Vec<crate::catalogue::ReleaseTrackDbRow>, StoreError> {
             if *self.fail_catalogue_reads.borrow() || *self.fail_catalogue_release_tracks.borrow() {
                 return Err(StoreError);
-            }
-            let Some(key) = crate::catalogue::enrichment_key(mbid) else {
-                return Ok(Vec::new());
-            };
-            if !self.fake_member_releases(user_id).iter().any(|m| m == &key) {
-                return Ok(Vec::new());
             }
             Ok(self
                 .catalogue_release_tracks
@@ -13460,6 +13463,20 @@ pub(crate) mod tests {
         }
         async fn is_service_account(&self, user_id: &str) -> Result<bool, StoreError> {
             Ok(self.service_accounts.borrow().contains(user_id))
+        }
+        async fn mirror_track(
+            &self,
+            recording_mbid: &str,
+        ) -> Result<Option<crate::catalogue::TrackDbRow>, StoreError> {
+            if *self.fail_catalogue_reads.borrow() {
+                return Err(StoreError);
+            }
+            Ok(self
+                .catalogue_tracks
+                .borrow()
+                .iter()
+                .find(|row| row.recording_mbid.eq_ignore_ascii_case(recording_mbid))
+                .cloned())
         }
         async fn account_deleting(&self, user_id: &str) -> Result<bool, StoreError> {
             if *self.fail_deleting_probe.borrow() {
@@ -33055,7 +33072,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn track_read_is_member_scoped_for_sessions_and_scoped_bearers() {
+    fn track_read_flags_member_tracks_available_for_sessions_and_scoped_bearers() {
         let h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
         seed_user(&h, "u2", "b@example.com");
@@ -33075,6 +33092,7 @@ pub(crate) mod tests {
         let item: serde_json::Value = serde_json::from_str(&session.body).unwrap();
         assert_eq!(item["mbid"], recording.as_str());
         assert_eq!(item["release_mbid"], release.as_str());
+        assert_eq!(item["available"], true);
         // Uppercase spelling reads the same member track.
         let upper = h.call_full(
             "GET",
@@ -33106,10 +33124,19 @@ pub(crate) mod tests {
                 .status,
             403
         );
-        // Another member's track, an unknown recording, malformed and
-        // nested shapes are one indistinguishable 404.
+        // Another member's track reads from the mirror, not playable here.
+        let other = h.call_bearer(
+            "GET",
+            &format!("/v1/tracks/{other_recording}"),
+            Some(format!("Bearer {library}")),
+        );
+        assert_eq!(other.status, 200, "{}", other.body);
+        let item: serde_json::Value = serde_json::from_str(&other.body).unwrap();
+        assert_eq!(item["release_mbid"], other_release.as_str());
+        assert_eq!(item["available"], false);
+        // A recording the mirror lacks, malformed and nested shapes are one
+        // indistinguishable 404.
         for missing in [
-            format!("/v1/tracks/{other_recording}"),
             "/v1/tracks/00000000-0000-4000-8000-000000000000".to_string(),
             "/v1/tracks/not-an-mbid".to_string(),
             format!("/v1/tracks/{recording}/extra"),
@@ -33301,6 +33328,10 @@ pub(crate) mod tests {
         let cookie = magic_login(&h, "a@example.com");
         seed_catalogue(&h);
         seed_library(&h, "u1");
+        h.store
+            .track_own_audio
+            .borrow_mut()
+            .insert(("u1".into(), CAT_REC_A.into()));
         let resp = h.call_full(
             "GET",
             &format!("/v1/releases/{CAT_RELEASE}"),
@@ -33313,6 +33344,7 @@ pub(crate) mod tests {
         assert_eq!(detail["release"]["mbid"], CAT_RELEASE);
         assert_eq!(detail["tracks"].as_array().unwrap().len(), 1);
         assert_eq!(detail["tracks"][0]["mbid"], CAT_REC_A);
+        assert_eq!(detail["tracks"][0]["available"], true);
         // Unknown, malformed, empty, and nested shapes are one plain 404 —
         // no oracle distinguishes them.
         for path in [
@@ -33332,7 +33364,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn catalogue_collections_are_member_scoped() {
+    fn catalogue_collections_are_member_scoped_and_details_are_not() {
         const OTHER_RELEASE: &str = "bbbbbbbb-2222-3333-4444-555555555555";
         const OTHER_ARTIST: &str = "eeeeeeee-2222-3333-4444-555555555555";
         const OTHER_REC: &str = "22222222-3333-4444-5555-666666666666";
@@ -33408,14 +33440,27 @@ pub(crate) mod tests {
                 resp.body
             );
         }
-        let forbidden = h.call_full(
+        h.store.catalogue_release_tracks.borrow_mut().insert(
+            OTHER_RELEASE.to_string(),
+            vec![crate::catalogue::ReleaseTrackDbRow {
+                recording_mbid: OTHER_REC.to_string(),
+                title: "Other Track".to_string(),
+                duration_ms: Some(180_000),
+                medium_no: Some(1),
+                track_no: Some(1),
+            }],
+        );
+        let unowned = h.call_full(
             "GET",
             &format!("/v1/releases/{OTHER_RELEASE}"),
             None,
             Some(cookie.clone()),
             Some(ORIGIN),
         );
-        assert_eq!(forbidden.status, 404, "{}", forbidden.body);
+        assert_eq!(unowned.status, 200, "{}", unowned.body);
+        let detail: serde_json::Value = serde_json::from_str(&unowned.body).unwrap();
+        assert_eq!(detail["tracks"][0]["mbid"], OTHER_REC);
+        assert_eq!(detail["tracks"][0]["available"], false);
         for path in ["/v1/artists", "/v1/releases", "/v1/tracks"] {
             let resp = h.call_full("GET", path, None, Some(cookie_b.clone()), Some(ORIGIN));
             assert_eq!(resp.status, 200, "{path}: {}", resp.body);
@@ -33431,7 +33476,9 @@ pub(crate) mod tests {
             Some(cookie_b),
             Some(ORIGIN),
         );
-        assert_eq!(stranger.status, 404, "{}", stranger.body);
+        assert_eq!(stranger.status, 200, "{}", stranger.body);
+        let detail: serde_json::Value = serde_json::from_str(&stranger.body).unwrap();
+        assert_eq!(detail["tracks"][0]["available"], false);
     }
 
     #[test]

@@ -99,8 +99,9 @@ ADR 0006; default issuance is `library:read` only:
 for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 `/v1/releases`, `/v1/tracks`, `/v1/search`, and read operations on
 `/v1/playlists` require `library:read`. So does `GET
-/v1/tracks/{recording_mbid}`, which serves only the caller's own or shared
-member occurrences and returns the same 404 for every other id. `GET
+/v1/tracks/{recording_mbid}`, which reads any mirror recording and flags
+it `available` only for the caller's own or shared member occurrences (ADR
+0006; ids the mirror lacks are 404). `GET
 /v1/tracks/{track_id}/lyrics` also requires `library:read` and serves only
 eligible tracks in the caller's library. Playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
