@@ -92,6 +92,7 @@ def ledger_prefix(root, connection, query, *, complete):
     least = len(expected) if complete else [e[0] for e in expected].index(LAUNCH_HEAD) + 1
     if not least <= len(rows) <= len(expected) or not compare(expected[:len(rows)], rows):
         raise ValueError("Production ledger is not a checksum-valid manifest prefix from the launch")
+    return len(rows) == len(expected)
 
 
 def migrate_pending(env, *, query=psql, apply=apply_files):
@@ -105,7 +106,10 @@ def migrate_pending(env, *, query=psql, apply=apply_files):
     }
     branch = env["PRODUCTION_DB_RUNTIME_LOGIN"].rpartition(".")[2]
     _, connection = admitted_target(root, env, receipt, branch, query)
-    ledger_prefix(root, connection, query, complete=False)
+    # The shared runner writes the ledger as its owner, so a deploy with nothing pending must not call it.
+    if ledger_prefix(root, connection, query, complete=False):
+        print("No pending app migrations; the ledger already matches the manifest.")
+        return
     apply_app(root, env, url, apply)
     ledger_prefix(root, connection, query, complete=True)
 
