@@ -22,6 +22,8 @@ async function seed(page: Page, items: Array<{ id: string; title: string; artist
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
 	await page.goto('/library');
 	await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(items.length);
+	// A click on server-rendered rows is lost, so wait for the root layout's hydration marker.
+	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 }
 
 const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
