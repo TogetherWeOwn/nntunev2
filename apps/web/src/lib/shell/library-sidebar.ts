@@ -26,7 +26,7 @@ export function readLibraryPrefs(storage: Pick<Storage, 'getItem'> | null): Libr
 		const stored: unknown = JSON.parse(storage?.getItem(LIBRARY_SIDEBAR_KEY) ?? 'null');
 		const { sort, view } = (stored ?? {}) as Record<string, unknown>;
 		return {
-			sort: typeof sort === 'string' && sort in SORT_LABELS ? (sort as LibrarySort) : DEFAULT_PREFS.sort,
+			sort: typeof sort === 'string' && Object.hasOwn(SORT_LABELS, sort) ? (sort as LibrarySort) : DEFAULT_PREFS.sort,
 			view: view === 'compact' ? 'compact' : DEFAULT_PREFS.view
 		};
 	} catch {

@@ -56,7 +56,12 @@
 
 <svelte:window
 	onclick={(event) => { if (menu && !(event.target as Element).closest('.menu-root')) menu = null; }}
-	onkeydown={(event) => { if (event.key === 'Escape') menu = null; }}
+	onkeydown={(event) => {
+		if (event.key !== 'Escape' || !menu) return;
+		const trigger = document.querySelector<HTMLElement>('.menu-root button[aria-expanded="true"]');
+		menu = null;
+		trigger?.focus();
+	}}
 />
 
 <div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
@@ -117,7 +122,7 @@
 	<ul class="rows" class:compact>
 		{#if showLiked}
 			<li>
-				<a class="row" href="/library/liked" title="Liked Songs, {likedSubtitle(likedCount)}">
+				<a class="row" href="/library/liked" title="Liked Songs, {likedSubtitle(likedCount)}" aria-label="Liked Songs, {likedSubtitle(likedCount)}">
 					<span class="art liked"><Icon name="heart-filled" size={compact ? 16 : 22} /></span>
 					<span class="text"><span class="name">Liked Songs</span><span class="sub">{likedSubtitle(likedCount)}</span></span>
 				</a>
@@ -125,7 +130,7 @@
 		{/if}
 		{#each rows as item (`${item.kind}:${item.id}`)}
 			<li>
-				<a class="row" href={savedHref(item)} title="{item.title}, {savedSubtitle(item)}">
+				<a class="row" href={savedHref(item)} title="{item.title}, {savedSubtitle(item)}" aria-label="{item.title}, {savedSubtitle(item)}">
 					<span class="art" class:round={item.kind === 'artist'}><Artwork src={item.artPath} alt="" /></span>
 					<span class="text"><span class="name">{item.title}</span><span class="sub">{savedSubtitle(item)}</span></span>
 				</a>
@@ -194,7 +199,7 @@
 	.pill:hover { transform: scale(1.04); }
 
 	@media (width <= 63.9375rem) {
-		.title, .chips, .tools, .empty, .none, .text { display: none; }
+		.title, .chips, .tools, .empty, .none, .text, .compact .text { display: none; }
 		.head { justify-content: center; padding: 0; }
 		.row, .compact .row { justify-content: center; padding: var(--nt-space-px-8) 0; min-block-size: 4rem; }
 		.compact .art { inline-size: 3rem; block-size: 3rem; }
