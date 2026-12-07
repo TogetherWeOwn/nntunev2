@@ -210,6 +210,31 @@ where
     }
 }
 
+async fn sweep_owner<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, user_id: &str)
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    // Best effort and throttled per member: a skipped or failed sweep
+    // leaves requests open until a later read or the admin queue sweeps;
+    // it never hides the caller's list.
+    if let Ok(Some(true)) = ctx
+        .store
+        .reserve_member_rate_limit(
+            user_id,
+            "track_requests.sweep",
+            SWEEPS_PER_MINUTE,
+            ctx.now,
+            60,
+        )
+        .await
+    {
+        let _ = ctx.store.sweep_track_requests(ctx.now, Some(user_id)).await;
+    }
+}
+
 /// The user's newest requests with their member-visible stage and fulfilment.
 async fn request_list<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
@@ -267,25 +292,7 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    // Best effort and throttled per member: a skipped or failed sweep
-    // leaves requests open until a later read or the admin queue sweeps;
-    // it never hides the caller's list.
-    if let Ok(Some(true)) = ctx
-        .store
-        .reserve_member_rate_limit(
-            &claims.user_id,
-            "track_requests.sweep",
-            SWEEPS_PER_MINUTE,
-            ctx.now,
-            60,
-        )
-        .await
-    {
-        let _ = ctx
-            .store
-            .sweep_track_requests(ctx.now, Some(&claims.user_id))
-            .await;
-    }
+    sweep_owner(ctx, &claims.user_id).await;
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
@@ -631,6 +638,7 @@ where
         Ok(owner) => owner,
         Err(resp) => return resp,
     };
+    sweep_owner(ctx, owner).await;
     match request_list(ctx, owner).await {
         Ok(requests) => json_response(200, serde_json::json!({ "requests": requests })),
         Err(resp) => resp,
