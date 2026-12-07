@@ -20,7 +20,7 @@
 	h2 { margin: 0; font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-strong); }
 	header a { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); text-decoration: none; }
 	header a:hover { text-decoration: underline; }
-	.row { display: flex; gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); padding-inline: var(--nt-space-px-12); overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none; }
+	.row { display: flex; gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); padding-inline: var(--nt-space-px-12); overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: var(--nt-space-px-12); scrollbar-width: none; }
 	.row::-webkit-scrollbar { display: none; }
 	.row > :global(*) { flex: none; scroll-snap-align: start; }
 </style>
