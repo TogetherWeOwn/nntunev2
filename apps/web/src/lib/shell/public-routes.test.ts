@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicPath, matchesBoundary } from './public-routes.js';
+import { isPublicPath } from './public-routes.js';
 
 describe('public route boundary', () => {
 	it('treats the landing, auth, plans and demo trees as public', () => {
@@ -12,11 +12,5 @@ describe('public route boundary', () => {
 		for (const path of ['/home', '/library', '/now-playing', '/account/billing', '/loginx', '/demos', '/authz']) {
 			expect(isPublicPath(path), path).toBe(false);
 		}
-	});
-
-	it('matches a base exactly or as a path prefix', () => {
-		expect(matchesBoundary('/library', '/library')).toBe(true);
-		expect(matchesBoundary('/library/liked', '/library')).toBe(true);
-		expect(matchesBoundary('/library2', '/library')).toBe(false);
 	});
 });

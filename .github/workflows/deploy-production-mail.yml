@@ -65,7 +65,7 @@ jobs:
           git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production-mail.yml
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.run_attempt == 1 and .status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
           if [[ "$PHASE" == publish ]]; then
             python3 -EsB ci/production_smoke_admission.py prepare
           else
@@ -76,7 +76,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -114,7 +114,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false

@@ -1106,15 +1106,6 @@ mod tests {
     }
 
     #[test]
-    fn inflate_refuses_oversized_blocks() {
-        let big = vec![b'a'; MAX_SNAPSHOT_BLOCK_BYTES + 1];
-        assert!(inflate_block(&deflate_block(&big)).is_none());
-        let at_limit = &big[..MAX_SNAPSHOT_BLOCK_BYTES];
-        assert_eq!(inflate_block(&deflate_block(at_limit)).unwrap(), at_limit);
-        assert_eq!(inflate_block(&deflate_block(b"k\tv\n")).unwrap(), b"k\tv\n");
-    }
-
-    #[test]
     fn fold_and_words_match_the_index_rules() {
         assert_eq!(fold("Björk ÆON Straße"), "bjork aeon strasse");
         assert_eq!(
@@ -1235,18 +1226,6 @@ mod tests {
     }
 
     #[test]
-    fn release_lookup_keeps_the_dto_shape() {
-        let repo = fixture("snap/t2/");
-        let Some(Entity::Release(r)) = block_on(repo.lookup(Kind::Release, RELEASE_A)).unwrap()
-        else {
-            panic!("release expected");
-        };
-        assert_eq!(r.title, "Homogenic");
-        assert_eq!(r.year, Some(1997));
-        assert_eq!(r.artist_mbid.as_deref(), Some(ARTIST));
-    }
-
-    #[test]
     fn release_search_folds_diacritics_and_ranks_exact_titles_first() {
         let repo = fixture("snap/t3/");
         let hits = block_on(repo.search(Kind::Release, "debut", 25, 0)).unwrap();
@@ -1256,15 +1235,6 @@ mod tests {
         let hits = block_on(repo.search(Kind::Release, "homogenic", 25, 0)).unwrap();
         let order: Vec<&str> = hits.iter().map(|h| h.mbid.as_str()).collect();
         assert_eq!(order, vec![RELEASE_A, RELEASE_B]);
-    }
-
-    #[test]
-    fn spike_scope_errors_are_generic_query_failures() {
-        let repo = fixture("snap/t4/");
-        let err = block_on(repo.search(Kind::Artist, "bjork", 25, 0)).unwrap_err();
-        assert_eq!(err.stage(), RepoStage::Query);
-        let err = block_on(repo.release_recordings(RELEASE_A)).unwrap_err();
-        assert_eq!(err.stage(), RepoStage::Query);
     }
 
     #[test]

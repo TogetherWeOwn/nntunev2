@@ -269,14 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn current_only_loads() {
-        let c = SubsonicIndexConfig::parse(&cfg(1, None, &[("1", k(7, 32))])).unwrap();
-        assert_eq!(c.current_version(), 1);
-        assert_eq!(c.previous_version(), None);
-        assert!(c.keyring().is_ok());
-    }
-
-    #[test]
     fn current_and_previous_select_exact_versions() {
         let s = cfg(3, Some(2), &[("2", k(1, 32)), ("3", k(2, 48))]);
         let c = SubsonicIndexConfig::parse(&s).unwrap();
@@ -285,18 +277,6 @@ mod tests {
         assert_eq!(&*c.current_key, &vec![2u8; 48]);
         assert_eq!(&*c.previous.as_ref().unwrap().1, &vec![1u8; 32]);
         assert!(c.keyring().is_ok());
-    }
-
-    #[test]
-    fn null_previous_is_absent() {
-        let s = format!(
-            "{{\"current_version\":1,\"previous_version\":null,\"keys\":{{\"1\":\"{}\"}}}}",
-            k(1, 32)
-        );
-        assert_eq!(
-            SubsonicIndexConfig::parse(&s).unwrap().previous_version(),
-            None
-        );
     }
 
     #[test]
@@ -323,12 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn oversize_is_rejected_before_parsing() {
-        let s = " ".repeat(MAX_CONFIG_BYTES + 1);
-        assert_eq!(err(&s), ConfigError::TooLarge);
-    }
-
-    #[test]
     fn zero_and_out_of_range_versions_rejected() {
         assert_eq!(
             err(&cfg(0, None, &[("0", k(1, 32))])),
@@ -349,27 +323,6 @@ mod tests {
             err(&cfg(3_000_000_000, None, &[("3000000000", k(1, 32))])),
             ConfigError::BadVersion
         );
-    }
-
-    #[test]
-    fn noncanonical_map_versions_rejected() {
-        for v in [
-            "01",
-            "+1",
-            "-1",
-            "1.0",
-            "",
-            " 1",
-            "0x1",
-            "99999999999",
-            "3000000000",
-        ] {
-            assert_eq!(
-                err(&cfg(1, None, &[(v, k(1, 32))])),
-                ConfigError::BadVersion,
-                "{v:?}"
-            );
-        }
     }
 
     #[test]

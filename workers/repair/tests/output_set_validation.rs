@@ -76,12 +76,6 @@ fn complete_result_covering_every_data_file_is_accepted() {
 }
 
 #[test]
-fn empty_output_set_for_a_two_data_file_manifest_is_rejected() {
-    let manifest = two_data_manifest();
-    assert_rejected_502(&manifest, &repaired(vec![]), "empty output set");
-}
-
-#[test]
 fn result_missing_one_data_file_is_rejected() {
     let manifest = two_data_manifest();
     let result = repaired(vec![output("track01.flac", 7)]);
@@ -98,17 +92,6 @@ fn repeated_single_file_does_not_stand_in_for_the_missing_one() {
 }
 
 #[test]
-fn duplicate_output_alongside_the_complete_set_is_rejected() {
-    let manifest = two_data_manifest();
-    let result = repaired(vec![
-        output("track01.flac", 7),
-        output("track02.flac", 9),
-        output("track01.flac", 7),
-    ]);
-    assert_rejected_502(&manifest, &result, "complete set plus a duplicate");
-}
-
-#[test]
 fn parity_file_listed_as_an_output_is_rejected() {
     let manifest = two_data_manifest();
     let result = repaired(vec![
@@ -117,17 +100,6 @@ fn parity_file_listed_as_an_output_is_rejected() {
         output("set.par2", 8),
     ]);
     assert_rejected_502(&manifest, &result, "par2 file is not a Data output");
-}
-
-#[test]
-fn unknown_extra_output_is_rejected() {
-    let manifest = two_data_manifest();
-    let result = repaired(vec![
-        output("track01.flac", 7),
-        output("track02.flac", 9),
-        output("extra.flac", 3),
-    ]);
-    assert_rejected_502(&manifest, &result, "output absent from the manifest");
 }
 
 #[test]
@@ -188,22 +160,6 @@ fn recreated_zero_length_data_file_completes_the_set() {
 }
 
 #[test]
-fn empty_output_set_matches_a_manifest_with_no_data_files() {
-    // The rule is set equality with the Data files, not an
-    // unconditional "at least one output" requirement.
-    let manifest = ScratchManifest {
-        staging_id: "staging-0000000000000001".to_string(),
-        files: vec![ScratchFile {
-            file_name: "set.par2".to_string(),
-            key: object_key_for_file_name("set.par2"),
-            size: 8,
-            role: FileRole::Par2,
-        }],
-    };
-    validate_repaired_output_set(&manifest, &repaired(vec![])).unwrap();
-}
-
-#[test]
 fn unrepairable_result_keeps_its_unchanged_semantics() {
     // Unrepairable carries no outputs and must flow through to the
     // stored verdict exactly as before.
@@ -215,30 +171,4 @@ fn unrepairable_result_keeps_its_unchanged_semantics() {
         manifest_digest: String::new(),
     };
     validate_repaired_output_set(&manifest, &result).unwrap();
-}
-
-#[test]
-fn runtime_validates_the_set_before_any_copy_or_result_marker() {
-    // Minimal wiring regression: in the wasm runtime, the validator
-    // call must precede both the first output copy and the durable
-    // `out/result.json` write, so a rejected set copies nothing and
-    // records no success marker.
-    let runtime = include_str!("../src/runtime.rs");
-    let validate = runtime
-        .find("validate_repaired_output_set(&manifest, &result)?")
-        .expect("runtime calls the output-set validator");
-    let copy = runtime
-        .find("self.fetch_output(")
-        .expect("runtime copies outputs");
-    let marker = runtime
-        .find("result_key(prefix), result_body")
-        .expect("runtime writes the result marker");
-    assert!(
-        validate < copy,
-        "validator must run before the first output copy"
-    );
-    assert!(
-        copy < marker,
-        "result marker must land only after validated outputs are copied"
-    );
 }

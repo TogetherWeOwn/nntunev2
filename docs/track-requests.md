@@ -1,9 +1,11 @@
 # Missing-track requests
 
-The [Sonari queue](request-fulfilment-staging.md) is available only to the configured
-admin owner. The paid-plan policies below describe the dormant legacy contract.
+The [fulfilment queue](request-fulfilment-staging.md) serves the configured admin owner.
+With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
+under the policies below, and the queue admits their requests by fair share
+([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
 
-Members on an entitled paid plan, and admins, can request a MusicBrainz
+Members on an entitled paid plan, and the configured admin owner, can request a MusicBrainz
 recording or release that has no audio yet. Admins work a deduplicated
 queue. This is post-launch work: it is dormant until an operator switches
 it on.
@@ -79,10 +81,10 @@ sweep. Member rows carry no `revision`.
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding` |
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound |
+| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
 
 Request outcomes:
 

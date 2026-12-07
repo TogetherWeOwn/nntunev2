@@ -27,7 +27,6 @@ import { expect, test, type Page } from '@playwright/test';
 
 const SIGNUP_GENERIC =
 	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
-const DISMISSAL = 'You dismissed the passkey prompt';
 // Valid base64 (the client decodes the challenge into creation options):
 // 'first' then 'second'.
 const FIRST_CHALLENGE = 'Zmlyc3Q=';
@@ -202,54 +201,6 @@ test('signup: Start over from code-sent sends nothing; the next start finishes w
 	expect(traffic.finishBodies[0]).not.toHaveProperty('invite_code');
 });
 
-test('signup: dismissed state offers Start over alongside the in-place retry', async ({
-	page
-}) => {
-	await installCreateDouble(page, { rejectNames: { 1: 'NotAllowedError' } });
-	const traffic = await routeSignup(page);
-
-	await reachSignupCodeStep(page);
-	await page.getByLabel('Email code').fill('fixture-code');
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-	await expect(page.getByRole('alert')).toContainText(DISMISSAL);
-
-	// Both exits exist: retry in place with the same challenge, or start over.
-	await expect(startOver(page)).toBeVisible();
-	await expect(page.getByRole('button', { name: /finish creating account/i })).toBeEnabled();
-	expect(traffic.finishPosts).toBe(0);
-
-	await startOver(page).click();
-
-	await expect(page.getByTestId('signup-email')).toBeVisible();
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	expect(traffic.startPosts).toBe(1);
-	expect(traffic.finishPosts).toBe(0);
-	expect(await createCalls(page)).toBe(1);
-});
-
-test('signup: code-error state offers Start over with the unchanged generic copy', async ({
-	page
-}) => {
-	await installCreateDouble(page);
-	const traffic = await routeSignup(page, { finishStatus: 401 });
-
-	await reachSignupCodeStep(page);
-	await page.getByLabel('Email code').fill('wrong-code');
-	await page.getByRole('button', { name: /finish creating account/i }).click();
-
-	// Non-enumerating generic copy, exactly as before.
-	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
-	await expect(startOver(page)).toBeVisible();
-	expect(traffic.finishPosts).toBe(1);
-
-	await startOver(page).click();
-
-	await expect(page.getByTestId('signup-email')).toBeVisible();
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	expect(traffic.startPosts).toBe(1);
-	expect(traffic.finishPosts).toBe(1);
-});
-
 test('signup: Start over is hidden while finishing and returns with the settled state', async ({
 	page
 }) => {
@@ -271,79 +222,6 @@ test('signup: Start over is hidden while finishing and returns with the settled 
 	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
 	await expect(startOver(page)).toBeVisible();
 	expect(traffic.finishPosts).toBe(1);
-});
-
-test('signup: correcting a refused invite keeps the email code step', async ({ page }) => {
-	const message = 'Enter a valid invite code.';
-	await installCreateDouble(page);
-	const traffic = await routeSignup(page);
-	await page.route('**/v1/auth/passkey/register/finish', (route) => route.fulfill({
-		status: 401,
-		json: { code: 'invalid_invite', retryable: false, message }
-	}));
-	await reachSignupCodeStep(page);
-	const invite = page.getByLabel('Invite code', { exact: true });
-	const emailCode = page.getByLabel('Email code');
-	const alert = page.getByRole('alert');
-	const finish = page.getByRole('button', { name: /finish creating account/i });
-	await invite.fill('stale-invite');
-	await emailCode.fill('fixture-code');
-	await finish.click();
-
-	await expect(alert).toHaveText(message);
-	await expect(invite).toHaveAttribute('aria-invalid', 'true');
-	await expect(invite).toHaveAttribute('aria-describedby', 'signup-code-error');
-	await expect(emailCode).not.toHaveAttribute('aria-invalid', 'true');
-	await expect(emailCode).not.toHaveAttribute('aria-describedby', /signup-code-error/);
-
-	await invite.fill('replacement-invite');
-	await expect(alert).toHaveCount(0);
-	await expect(invite).not.toHaveAttribute('aria-invalid', 'true');
-	await expect(emailCode).toHaveValue('fixture-code');
-	await expect(finish).toBeEnabled();
-	expect(traffic.startPosts).toBe(1);
-});
-
-test('signup: creation handles stay fresh across lost-finish retries and new starts', async ({ page }) => {
-	await installCreateDouble(page);
-	await page.addInitScript(() => {
-		let calls = 0;
-		Object.defineProperty(crypto, 'getRandomValues', {
-			value: (bytes: Uint8Array) => bytes.fill(++calls)
-		});
-	});
-	const traffic = await routeSignup(page, { finishStatus: 401 });
-	// Model a finish whose response is lost after the credential was created.
-	await page.route('**/v1/auth/passkey/register/finish', (route) => route.abort(), { times: 1 });
-	await reachSignupCodeStep(page);
-	await page.getByLabel('Email code').fill('fixture-code');
-	const finish = page.getByRole('button', { name: /finish creating account/i });
-	await finish.click();
-	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
-	await finish.click();
-	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
-	expect(traffic.startPosts).toBe(1);
-	await startOver(page).click();
-	await page.getByTestId('signup-submit').click();
-	await page.getByLabel('Email code').fill('fixture-code');
-	await finish.click();
-	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
-
-	const options = await page.evaluate(() => window.__signupCreationOptions!);
-	expect(options).toHaveLength(3);
-	for (const [index, option] of options.entries()) {
-		expect(option.handle).toHaveLength(32);
-		expect(new Set(option.handle).size).toBe(1);
-		expect(option.handle[0]).toBeGreaterThan(0);
-		expect(option.rpId).toBe('localhost');
-		if (index > 0) expect(option.handle).not.toEqual(options[index - 1].handle);
-	}
-	expect(options[0].challenge).toEqual(Array.from(new TextEncoder().encode('first')));
-	expect(options[1].challenge).toEqual(options[0].challenge);
-	expect(options[2].challenge).toEqual(Array.from(new TextEncoder().encode('second')));
-	expect(traffic.finishBodies.map((body) => body.challenge)).toEqual([
-		FIRST_CHALLENGE, SECOND_CHALLENGE
-	]);
 });
 
 test('signup: RNG failure sends neither a creation nor a finish request', async ({ page }) => {

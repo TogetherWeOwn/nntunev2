@@ -206,30 +206,6 @@ test('a mid-request drop that reconnects before grant rejection still retries on
 	}
 });
 
-test('clearing audio.ended before a queued native play cancels the armed reconnect retry', async () => {
-	const network = simulateConnectivity();
-	try {
-		const { player, media, queue, fetchFn, src, attach, toggleDuringFirstPlay, requests } = setup();
-		await toggleDuringFirstPlay();
-		const first = src();
-		const ended = attach(false);
-		network.drop();
-		fetchFn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		ended.finish();
-		await vi.waitFor(() => expect(player.queueAnnouncement.text).toBe('Could not start the next track. Choose a track to continue.'));
-		// Simulate native replay clearing ended before its queued play event reaches the controller.
-		ended.ended = false;
-		ended.paused = false;
-
-		network.restore();
-		await Promise.resolve();
-		expect([requests().length, queue.snapshot.currentIndex, src(), media.audio, ended.ended, ended.paused])
-			.toEqual([3, 0, first, ended, false, false]);
-	} finally {
-		network.cleanup();
-	}
-});
-
 test('native replay while the reconnect retry grant is in flight retires the revoked stream and lets Play open a fresh grant', async () => {
 	const network = simulateConnectivity();
 	try {

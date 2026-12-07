@@ -15,6 +15,8 @@ const span = 'bytes 65600-65616/65617';
 const shiftedSpan = 'bytes 65599-65615/65617';
 const pagePath = path.replace('/media/', '/media-digests/') + '/00000000000040008000000000000006/00000000';
 const pageQuery = 'versionId=page%2B%2F%25%3F%3D%26';
+// Settlement uses the verified publication reference, not the URL track id.
+const REFERENCE = '00000000-0000-4000-8000-000000000009';
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const mac = (key, value) => createHmac('sha256', key).update(value).digest();
 
@@ -355,7 +357,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   assert.deepEqual(bytes, plaintext.subarray(65_536));
   assert.deepEqual(fetches, ['media', 'page']);
   assert.deepEqual(custody, ['resolve', 'lease', 'lease'].map(x => `/internal/v1/private-playback/${x}`));
-  assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537 }]);
+  assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537 }]);
 
   const status = async (overrides, suffix, token) => (await request(overrides, suffix, token)).response.status;
   const { response: missing, bytes: missingBody } = await request({}, '/health');
@@ -474,7 +476,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(cacheReads, []);
     assert.deepEqual(fetches.slice(firstFetch), ['media', 'page', 'media', 'page']);
     assert.deepEqual(reports.slice(firstReport), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -527,7 +529,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(control.bytes, plaintext.subarray(65_536));
     assert.deepEqual(fetches.slice(fetchStart), ['media', 'page', 'media', 'page']);
     assert.deepEqual(reports.slice(reportStart), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -561,7 +563,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(retry.bytes, plaintext.subarray(65_536));
     assert.deepEqual(fetches.slice(fetchStart), ['media', 'media', 'page']);
     assert.deepEqual(reports.slice(reportStart), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_536, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -577,7 +579,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(bytes, Buffer.from('XYZ'));
     assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
     assert.deepEqual(reports.slice(firstReport), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_534, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_534, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -656,13 +658,13 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       alarm = null;
       assert.equal((await pool.alarm()).status, 200);
     };
-    const otherKey = `member/other-track/${otherPlay}`;
-    const playKey = `member/track/${play}`;
+    const otherKey = `member/${REFERENCE}/${otherPlay}`;
+    const playKey = `member/${REFERENCE}/${play}`;
     await runAlarm();
     assert.equal(batches.length, 1);
     assert.deepEqual(batches[0].map(({ started_at, ...window }) => window), [
-      { user_id: 'member', track_id: 'other-track', play_id: otherPlay, union_bytes: 2, file_bytes: 65_537 },
-      { user_id: 'member', track_id: 'track', play_id: play, union_bytes: 3, file_bytes: 65_537 },
+      { user_id: 'member', track_id: REFERENCE, play_id: otherPlay, union_bytes: 2, file_bytes: 65_537 },
+      { user_id: 'member', track_id: REFERENCE, play_id: play, union_bytes: 3, file_bytes: 65_537 },
     ]);
     assert.deepEqual([...ledger], [[otherKey, 2]]);
     assert.ok(alarm > Date.now(), 'the write error rearmed the flush');
@@ -700,7 +702,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(retry.bytes, Buffer.from('YZ'));
     assert.deepEqual(fetches.slice(firstFetch), ['media', 'media', 'page']);
     assert.deepEqual(reports.slice(firstReport), [{
-      user_id: 'member', play_id: play, track_id: 'track', start: 65_535, end: 65_537, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 65_535, end: 65_537, file_bytes: 65_537,
     }]);
   });
 
@@ -791,7 +793,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       await settled;
       assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
       assert.deepEqual(reports.slice(firstReport), [{
-        user_id: 'member', play_id: play, track_id: 'track',
+        user_id: 'member', play_id: play, track_id: REFERENCE,
         start: 65_534, end: short ? 65_536 : 65_537, file_bytes: 65_537,
       }]);
     });
@@ -849,7 +851,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       assert.deepEqual(bytes, Buffer.from(expected));
       assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
       assert.deepEqual(reports.slice(firstReport), [{
-        user_id: 'member', play_id: play, track_id: 'track', start, end, file_bytes: plaintext.length,
+        user_id: 'member', play_id: play, track_id: REFERENCE, start, end, file_bytes: plaintext.length,
       }]);
 
       assert.notEqual(alarm, null);
@@ -934,14 +936,14 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.equal(copiedRejection, true);
     assert.deepEqual(events(), [started, completed, started, aborted]);
     assert.deepEqual(reports.at(-1), {
-      user_id: 'member', play_id: play, track_id: 'track', start: 0, end: 65_536, file_bytes: 65_537,
+      user_id: 'member', play_id: play, track_id: REFERENCE, start: 0, end: 65_536, file_bytes: 65_537,
     });
   });
 
   await t.test('a short pinned range aborts and a retry delivers only the missing bytes', { timeout: 5_000 }, async () => {
     const firstFetch = fetches.length;
     const firstReport = reports.length;
-    const identity = { user_id: 'member', play_id: play, track_id: 'track', file_bytes: plaintext.length };
+    const identity = { user_id: 'member', play_id: play, track_id: REFERENCE, file_bytes: plaintext.length };
     const prefix = { ...identity, start: 65_534, end: 65_536 };
     const tail = { ...identity, start: 65_536, end: 65_537 };
     const providerClose = new Promise(resolve => { truncateTail = resolve; });

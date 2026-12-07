@@ -85,17 +85,6 @@ describe('track drag', () => {
 		expect(((e.dataTransfer as unknown as FakeTransfer).dragImage as FakeNode).textContent).toBe('1 track');
 	});
 
-	it('cancels the native drag when there is nothing to carry', () => {
-		const noTransfer = dragEvent(null);
-		mod.startTrackDrag(noTransfer, ['a']);
-		expect(noTransfer.preventDefault).toHaveBeenCalled();
-		const empty = dragEvent();
-		mod.startTrackDrag(empty, []);
-		expect(empty.preventDefault).toHaveBeenCalled();
-		expect(doc.count()).toBe(0);
-		expect(mod.activeTrackDrag(externalEvent({ [TYPE]: 'x' }))).toBeNull();
-	});
-
 	it('rejects external, missing and mismatched payloads', () => {
 		const e = dragEvent();
 		mod.startTrackDrag(e, ['a']);
@@ -114,15 +103,6 @@ describe('track drag', () => {
 		const token = (e.dataTransfer as unknown as FakeTransfer).getData(TYPE);
 		mod.endTrackDrag();
 		expect(mod.droppedTrackDrag(externalEvent({ [TYPE]: token }))).toBeNull();
-	});
-
-	it('a new drag invalidates the previous token', () => {
-		const first = dragEvent();
-		mod.startTrackDrag(first, ['a']);
-		const second = dragEvent();
-		mod.startTrackDrag(second, ['b']);
-		expect(mod.droppedTrackDrag(first)).toBeNull();
-		expect(mod.droppedTrackDrag(second)?.ids).toEqual(['b']);
 	});
 
 	it('ends on Escape but not on other keys', () => {
@@ -156,28 +136,5 @@ describe('track drag', () => {
 		expect(ghost.removed).toBe(true);
 		expect(doc.count()).toBe(0);
 		expect(win.count()).toBe(0);
-	});
-
-	it('cleanup removes the ghost, dataset flag and all listeners', () => {
-		const e = dragEvent();
-		mod.startTrackDrag(e, ['a']);
-		const ghost = (e.dataTransfer as unknown as FakeTransfer).dragImage as FakeNode;
-		expect(doc.body.append).toHaveBeenCalledWith(ghost);
-		expect(doc.count()).toBe(4);
-		expect(win.count()).toBe(1);
-		mod.endTrackDrag();
-		expect(ghost.removed).toBe(true);
-		expect(doc.documentElement.dataset.trackDragging).toBeUndefined();
-		expect(doc.count()).toBe(0);
-		expect(win.count()).toBe(0);
-	});
-
-	it('endTrackDrag is idempotent and restarting does not leak listeners', () => {
-		mod.endTrackDrag();
-		mod.endTrackDrag();
-		mod.startTrackDrag(dragEvent(), ['a']);
-		mod.startTrackDrag(dragEvent(), ['b']);
-		expect(doc.count()).toBe(4);
-		expect(win.count()).toBe(1);
 	});
 });

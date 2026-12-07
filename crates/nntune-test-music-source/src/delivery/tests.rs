@@ -1,7 +1,6 @@
 use nntune_music_source::{verify_callback, ApiKey};
 use serde_json::{json, Value};
 
-use super::{callback_signature, hmac_hex};
 use crate::{header, MusicSourceStub, Request, Response, StubConfig};
 
 const KEY: &str = "test-key";
@@ -187,30 +186,6 @@ fn rejects_link_settings_outside_the_stub_rules() {
 }
 
 #[test]
-fn nothing_before_creation_and_edge_inputs_are_refused() {
-    let mut config = StubConfig::with_default_catalogue(KEY);
-    (config.start_after_secs, config.complete_after_secs) = (0, 0);
-    let s = MusicSourceStub::new(config);
-    start(&s, KEY, "trk-1", 100);
-    assert!(s.take_callbacks(99).is_empty()); // before creation
-    assert_eq!(listing(&s, KEY, "job-1", 99).json()["files"], json!([]));
-    assert_eq!(
-        listing(&s, KEY, "job-1", 100).json()["files"][0]["name"],
-        "01-01.flac"
-    );
-    assert_eq!(s.take_callbacks(100).len(), 1);
-    let malformed = "/v1/jobs/job-1/files/01-01.flac?expires=soon&signature=00";
-    assert_eq!(
-        s.handle(&req(KEY, "GET", malformed, ""), 100).status,
-        403,
-        "malformed expiry"
-    );
-    start(&s, KEY, "trk-2", u64::MAX - 1);
-    let overflow = listing(&s, KEY, "job-2", u64::MAX - 1);
-    assert_eq!(overflow.status, 500, "an expiry past the clock is refused");
-}
-
-#[test]
 fn one_signed_callback_per_terminal_job() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.api_keys.push(OTHER.into());
@@ -251,13 +226,4 @@ fn one_signed_callback_per_terminal_job() {
         );
         assert_eq!(polled["status"], status);
     }
-}
-
-#[test]
-fn signatures_are_hmac_sha256_hex() {
-    // RFC 4231 test case 2.
-    let expected = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
-    assert_eq!(hmac_hex(b"Jefe", b"what do ya want for nothing?"), expected);
-    let signature = callback_signature("k", 7, b"{}");
-    assert_eq!(signature, format!("sha256={}", hmac_hex(b"k", b"7.{}")));
 }

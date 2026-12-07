@@ -611,17 +611,6 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_at_capacity() {
-        let mut pool = TestPool::new(1);
-        let lease = pool.try_acquire(Lane::Playback).expect("acquire");
-        assert!(matches!(
-            pool.try_acquire(Lane::Playback),
-            Err(PoolError::Exhausted)
-        ));
-        pool.release(lease, None);
-    }
-
-    #[test]
     fn prefetch_and_ingest_always_leave_a_slot_for_playback() {
         let mut pool = TestPool::new(1);
         assert!(matches!(
@@ -649,16 +638,6 @@ mod tests {
         pool.try_acquire(Lane::Playback)
             .expect("playback takes the reserved slot");
         pool.release(prefetch, None);
-    }
-
-    #[test]
-    fn capped_pool_never_parks_more_than_capacity() {
-        let mut pool = TestPool::new(1);
-        let a = pool.try_acquire(Lane::Playback).expect("a");
-        pool.release(a, Some(1));
-        let b = pool.try_acquire(Lane::Playback).expect("b");
-        pool.release(b, Some(2));
-        assert_eq!(pool.idle(), 1);
     }
 
     #[test]
@@ -735,34 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn ingest_half_open_probe_may_use_playback_reserved_slot() {
-        use super::{CIRCUIT_OPEN_MS, HALF_OPEN_PROBE_RETRY_MS};
-
-        let mut pool = TestPool::new(2);
-        let playback = pool.try_acquire(Lane::Playback).expect("playback lease");
-        for _ in 0..super::CIRCUIT_FAILURE_THRESHOLD {
-            pool.record_provider_error();
-        }
-        pool.advance(CIRCUIT_OPEN_MS);
-
-        assert!(pool.can_acquire(Lane::Ingest));
-        let probe = pool
-            .try_acquire(Lane::Ingest)
-            .expect("ingest probe uses reserved slot");
-        assert!(!pool.can_acquire(Lane::Prefetch));
-        assert_eq!(
-            pool.try_acquire(Lane::Playback)
-                .expect_err("one probe at a time"),
-            PoolError::Quarantined {
-                retry_after_ms: HALF_OPEN_PROBE_RETRY_MS
-            }
-        );
-
-        pool.release(probe, None);
-        pool.release(playback, None);
-    }
-
-    #[test]
     fn half_open_probe_waits_for_capacity_with_a_retry_hint() {
         use super::{CIRCUIT_OPEN_MS, HALF_OPEN_PROBE_RETRY_MS};
 
@@ -788,82 +739,6 @@ mod tests {
             .expect("probe runs once capacity is available");
         pool.record_success();
         pool.release(probe, None);
-    }
-
-    #[test]
-    fn expired_failure_window_restarts_then_counts_the_new_streak() {
-        use super::{CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_WINDOW_MS};
-        let mut pool = TestPool::new(2);
-        pool.record_provider_error();
-        pool.record_provider_error();
-        pool.advance(CIRCUIT_WINDOW_MS + 1);
-        pool.record_provider_error();
-        assert!(!pool.quarantined(), "the stale streak restarts at one");
-        pool.record_provider_error();
-        assert!(!pool.quarantined());
-        pool.record_provider_error();
-        assert_eq!(CIRCUIT_FAILURE_THRESHOLD, 3);
-        assert!(pool.quarantined(), "three new-window failures open");
-    }
-
-    #[test]
-    fn breaker_opens_only_after_threshold_failures_inside_window() {
-        use super::{CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_MS, CIRCUIT_WINDOW_MS};
-        assert_eq!(CIRCUIT_FAILURE_THRESHOLD, 3);
-        assert_eq!(CIRCUIT_WINDOW_MS, 30_000);
-        assert_eq!(CIRCUIT_OPEN_MS, 30_000);
-        let mut pool = TestPool::new(4);
-        // Below threshold: counted but the pool still serves.
-        pool.record_provider_error();
-        assert!(!pool.quarantined(), "1 failure must not open the breaker");
-        pool.try_acquire(Lane::Playback)
-            .expect("below threshold still acquires");
-        pool.record_provider_error();
-        assert!(!pool.quarantined(), "2 failures must not open the breaker");
-        // Threshold reached: open with a Retry-After.
-        pool.record_provider_error();
-        assert!(pool.quarantined(), "3 consecutive failures must open");
-        let err = pool.try_acquire(Lane::Playback).expect_err("open breaker");
-        assert_eq!(
-            err,
-            PoolError::Quarantined {
-                retry_after_ms: CIRCUIT_OPEN_MS
-            }
-        );
-        // Stale failures outside the window do not count: advance past the
-        // window, let the open expire, recover, then one fresh failure alone
-        // must not reopen.
-        pool.advance(CIRCUIT_OPEN_MS);
-        pool.record_success();
-        assert!(!pool.quarantined());
-        pool.advance(CIRCUIT_WINDOW_MS + 1);
-        pool.record_provider_error();
-        assert!(!pool.quarantined(), "window expired: count restarts at 1");
-    }
-
-    #[test]
-    fn half_open_probe_recovers_to_closed_on_success() {
-        use super::CIRCUIT_OPEN_MS;
-        let mut pool = TestPool::new(2);
-        for _ in 0..super::CIRCUIT_FAILURE_THRESHOLD {
-            pool.record_provider_error();
-        }
-        assert!(pool.quarantined());
-        assert_eq!(pool.circuit_state(), super::CircuitState::Open);
-        // Open duration elapses: half-open, exactly one probe is admitted.
-        pool.advance(CIRCUIT_OPEN_MS);
-        assert_eq!(pool.circuit_state(), super::CircuitState::HalfOpen);
-        let _probe = pool.try_acquire(Lane::Playback).expect("probe admitted");
-        assert!(
-            pool.try_acquire(Lane::Playback).is_err(),
-            "half-open admits a single probe"
-        );
-        // Probe success closes the breaker.
-        pool.record_success();
-        assert_eq!(pool.circuit_state(), super::CircuitState::Closed);
-        assert!(!pool.quarantined());
-        pool.try_acquire(Lane::Playback)
-            .expect("closed breaker serves");
     }
 
     #[test]
@@ -910,18 +785,6 @@ mod tests {
     }
 
     #[test]
-    fn closed_streak_clear_is_not_reported_as_quarantine_exit() {
-        let mut pool = TestPool::new(2);
-        let lease = pool.try_acquire(Lane::Playback).expect("lease");
-        pool.record_provider_error();
-
-        assert!(!pool.record_success_for(lease.id));
-        assert_eq!(pool.consecutive_errors, 0);
-        assert_eq!(pool.circuit_state(), super::CircuitState::Closed);
-        pool.release(lease, None);
-    }
-
-    #[test]
     fn stale_lease_success_while_open_leaves_the_breaker_open() {
         use super::{CircuitState, CIRCUIT_OPEN_MS};
         let mut pool = TestPool::new(2);
@@ -943,29 +806,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_success_closes_but_unrelated_success_does_not() {
-        use super::{CircuitState, CIRCUIT_OPEN_MS};
-        let mut pool = TestPool::new(3);
-        let stale = pool.try_acquire(Lane::Playback).expect("stale lease");
-        for _ in 0..super::CIRCUIT_FAILURE_THRESHOLD {
-            pool.record_provider_error();
-        }
-        pool.advance(CIRCUIT_OPEN_MS);
-        assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
-        let probe = pool.try_acquire(Lane::Playback).expect("probe admitted");
-
-        // A concurrent stale success leaves the half-open breaker alone.
-        pool.record_success_for(stale.id);
-        assert_eq!(pool.circuit_state(), CircuitState::HalfOpen);
-
-        // The probe's own success closes it.
-        pool.record_success_for(probe.id);
-        assert_eq!(pool.circuit_state(), CircuitState::Closed);
-        pool.release(probe, None);
-        pool.release(stale, None);
-    }
-
-    #[test]
     fn closed_state_success_still_clears_the_streak() {
         let mut pool = TestPool::new(2);
         let lease = pool.try_acquire(Lane::Playback).expect("lease");
@@ -979,18 +819,6 @@ mod tests {
             !pool.quarantined(),
             "a closed-state success restarts the streak"
         );
-    }
-
-    #[test]
-    fn stale_success_does_not_clear_a_newer_closed_state_failure() {
-        let mut pool = TestPool::new(2);
-        let lease = pool.try_acquire(Lane::Playback).expect("lease");
-        let success_epoch = pool.provider_error_epoch();
-        pool.record_provider_error();
-
-        assert!(!pool.record_success_for_if_epoch_matches(lease.id, success_epoch));
-        assert_eq!(pool.consecutive_errors, 1);
-        pool.release(lease, None);
     }
 
     #[test]

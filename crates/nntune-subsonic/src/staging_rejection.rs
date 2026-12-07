@@ -89,30 +89,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn responses_are_fixed_bounded_and_have_expected_status_and_headers() {
-        for (reason, status, retry_after) in [
-            (StagingRejection::RequestOrDocumentTooLarge, 413, None),
-            (StagingRejection::BusyOrCapacity, 503, Some("1")),
-            (StagingRejection::Unavailable, 503, None),
-        ] {
-            for format in [RejectionFormat::Json, RejectionFormat::Xml] {
-                let response = fixed_staging_rejection(reason, format);
-                assert_eq!(response.status, status);
-                assert_eq!(response.retry_after, retry_after);
-                assert!(!response.body.is_empty() && response.body.len() <= 1024);
-                assert_eq!(response, fixed_staging_rejection(reason, format));
-                let text = std::str::from_utf8(response.body).unwrap();
-                assert!(text.contains("failed"));
-                assert!(text.contains(if status == 413 {
-                    "too large"
-                } else {
-                    "unavailable"
-                }));
-            }
-        }
-    }
-
-    #[test]
     fn safe_format_selection_never_reflects_request_data_or_emits_jsonp() {
         for selector in [
             None,

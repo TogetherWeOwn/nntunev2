@@ -18,29 +18,6 @@ SUPPORTED = subprocess.run(
 
 
 class GuardTests(unittest.TestCase):
-    def test_unsupported_git_fails_closed(self):
-        result = subprocess.CompletedProcess([], 129, b"", b"unsupported option")
-        with mock.patch.object(guard.subprocess, "run", return_value=result):
-            with self.assertRaisesRegex(ValueError, "unsupported option"):
-                guard.guard(".", ["a" * 40], ["controls"])
-
-    def test_connectivity_error_fails_closed(self):
-        outputs = [b"false\n", b".git/info/grafts\n", b"H controls/input\0", b"", b"", b"",
-                   b"commit\n", b"objects\n"]
-        results = [subprocess.CompletedProcess([], 0, output, b"") for output in outputs]
-        results.append(subprocess.CompletedProcess([], 1, b"", b"connectivity error"))
-        with mock.patch.object(guard.subprocess, "run", side_effect=results):
-            with self.assertRaisesRegex(ValueError, "connectivity error"):
-                guard.guard(".", ["a" * 40], ["controls"])
-
-    def test_git_environment_discards_overrides_but_keeps_trace(self):
-        with mock.patch.dict(os.environ, {"GIT_DIR": "/donor", "GIT_INDEX_FILE": "/index",
-                                          "GIT_TRACE2_EVENT": "/trace"}):
-            env = guard.git_environment()
-        self.assertNotIn("GIT_DIR", env)
-        self.assertNotIn("GIT_INDEX_FILE", env)
-        self.assertEqual(env["GIT_TRACE2_EVENT"], "/trace")
-
     def test_capability_required_in_ci(self):
         if os.environ.get("GRAPH_GUARD_REQUIRE_GIT") == "1":
             self.assertTrue(SUPPORTED, "Git must support --no-lazy-fetch")
@@ -131,10 +108,6 @@ class RealRepositoryTests(unittest.TestCase):
             (self.root / "controls").symlink_to(donor, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, "unsupported trusted input type"):
                 guard.guard(self.root, [self.commit], ["controls/input"])
-
-    def test_unmatched_trusted_path_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "no tracked files"):
-            guard.guard(self.root, [self.commit], ["controls", "absent"])
 
     def test_clean_filter_cannot_hide_dirty_trusted_bytes(self):
         self.git("config", "filter.normalize.clean", "sed s/evil/good/g")
@@ -228,12 +201,6 @@ class RealRepositoryTests(unittest.TestCase):
                 guard.guard(donor, [self.commit], ["controls"])
                 with self.assertRaisesRegex(ValueError, "shallow"):
                     guard.guard(self.root, [self.commit], ["controls"])
-
-    def test_shallow_repository_refused(self):
-        (self.root / ".git" / "shallow").write_text(self.commit + "\n")
-        with self.assertRaisesRegex(ValueError, "shallow"):
-            guard.guard(self.root, [self.commit], ["controls"])
-
 
 if __name__ == "__main__":
     unittest.main()

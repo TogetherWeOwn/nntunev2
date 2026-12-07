@@ -1,177 +1,415 @@
-name: release
-
-# Release on production promote, with calendar versions (vYYYY.MDD.P).
-# deploy-production calls this after a successful production deploy with the
-# exact deployed SHA. ci/release-request.cjs proves the promotion from its
-# receipt, then the shared releaser (TogetherWeOwn/.github actions/calver,
-# policy production-promotion) allocates the version from tag history, tags
-# that commit and publishes a GitHub Release, Latest, whose notes group the
-# Conventional Commit subjects since the previous stable tag by
-# release-please-config.json changelog-sections. No release commit or PR.
-# A re-promote of a tagged commit or a rollback skips green without a tag.
-# Manual dispatch dry-runs a release or repairs a missing one for a deployed
-# SHA; it needs the same promotion evidence.
+name: Release
 
 on:
-  workflow_call:
-    inputs:
-      sha:
-        description: Deployed commit to tag
-        type: string
-        required: true
-      promotion_run_id:
-        description: Untrusted producing workflow run selector; verified against GitHub
-        type: string
-        required: false
-      promotion_run_attempt:
-        description: Untrusted producing attempt selector; verified against GitHub
-        type: string
-        required: false
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-nightly.*"
+      - "!v*-preview.*"
+  schedule:
+    # Avoid minute zero, when GitHub scheduled jobs are busiest.
+    - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
-      sha:
-        description: Full 40-hex commit on main that is live in production
-        type: string
-        required: true
-      promotion_run_id:
-        description: Producing production workflow run ID (optional selector, not proof)
-        type: string
+      channel:
+        description: "Release channel"
         required: false
-      promotion_run_attempt:
-        description: Producing attempt number (required with run ID, not proof)
-        type: string
+        default: preview
+        type: choice
+        options:
+          - preview
+          - stable
+          - nightly
+      version:
+        description: "Stable version override, written like the existing tags (1.2.3 or 2026.1204.0). Defaults to the version the latest nightly previewed."
         required: false
-      dry_run:
-        description: Run every check and print the version without publishing
-        type: boolean
-        default: false
-      repair:
-        description: Create the missing GitHub Release for a tag this run attempt already published
-        type: boolean
-        default: false
+        type: string
 
-# Least privilege: no workflow-wide token; the job grants only its own.
-permissions: {}
+# Serialize nightlies (scheduled and manual) so overlapping runs cannot build
+# the same commit twice or publish out of order. Stable tag releases get their
+# own group so a nightly never blocks them. Running publishers are never
+# canceled, and queue: max keeps every pending run instead of the default
+# newest-wins single slot, so a queued stable tag can never be silently
+# dropped. Automatic nightlies recheck the release gap after leaving the queue.
+# The tag prefix keeps products of one repository from queueing behind each other.
+concurrency:
+  group: release-${{ (github.event_name == 'schedule' || inputs.channel == 'nightly' || inputs.channel == 'preview') && 'nightly' || 'stable' }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+  id-token: none
 
 jobs:
-  tag:
-    name: tag-release
-    permissions:
-      actions: read # Read only this repository's promotion evidence.
-      contents: write # Create the tag and its GitHub Release.
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # One release at a time; a queued promote waits instead of racing the tag.
-    concurrency:
-      group: release
-      cancel-in-progress: false
+  # Picks the commit every later job builds. Nightlies and tag pushes build the
+  # triggering commit. Manual stable releases build the commit of the latest
+  # published nightly, so stable only ever ships a build that nightly users
+  # have already run. Scheduled runs also decide here whether a nightly is due.
+  # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
+  # job needs this one, so a skip here skips the whole run.
+  resolve_commit:
+    name: Resolve release commit
+    if: github.repository == 'TogetherWeOwn/nntunev2' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      nightly_version: ${{ steps.resolve.outputs.nightly_version }}
+      has_changes: ${{ steps.resolve.outputs.has_changes }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: main
-          # Full history: the receipt check proves the run's head and the
-          # deployed SHA are on main.
+          sparse-checkout: .github/scripts
+
+      - id: resolve
+        name: Resolve release commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+        with:
+          # Every call here is a read; retry GitHub's transient 5xx and dropped connections.
+          retries: 3
+          script: |
+            const {
+              assertCommitOnDefaultBranch,
+              assertReleaseSource,
+              shouldReleaseNightly,
+              resolveLatestNightlyCommit,
+            } = require('./.github/scripts/check-nightly-release.cjs');
+
+            const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
+            const releaseChannel = context.eventName === 'schedule'
+              ? 'nightly'
+              : context.eventName === 'workflow_dispatch'
+                ? dispatchChannel
+                : 'stable';
+
+            await assertReleaseSource({ github, context, releaseChannel });
+
+            if (context.eventName === 'schedule') {
+              core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
+              core.setOutput('ref', context.sha);
+            } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
+              const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
+              await assertCommitOnDefaultBranch({ github, context, sha });
+              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
+              core.setOutput('ref', sha);
+              core.setOutput('nightly_version', version);
+            } else {
+              core.setOutput('ref', context.sha);
+            }
+
+  preflight:
+    name: Preflight
+    needs: [resolve_commit]
+    if: |
+      needs.resolve_commit.result == 'success' &&
+      (github.event_name != 'schedule' || needs.resolve_commit.outputs.has_changes == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_channel: ${{ steps.release_meta.outputs.release_channel }}
+      version: ${{ steps.release_meta.outputs.version }}
+      package_version: ${{ steps.release_meta.outputs.package_version }}
+      tag: ${{ steps.release_meta.outputs.tag }}
+      release_name: ${{ steps.release_meta.outputs.name }}
+      short_sha: ${{ steps.release_meta.outputs.short_sha }}
+      previous_tag: ${{ steps.previous_tag.outputs.previous_tag }}
+      dist_tag: ${{ steps.release_meta.outputs.dist_tag }}
+      is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
+      make_latest: ${{ steps.release_meta.outputs.make_latest }}
+      ref: ${{ needs.resolve_commit.outputs.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve_commit.outputs.ref }}
           fetch-depth: 0
-          persist-credentials: false
-      - name: Prove the production promotion
-        id: request
-        run: node ci/release-request.cjs
+
+      - id: release_meta
+        name: Resolve release version
+        shell: bash
         env:
-          RELEASE_SHA: ${{ inputs.sha }}
-          PROMOTION_RUN_ID: ${{ inputs.promotion_run_id }}
-          PROMOTION_RUN_ATTEMPT: ${{ inputs.promotion_run_attempt }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
+          DISPATCH_VERSION: ${{ github.event.inputs.version }}
+          NIGHTLY_VERSION: ${{ needs.resolve_commit.outputs.nightly_version }}
+          NIGHTLY_DATE: ${{ github.run_started_at }}
+          NIGHTLY_SHA: ${{ needs.resolve_commit.outputs.ref }}
+          NIGHTLY_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          # shellcheck disable=SC2129
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || ( "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "nightly" ) ]]; then
+            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+
+            node .github/scripts/resolve-release.cjs version \
+              --channel nightly \
+              --date "$nightly_date" \
+              --run-number "$NIGHTLY_RUN_NUMBER" \
+              --sha "$NIGHTLY_SHA" \
+              --github-output
+
+            echo "release_channel=nightly" >> "$GITHUB_OUTPUT"
+            echo "dist_tag=nightly" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DISPATCH_CHANNEL:-preview}" == "preview" ]]; then
+            # Manual-only test train: exercises the release flow up to a draft
+            # release for a commit end users must never receive. Never scheduled.
+            # Same versioning as nightly under its own prerelease identifier.
+            # A preview release stays a draft (see "Publish prerelease") and
+            # nothing is published or deployed for it, so no install can be offered one.
+            nightly_date="$(date -u -d "$NIGHTLY_DATE" +%Y%m%d)"
+
+            node .github/scripts/resolve-release.cjs version \
+              --channel preview \
+              --date "$nightly_date" \
+              --run-number "$NIGHTLY_RUN_NUMBER" \
+              --sha "$NIGHTLY_SHA" \
+              --github-output
+
+            echo "release_channel=preview" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              raw="${DISPATCH_VERSION:-$NIGHTLY_VERSION}"
+              if [[ -z "$raw" ]]; then
+                echo "workflow_dispatch stable releases need a version input or a published nightly." >&2
+                exit 1
+              fi
+              # semver ships the version as given. calver keeps its day and takes that day's
+              # next free counter, so a second stable release on one day bumps N.
+              node .github/scripts/resolve-release.cjs stable --version "$raw" --github-output
+            else
+              # A pushed tag (a hotfix or a manual release) is the version, exactly as tagged.
+              node .github/scripts/resolve-release.cjs stable \
+                --version "${GITHUB_REF_NAME#""}" --from-tag --github-output
+            fi
+
+            echo "release_channel=stable" >> "$GITHUB_OUTPUT"
+            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: previous_tag
+        name: Resolve previous release tag
+        run: |
+          node .github/scripts/resolve-release.cjs previous \
+            --channel "${{ steps.release_meta.outputs.release_channel }}" \
+            --current-tag "${{ steps.release_meta.outputs.tag }}" \
+            --github-output
+
+  quality:
+    name: Release quality checks
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  # Keep tests on their own runner, running the same commands as CI (test in
+  # ci.yml). Keep the two in sync.
+  test:
+    name: Release tests
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test
+        run: |
+          cargo test --locked --all-features
+
+
+  # Product: NNTune deploys staging from deploy.yml on every push to main, and production
+  # from the protected, manually dispatched deploy-production.yml. These two jobs keep
+  # the blueprint's order (no tag before the deploy it describes) by checking those
+  # deploys instead of running them.
+  #
+  # A nightly tags a commit only after deploy.yml's push run for it succeeded on staging.
+  deploy_staging:
+    name: Deploy to staging
+    needs: [preflight, quality, test]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'nightly' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
+    steps:
+      - name: Require a successful staging deploy of the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=push&head_sha=$RELEASE_SHA&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.run_started_at) | last | .conclusion // "none"')"
+          if [[ "$conclusion" != success ]]; then
+            echo "deploy.yml has no successful completed push run for $RELEASE_SHA (latest: $conclusion); not tagging." >&2
+            exit 1
+          fi
+          echo "Staging deploy for $RELEASE_SHA succeeded."
+
+  # A stable release tags the commit production already serves. Promote it first with
+  # deploy-production.yml (mode promote), then dispatch this workflow with channel
+  # stable, or push a vYYYY.MMDD.N tag on the promoted commit.
+  deploy_production:
+    name: Deploy to production
+    needs: [preflight, quality, test]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
+    steps:
+      - name: Require production to serve the release commit
+        run: |
+          set -euo pipefail
+          served="$(curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "https://nntune.com/api/build" | jq -r .sha)"
+          if [[ "$served" != "$RELEASE_SHA" ]]; then
+            echo "Production serves $served, not $RELEASE_SHA. Promote it with deploy-production.yml first." >&2
+            exit 1
+          fi
+          echo "Production serves $RELEASE_SHA."
+
+  # Tags and publishes the release record last, after the deploy it describes.
+  # A service has no assets; the release is the tag and its notes.
+  release:
+    name: Publish GitHub Release
+    needs: [preflight, quality, test, deploy_staging, deploy_production]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && (needs.deploy_staging.result == 'success' || needs.deploy_staging.result == 'skipped') && (needs.deploy_production.result == 'success' || needs.deploy_production.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          # Release notes need history back to the previous tag, not file contents.
+          fetch-depth: 0
+          filter: blob:none
+
+      # A preview release gets a warning instead of generated notes. Generated
+      # notes would list every commit since the previous preview, which is
+      # unmerged branch history no one should read as a changelog, and would
+      # make the release look like any other build to someone browsing the
+      # releases page.
+      - name: Write preview release notes
+        if: needs.preflight.outputs.release_channel == 'preview'
+        shell: bash
+        run: |
+          cat > release-notes.md <<'EOF'
+          > [!WARNING]
+          > **This is a preview build. Do not install it unless you know exactly why you are here.**
+          >
+          > Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are not supported. If you want NNTune v2, use the [latest release](https://github.com/TogetherWeOwn/nntunev2/releases/latest) or a nightly instead.
+
+          Built from `${{ needs.preflight.outputs.ref }}`.
+          EOF
+
+      - name: Publish release
+        if: needs.preflight.outputs.previous_tag != ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: ${{ needs.preflight.outputs.release_name }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: ${{ needs.preflight.outputs.release_channel == 'preview' && 'release-notes.md' || '' }}
+          previous_tag: ${{ needs.preflight.outputs.previous_tag }}
+          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
+          draft: ${{ needs.preflight.outputs.is_prerelease }}
+          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          token: ${{ github.token }}
+
+      - name: Publish first release
+        if: needs.preflight.outputs.previous_tag == ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: ${{ needs.preflight.outputs.release_name }}
+          generate_release_notes: ${{ needs.preflight.outputs.release_channel != 'preview' }}
+          body_path: ${{ needs.preflight.outputs.release_channel == 'preview' && 'release-notes.md' || '' }}
+          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
+          draft: ${{ needs.preflight.outputs.is_prerelease }}
+          make_latest: ${{ needs.preflight.outputs.make_latest }}
+          token: ${{ github.token }}
+
+      # The action keeps a stable release a draft until its assets finish uploading, but publishes a
+      # prerelease first. Consumers react as soon as they see a release, so a prerelease also goes
+      # public only once every asset is attached. Previews stay drafts, because a draft has no git tag.
+      - name: Publish prerelease
+        if: needs.preflight.outputs.is_prerelease == 'true' && needs.preflight.outputs.release_channel != 'preview'
+        env:
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-      # Plan and publish run in this one serialized job, pinned to the same
-      # reviewed TogetherWeOwn/.github commit. Plan is read-only.
-      - name: Plan the CalVer release
-        id: plan
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: gh release edit "$RELEASE_TAG" --draft=false
+
+
+
+  announce_discord:
+    name: Announce release on Discord
+    if: |
+      always() && !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.release_channel != 'preview' &&
+      needs.release.result == 'success' &&
+      true
+    needs: [preflight, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # A no-op until the DISCORD_RELEASE_WEBHOOK_URL secret exists. Announcing
+      # never fails a release that is already public.
+      - name: Announce release on Discord
         continue-on-error: true
-        uses: TogetherWeOwn/.github/actions/calver@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
-        with:
-          request: ${{ steps.request.outputs.request }}
-          runs-on-json: '"ubuntu-latest"'
-      # One in-job retry after a short wait: the releaser's GitHub client makes
-      # each API call once, so a single transient fetch failure would
-      # otherwise strand a deployed commit untagged. A failed-jobs rerun
-      # cannot recover it (the promotion proof binds the original attempt),
-      # but retrying inside this attempt changes no trust decision: plan is
-      # read-only, and publish re-verifies its frozen plan before any write.
-      # The publish retry runs in repair mode for its own plan (unless this is
-      # a dry run, which never wrote), so a first attempt that created the tag
-      # but died before its Release completes that Release instead of
-      # refusing on the partial state it left behind.
-      - name: Wait before retrying the plan
-        if: ${{ !cancelled() && steps.plan.outcome == 'failure' }}
-        run: sleep 20
-      - name: Plan the CalVer release (retry)
-        id: plan-retry
-        if: ${{ !cancelled() && steps.plan.outcome == 'failure' }}
-        uses: TogetherWeOwn/.github/actions/calver@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
-        with:
-          request: ${{ steps.request.outputs.request }}
-          runs-on-json: '"ubuntu-latest"'
-      - name: Select the planned release
-        id: planned
-        if: ${{ !cancelled() && (steps.plan.outcome == 'success' || steps.plan-retry.outcome == 'success') }}
-        run: |
-          node -e '
-            const retry = process.env.PLAN_RETRY_OUTCOME === "success";
-            const plan = retry ? process.env.PLAN_RETRY : process.env.PLAN;
-            const skipped = retry ? process.env.SKIPPED_RETRY : process.env.SKIPPED;
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `plan=${plan}\nskipped=${skipped}\n`);
-          '
         env:
-          PLAN: ${{ steps.plan.outputs.plan }}
-          PLAN_RETRY: ${{ steps.plan-retry.outputs.plan }}
-          PLAN_RETRY_OUTCOME: ${{ steps.plan-retry.outcome }}
-          SKIPPED: ${{ steps.plan.outputs.skipped }}
-          SKIPPED_RETRY: ${{ steps.plan-retry.outputs.skipped }}
-      - name: Refuse when no CalVer plan succeeded
-        if: ${{ !cancelled() && steps.request.outcome == 'success' && steps.plan.outcome != 'success' && steps.plan-retry.outcome != 'success' }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          RELEASE_NAME: ${{ needs.preflight.outputs.release_name }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ needs.preflight.outputs.tag }}
         run: |
-          echo "::error::CalVer plan failed on both attempts; not publishing"
-          exit 1
-      - name: Build the publish request
-        id: publish-request
-        if: ${{ !cancelled() && steps.planned.outcome == 'success' && steps.planned.outputs.skipped != 'true' }}
-        run: |
-          node -e '
-            const request = { phase: "publish", plan: JSON.parse(process.env.PLAN),
-              dryRun: process.env.DRY_RUN === "true", repair: process.env.REPAIR === "true" };
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `request=${JSON.stringify(request)}\n`);
-          '
-        env:
-          PLAN: ${{ steps.planned.outputs.plan }}
-          DRY_RUN: ${{ inputs.dry_run == true }}
-          REPAIR: ${{ inputs.repair == true }}
-      - name: Tag the deployed commit and publish its release
-        id: publish
-        continue-on-error: true
-        if: ${{ !cancelled() && steps.publish-request.outcome == 'success' }}
-        uses: TogetherWeOwn/.github/actions/calver@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
-        with:
-          request: ${{ steps.publish-request.outputs.request }}
-          runs-on-json: '"ubuntu-latest"'
-      - name: Build the publish retry request
-        id: publish-retry-request
-        if: ${{ !cancelled() && steps.publish.outcome == 'failure' }}
-        run: |
-          sleep 20
-          node -e '
-            const dryRun = process.env.DRY_RUN === "true";
-            const request = { phase: "publish", plan: JSON.parse(process.env.PLAN),
-              dryRun, repair: process.env.REPAIR === "true" || !dryRun };
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, `request=${JSON.stringify(request)}\n`);
-          '
-        env:
-          PLAN: ${{ steps.planned.outputs.plan }}
-          DRY_RUN: ${{ inputs.dry_run == true }}
-          REPAIR: ${{ inputs.repair == true }}
-      - name: Tag the deployed commit and publish its release (retry)
-        id: publish-retry
-        if: ${{ !cancelled() && steps.publish.outcome == 'failure' && steps.publish-retry-request.outcome == 'success' }}
-        uses: TogetherWeOwn/.github/actions/calver@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
-        with:
-          request: ${{ steps.publish-retry-request.outputs.request }}
-          runs-on-json: '"ubuntu-latest"'
+          if [[ -z "${DISCORD_WEBHOOK_URL:-}" ]]; then
+            echo "No Discord webhook configured; skipping."
+            exit 0
+          fi
+          payload="$(jq -n --arg content "$RELEASE_NAME is out: $RELEASE_URL" '{content: $content}')"
+          curl --fail --silent --show-error --header 'Content-Type: application/json' --data "$payload" "$DISCORD_WEBHOOK_URL"

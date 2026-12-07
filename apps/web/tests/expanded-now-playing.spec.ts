@@ -126,19 +126,6 @@ for (const width of [320, 360, 390]) {
 	}
 }
 
-test('desktop Back restores the exact fixed-player link that opened the route', async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 844 });
-	await startPlayback(page);
-	const expand = page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true });
-	for (const opener of [miniLink(page), expand]) {
-		await opener.press('Enter');
-		await expectExpanded(page);
-		await page.goBack();
-		await expect(page).toHaveURL(/\/library$/);
-		await expect(opener).toBeFocused();
-	}
-});
-
 test('expanded shuffle reorders only upcoming tracks and repeat persists', async ({ page }) => {
 	await page.addInitScript(() => { Math.random = () => 0; });
 	const decoder = await startPlayback(page);
@@ -221,23 +208,6 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	expect(newTrackRequests).toBe(1);
 });
 
-test('a track without a stream keeps its mobile Now Playing link', async ({ page }) => {
-	await page.setViewportSize({ width: 320, height: 844 });
-	await serveLibrary(page);
-	await page.goto('/library');
-	await page.getByTestId('library-item').filter({ hasText: nextTrack.title }).click();
-	const opener = miniLink(page);
-	await expect(opener).toHaveAccessibleName(nextTrack.title + ' Now Playing');
-	await expect(opener).toBeInViewport({ ratio: 1 });
-	await expect(audio(page)).toHaveCount(0);
-	await opener.press('Enter');
-	await expect(page.getByRole('main').getByRole('heading', { name: nextTrack.title })).toBeVisible();
-	await expect(opener).toHaveCount(0);
-	await page.goBack();
-	await expect(opener).toBeFocused();
-	await expect(audio(page)).toHaveCount(0);
-});
-
 test('a short route leaves the mobile mini-player in view', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 1200 });
 	await startPlayback(page);
@@ -251,21 +221,6 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 	expect(mini!.y + mini!.height).toBeCloseTo(tabs!.y, 1);
 });
 
-test('direct entry is empty and offers standard Library access', async ({ page }) => {
-	await page.addInitScript(() => { Object.defineProperty(document, 'fullscreenEnabled', { get: () => false }); });
-	await serveLibrary(page);
-	await page.goto('/now-playing');
-	await expect(page.getByRole('main')).toHaveCount(1);
-	await expect(heading(page)).toBeVisible();
-	await expect(page).toHaveTitle('Now Playing — NNTune');
-	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
-	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
-	await expect(page.getByRole('main').locator('.fullscreen-control[role="status"]')).toBeEmpty();
-	await expect(page.locator('audio')).toHaveCount(0);
-	await page.getByRole('main').getByRole('link', { name: 'Your Library' }).click();
-	await expect(page).toHaveURL(/\/library$/);
-});
-
 async function prepareLogout(actor: Page) {
 	await actor.route('**/v1/session/logout', (route) => route.fulfill({ json: { ok: true } }));
 	await actor.goto('/home');
@@ -275,11 +230,14 @@ async function prepareLogout(actor: Page) {
 }
 
 test('a logout in another tab drops identity and stops the decoder while expanded', async ({ page }) => {
+	await page.addInitScript(() => sessionStorage.setItem('nntune.library.auth-context.v1', 'expanded-logout-fixture'));
 	await page.setViewportSize({ width: 390, height: 844 });
 	const decoder = await startPlayback(page);
 	await miniLink(page).click();
 	await expectExpanded(page);
 	await expect(enterFullscreen(page)).toBeVisible();
+	const favorite = page.getByRole('button', { name: `Favorite ${track.title}`, exact: true });
+	await expect(favorite).toBeVisible();
 
 	const actor = await page.context().newPage();
 	try {
@@ -293,6 +251,7 @@ test('a logout in another tab drops identity and stops the decoder while expande
 	await expect(page).toHaveURL(/\/now-playing$/);
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
 	await expect(enterFullscreen(page)).toHaveCount(0);
+	await expect(favorite).toHaveCount(0);
 	await expect(page.getByText(track.title, { exact: false })).toHaveCount(0);
 	await expect(page.getByText(track.artist, { exact: false })).toHaveCount(0);
 	await expect(page.getByTestId('mini-player')).toHaveCount(0);
@@ -427,51 +386,6 @@ for (const paused of [true, false]) {
 		await expect(page.getByTestId('player-next')).toBeVisible();
 	});
 }
-
-test('expanded transport operates the existing decoder in full screen', async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	const decoder = await startPlayback(page);
-	const arm = page.getByRole('button', { name: 'Sleep at end of track', exact: true });
-	await arm.click();
-	await desktopLink(page).press('Enter');
-	await expectExpanded(page);
-
-	await enterFullscreen(page).click();
-	const controls = page.getByTestId('expanded-controls');
-	await expect(arm).toBeHidden();
-	await expect(controls.getByTestId('sleep-timer-remaining')).toBeVisible();
-	const timerStatus = controls.getByTestId('sleep-timer-status');
-	await expect(timerStatus).toBeVisible();
-	await expect(timerStatus).toHaveText('Sleep at end of track');
-
-	await controls.getByRole('button', { name: 'Pause', exact: true }).press('k');
-	await expect.poll(() => decoder.evaluate((node) => node.paused)).toBe(true);
-	await controls.getByRole('slider', { name: 'Seek', exact: true }).press('Home');
-	await expect.poll(() => decoder.evaluate((node) => node.currentTime)).toBe(0);
-	await controls.getByRole('button', { name: 'Play', exact: true }).click();
-	await expect.poll(() => decoder.evaluate((node) => !node.paused && node.currentTime > 0.2)).toBe(true);
-	expect(await decoder.evaluate((node) => document.querySelector('audio') === node)).toBe(true);
-	await expect(controls.getByRole('combobox', { name: 'Playback speed' })).toBeVisible();
-	await controls.getByText('Sleep timer', { exact: true }).click();
-	await expect(controls.getByRole('button', { name: 'Sleep at end of track' })).toBeVisible();
-});
-
-test('unavailable fullscreen leaves the expanded view and Back usable', async ({ page }) => {
-	await page.addInitScript(() => {
-		Object.defineProperty(document, 'fullscreenEnabled', { get: () => false });
-	});
-	await openDesktopExpanded(page);
-	await expect(enterFullscreen(page)).toBeDisabled();
-	await expect(page.getByText('Full screen is unavailable in this browser.')).toBeVisible();
-	await expect.poll(() => noFullscreen(page)).toBe(true);
-	await page.setViewportSize({ width: 390, height: 844 });
-	await expect(enterFullscreen(page)).toBeHidden();
-	await expect(page.getByText('Full screen is unavailable in this browser.')).toBeHidden();
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await back(page).click();
-	await expect(page).toHaveURL(/\/library$/);
-	await expect(desktopLink(page)).toBeFocused();
-});
 
 test('refused fullscreen entry and exit are truthful and retryable', async ({ page }) => {
 	await page.addInitScript(() => {

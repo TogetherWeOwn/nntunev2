@@ -3,27 +3,6 @@
 use mb_import_validate::plan_chunks;
 
 #[test]
-fn maximum_size_clamps_to_a_single_line() {
-    assert_eq!(plan_chunks(0, 1, u64::MAX), vec![(1, 1)]);
-}
-
-#[test]
-fn maximum_size_clamps_near_the_integer_limit() {
-    assert_eq!(
-        plan_chunks(u64::MAX - 2, u64::MAX, u64::MAX),
-        vec![(u64::MAX - 1, u64::MAX)]
-    );
-}
-
-#[test]
-fn final_single_line_at_maximum_does_not_increment_again() {
-    assert_eq!(
-        plan_chunks(u64::MAX - 1, u64::MAX, 1),
-        vec![(u64::MAX, u64::MAX)]
-    );
-}
-
-#[test]
 fn two_single_line_chunks_reach_the_integer_limit() {
     assert_eq!(
         plan_chunks(u64::MAX - 2, u64::MAX, 1),

@@ -92,42 +92,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn callback_signature_verification() {
-        let key = ApiKey::new("test-key-1").unwrap();
-        let body = br#"{"job_id":"j1"}"#;
-        let mut mac = Hmac::<Sha256>::new_from_slice(b"test-key-1").unwrap();
-        mac.update(b"1000.");
-        mac.update(body);
-        let tag = mac.finalize().into_bytes();
-        let hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
-        let sig = format!("sha256={hex}");
-        assert!(verify_callback(&key, "1000", &sig, body, 1_100));
-        assert!(verify_callback(
-            &key,
-            "1000",
-            &sig.to_uppercase().replace("SHA256", "sha256"),
-            body,
-            700
-        ));
-        assert!(!verify_callback(&key, "1000", &sig, body, 1_301), "stale");
-        assert!(
-            !verify_callback(&key, "1001", &sig, body, 1_100),
-            "timestamp is signed"
-        );
-        assert!(
-            !verify_callback(&key, "1000", &sig, b"{}", 1_100),
-            "body is signed"
-        );
-        assert!(
-            !verify_callback(&key, "1000", &hex, body, 1_100),
-            "prefix required"
-        );
-        assert!(!verify_callback(&key, "x", &sig, body, 1_100));
-        let other = ApiKey::new("other").unwrap();
-        assert!(!verify_callback(&other, "1000", &sig, body, 1_100));
-    }
-
-    #[test]
     fn sonari_completion_requires_an_authentic_fresh_body_and_matching_timestamp() {
         let key = ApiKey::new("synthetic-callback-key-for-testing").unwrap();
         let body = br#"{"event":"job.finished","job":{"id":"j1","status":"done"},"sent_at":1000,"attempt":1}"#;

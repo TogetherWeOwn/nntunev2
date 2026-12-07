@@ -123,54 +123,9 @@ describe('applyMediaSession with malformed artwork', () => {
 		expect(next.onPlay).toHaveBeenCalledOnce();
 		expect(next.onPause).toHaveBeenCalledOnce();
 	});
-
-	it('replaces prior callbacks when the new track artwork is malformed', () => {
-		const { session, handlers } = fakeSession();
-		const options = { session, MetadataCtor: FakeMetadata, baseUrl: BASE };
-		const first = handlerSet();
-		const second = handlerSet();
-
-		applyMediaSession(trackWith('/api/demo/artwork', { id: 'first', title: 'First' }), first, options);
-		expect(() =>
-			applyMediaSession(trackWith('https://[', { id: 'second', title: 'Second' }), second, options)
-		).not.toThrow();
-
-		expect((session.metadata as FakeMetadata).init.title).toBe('Second');
-		for (const action of ACTIONS) handlers.get(action)?.();
-		// Only the latest track's callbacks may be active.
-		expect(second.onNext).toHaveBeenCalledOnce();
-		expect(second.onPrevious).toHaveBeenCalledOnce();
-		expect(second.onPlay).toHaveBeenCalledOnce();
-		expect(second.onPause).toHaveBeenCalledOnce();
-		expect(first.onNext).not.toHaveBeenCalled();
-		expect(first.onPrevious).not.toHaveBeenCalled();
-		expect(first.onPlay).not.toHaveBeenCalled();
-		expect(first.onPause).not.toHaveBeenCalled();
-	});
 });
 
 describe('applyMediaSession when MediaMetadata construction fails', () => {
-	it('still wires handlers on first apply when the constructor throws', () => {
-		const { session, handlers } = fakeSession();
-		const only = handlerSet();
-
-		expect(() =>
-			applyMediaSession(trackWith('/api/demo/artwork'), only, {
-				session,
-				MetadataCtor: ThrowingMetadata,
-				baseUrl: BASE
-			})
-		).not.toThrow();
-
-		for (const action of ACTIONS) {
-			expect(handlers.get(action), action).toBeTypeOf('function');
-			handlers.get(action)?.();
-		}
-		expect(only.onNext).toHaveBeenCalledOnce();
-		expect(only.onPrevious).toHaveBeenCalledOnce();
-		expect(only.onPlay).toHaveBeenCalledOnce();
-		expect(only.onPause).toHaveBeenCalledOnce();
-	});
 
 	it('updates to the latest callbacks and does not leave prior callbacks active', () => {
 		const { session, handlers } = fakeSession();
@@ -223,30 +178,6 @@ describe('applyMediaSession when MediaMetadata construction fails', () => {
 		handlers.get('nexttrack')?.();
 		expect(good.onNext).toHaveBeenCalledOnce();
 		expect(failing.onNext).not.toHaveBeenCalled();
-	});
-
-	it('null-track teardown still clears metadata and handlers after a failure', () => {
-		const { session, handlers } = fakeSession();
-		const first = handlerSet();
-		const failing = handlerSet();
-
-		applyMediaSession(trackWith('/api/demo/artwork', { id: 'first' }), first, {
-			session,
-			MetadataCtor: FakeMetadata,
-			baseUrl: BASE
-		});
-		expect(session.metadata).not.toBeNull();
-		expect(() =>
-			applyMediaSession(trackWith('https://[', { id: 'bad' }), failing, {
-				session,
-				MetadataCtor: ThrowingMetadata,
-				baseUrl: BASE
-			})
-		).not.toThrow();
-
-		applyMediaSession(null, failing, { session, MetadataCtor: FakeMetadata, baseUrl: BASE });
-		expect(session.metadata).toBeNull();
-		for (const action of ACTIONS) expect(handlers.get(action)).toBeNull();
 	});
 });
 

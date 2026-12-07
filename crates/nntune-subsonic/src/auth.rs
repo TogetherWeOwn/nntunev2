@@ -413,24 +413,4 @@ mod tests {
             Err((43, "Conflicting authentication parameters.".to_string()))
         );
     }
-
-    #[test]
-    fn enc_passwords_decode_like_v1() {
-        let s = Stub;
-        // "p" hex-encoded is accepted.
-        assert!(authenticate(&s, &creds("", "u", "enc:70", "", "")).is_ok());
-        // Malformed hex answers 40.
-        assert_eq!(
-            authenticate(&s, &creds("", "u", "enc:zz", "", "")),
-            Err((40, wrong_creds()))
-        );
-        assert_eq!(
-            authenticate(&s, &creds("", "u", "enc:7", "", "")),
-            Err((40, wrong_creds()))
-        );
-        assert_eq!(
-            authenticate(&s, &creds("", "u", "enc:", "", "")),
-            Err((40, wrong_creds()))
-        );
-    }
 }

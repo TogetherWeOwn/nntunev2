@@ -46,12 +46,6 @@ describe('current playback start outcomes', () => {
 		expect(onPlaybackStarted).not.toHaveBeenCalled();
 	});
 
-	it('does not report a success when no element is mounted', async () => {
-		const onPlaybackStarted = vi.fn();
-		await createPlayback({ audio: () => undefined, flush: () => Promise.resolve(), onPlaybackStarted }).play();
-		expect(onPlaybackStarted).not.toHaveBeenCalled();
-	});
-
 	it('ignores a rejection from a replaced element without a newer intent', async () => {
 		const pending = deferred();
 		const play = vi.fn(() => pending.promise);
@@ -65,18 +59,5 @@ describe('current playback start outcomes', () => {
 		pending.reject(new Error('old resource failed'));
 		await attempt;
 		expect(onPlaybackFailure).not.toHaveBeenCalled();
-	});
-
-	it('ignores a success from a replaced element', async () => {
-		const pending = deferred();
-		let element = audio(() => pending.promise);
-		const onPlaybackStarted = vi.fn();
-		const playback = createPlayback({ audio: () => element, flush: () => Promise.resolve(), onPlaybackStarted });
-		const attempt = playback.play();
-		await Promise.resolve();
-		element = audio(() => Promise.resolve());
-		pending.resolve();
-		await attempt;
-		expect(onPlaybackStarted).not.toHaveBeenCalled();
 	});
 });

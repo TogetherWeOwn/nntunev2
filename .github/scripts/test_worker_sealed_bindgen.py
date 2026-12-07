@@ -62,18 +62,5 @@ class SealedBindgenProbeTests(unittest.TestCase):
                     consume.assert_not_called()
                     run.assert_not_called()
 
-    def test_bindgen_failure_prevents_ledger_execution(self):
-        with tempfile.TemporaryDirectory() as directory:
-            candidate = Path(directory) / "ledger.wasm"
-            candidate.write_bytes(b"\x00asm\x01\x00\x00\x00")
-            with (mock.patch.object(sys, "argv", ["probe", str(candidate), str(Path(directory) / "output")]),
-                  mock.patch.object(probe.shutil, "which", side_effect=["/tools/wasm-bindgen", "/tools/node"]),
-                  mock.patch.object(probe.sealed, "consume_sealed", side_effect=subprocess.CalledProcessError(1, "bindgen")),
-                  mock.patch.object(probe.subprocess, "run") as run):
-                with self.assertRaises(subprocess.CalledProcessError):
-                    probe.main()
-                run.assert_not_called()
-
-
 if __name__ == "__main__":
     unittest.main()

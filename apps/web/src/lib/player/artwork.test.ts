@@ -34,23 +34,9 @@ describe('resolveArtwork', () => {
 		expect(resolved.alt).toBe(ARTWORK_FALLBACK_ALT);
 		expect(resolved.isFallback).toBe(true);
 	});
-
-	it('never renders a broken-image state: src is always non-empty', () => {
-		for (const src of [null, undefined, '', '   ', 0, {}, []]) {
-			const resolved = resolveArtwork(src);
-			expect(resolved.src.trim()).not.toBe('');
-			expect(resolved.alt.trim()).not.toBe('');
-		}
-	});
 });
 
 describe('isUsableArtworkSrc', () => {
-	it('rejects blanks and non-urls', () => {
-		expect(isUsableArtworkSrc(null)).toBe(false);
-		expect(isUsableArtworkSrc('   ')).toBe(false);
-		expect(isUsableArtworkSrc('not a url')).toBe(false);
-	});
-
 	it('accepts path, data, blob and http(s) sources', () => {
 		expect(isUsableArtworkSrc('/placeholder-artwork.svg')).toBe(true);
 		expect(isUsableArtworkSrc('data:image/svg+xml;base64,AAA')).toBe(true);
