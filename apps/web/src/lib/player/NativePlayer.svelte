@@ -240,7 +240,7 @@
 		background: var(--nt-shell-page);
 	}
 	.sticky .nt-player-primary { inline-size: 100%; max-inline-size: 45rem; justify-self: center; }
-	.sticky [data-testid='mini-player'] { display: flex; align-items: center; min-inline-size: 0; }
+	.sticky [data-testid='mini-player'] { display: flex; align-items: center; gap: var(--nt-space-3); min-inline-size: 0; }
 	.sticky .nt-player-track { min-inline-size: 0; }
 	.nt-mini-progress { display: none; }
 	.nt-player-track {

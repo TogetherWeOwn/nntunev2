@@ -692,7 +692,7 @@
 	}
 
 	.nt-topbar-start, .nt-topbar-center { display: flex; align-items: center; gap: var(--nt-space-2); min-inline-size: 0; }
-	.nt-topbar .nt-brand { margin-inline-end: var(--nt-space-2); }
+	.nt-brand { margin-inline-end: var(--nt-space-2); }
 	.nt-topbar .nt-brand-name { position: absolute; clip-path: inset(50%); }
 
 	.nt-round, .nt-topbar-search, .nt-appearance-control {
@@ -943,7 +943,8 @@
 		.nt-topbar-search, .nt-menu-root > button { min-block-size: 2.45rem; }
 		.nt-menu-root > button { inline-size: 2.45rem; }
 		.nt-topbar-search { max-inline-size: none; padding-inline-end: 1rem; }
-		.nt-topbar .nt-brand { gap: 0; margin: 0; }
+		.nt-brand { font-size: 1.05rem; gap: .35rem; margin: 0; }
+		.nt-topbar .nt-brand { gap: 0; }
 		.nt-mark { inline-size: 1.65rem; border-radius: .5rem; }
 		:global(.focus-actions) .nt-appearance-control { min-block-size: 2.45rem; padding-inline: .65rem; }
 		:global(.focus-actions) .nt-appearance-control label { position: absolute; clip-path: inset(50%); }

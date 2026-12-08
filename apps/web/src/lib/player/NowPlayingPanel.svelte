@@ -92,7 +92,7 @@
 {/if}
 
 <style>
-	.now { display: grid; gap: var(--nt-space-3); padding-inline: var(--nt-space-3); line-height: var(--nt-leading-sm); overflow-wrap: anywhere; }
+	.now { display: grid; gap: var(--nt-space-3); line-height: var(--nt-leading-sm); overflow-wrap: anywhere; }
 	header, .identity, .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-2); }
 	h2, h3 { margin: 0; font-size: var(--nt-text-base); }
 	button { border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; }
