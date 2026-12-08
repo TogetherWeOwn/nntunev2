@@ -1,7 +1,7 @@
 //! A service account's live request: one track, strictly matched, fetched at
 //! once and then ingested by the normal pipeline.
 
-use nntune_music_source::{FetchKind, FetchRequest, MusicSource, SourceId};
+use nntune_music_source::{FetchKind, FetchRequest, MusicSource, MusicSourceError, SourceId};
 
 use super::deps::MatchDeps;
 use super::matching::match_target;
@@ -180,6 +180,10 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
                 transition(job, state, now + POLL_SECS, now),
                 LiveStart::Started,
             )
+        }
+        // The source no longer has the track the search listed; retrying cannot help.
+        Err(MusicSourceError::NotFound) => {
+            (fail(job, "source_not_found", now), LiveStart::NotAvailable)
         }
         Err(_) => (fail(job, "source_start_failed", now), LiveStart::SourceDown),
     };
