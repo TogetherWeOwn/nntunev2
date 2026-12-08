@@ -107,19 +107,26 @@ pub struct AlbumPage {
 }
 
 impl AlbumPage {
-    /// Keep the tracks of one representative release: the earliest with a
-    /// playable recording, else the earliest.
+    /// Keep the tracks of one representative release: the one with the most
+    /// playable recordings, earliest on a tie. Editions share some recordings,
+    /// so "earliest with any playable" picked an edition we never published.
     fn resolve(mut self, available: &Playable) -> Self {
+        let mut playable: Vec<(&str, usize)> = Vec::new();
         for t in &mut self.tracks {
             t.available = available.contains_key(&t.mbid);
             t.track_id = available.get(&t.mbid).cloned().flatten();
+            match playable.iter_mut().find(|(r, _)| *r == t.release_mbid) {
+                Some((_, n)) => *n += usize::from(t.available),
+                None => playable.push((&t.release_mbid, usize::from(t.available))),
+            }
         }
-        let pick = self
-            .tracks
+        let pick = playable
             .iter()
-            .find(|t| t.available)
-            .or(self.tracks.first());
-        self.album.release_mbid = pick.map(|t| t.release_mbid.clone());
+            .fold(None, |best: Option<&(&str, usize)>, r| match best {
+                Some(b) if b.1 >= r.1 => best,
+                _ => Some(r),
+            });
+        self.album.release_mbid = pick.map(|(r, _)| (*r).to_owned());
         self.tracks
             .retain(|t| Some(&t.release_mbid) == self.album.release_mbid.as_ref());
         self

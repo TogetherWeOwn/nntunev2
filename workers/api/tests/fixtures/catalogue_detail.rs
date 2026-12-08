@@ -58,8 +58,10 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         },
         tracks: vec![track(500, 1), track(500, 2), track(600, 1), track(600, 2)],
     });
-    h.store.track_shared_audio.borrow_mut().insert(mbid(112));
-    h.store.track_shared_audio.borrow_mut().insert(mbid(1002));
+    // The earliest release (500) shares one playable recording; 600 has two and wins.
+    for playable in [112, 901, 1001, 1002] {
+        h.store.track_shared_audio.borrow_mut().insert(mbid(playable));
+    }
     let get = |h: &Harness, path: &str| {
         let req = Request {
             method: "GET".into(),
