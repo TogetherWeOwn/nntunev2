@@ -130,31 +130,6 @@ async fn current(
     matching_pins(lease, raw)
 }
 
-/// Read slot zero and its pins from one snapshot when Stream has already
-/// verified the grant and knows the exact play. Keep the final lease reread
-/// in `load_for_stream` after the publication and access checks.
-async fn current_stream_receipt(
-    db: &impl PgQuery,
-    user: &str,
-    play: &str,
-) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
-    let row = db
-        .query_typed_opt(
-            "SELECT session_id, track_id, play_id, epoch, expires_at, \
-                    COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, \
-                             expires_at) AS continuation_deadline, browser_receipt::text AS receipt \
-             FROM public.playback_leases WHERE user_id = $1 AND play_id = $2",
-            &[(&user, Type::TEXT), (&play, Type::TEXT)],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let raw = row.try_get("receipt").map_err(|_| StoreError)?;
-    matching_pins(playback_lease_from_row(&row)?, raw)
-}
-
 /// The receipt only when its play, holder, epoch and expiry match the lease.
 fn matching_pins(
     lease: LeaseRow,
@@ -456,34 +431,6 @@ impl PrivatePlayback<'_> {
         }))
     }
 
-    pub(crate) async fn load_browser(
-        &self,
-        db: &impl PgQuery,
-        claims: &SessionClaims,
-        path: &str,
-        scope: BrowserScope<'_>,
-        now: impl Fn() -> SystemTime,
-    ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let Some((lease, pins)) = current(db, &claims.user_id).await? else {
-            return Ok(None);
-        };
-        if path != format!("{}/{}/{}", lease.track_id, lease.session_id, lease.play_id) {
-            return Ok(None);
-        }
-        let receipt = self
-            .receipt_for(
-                db,
-                &PlaybackCaller::Browser(claims.clone()),
-                &claims.user_id,
-                lease,
-                &pins,
-                scope,
-                seconds(now())?,
-            )
-            .await?;
-        Ok(receipt.filter(|receipt| now() < receipt.music.grant_deadline))
-    }
-
     /// Recover the caller only from the committed receipt and bind it to the
     /// exact reconstructed bearer. Subsonic receipts require the mount flag;
     /// service-key receipts and extra lease slots require headless playback.
@@ -497,15 +444,21 @@ impl PrivatePlayback<'_> {
         subsonic_enabled: bool,
         headless_enabled: bool,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let Some((user, _, play)) = stream_grant_user(self.grant_secret, bearer, seconds(now())?)
-        else {
-            return Ok(None);
+        let (user, play, slot_zero) = match self
+            .slot_zero_stream_receipt(db, bearer, scope, &now, headless_enabled)
+            .await?
+        {
+            StreamLoad::Answered(receipt) => return Ok(receipt),
+            StreamLoad::Serial {
+                user,
+                play,
+                slot_zero,
+            } => (user, play, slot_zero),
         };
-        // Slot 0 first, exactly as before; an extra slot only when headless.
-        let (found, extra_slot) = match current_stream_receipt(db, &user, &play).await? {
-            Some(found) => (Some(found), false),
-            _ if headless_enabled => (current_slot(db, &user, &play).await?, true),
-            _ => (None, false),
+        let extra_slot = slot_zero.is_none();
+        let found = match slot_zero {
+            Some(found) => Some(found),
+            None => current_slot(db, &user, &play).await?,
         };
         let Some((lease, pins)) = found else {
             return Ok(None);
@@ -539,6 +492,7 @@ impl PrivatePlayback<'_> {
         }) else {
             return Ok(None);
         };
+        // Reread only after the publication and access checks.
         let lease = if extra_slot {
             current_slot(db, &user, &play)
                 .await?
@@ -1141,8 +1095,9 @@ fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, S
     Some((user.into(), track.into(), play.into()))
 }
 
-#[path = "private_stream_lease.rs"]
-mod stream_lease;
+#[path = "private_receipt_flight.rs"]
+mod receipt_flight;
+use receipt_flight::StreamLoad;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/private_playback_offline_client.rs"]
@@ -1180,8 +1135,14 @@ mod tests {
     async fn stream_receipt_authenticates_before_querying_storage() {
         let db = offline::offline_client().await;
         let key = [42; 32];
+        let policy = PrivateListening {
+            owner_user_id: "owner".into(),
+            invite_ids: vec![1],
+            expires_at: 3_600,
+            library_scope: None,
+        };
         let service = PrivatePlayback {
-            policy: None,
+            policy: Some(&policy),
             grant_secret: &key,
         };
         let scope = BrowserScope {

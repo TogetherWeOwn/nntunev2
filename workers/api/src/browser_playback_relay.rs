@@ -1,6 +1,9 @@
 //! Private media relay. The trusted issuer supplies the committed receipt.
 
-use super::{not_found, preference_authenticate, session_binding, unavailable};
+use super::{
+    internal, not_found, private_listening_required, require_active_account, session_and_listening,
+    session_binding, unavailable,
+};
 use super::{AsyncDns, Ctx, Dialer, Mailer, Request, Response, SingleUseStore, Store};
 use crate::play_grant::{self, IssuedGrant};
 use crate::playback::LeaseRow;
@@ -99,34 +102,55 @@ where
         || fetch_site != Some("same-origin")
         || !range.is_none_or(valid_range)
         || (committed.is_none() && ctx.cfg.private_listening.is_none())
+        || req.authorization.is_some()
     {
         return Err(not_found());
     }
-    let (claims, _) = preference_authenticate(ctx, req, false).await?;
+    let policy = ctx.cfg.private_listening.as_ref();
+    let open_policy = policy.filter(|policy| ctx.now < policy.expires_at);
+    let (claims, admitted) = match open_policy {
+        Some(policy) => {
+            let (claims, admitted) = session_and_listening(ctx, req, policy).await?;
+            (claims, Some(admitted))
+        }
+        None => (ctx.authenticate(req, false).await?.0, None),
+    };
+    // Admission requires an account that is not being deleted, so only a
+    // member it did not admit needs the probe for that refusal.
+    if !matches!(admitted, Some(Ok(true))) {
+        require_active_account(ctx.store, &claims.user_id).await?;
+    }
     let receipt;
-    let (grant, version, policy_end) = match committed {
+    let (grant, version, policy_end, reread) = match committed {
         #[cfg(test)]
-        Some(grant) => (BrowserGrant { ..*grant }, "v3", None),
+        Some(grant) => (BrowserGrant { ..*grant }, "v3", None, None),
         _ => {
             let path = req
                 .path
                 .strip_prefix(MEDIA_PREFIX)
                 .filter(|path| path.len() <= 512 + 128 + 30 + 2)
                 .ok_or_else(not_found)?;
-            let deadline = ctx
-                .private_listening_deadline(&claims.user_id)
-                .await?
-                .ok_or_else(not_found)?;
-            receipt = ctx
+            let deadline = match (policy, admitted) {
+                (None, _) => return Err(not_found()),
+                (Some(policy), Some(admitted)) => {
+                    if !admitted.map_err(|_| internal())? {
+                        return Err(private_listening_required());
+                    }
+                    policy.expires_at
+                }
+                (Some(_), None) => return Err(private_listening_required()),
+            };
+            let (found, lease) = ctx
                 .store
                 .browser_playback_receipt(&claims, path, ctx.cfg)
                 .await
                 .map_err(|_| unavailable())?
                 .ok_or_else(not_found)?;
+            receipt = found;
             if !super::is_private_play_id(&receipt.lease.play_id) {
                 return Err(not_found());
             }
-            (receipt.as_grant(), "v4", Some(deadline))
+            (receipt.as_grant(), "v4", Some(deadline), Some(lease))
         }
     };
     let LeaseRow {
@@ -156,11 +180,14 @@ where
             return Err(not_found());
         }
     }
-    let lease = ctx
-        .store
-        .playback_lease(grant.user_id)
-        .await
-        .map_err(|_| unavailable())?;
+    let lease = match reread {
+        Some(lease) => lease,
+        None => ctx
+            .store
+            .playback_lease(grant.user_id)
+            .await
+            .map_err(|_| unavailable())?,
+    };
     if !lease.is_some_and(|lease| {
         let cutoff = lease
             .continuation_deadline

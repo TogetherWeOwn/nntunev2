@@ -5653,7 +5653,13 @@ impl Store for PgStore {
         claims: &crate::session::SessionClaims,
         path: &str,
         cfg: &Config,
-    ) -> Result<Option<handlers::browser_playback_relay::BrowserReceipt>, StoreError> {
+    ) -> Result<
+        Option<(
+            handlers::browser_playback_relay::BrowserReceipt,
+            Option<crate::playback::LeaseRow>,
+        )>,
+        StoreError,
+    > {
         use private_browser_worker::{service, Settings};
         Self::bounded(
             async {
@@ -5673,7 +5679,7 @@ impl Store for PgStore {
                         private_browser_worker::now,
                     )
                     .await?
-                    .map(|receipt| receipt.relay().clone()))
+                    .map(|(receipt, lease)| (receipt.relay().clone(), lease)))
             },
             TOTAL_TIMEOUT_MS,
         )

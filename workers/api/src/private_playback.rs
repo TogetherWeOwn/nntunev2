@@ -282,6 +282,8 @@ impl PrivatePlayback<'_> {
     }
 
     /// Resolve only the live receipt's exact publication and protected custody.
+    /// Call only right after a fully authorized `load_for_stream`: authority is
+    /// not read again before read protection.
     pub async fn resolve<C: PgConnect>(
         &self,
         db: &mut C,
@@ -315,7 +317,7 @@ impl PrivatePlayback<'_> {
                 version,
             };
             // Caller authorization joins the lease and publication reads in
-            // each current-authority snapshot. Every result is required.
+            // the current-authority snapshot. Every result is required.
             let current = async |tx: &PgTransaction<'_>| {
                 let (found, active) = futures_util::future::join(
                     private_catalogue_read::resolve_in(
@@ -338,32 +340,28 @@ impl PrivatePlayback<'_> {
                 };
                 Ok::<_, StoreError>(active?.then_some(found))
             };
-            let live = |found: &private_catalogue_read::Current| {
-                found.authorizes(expected, &now) && now() < stored.grant_deadline
-            };
-            // Check the grant before each snapshot so an expired or forged
-            // grant never reaches the database.
+            // Check the grant first so an expired or forged grant never
+            // reaches the database. Authority is not read before protecting:
+            // the caller just loaded this receipt, protection only defers
+            // deletion, and nothing is released unless the check after it holds.
             let grant_valid =
                 || private_catalogue_read::grant_valid(expected, self.grant_secret, &now);
             if !grant_valid() {
                 return Ok(None);
             }
-            let tx = db.read_only_snapshot().await.map_err(|_| StoreError)?;
-            let found = current(&tx).await?;
-            tx.commit().await.map_err(|_| StoreError)?;
-            let Some(target) = found
-                .filter(|found| live(found))
-                .map(|found| found.music.target)
-            else {
-                return Ok(None);
-            };
             let until = stored.grant_deadline;
-            let Some(read) =
-                protect_digest_read(db, target, until, async |_| Some(until), &now).await?
+            let Some(read) = protect_digest_read(
+                db,
+                stored.target.clone(),
+                until,
+                async |_| Some(until),
+                &now,
+            )
+            .await?
             else {
                 return Ok(None);
             };
-            // Custody and the final authority check share one snapshot taken
+            // Custody and the authority check share one snapshot taken
             // after the read protection commits.
             if !grant_valid() || !custody_admits(&read, &stored.locator, root, &now)? {
                 return Ok(None);
@@ -376,8 +374,8 @@ impl PrivatePlayback<'_> {
             )
             .await;
             timeout.map_err(|_| StoreError)?;
-            // Custody first, as on main, where a custody miss returned before
-            // the final authority check ran.
+            // Custody first, so a custody miss is reported even when the
+            // authority check would also deny.
             let Some(resolved) = resolved? else {
                 return Ok(None);
             };
@@ -385,7 +383,8 @@ impl PrivatePlayback<'_> {
                 return Ok(None);
             };
             tx.commit().await.map_err(|_| StoreError)?;
-            Ok((live(&found) && now() < resolved.read.pins().usable_until).then_some(resolved))
+            let live = found.authorizes(expected, &now) && now() < stored.grant_deadline;
+            Ok((live && now() < resolved.read.pins().usable_until).then_some(resolved))
         };
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
     }

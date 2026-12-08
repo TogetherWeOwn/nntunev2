@@ -207,16 +207,10 @@ pub(super) async fn exercise(
         ]
     );
     let load = async |writer: &Client, grant: &str, headless| {
-        let receipt = service
+        service
             .load_for_stream(writer, grant, scope, SystemTime::now, true, headless)
             .await
-            .unwrap();
-        let live = service
-            .stream_lease_live(writer, grant, scope, SystemTime::now, true, headless)
-            .await
-            .unwrap();
-        assert_eq!(live, receipt.is_some());
-        receipt
+            .unwrap()
     };
     // The production resolver authorizes against the receipt's own extra
     // slot while slot 0 holds the Subsonic play.
