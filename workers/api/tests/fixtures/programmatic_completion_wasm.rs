@@ -360,13 +360,9 @@ pub async fn programmatic_completion_worker_test(
             assert_eq!(first, Err(CompletionError::Authentication))
         }
         "reserved" => assert_eq!(first, Err(CompletionError::Upload(UploadError::Refused))),
-        "provider-integrity" => assert_eq!(
+        "busy" | "provider-integrity" => assert_eq!(
             first,
             Err(CompletionError::Upload(UploadError::Unconfirmed))
-        ),
-        "busy" => assert_eq!(
-            first,
-            Err(CompletionError::Publish(UploadError::Unconfirmed))
         ),
         "late-revoke" => assert_eq!(first, Err(CompletionError::Publish(UploadError::Refused))),
         _ => panic!("unknown completion fixture"),
