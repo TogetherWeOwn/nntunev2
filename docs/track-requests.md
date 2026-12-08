@@ -136,7 +136,7 @@ stage.
 Eligibility is the cookie rule, with one addition. A service account (a
 `service_accounts` row) may file whatever the owner gate or paid mode. It
 spends one unit per request like a member, against the API Worker var
-`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (default 5000, `-1` unlimited; a value
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (Worker default 5000, `-1` unlimited, which the production deploy sets; a value
 that is not a whole number from -1 to 1000000 reads as the default) in the
 same quota window, with declined requests refunded. Calls stay limited to
 20 creates a minute, and the fulfilment queue's source budget bounds the
