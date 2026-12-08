@@ -312,6 +312,7 @@ async fn step<D: FulfilmentDeps>(
                     chosen: c,
                     files,
                 },
+                last_error: None,
                 ..job.clone()
             };
             let todo: Vec<_> = (0..files.len())

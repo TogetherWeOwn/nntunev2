@@ -224,7 +224,8 @@ fn a_reserved_digest_waits_without_spending_an_attempt() {
     d.ingest.reserved.borrow_mut().push("f2".into());
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
-    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    let files = (1..=5).map(|n| file(&format!("f{n}"), n));
+    complete(&d, "r1", files.collect());
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     let job = d.store.job("r1").unwrap();
     let error = job.last_error.as_deref();
@@ -241,6 +242,13 @@ fn a_reserved_digest_waits_without_spending_an_attempt() {
     let job = d.store.job("r1").unwrap();
     assert!(matches!(job.state, State::Pulling { .. }), "{job:?}");
     d.ingest.reserved.borrow_mut().clear();
+    // A spent window pulls one pair; the job holds a lane again.
+    *d.clock.borrow_mut() = vec![job.due_at as u64 + 240];
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert_eq!(job.last_error, None);
+    assert_eq!(block_on(d.store.jobs_pulling()), Ok(1));
+    *d.clock.borrow_mut() = vec![job.due_at as u64];
     block_on(run_tick(&d, job.due_at)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
 }

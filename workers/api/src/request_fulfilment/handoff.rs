@@ -13,6 +13,9 @@ use super::pull::{check_size, hex, refuse};
 use super::{download_request, held_to, verify_stream, VerifiedFile};
 use super::{FileProgress, HandoffError, IngestHandoff, IngestStatus, PulledFile};
 
+/// Time a reused grant must have left to cover the second download.
+const LINK_REUSE_SECS: u64 = 120;
+
 /// What the sink learns about a file: never the signed link.
 #[derive(Clone, Copy, Debug)]
 pub struct SinkFile<'a> {
@@ -123,7 +126,7 @@ where
         if let Some(serving) = self.sink.adopt_twin(&ticket, meta, &verified).await? {
             return Ok(serving);
         }
-        let second = if file.link.is_usable((self.now_unix)()) {
+        let second = if file.link.is_usable((self.now_unix)() + LINK_REUSE_SECS) {
             file.link.clone()
         } else {
             self.regrant.regrant(file, &self.now_unix).await?
