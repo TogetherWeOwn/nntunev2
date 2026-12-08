@@ -21,6 +21,8 @@ pub struct MemoryMirror {
     pub reject_albums: bool,
     /// The release a fetched album matches instead of the requested one.
     pub album_edition: Option<super::AlbumMatch>,
+    /// Recordings that carry the fetched track's ISRC.
+    pub carriers: Vec<String>,
 }
 
 impl Mirror for MemoryMirror {
@@ -39,6 +41,14 @@ impl Mirror for MemoryMirror {
         let found = with_upc.and_then(|k| self.outcomes.get(&k));
         let found = found.or(self.outcomes.get(id));
         Ok(found.cloned().unwrap_or(fallback))
+    }
+
+    async fn target_carries(
+        &self,
+        target: &Target,
+        _: &nntune_music_source::SourceTrack,
+    ) -> Result<bool, StoreError> {
+        Ok(self.carriers.contains(&target.mbid))
     }
 
     async fn album_files_match(

@@ -1,6 +1,6 @@
 //! Source search and MusicBrainz confirmation for one queued job.
 
-use nntune_music_source::{Isrc, MatchOutcome, MusicSource, SearchQuery, Upc};
+use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
 
 use super::transitions::{fail, source_failure, transition};
 use super::{
@@ -51,7 +51,17 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
                 Some(outcome) => outcome,
                 None => d.mirror().match_track(&track).await?,
             };
-            let chosen = confirmed(&job.target, &candidate, &outcome);
+            let mut chosen = confirmed(&job.target, &candidate, &outcome);
+            if chosen.is_none()
+                && shared_isrc(&outcome)
+                && d.mirror().target_carries(&job.target, &track).await?
+            {
+                chosen = Some(Chosen {
+                    candidate: candidate.clone(),
+                    release_mbid: None,
+                    recording_mbid: Some(job.target.mbid.clone()),
+                });
+            }
             let albumless = chosen.is_some();
             if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {
                 return Ok(transition(job, state, now, now));
@@ -79,6 +89,11 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
         candidates,
     };
     Ok(transition(job, review, now, now))
+}
+
+/// Several recordings share the track's ISRC and nothing else is wrong.
+fn shared_isrc(outcome: &MatchOutcome) -> bool {
+    matches!(outcome, MatchOutcome::NeedsReview { reasons } if reasons.as_slice() == [ReviewReason::IsrcAmbiguous])
 }
 
 /// A recording target accepts either match kind; a release only a release.
