@@ -30,39 +30,39 @@ DECLARE
     owners         bigint;
     owner_id       text;
     owner_role     text;
+    owner_ids      text[];
+    play_keys      text[];
     already_marked bigint;
     inserted       bigint;
 BEGIN
-    CREATE TEMP TABLE probe_plays ON COMMIT DROP AS
-    SELECT l.user_id, l.idempotency_key AS play_key
-    FROM public.stream_play_ledger AS l
-    JOIN (VALUES
-        (timestamptz '2026-12-08 07:52:30+00', timestamptz '2026-12-08 07:53:20+00'),
-        (timestamptz '2026-12-08 08:38:25+00', timestamptz '2026-12-08 08:39:17+00'),
-        (timestamptz '2026-12-08 08:53:31+00', timestamptz '2026-12-08 08:54:15+00'),
-        (timestamptz '2026-12-08 09:16:31+00', timestamptz '2026-12-08 09:17:11+00'),
-        (timestamptz '2026-12-08 09:23:37+00', timestamptz '2026-12-08 09:24:14+00'),
-        (timestamptz '2026-12-08 09:32:57+00', timestamptz '2026-12-08 09:33:01+00'),
-        (timestamptz '2026-12-08 10:13:44+00', timestamptz '2026-12-08 10:14:22+00'),
-        (timestamptz '2026-12-08 10:20:09+00', timestamptz '2026-12-08 10:20:46+00'),
-        (timestamptz '2026-12-08 10:27:54+00', timestamptz '2026-12-08 10:27:57+00'),
-        (timestamptz '2026-12-08 10:30:56+00', timestamptz '2026-12-08 10:31:36+00'),
-        (timestamptz '2026-12-08 15:50:03+00', timestamptz '2026-12-08 15:50:37+00'),
-        (timestamptz '2026-12-08 15:54:56+00', timestamptz '2026-12-08 15:55:48+00')
-    ) AS w (starts_at, ends_at)
-      ON l.recorded_at BETWEEN extract(epoch FROM w.starts_at)::bigint
-                           AND extract(epoch FROM w.ends_at)::bigint
-    WHERE l.idempotency_key LIKE 'play:%:%:private\_browser\_%'
-      AND l.stream_seconds <= 1;
-
-    SELECT count(*), count(DISTINCT user_id), min(user_id)
-      INTO matched, owners, owner_id
-      FROM pg_temp.probe_plays;
+    SELECT count(*), count(DISTINCT m.user_id), min(m.user_id),
+           array_agg(m.user_id), array_agg(m.play_key)
+      INTO matched, owners, owner_id, owner_ids, play_keys
+      FROM (
+        SELECT l.user_id, l.idempotency_key AS play_key
+        FROM public.stream_play_ledger AS l
+        JOIN (VALUES
+            (timestamptz '2026-12-08 07:52:30+00', timestamptz '2026-12-08 07:53:20+00'),
+            (timestamptz '2026-12-08 08:38:25+00', timestamptz '2026-12-08 08:39:17+00'),
+            (timestamptz '2026-12-08 08:53:31+00', timestamptz '2026-12-08 08:54:15+00'),
+            (timestamptz '2026-12-08 09:16:31+00', timestamptz '2026-12-08 09:17:11+00'),
+            (timestamptz '2026-12-08 09:23:37+00', timestamptz '2026-12-08 09:24:14+00'),
+            (timestamptz '2026-12-08 09:32:57+00', timestamptz '2026-12-08 09:33:01+00'),
+            (timestamptz '2026-12-08 10:13:44+00', timestamptz '2026-12-08 10:14:22+00'),
+            (timestamptz '2026-12-08 10:20:09+00', timestamptz '2026-12-08 10:20:46+00'),
+            (timestamptz '2026-12-08 10:27:54+00', timestamptz '2026-12-08 10:27:57+00'),
+            (timestamptz '2026-12-08 10:30:56+00', timestamptz '2026-12-08 10:31:36+00'),
+            (timestamptz '2026-12-08 15:50:03+00', timestamptz '2026-12-08 15:50:37+00'),
+            (timestamptz '2026-12-08 15:54:56+00', timestamptz '2026-12-08 15:55:48+00')
+        ) AS w (starts_at, ends_at)
+          ON l.recorded_at BETWEEN extract(epoch FROM w.starts_at)::bigint
+                               AND extract(epoch FROM w.ends_at)::bigint
+        WHERE l.idempotency_key LIKE 'play:%:%:private\_browser\_%'
+          AND l.stream_seconds <= 1
+      ) AS m;
     SELECT count(*) INTO already_marked
-      FROM pg_temp.probe_plays AS p
-      WHERE EXISTS (
-          SELECT 1 FROM public.private_plays AS m
-          WHERE m.user_id = p.user_id AND m.play_key = p.play_key);
+      FROM public.private_plays AS p
+      WHERE p.play_key = ANY (play_keys);
     RAISE NOTICE '0082 probe plays: matched=% users=% already_marked=%',
         matched, owners, already_marked;
 
@@ -86,8 +86,8 @@ BEGIN
     END IF;
 
     INSERT INTO public.private_plays (user_id, play_key, marked_at)
-    SELECT user_id, play_key, extract(epoch FROM now())::bigint
-    FROM pg_temp.probe_plays
+    SELECT t.user_id, t.play_key, extract(epoch FROM now())::bigint
+    FROM unnest(owner_ids, play_keys) AS t (user_id, play_key)
     ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS inserted = ROW_COUNT;
     RAISE NOTICE '0082 probe plays: marked %', inserted;
