@@ -11,7 +11,9 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import { activeLyricIndex, isLyricsTrackId, parseTrackLyrics, type Lyrics } from './lyrics.js';
 
-	let { trackId, lyrics, positionMs }: { trackId: string; lyrics: TrackLyrics | null; positionMs: number } = $props();
+	let { trackId, lyrics, positionMs, startOpen = false }: {
+		trackId: string; lyrics: TrackLyrics | null; positionMs: number; startOpen?: boolean;
+	} = $props();
 	let disclosure: HTMLDetailsElement | undefined = $state();
 	let open = $state(false);
 	let remote = $state.raw<Lyrics | null>(null);
@@ -92,7 +94,7 @@
 </script>
 
 {#if supported || hasLines}
-	<details bind:this={disclosure} ontoggle={(event) => { open = event.currentTarget.open; }}>
+	<details bind:this={disclosure} open={startOpen} ontoggle={(event) => { open = event.currentTarget.open; }}>
 		<summary><Icon name="list-music" size={17} /> Lyrics</summary>
 		{#if remote?.instrumental}
 			<p>Instrumental</p>

@@ -1,16 +1,18 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
+	import { browserStorage } from '../library/cache.js';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import { shuffleUpcoming } from './queue.js';
 
-	let { compact = false, large = false, before, after }: {
+	let { compact = false, large = false }: {
 		compact?: boolean;
 		large?: boolean;
-		before?: Snippet;
-		after?: Snippet;
 	} = $props();
 	const player = getAppPlayer();
 	const { queue, media } = player;
+	const { repeat } = media;
+	const transportId = $props.id();
+	const repeatModeId = transportId + '-repeat-mode';
 	const playbackStatus = $derived(player.transportStatus);
 	const hasNext = $derived($queue.currentIndex < $queue.tracks.length - 1);
 	const canPause = $derived(playbackStatus === 'playing' || playbackStatus === 'starting');
@@ -18,8 +20,10 @@
 </script>
 
 <div class="nt-player-transport" class:compact class:large role="group" aria-label="Playback controls">
-	{@render before?.()}
 	{#if compact}
+		<button class="nt-player-icon mode" type="button" aria-label={large ? 'Shuffle upcoming' : 'Shuffle queue'} title="Shuffle upcoming"
+			disabled={$queue.tracks.length - $queue.currentIndex < 3}
+			onclick={() => player.replaceQueue(shuffleUpcoming(queue.snapshot))}><Icon name="shuffle" size={18} /></button>
 		<button class="nt-player-icon" type="button" aria-label="Previous track" title="Previous track"
 			onclick={media.previousFromTransport}><Icon name="skip-back" size={18} /></button>
 	{/if}
@@ -40,8 +44,14 @@
 		<button class="nt-player-icon" type="button" aria-label="Next track" title="Next track"
 			disabled={!hasNext}
 			onclick={() => media.nextFromQueue('system')}><Icon name="skip-forward" size={18} /></button>
+		<button class="nt-player-icon mode" type="button" aria-label={large ? 'Repeat' : 'Repeat playback'} title={$repeat === 'one' ? 'Repeat track' : 'Repeat queue'}
+			aria-pressed={$repeat !== 'off'}
+			aria-describedby={$repeat === 'off' ? undefined : repeatModeId}
+			onclick={() => media.setRepeat($repeat === 'off' ? 'queue' : 'off', browserStorage('local'))}>
+			<Icon name={$repeat === 'one' ? 'repeat-1' : 'repeat'} size={18} />
+		</button>
+		<span id={repeatModeId} hidden>{$repeat === 'one' ? 'Current track' : 'Entire queue'}</span>
 	{/if}
-	{@render after?.()}
 </div>
 
 <style>
@@ -65,12 +75,15 @@
 		border-radius: 50%;
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
+		--nt-player-icon-size: 2.35rem;
 	}
+	.mode[aria-pressed='true'] { color: var(--nt-accent); }
 	.large { gap: 1rem; --nt-player-icon-size: 2.65rem; }
 	.large .play-pause { --nt-player-icon-size: 3.55rem; }
 	@media (max-width: 799px) {
 		.compact:not(.large) { gap: 0; --nt-player-icon-size: 2.1rem; }
 		.compact:not(.large) .play-pause { --nt-player-icon-size: 2.14rem; }
+		.compact:not(.large) .mode { display: none; }
 	}
 	@media (width <= 40rem) {
 		.large { gap: .65rem; }
