@@ -987,14 +987,22 @@ pub trait Store {
         async { Ok(crate::private_playback::browser::ServiceOpen::NotService) }
     }
 
-    /// Find the committed catalogue receipt for this member and exact media path.
+    /// Find the committed catalogue receipt for this member and exact media
+    /// path, with the member's lease row read after the receipt's checks.
     fn browser_playback_receipt(
         &self,
         _claims: &SessionClaims,
         _media_path: &str,
         _config: &Config,
-    ) -> impl Future<Output = Result<Option<browser_playback_relay::BrowserReceipt>, StoreError>>
-    {
+    ) -> impl Future<
+        Output = Result<
+            Option<(
+                browser_playback_relay::BrowserReceipt,
+                Option<crate::playback::LeaseRow>,
+            )>,
+            StoreError,
+        >,
+    > {
         async { Ok(None) }
     }
 
@@ -5570,6 +5578,32 @@ where
         }
         Err(_) => internal(),
     }
+}
+
+/// The cookie session and its cohort admission in one store read. The caller
+/// decides what a refused or failed admission answers.
+async fn session_and_listening<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    policy: &crate::private_listening::PrivateListening,
+) -> Result<(SessionClaims, Result<bool, StoreError>), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let verified = signed_session(ctx, req)?;
+    let access = ctx
+        .store
+        .session_with_private_access(verified.session_id(), verified.signed_user_id(), policy)
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(generic_auth)?;
+    let claims = verified
+        .check_record(&access.record)
+        .map_err(session_error_response)?;
+    Ok((claims, access.allowed))
 }
 
 /// Resolve the catalogue caller: a gate-authorized bearer wins, otherwise
@@ -12032,11 +12066,20 @@ pub(crate) mod tests {
 
         async fn browser_playback_receipt(
             &self,
-            _: &SessionClaims,
+            claims: &SessionClaims,
             _: &str,
             _: &Config,
-        ) -> Result<Option<browser_playback_relay::BrowserReceipt>, StoreError> {
-            Ok(self.browser_receipt.borrow().clone())
+        ) -> Result<
+            Option<(
+                browser_playback_relay::BrowserReceipt,
+                Option<crate::playback::LeaseRow>,
+            )>,
+            StoreError,
+        > {
+            let Some(receipt) = self.browser_receipt.borrow().clone() else {
+                return Ok(None);
+            };
+            Ok(Some((receipt, self.playback_lease(&claims.user_id).await?)))
         }
 
         async fn open_service_playback(

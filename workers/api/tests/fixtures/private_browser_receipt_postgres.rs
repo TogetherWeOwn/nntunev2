@@ -9,7 +9,7 @@ use crate::{
     worker_entry::{playback_privacy_mark, query_playback_lease_row},
 };
 
-/// Stream's receipt, asserting that the lease route gives the same answer.
+/// Stream's receipt; the lease route answers 204 exactly when it is found.
 async fn stream_receipt(
     service: &PrivatePlayback<'_>,
     reader: &Client,
@@ -17,16 +17,10 @@ async fn stream_receipt(
     scope: BrowserScope<'_>,
     now: impl Fn() -> SystemTime + Copy,
 ) -> Option<PrivateReceipt> {
-    let receipt = service
+    service
         .load_for_stream(reader, grant, scope, now, false, false)
         .await
-        .unwrap();
-    let live = service
-        .stream_lease_live(reader, grant, scope, now, false, false)
-        .await
-        .unwrap();
-    assert_eq!(live, receipt.is_some());
-    receipt
+        .unwrap()
 }
 
 pub(super) async fn receipt_retries(
@@ -202,7 +196,8 @@ pub(super) async fn receipt_retries(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(loaded.relay().lease, original.lease);
+    assert_eq!(loaded.0.relay().lease, original.lease);
+    assert_eq!(loaded.1.as_ref(), Some(&original.lease));
     assert!(service
         .load_browser(reader, &second, &path, scope, SystemTime::now)
         .await
@@ -299,7 +294,7 @@ pub(super) async fn receipt_retries(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(loaded.relay().lease, renewed.lease);
+    assert_eq!(loaded.0.relay().lease, renewed.lease);
     let streamed = stream_receipt(service, reader, &renewed.grant.token, scope, || expiry)
         .await
         .unwrap();

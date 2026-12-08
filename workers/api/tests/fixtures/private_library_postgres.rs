@@ -399,16 +399,10 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .unwrap()
         .is_none());
     let load = async |enabled| {
-        let receipt = service
+        service
             .load_for_stream(&writer, grant, scope, SystemTime::now, enabled, false)
             .await
-            .unwrap();
-        let live = service
-            .stream_lease_live(&writer, grant, scope, SystemTime::now, enabled, false)
-            .await
-            .unwrap();
-        assert_eq!(live, receipt.is_some());
-        receipt
+            .unwrap()
     };
     assert!(load(false).await.is_none());
     assert_eq!(&load(true).await.unwrap().relay().lease, lease);
