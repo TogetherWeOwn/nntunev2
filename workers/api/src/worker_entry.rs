@@ -1932,6 +1932,27 @@ impl PgStore {
         self.finish_private_page(page).await
     }
 
+    /// The Subsonic mount's view of the shared catalogue: the newest tracks any member can play.
+    async fn shared_library_with_title_limit(
+        &self,
+        db: &PgClient,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+        scope: crate::private_playback::browser::BrowserScope<'_>,
+        max_title_bytes: Option<i32>,
+    ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
+        let page = crate::private_library::shared_page(
+            db,
+            user_id,
+            policy,
+            scope,
+            max_title_bytes,
+            SUBSONIC_SNAPSHOT_CAP,
+        )
+        .await;
+        self.finish_private_page(page).await
+    }
+
     async fn query_private_access(
         &self,
         db: &PgClient,
@@ -10814,13 +10835,15 @@ pub async fn subsonic_mount(
         }
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
+                let settings = private_browser_worker::Settings::load(&env).ok_or(StoreError)?;
                 PgStore::bounded(
                     async {
                         store
-                            .private_library_with_title_limit(
+                            .shared_library_with_title_limit(
                                 &*store.connect().await?,
                                 principal.user_id(),
                                 policy,
+                                settings.scope(),
                                 Some(SUBSONIC_ROW_TEXT_BYTES),
                             )
                             .await
@@ -11833,7 +11856,7 @@ mod tests {
             .split_once("\n        })\n        .await\n    })")
             .expect("construction guard ends inside the authentication callback");
         assert!(admitted.contains("catalogue_for_route("));
-        assert!(admitted.contains(".private_library_with_title_limit("));
+        assert!(admitted.contains(".shared_library_with_title_limit("));
         assert!(admitted.contains("Some(SUBSONIC_ROW_TEXT_BYTES)"));
         assert!(before_admission.contains(
             "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"

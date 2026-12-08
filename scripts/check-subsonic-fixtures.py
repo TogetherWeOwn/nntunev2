@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate Subsonic golden fixtures without the Rust toolchain.
 
-Checks XML, JSON and JSONP response envelopes, the route manifest (49 supported,
+Checks XML, JSON and JSONP response envelopes, the route manifest (50 supported,
 9 unsupported), and required files in fixtures/subsonic/. The Rust fixture
 suite compares the golden bytes against handler output.
 """
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "fixtures" / "subsonic"
 ENVELOPE = "subsonic-response"
 PROLOG = '<?xml version="1.0" encoding="UTF-8"?>'
-ROUTE_COUNTS = {"supported": 49, "unsupported": 9}
+ROUTE_COUNTS = {"supported": 50, "unsupported": 9}
 
 
 def unique_object(pairs):

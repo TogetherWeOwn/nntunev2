@@ -357,7 +357,7 @@ fn byte_routes_return_typed_bodies() {
 fn route_table_covers_v1_surface() {
     let supported = nntune_subsonic::SUPPORTED_ENDPOINTS;
     let unsupported = nntune_subsonic::UNSUPPORTED_ENDPOINTS;
-    assert_eq!(supported.len(), 49);
+    assert_eq!(supported.len(), 50);
     assert_eq!(unsupported.len(), 9);
     let want: serde_like::Table = serde_like::parse(&fixture("routes-table.json"));
     let supported_str: Vec<&str> = supported.to_vec();
