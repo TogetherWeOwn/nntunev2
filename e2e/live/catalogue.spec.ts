@@ -29,11 +29,11 @@ liveSuite('live catalogue', () => {
     await journey.step('type "tayl" in the top bar', async () => {
       const box = page.getByTestId('shell-topbar').getByRole('combobox', { name: 'Search', exact: true });
       await box.click();
-      await box.pressSequentially('tayl');
-      const typed = Date.now();
       const controls = await box.getAttribute('aria-controls');
       const listbox = controls ? page.locator(`[id="${controls}"]`) : page.getByRole('listbox');
       const options = listbox.getByRole('option');
+      await box.pressSequentially('tayl');
+      const typed = Date.now();
       await expect(options.first()).toBeVisible({ timeout: 300 });
       await journey.attach('autocomplete-ms', { afterLastKeystroke: Date.now() - typed });
       await expect(options.first()).toContainText('Taylor Swift');

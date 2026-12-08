@@ -91,19 +91,17 @@ liveSuite('live member', () => {
         await page.reload();
         await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
       });
-      // No add-to-playlist control ships yet (the track menu entry is disabled), so only record whether one exists.
-      await journey.step('add a Lover track', async () => {
-        await navigate(page, LOVER);
-        await expect(page.getByRole('button', { name: 'Save to library' })).toBeVisible();
-        const add = page.getByRole('button', { name: /add to playlist/i }).or(page.getByRole('menuitem', { name: /add to playlist/i }));
-        test.info().annotations.push({ type: 'add-to-playlist', description: (await add.count()) ? 'control present, not driven' : 'no control in the UI yet' });
-      });
       await journey.step('delete', async () => {
         await navigate(page, `/playlist/${id}`);
         await remove();
         await expect(page.getByRole('heading', { name: 'We couldn’t find that playlist' })).toBeVisible();
       });
     } finally {
+      if (!id) {
+        await page.goto('/library');
+        const link = page.locator('main a[href^="/playlist/"]').filter({ hasText: name }).first();
+        if (await link.count()) id = ((await link.getAttribute('href')) ?? '').split('/').pop() ?? '';
+      }
       if (id) {
         await page.goto(`/playlist/${id}`);
         if (await page.getByRole('button', { name: 'More options' }).count()) await remove();
@@ -120,7 +118,10 @@ liveSuite('live member', () => {
   });
 
   test('request a song: a missing track lands on /requests', async ({ page, journey }) => {
-    const query = process.env.NNTUNE_LIVE_REQUEST_QUERY ?? 'taylor swift';
+    // A request cannot be withdrawn and starts a real fetch, so it runs only when asked for.
+    const query = process.env.NNTUNE_LIVE_REQUEST_QUERY;
+    test.skip(!query, 'NNTUNE_LIVE_REQUEST_QUERY is not set');
+    if (!query) return;
     await journey.step('search for songs', () => page.goto(`/search?${new URLSearchParams({ q: query, type: 'songs' })}`));
     const ask = page.getByRole('button', { name: /^Request / }).first();
     await journey.step('find an unavailable track', async () => {
