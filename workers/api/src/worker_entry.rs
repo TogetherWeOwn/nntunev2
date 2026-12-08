@@ -7844,6 +7844,7 @@ impl Store for PgStore {
         policy: Option<&crate::private_listening::PrivateListening>,
     ) -> Result<crate::lyrics::Lookup, StoreError> {
         use crate::{
+            catalogue::VARIOUS_ARTISTS_MBID,
             lyrics::{Lookup, Signature},
             lyrics_store,
         };
@@ -7893,6 +7894,20 @@ impl Store for PgStore {
                         return Ok(Lookup::Missing);
                     };
                     Some(track)
+                };
+                let track = match track {
+                    Some(row) if row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID) => {
+                        let mirror = self.connect_mirror().await?;
+                        let credited = crate::track_requests::resolve_target_on(
+                            &mirror,
+                            crate::track_requests::TargetKind::Recording,
+                            &row.recording_mbid,
+                        )
+                        .await?
+                        .and_then(|target| target.artist_name);
+                        Some(Signature::for_recording_credit(row, credited))
+                    }
+                    other => other,
                 };
                 let signature = track.as_ref().and_then(Signature::new);
                 let key = signature.as_ref().map(Signature::key).unwrap_or_default();
