@@ -48,7 +48,10 @@ test('typeahead lists artists first, works by keyboard, and Enter without a pick
 	await expect(listbox.getByRole('option').first()).toHaveText(/Fjord Ensemble\s*Artist/);
 	await field.press('Escape');
 	await expect(field).toHaveAttribute('aria-expanded', 'false');
+	await field.press('ArrowDown');
+	await expect(field).toHaveAttribute('aria-expanded', 'false');
 	await field.pressSequentially('r');
+	await expect(field).toHaveAttribute('aria-expanded', 'true');
 	await field.press('ArrowDown');
 	await expect(field).toHaveAttribute('aria-activedescendant', /-0$/);
 	await field.press('Enter');

@@ -34,6 +34,9 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 		clearTimeout(timer);
 		request?.abort();
 		show(false);
+		// Rows belong to the text they were fetched for; ArrowDown must not bring them back.
+		items = [];
+		list.replaceChildren();
 	};
 	function pick(item: CatalogueSuggestion) {
 		close();
