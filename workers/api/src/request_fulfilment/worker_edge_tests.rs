@@ -235,6 +235,37 @@ fn a_pull_past_its_deadline_fails_retryably_and_stops_counting() {
 }
 
 #[test]
+fn a_stalled_file_times_out_keeps_issued_tickets_and_fails_after_its_attempts() {
+    let mut d = album_deps();
+    d.ingest.stalled = vec!["f2".into()];
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    let State::Pulling { files, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    let tickets: Vec<_> = files.iter().map(|f| f.ticket.is_some()).collect();
+    assert_eq!(tickets, [true, false]);
+    let error = job.last_error.as_deref();
+    assert_eq!((job.attempts, error), (1, Some("pull_timed_out")));
+    // A pull gets what is left of eight minutes: all of them at the tick's
+    // start, 280 s when it starts 200 s in.
+    *d.clock.borrow_mut() = vec![job.due_at as u64 + 200];
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    assert_eq!(*d.cut_off.borrow(), [480, 280]);
+    for _ in 2..d.settings.max_attempts {
+        let due = d.store.job("r1").unwrap().due_at;
+        block_on(run_tick(&d, due)).unwrap();
+    }
+    let reason = "pull_timed_out".to_string();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+    assert_eq!(block_on(d.store.jobs_pulling()), Ok(0));
+    assert_eq!(d.ingest.submitted.borrow().len(), 1);
+}
+
+#[test]
 fn the_next_source_job_starts_while_one_album_is_pulled_but_not_behind_two() {
     let mut d = deps(isrc_match());
     let second = with_recording(&mut d, REC2, 2);
@@ -349,7 +380,7 @@ fn a_link_expired_on_arrival_is_never_handed_off() {
     complete(&d, "r1", vec![file("f1", 1)]);
     // Valid when requested (clock 900), expired by the reply (clock 1000);
     // the tick's own time (900) would still call it usable.
-    (d.clock, d.source.link_expiry) = (vec![1_000, 900].into(), Some(1_000));
+    (d.clock, d.source.link_expiry) = (vec![1_000, 900, 900].into(), Some(1_000));
     block_on(run_tick(&d, 900)).unwrap();
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state.as_str(), "pulling");

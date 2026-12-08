@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use futures_util::Stream;
 use nntune_music_source::{callback::sonari_completion, ApiKey, HttpMusicSource};
 use serde::Deserialize;
@@ -149,6 +151,10 @@ impl<'a> FulfilmentDeps for Dependencies<'a> {
 
     fn callback_url(&self) -> Option<String> {
         self.callback_url.clone()
+    }
+
+    async fn delay(&self, secs: u64) {
+        worker::Delay::from(Duration::from_secs(secs)).await;
     }
 }
 

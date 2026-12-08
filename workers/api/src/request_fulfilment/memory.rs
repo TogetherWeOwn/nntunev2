@@ -241,6 +241,8 @@ pub struct FakeIngest {
     pub outcome: Option<IngestStatus>,
     pub pending: Vec<String>,
     pub broken: Vec<String>,
+    /// File ids whose submit never resolves.
+    pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
 }
 
@@ -253,6 +255,9 @@ impl IngestHandoff for FakeIngest {
                 retryable: false,
                 code,
             });
+        }
+        if self.stalled.contains(&file.file.file_id) {
+            std::future::pending::<()>().await;
         }
         let mut submitted = self.submitted.borrow_mut();
         if !submitted.iter().any(|f| ticket(f) == ticket(file)) {

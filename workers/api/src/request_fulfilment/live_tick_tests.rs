@@ -159,6 +159,7 @@ impl FulfilmentDeps for StubDeps {
     fn now_unix(&self) -> Option<u64> {
         self.clock_available.then(|| self.wire.now.get())
     }
+    async fn delay(&self, _: u64) {}
 }
 
 /// The stub's `trk-3` (ISRC only) confirmed as the requested recording.

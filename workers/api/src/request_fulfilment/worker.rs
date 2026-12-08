@@ -1,6 +1,6 @@
 //! The tick: advances due jobs through fetch, pull, ingest and playable.
 
-use futures_util::future::join_all;
+use futures_util::future::{join_all, select, Either};
 use nntune_music_source::{
     FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
     MusicSourceError, SourceId,
@@ -23,9 +23,12 @@ const TICK_BATCH: usize = 16;
 /// Files pulled at once, each on its own writer connection; their tickets are
 /// saved before the next pair starts.
 pub(super) const PULL_LANES: usize = 2;
-/// No new round starts this long into a tick, so it ends before the next cron
-/// and well inside its database connection (about ten minutes).
+/// No new round starts this long into a tick, so the last one still has at
+/// least [`PULL_BUDGET_SECS`] less this to pull in.
 const PULL_WINDOW_SECS: i64 = 4 * 60;
+/// A pull still running this long into its tick is dropped and retried, while
+/// the tick's database connection (about ten minutes) can still save progress.
+const PULL_BUDGET_SECS: i64 = 8 * 60;
 /// Finished source jobs not yet pulled before the next one waits, so none
 /// outlasts its pull deadline in a backlog.
 const MAX_PULLING: u32 = 2;
@@ -49,9 +52,9 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
     if !deps.settings().enabled {
         return Ok(report);
     }
-    let mut at = now;
-    while run_round(deps, at, &mut report).await? {
-        match deps.now_unix().and_then(|t| i64::try_from(t).ok()) {
+    let (mut at, pull_by) = (now, now + PULL_BUDGET_SECS);
+    while run_round(deps, at, pull_by, &mut report).await? {
+        match clock(deps) {
             Some(clock) if clock - now < PULL_WINDOW_SECS => at = clock.max(now),
             _ => break,
         }
@@ -59,11 +62,16 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
     Ok(report)
 }
 
+fn clock<D: FulfilmentDeps>(deps: &D) -> Option<i64> {
+    deps.now_unix().and_then(|t| i64::try_from(t).ok())
+}
+
 /// Advances every due job as far as it can go, pulling one batch of files at
 /// most. Returns whether it pulled.
 async fn run_round<D: FulfilmentDeps>(
     deps: &D,
     now: i64,
+    pull_by: i64,
     report: &mut TickReport,
 ) -> Result<bool, StoreError> {
     let mut pulled = false;
@@ -80,7 +88,7 @@ async fn run_round<D: FulfilmentDeps>(
                 pulled = true;
             }
             let expected = job.version;
-            let next = step(deps, job.clone(), claimed, now).await?;
+            let next = step(deps, job.clone(), claimed, now, pull_by).await?;
             if next == job {
                 break;
             }
@@ -149,7 +157,13 @@ fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
 
 type Step = Result<Job, StoreError>;
 
-async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64) -> Step {
+async fn step<D: FulfilmentDeps>(
+    deps: &D,
+    mut job: Job,
+    claimed: bool,
+    now: i64,
+    pull_by: i64,
+) -> Step {
     let settings = deps.settings();
     Ok(match job.state.clone() {
         State::Queued => transition(job, State::Matching, now, now),
@@ -288,9 +302,29 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                 .take(PULL_LANES)
                 .collect();
             let release = chosen.release_mbid.as_deref();
+            // Read here: earlier jobs in this round have used some of the tick.
+            let started = clock(deps).map_or(now, |t| t.max(now));
+            let limit = u64::try_from(pull_by - started).unwrap_or(0);
             let pulls = todo.iter().map(|&i| {
                 let file = files[i].clone();
-                pull_file(deps, &job.request_id, &job_id, file, release, now)
+                let _bytes = file.bytes;
+                let pull = pull_file(deps, &job.request_id, &job_id, file, release, now);
+                async move {
+                    let over = std::pin::pin!(deps.delay(limit));
+                    match select(std::pin::pin!(pull), over).await {
+                        Either::Left((pulled, _)) => pulled,
+                        Either::Right(_) => {
+                            // Tells a stall from a file too large for its time.
+                            #[cfg(target_arch = "wasm32")]
+                            ::worker::console_warn!(
+                                "request fulfilment pull_timed_out: bytes {:?}, limit {}s",
+                                _bytes,
+                                limit
+                            );
+                            Err(PullError::TimedOut)
+                        }
+                    }
+                }
             });
             // Every lane finishes before one failure is acted on, so no
             // issued ticket is lost.
@@ -306,6 +340,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                 return Ok(match e {
                     PullError::FileId => fail(job, "invalid_source_id", now),
                     PullError::Link => retry(settings, job, "link_unusable", now),
+                    PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
                     PullError::Source(e) => source_failure(settings, job, e, now),
                     PullError::Handoff(e) => handoff_failure(settings, job, e, now),
                 });
@@ -357,6 +392,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
 enum PullError {
     FileId,
     Link,
+    TimedOut,
     Source(MusicSourceError),
     Handoff(HandoffError),
 }

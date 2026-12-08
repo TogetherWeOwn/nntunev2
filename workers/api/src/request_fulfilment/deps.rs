@@ -29,6 +29,7 @@ impl<D: FulfilmentDeps> MatchDeps for D {
     }
 }
 
+#[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait FulfilmentDeps {
     type Source: MusicSource;
     type Store: FulfilmentStore;
@@ -43,11 +44,13 @@ pub trait FulfilmentDeps {
     fn callback_url(&self) -> Option<String> {
         None
     }
-    /// Trusted wall-clock seconds, read for each signed link as it arrives;
-    /// `None` uses the tick's start.
+    /// Trusted wall-clock seconds for a tick's elapsed time and each signed
+    /// link as it arrives; `None` uses the tick's start.
     fn now_unix(&self) -> Option<u64> {
         None
     }
+    /// Resolves after `secs`; cuts off a file pull.
+    async fn delay(&self, secs: u64);
 }
 
 /// Every fake wired together, with settings the test controls.
@@ -61,6 +64,8 @@ pub struct MemoryDeps {
     pub ingest: FakeIngest,
     /// Trusted clock reads, last first; the final one repeats.
     pub clock: std::cell::RefCell<Vec<u64>>,
+    /// Seconds each cut-off pull had been given.
+    pub cut_off: std::cell::RefCell<Vec<u64>>,
 }
 
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
@@ -88,5 +93,9 @@ impl FulfilmentDeps for MemoryDeps {
         let mut clock = self.clock.borrow_mut();
         let last = clock.last().copied();
         (clock.len() > 1).then(|| clock.pop()).flatten().or(last)
+    }
+    // Already over, so only a pull that pends times out.
+    async fn delay(&self, secs: u64) {
+        self.cut_off.borrow_mut().push(secs);
     }
 }
