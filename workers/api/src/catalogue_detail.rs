@@ -6,11 +6,13 @@
 //! artist's albums are found through their releases. MusicBrainz has no
 //! popularity data: top tracks are the ones the caller can already play,
 //! then the recordings of the artist's earliest Album-type releases. The
-//! candidates are one edition per album group (editions share recordings), or a
-//! prolific artist's early editions crowd a published album out and the page
-//! offers only Request.
+//! candidates are the first few editions of each album group: every edition of
+//! a prolific artist would crowd a published album out, but editions share only
+//! some recordings, so one is not enough. Candidates carry no titles; only the
+//! ten shown are read from `mb_recording`, because joining all of them there is
+//! most of a first visit's time.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use tokio_postgres::{
@@ -44,11 +46,12 @@ const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, title, year, release_t
        rel AS MATERIALIZED (SELECT mbid, title, year, \
          row_number() OVER (ORDER BY (release_type = 'Album') DESC NULLS LAST, \
            year ASC NULLS LAST, mbid ASC) AS ord FROM ed WHERE n <= 3 ORDER BY ord LIMIT 150) \
-     SELECT t.recording_mbid::text AS mbid, rec.title, rec.duration_ms, \
+     SELECT t.recording_mbid::text AS mbid, \
        rel.mbid::text AS release_mbid, rel.title AS release_title, rel.year \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
-     JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
+const RECORDINGS_SQL: &str = "SELECT mbid::text AS mbid, title, duration_ms FROM mb_recording \
+     WHERE mbid = ANY($1::text[]::uuid[])";
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
@@ -184,13 +187,42 @@ impl Page {
         mbids
     }
 
-    pub fn render(self, available: &Playable) -> serde_json::Value {
+    /// The shown recordings whose title is not read yet: only the page's few
+    /// top tracks, so the mirror's recording table is read for ten rows, not
+    /// for every candidate.
+    pub fn untitled(&self, available: &Playable) -> Vec<String> {
         match self {
-            Self::Artist(page) => serde_json::json!({
-                "top_tracks": page.top_tracks(available),
-                "artist": page.artist,
-                "albums": page.albums,
-            }),
+            Self::Artist(page) => page
+                .top_tracks(available)
+                .into_iter()
+                .filter(|t| t.title.is_empty())
+                .map(|t| t.mbid)
+                .collect(),
+            Self::Album(_) => Vec::new(),
+        }
+    }
+
+    pub fn render(
+        self,
+        available: &Playable,
+        titles: &HashMap<String, (String, Option<i32>)>,
+    ) -> serde_json::Value {
+        match self {
+            Self::Artist(page) => {
+                let mut tracks = page.top_tracks(available);
+                for track in &mut tracks {
+                    if let Some((title, duration_ms)) = titles.get(&track.mbid) {
+                        track.title.clone_from(title);
+                        track.duration_ms = *duration_ms;
+                    }
+                }
+                tracks.retain(|t| !t.title.is_empty());
+                serde_json::json!({
+                    "top_tracks": tracks,
+                    "artist": page.artist,
+                    "albums": page.albums,
+                })
+            }
             Self::Album(page) => {
                 let page = page.resolve(available);
                 serde_json::json!({"album": page.album, "tracks": page.tracks})
@@ -201,6 +233,24 @@ impl Page {
 
 fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
     (mbid, Type::TEXT)
+}
+
+/// Title and length of each recording, for the few tracks a page shows.
+pub(crate) async fn recordings(
+    db: &impl PgQuery,
+    mbids: &[String],
+) -> Result<HashMap<String, (String, Option<i32>)>, Error> {
+    let rows = db
+        .query_typed(RECORDINGS_SQL, &[(&mbids, Type::TEXT_ARRAY)])
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("mbid")?,
+                (row.try_get("title")?, row.try_get("duration_ms")?),
+            ))
+        })
+        .collect()
 }
 
 /// Read a page on one mirror transaction; `None` when the id is unknown.
@@ -234,12 +284,12 @@ async fn artist_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<ArtistPage
         candidates.push(TrackHit {
             art_url: release_art_path(&release_mbid),
             mbid: recording,
-            title: row.try_get("title")?,
+            title: String::new(),
             artist_mbid: Some(artist.mbid.clone()),
             artist: Some(artist.name.clone()),
             release: row.try_get("release_title")?,
             year: row.try_get("year")?,
-            duration_ms: row.try_get("duration_ms")?,
+            duration_ms: None,
             release_mbid: Some(release_mbid),
             available: false,
             track_id: None,
