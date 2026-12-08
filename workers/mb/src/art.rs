@@ -339,6 +339,7 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         }
         miss => miss,
     };
+    let started = Date::now().as_millis();
     let image = match upstream::load(env, &bucket, target.kind_path(), target.mbid, size).await {
         Ok(image) => image,
         Err(worker::Error::RateLimitExceeded(_)) => return status(429, "private, no-store"),
@@ -350,7 +351,14 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         Some((image.bytes, mime, metadata))
     });
     let found = image.is_some();
+    let decoded_at = Date::now().as_millis();
     cache_image(&bucket, &key, existing, image).await?;
+    worker::console_log!(
+        "art_store_probe kind={} size={size} upstream_and_decode_ms={} store_ms={}",
+        target.kind_path(),
+        decoded_at - started,
+        Date::now().as_millis() - decoded_at
+    );
     if found {
         match bucket.get(&key).execute().await? {
             Some(object) => render_image(object, credit),
