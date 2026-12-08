@@ -390,4 +390,4 @@ sha256 = "5af4ce0f91878c6de19fedf9126ac72f612d608eb2961fcfe28bd5e4011dff68"
 [[migration]]
 file = "0077_mb_search_views.sql"
 target = "mirror"
-sha256 = "af6628ccfef68b1fae54496df53f1ef9f4cab8219908dfb1716e7e44934ff5fe"
+sha256 = "cf20128c9236ed74744483c14ae8ac16ad9fe08c4440d05b1550f97b21d9933f"

@@ -564,9 +564,13 @@ The replay and refresh jobs call `mb_refresh_search()` through
 `search-views.refreshed` in their work directory), so the first scheduled run
 after the migration also populates the views. The function is `SECURITY
 DEFINER` because the replay role must not own `mb_*` objects (`runtime_role`
-refuses it); after applying 0077, as the migrator, run
-`GRANT EXECUTE ON FUNCTION public.mb_refresh_search() TO <replay role>;` and
-verify the readers have `SELECT` on the three views. Apply it through the
+refuses it). Its `search_path` is `pg_catalog, pg_temp` so a caller's temporary
+objects cannot shadow what it reads. In the same session that applies 0077, as
+the migrator, grant `EXECUTE ON FUNCTION public.mb_refresh_search()` to every
+role the replay and refresh jobs connect as (otherwise their next run fails at
+the refresh step with `42501`), and
+`GRANT SELECT ON public.mb_search_artist, public.mb_search_album, public.mb_search_track TO <reader role>;`
+because no mirror default privileges cover new relations. Apply it through the
 protected mirror modes like `0065`; creating empty views blocks nothing.
 Rollback is a forward migration dropping the function and the views.
 

@@ -66,12 +66,12 @@ CREATE INDEX IF NOT EXISTS mb_search_track_prefix_idx
     ON public.mb_search_track (lower(title) text_pattern_ops);
 
 CREATE OR REPLACE FUNCTION public.mb_refresh_search() RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v text;
 BEGIN
     FOREACH v IN ARRAY ARRAY['mb_search_artist', 'mb_search_album', 'mb_search_track'] LOOP
-        IF (SELECT m.ispopulated FROM pg_matviews m WHERE m.schemaname = 'public' AND m.matviewname = v) THEN
+        IF (SELECT m.ispopulated FROM pg_catalog.pg_matviews m WHERE m.schemaname = 'public' AND m.matviewname = v) THEN
             EXECUTE format('REFRESH MATERIALIZED VIEW CONCURRENTLY public.%I', v);
         ELSE
             EXECUTE format('REFRESH MATERIALIZED VIEW public.%I', v);
