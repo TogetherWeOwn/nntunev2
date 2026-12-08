@@ -22,6 +22,18 @@ const RECEIPT_SESSION: &str = concat!(
     "WHERE user_id = $1 AND play_id = $2) AND user_id = $1 AND NOT revoked"
 );
 
+/// What [`PrivatePlayback::slot_zero_stream_receipt`] settled.
+pub(super) enum StreamLoad {
+    Answered(Option<PrivateReceipt>),
+    /// Outside the slot-zero browser case. `slot_zero` holds the pins already
+    /// read, or `None` when only a headless extra slot can hold the play.
+    Serial {
+        user: String,
+        play: String,
+        slot_zero: Option<(LeaseRow, ReceiptPins)>,
+    },
+}
+
 /// One flight's replies, all still unchecked.
 struct Flight<C> {
     lease: Result<Option<Row>, Error>,
@@ -154,8 +166,8 @@ impl PrivatePlayback<'_> {
         Ok(Some((receipt, read.current?)))
     }
 
-    /// Stream's receipt for a slot-zero browser play. `None` when the play is
-    /// outside that case: extra slots and Subsonic or service-key receipts.
+    /// Stream's receipt for a slot-zero browser play. Extra slots and Subsonic
+    /// or service-key receipts are left to the serial path.
     pub(super) async fn slot_zero_stream_receipt(
         &self,
         db: &impl PgQuery,
@@ -163,15 +175,16 @@ impl PrivatePlayback<'_> {
         scope: BrowserScope<'_>,
         now: &impl Fn() -> SystemTime,
         headless_enabled: bool,
-    ) -> Result<Option<Option<PrivateReceipt>>, StoreError> {
+    ) -> Result<StreamLoad, StoreError> {
+        const REFUSED: StreamLoad = StreamLoad::Answered(None);
         let Some((user, track, play)) =
             stream_grant_user(self.grant_secret, bearer, seconds(now())?)
         else {
-            return Ok(Some(None));
+            return Ok(REFUSED);
         };
         // Without a policy, every caller's receipt is refused.
         let Some(policy) = self.policy else {
-            return Ok(Some(None));
+            return Ok(REFUSED);
         };
         // The minted grant must match the bearer, which binds the grant's
         // track to the lease's track.
@@ -186,13 +199,22 @@ impl PrivatePlayback<'_> {
             db.query_typed_one(include_str!("private_listening_access.sql"), &access),
         );
         let read = flight(db, &user, &track, &play, scope, session_and_access).await?;
-        let Some((lease, pins)) = slot_zero(read.lease)? else {
-            // An extra slot may still hold this play.
-            return Ok((!headless_enabled).then_some(None));
+        let (lease, pins) = match slot_zero(read.lease)? {
+            Some((lease, pins))
+                if pins.service_credential.is_none() && pins.subsonic_credential.is_none() =>
+            {
+                (lease, pins)
+            }
+            // An extra slot may still hold a play that slot zero does not.
+            None if !headless_enabled => return Ok(REFUSED),
+            slot_zero => {
+                return Ok(StreamLoad::Serial {
+                    user,
+                    play,
+                    slot_zero,
+                })
+            }
         };
-        if pins.service_credential.is_some() || pins.subsonic_credential.is_some() {
-            return Ok(None);
-        }
         let (session, admitted) = read.caller;
         let caller = match session.map_err(|_| StoreError)? {
             Some(row)
@@ -201,7 +223,7 @@ impl PrivatePlayback<'_> {
             {
                 Self::browser_caller(&row, &user, &pins.account_session)?
             }
-            _ => return Ok(Some(None)),
+            _ => return Ok(REFUSED),
         };
         if self
             .receipt_policy(
@@ -214,14 +236,14 @@ impl PrivatePlayback<'_> {
             )
             .is_none()
         {
-            return Ok(Some(None));
+            return Ok(REFUSED);
         }
         let admitted: bool = admitted
             .map_err(|_| StoreError)?
             .try_get(0)
             .map_err(|_| StoreError)?;
         if !admitted {
-            return Ok(Some(None));
+            return Ok(REFUSED);
         }
         let publication = pinned(read.publication, &pins);
         let receipt = self.finish_receipt(
@@ -240,10 +262,10 @@ impl PrivatePlayback<'_> {
                     .ct_eq(receipt.relay.grant.token.as_bytes()),
             )
         }) else {
-            return Ok(Some(None));
+            return Ok(REFUSED);
         };
         let live = read.current?.as_ref() == Some(&receipt.relay.lease)
             && now() < receipt.music.grant_deadline;
-        Ok(Some(live.then_some(receipt)))
+        Ok(StreamLoad::Answered(live.then_some(receipt)))
     }
 }

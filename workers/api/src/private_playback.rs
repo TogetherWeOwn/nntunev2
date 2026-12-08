@@ -282,6 +282,8 @@ impl PrivatePlayback<'_> {
     }
 
     /// Resolve only the live receipt's exact publication and protected custody.
+    /// Call only right after a fully authorized `load_for_stream`: authority is
+    /// not read again before read protection.
     pub async fn resolve<C: PgConnect>(
         &self,
         db: &mut C,

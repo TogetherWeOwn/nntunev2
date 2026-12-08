@@ -130,30 +130,6 @@ async fn current(
     matching_pins(lease, raw)
 }
 
-/// Slot zero and its pins from one snapshot, for `load_for_stream`'s serial
-/// path. Keep its final lease reread after the publication and access checks.
-async fn current_stream_receipt(
-    db: &impl PgQuery,
-    user: &str,
-    play: &str,
-) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
-    let row = db
-        .query_typed_opt(
-            "SELECT session_id, track_id, play_id, epoch, expires_at, \
-                    COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, \
-                             expires_at) AS continuation_deadline, browser_receipt::text AS receipt \
-             FROM public.playback_leases WHERE user_id = $1 AND play_id = $2",
-            &[(&user, Type::TEXT), (&play, Type::TEXT)],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let raw = row.try_get("receipt").map_err(|_| StoreError)?;
-    matching_pins(playback_lease_from_row(&row)?, raw)
-}
-
 /// The receipt only when its play, holder, epoch and expiry match the lease.
 fn matching_pins(
     lease: LeaseRow,
@@ -468,21 +444,21 @@ impl PrivatePlayback<'_> {
         subsonic_enabled: bool,
         headless_enabled: bool,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        if let Some(receipt) = self
+        let (user, play, slot_zero) = match self
             .slot_zero_stream_receipt(db, bearer, scope, &now, headless_enabled)
             .await?
         {
-            return Ok(receipt);
-        }
-        let Some((user, _, play)) = stream_grant_user(self.grant_secret, bearer, seconds(now())?)
-        else {
-            return Ok(None);
+            StreamLoad::Answered(receipt) => return Ok(receipt),
+            StreamLoad::Serial {
+                user,
+                play,
+                slot_zero,
+            } => (user, play, slot_zero),
         };
-        // Slot 0 first, exactly as before; an extra slot only when headless.
-        let (found, extra_slot) = match current_stream_receipt(db, &user, &play).await? {
-            Some(found) => (Some(found), false),
-            _ if headless_enabled => (current_slot(db, &user, &play).await?, true),
-            _ => (None, false),
+        let extra_slot = slot_zero.is_none();
+        let found = match slot_zero {
+            Some(found) => Some(found),
+            None => current_slot(db, &user, &play).await?,
         };
         let Some((lease, pins)) = found else {
             return Ok(None);
@@ -516,6 +492,7 @@ impl PrivatePlayback<'_> {
         }) else {
             return Ok(None);
         };
+        // Reread only after the publication and access checks.
         let lease = if extra_slot {
             current_slot(db, &user, &play)
                 .await?
@@ -1120,6 +1097,7 @@ fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, S
 
 #[path = "private_receipt_flight.rs"]
 mod receipt_flight;
+use receipt_flight::StreamLoad;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/private_playback_offline_client.rs"]
