@@ -100,6 +100,6 @@ test('natural advance keeps the selected speed when the next private track start
 	}), position)).toEqual({ source: secondSource, rate: 1.5, advancing: true });
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
 		{ track_id: first.id, session_id: session },
-		{ track_id: second.id, session_id: session }
+		{ track_id: second.id, session_id: session, auto_advance: true }
 	]);
 });

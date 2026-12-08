@@ -54,6 +54,7 @@ pub(super) async fn receipt_retries(
         session_id: incumbent.session_id.clone(),
         play_id: None,
         request_id: Some("09845e3c-8711-4d64-9c63-997b43d09a6b".into()),
+        auto_advance: false,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -73,7 +74,7 @@ pub(super) async fn receipt_retries(
     };
     let open = async |db: &mut Client, identity: &SessionClaims, request: &BrowserStart, scope| {
         service
-            .open_browser(db, identity, request, scope, SystemTime::now)
+            .open_browser(db, identity, request, scope, SystemTime::now, None)
             .await
             .unwrap()
     };
@@ -82,7 +83,7 @@ pub(super) async fn receipt_retries(
         ..*service
     };
     assert!(disabled
-        .open_browser(reader, claims, &input, scope, SystemTime::now)
+        .open_browser(reader, claims, &input, scope, SystemTime::now, None)
         .await
         .unwrap()
         .is_none());
@@ -110,7 +111,7 @@ pub(super) async fn receipt_retries(
     );
     let started = SystemTime::now();
     let browser = service
-        .open_browser(reader, claims, &input, scope, || started)
+        .open_browser(reader, claims, &input, scope, || started, None)
         .await
         .unwrap()
         .unwrap();
@@ -156,7 +157,7 @@ pub(super) async fn receipt_retries(
     assert!(replay.relay().grant.token == original.grant.token);
     let expiry = UNIX_EPOCH + Duration::from_secs(cutoff);
     assert!(service
-        .open_browser(reader, claims, &input, scope, || expiry)
+        .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
         .unwrap()
         .is_none());
@@ -214,7 +215,7 @@ pub(super) async fn receipt_retries(
         .unwrap()
         .is_none());
     assert!(service
-        .open_browser(reader, &second, &input, scope, || expiry)
+        .open_browser(reader, &second, &input, scope, || expiry, None)
         .await
         .unwrap()
         .is_none());
@@ -222,8 +223,10 @@ pub(super) async fn receipt_retries(
     input.session_id = "different-tab".into();
     assert!(open(reader, claims, &input, scope).await.is_none());
     input.play_id = None;
+    input.auto_advance = true;
     set_private(&input.session_id).await;
     assert!(open(reader, claims, &input, scope).await.is_none());
+    input.auto_advance = false;
     input.session_id = original.lease.session_id.clone();
     set_private(&input.session_id).await;
     input.play_id = Some(format!(
@@ -252,7 +255,7 @@ pub(super) async fn receipt_retries(
         set_state(state).await;
         assert!(
             service
-                .open_browser(reader, claims, &input, scope, || expiry)
+                .open_browser(reader, claims, &input, scope, || expiry, None)
                 .await
                 .unwrap()
                 .is_none(),
@@ -271,7 +274,7 @@ pub(super) async fn receipt_retries(
     }
     set_state("valid").await;
     let renewed = service
-        .open_browser(reader, claims, &input, scope, || expiry)
+        .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
         .unwrap()
         .expect("the exact expired browser receipt can be reauthorized");
@@ -284,7 +287,7 @@ pub(super) async fn receipt_retries(
         .await
         .is_none());
     let replayed = service
-        .open_browser(reader, claims, &input, scope, || expiry)
+        .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
         .unwrap()
         .unwrap();
@@ -301,7 +304,7 @@ pub(super) async fn receipt_retries(
     assert_eq!(streamed.relay().lease, renewed.lease);
     let expired_again = UNIX_EPOCH + Duration::from_secs(renewed.lease.expires_at);
     let resumed_again = service
-        .open_browser(reader, claims, &input, scope, || expired_again)
+        .open_browser(reader, claims, &input, scope, || expired_again, None)
         .await
         .unwrap()
         .unwrap();
@@ -309,15 +312,20 @@ pub(super) async fn receipt_retries(
     assert_eq!(resumed_again.relay().lease.epoch, renewed.lease.epoch + 1);
     let policy_cutoff = UNIX_EPOCH + Duration::from_secs(initial_policy.expires_at);
     let last = broader_service
-        .open_browser(reader, claims, &input, scope, || {
-            policy_cutoff - Duration::from_secs(1)
-        })
+        .open_browser(
+            reader,
+            claims,
+            &input,
+            scope,
+            || policy_cutoff - Duration::from_secs(1),
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
     assert_eq!(last.relay().lease.expires_at, initial_policy.expires_at);
     assert!(broader_service
-        .open_browser(reader, claims, &input, scope, || policy_cutoff)
+        .open_browser(reader, claims, &input, scope, || policy_cutoff, None)
         .await
         .unwrap()
         .is_none());
@@ -330,12 +338,24 @@ pub(super) async fn receipt_retries(
     );
     assert_eq!(mark_count().await, before + 1);
     assert!(playback_privacy_mark(writer, MEMBER, &key).await.unwrap());
+    // Boxed: inline, these cases overflow the default test thread stack.
+    Box::pin(newest_play_wins(
+        reader,
+        writer,
+        broader_service,
+        claims,
+        last.relay(),
+        scope,
+        set_state,
+    ))
+    .await;
 
     // Restore the incumbent for the separate off-route issuer below.
     writer.execute(
-        "UPDATE public.playback_leases SET play_id = $2, epoch = $3, continuation_epoch = $3, expires_at = $4, continuation_deadline = $5 WHERE user_id = $1",
+        "UPDATE public.playback_leases SET play_id = $2, epoch = $3, continuation_epoch = $3, expires_at = $4, continuation_deadline = $5, session_id = $6 WHERE user_id = $1",
         &[&MEMBER, &incumbent.play_id, &(incumbent.epoch as i64),
-            &(incumbent.expires_at as i64), &(incumbent.continuation_deadline as i64)],
+            &(incumbent.expires_at as i64), &(incumbent.continuation_deadline as i64),
+            &incumbent.session_id],
     ).await.unwrap();
     writer
         .execute(
@@ -344,4 +364,71 @@ pub(super) async fn receipt_retries(
         )
         .await
         .unwrap();
+}
+
+/// A member's newest browser play takes the account's one stream from `old`.
+async fn newest_play_wins(
+    reader: &mut Client,
+    writer: &Client,
+    service: &PrivatePlayback<'_>,
+    claims: &SessionClaims,
+    old: &BrowserReceipt,
+    scope: BrowserScope<'_>,
+    set_state: impl AsyncFn(&str),
+) {
+    let at = || UNIX_EPOCH + Duration::from_secs(old.lease.expires_at - 1);
+    // One boxed call site each: a debug frame holds every site's future.
+    let open = async |db: &mut Client, request: &BrowserStart| {
+        Box::pin(service.open_browser(db, claims, request, scope, at, None))
+            .await
+            .unwrap()
+    };
+    let streams = async |db: &Client| {
+        Box::pin(stream_receipt(service, db, &old.grant.token, scope, at))
+            .await
+            .is_some()
+    };
+    let new_page = BrowserStart {
+        track_id: old.lease.track_id.clone(),
+        session_id: "reloaded-tab".into(),
+        play_id: None,
+        request_id: None,
+        auto_advance: false,
+    };
+    // Takeover never skips the access checks.
+    set_state("invite").await;
+    assert!(open(reader, &new_page).await.is_none());
+    set_state("valid").await;
+    assert!(streams(reader).await);
+    let taken = open(reader, &new_page)
+        .await
+        .expect("a new browser play takes over the account's stream");
+    assert_eq!(taken.relay().lease.session_id, new_page.session_id);
+    assert_eq!(taken.relay().lease.epoch, old.lease.epoch + 1);
+    assert!(!streams(reader).await);
+    let old_path = format!(
+        "{}/{}/{}",
+        old.lease.track_id, old.lease.session_id, old.lease.play_id
+    );
+    assert!(
+        Box::pin(service.load_browser(reader, claims, &old_path, scope, at))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The displaced tab cannot renew or auto-advance its way back.
+    for (play_id, auto_advance) in [(Some(old.lease.play_id.clone()), false), (None, true)] {
+        let again = BrowserStart {
+            track_id: old.lease.track_id.clone(),
+            session_id: old.lease.session_id.clone(),
+            play_id,
+            request_id: None,
+            auto_advance,
+        };
+        assert!(open(reader, &again).await.is_none());
+    }
+    assert_eq!(
+        query_playback_lease_row(writer, MEMBER).await.unwrap(),
+        Some(taken.relay().lease.clone())
+    );
 }

@@ -9,6 +9,20 @@ use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget,
 
 pub(super) const PATH: &str = "/v1/live-requests";
 const LIVE_REQUESTS_PER_MINUTE: u64 = 30;
+/// TWO Music abandons a live request after 8 s, counted from before the bearer check,
+/// which this clock misses. Past the first cutoff a request is not charged; past the second,
+/// after a slow charge, the request it made is declined before the source start.
+const CHARGE_CUTOFF_MS: f64 = 6_000.0;
+const START_CUTOFF_MS: f64 = 7_000.0;
+
+#[cfg(target_arch = "wasm32")]
+fn clock_ms() -> f64 {
+    worker::js_sys::Date::now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_ms() -> f64 {
+    0.0
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +61,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    let started = clock_ms();
     let Some((_, credential)) = bearer else {
         return not_found();
     };
@@ -131,6 +146,9 @@ where
         Ok(LiveMatch::NotAvailable) => return answer("not_available", None),
         Ok(LiveMatch::SourceDown) | Err(_) => return unavailable(),
     };
+    if clock_ms() - started > CHARGE_CUTOFF_MS {
+        return unavailable();
+    }
     let Ok(new_id) = random_id::<16>() else {
         return internal();
     };
@@ -153,6 +171,12 @@ where
         }
         Err(_) => return internal(),
     };
+    if clock_ms() - started > START_CUTOFF_MS {
+        if created {
+            let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
+        }
+        return unavailable();
+    }
     match ctx.store.live_start(&request_id, &mbid, &chosen, now).await {
         Ok(LiveStart::Started) => {
             let (album, duration) = (chosen.candidate.album, chosen.candidate.duration_ms);

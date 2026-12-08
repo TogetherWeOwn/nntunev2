@@ -14,8 +14,9 @@ image only from the Wikidata or Commons link MusicBrainz already carries, with i
 at `/v1/artists/{mbid}/image?credit=1`. A confirmed "no image" and a failed lookup both
 answer the placeholder; only the first is cached.
 
-A release whose own edition has no Cover Art Archive front image shows the placeholder
-even when another edition of the same release group has one.
+A release whose own edition has no Cover Art Archive front image shows its release
+group's front image instead, found through the mirror's release-to-group link; only a
+group without one shows the placeholder.
 
 ## Switch
 

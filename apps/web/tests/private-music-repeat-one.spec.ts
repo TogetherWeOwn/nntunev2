@@ -147,7 +147,7 @@ for (const { name, failFirstLoad } of [
 		await expect.poll(queueIds).toEqual([first.id, successor.id]);
 		expect([...mediaRequests]).toEqual([initialPath, replayPath]);
 		// A repeat is a fresh start for the same tab, with no retry play ID.
-		expect(grants.map((request) => request.postDataJSON())).toEqual([...expectedGrants, start]);
+		expect(grants.map((request) => request.postDataJSON())).toEqual([...expectedGrants, { ...start, auto_advance: true }]);
 		const grantStarts = await page.evaluate((url) =>
 			performance.getEntriesByName(url, 'resource').map(({ startTime }) => startTime), grantUrl);
 		expect(grantStarts).toHaveLength(expectedGrants.length + 1);

@@ -64,10 +64,11 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 /// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
-/// TWO Music abandons a live request after 8 s, and a later `live` answer is already
-/// charged. Only the match, the slowest and most variable step, gets this tighter bound.
+/// TWO Music abandons a live request after 8 s. The match is its slowest and most
+/// variable step; the cutoffs in `live_requests_http` refuse to charge once too little
+/// of that wait is left.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-const LIVE_MATCH_TIMEOUT_MS: u64 = 4_500;
+const LIVE_MATCH_TIMEOUT_MS: u64 = 5_500;
 
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
@@ -867,7 +868,8 @@ pub(crate) async fn live_extra_slot_lapse(
 }
 
 /// Slot-zero acquire that writes the browser receipt in the same statement.
-/// `None` means another play holds the lease or the deletion fence refused.
+/// `None` means another play holds the lease (without `takeover`) or the
+/// deletion fence refused.
 /// Call under the account lock, after the lapsed leases are sealed and the
 /// extra slots are known to be free.
 #[allow(clippy::too_many_arguments)]
@@ -879,6 +881,7 @@ pub(crate) async fn acquire_browser_lease(
     play_id: &str,
     now: u64,
     expires_at: u64,
+    takeover: bool,
     receipt: &str,
 ) -> Result<Option<u64>, StoreError> {
     let rows = client
@@ -891,7 +894,7 @@ pub(crate) async fn acquire_browser_lease(
                 (&play_id, Type::TEXT),
                 (&i64_of(expires_at)?, Type::INT8),
                 (&i64_of(now)?, Type::INT8),
-                (&false, Type::BOOL),
+                (&takeover, Type::BOOL),
                 (&i64_of(expires_at)?, Type::INT8),
                 (&receipt, Type::TEXT),
             ],
@@ -5464,7 +5467,9 @@ impl Store for PgStore {
         );
         Self::bounded(
             async {
-                let client = self.connect().await?;
+                use crate::slow_steps::{timed, Steps};
+                let steps = Steps::new(&self.trace_id, "access");
+                let client = timed(Some(&steps), "connected_ms", self.connect()).await?;
                 let row = client
                     .query_typed_opt(
                         SQL,
@@ -5539,7 +5544,9 @@ impl Store for PgStore {
                 let Some(service) = service(cfg) else {
                     return Ok(None);
                 };
-                let mut db = self.connect().await?;
+                use crate::slow_steps::{timed, Steps};
+                let steps = Steps::new(&self.trace_id, "open");
+                let mut db = timed(Some(&steps), "connected_ms", self.connect()).await?;
                 Ok(service
                     .open_browser(
                         &mut db,
@@ -5547,6 +5554,7 @@ impl Store for PgStore {
                         input,
                         settings.scope(),
                         private_browser_worker::now,
+                        Some(&steps),
                     )
                     .await?
                     .map(|receipt| receipt.relay().clone()))

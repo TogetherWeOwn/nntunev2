@@ -61,6 +61,7 @@ test('new plays use the acknowledged mode in the same tab and continuations keep
 	media.setRepeat('queue', null);
 	attach(false).finish();
 	await vi.waitFor(() => expect(src()).toBe(`/v1/plays/media/first/${tab}/play-3`));
+	expect(requests().at(-1)).toEqual({ track_id: 'first', session_id: tab, auto_advance: true });
 	expect(starts).toEqual([false, true, false]);
 	expect(requests().map((body) => body.session_id)).toEqual(Array(8).fill(tab));
 });

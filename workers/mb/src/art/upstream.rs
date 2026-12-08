@@ -17,7 +17,7 @@ const MAX_JSON_BYTES: usize = 65_536;
 /// one key to one per second. Cover Art Archive serves static files; the
 /// Wikimedia APIs ask for a steady, identified client, so they get fewer lanes.
 const LANE_INTERVAL_MS: u64 = 1_250;
-const COVER_LANES: u64 = 8;
+const COVER_LANES: u64 = 24;
 const WIKI_LANES: u64 = 2;
 /// The longest one request waits for its slot before answering 429.
 const MAX_WAIT_MS: u64 = 12_000;
@@ -340,6 +340,18 @@ pub async fn load(
         "release" | "release-group" => (),
         _ => return Ok(None),
     }
+    let found = cover(bucket, kind, &mbid, size).await?;
+    if found.is_some() || kind != "release" {
+        return Ok(found);
+    }
+    // The release's own edition has no front cover: use the album's.
+    match crate::http_layer::art_release_group(env, &mbid).await? {
+        Some(group) => cover(bucket, "release-group", &group, size).await,
+        None => Ok(None),
+    }
+}
+
+async fn cover(bucket: &Bucket, kind: &str, mbid: &str, size: &str) -> Result<Option<Image>> {
     let suffix = if size == "original" {
         String::new()
     } else {

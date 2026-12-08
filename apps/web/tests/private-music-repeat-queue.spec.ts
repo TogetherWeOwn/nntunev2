@@ -146,7 +146,7 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 			expect(end.duration).toBeCloseTo(previous.duration_ms / 1000, 2);
 			expect(end.position).toBeCloseTo(end.duration, 2);
 			await expect.poll(() => grantsIssued, 'the next authorized grant is pending').toBe(index + 2);
-			expect(grantRequests[index + 1]?.postDataJSON()).toEqual({ track_id: target.id, session_id: tab });
+			expect(grantRequests[index + 1]?.postDataJSON()).toEqual({ track_id: target.id, session_id: tab, auto_advance: true });
 			await expect(active).toHaveAttribute(contract.queueId, previous.id);
 			await expectSources(paths.slice(0, index + 1));
 			release.resolve();
@@ -157,7 +157,7 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 		}
 		await expectSources(paths);
 		await expect.poll(queueIds).toEqual(edited.map(({ id }) => id));
-		expect(grantRequests.map((call) => call.postDataJSON())).toEqual(played.map(({ id }) => ({ track_id: id, session_id: tab })));
+		expect(grantRequests.map((call) => call.postDataJSON())).toEqual(played.map(({ id }, index) => ({ track_id: id, session_id: tab, ...(index && { auto_advance: true }) })));
 	} finally {
 		for (const release of releaseGrants) release.resolve();
 	}

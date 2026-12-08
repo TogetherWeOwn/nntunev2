@@ -28,7 +28,7 @@ export type MediaSelection = {
 	streamFor?: (track: Track | null) => string;
 	grantExpired?: (trackId: string) => boolean;
 	prepare?: (trackId: string, isCurrent: () => boolean, publish: (source: BrowserPlaybackSource) => void,
-		options?: { retry?: boolean; retireSuperseded?: () => boolean }) => Promise<boolean>;
+		options?: { retry?: boolean; autoAdvance?: boolean; retireSuperseded?: () => boolean }) => Promise<boolean>;
 	flush: () => Promise<void>;
 	browseCopy: { invalidate: () => void };
 	announce: (message: string, replay?: boolean) => void;
@@ -363,8 +363,8 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 	}
 
 	async function preparePlay(trackId: string, isEligible: () => boolean, publish: (source: BrowserPlaybackSource) => Promise<void>,
-		{ retry, retireSuperseded, failureMessage = 'Could not start playback.' }:
-		{ retry?: boolean; retireSuperseded?: boolean; failureMessage?: string } = {}) {
+		{ retry, autoAdvance, retireSuperseded, failureMessage = 'Could not start playback.' }:
+		{ retry?: boolean; autoAdvance?: boolean; retireSuperseded?: boolean; failureMessage?: string } = {}) {
 		if (!selection?.prepare || destroyed || queue.purging || !isEligible()) return;
 		const request = pendingGrant = { retry: retry === true };
 		const revision = queue.revision, intent = playIntent, position = positionIntent, version = attachmentVersion;
@@ -373,7 +373,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 		let playback: Promise<void> | undefined;
 		try {
 			const accepted = await selection.prepare(trackId, current, (grant) => { playback = publish(grant); }, {
-				retry, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
+				retry, autoAdvance, retireSuperseded: retireSuperseded ? () => pendingGrant === request : undefined
 			});
 			if (!accepted && current()) selection.announce(failureMessage, true);
 			await playback;
@@ -698,7 +698,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 				? 'Could not start the next track. Choose a track to continue.' : undefined;
 			// Keep the ended track selected until the successor has a grant.
 			const handoff = () => preparePlay(track.id, () => audio.ended && evidence.isCurrent() && ownsOrigin(),
-				(grant) => playSelected(result.queue, index, grant, '', grant), { failureMessage, retireSuperseded: true });
+				(grant) => playSelected(result.queue, index, grant, '', grant), { autoAdvance: true, failureMessage, retireSuperseded: true });
 			// Arm before the first grant settles so a reconnect during a stalled request is retained.
 			const armed = playIntent;
 			let onlineSeen = false, retryStarted = false, listenerArmed = false;
