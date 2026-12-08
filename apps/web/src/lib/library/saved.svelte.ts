@@ -98,7 +98,7 @@ function createSavedStore() {
 			return void import('./scope.js').then(async (scope) => {
 				unsavedGeneration ??= await scope.ensureLibraryScope();
 				sync();
-			});
+			}, () => {});
 		}
 		try {
 			browserStorage('local')?.setItem(loadedKey, JSON.stringify(items));
