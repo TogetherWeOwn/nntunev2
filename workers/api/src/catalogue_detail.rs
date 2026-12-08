@@ -6,8 +6,9 @@
 //! artist's albums are found through their releases. MusicBrainz has no
 //! popularity data: top tracks are the ones the caller can already play,
 //! then the recordings of the artist's earliest Album-type releases. The
-//! candidates must reach past the many early editions of a prolific artist, or
-//! a published album is never a candidate and the page offers only Request.
+//! candidates are one edition per album group (editions share recordings), or a
+//! prolific artist's early editions crowd a published album out and the page
+//! offers only Request.
 
 use std::collections::HashSet;
 
@@ -36,15 +37,18 @@ const ARTIST_ALBUMS_SQL: &str =
      JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.\"type\" IS NOT NULL \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 100";
-const ARTIST_TRACKS_SQL: &str = "WITH rel AS MATERIALIZED (SELECT mbid, title, year, \
-       row_number() OVER (ORDER BY (release_type = 'Album') DESC NULLS LAST, \
-         year ASC NULLS LAST, mbid ASC) AS ord \
-       FROM mb_release WHERE artist_mbid = $1::text::uuid ORDER BY ord LIMIT 300) \
+const ARTIST_TRACKS_SQL: &str =
+    "WITH one AS (SELECT DISTINCT ON (COALESCE(release_group_mbid, mbid)) \
+         mbid, title, year, release_type FROM mb_release WHERE artist_mbid = $1::text::uuid \
+         ORDER BY COALESCE(release_group_mbid, mbid), year ASC NULLS LAST, mbid ASC), \
+       rel AS MATERIALIZED (SELECT mbid, title, year, \
+         row_number() OVER (ORDER BY (release_type = 'Album') DESC NULLS LAST, \
+           year ASC NULLS LAST, mbid ASC) AS ord FROM one ORDER BY ord LIMIT 100) \
      SELECT t.recording_mbid::text AS mbid, rec.title, rec.duration_ms, \
        rel.mbid::text AS release_mbid, rel.title AS release_title, rel.year \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 3000";
+     ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 1500";
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
