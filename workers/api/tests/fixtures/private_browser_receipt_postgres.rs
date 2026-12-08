@@ -74,7 +74,7 @@ pub(super) async fn receipt_retries(
     };
     let open = async |db: &mut Client, identity: &SessionClaims, request: &BrowserStart, scope| {
         service
-            .open_browser(db, identity, request, scope, SystemTime::now)
+            .open_browser(db, identity, request, scope, SystemTime::now, None)
             .await
             .unwrap()
     };
@@ -83,7 +83,7 @@ pub(super) async fn receipt_retries(
         ..*service
     };
     assert!(disabled
-        .open_browser(reader, claims, &input, scope, SystemTime::now)
+        .open_browser(reader, claims, &input, scope, SystemTime::now, None)
         .await
         .unwrap()
         .is_none());
@@ -111,7 +111,7 @@ pub(super) async fn receipt_retries(
     );
     let started = SystemTime::now();
     let browser = service
-        .open_browser(reader, claims, &input, scope, || started)
+        .open_browser(reader, claims, &input, scope, || started, None)
         .await
         .unwrap()
         .unwrap();
@@ -157,7 +157,7 @@ pub(super) async fn receipt_retries(
     assert!(replay.relay().grant.token == original.grant.token);
     let expiry = UNIX_EPOCH + Duration::from_secs(cutoff);
     assert!(service
-        .open_browser(reader, claims, &input, scope, || expiry)
+        .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
         .unwrap()
         .is_none());
@@ -215,7 +215,7 @@ pub(super) async fn receipt_retries(
         .unwrap()
         .is_none());
     assert!(service
-        .open_browser(reader, &second, &input, scope, || expiry)
+        .open_browser(reader, &second, &input, scope, || expiry, None)
         .await
         .unwrap()
         .is_none());
@@ -255,7 +255,7 @@ pub(super) async fn receipt_retries(
         set_state(state).await;
         assert!(
             service
-                .open_browser(reader, claims, &input, scope, || expiry)
+                .open_browser(reader, claims, &input, scope, || expiry, None)
                 .await
                 .unwrap()
                 .is_none(),
@@ -274,7 +274,7 @@ pub(super) async fn receipt_retries(
     }
     set_state("valid").await;
     let renewed = service
-        .open_browser(reader, claims, &input, scope, || expiry)
+        .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
         .unwrap()
         .expect("the exact expired browser receipt can be reauthorized");
@@ -287,7 +287,7 @@ pub(super) async fn receipt_retries(
         .await
         .is_none());
     let replayed = service
-        .open_browser(reader, claims, &input, scope, || expiry)
+        .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
         .unwrap()
         .unwrap();
@@ -304,7 +304,7 @@ pub(super) async fn receipt_retries(
     assert_eq!(streamed.relay().lease, renewed.lease);
     let expired_again = UNIX_EPOCH + Duration::from_secs(renewed.lease.expires_at);
     let resumed_again = service
-        .open_browser(reader, claims, &input, scope, || expired_again)
+        .open_browser(reader, claims, &input, scope, || expired_again, None)
         .await
         .unwrap()
         .unwrap();
@@ -312,15 +312,20 @@ pub(super) async fn receipt_retries(
     assert_eq!(resumed_again.relay().lease.epoch, renewed.lease.epoch + 1);
     let policy_cutoff = UNIX_EPOCH + Duration::from_secs(initial_policy.expires_at);
     let last = broader_service
-        .open_browser(reader, claims, &input, scope, || {
-            policy_cutoff - Duration::from_secs(1)
-        })
+        .open_browser(
+            reader,
+            claims,
+            &input,
+            scope,
+            || policy_cutoff - Duration::from_secs(1),
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
     assert_eq!(last.relay().lease.expires_at, initial_policy.expires_at);
     assert!(broader_service
-        .open_browser(reader, claims, &input, scope, || policy_cutoff)
+        .open_browser(reader, claims, &input, scope, || policy_cutoff, None)
         .await
         .unwrap()
         .is_none());
@@ -374,7 +379,7 @@ async fn newest_play_wins(
     let at = || UNIX_EPOCH + Duration::from_secs(old.lease.expires_at - 1);
     // One boxed call site each: a debug frame holds every site's future.
     let open = async |db: &mut Client, request: &BrowserStart| {
-        Box::pin(service.open_browser(db, claims, request, scope, at))
+        Box::pin(service.open_browser(db, claims, request, scope, at, None))
             .await
             .unwrap()
     };

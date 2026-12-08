@@ -121,6 +121,7 @@ pub mod request_fulfilment;
 pub mod rotation;
 pub mod session;
 pub mod session_retry_store;
+mod slow_steps;
 pub mod storage_digest_read;
 pub mod stripe;
 pub mod subsonic_auth;
