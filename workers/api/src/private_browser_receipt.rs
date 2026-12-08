@@ -265,6 +265,17 @@ pub(crate) async fn service_streams(
     Ok(Some(u32::try_from(streams).map_err(|_| StoreError)?))
 }
 
+/// Ends a refused start's transaction and waits for it. A dropped transaction
+/// sends its ROLLBACK without waiting, and the live fallback opens the next
+/// transaction on this connection at once, behind the account fence still held.
+pub(crate) async fn refuse<R>(
+    tx: PgTransaction<'_>,
+    outcome: ServiceOpen<R>,
+) -> Result<ServiceOpen<R>, StoreError> {
+    tx.rollback().await.map_err(|_| StoreError)?;
+    Ok(outcome)
+}
+
 fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError> {
     let duration: Option<i32> = row.try_get("duration_ms").map_err(|_| StoreError)?;
     Ok(duration
@@ -654,10 +665,10 @@ impl PrivatePlayback<'_> {
             .await;
             timeout.map_err(|_| StoreError)?;
             if service?.is_none() {
-                return Ok(ServiceOpen::NotService);
+                return refuse(tx, ServiceOpen::NotService).await;
             }
             if !locked? {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             }
             let matching = matching?.into_iter().next();
             let track = matching
@@ -700,13 +711,13 @@ impl PrivatePlayback<'_> {
             )
             .await;
             if !authorized? {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             }
             let Some(max_streams) = streams? else {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             };
             let Some((music, row)) = publication? else {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             };
             revoked_zero.map_err(|_| StoreError)?;
             revoked_extra.map_err(|_| StoreError)?;
@@ -718,10 +729,10 @@ impl PrivatePlayback<'_> {
             let (Some(duration_ms), Some(version)) =
                 (duration(&row)?, music.locator.binding().storage_pin())
             else {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             };
             if music.target.root_version != scope.root_version {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             }
             let mut play = random_id::<16>().map_err(|_| StoreError)?;
             play.insert_str(0, PREFIX);
@@ -809,7 +820,7 @@ impl PrivatePlayback<'_> {
             )
             .await;
             let Some(receipt) = receipt? else {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             };
             if written.map_err(|_| StoreError)? != 1 {
                 return Err(StoreError);
