@@ -33,12 +33,17 @@ const TOP_TRACKS: usize = 10;
 
 const ARTIST_SQL: &str = "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
+// Only the newest 200 groups (with ties) are joined to `mb_release_group`; a
+// prolific artist has up to thousands. They hold the newest 100 typed ones
+// unless 100 or more of them are untyped or missing there, and then the list is
+// only shorter, never different.
 const ARTIST_ALBUMS_SQL: &str =
     "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      h.year, g.artist_mbid::text AS artist_mbid, a.name AS artist \
-     FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year FROM mb_release r \
+     FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
+         rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
        WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
-       GROUP BY r.release_group_mbid) h \
+       GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
      JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.\"type\" IS NOT NULL \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 100";
