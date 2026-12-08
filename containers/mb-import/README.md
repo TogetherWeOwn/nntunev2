@@ -624,12 +624,14 @@ restoring the 0077 function.
 
 0083 is that swap: it drops `mb_search_track`, renames `mb_search_track_next`
 and its indexes to the old names, and puts `mb_refresh_search()` back to three
-views. It refuses while the old view is populated and the new one is not, so
-check `ispopulated` and the row count before planning it. The renamed view keeps
-its grants and the schema digest returns to 0080's. `DROP` briefly blocks
-search reads; the runner's lock timeout fails the apply if a refresh holds the
-view, so rerun it then. Rollback is a forward migration recreating the 0077
-view, which then needs a refresh before readers use it.
+views. It refuses while the old view is populated and the new one is not.
+Before planning it, check that `_next` is populated with about the expected row
+count, that autovacuum has visited it since (`last_autovacuum`; a plain refresh
+counts its rows as inserts, so the 1% insert threshold triggers one), and that
+both views have the same `relacl`, because 0081 copied the grants only once.
+The renamed view keeps its grants and the schema digest returns to 0080's.
+`DROP` briefly blocks search reads. Rollback is a forward migration recreating
+the 0077 view, which then needs a refresh before readers use it.
 
 ## Dormant CC0 export refresh
 
