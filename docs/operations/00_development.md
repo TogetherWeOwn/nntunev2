@@ -64,6 +64,16 @@ python3 .github/scripts/public_text_lint.py
 Record the reviewed head SHA and the exact-head Actions run and job links as
 CI evidence, not local transcripts.
 
+## Production health check
+
+`python3 scripts/cf_health_check.py [--hours 24] [--json]` reports art 5xx rate, art edge
+cache hit rate, API wall p50 and p95 (overall and member-facing) and Worker errors from
+Cloudflare. It reads `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `NNTUNE_ZONE_ID`
+from the environment; the token needs read access to account Analytics, Workers
+Observability and zone Analytics. Flags such as `--max-art-5xx 0.01` or `--max-p95-ms 2000`
+make the exit code non-zero on a breach; `--help` lists them all. A dataset that cannot be
+read prints `unavailable: <reason>`, and counts as a breach when its threshold is set.
+
 ## Production
 
 There is no staging deploy. Every merge to `main` runs
