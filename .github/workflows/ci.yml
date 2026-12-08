@@ -1695,6 +1695,8 @@ jobs:
         run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs
       - name: Validate first-release Worker and edge configuration
         run: python3 -I -B ci/test_production_launch_config.py
+      - name: Unit-test the production live-var guard (offline)
+        run: python3 -I -B ci/test_production_worker_state.py
       - name: Unit-test the production Subsonic route step (offline)
         run: python3 -I -B ci/test_production_subsonic_route.py
       - name: Rehearse production Access smoke

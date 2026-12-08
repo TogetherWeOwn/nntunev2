@@ -34,12 +34,12 @@ def _fetch(worker):
         return json.load(response)
 
 
-# Artwork is switched off by omitting these, so withdrawing them is not a dropped var.
-ART_SWITCH_VARS = {"ART_ENABLED", "ART_PUBLIC_ORIGIN"}
+# Artwork and the Stream pipelined first byte are switched off by omitting these, so withdrawing them is not a dropped var.
+OMIT_TO_DISABLE_VARS = {"ART_ENABLED", "ART_PUBLIC_ORIGIN", "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"}
 
 
 def dropped_vars(snapshot, worker, rendered_vars):
-    return sorted(set(snapshot[worker]["vars"]) - set(rendered_vars) - ART_SWITCH_VARS)
+    return sorted(set(snapshot[worker]["vars"]) - set(rendered_vars) - OMIT_TO_DISABLE_VARS)
 
 
 def lost_secrets(snapshot, live):
