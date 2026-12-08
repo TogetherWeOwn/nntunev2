@@ -13,6 +13,10 @@ pub trait MatchDeps {
     fn settings(&self) -> &FulfilmentSettings;
     fn source(&self) -> &Self::Source;
     fn mirror(&self) -> &Self::Mirror;
+    /// Source searches in flight at once; their results are still judged in query order.
+    fn searches_ahead(&self) -> usize {
+        1
+    }
 }
 
 impl<D: FulfilmentDeps> MatchDeps for D {

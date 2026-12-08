@@ -176,6 +176,11 @@ impl MatchDeps for LiveDeps {
     fn mirror(&self) -> &Self::Mirror {
         &self.mirror
     }
+    // A listener is waiting: a few searches that turn out unneeded cost less than a
+    // round trip per query. Background matching keeps one at a time for the pacing budget.
+    fn searches_ahead(&self) -> usize {
+        3
+    }
 }
 
 /// A live request's strict match. An unarmed or unconfigured source reads as down.

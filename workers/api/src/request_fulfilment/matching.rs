@@ -34,8 +34,11 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         return Ok(fail(job, "target_not_in_mirror", now));
     };
     let (mut candidates, mut reasons): (Vec<Candidate>, Vec<String>) = (vec![], vec![]);
-    'search: for query in queries(&hints) {
-        let found = match d.source().search(&query).await {
+    let mut searches = stream::iter(queries(&hints))
+        .map(|query| async move { d.source().search(&query).await })
+        .buffered(d.searches_ahead().max(1));
+    'search: while let Some(found) = searches.next().await {
+        let found = match found {
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
