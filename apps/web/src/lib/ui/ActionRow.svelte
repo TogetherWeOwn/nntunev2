@@ -105,8 +105,8 @@
 
 <style>
 	.actions { display: flex; align-items: center; gap: var(--nt-space-px-16); min-block-size: 3.5rem; }
-	.actions button { min-block-size: 0; padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; }
-	.actions button:hover:not(:disabled) { color: var(--nt-fg); }
+	.actions button:is(.play, .round, .sort) { min-block-size: 0; padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; white-space: nowrap; }
+	.actions button:is(.round, .sort):hover:not(:disabled) { color: var(--nt-fg); }
 	.actions button.play { display: grid; place-items: center; flex: none; inline-size: var(--nt-control-lg); block-size: var(--nt-control-lg); border-radius: 50%; background: var(--nt-accent); color: var(--nt-accent-fg); }
 	.actions button.play:hover:not(:disabled) { color: var(--nt-accent-fg); transform: scale(1.04); }
 	.actions button:disabled { opacity: 0.5; cursor: default; }
@@ -120,8 +120,9 @@
 	.actions button.sort { display: flex; align-items: center; gap: var(--nt-space-px-4); padding-inline: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); font-size: var(--nt-text-sm); }
 	.popover { position: absolute; z-index: var(--nt-z-popover); inset-block-start: 100%; inset-inline-end: 0; display: grid; min-inline-size: 12rem; padding: var(--nt-space-px-4); border-radius: var(--nt-radius-pane); background: var(--nt-shell-elevated); box-shadow: var(--nt-shadow-overlay); }
 	.heading { margin: 0; padding: var(--nt-space-px-8) var(--nt-space-px-12) var(--nt-space-px-4); color: var(--nt-fg-muted); font-size: var(--nt-text-xs); }
-	.actions .popover button { display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-8); padding: var(--nt-space-px-8) var(--nt-space-px-12); border-radius: var(--nt-radius-sm); color: var(--nt-fg); font-size: var(--nt-text-sm); text-align: start; }
+	.actions .popover button { min-block-size: 0; border: 0; background: none; font: inherit; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-8); padding: var(--nt-space-px-8) var(--nt-space-px-12); border-radius: var(--nt-radius-sm); color: var(--nt-fg); font-size: var(--nt-text-sm); text-align: start; }
 	.actions .popover button[aria-checked='true'] { color: var(--nt-accent); }
 	.actions .popover button:hover { background: var(--nt-shell-hover); }
+	@media (width <= 40rem) { .actions { gap: var(--nt-space-px-4); } .tools { gap: var(--nt-space-px-4); } }
 	@media (prefers-reduced-motion: reduce) { .actions button.play:hover:not(:disabled) { transform: none; } }
 </style>

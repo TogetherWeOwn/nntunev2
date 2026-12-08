@@ -16,13 +16,13 @@
 	} = $props();
 </script>
 
-<section class="empty" aria-label={title}>
+<div class="empty">
 	<Icon name={icon} size={48} />
 	<h2>{title}</h2>
 	<p>{hint}</p>
 	{#if action && 'href' in action}<a class="pill" href={action.href}>{action.label}</a>
 	{:else if action}<button type="button" class="pill" onclick={action.onclick}>{action.label}</button>{/if}
-</section>
+</div>
 
 <style>
 	.empty { display: grid; justify-items: center; gap: var(--nt-space-px-8); padding: var(--nt-space-px-64) var(--nt-space-px-16); color: var(--nt-fg-muted); text-align: center; }

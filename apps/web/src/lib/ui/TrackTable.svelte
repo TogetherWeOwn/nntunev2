@@ -96,7 +96,7 @@
 </script>
 
 <div class="wrap">
-<div class="table" class:compact={view === 'compact'} class:album={hasAlbum} class:date={hasDate}>
+<div class="songs" class:compact={view === 'compact'} class:album={hasAlbum} class:date={hasDate}>
 	<div class="head" aria-hidden="true">
 		<span class="index">#</span><span>Title</span>
 		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
@@ -109,7 +109,7 @@
 			{@const heart = likes?.(row)}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
 			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key}
-				class:highlighted={row.id === highlightId} data-id={row.id} data-testid={itemTestId}
+				class:highlighted={row.id === highlightId} data-highlighted={row.id === highlightId ? '' : undefined} data-id={row.id} data-testid={itemTestId}
 				aria-current={current ? 'true' : undefined} tabindex={index === 0 || selectedKey === row.key ? 0 : -1}
 				use:contextMenu={(invoker, point) => openMenu(row, invoker, point)}
 				onpointerdown={(event) => (pointer = event.pointerType)}
@@ -160,7 +160,7 @@
 
 <style>
 	.wrap { container-type: inline-size; }
-	.table { --cols: 2.5rem minmax(0, 1fr) 2.5rem 3.25rem 2.5rem; }
+	.songs { --cols: 2.5rem minmax(0, 1fr) 2.5rem 3.25rem 2.5rem; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -211,10 +211,11 @@
 		.date .date-cell { display: block; }
 	}
 	@container (max-width: 37.5rem) {
-		.table { --cols: minmax(0, 1fr) 2.5rem; }
+		.songs { --cols: minmax(0, 1fr) 2.5rem; }
 		.head { display: none; }
 		.row { padding-inline: var(--nt-space-px-8); }
 		.index, .heart-cell, .duration { display: none; }
+		.row button.more { opacity: 1; }
 	}
 	@media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }
 </style>
