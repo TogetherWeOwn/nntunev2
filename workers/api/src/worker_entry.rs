@@ -2864,6 +2864,24 @@ impl PgStore {
         }
     }
 
+    /// Names which headless playback open failed; the caller still sees
+    /// only the opaque `StoreError`.
+    fn record_open_failure<T>(
+        &self,
+        event: &str,
+        opened: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if opened.is_err() {
+            let build_sha = self
+                .env
+                .as_ref()
+                .map(build_sha_from_env)
+                .unwrap_or_default();
+            let _ = Self::db_failure(event, &self.trace_id, &build_sha, None);
+        }
+        opened
+    }
+
     /// The one database-failure record shape. No detail in logs: driver
     /// errors can carry host/role strings, so only the fixed event name
     /// says where it failed, plus the optional fixed-shape `sqlstate`
@@ -5361,7 +5379,7 @@ impl Store for PgStore {
         if !cfg.headless_playback {
             return Ok(ServiceOpen::NotService);
         }
-        Self::bounded(
+        let opened = Self::bounded(
             async {
                 let (Some(settings), Some(service)) =
                     (self.env.as_ref().and_then(Settings::load), service(cfg))
@@ -5385,7 +5403,8 @@ impl Store for PgStore {
             },
             TOTAL_TIMEOUT_MS,
         )
-        .await
+        .await;
+        self.record_open_failure("api.plays.service_open_failed", opened)
     }
 
     async fn open_live_playback(
@@ -5403,7 +5422,7 @@ impl Store for PgStore {
         if !cfg.headless_playback {
             return Ok(ServiceOpen::NotService);
         }
-        Self::bounded(
+        let opened = Self::bounded(
             async {
                 let Some(service) = service(cfg) else {
                     return Ok(ServiceOpen::NotService);
@@ -5421,7 +5440,8 @@ impl Store for PgStore {
             },
             TOTAL_TIMEOUT_MS,
         )
-        .await
+        .await;
+        self.record_open_failure("api.plays.live_open_failed", opened)
     }
 
     async fn browser_playback_receipt(
