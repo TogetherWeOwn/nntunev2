@@ -75,6 +75,8 @@ MIRROR_FILES = [
     ("0078_mb_suggest_indexes.sql", "5f7418f3af7cca83b93fa7113eb7755a878f53d2a85b5b2ddc35adcaa8fc1712"),
     ("0079_mb_drop_narrow_prefix_indexes.sql",
      "4848a0b7454c797adfa430301651dac0041878c58df6e84b7c2b84991e455d84"),
+    ("0080_mb_release_artist_covering_index.sql",
+     "a7f363067a27304c45df022f1f8ce3542dc42b3cf281481b8b7ebfc506c3c512"),
 ]
 
 ADVISORY_KEY = 7271901

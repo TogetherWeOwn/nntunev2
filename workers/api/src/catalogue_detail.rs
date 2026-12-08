@@ -39,16 +39,16 @@ const ARTIST_ALBUMS_SQL: &str =
      JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.\"type\" IS NOT NULL \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 100";
-const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, title, year, release_type, \
+const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
          row_number() OVER (PARTITION BY COALESCE(release_group_mbid, mbid) \
            ORDER BY year ASC NULLS LAST, mbid ASC) AS n \
        FROM mb_release WHERE artist_mbid = $1::text::uuid), \
-       rel AS MATERIALIZED (SELECT mbid, title, year, \
+       rel AS MATERIALIZED (SELECT mbid, year, \
          row_number() OVER (ORDER BY (release_type = 'Album') DESC NULLS LAST, \
            year ASC NULLS LAST, mbid ASC) AS ord FROM ed WHERE n <= 3 ORDER BY ord LIMIT 150) \
      SELECT t.recording_mbid::text AS mbid, \
-       rel.mbid::text AS release_mbid, rel.title AS release_title, rel.year \
-     FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
+       rel.mbid::text AS release_mbid, r.title AS release_title, rel.year \
+     FROM rel JOIN mb_release r ON r.mbid = rel.mbid JOIN mb_track t ON t.release_mbid = rel.mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
 const RECORDINGS_SQL: &str = "SELECT mbid::text AS mbid, title, duration_ms FROM mb_recording \
      WHERE mbid = ANY($1::text[]::uuid[])";
