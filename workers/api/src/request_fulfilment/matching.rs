@@ -2,10 +2,11 @@
 
 use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
 
+use super::deps::MatchDeps;
 use super::transitions::{fail, source_failure, transition};
 use super::{
-    Candidate, Chosen, FetchScope, FulfilmentDeps, FulfilmentJob as Job, FulfilmentSettings,
-    Mirror, Origin, State, StoreError, Target, TargetHints, TargetKind,
+    Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, Origin, State,
+    StoreError, Target, TargetHints, TargetKind,
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
@@ -24,7 +25,7 @@ fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
 /// Searches the source (barcode, ISRC, then text) and accepts a
 /// candidate only when the matcher confirms the requested MBID. Returns
 /// the job's next state without saving it; the caller saves by version.
-pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
+pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = d.settings();
     let Some(hints) = d.mirror().target_hints(&job.target).await? else {
         return Ok(fail(job, "target_not_in_mirror", now));

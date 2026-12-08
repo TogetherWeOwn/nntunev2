@@ -141,6 +141,14 @@ impl FulfilmentStore for MemoryStore {
         Ok(job)
     }
 
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let joined = self.joined.borrow();
+        let serving = joined
+            .iter()
+            .find(|(_, ids)| ids.iter().any(|id| id == request_id));
+        Ok(self.job(serving.map_or(request_id, |(job, _)| job.as_str())))
+    }
+
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
         #[cfg(test)]
         self.calls.borrow_mut().push("due");
