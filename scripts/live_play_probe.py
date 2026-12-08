@@ -244,9 +244,10 @@ def lyrics(bot, queries, rows, deadline):
         rows.append(row)
         mbid = str((track or {}).get("mbid", "")).lower()
         if MBID.fullmatch(mbid):
-            if track.get("available") is not True:
+            if track.get("available") is False:
                 live = call(bot, "POST", "/v1/live-requests", {"mbid": mbid}, timeout=LIVE_TIMEOUT_SECS)
-                row["live"] = (live.json() or {}).get("status") or live.status
+                said = live.json()
+                row["live"] = said.get("status") if isinstance(said, dict) else live.status
             reply = call(bot, "GET", f"/v1/tracks/{mbid}/lyrics")
             body = reply.json()
             row.update({"mbid": mbid, "title": track.get("title"), "artist": track.get("artist"),
