@@ -105,8 +105,9 @@
 			// existence oracle) and mails an inbox-proof code when the
 			// address can still enroll.
 			// The passkey helpers load now so the later passkey prompt (after the
-			// emailed code) runs inside the same user gesture with no fetch.
-			const [{ ApiClient }] = await Promise.all([import('#lib/api/client.js'), webauthnModule()]);
+			// emailed code) runs inside the same user gesture with no fetch. A failed prefetch
+			// must not block the emailed code; the passkey step loads them again.
+			const [{ ApiClient }] = await Promise.all([import('#lib/api/client.js'), webauthnModule().catch(() => {})]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			const options = await client.registerStart(attemptedEmail, attempt.signal, attemptedInvite);
