@@ -83,6 +83,7 @@ impl<'a> WorkerSource<'a> {
         )
         .ok()?;
         reader.observation = observation;
+        reader.trace = trace_id.map(str::to_owned);
         Some(Self {
             api,
             bearer,
