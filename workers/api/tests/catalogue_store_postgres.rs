@@ -1,6 +1,7 @@
 //! Production catalogue reads with only connection acquisition injected.
 //! CI's disposable PostgreSQL owns the app rows; no mirror service is required.
 use nntune_api::catalogue::{assemble_library_rows, LibraryPageRow};
+use nntune_api::catalogue_detail::Kind;
 use nntune_api::handlers::{Store, StoreError};
 use nntune_api::worker_entry::{catalogue_store_for_postgres_test, SubsonicSnapshotCatalogueStore};
 use std::cell::Cell;
@@ -1605,6 +1606,35 @@ async fn library_batches_independent_mirror_hits() {
     assert_eq!(rows[2].recording_title, None);
     assert_eq!(rows[2].release_title.as_deref(), Some("Album"));
     assert_eq!(rows[3].release_title, None);
+}
+
+#[tokio::test]
+async fn album_page_opens_from_its_release_group_or_one_of_its_releases() {
+    const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    for id in [GROUP, RELEASE] {
+        let mirror = mirror_client().await;
+        mirror
+            .batch_execute(&format!(
+                "ALTER TABLE mb_release ADD release_group_mbid uuid;
+                 CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+                 INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Album');
+                 INSERT INTO mb_release (mbid, release_group_mbid) VALUES ('{RELEASE}', '{GROUP}');
+                 INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234);
+                 INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1);"
+            ))
+            .await
+            .unwrap();
+        let store = catalogue_store_for_postgres_test(
+            client(false).await,
+            true,
+            Ok(mirror),
+            Default::default(),
+        );
+        let page = store.catalogue_page(Kind::ReleaseGroup, id).await;
+        let page = page.unwrap().unwrap().render(&Default::default());
+        assert_eq!(page["album"]["mbid"], GROUP);
+        assert_eq!(page["tracks"][0]["mbid"], RECORDING);
+    }
 }
 
 #[tokio::test]

@@ -47,7 +47,8 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
      FROM mb_release_group g LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
-     WHERE g.mbid = $1::text::uuid";
+     WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
+       $1::text::uuid)";
 const GROUP_TRACKS_SQL: &str = "WITH rel AS MATERIALIZED (SELECT mbid, year FROM mb_release \
        WHERE release_group_mbid = $1::text::uuid \
        ORDER BY year ASC NULLS LAST, mbid ASC LIMIT 20) \
@@ -212,14 +213,18 @@ async fn artist_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<ArtistPage
     }))
 }
 
+/// `mbid` is a release group or one of its releases; the page names the group.
 async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>, Error> {
     let found = db.query_typed(GROUP_SQL, &[param(mbid)]).await?;
     let Some(group) = found.first() else {
         return Ok(None);
     };
+    let hit = album(group)?;
     let artist_mbid: Option<String> = group.try_get("artist_mbid")?;
     let artist: Option<String> = group.try_get("artist")?;
-    let rows = db.query_typed(GROUP_TRACKS_SQL, &[param(mbid)]).await?;
+    let rows = db
+        .query_typed(GROUP_TRACKS_SQL, &[param(&hit.mbid.as_str())])
+        .await?;
     let tracks = rows
         .iter()
         .map(|row| {
@@ -238,7 +243,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
         .collect::<Result<_, Error>>()?;
     Ok(Some(AlbumPage {
         album: AlbumInfo {
-            hit: album(group)?,
+            hit,
             release_mbid: None,
         },
         tracks,
