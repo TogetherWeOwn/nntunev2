@@ -308,11 +308,9 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
     let url = req.url()?;
     let mut size = None;
     let mut credit = false;
-    let mut cached = false;
     for (name, value) in url.query_pairs() {
         match name.as_ref() {
             "size" if size.is_none() => size = Some(value),
-            "cached" if !cached && value == "1" => cached = true,
             "credit" if !credit && value == "1" && target.kind == Kind::Artist => credit = true,
             _ => return status(400, "private, no-store"),
         }
@@ -324,9 +322,6 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         return status(400, "private, no-store");
     }
 
-    if cached && (credit || size == "original") {
-        return status(400, "private, no-store");
-    }
     let bucket = env.bucket("ART_CACHE")?;
     let key = target.key(size);
     let existing = if credit {
@@ -336,10 +331,9 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
     };
     let existing = match existing {
         Some(object) if object.size() > 0 => return render_image(object, credit),
-        miss if cached
-            || miss
-                .as_ref()
-                .is_some_and(|object| cached_miss(object, Date::now().as_millis())) =>
+        miss if miss
+            .as_ref()
+            .is_some_and(|object| cached_miss(object, Date::now().as_millis())) =>
         {
             return status(404, "private, max-age=60");
         }

@@ -146,6 +146,15 @@ fn placeholder(cache: &str) -> WorkerResult<Response> {
     )
 }
 
+/// Browsers keep an image a day. The edge keeps it a month: a cover changes
+/// rarely, and a new key cannot be forced on a URL that names only the
+/// entity and size.
+const EDGE_IMAGE: &str = "public, max-age=86400, s-maxage=2592000";
+
+/// Public artwork never opens a database connection. An edge hit costs
+/// nothing downstream, and a miss reads (or fills) the R2 cache through the
+/// MusicBrainz Worker. Only a real image or a confirmed "no cover" is kept at
+/// the edge; a throttled or failed lookup must be asked again.
 pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResult<Response> {
     let Some(origin) = origin(env).filter(|_| matches!(method, Method::Get | Method::Head)) else {
         return Response::empty().map(|response| response.with_status(404));
@@ -156,16 +165,15 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         let Some((target, size)) = Target::public_path(path) else {
             return Response::empty().map(|response| response.with_status(404));
         };
-        let hit = fetch(env, target, size, "&cached=1").await.ok();
-        match hit.and_then(|image| image_type(&image).map(|mime| (image, mime))) {
-            Some((image, mime)) => {
-                image_response(image.into_parts().1, &mime, "public, max-age=3600")?
-            }
-            None => {
-                let mut response = placeholder("public, max-age=60")?;
-                response
-                    .headers_mut()
-                    .set("content-location", &format!("{origin}{ART_PLACEHOLDER}"))?;
+        let cache = worker::Cache::default();
+        let key = format!("{origin}{path}");
+        match cache.get(key.as_str(), false).await {
+            Ok(Some(hit)) => hit,
+            _ => {
+                let (mut response, keep) = fill(env, target, size, &origin).await?;
+                if keep {
+                    let _ = cache.put(key.as_str(), response.cloned()?).await;
+                }
                 response
             }
         }
@@ -174,6 +182,35 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         response = response.into_parts().0.empty();
     }
     Ok(response)
+}
+
+/// The image (or placeholder) for one public key, and whether the edge may
+/// keep it.
+async fn fill(
+    env: &Env,
+    target: Target<'_>,
+    size: &str,
+    origin: &str,
+) -> WorkerResult<(Response, bool)> {
+    let upstream = fetch(env, target, size, "").await;
+    if let Some(mime) = upstream.as_ref().ok().and_then(image_type) {
+        let mut image = upstream?;
+        let bytes = image.bytes().await?;
+        return Ok((
+            image_response(ResponseBody::Body(bytes), &mime, EDGE_IMAGE)?,
+            true,
+        ));
+    }
+    let missing = matches!(&upstream, Ok(reply) if reply.status_code() == 404);
+    let mut response = placeholder(if missing {
+        "public, max-age=60"
+    } else {
+        "no-store"
+    })?;
+    response
+        .headers_mut()
+        .set("content-location", &format!("{origin}{ART_PLACEHOLDER}"))?;
+    Ok((response, missing))
 }
 
 pub(super) async fn route<M, D, N>(

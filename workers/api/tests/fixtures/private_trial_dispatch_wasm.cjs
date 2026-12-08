@@ -30,13 +30,20 @@ const identityToken = Buffer.alloc(32, 45).toString('base64url');
 const identityRequest = (method = 'POST', bearer = identityToken, url = identityUrl) =>
   new Request(url, { method, headers: { authorization: `Bearer ${bearer}` } });
 
-test('public artwork URLs use only the cache and return the shared placeholder on a miss', async () => {
+test('public artwork fills from the artwork service once, then serves from the edge cache', async () => {
+  const edge = new Map();
+  globalThis.caches = {
+    default: {
+      match: async (key) => edge.get(String(key))?.clone(),
+      put: async (key, response) => { edge.set(String(key), response); },
+    },
+  };
   const hits = [];
   class Fetcher {
     async fetch(url, init) {
       assert.equal(init, undefined);
       const request = new URL(url);
-      assert.equal(request.search, '?size=500&cached=1');
+      assert.equal(request.search, '?size=500');
       hits.push(request.pathname);
       return hits.length === 1
         ? new Response('cached cover bytes', { headers: { 'content-type': 'image/jpeg' } })
@@ -51,7 +58,10 @@ test('public artwork URLs use only the cache and return the shared placeholder o
   const hit = await dispatch(image(`release/${id}/500`), env);
   assert.deepEqual([hit.status, hit.headers.get('content-type')], [200, 'image/jpeg']);
   assert.equal(await hit.text(), 'cached cover bytes');
-  const miss = await dispatch(image(`artist/${id}/500?warm=1`), env);
+  assert.match(hit.headers.get('cache-control'), /s-maxage=2592000/);
+  const again = await dispatch(image(`release/${id}/500`), env);
+  assert.equal(await again.text(), 'cached cover bytes');
+  const miss = await dispatch(image(`artist/${id}/500`), env);
   const placeholderUrl = `${root}/v1/art/placeholder`;
   const placeholder = await dispatch(new Request(placeholderUrl), env);
   assert.deepEqual([miss.status, miss.headers.get('content-type')], [200, 'image/png']);
