@@ -8573,6 +8573,64 @@ impl Store for PgStore {
         .await
     }
 
+    async fn live_match(
+        &self,
+        mbid: &str,
+        now: i64,
+    ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
+        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+        if let Some(env) = &self.env {
+            return Self::bounded(
+                async {
+                    let mirror = self.connect_mirror().await?;
+                    crate::request_fulfilment::runtime::live_match(env, mirror, mbid, now)
+                        .await
+                        .map_err(|_| StoreError)
+                },
+                TOTAL_TIMEOUT_MS,
+            )
+            .await;
+        }
+        let _ = (mbid, now);
+        Err(StoreError)
+    }
+
+    async fn live_start(
+        &self,
+        request_id: &str,
+        mbid: &str,
+        chosen: &crate::request_fulfilment::Chosen,
+        now: i64,
+    ) -> Result<crate::request_fulfilment::LiveStart, StoreError> {
+        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+        if let Some(env) = &self.env {
+            return Self::bounded(
+                async {
+                    let app = self.connect_owned().await?;
+                    let live = (request_id, mbid, chosen.clone());
+                    crate::request_fulfilment::runtime::live_start(env, app, live, now)
+                        .await
+                        .map_err(|_| StoreError)
+                },
+                TOTAL_TIMEOUT_MS,
+            )
+            .await;
+        }
+        let _ = (request_id, mbid, chosen, now);
+        Err(StoreError)
+    }
+
+    async fn decline_live_request(&self, request_id: &str, now: u64) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::decline_sole_on(&client, request_id, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn track_request_target(
         &self,
         kind: crate::track_requests::TargetKind,

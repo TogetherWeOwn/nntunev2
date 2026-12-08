@@ -278,7 +278,9 @@ fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
     d.wire.now.set(T0 + POLL_SECS as u64);
     d.ingest.sink.wait_for_second.set(true);
     tick(&d, &lease, "partial");
-    assert_eq!(d.store.job("r1").unwrap().state.as_str(), "ingesting");
+    let ingesting = d.store.job("r1").unwrap().state;
+    assert_eq!(ingesting.as_str(), "ingesting");
+    assert!(ingesting.source_job_id().is_some(), "{ingesting:?}");
     d.ingest.sink.wait_for_second.set(false);
     d.wire.now.set(T0 + 2 * POLL_SECS as u64);
     tick(&d, &lease, "finish");

@@ -1883,6 +1883,33 @@ pub trait Store {
     > {
         async { Err(StoreError) }
     }
+    /// Strictly match a recording against the music source
+    /// (`request_fulfilment::match_live`).
+    fn live_match(
+        &self,
+        _mbid: &str,
+        _now: i64,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::LiveMatch, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Start the live fetch for a charged request (`request_fulfilment::start_live`).
+    fn live_start(
+        &self,
+        _request_id: &str,
+        _mbid: &str,
+        _chosen: &crate::request_fulfilment::Chosen,
+        _now: i64,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::LiveStart, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Declines a still-open request that has only one supporter, refunding its unit.
+    fn decline_live_request(
+        &self,
+        _request_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
     /// Resolve a request target's display text from the mirror.
     fn track_request_target(
         &self,

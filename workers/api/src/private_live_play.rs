@@ -16,15 +16,15 @@ use crate::{
 pub(crate) const LIVE_PRIORITY: i16 = 1000;
 
 /// The request's job must be one this account supports, still open, and
-/// already started at the source. Only `fetching` and `pulling` carry the
-/// source job id.
+/// already started at the source. Only `fetching`, `pulling` and `ingesting`
+/// carry the source job id.
 const LIVE_JOB_SQL: &str = "SELECT j.source_job_id FROM public.track_request_supporters s \
      JOIN public.track_requests r ON r.id = s.request_id \
      JOIN public.fulfilment_job_requests m ON m.request_id = r.id \
      JOIN public.fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE s.user_id = $1 AND r.status = 'open' AND r.target_kind = 'recording' \
        AND r.target_mbid = $2 AND j.priority = $3 AND j.source_job_id IS NOT NULL \
-       AND j.state IN ('fetching', 'pulling') \
+       AND j.state IN ('fetching', 'pulling', 'ingesting') \
      ORDER BY j.created_at DESC LIMIT 1";
 
 #[derive(Clone)]
