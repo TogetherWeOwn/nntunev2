@@ -128,7 +128,7 @@ test('a delayed private track end leaves the selected replacement playing until 
 	const completed = await finish();
 	expect(completed).toMatchObject({ trusted: true, source: origin + fixture.mediaPath(selected.id) });
 	await expectPlaying(successor);
-	expect(grants).toEqual([freshGrant(first), freshGrant(selected), freshGrant(successor)]);
+	expect(grants).toEqual([freshGrant(first), freshGrant(selected), { ...freshGrant(successor), auto_advance: true }]);
 	const starts = await page.evaluate((url) =>
 		performance.getEntriesByName(url, 'resource').map((entry) => entry.startTime), grantUrl);
 	expect(starts).toHaveLength(3);

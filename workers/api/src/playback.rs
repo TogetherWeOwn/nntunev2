@@ -27,7 +27,8 @@
 //! - Ordinary leases use [`LEASE_TTL_SECS`] and a client heartbeat every
 //!   [`HEARTBEAT_INTERVAL_SECS`]. Private browser playback uses a fixed
 //!   track window capped by the account, invitation and grant deadlines.
-//!   Closing a browser tab leaves that lease held until its window closes.
+//!   Closing a browser tab leaves that lease held until its window closes
+//!   or a member's next browser play takes it over.
 //! - Same-session re-acquire replaces the track (never self-refused).
 //! - Another session acquires only after expiry, or immediately with
 //!   an explicit takeover; either way `epoch` increments and rides in

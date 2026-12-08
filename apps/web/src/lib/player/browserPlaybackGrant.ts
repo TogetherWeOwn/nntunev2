@@ -1,7 +1,7 @@
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { QueuedPlaySource } from './queueController.js';
 
-type Target = { readonly trackId: string; readonly playId?: string };
+type Target = { readonly trackId: string; readonly playId?: string; readonly autoAdvance?: boolean };
 type Owner = { readonly sessionBinding: string; readonly playbackSessionId: string };
 type Reply = Owner & { trackId: string; playId: string; durationMs: number };
 type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{ data: unknown; expired?: () => boolean } | undefined>;
@@ -24,7 +24,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 		playbackSessionId,
 		dispose: () => lifetime.abort(),
 		async open(
-			{ trackId, playId }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
+			{ trackId, playId, autoAdvance }: Target, cancellation: AbortSignal, isCurrent: () => boolean,
 			publish: (source: BrowserPlaybackSource, durationMs: number) => void, onDiscarded?: () => void
 		): Promise<boolean> {
 			const signal = AbortSignal.any([owner.signal, lifetime.signal, cancellation]);
@@ -37,7 +37,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 				// Hold the auth fence for dispatch and publication. The transport
 				// observes cancellation while its response is pending.
 				const dispatched = await owner.run(() => current() && {
-					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId }, signal).catch(() => undefined)
+					pending: prepare({ sessionBinding, playbackSessionId, trackId, playId, ...(autoAdvance && { autoAdvance }) }, signal).catch(() => undefined)
 				});
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;

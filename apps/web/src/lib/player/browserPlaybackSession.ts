@@ -11,9 +11,9 @@ export function createBrowserPlaybackSession(
 	const signal = AbortSignal.any([owner.signal, lifetime.signal]);
 	const isCurrent = () => !signal.aborted && owner.isCurrent();
 	const api = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
-	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId }, signal) => {
+	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance }, signal) => {
 		const wall = Date.now(), monotonic = performance.now();
-		const { status, data, headers } = await api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId }, signal);
+		const { status, data, headers } = await api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId, auto_advance: autoAdvance }, signal);
 		if (status !== 200) return;
 		const ttl = headers.get('x-nntune-playback-ttl');
 		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data };
@@ -79,8 +79,8 @@ export function createBrowserPlaybackSession(
 			});
 		},
 		open(trackId: string, current: () => boolean, publish: (source: BrowserPlaybackSource) => void, playId?: string,
-			onDiscarded?: () => void) {
-			return serialize(() => grant.open({ trackId, playId }, signal, () => {
+			onDiscarded?: () => void, autoAdvance?: boolean) {
+			return serialize(() => grant.open({ trackId, playId, autoAdvance }, signal, () => {
 				if (expired?.()) expire();
 				return (playId !== undefined || !uncertain) && current();
 			}, publish, onDiscarded));

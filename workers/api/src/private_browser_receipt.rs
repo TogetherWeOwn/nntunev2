@@ -33,6 +33,9 @@ pub struct BrowserStart {
     #[serde(default, deserialize_with = "present_id")]
     pub play_id: Option<String>,
     pub request_id: Option<String>,
+    /// The player moved on by itself, so it must not displace another tab.
+    #[serde(default)]
+    pub auto_advance: bool,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
@@ -591,6 +594,7 @@ impl PrivatePlayback<'_> {
             session_id: caller.account_session(user),
             play_id: None,
             request_id: None,
+            auto_advance: false,
         };
         self.open(db, caller, user, &input, resume_range, scope, now)
             .await
@@ -1018,6 +1022,9 @@ impl PrivatePlayback<'_> {
             let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
             let key =
                 derive_play_idempotency_key(user, track, &pins.play).map_err(|_| StoreError)?;
+            // A member's newest press wins the account's stream. Subsonic
+            // clients can prefetch, so their starts never displace a holder.
+            let takeover = matches!(caller, PlaybackCaller::Browser(_)) && !input.auto_advance;
             // Native <audio> has no heartbeat. Bound this immutable grant
             // and lease to one track's window and the existing v4 TTL cap.
             // The lease write carries the receipt; its re-checks and the
@@ -1030,7 +1037,9 @@ impl PrivatePlayback<'_> {
                         Ok(())
                     }
                 },
-                acquire_browser_lease(&tx, user, tab, track, &pins.play, start, end, &json),
+                acquire_browser_lease(
+                    &tx, user, tab, track, &pins.play, start, end, takeover, &json,
+                ),
                 receipt_reads(&tx, &caller, policy, user, track, &pins.play, &pins, scope),
             )
             .await;

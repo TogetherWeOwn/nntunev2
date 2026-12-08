@@ -867,7 +867,8 @@ pub(crate) async fn live_extra_slot_lapse(
 }
 
 /// Slot-zero acquire that writes the browser receipt in the same statement.
-/// `None` means another play holds the lease or the deletion fence refused.
+/// `None` means another play holds the lease (without `takeover`) or the
+/// deletion fence refused.
 /// Call under the account lock, after the lapsed leases are sealed and the
 /// extra slots are known to be free.
 #[allow(clippy::too_many_arguments)]
@@ -879,6 +880,7 @@ pub(crate) async fn acquire_browser_lease(
     play_id: &str,
     now: u64,
     expires_at: u64,
+    takeover: bool,
     receipt: &str,
 ) -> Result<Option<u64>, StoreError> {
     let rows = client
@@ -891,7 +893,7 @@ pub(crate) async fn acquire_browser_lease(
                 (&play_id, Type::TEXT),
                 (&i64_of(expires_at)?, Type::INT8),
                 (&i64_of(now)?, Type::INT8),
-                (&false, Type::BOOL),
+                (&takeover, Type::BOOL),
                 (&i64_of(expires_at)?, Type::INT8),
                 (&receipt, Type::TEXT),
             ],
