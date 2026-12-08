@@ -22,7 +22,8 @@ export const PRIVATE_MUSIC = {
     finish: 'Finish creating account',
   },
   library: {
-    path: '/library',
+    landing: '/library',
+    path: '/library/tracks',
     api: API.library,
     item: TESTIDS.libraryItem,
     select: 'button.nt-library-row',
@@ -49,7 +50,7 @@ export function assertPrivateInvite(observed: {
 }): void {
   if (
     observed.privateListening !== true ||
-    observed.destination !== PRIVATE_MUSIC.library.path ||
+    observed.destination !== PRIVATE_MUSIC.library.landing ||
     observed.inviteFragmentCleared !== true ||
     observed.libraryStatus !== 200
   ) {

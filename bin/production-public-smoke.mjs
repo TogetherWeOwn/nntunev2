@@ -30,7 +30,7 @@ export async function verifyMemberBoundary({ request = fetch, headers = {} } = {
       throw new Error(`${path}: expected an app sign-in redirect, got ${response.status}`);
     }
   };
-  for (const path of ['/library', '/now-playing', '/settings', '/admin', '/admin/invites', '/account/security']) {
+  for (const path of ['/library', '/now-playing', '/settings', '/admin', '/admin/invites', '/account/security', '/pricing', '/demo/player']) {
     await checkLogin(path);
   }
   await checkLogin('/library', { cookie: '__Host-nntune-session=access-off-invalid' });

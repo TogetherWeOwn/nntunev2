@@ -12,7 +12,7 @@ const lastTrack = { id: 'expanded-stone', title: 'Expanded Stone' };
 
 const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
 const miniLink = (page: Page) => page.getByTestId('mini-player').getByRole('link');
-const desktopLink = (page: Page) => page.getByTestId('shell-rail').getByRole('link', { name: 'Now Playing', exact: true });
+const desktopLink = (page: Page) => page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true });
 const tab = (page: Page, name: string) =>
 	page.getByTestId('shell-tabbar').getByRole('link', { name, exact: true });
 const heading = (page: Page) =>
@@ -25,7 +25,7 @@ async function serveLibrary(page: Page) {
 
 async function startPlayback(page: Page) {
 	await serveLibrary(page);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
 	await expect(page.getByTestId('now-playing')).toContainText(track.title);
 	await expect(page.getByTestId('player-next')).toBeVisible();
@@ -120,6 +120,8 @@ for (const width of [320, 360, 390]) {
 				await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
 				await tab(page, 'Your Library').click();
 				await expect(page).toHaveURL(/\/library$/);
+				await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+				await expect(page).toHaveURL(/\/library\/tracks$/);
 				await expect(page.getByTestId('now-playing')).toContainText(track.title);
 				await expect(page.getByTestId('player-next')).toBeVisible();
 				await expectSamePlayback();
@@ -175,7 +177,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 		newTrackRequests++;
 		return route.fulfill({ json: { ...plain, trackId: second.id, plain: 'New track line' } });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
 	await miniLink(page).press('Enter');
 	const controls = page.getByTestId('expanded-controls');
@@ -221,7 +223,7 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 		page.getByTestId('player-bar').boundingBox(),
 		page.getByTestId('shell-tabbar').boundingBox()
 	]);
-	expect(mini!.y + mini!.height).toBeCloseTo(tabs!.y, 1);
+	expect(mini!.y + mini!.height + 8).toBeCloseTo(tabs!.y, 1);
 });
 
 async function prepareLogout(actor: Page) {
@@ -381,7 +383,7 @@ for (const paused of [true, false]) {
 		await enter.click();
 		await expect(exit).toBeVisible();
 		await back(page).click();
-		await expect(page).toHaveURL(/\/library$/);
+		await expect(page).toHaveURL(/\/library\/tracks$/);
 		await expect.poll(() => noFullscreen(page)).toBe(true);
 		await expect(enter).toHaveCount(0);
 		await expectSamePlayback();
@@ -462,7 +464,10 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await enter.evaluate((button) => (button as HTMLButtonElement).click());
 	await expect(page.getByRole('main')).toHaveAttribute('data-held-fullscreen-requests', '1');
 	await back(page).click();
-	await expect(page).toHaveURL(/\/library$/);
+	await expect(page).toHaveURL(/\/library\/tracks$/);
+	// The URL changes before Kit commits the route. Wait for the old visit to be
+	// torn down so Forward starts a new one instead of superseding Back.
+	await expect(heading(page)).toHaveCount(0);
 	await page.goForward();
 	await expectExpanded(page);
 	await page.evaluate(() => document.dispatchEvent(new Event('release-fullscreen-fixture')));
@@ -471,4 +476,13 @@ test('leaving with entry pending retires the fullscreen request without affectin
 	await expect(page.getByText('Could not enter full screen.')).toHaveCount(0);
 	await enter.click();
 	await expect(exitFullscreen(page)).toBeFocused();
+});
+
+test('Forward issued while Back is still in flight still focuses the heading', async ({ page }) => {
+	await openDesktopExpanded(page);
+	// Traverse forward from inside Back's own popstate. SvelteKit has not committed
+	// the library route yet, so the superseding navigation reports `from` as /now-playing.
+	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
+	await back(page).click();
+	await expectExpanded(page);
 });

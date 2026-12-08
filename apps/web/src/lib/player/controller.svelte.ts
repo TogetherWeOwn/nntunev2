@@ -101,7 +101,7 @@ export function createPlayerController(
 		...effects, browseCopy, streamFor, announce: announceQueue,
 		commit: (next, source) => commitQueue(next, 'replace', undefined, source),
 		grantExpired: (id) => activeGrant?.trackId === id && grantExpiry?.() === true,
-		prepare: browserPlayback ? async (id, current, publish, { retry, retireSuperseded } = {}) => {
+		prepare: browserPlayback ? async (id, current, publish, { retry, autoAdvance, retireSuperseded } = {}) => {
 			const entry = browserSession;
 			if (!entry) return false;
 			const before = activeGrant;
@@ -123,7 +123,7 @@ export function createPlayerController(
 						media.bindPausedTransport(track);
 						announceQueue('Playback stopped. Press Play to continue.', true);
 					}
-				}));
+				}), autoAdvance);
 		} : undefined
 	}, matchesNative);
 	const playbackStatus = fromStore(media.playbackStatus);
@@ -295,7 +295,8 @@ export function createPlayerController(
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
-		streamFor, bindBrowserPlayback, get privateListening() { return privateListening; },
+		streamFor, bindBrowserPlayback, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		get privateListening() { return privateListening; },
 		setPrivateListening,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,

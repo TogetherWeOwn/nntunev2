@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { albums, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import {
 	fixtureCookie,
@@ -160,4 +161,38 @@ test('an invited account selects and plays its Library track while an uninvited 
 	} finally {
 		await playbackContext.close();
 	}
+});
+
+test('a catalogue album opened first plays its published track and Next advances', async ({ page, origin }) => {
+	const { player } = PRIVATE_MUSIC;
+	const tone = privateStagingAudio().find(({ file }) => file === 'tone-a.flac');
+	if (!tone) throw new Error('Private music journey requires the checked-in tone-a FLAC');
+	const album = albums[0]!;
+	const rows = tracks.filter((row) => row.release_mbid === album.release_mbid && row.available)
+		.map((row, n) => ({ ...row, track_id: `00000000-0000-4000-8000-00000000010${n}` }));
+	// Catalogue mocks first: the later session route must win so the binding matches the grant.
+	await installCatalogueMocks(page);
+	const fixture = await mockInvitedLibraryPlayback(page, origin, {
+		libraryItems: () => [],
+		playableTrackId: (id) => rows.some((row) => row.track_id === id) ? id : undefined,
+		audio: tone.body
+	});
+	await fixture.signIn();
+	await page.route(`${origin}/v1/release-groups/${album.mbid}`, (route) => route.fulfill({ json: {
+		album: { mbid: album.mbid, title: album.title, type: album.type, year: album.year, artist_mbid: album.artist_mbid,
+			artist: album.artist, release_mbid: album.release_mbid, art_url: album.art_url },
+		tracks: rows.map(({ art_url: _art, release: _release, year: _year, ...row }) => row)
+	} }));
+	const grants: { track_id?: string }[] = [];
+	page.on('request', (request) => { if (request.url() === origin + player.plays) grants.push(request.postDataJSON()); });
+
+	await page.goto(`${origin}/album/${album.mbid}`);
+	await page.getByRole('button', { name: `1. Play ${rows[0]!.title}` }).click();
+	await expect.poll(() => grants.map((grant) => grant.track_id)).toEqual([rows[0]!.track_id]);
+	await expect(page.getByTestId(player.audio)).toHaveAttribute('src', fixture.mediaPath(rows[0]!.track_id));
+	await expect.poll(() => page.getByTestId(player.audio).evaluate((audio: HTMLAudioElement) =>
+		!audio.paused && audio.currentTime > 0.2
+	)).toBe(true);
+	await page.getByRole('button', { name: 'Next track', exact: true }).click();
+	await expect(page.getByTestId(player.audio)).toHaveAttribute('src', fixture.mediaPath(rows[1]!.track_id));
 });

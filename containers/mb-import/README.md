@@ -312,9 +312,8 @@ The check reads one repeatable, read-only PostgreSQL snapshot. Exact counts
 scan the tables and each statement has a five-minute timeout. Output lists
 counts and probe outcomes. Exit `0` means the initial load matches the
 supplied evidence, `1` means a mismatch, and `2` means invalid input or an
-execution error. Attach the output and input to the existing
-[Operator handoff](../../docs/ops.md#operator-runbook-enabling-staging-mb--staging-ingest),
-where target identity, validator provenance and activation are evaluated.
+execution error. Attach the output and input to the import handoff, where
+target identity, validator provenance and activation are evaluated.
 
 ## Build and test
 
@@ -427,7 +426,9 @@ release title trigram and the release artist and group indexes, all of
 which remain.
 
 **Apply path: the protected `mb-replay-staging.yml` mirror modes.**
-Never run `apply_migration.py` against the mirror by hand. The forced
+That workflow was retired with the staging environment (owner decision,
+2026-12-07) and has no replacement yet; reconcile that before dispatching
+any mode below. Never run `apply_migration.py` against the mirror by hand. The forced
 command checks the manifest's `mirror` entries at the dispatched `main`
 SHA, holds the replay and refresh jobs' host locks for its whole run,
 and compares the live `public.mb_*` schema digest with the reviewed pins
@@ -451,10 +452,9 @@ schema and checkpoint; the first write dispatch consumes it. After any
 refusal or a restored backup, plan again and continue from its report.
 
 Run these steps only after the Rank 168 production release has finished.
-Production reuses this mirror through a read-only Hyperdrive
-([personal production](../../docs/ops/personal-production.md)), so
-follow the [production release](../../CONTRIBUTING.md#production-releases)
-gate with an announced catalogue read window.
+Production reuses this mirror through a read-only Hyperdrive; coordinate
+with the next [production deploy](../../docs/ops.md#production-deploys)
+with an announced catalogue read window.
 
 0. After any change to it, install `staging_replay_deploy.py` from `main`
    as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; mirror
@@ -546,6 +546,92 @@ scans both link tables, and a replay packet deleting tens of urls exceeds the
 `0065`, with the replay applier stopped; each `CREATE INDEX` blocks writes, not
 reads, and took under 10 s on a restored copy. Rollback is a forward migration
 dropping both indexes.
+
+## Search views (0077)
+
+0077 creates `mb_search_artist`, `mb_search_album` and `mb_search_track`: the
+artists, release groups and recordings the search ranks, each with its release
+count as popularity (see the migration for the cut-offs), plus the
+`mb_refresh_search()` function. On the Rank 157 mirror they hold 371k, 701k and
+1.36M rows (about 770 MB with indexes). The views are created `WITH NO DATA`
+because the tracked runner's 90 s statement limit is shorter than the build.
+The first `mb_refresh_search()` populates them (the three SELECTs took 80 s,
+47 s and 117 s read-only, plus index builds); later calls refresh `CONCURRENTLY`. Do not deploy an API
+that reads them before that first refresh.
+
+The replay and refresh jobs call `mb_refresh_search()` through
+`refresh.refresh_search_views`, at most once a day (stamp file
+`search-views.refreshed` in each job's own work directory), so the first
+scheduled run after the migration also populates the views. Order: apply 0077
+and its grants, then reinstall the host job code; job code that calls the
+function before then fails every run at the refresh step after publishing. The function is `SECURITY
+DEFINER` because the replay role must not own `mb_*` objects (`runtime_role`
+refuses it). Its `search_path` is `pg_catalog, pg_temp` so a caller's temporary
+objects cannot shadow what it reads. In the same session that applies 0077, as
+the migrator, grant `EXECUTE ON FUNCTION public.mb_refresh_search()` to every
+role the replay and refresh jobs connect as (otherwise their next run fails at
+the refresh step with `42501`), and
+`GRANT SELECT ON public.mb_search_artist, public.mb_search_album, public.mb_search_track TO <reader role>;`
+because no mirror default privileges cover new relations. Apply it through the
+protected mirror modes like `0065`; creating empty views blocks nothing.
+Rollback is a forward migration dropping the function and the views.
+
+## Suggest indexes (0078, 0079)
+
+0078 adds a covering prefix index to each search view, so search typeahead
+reads only the index, and has autovacuum visit the views after 1% change
+(an unvacuumed page sends the scan back to the heap). Apply it through the
+protected mirror modes like `0065`; `CREATE INDEX` blocks a view refresh but
+not reads. It needs no grant, job change or refresh: the indexes are built from
+the populated views. The columns share one btree entry (about 2.7 kB at most,
+1.4 kB used by the longest title today), so a refresh failing with `index row
+size ... exceeds` means recreating that view's 0077 prefix index and dropping
+the covering one.
+
+0079 drops the three 0077 prefix indexes, which share a key with the covering
+ones: while both existed, the track typeahead picked the narrow index and read
+the heap. `/v1/search` uses the covering indexes too. Apply it the same way;
+`DROP INDEX` briefly blocks reads of each view, and the runner's lock timeout
+fails the apply if a refresh holds one, so rerun it then. Rollback is a forward
+migration recreating the three 0077 indexes.
+
+## Artist page index (0080)
+
+0080 adds one covering index on `mb_release (artist_mbid)`, so the artist
+page's two release reads (album list and candidate tracks) are index-only
+scans instead of reading an artist's releases from scattered heap blocks. It
+also has autovacuum visit `mb_release` after 1% change, which keeps those scans
+off the heap. Apply it through the protected mirror modes like `0065`; the plain
+`CREATE INDEX` takes a lock that blocks replay writes, not reads, and the
+replay timer is already stopped for the apply. About 460 MB. The narrow
+`mb_release_artist_idx` stays, which avoids regressions elsewhere; dropping it saves 90 MB later. If the artist page plan still reads the table after the apply, `VACUUM` `mb_release` outside the runner.
+Rollback is a forward migration dropping the index.
+
+## Track search over every popular release (0081)
+
+0081 creates `mb_search_track_next`, the replacement for `mb_search_track`
+that also holds recordings whose canonical release is outside a popular
+release group: 1.51M rows against 1.36M, and its SELECT took 4 min 18 s
+read-only on the Rank 157 mirror (0077's track view took 117 s). A failed
+build rolls back the whole `mb_refresh_search()` call. It copies the old view's `SELECT`
+grants and adds itself to `mb_refresh_search()`, so no grant step follows the
+apply. Apply it through the protected mirror modes like `0065`; creating an
+empty view blocks nothing. The next job refresh populates it; to do that
+sooner, age the replay job's `search-views.refreshed` stamp past a day. Only
+once it is populated, apply the swap migration that renames it to
+`mb_search_track` and drops `_next` from `mb_refresh_search()` in the same file. Rollback is a forward migration dropping the view and
+restoring the 0077 function.
+
+0083 is that swap: it drops `mb_search_track`, renames `mb_search_track_next`
+and its indexes to the old names, and puts `mb_refresh_search()` back to three
+views. It refuses while the old view is populated and the new one is not.
+Before planning it, check that `_next` is populated with about the expected row
+count, that autovacuum has visited it since (`last_autovacuum`; a plain refresh
+counts its rows as inserts, so the 1% insert threshold triggers one), and that
+both views have the same `relacl`, because 0081 copied the grants only once.
+The renamed view keeps its grants and the schema digest returns to 0080's.
+`DROP` briefly blocks search reads. Rollback is a forward migration recreating
+the 0077 view, which then needs a refresh before readers use it.
 
 ## Dormant CC0 export refresh
 

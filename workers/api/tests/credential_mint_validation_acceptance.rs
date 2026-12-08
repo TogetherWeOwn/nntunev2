@@ -566,7 +566,6 @@ mod surface_acceptance {
         // they serve session callers, so their absent-bearer posture is 200/401,
         // pinned by `landed_catalogue_routes_keep_gate_posture_with_session_dispatch`.
         let paths = [
-            ("GET", "/v1/search"),
             ("GET", "/v1/playlists"),
             ("POST", "/v1/playlists"),
             ("PATCH", "/v1/playlists/synthetic"),
@@ -653,6 +652,7 @@ mod surface_acceptance {
             "/v1/artists",
             "/v1/releases",
             "/v1/tracks",
+            "/v1/search",
             detail,
         ];
         for path in paths {
@@ -713,6 +713,7 @@ mod surface_acceptance {
             let anon = request(&h, "GET", path, None, None);
             assert_eq!(anon.status, 401, "GET {path}: anonymous 401s");
         }
+        assert_eq!(request(&h, "GET", "/v1/search", None, None).status, 401);
         // The detail read 404s for a session caller too when the release is
         // unknown — the same plain body the gate answers, so unknown
         // releases and invalid bearers stay indistinguishable.
@@ -811,10 +812,7 @@ mod surface_acceptance {
         let (h, cookie, bearer, id) = bearer_harness();
         let before = spend(&h);
         let valid = request(&h, "GET", "/v1/search", Some(&bearer), None);
-        assert_eq!(
-            valid.status, 404,
-            "data dispatch remains outside this slice"
-        );
+        assert_eq!(valid.status, 422, "a search without a query is refused");
         assert!(
             h.store.native_lookup_calls.get() > before.1,
             "real bearer lookup must run"
@@ -1307,7 +1305,7 @@ fn over_long_scope_list_is_validation_failed_and_mints_nothing() {
 fn duplicate_scopes_are_deduplicated_in_response_and_stored_row() {
     let (harness, cookie) = logged_in_harness();
 
-    // Raw length stays within the cap (5 == ALL_SCOPES.len()), so the
+    // Raw length stays within the cap (6 == ALL_SCOPES.len()), so the
     // request is otherwise valid; only its duplicates are in question.
     // First-seen order here is stream:read before library:read, which
     // differs from both canonical ALL_SCOPES order and alphabetical
@@ -1317,6 +1315,7 @@ fn duplicate_scopes_are_deduplicated_in_response_and_stored_row() {
         "library:read",
         "stream:read",
         "library:read",
+        "stream:read",
         "stream:read",
     ];
     assert_eq!(scopes.len(), ALL_SCOPES.len());

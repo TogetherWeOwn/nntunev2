@@ -313,7 +313,7 @@ test.describe('mocked library integration', () => {
 		const apiCalls: string[] = [];
 		await instrument(page);
 		await localOnly(page, baseURL!, payload, apiCalls);
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await expect(page.getByTestId('library-item')).toHaveCount(4);
 		await expect(page.getByTestId('queue-position')).toContainText(/queue is empty/i);
 		await expect(page.getByRole('button', { name: 'Show current track', exact: true })).toBeDisabled();
@@ -359,7 +359,7 @@ test.describe('mocked library integration', () => {
 			const apiCalls: string[] = [];
 			await instrument(page);
 			await localOnly(page, baseURL!, { current: items }, apiCalls);
-			await page.goto('/library');
+			await page.goto('/library/tracks');
 			await expect(page.getByTestId('library-item')).toHaveCount(31);
 			// DOM events supply parent state without test-runner scrolling/focusing
 			// every row. Reveal itself below is a genuine keyboard gesture.

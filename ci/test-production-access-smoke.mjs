@@ -26,10 +26,10 @@ test('production smoke denies anonymous access and sends the token only to apex 
       '/api/health': { ok: true, version: '1' },
       '/api/ready': { ok: true },
     }[url.pathname];
-    return json ? Response.json(json) : new Response('NNTune sign up pricing sign in server');
+    return json ? Response.json(json) : new Response('NNTune sign up sign in server');
   });
   assert.equal(await smoke(apex, { versionOverride: version, expectedSha: sha, productionAccess: access, log() {} }), 0);
-  assert.equal(requests.length, 8);
+  assert.equal(requests.length, 7);
   assert.equal(requests[0].url.pathname, '/api/build');
   assert.equal(requests[0].init.headers, undefined);
   for (const { url, init } of requests) {

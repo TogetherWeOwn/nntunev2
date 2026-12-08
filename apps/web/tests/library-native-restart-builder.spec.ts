@@ -38,7 +38,7 @@ async function openLibrary(page: Page, items: Item[] = ITEMS) {
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(items) })
 	);
 	await page.route('**/test-audio/**', () => {});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 }
 

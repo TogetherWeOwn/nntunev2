@@ -238,6 +238,10 @@ const GROUP_LOOKUP_SQL: &str =
      \"type\" AS release_group_type \
      FROM mb_release_group WHERE mbid = $1::text::uuid";
 
+/// The release group a release belongs to, for the artwork fallback.
+const RELEASE_GROUP_OF_SQL: &str =
+    "SELECT release_group_mbid::text AS group_mbid FROM mb_release WHERE mbid = $1::text::uuid";
+
 /// Discography of one release group, oldest-first with deterministic
 /// tiebreaks and a hard limit. `year NULLS LAST` keeps undated releases
 /// after dated ones (a bare `ASC` would too in Postgres, but the explicit
@@ -1075,6 +1079,12 @@ pub trait MbRepo {
     /// [`MbRepo::release_group`]).
     async fn group_releases(&self, group_mbid: &str) -> Result<Option<Vec<Release>>, RepoError> {
         let _ = group_mbid;
+        Ok(None)
+    }
+    /// The release group of one release, `None` when the release is unknown
+    /// or has none. Defaults to `None` (see [`MbRepo::release_group`]).
+    async fn release_group_of(&self, release_mbid: &str) -> Result<Option<String>, RepoError> {
+        let _ = release_mbid;
         Ok(None)
     }
     /// External links of one artist (curated relationships with their
@@ -2355,6 +2365,28 @@ mod http_layer {
             outcome
         }
 
+        async fn release_group_of(&self, release_mbid: &str) -> Result<Option<String>, RepoError> {
+            let outcome: Result<Option<String>, RepoError> = async {
+                let client = self.connect().await?;
+                let row = budgeted(async {
+                    client
+                        .query_opt(RELEASE_GROUP_OF_SQL, &[&release_mbid])
+                        .await
+                        .map_err(query_failed)
+                })
+                .await?;
+                row.map(|row| row.try_get("group_mbid").map_err(decode_failed))
+                    .transpose()
+                    .map(Option::flatten)
+            }
+            .await;
+            if let Err(err) = &outcome {
+                let stage = err.stage();
+                self.emit_db_failed(stage);
+            }
+            outcome
+        }
+
         async fn artist_urls(
             &self,
             artist_mbid: &str,
@@ -2777,6 +2809,16 @@ mod http_layer {
             .map_err(|_| worker::Error::RustError("mirror artist links unavailable".into()))
     }
 
+    pub(super) async fn art_release_group(env: &Env, mbid: &str) -> WorkerResult<Option<String>> {
+        let repo = PgRepo {
+            env: env.clone(),
+            trace_id: "art-release-group".into(),
+        };
+        repo.release_group_of(mbid)
+            .await
+            .map_err(|_| worker::Error::RustError("mirror release group unavailable".into()))
+    }
+
     pub async fn artist_urls_route(
         req: &Request,
         ctx: &RouteContext<()>,
@@ -3061,7 +3103,7 @@ async fn dispatch(
         if let Some(accepted) = art::prewarm(&req, &env, ctx, target)? {
             return Ok(accepted);
         }
-        return match art::serve(&req, &env, target).await {
+        return match art::serve(&req, &env, Some(ctx), target).await {
             Ok(response) => Ok(response),
             Err(_) => art::status(503, "private, no-store"),
         };

@@ -30,13 +30,27 @@ const identityToken = Buffer.alloc(32, 45).toString('base64url');
 const identityRequest = (method = 'POST', bearer = identityToken, url = identityUrl) =>
   new Request(url, { method, headers: { authorization: `Bearer ${bearer}` } });
 
-test('public artwork URLs use only the cache and return the shared placeholder on a miss', async () => {
+test('public artwork fills from the artwork service once, then serves from the edge cache', async () => {
+  const edge = new Map();
+  globalThis.caches = {
+    default: {
+      // The Cache API hands back responses whose headers cannot be changed.
+      match: async (key) => {
+        const hit = edge.get(String(key))?.clone();
+        const frozen = () => { throw new TypeError("Can't modify immutable headers."); };
+        return hit && Object.defineProperties(hit, {
+          headers: { value: Object.assign(hit.headers, { set: frozen, append: frozen, delete: frozen }) },
+        });
+      },
+      put: async (key, response) => { edge.set(String(key), response); },
+    },
+  };
   const hits = [];
   class Fetcher {
     async fetch(url, init) {
       assert.equal(init, undefined);
       const request = new URL(url);
-      assert.equal(request.search, '?size=500&cached=1');
+      assert.equal(request.search, '?size=500');
       hits.push(request.pathname);
       return hits.length === 1
         ? new Response('cached cover bytes', { headers: { 'content-type': 'image/jpeg' } })
@@ -51,7 +65,12 @@ test('public artwork URLs use only the cache and return the shared placeholder o
   const hit = await dispatch(image(`release/${id}/500`), env);
   assert.deepEqual([hit.status, hit.headers.get('content-type')], [200, 'image/jpeg']);
   assert.equal(await hit.text(), 'cached cover bytes');
-  const miss = await dispatch(image(`artist/${id}/500?warm=1`), env);
+  assert.match(hit.headers.get('cache-control'), /s-maxage=2592000/);
+  const again = await dispatch(image(`release/${id}/500`), env);
+  assert.equal(again.status, 200);
+  assert.ok(again.headers.get('x-trace-id'), 'an edge hit still carries the request reference');
+  assert.equal(await again.text(), 'cached cover bytes');
+  const miss = await dispatch(image(`artist/${id}/500`), env);
   const placeholderUrl = `${root}/v1/art/placeholder`;
   const placeholder = await dispatch(new Request(placeholderUrl), env);
   assert.deepEqual([miss.status, miss.headers.get('content-type')], [200, 'image/png']);
@@ -86,7 +105,7 @@ test('member artwork requires the flag and authentication before a fill', async 
   assert.equal((await dispatch(new Request(`${artist}?credit=1`), enabled)).status, 401);
 });
 
-test('only releases and relationships in the session library may fill artwork', async () => {
+test('releases and artists need the session library to fill artwork; any release group may', async () => {
   const database = 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci';
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
@@ -142,10 +161,9 @@ test('only releases and relationships in the session library may fill artwork', 
     HYPERDRIVE: new Hyperdrive(), MB_DB: new Hyperdrive(), ART_MB: new Fetcher(),
   };
   const art = (path) => dispatch(new Request(origin + '/v1/' + path, { headers: { cookie } }), env);
-  for (const path of [`releases/${id(21)}/art`, `release-groups/${id(22)}/art`, `artists/${id(23)}/image`]) {
-    assert.equal((await art(path)).status, 404);
+  for (const path of [`releases/${id(21)}/art`, `artists/${id(23)}/image`]) {
+    assert.equal((await art(path)).status, 200, 'catalogue art is not member-scoped');
   }
-  assert.deepEqual(calls, []);
   const release = await art(`releases/${id(11).toUpperCase()}/art`);
   assert.equal(release.headers.get('content-location'), `${publicOrigin}/v1/art/release/${id(11)}/500`);
   assert.equal(await release.text(), 'fixture image');
@@ -154,10 +172,15 @@ test('only releases and relationships in the session library may fill artwork', 
   assert.equal(group.headers.get('cache-control'), 'private, max-age=60');
   const artist = await art(`artists/${id(13)}/image?size=250&credit=1`);
   assert.deepEqual(await artist.json(), { license: 'CC BY 4.0' });
+  const open = await art(`release-groups/${id(22)}/art`);
+  assert.equal(open.headers.get('content-location'), `${publicOrigin}/v1/art/placeholder`);
   assert.deepEqual(calls, [
+    [`/internal/art/release/${id(21)}`, '?size=500'],
+    [`/internal/art/artist/${id(23)}`, '?size=500'],
     [`/internal/art/release/${id(11)}`, '?size=500'],
     [`/internal/art/release-group/${id(12)}`, '?size=500'],
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
+    [`/internal/art/release-group/${id(22)}`, '?size=500'],
   ]);
 });
 

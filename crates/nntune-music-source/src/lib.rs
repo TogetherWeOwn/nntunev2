@@ -20,6 +20,7 @@ mod client_ops;
 pub mod config;
 pub mod ids;
 pub mod link;
+pub mod live;
 pub mod matching;
 pub mod transport;
 pub mod wire;

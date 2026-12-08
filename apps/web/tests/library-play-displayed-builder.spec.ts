@@ -80,7 +80,7 @@ async function mockLibrary(page: Page, items: unknown = ITEMS) {
 }
 
 async function openLibrary(page: Page, count: number) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(count);
 }
 

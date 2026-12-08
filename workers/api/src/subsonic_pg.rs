@@ -583,10 +583,19 @@ fn credential_issuance_requires_a_nonnegative_count_below_the_cap() {
     assert!(!credential_slot_available(i64::MAX).unwrap());
 }
 
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub(super) async fn insert(
     client: &mut impl PgConnect,
     prepared: &crate::subsonic_lifecycle::PreparedCredential,
     session: &crate::session::SessionClaims,
+) -> Result<bool, StoreError> {
+    insert_for(client, prepared, Some(session)).await
+}
+
+pub(super) async fn insert_for(
+    client: &mut impl PgConnect,
+    prepared: &crate::subsonic_lifecycle::PreparedCredential,
+    session: Option<&crate::session::SessionClaims>,
 ) -> Result<bool, StoreError> {
     let s = &prepared.record;
     let tx = transaction(client).await?;
@@ -606,32 +615,36 @@ pub(super) async fn insert(
     if owners.len() != 1 {
         return Ok(false);
     }
-    if session.user_id != s.user_id
-        || prepared.created_at >= session.expires_at
-        || prepared.created_at < session.created_at
-        || prepared.created_at - session.created_at > crate::session::PRIVILEGE_REAUTH_WINDOW_SECS
-    {
-        return Ok(false);
-    }
-    let created = i64::try_from(session.created_at).map_err(|_| StoreError)?;
-    let expires = i64::try_from(session.expires_at).map_err(|_| StoreError)?;
-    let counter = i32::try_from(session.rotation_counter).map_err(|_| StoreError)?;
-    let sessions = tx
-        .query_typed(
-            "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND NOT revoked \
+    // No session means the owner's seed key issued this one, with no browser to lock.
+    if let Some(session) = session {
+        if session.user_id != s.user_id
+            || prepared.created_at >= session.expires_at
+            || prepared.created_at < session.created_at
+            || prepared.created_at - session.created_at
+                > crate::session::PRIVILEGE_REAUTH_WINDOW_SECS
+        {
+            return Ok(false);
+        }
+        let created = i64::try_from(session.created_at).map_err(|_| StoreError)?;
+        let expires = i64::try_from(session.expires_at).map_err(|_| StoreError)?;
+        let counter = i32::try_from(session.rotation_counter).map_err(|_| StoreError)?;
+        let sessions = tx
+            .query_typed(
+                "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND NOT revoked \
          AND created_at = $3 AND expires_at = $4 AND rotation_counter = $5 FOR SHARE",
-            &[
-                (&session.session_id, Type::TEXT),
-                (&s.user_id, Type::TEXT),
-                (&created, Type::INT8),
-                (&expires, Type::INT8),
-                (&counter, Type::INT4),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    if sessions.len() != 1 {
-        return Ok(false);
+                &[
+                    (&session.session_id, Type::TEXT),
+                    (&s.user_id, Type::TEXT),
+                    (&created, Type::INT8),
+                    (&expires, Type::INT8),
+                    (&counter, Type::INT4),
+                ],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if sessions.len() != 1 {
+            return Ok(false);
+        }
     }
     let row = tx
         .query_typed_one(

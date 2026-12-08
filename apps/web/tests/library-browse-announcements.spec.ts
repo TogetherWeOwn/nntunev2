@@ -89,7 +89,7 @@ async function mockLibrary(page: Page): Promise<void> {
 }
 
 async function openLibrary(page: Page): Promise<void> {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expectView(page, API_IDS);
 }

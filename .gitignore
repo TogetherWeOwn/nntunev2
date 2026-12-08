@@ -84,6 +84,7 @@ __pycache__/
 # Playwright (nntunev2 e2e harness)
 /e2e/playwright-report/
 /e2e/test-results/
+/e2e/live-report.json
 /e2e/dist/
 playwright-report/
 test-results/

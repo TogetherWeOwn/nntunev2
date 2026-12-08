@@ -113,7 +113,7 @@ async function open(
 			body: JSON.stringify(libraryStatus.current === 200 ? ITEMS : {})
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expect(page.getByTestId('favorite-item')).toHaveCount(ALL.length);
 	return { libraryStatus };

@@ -125,7 +125,7 @@ async function selected(page: Page, id: string, title: string, position: number)
 async function seed(page: Page, baseURL: string, payload = { current: LIBRARY, status: 200 }, calls: string[] = []) {
 	await instrument(page);
 	await localOnly(page, baseURL, payload, calls);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 	for (const id of IDS) await page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`).click();
 	await selected(page, 'pick-mike', 'Mike Song', 1);

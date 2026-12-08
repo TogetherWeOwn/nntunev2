@@ -23,8 +23,7 @@ const FULFILMENT_SECRETS = ['REQUEST_FULFILMENT_OWNER_ID',
   'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'];
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
-const SUBSONIC = ['SUBSONIC_REST_ENABLED', 'SUBSONIC_INDEX_PEPPER'];
-const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED', ...SUBSONIC];
+const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED'];
 const STREAM = 'nntune-stream';
 const MB = 'nntune-mb-production';
 const LEGACY_MB_HYPERDRIVES = ['f446a99b2ae147549049d6d02298eb48', '1c6460d5112448888031973c87f671bc'];
@@ -393,6 +392,9 @@ export async function checkFeatureApi(api, env, armed) {
     byName.get('HYPERDRIVE')?.type === 'hyperdrive' && byName.get('HYPERDRIVE').id === app &&
     byName.get('HYPERDRIVE_CACHING_DISABLED')?.text === '1' && NEVER.every(name => !byName.has(name)),
   'API candidate or base bindings differ');
+  const subsonic = env.PRODUCTION_SUBSONIC_ENABLED === 'true';
+  requireMatch(byName.get('SUBSONIC_REST_ENABLED')?.text === (subsonic ? '1' : '0') &&
+    (!subsonic || byName.get('SUBSONIC_INDEX_PEPPER')?.type === 'secret_text'), 'Production Subsonic arm differs');
   checkApiMusicBrainzBinding(byName, env.PRODUCTION_MB_HYPERDRIVE_ID);
   checkArtworkBinding(byName, env);
   if (armed) {
@@ -494,8 +496,7 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         requireMatch(status.status === 404 && missing?.error === 'not_found', 'Production ingest writer lookup differs');
       }
       if (headless(env, armed)) {
-        // The advertised origin is attached and refuses a request without a grant. Not a playback proof:
-        // see docs/ops/production-playback-arm.md#headless-playback for the acceptance run.
+        // The advertised origin is attached and refuses a request without a grant. Not a playback proof.
         const play = await request(STREAM_ORIGIN + '/play/feature-arm-smoke', { redirect: 'manual', cache: 'no-store',
           signal: AbortSignal.timeout(5000) });
         requireMatch(play.status === 401, 'Production stream origin differs');
@@ -510,13 +511,12 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
 
 export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_API_TOKEN), request = fetch } = {}) {
   const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone, DEPLOY_SHA: sha } = env;
-  requireMatch(SHA.test(sha ?? '') && sha === env.ACCEPTED_SHA && env.ACCEPTED_MODE === env.PHASE &&
-    HEX.test(account ?? '') && HEX.test(zone ?? '') && HEX.test(env.PRODUCTION_API_HYPERDRIVE_ID ?? '') &&
-    env.GITHUB_RUN_ATTEMPT === '1', 'Wrong accepted candidate or protected mode');
+  requireMatch(SHA.test(sha ?? '') && HEX.test(account ?? '') && HEX.test(zone ?? '') &&
+    HEX.test(env.PRODUCTION_API_HYPERDRIVE_ID ?? ''), 'Production deploy environment is incomplete');
   const { result } = await api('/zones/' + zone);
   requireMatch(result?.id === zone && result.name === DOMAIN && result.account?.id === account &&
     result.status === 'active', 'Production zone or account differs');
-  if (mode === 'subsonic-off' && ['api-arm', 'api-disarm'].includes(env.PHASE)) {
+  if (mode === 'subsonic-off') {
     const [{ result: routes }, { live, byName }] = await Promise.all([
       api('/zones/' + zone + '/workers/routes'), versionBindings(api, account, API),
     ]);
@@ -525,8 +525,8 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     requireMatch(UUID.test(latest), 'Latest deployable API version is unavailable');
     const { result: upload } = await api(live.path + '/versions/' + latest);
     requireMatch(Array.isArray(routes) && !routes.some(route => route.pattern === DOMAIN + '/rest/*') &&
-      upload?.id === latest && Array.isArray(upload.resources?.bindings) &&
-      SUBSONIC.every(name => !byName.has(name) && !upload.resources.bindings.some(row => row.name === name)),
+      upload?.id === latest && Array.isArray(upload.resources?.bindings) && byName.get('SUBSONIC_REST_ENABLED')?.text !== '1' &&
+      !upload.resources.bindings.some(row => row.name === 'SUBSONIC_REST_ENABLED' && row.text === '1'),
     'Run the protected Subsonic rollback before replacing the API');
     return null;
   }
@@ -545,7 +545,6 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   // The serving version before a deploy is the same-job rollback target.
   if (mode === 'prior') return serving(api, account, API);
   if (mode === 'api-mb-readback') {
-    requireMatch(['api-arm', 'api-disarm'].includes(env.PHASE), 'Production API MusicBrainz phase differs');
     const { byName } = await versionBindings(api, account, API);
     requireMatch(text(byName, { BUILD_SHA: sha }), 'Production API MusicBrainz build differs');
     checkApiMusicBrainzBinding(byName, env.PRODUCTION_MB_HYPERDRIVE_ID);
@@ -635,7 +634,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     await checkHyperdrive(api, { account, host, user: env.PRODUCTION_DB_RUNTIME_LOGIN,
       hyperdrive: env.PRODUCTION_API_HYPERDRIVE_ID }, env);
     if (env.PRODUCTION_MB_HYPERDRIVE_ID) await checkMusicBrainzHyperdrive(api, env);
-    if (['api-arm', 'api-disarm'].includes(env.PHASE) && artworkRequested(env)) {
+    if (artworkRequested(env)) {
       await checkArtworkWorker(api, env);
       if (artworkOrigin(env) === STREAM_ORIGIN && !headless(env, state === 'arm')) {
         await checkStreamDomain(api, account, zone);
@@ -648,8 +647,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
         await checkIngestHyperdrive(api, { account, host, user, hyperdrive: id }, env, kind);
       }
       if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true') {
-        requireMatch(env.PRODUCTION_REQUEST_FULFILMENT_SHA === sha && playback(env),
-          'Production fulfilment approval differs');
+        requireMatch(playback(env), 'Production fulfilment requires playback');
         requireMatch(Boolean(env.PRODUCTION_MB_HYPERDRIVE_ID), 'Production fulfilment requires the MusicBrainz reader');
       }
       if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true') {

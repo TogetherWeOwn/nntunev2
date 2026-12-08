@@ -13,7 +13,9 @@ use super::fixtures::{block_on, recording, REC};
 use super::live_stub_tests::{pulled, Wire, BASE, KEY, T0};
 use super::memory::{MemoryMirror, MemoryStore};
 use super::*;
-use crate::popular_feed_run::{RunLock, RUN_LEASE_SECS};
+use crate::popular_feed_run::RunLock;
+
+use super::scheduled::TICK_LEASE_SECS;
 
 /// [`WorkerDownload`]'s contract over the stub: only a `200` opens.
 struct StubDownload(Wire);
@@ -63,6 +65,17 @@ impl IngestSink for KeepSink {
                 IngestStatus::Playable
             }
         }))
+    }
+    async fn serving(&self, _: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
+        Ok(None)
+    }
+    async fn adopt_twin(
+        &self,
+        _: &str,
+        _: SinkFile<'_>,
+        _: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        Ok(None)
     }
 }
 
@@ -149,6 +162,7 @@ impl FulfilmentDeps for StubDeps {
     fn now_unix(&self) -> Option<u64> {
         self.clock_available.then(|| self.wire.now.get())
     }
+    async fn delay(&self, _: u64) {}
 }
 
 /// The stub's `trk-3` (ISRC only) confirmed as the requested recording.
@@ -214,7 +228,7 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state, State::Playable);
     let playable_version = job.version;
-    let (start, until) = (T0 as i64, T0 as i64 + RUN_LEASE_SECS);
+    let (start, until) = (T0 as i64, T0 as i64 + TICK_LEASE_SECS);
     let second = (start + POLL_SECS, until + POLL_SECS);
     let want = [
         format!("acquire t-1 {start}..{until} after [], queued v{queued_version}"),
@@ -223,7 +237,8 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
             "acquire t-2 {}..{} after [due], fetching v{fetched_version}",
             second.0, second.1
         ),
-        format!("release t-2 after [due due], playable v{playable_version}"),
+        // A tick that pulled reads the queue once more before it ends.
+        format!("release t-2 after [due due due], playable v{playable_version}"),
     ];
     assert_eq!(*lease.log.borrow(), want);
     assert!(lease.held.borrow().is_none());
@@ -235,10 +250,10 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
     );
     let seen = d.wire.stub.seen();
     assert!(seen.iter().all(|s| s.authorized && !s.url.contains(KEY)));
-    // Pass one's link, then a fresh grant for pass two: two listings, two pulls.
+    // Pass two reuses pass one's unexpired grant: one listing, two pulls.
     let listings = seen.iter().filter(|s| s.url.ends_with("/files")).count();
     let pulls = seen.iter().filter(|s| s.url.contains(".flac")).count();
-    assert_eq!((listings, pulls), (2, 2), "{seen:?}");
+    assert_eq!((listings, pulls), (1, 2), "{seen:?}");
 }
 
 #[test]
@@ -276,7 +291,9 @@ fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
     d.wire.now.set(T0 + POLL_SECS as u64);
     d.ingest.sink.wait_for_second.set(true);
     tick(&d, &lease, "partial");
-    assert_eq!(d.store.job("r1").unwrap().state.as_str(), "ingesting");
+    let ingesting = d.store.job("r1").unwrap().state;
+    assert_eq!(ingesting.as_str(), "ingesting");
+    assert!(ingesting.source_job_id().is_some(), "{ingesting:?}");
     d.ingest.sink.wait_for_second.set(false);
     d.wire.now.set(T0 + 2 * POLL_SECS as u64);
     tick(&d, &lease, "finish");
@@ -320,7 +337,7 @@ fn a_store_read_failure_during_a_tick_still_releases_the_lease() {
         block_on(run_tick_scheduled(&d, &lease, "t-1")),
         Err(StoreError)
     );
-    let (start, end) = (T0 as i64, T0 as i64 + RUN_LEASE_SECS);
+    let (start, end) = (T0 as i64, T0 as i64 + TICK_LEASE_SECS);
     let version = d.store.job("r1").unwrap().version;
     let want = [
         format!("acquire t-1 {start}..{end} after [], queued v{version}"),

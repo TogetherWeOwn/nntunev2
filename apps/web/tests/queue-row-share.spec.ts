@@ -56,7 +56,7 @@ import { expect, test, type Page } from '@playwright/test';
  * - `apps/web/tests/queue-row-share.spec.ts` (this file)
  * BUILDER-OWNED implementation surface:
  * - `apps/web/src/lib/player/PlayerQueue.svelte` (per-row action)
- * - `apps/web/src/routes/library/+page.svelte` (share logic + feedback)
+ * - `apps/web/src/routes/library/tracks/+page.svelte` (share logic + feedback)
  * - Existing share/seek/queue suites stay unchanged.
  *
  * Run from the repository root (Node 24 / pnpm 10); builds + serves
@@ -120,7 +120,7 @@ async function openLibrary(
 		email?: string | null;
 	} = {}
 ) {
-	const { url = '/library', clipboard = 'fulfilled', duration = null, email = null } = options;
+	const { url = '/library/tracks', clipboard = 'fulfilled', duration = null, email = null } = options;
 	const rawItems = options.items ?? ITEMS;
 	await page.route('**/api/library', (route) =>
 		route.fulfill({
@@ -399,7 +399,7 @@ test('[QUEUESHARE-04] copied URL carries only track/t: no tokens, account detail
 	// Synthetic token-like fixture values only; none may enter the result.
 	const email = 'queue-share-reader@example.test';
 	await openLibrary(page, {
-		url: '/library?token=SYNTHETIC_TOKEN_123&session=SYNTHETIC_SESSION_abc&grant=signed-grant-xyz&provider=acme#/frag?bearer=SYNTHETIC_BEARER',
+		url: '/library/tracks?token=SYNTHETIC_TOKEN_123&session=SYNTHETIC_SESSION_abc&grant=signed-grant-xyz&provider=acme#/frag?bearer=SYNTHETIC_BEARER',
 		email
 	});
 	await seedQueue(page);

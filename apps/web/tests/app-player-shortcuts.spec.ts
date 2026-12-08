@@ -12,7 +12,7 @@ const keyPasses = (page: Page, key: string) => page.evaluate((key) => document.a
 async function openLibrary(page: Page) {
 	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track] }));
-	await page.goto(`/library?track=${track.id}&t=12`);
+	await page.goto(`/library/tracks?track=${track.id}&t=12`);
 	await expect(page.locator('#library-density')).toBeAttached();
 	await expect(status(page)).toHaveText('Paused');
 	await expect(page.getByTestId('library-restart')).toBeEnabled();
@@ -29,7 +29,7 @@ test('app shortcuts act once on the live native audio across routes and stop at 
 	await page.keyboard.press('k');
 	await expect(status(page)).toHaveText('Paused');
 	const pausedAt = await time(page);
-	const home = page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true });
+	const home = page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true });
 	await home.click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.locator('#library-density')).toHaveCount(0);

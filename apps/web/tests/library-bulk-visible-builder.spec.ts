@@ -19,7 +19,7 @@ test.beforeEach(async ({ page, context }) => {
 	await page.route('**/api/library', (route) => route.fulfill({
 		contentType: 'application/json', body: JSON.stringify(ITEMS)
 	}));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 });
 

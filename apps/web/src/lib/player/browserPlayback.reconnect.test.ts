@@ -58,7 +58,7 @@ test('a private handoff that loses the network keeps its successor and retries t
 		network.drop();
 		network.restore();
 		await Promise.resolve();
-		expect(requests().slice(2)).toEqual(Array(2).fill({ track_id: 'second', session_id: tab }));
+		expect(requests().slice(2)).toEqual(Array(2).fill({ track_id: 'second', session_id: tab, auto_advance: true }));
 		expect(requests().filter((body) => body.track_id === 'first')).toHaveLength(1);
 	} finally {
 		network.cleanup();
@@ -135,7 +135,7 @@ test('a mid-request network drop during next-track grant retries once on reconne
 		expect([queue.snapshot.currentIndex, successor === (ended as unknown), successor.currentTime, successor.paused])
 			.toEqual([1, false, 0, false]);
 		expect(requests().filter((body) => body.track_id === 'first')).toHaveLength(1);
-		expect(requests().slice(2)).toEqual(Array(2).fill({ track_id: 'second', session_id: tab }));
+		expect(requests().slice(2)).toEqual(Array(2).fill({ track_id: 'second', session_id: tab, auto_advance: true }));
 	} finally {
 		network.cleanup();
 	}
@@ -200,7 +200,7 @@ test('a mid-request drop that reconnects before grant rejection still retries on
 		network.restore();
 		await Promise.resolve();
 		expect(requests().filter((body) => body.track_id === 'first')).toHaveLength(1);
-		expect(requests().slice(2)).toEqual(Array(2).fill({ track_id: 'second', session_id: tab }));
+		expect(requests().slice(2)).toEqual(Array(2).fill({ track_id: 'second', session_id: tab, auto_advance: true }));
 	} finally {
 		network.cleanup();
 	}

@@ -183,6 +183,10 @@ describe('design tokens: new layer presence', () => {
 
 	const surface = [
 		'--nt-surface-pane',
+		'--nt-shell-page',
+		'--nt-shell-pane',
+		'--nt-shell-elevated',
+		'--nt-shell-hover',
 		'--nt-surface-raised',
 		'--nt-surface-hover',
 		'--nt-surface-press',

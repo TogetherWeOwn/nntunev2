@@ -3,8 +3,8 @@
 use std::{
     future::{poll_fn, Future},
     io,
-    pin::pin,
-    task::Poll,
+    pin::{pin, Pin},
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -53,8 +53,9 @@ pub trait PrivateSource {
         Some(self.lease_live(grant).await)
     }
     /// Overlap independent round trips before the first byte: the first
-    /// lease check with resolve and the first sidecar page with the media
-    /// GET. Each part's own lease check still runs after its read.
+    /// sidecar page and the first byte's one lease check with the media GET.
+    /// That check is sent after resolve and the response waits for it, so its
+    /// answer can be one storage read old when the first byte goes out.
     fn pipelined(&self) -> bool {
         false
     }
@@ -122,26 +123,14 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     }
     let source = source.ok_or_else(ApiError::not_found)?;
     let pipelined = source.pipelined();
-    let resolved = if pipelined {
-        let lease = async {
-            match source.lease_live(&grant).await {
-                true => Ok(()),
-                false => Err(ApiError::not_found()),
-            }
-        };
-        let resolve = async { source.resolve(&grant).await.ok_or_else(ApiError::not_found) };
-        try_join(resolve, lease).await?.0
-    } else {
-        source
-            .resolve(&grant)
-            .await
-            .ok_or_else(ApiError::not_found)?
-    };
     let CatalogueMedia {
         reference,
         mut pins,
         media,
-    } = resolved;
+    } = source
+        .resolve(&grant)
+        .await
+        .ok_or_else(ApiError::not_found)?;
     pins.usable_until = pins.usable_until.min(cutoff);
     let until = pins.usable_until;
     let len = pins.plaintext_len;
@@ -173,8 +162,7 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             Some(range::content_range_value(slice, len)),
         ),
         RangeOutcome::Unsatisfiable => {
-            // The overlapped lease check may predate resolve; a 416 discloses
-            // the length, so confirm the lease after resolve first.
+            // A 416 discloses the length, so confirm the lease after resolve.
             if pipelined && !source.lease_live(&grant).await {
                 return Err(ApiError::not_found());
             }
@@ -234,7 +222,7 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             None => Ok(None),
         }
     };
-    // The overlapped lease check may predate resolve. Before the response
+    // Pipelined mode reads storage before any lease answer. Until the response
     // starts, a failure under an authoritatively denied lease answers 404 as
     // the serial path would; an unavailable recheck keeps the original error.
     let displaced = async |error: ApiError| {
@@ -244,10 +232,19 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             error
         }
     };
-    let (mut play, mut cached) = match try_join(open, prefetch).await {
-        Ok(opened) => opened,
-        Err(error) => return Err(displaced(error).await),
+    // Serial mode leaves this to the first part, after its read.
+    let early_check = async {
+        Ok(if pipelined {
+            Some(source.lease_live(&grant).await)
+        } else {
+            None
+        })
     };
+    let ((mut play, mut cached), mut early_live) =
+        match try_join(try_join(open, prefetch), early_check).await {
+            Ok(opened) => opened,
+            Err(error) => return Err(displaced(error).await),
+        };
     let mut start = Some(|| {
         start(ResponseRange {
             status,
@@ -276,8 +273,15 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             file_bytes: Some(len),
         })
     });
+    // A check per chunk, awaited, caps throughput at one chunk per round trip.
+    // Once headers are out, one check at a time runs alongside delivery.
+    let mut lease = pin!(None);
     let result = async {
         while let Some(index) = play.next_page(now()).map_err(|_| unavailable())? {
+            let started = writer.is_some();
+            if started && lease.is_none() {
+                lease.set(Some(source.lease_live(&grant)));
+            }
             let next = async {
                 let open = async {
                     if cached
@@ -293,8 +297,14 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
                         .ok_or_else(unavailable)
                 };
                 let part = open.await?;
-                if !source.lease_live(&grant).await {
-                    return Err(ApiError::not_found());
+                if !started {
+                    let live = match early_live.take() {
+                        Some(live) => live,
+                        None => source.lease_live(&grant).await,
+                    };
+                    if !live {
+                        return Err(ApiError::not_found());
+                    }
                 }
                 if now() >= until {
                     return Err(unavailable());
@@ -312,6 +322,9 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
                     {
                         return Poll::Ready(Err(unavailable()));
                     }
+                    if denied(lease.as_mut(), cx) {
+                        return Poll::Ready(Err(ApiError::not_found()));
+                    }
                     next.as_mut().poll(cx)
                 })
                 .await?
@@ -324,12 +337,16 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             while !remaining.is_empty() {
                 let accepted = poll_fn(|cx| {
                     if now() >= until || writer.poll_cancel(cx).is_ready() {
-                        return Poll::Ready(Err(SourceError::Cancelled));
+                        return Poll::Ready(Err(unavailable()));
                     }
-                    writer.poll_write(cx, remaining)
+                    // A check left unpolled behind a blocked write would pass
+                    // its request deadline and read as denied.
+                    if denied(lease.as_mut(), cx) {
+                        return Poll::Ready(Err(ApiError::not_found()));
+                    }
+                    writer.poll_write(cx, remaining).map_err(|_| unavailable())
                 })
-                .await
-                .map_err(|_| unavailable())?;
+                .await?;
                 if accepted == 0 {
                     return Err(unavailable());
                 }
@@ -358,6 +375,16 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
         }
         (None, Err(error)) => Err(displaced(error).await),
     }
+}
+
+/// Poll the in-flight lease check, if any, and clear it once it answers.
+fn denied<F: Future<Output = bool>>(mut check: Pin<&mut Option<F>>, cx: &mut Context<'_>) -> bool {
+    let answer = check.as_mut().as_pin_mut().map(|check| check.poll(cx));
+    let Some(Poll::Ready(live)) = answer else {
+        return false;
+    };
+    check.set(None);
+    !live
 }
 
 /// Poll both futures on the same task. Return the first error at once and

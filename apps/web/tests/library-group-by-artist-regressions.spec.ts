@@ -109,7 +109,7 @@ test('[GA-R01] grouped bulk appends missing tracks in rendered group order after
 	page
 }) => {
 	const api = await mockLibrary(page, { status: 200, body: GROUPED_ITEMS });
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expectRowOrder(
 		page,
 		GROUPED_ITEMS.map((item) => item.id)
@@ -147,7 +147,7 @@ test('[GA-R03] grouped Selected only deselect recovers focus to the next display
 	page
 }) => {
 	await mockLibrary(page, { status: 200, body: GROUPED_ITEMS });
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await groupToggle(page).click();
 	await expectRowOrder(page, GROUPED_ROW_ORDER);
 
@@ -189,7 +189,7 @@ for (const status of [401, 403] as const) {
 	}) => {
 		const reply: LibraryReply = { status: 200, body: REFUSAL_ITEMS };
 		const api = await mockLibrary(page, reply);
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await expectRowOrder(
 			page,
 			REFUSAL_ITEMS.map((item) => item.id)

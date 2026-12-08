@@ -9,7 +9,7 @@ async function open(page: Page) {
 		requests += 1;
 		return route.fulfill({ json: items });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('checkbox', { name: 'Select One', exact: true }).check();
 	return () => requests;
 }

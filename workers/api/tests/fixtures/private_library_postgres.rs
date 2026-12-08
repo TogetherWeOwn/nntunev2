@@ -114,7 +114,24 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     let playback_preflight = async |req: &Request, correct_binding: bool| {
         let (claims, _) = ctx.authenticate(req, false).await.unwrap();
         let binding = session_binding(&claims);
-        browser_play_binding(&ctx, &claims, correct_binding.then_some(binding.as_str())).await
+        let (record, access) = store
+            .session_with_browser_play_access(&claims.session_id, &claims.user_id, policy)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.id, claims.session_id);
+        // The combined read answers like the separate one.
+        assert_eq!(
+            access,
+            store.browser_play_access(&claims.user_id, policy).await
+        );
+        browser_play_binding(
+            &ctx,
+            &claims,
+            correct_binding.then_some(binding.as_str()),
+            access,
+        )
+        .await
     };
     for (user, access) in [
         (RECIPIENT, BrowserPlayAccess::Allowed),
@@ -382,16 +399,10 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .unwrap()
         .is_none());
     let load = async |enabled| {
-        let receipt = service
+        service
             .load_for_stream(&writer, grant, scope, SystemTime::now, enabled, false)
             .await
-            .unwrap();
-        let live = service
-            .stream_lease_live(&writer, grant, scope, SystemTime::now, enabled, false)
-            .await
-            .unwrap();
-        assert_eq!(live, receipt.is_some());
-        receipt
+            .unwrap()
     };
     assert!(load(false).await.is_none());
     assert_eq!(&load(true).await.unwrap().relay().lease, lease);

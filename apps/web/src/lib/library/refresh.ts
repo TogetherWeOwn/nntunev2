@@ -72,7 +72,7 @@ export interface LibraryRefresher {
 
 /**
  * The library page's refresh state machine, extracted unchanged from
- * `routes/library/+page.svelte` so its fetch/timeout/generation races can be
+ * `routes/library/tracks/+page.svelte` so its fetch/timeout/generation races can be
  * driven by injected fetches in tests. Losing race branches (timeout wins or
  * a newer generation supersedes the request) cancel the in-flight response
  * body instead of abandoning it; the page mirrors `state` into its reactive

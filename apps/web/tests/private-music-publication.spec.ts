@@ -224,9 +224,9 @@ test('invited playback keeps the arranged queue and seek position across Library
 		await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.currentTime)).toBeCloseTo(position, 2);
 	};
 
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(origin + '/home');
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	await expect(queue).toHaveCount(0);
 	await assertPlayback(start, '0:01');
 	await player.getByRole('button', { name: 'Forward 10 seconds', exact: true }).click();
@@ -390,7 +390,7 @@ test('invited playback grants the next track on natural end and stops at the que
 	await expect(audio).toHaveJSProperty('paused', true);
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
 		{ track_id: first.id, session_id: tab },
-		{ track_id: last.id, session_id: tab }
+		{ track_id: last.id, session_id: tab, auto_advance: true }
 	]);
 	// Compare fetch starts and the native ended event on the same browser clock.
 	const grantStarts = await page.evaluate((url) =>

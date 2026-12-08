@@ -1,0 +1,88 @@
+import { ApiError } from '../api/errors.js';
+import { describe, expect, it, vi } from 'vitest';
+import { artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readTrack, readTracks, searchCatalogue } from './client.js';
+
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+const C = '33333333-3333-4333-8333-333333333333';
+
+describe('catalogue parsing', () => {
+	it('keeps valid search rows, lowercases ids and drops malformed ones', () => {
+		const results = parseSearch({
+			query: 'aurora',
+			artists: [{ mbid: A.toUpperCase(), name: 'Aurora', type: 'Group', country: 'NO' }, { mbid: 'nope', name: 'Bad' }, null, { mbid: B, name: ' ' }],
+			albums: [{ mbid: B, title: 'Glass', year: 2025, art_url: `/v1/release-groups/${B}/art` }, { mbid: C, title: 'Hostile', art_url: 'https://evil.example/x.jpg' }],
+			tracks: [
+				{ mbid: C, title: 'Drift', release_mbid: A, duration_ms: 1000, available: true, track_id: B.toUpperCase(), art_url: `/v1/releases/${A}/art` },
+				{ mbid: B, title: 'No flag' },
+				{ mbid: A, title: 'Gone', duration_ms: -5, available: false }
+			]
+		});
+		expect(results.artists).toEqual([{ mbid: A, name: 'Aurora', type: 'Group', country: 'NO' }]);
+		expect(results.albums.map((row) => [row.mbid, row.art_url])).toEqual([[B, `/v1/art/release-group/${B}/500`], [C, null]]);
+		expect(results.tracks.map((row) => row.track_id)).toEqual([B, undefined]);
+		expect(results.tracks.map((row) => [row.mbid, row.available, row.art_url, row.duration_ms])).toEqual([
+			[C, true, `/v1/art/release/${A}/500`, 1000], [A, false, null, null]
+		]);
+	});
+
+	it('treats a non-object body as empty and requires the artist and album head rows', () => {
+		expect(parseSearch('x')).toEqual({ query: '', artists: [], albums: [], tracks: [] });
+		expect(() => parseArtist({ artist: { mbid: 'x', name: 'A' } })).toThrow('Invalid artist');
+		expect(() => parseAlbum({ tracks: [] })).toThrow('Invalid album');
+		const album = parseAlbum({ album: { mbid: A, title: 'T', release_mbid: B }, tracks: [{ mbid: C, title: 'One', medium_no: 1, track_no: 2, available: false }] });
+		expect(album.album.release_mbid).toBe(B);
+		expect(album.tracks[0]).toMatchObject({ medium_no: 1, track_no: 2, available: false, release: 'T' });
+	});
+
+	it('builds art paths on the public same-origin route', () => {
+		expect(artistImagePath(A.toUpperCase(), 250)).toBe(`/v1/art/artist/${A}/250`);
+		expect(artistImagePath('bad')).toBeNull();
+	});
+});
+
+describe('catalogue client', () => {
+	it('sends the trimmed query, the type and the abort signal through the ApiClient', async () => {
+		const get = vi.fn().mockResolvedValue({ query: 'a b', artists: [], albums: [], tracks: [] });
+		const signal = new AbortController().signal;
+		await searchCatalogue({ get }, ' a b ', 'album', signal);
+		expect(get).toHaveBeenCalledWith('/v1/search?q=a+b&type=album', undefined, signal);
+	});
+
+	it('refuses a malformed MBID before any request', async () => {
+		const get = vi.fn();
+		await expect(readAlbum({ get }, '../x', new AbortController().signal)).rejects.toThrow(TypeError);
+		expect(get).not.toHaveBeenCalled();
+	});
+});
+
+describe('reading tracks by id', () => {
+	const found = (mbid: string) => ({ mbid, title: `T ${mbid[0]}`, release_mbid: A, release: 'R', track_id: B, art_url: `/v1/releases/${A}/art` });
+	it('reads a member row as available and treats a 404 or a bad id as unresolved', async () => {
+		const get = vi.fn(async (path: string) => {
+			if (path.endsWith(C)) throw new ApiError(404, 'not_found', 'x', null, false);
+			return found(path.slice(-36));
+		});
+		expect(await readTrack({ get } as never, A, new AbortController().signal)).toMatchObject({ mbid: A, available: true, track_id: B, art_url: `/v1/art/release/${A}/500` });
+		expect(await readTrack({ get } as never, C, new AbortController().signal)).toBeNull();
+		expect(await readTrack({ get } as never, 'nope', new AbortController().signal)).toBeNull();
+		expect(get).toHaveBeenCalledTimes(2);
+	});
+
+	it('caps concurrency, skips cached ids and fetches each id once', async () => {
+		const ids = Array.from({ length: 9 }, (_, n) => `${n}0000000-0000-4000-8000-000000000000`);
+		let live = 0, peak = 0;
+		const get = vi.fn(async (path: string) => {
+			peak = Math.max(peak, ++live);
+			await new Promise((resolve) => setTimeout(resolve));
+			live--;
+			return found(path.slice(-36));
+		});
+		const cache = new Map();
+		await readTracks({ get } as never, [...ids, ...ids], new AbortController().signal, cache);
+		await readTracks({ get } as never, ids, new AbortController().signal, cache);
+		expect(get).toHaveBeenCalledTimes(9);
+		expect(peak).toBe(4);
+		expect(cache.size).toBe(9);
+	});
+});

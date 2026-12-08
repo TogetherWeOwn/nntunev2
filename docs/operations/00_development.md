@@ -3,8 +3,8 @@
 ## First checkout
 
 Set up for focused development, push a PR branch for GitHub Actions
-verification, then read the runbooks before touching staging. Full suites
-and CI gates do not run locally.
+verification, then read the runbooks before touching production. Full
+suites and CI gates do not run locally.
 
 Prerequisites:
 
@@ -64,19 +64,24 @@ python3 .github/scripts/public_text_lint.py
 Record the reviewed head SHA and the exact-head Actions run and job links as
 CI evidence, not local transcripts.
 
-## Staging and production
+## Production health check
 
-Pushing to `main` runs [`deploy.yml`](../../.github/workflows/deploy.yml):
-`staging-web` deploys `apps/web`, the `staging-api`, `staging-mb`,
-`staging-ingest` (and opt-in `staging-stream`) lanes deploy the Workers, and
-`post-deploy-e2e` runs the full Playwright journey after the web and API
-deploys succeed. Pull requests get no preview deploy. A green `staging-api`
-job can be an unconfigured skip, so lane success alone is not API acceptance;
-see the [per-Worker evidence contract](../ops.md#future-worker-deploy-lanes-required-rollback-evidence).
+`python3 scripts/cf_health_check.py [--hours 24] [--json]` reports art 5xx rate, art edge
+cache hit rate (the API's Cache API lookups), API wall p50 and p95 (overall and member-facing) and Worker errors from
+Cloudflare. It reads `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `NNTUNE_ZONE_ID`
+from the environment; the token needs read access to account Analytics, Workers
+Observability and zone Analytics. Flags such as `--max-art-5xx 0.01` or `--max-p95-ms 2000`
+make the exit code non-zero on a breach; `--help` lists them all. A dataset that cannot be
+read prints `unavailable: <reason>`, and counts as a breach when its threshold is set.
 
-Production deploys, migrations, secret or grant changes and flag changes are
-separate release tasks run through the protected `deploy-production` and
-`production-*` workflows, after the same build ran on staging. The
-[staging promotion checklist](../ops.md#staging-promotion-checklist) and
-[post-cutover releases](../ops.md#post-cutover-releases) give the order.
+## Production
+
+There is no staging deploy. Every merge to `main` runs
+[`deploy-production.yml`](../../.github/workflows/deploy-production.yml)
+and deploys production directly — migrations, MusicBrainz, Stream, the API
+and the web Worker, with no gate and no board approval. A PR labeled
+`preview:site` gets a disposable workers.dev site instead, rebuilt on every
+push while the label is on; that is where a change runs before merge. See
+[Production deploys](../ops.md#production-deploys) for the full job and
+[PR previews](../ops.md#pr-previews) for the preview mechanism.
 Version tags are covered in [03_release.md](./03_release.md).

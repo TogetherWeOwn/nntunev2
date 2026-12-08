@@ -1,10 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import { accessHeaders, stagingBaseUrl } from './helpers/access.js';
 
-// Staging base URL is injected by CI (secrets.STAGING_BASE_URL) or a local
-// shell export. It is intentionally optional at config load: specs skip with
-// a clear notice when staging is not configured (pre-deploy), and fail
-// closed once it is. See e2e/README.md for the activation progression.
+// STAGING_BASE_URL is set by whoever runs this journey (a local shell
+// export, or CI when wired for a specific run) against a deployed target —
+// production or a disposable preview. It is intentionally optional at
+// config load: specs skip with a clear notice when no target is
+// configured, and fail closed once it is. See e2e/README.md.
 const baseURL = stagingBaseUrl('skip', 'config') ?? undefined;
 
 // Validate the Access pair at startup when staging is configured
@@ -40,9 +41,9 @@ export default defineConfig({
     // credentials); screenshots may expose account/provider details. Keep
     // CI evidence textual until a verified redaction path exists. Note:
     // Playwright still writes error-context.md snapshots (which render filled
-    // input values) on page-test failure — the workflow deletes those plus
-    // the whole playwright-report/ dir before uploading (junit only).
-    // See e2e-staging.yml.
+    // input values) on page-test failure — a CI run of this journey must
+    // delete those plus the whole playwright-report/ dir before uploading
+    // (junit only).
     trace: 'off',
     screenshot: 'off',
   },

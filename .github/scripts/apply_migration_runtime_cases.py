@@ -71,6 +71,14 @@ MIRROR_FILES = [
      "ccf83f183f5e427d001f1d418586ceb79a2d585c77f2dd7e86093da5a25442b5"),
     ("0071_mb_url_link_indexes.sql",
      "4e13f235920bd171c433bcba234b7c28cba1ed567f730a49853967f0a095b0cf"),
+    ("0077_mb_search_views.sql", "cf20128c9236ed74744483c14ae8ac16ad9fe08c4440d05b1550f97b21d9933f"),
+    ("0078_mb_suggest_indexes.sql", "5f7418f3af7cca83b93fa7113eb7755a878f53d2a85b5b2ddc35adcaa8fc1712"),
+    ("0079_mb_drop_narrow_prefix_indexes.sql",
+     "4848a0b7454c797adfa430301651dac0041878c58df6e84b7c2b84991e455d84"),
+    ("0080_mb_release_artist_covering_index.sql",
+     "a7f363067a27304c45df022f1f8ce3542dc42b3cf281481b8b7ebfc506c3c512"),
+    ("0081_mb_search_track_next.sql", "fed5901736a46f6254b04d6a545ed73233d2d6b80bb0638d0064e56a7ea861dd"),
+    ("0083_mb_search_track_swap.sql", "aa95c485d8c5ecad9711c1854b687532ea1573fb654cba1bf363518c872bd21d"),
 ]
 
 ADVISORY_KEY = 7271901

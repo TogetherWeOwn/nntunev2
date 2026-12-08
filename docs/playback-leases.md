@@ -159,11 +159,27 @@ never match.
   lease.
 - The grant covers one fixed window: the track's duration plus slack,
   capped at 900 seconds and at the private-listening expiry.
-  `heartbeat_interval_secs` is `null`. Heartbeat, end and renewal (a
-  `play_id` in the body, which answers `409`) are not available for these
-  plays.
+  `heartbeat_interval_secs` is `null`. Heartbeat and renewal (a `play_id`
+  in the body, which answers `409`) are not available for these plays.
+- End works as in step 5 above (`POST /v1/plays/{play_id}/end`): it
+  frees the stream at once, so the next track on a new `session_id` does
+  not wait for the grant window to lapse. The ended play's grant stops
+  resolving too, because every read re-checks the lease.
 - Each `session_id` holds at most one play. Starting the next track on the
   same `session_id` replaces that play at once, and its old grant stops
   resolving. A new `session_id` takes a free stream, or gets `429` with
   `Retry-After` while every stream is live.
 - A track the account was not granted answers `403`.
+- **Live plays.** A start for a track the account has no private-library row
+  for, but an open live request is still fetching or being pulled into NNTune
+  (a request this account supports, started at the music source), gets a live
+  grant instead: `stream_url` is the same `GET /play/{track_id}`, and the
+  bytes are the source's own, read while it downloads. Seeks work as above
+  with single `bytes=` ranges, and `Content-Range` keeps one total for the
+  life of the play. The lease, window, concurrency, `session_id` replacement
+  and end are those of a private-library play (no heartbeat). Every read
+  re-checks the lease, so a replaced, ended or lapsed play gets no further
+  range read; a revoked key's live play ends with its window (at most 900 s)
+  or its end call. A track with no open live request still answers `403`. A
+  source that stalls or fails answers `502` with `Retry-After`, or `404` once
+  the download is gone.

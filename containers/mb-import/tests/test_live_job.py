@@ -124,6 +124,7 @@ class JobTest(unittest.TestCase):
             patch.object(job, "publish", side_effect=published) as publish,
             patch.object(job, "stage_packet") as stage,
             patch.object(job, "backfill_links", return_value=3) as backfill,
+            patch.object(job, "refresh_search_views", return_value=True) as views,
         ):
             order.attach_mock(publish, "publish")
             order.attach_mock(stage, "stage")
@@ -142,6 +143,8 @@ class JobTest(unittest.TestCase):
             call.publish(db, self.work),
         ])
         self.assertEqual((report["sequence"], report["applied"], report["backfilled"]), (190838, 2, 3))
+        views.assert_called_once_with(self.work)
+        self.assertEqual(report["search_views"], "refreshed")
 
     def test_systemd_read_only_token_credential(self):
         credential = self.work / "token"

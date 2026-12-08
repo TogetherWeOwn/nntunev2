@@ -158,7 +158,7 @@ that PR re-verifies this section in full under the §8 gate.
 | Information disclosure | Pool creds leak into pool logs/errors; NNTP banners echo secrets | Pool never logs credentials; provider errors mapped to generic codes before leaving the DO; each account's `max_connections` is a hard ceiling enforced by lease, not a target |
 | Denial of service | One tenant exhausts shared egress / provider connection cap | Per-user connection + rate caps (plan-tiered); per-user queues so one tenant's backlog never blocks another; total timeouts on every NNTP op |
 | Elevation | Tenant escapes pool to read pool credential rows or another tenant's data | No tenant-reachable credential read path exists; credential decryption happens only inside the pool dial path for the selected account, and tenant data stays owner-checked inside the DO call path too — defense in depth, not edge-only |
-| Elevation | Pool dials a provider host whose DNS changed after save (save-time check bypass) | The §3 SSRF guard is a dial-time invariant: enforced on every connect inside the DO (resolve all records, reject private/reserved, NNTP-port allowlist); DNS-rebinding residual accepted, see §3. **Pinned NNTP endpoint gate coverage (landed state, velmora `crates/velmora/src/pinned_transport.rs` — TLS-first + `ALLOWED_NNTP_PORTS` `[119, 563]`, no DNS):** all three non-test dial sites in `workers/stream/src` are gated. The wasm pool dial sites dial through `WorkerTransport::connect_pinned` — `NntpPool::probe` via `connect_pinned` (`workers/stream/src/runtime.rs:507`) and `NntpPool::body` via `connect_pinned` (`workers/stream/src/runtime.rs:543`), pinned by `workers/stream/tests/runtime_dial_pinned_acceptance.rs` (`NntpClient::connect(transport, &config)` at `workers/stream/src/runtime.rs:509` and `workers/stream/src/runtime.rs:545` handshakes over the already-pinned transport, not a second dial). The native play dial (`NntpClient::connect_with_deadline` on `server_addr`, `workers/stream/src/play.rs:821`) funnels through the shared gate in `connect_with_deadline` (`workers/stream/src/nntp.rs:184`): a non-loopback dial (`!is_loopback`, `workers/stream/src/nntp.rs:198`) on an off-allowlist port is refused before any TCP dial via `validate_nntp_endpoint` (`workers/stream/src/nntp.rs:214`; `TcpStream::connect_timeout` at `workers/stream/src/nntp.rs:227` is unreachable on refusal) with the shared `transport_port_not_allowed` code (`TransportRejection::code`, velmora [crates/velmora/src/pinned_transport.rs:83-88](https://github.com/TogetherWeOwn/velmora/blob/c5e79d617896490a47d577a9b062cd0010e0bc8a/crates/velmora/src/pinned_transport.rs#L83-L88)). The seam carries only a `SocketAddr` — no TLS/acknowledgment input — so the checked config is synthetic with TLS asserted (`tls: true`, `workers/stream/src/nntp.rs:199-209`), keeping the port verdict unmasked by the TLS-first order; loopback stays exempt as the ephemeral-port synthetic-NNTP harness. TLS is still neither provided nor enforced at this seam (plain `TcpStream::connect_timeout`, `workers/stream/src/nntp.rs:227`). Pinned by `workers/stream/tests/native_play_dial_endpoint_policy_acceptance.rs` (pre-dial refusal proven by a tripwire listener observing no connection). The gate performs no DNS and replaces neither save-time validation nor the §3 resolve-ALL + private-range rejection (`ProviderConfig::validate`, `workers/api/src/vault.rs:319`; `authorize_pool_dial`, `workers/api/src/vault.rs:295`); the vault's plaintext acknowledgment lifts the gate's TLS check only, never the port list. Typed surfacing of the native refusal through the play error taxonomy (dedicated refusal variants, non-retryable envelope, never quarantined) is follow-up PR #612. |
+| Elevation | Pool dials a provider host whose DNS changed after save (save-time check bypass) | The §3 SSRF guard is a dial-time invariant: enforced on every connect inside the DO (resolve all records, reject private/reserved, NNTP-port allowlist); DNS-rebinding residual accepted, see §3. **Pinned NNTP endpoint gate coverage (landed state, velmora `crates/velmora/src/pinned_transport.rs` — TLS-first + `ALLOWED_NNTP_PORTS` `[119, 563]`, no DNS):** all three non-test dial sites in `workers/stream/src` are gated. The wasm pool dial sites dial through `WorkerTransport::connect_pinned` — `NntpPool::probe` via `connect_pinned` (`workers/stream/src/runtime.rs:510`) and `NntpPool::body` via `connect_pinned` (`workers/stream/src/runtime.rs:546`), pinned by `workers/stream/tests/runtime_dial_pinned_acceptance.rs` (`NntpClient::connect(transport, &config)` at `workers/stream/src/runtime.rs:509` and `workers/stream/src/runtime.rs:545` handshakes over the already-pinned transport, not a second dial). The native play dial (`NntpClient::connect_with_deadline` on `server_addr`, `workers/stream/src/play.rs:821`) funnels through the shared gate in `connect_with_deadline` (`workers/stream/src/nntp.rs:184`): a non-loopback dial (`!is_loopback`, `workers/stream/src/nntp.rs:198`) on an off-allowlist port is refused before any TCP dial via `validate_nntp_endpoint` (`workers/stream/src/nntp.rs:214`; `TcpStream::connect_timeout` at `workers/stream/src/nntp.rs:227` is unreachable on refusal) with the shared `transport_port_not_allowed` code (`TransportRejection::code`, velmora [crates/velmora/src/pinned_transport.rs:83-88](https://github.com/TogetherWeOwn/velmora/blob/c5e79d617896490a47d577a9b062cd0010e0bc8a/crates/velmora/src/pinned_transport.rs#L83-L88)). The seam carries only a `SocketAddr` — no TLS/acknowledgment input — so the checked config is synthetic with TLS asserted (`tls: true`, `workers/stream/src/nntp.rs:199-209`), keeping the port verdict unmasked by the TLS-first order; loopback stays exempt as the ephemeral-port synthetic-NNTP harness. TLS is still neither provided nor enforced at this seam (plain `TcpStream::connect_timeout`, `workers/stream/src/nntp.rs:227`). Pinned by `workers/stream/tests/native_play_dial_endpoint_policy_acceptance.rs` (pre-dial refusal proven by a tripwire listener observing no connection). The gate performs no DNS and replaces neither save-time validation nor the §3 resolve-ALL + private-range rejection (`ProviderConfig::validate`, `workers/api/src/vault.rs:319`; `authorize_pool_dial`, `workers/api/src/vault.rs:295`); the vault's plaintext acknowledgment lifts the gate's TLS check only, never the port list. Typed surfacing of the native refusal through the play error taxonomy (dedicated refusal variants, non-retryable envelope, never quarantined) is follow-up PR #612. |
 
 ## 7. Public-repo hygiene (verified 2026-10-13, re-verified 2026-10-15
 after the main merge: merge-queue `TOG-*` comments removed, two-layer
@@ -217,7 +217,7 @@ flow never waits on CISO — ONLY these paths do. The verdict checks, at the
 exact implementation PR head:
 
 1. Threat-model §3–§6 mitigations present for every touched path.
-2. `gitleaks` + `ci-ok` + `pr-lint` green on that head; full-history scan clean.
+2. `gitleaks` + `Check` green on that head; full-history scan clean.
 3. No secret, token, KEK, DEK, or credential in code, tests, fixtures, logs, or
    error bodies (fixtures use synthetic creds from the NNTP test-server fixture corpus).
 4. Authz on every new endpoint (owner-or-permitted check; no existence oracles).
@@ -259,12 +259,13 @@ V1 lessons carried forward: per-user resource authorization precedes lookup (no
 existence oracles — cf. avatar-oracle fix); every credential-adjacent finding
 gets a card with exact head, never a bare comment.
 
-## 10. Demo-media surfaces (no auth by design)
+## 10. Demo-media surfaces (no handler auth by design)
 
 `apps/web` serves `/demo/player` and `/api/demo/{audio,artwork}` (plus
-`/api/demo/` 404-probe paths used only as broken-image fixtures) with
-explicitly no auth. This is intentional, not an auth gap, and holds ONLY
-while every bullet below stays true:
+`/api/demo/` 404-probe paths used only as broken-image fixtures). The web
+hook denies signed-out visitors by default (`GUEST_ROUTES`), so they are
+member-only, but the handlers themselves do no auth. This is intentional,
+not an auth gap, and holds ONLY while every bullet below stays true:
 
 - Synthetic bytes only: the audio handler serves deterministic PCM WAV
   bytes synthesized in `demoMedia.ts` (`?track=<id>` selects among
@@ -458,7 +459,10 @@ security finding requiring a CISO disposition before merge):
   these lets a write commit behind the marker and repopulate state the
   erasure pass already swept.
 - A fence that takes no lock (plain `deleting_at IS NULL` predicate
-  without `FOR SHARE`): reopens the marker race the lock closes.
+  without `FOR SHARE`): reopens the marker race the lock closes. The one
+  exception is request-fulfilment publication (ADR 0002 rule 3): its
+  unlocked early check is followed, after the inserts and in the same
+  transaction, by the locked fence that decides.
 - An exemption that outlives its bound (once the F-DEL-01 bound is
   implemented): auth/session writers exempt while the operation is
   `running`, any new exemption not tied to the `scheduled` state, or
@@ -482,16 +486,25 @@ security finding requiring a CISO disposition before merge):
 
 ## 13. Future Worker deploy-lane rollback: trust assumptions (docs-only)
 
-**Status: staging-only backend Worker lanes exist; production deploys `apps/web` only.**
-`.github/workflows/deploy.yml` deploys `apps/web` and, through `staging-api`,
-the api Worker to staging; `.github/workflows/deploy-alerts-staging.yml`
-deploys the `workers/observability` alerts consumer to staging. No tracked
-workflow deploys the other Workers under `workers/`. This section records trust assumptions only. It grants
+**Status (2026-12-07, owner decision): every merge to `main` deploys api,
+mb, Stream and the web Worker to production directly through
+`.github/workflows/deploy-production.yml`; there is no staging deploy and
+no rollback automation — a bad release is fixed forward or reverted on
+`main` ([Production deploys](../ops.md#production-deploys)).
+`workers/observability`'s alerts consumer has no deploy lane (its staging
+target and `deploy-alerts-staging.yml` were both removed) and is not
+covered by this note. This section records trust assumptions only. It grants
 no deployment authorization, creates no lane, and changes neither the
 decided stack (§1) nor the standing review gate (§8).
 
-It is the trust companion to the procedure in `docs/ops.md` ("Future
-Worker deploy lanes: required rollback evidence", items 1–6). Procedure
+**Open question for Security:** the procedure this section was written as
+a trust companion to, `docs/ops.md` ("Future Worker deploy lanes: required
+rollback evidence", items 1–6), no longer exists — the lane it described
+is the one above, and it ships with no rollback mechanism. The
+re-run/rollback trust reasoning below (actors, artifact integrity, secret
+versions) describes a hypothetical redeploy-or-activate mechanism that may
+no longer apply; it needs a Security pass to confirm, retire, or restate
+against the current unconditional deploy, not a docs-only edit. Procedure
 and trust boundary agree: a Worker rollback never restores data or the
 state of connected resources (Hyperdrive config, KV/R2/Durable Object
 contents, Access policies; cf. `docs/ops.md`: "Rollback is never a data

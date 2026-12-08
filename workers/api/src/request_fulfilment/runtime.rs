@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use futures_util::Stream;
 use nntune_music_source::{callback::sonari_completion, ApiKey, HttpMusicSource};
 use serde::Deserialize;
@@ -8,20 +10,23 @@ use crate::{
     ingest_session_stage_policy::worker::secret,
     music_source_runtime::{source_config_from_env, SourceUnavailable, WorkerTransport},
     postgres::{PgClient, PgQuery},
+    private_listening::PrivateListening,
     worker_entry::{
         collect_worker_body, connect_fulfilment, connect_fulfilment_app, CollectedBody,
     },
 };
 
+use super::deps::MatchDeps;
 use super::fair_share::SourceBudget;
 use super::{
     enqueue_request,
     queue::make_source_job_due,
     run_tick_scheduled,
-    runtime_ingest::{clock, ProgrammaticSink},
-    FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink, IngestStatus, PgFulfilmentStore,
-    PgMirror, Requester, SinkFile, SourceHandoff, SourceRegrant, Target, TargetKind, VerifiedFile,
-    WorkerDownload, LIVE_DOWNLOAD,
+    runtime_ingest::{clock, connect_writer, ProgrammaticSink},
+    service_admission::admit_recording,
+    start_live, Admission, Chosen, FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink,
+    IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester, SinkFile,
+    SourceHandoff, SourceRegrant, Target, TargetKind, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
 };
 
 pub(crate) const CRON: &str = "*/5 * * * *";
@@ -147,6 +152,84 @@ impl<'a> FulfilmentDeps for Dependencies<'a> {
     fn callback_url(&self) -> Option<String> {
         self.callback_url.clone()
     }
+
+    async fn delay(&self, secs: u64) {
+        worker::Delay::from(Duration::from_secs(secs)).await;
+    }
+}
+
+struct LiveDeps {
+    settings: FulfilmentSettings,
+    source: Source,
+    mirror: PgMirror<PgClient>,
+}
+
+impl MatchDeps for LiveDeps {
+    type Source = Source;
+    type Mirror = PgMirror<PgClient>;
+    fn settings(&self) -> &FulfilmentSettings {
+        &self.settings
+    }
+    fn source(&self) -> &Source {
+        &self.source
+    }
+    fn mirror(&self) -> &Self::Mirror {
+        &self.mirror
+    }
+}
+
+/// A live request's strict match. An unarmed or unconfigured source reads as down.
+pub(crate) async fn live_match(
+    env: &Env,
+    mirror: PgClient,
+    mbid: &str,
+    now: i64,
+) -> Result<LiveMatch, super::StoreError> {
+    let Ok(config) = source_config_from_env(env) else {
+        return Ok(LiveMatch::SourceDown);
+    };
+    let deps = LiveDeps {
+        settings: FulfilmentSettings {
+            enabled: true,
+            max_attempts: 1,
+            ..FulfilmentSettings::default()
+        },
+        source: Source::new(config, WorkerTransport),
+        mirror: PgMirror::new(mirror),
+    };
+    super::match_live(&deps, mbid, now).await
+}
+
+/// Starts the live fetch for `(request id, recording mbid, confirmed candidate)`.
+pub(crate) async fn live_start(
+    env: &Env,
+    app: PgClient,
+    (request_id, mbid, chosen): (&str, &str, Chosen),
+    now: i64,
+) -> Result<LiveStart, super::StoreError> {
+    let Ok(config) = source_config_from_env(env) else {
+        return Ok(LiveStart::SourceDown);
+    };
+    let callback = callback_settings(env).ok().flatten().map(|(url, _)| url);
+    let source = Source::new(config, WorkerTransport);
+    let store = PgFulfilmentStore::new(app);
+    start_live(&source, &store, callback, request_id, mbid, chosen, now).await
+}
+
+/// Puts a recording already published to the shared library into the service
+/// account's library, so a play of it never needs a second download.
+pub(crate) async fn admit_account(
+    env: &Env,
+    account: &str,
+    mbid: &str,
+) -> Result<Admission, super::StoreError> {
+    let cohort = env.var("PRIVATE_LISTENING_COHORT").ok();
+    let Some(policy) = cohort.and_then(|raw| PrivateListening::parse(&raw.to_string())) else {
+        return Ok(Admission::Unpublished);
+    };
+    let owner = secret(env, "REQUEST_FULFILMENT_OWNER_ID").ok_or(super::StoreError)?;
+    let (_, writer, _) = connect_writer(env).await.map_err(|_| super::StoreError)?;
+    admit_recording(&writer, Some(&policy), &owner, (account, mbid)).await
 }
 
 pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
@@ -277,5 +360,20 @@ impl IngestSink for MirrorIngest<'_> {
 
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
         self.sink.status(ticket).await
+    }
+
+    async fn serving(&self, file: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
+        let tags = self.mirror.fulfilment_tags(file).await?;
+        self.sink.serving(&tags).await
+    }
+
+    async fn adopt_twin(
+        &self,
+        ticket: &str,
+        file: SinkFile<'_>,
+        verified: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        let tags = self.mirror.fulfilment_tags(file).await?;
+        self.sink.adopt_twin(ticket, &tags, verified).await
     }
 }

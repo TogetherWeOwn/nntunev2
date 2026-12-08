@@ -757,6 +757,28 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap(),
         CreateOutcome::NotEligible
     );
+    // A service account may present it: it has no cap and no plan.
+    client
+        .batch_execute(
+            "INSERT INTO users (id, email, created_at) VALUES ('tr-service', 'tr-service@example.test', 1); \
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('tr-service', 1);",
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        create_on(
+            &mut client,
+            "tr-service",
+            &song_a,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-svc"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::NotEligible
+    );
     client
         .batch_execute(&format!(
             "UPDATE users SET deleting_at = now() WHERE id = '{ADMIN}'"
@@ -1211,6 +1233,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
     const X: &str = "7a1c0e1e-0000-4000-8000-0000000000e1";
     const Y: &str = "7a1c0e1e-0000-4000-8000-0000000000e2";
     const W: &str = "7a1c0e1e-0000-4000-8000-0000000000e3";
+    const Z: &str = "7a1c0e1e-0000-4000-8000-0000000000e4";
     let mut client = connect_to("nntune_request_quota_ci").await;
     let (start, end) = (NOW - 5 * DAY, NOW + 25 * DAY);
     client
@@ -1295,4 +1318,47 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         let sql = format!("UPDATE plan_features SET monthly_quota = {bad} WHERE plan_id = 'pro'");
         assert!(client.batch_execute(&sql).await.is_err());
     }
+
+    // A service account spends from its own cap in the calendar month, and
+    // only a `service_accounts` row may use it.
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES ('rq-bot', 'rq-bot@example.test', 1), \
+               ('rq-plain', 'rq-plain@example.test', 1);
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('rq-bot', 1);"
+        ))
+        .await
+        .unwrap();
+    let cap = Allowance::Service { limit: 1 };
+    let month = month_window(NOW);
+    let ask = |user: &'static str, mbid, id| async move {
+        let wanted = target(TargetKind::Recording, mbid);
+        let mut db = connect_to("nntune_request_quota_ci").await;
+        create_on(&mut db, user, &wanted, cap, month, NOW, id)
+            .await
+            .unwrap()
+    };
+    assert_eq!(ask("rq-plain", Y, "rq-p").await, CreateOutcome::NotEligible);
+    assert_eq!(
+        ask("rq-bot", Y, "rq-b1").await,
+        CreateOutcome::Created("rq-b1".into())
+    );
+    assert_eq!(
+        ask("rq-bot", Y, "rq-b2").await,
+        CreateOutcome::AlreadySupporting("rq-b1".into())
+    );
+    assert_eq!(
+        ask("rq-bot", Z, "rq-b3").await,
+        CreateOutcome::QuotaExhausted { used: 1, limit: 1 }
+    );
+    client
+        .batch_execute(&format!(
+            "UPDATE track_requests SET status = 'declined', resolved_at = {NOW} WHERE id = 'rq-b1'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        ask("rq-bot", Z, "rq-b4").await,
+        CreateOutcome::Created("rq-b4".into())
+    );
 }

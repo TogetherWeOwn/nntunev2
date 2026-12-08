@@ -33,8 +33,8 @@ export async function assertServingBuildMatchesPromotion(
   context: string,
   log: (message: string) => void = console.log,
 ): Promise<string> {
-  // Promotion SHA from the push-triggered deploy run (EXPECTED_BUILD_SHA via
-  // deploy.yml expected_sha from github.sha) — never a source checkout.
+  // Promotion SHA from whoever runs this journey against a deployed target
+  // (EXPECTED_BUILD_SHA) — never a source checkout.
   // Missing or malformed values throw here: fail closed, never skip-green.
   const expected = expectedPromotionSha(context);
   // apiGet fetches with maxRedirects: 0 so a staging 302 never carries the

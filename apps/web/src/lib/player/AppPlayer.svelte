@@ -6,6 +6,8 @@
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
+	import { shellQueue } from '../shell/queue-panel.svelte.js';
+	import { readRightPanel, setRightPanel } from '../shell/right-panel.js';
 	import NativeAudio from './NativeAudio.svelte';
 	import NativePlayer from './NativePlayer.svelte';
 	import type ShortcutHelp from './ShortcutHelp.svelte';
@@ -18,7 +20,7 @@
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
-		children: Snippet<[hasTrack: boolean]>;
+		children: Snippet<[nowPlaying: Snippet | null]>;
 		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
@@ -69,22 +71,46 @@
 		window.addEventListener(LIBRARY_ACCESS_REFUSED_EVENT, player.purgeAtAuthBoundary, options);
 		return () => { offAuth(); listeners.abort(); };
 	});
+	let QueuePanel = $state.raw<typeof import('./QueuePanel.svelte').default>();
+	const showQueue = $derived(shellQueue.open && shellQueue.wide && !shellQueue.hosted && !signedOut);
+	$effect(() => {
+		if (showQueue && !QueuePanel) void import('./QueuePanel.svelte').then((view) => (QueuePanel = view.default));
+	});
+	// Pre-effect so a route that takes over the queue frees the slot first.
+	$effect.pre(() => {
+		if (!showQueue) return;
+		setRightPanel(queueSlot);
+		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
+	});
+	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
+	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
+	$effect(() => {
+		if (showNowPlaying && !NowPlayingPanel) void import('./NowPlayingPanel.svelte').then((view) => (NowPlayingPanel = view.default));
+	});
+	// Any control that asks for the queue, including a route's own, takes the panel back.
+	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
 	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
+		const wide = matchMedia('(min-width: 800px)');
+		const follow = () => { shellQueue.wide = wide.matches; };
+		follow();
+		wide.addEventListener('change', follow);
 		const storage = browserStorage('local');
 		media.restoreRepeat(storage);
 		media.speed.restore(storage);
-		return () => { clearMiniPlayerHint(); player.destroy(); };
+		return () => { wide.removeEventListener('change', follow); shellQueue.open = shellQueue.nowPlaying = false; clearMiniPlayerHint(); player.destroy(); };
 	});
 </script>
 <svelte:window onkeydown={onShortcutKeydown} />
+{#snippet queueSlot()}{#if QueuePanel}<QueuePanel />{/if}{/snippet}
+{#snippet nowPlayingSlot()}{#if NowPlayingPanel}<NowPlayingPanel />{/if}{/snippet}
 {#snippet soundControls(part: 'controls' | 'status')}
 	{#if controls}<controls.VolumeControls {...$sound} {part} compact={sticky} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />{/if}
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
-{@render children(currentTrack !== null)}
-{#snippet favoriteAction(statusOnly: boolean)}
-	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} />{/if}
+{@render children(showNowPlaying ? nowPlayingSlot : null)}
+{#snippet favoriteAction(statusOnly: boolean, compact = false)}
+	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} {compact} />{/if}
 {/snippet}
 {#if canPlay}
 	<div class="nt-wrap" bind:this={shortcutScope}>
@@ -124,19 +150,16 @@
 {/if}
 
 <style>
-	.nt-track-entry { display: none; }
-	@media (max-width: 799px) {
-		.nt-track-entry {
-			position: fixed;
-			inset: auto 0 var(--nt-tabbar-h);
-			z-index: var(--nt-z-player);
-			display: flex;
-			align-items: center;
-			max-inline-size: none;
-			block-size: var(--nt-active-player-h);
-			background: var(--nt-bg-raised);
-			border-block-start: 1px solid var(--nt-border);
-		}
-		.nt-track-entry a { color: var(--nt-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.nt-track-entry {
+		position: fixed;
+		inset: auto 0 var(--nt-tabbar-h);
+		z-index: var(--nt-z-player);
+		display: flex;
+		align-items: center;
+		max-inline-size: none;
+		block-size: var(--nt-active-player-h);
+		background: var(--nt-bg-raised);
+		border-block-start: 1px solid var(--nt-border);
 	}
+	.nt-track-entry a { color: var(--nt-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

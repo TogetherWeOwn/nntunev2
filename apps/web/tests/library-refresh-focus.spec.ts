@@ -53,7 +53,7 @@ test('Refresh that returns 401 lands focus on the error-branch Retry', async ({ 
 				})
 			: route.fulfill({ status: 401, contentType: 'application/json', body: '{}' });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toBeVisible();
 	const refresh = refreshButton(page);
 	await refresh.focus();

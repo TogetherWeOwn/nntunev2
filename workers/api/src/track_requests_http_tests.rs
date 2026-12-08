@@ -770,3 +770,427 @@ fn members_see_four_plain_progress_stages() {
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");
 }
+
+const SEED_KEY: &str = "seed-feed-key-0123456789abcdef0123456789";
+
+fn seed_get(h: &Harness, key: Option<&str>) -> Response {
+    let req = Request {
+        method: "GET".into(),
+        path: "/v1/internal/track-requests".into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: Vec::new(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+fn seed_call(h: &Harness, key: Option<&str>, payload: serde_json::Value) -> Response {
+    let req = Request {
+        method: "POST".into(),
+        path: "/v1/internal/track-requests".into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: payload.to_string().into_bytes(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+#[test]
+fn seed_route_takes_only_the_key_and_queues_idempotently_as_the_owner() {
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    let release = json!({"kind": "release", "mbid": RELEASE});
+
+    // No key configured: even the right-looking bearer is the unknown path.
+    assert_eq!(seed_call(&h, Some(SEED_KEY), release.clone()).status, 404);
+    // A configured key under the minimum length is as good as none.
+    h.config.track_requests_seed_key = Some("short".into());
+    assert_eq!(seed_call(&h, Some("short"), release.clone()).status, 404);
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+
+    for key in [None, Some(""), Some("wrong"), Some(&SEED_KEY[..SEED_KEY.len() - 1])] {
+        assert_eq!(seed_call(&h, key, release.clone()).status, 404, "{key:?}");
+    }
+    assert!(h.store.track_requests.borrow().is_empty());
+
+    let first = seed_call(&h, Some(SEED_KEY), release.clone());
+    assert_eq!(first.status, 201, "{}", first.body);
+    assert_eq!(body(&first)["outcome"], "created");
+    let again = seed_call(&h, Some(SEED_KEY), release.clone());
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(body(&again)["outcome"], "already_requested");
+    assert_eq!(body(&again)["id"], body(&first)["id"]);
+    assert_eq!(h.store.track_requests.borrow().len(), 1);
+    let supporters = h.store.track_supporters.borrow();
+    assert!(supporters.iter().all(|s| s.1 == "admin1"), "{supporters:?}");
+    drop(supporters);
+
+    let song = seed_call(&h, Some(SEED_KEY), json!({"kind": "recording", "mbid": SONG_A}));
+    assert_eq!(song.status, 201, "{}", song.body);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!({"kind": "artist", "mbid": SONG_A})).status, 422);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 422);
+}
+
+fn service_call(h: &Harness, key: Option<&str>, method: &str, path: &str, payload: serde_json::Value) -> Response {
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: if method == "GET" { Vec::new() } else { payload.to_string().into_bytes() },
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+#[test]
+fn seed_key_issues_and_revokes_a_service_account_credential() {
+    const LIST: &str = "/v1/internal/service-credentials";
+    const REVOKE: &str = "/v1/internal/service-credentials/revoke";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    seed_user(&h, "bot1", "bot@example.com");
+    seed_user(&h, "member1", "member@example.com");
+    h.store.service_accounts.borrow_mut().insert("bot1".into());
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let mint = json!({"user_id": "bot1", "label": "music bot"});
+
+    for key in [None, Some("wrong")] {
+        for (method, path) in [("GET", LIST), ("POST", LIST), ("POST", REVOKE)] {
+            assert_eq!(service_call(&h, key, method, path, mint.clone()).status, 404, "{method} {path}");
+        }
+    }
+    assert!(h.store.native_credentials.borrow().is_empty());
+    // Only a service account takes a key.
+    let plain = service_call(&h, Some(SEED_KEY), "POST", LIST, json!({"user_id": "member1"}));
+    assert_eq!(plain.status, 404);
+    let extra = service_call(&h, Some(SEED_KEY), "POST", LIST, json!({"user_id": "bot1", "scopes": ["ingest:submit"]}));
+    assert_eq!(extra.status, 422);
+
+    let made = service_call(&h, Some(SEED_KEY), "POST", LIST, mint);
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made = body(&made);
+    assert_eq!(made["scopes"], json!(["library:read", "stream:read", "requests:write"]));
+    assert!(made["secret"].as_str().unwrap().starts_with("ntk_"));
+    let id = made["id"].as_str().unwrap().to_string();
+    assert_eq!(audits_with(&h, &format!("service_credential_created:{id}")), 1);
+
+    let listed = body(&service_call(&h, Some(SEED_KEY), "GET", LIST, json!(null)));
+    assert_eq!(listed["accounts"][0]["user_id"], "bot1");
+    assert_eq!(listed["accounts"][0]["credentials"][0]["id"], id.as_str());
+    assert!(!listed.to_string().contains("secret"));
+
+    let gone = service_call(&h, Some(SEED_KEY), "POST", REVOKE, json!({"user_id": "bot1", "id": id}));
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let listed = body(&service_call(&h, Some(SEED_KEY), "GET", LIST, json!(null)));
+    assert!(listed["accounts"][0]["credentials"][0]["revoked_at"].is_u64());
+    assert_eq!(audits_with(&h, &format!("service_credential_revoked:{id}")), 1);
+    let foreign = service_call(&h, Some(SEED_KEY), "POST", REVOKE, json!({"user_id": "member1", "id": id}));
+    assert_eq!(foreign.status, 404);
+}
+
+#[test]
+fn seed_key_issues_and_revokes_an_owner_subsonic_key() {
+    const ISSUE: &str = "/v1/internal/subsonic-credentials";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    h.config.subsonic_index = Some(
+        crate::subsonic_config::SubsonicIndexConfig::parse(
+            &json!({"current_version": 1, "keys": {"1": crate::b64::encode(&[7; 32])}}).to_string(),
+        )
+        .unwrap(),
+    );
+    let label = json!({"label": "smoke"});
+    assert_eq!(service_call(&h, Some("wrong"), "POST", ISSUE, label.clone()).status, 404);
+    assert!(h.store.subsonic_credentials.borrow().is_empty());
+
+    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, label);
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made = body(&made);
+    assert!(made["api_key"].as_str().is_some_and(|key| !key.is_empty()));
+    let id = made["id"].as_str().unwrap().to_string();
+    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "admin1");
+
+    let gone = service_call(&h, Some(SEED_KEY), "POST", "/v1/internal/subsonic-credentials/revoke", json!({"id": id}));
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert!(h.store.subsonic_credentials.borrow()[&id].1.revoked_at.is_some());
+
+    let named = |user_id: &str| json!({"label": "smoke", "user_id": user_id});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1")).status, 404);
+    seed_user(&h, "bot1", "bot@example.com");
+    h.store.service_accounts.borrow_mut().insert("bot1".into());
+    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1"));
+    assert_eq!(made.status, 201, "{}", made.body);
+    let id = body(&made)["id"].as_str().unwrap().to_string();
+    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "bot1");
+    let revoke = "/v1/internal/subsonic-credentials/revoke";
+    let wrong = json!({"id": id, "user_id": "admin1"});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, wrong).status, 404);
+    let gone = json!({"id": id, "user_id": "bot1"});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, gone).status, 200);
+}
+
+#[test]
+fn seed_key_retries_an_owner_request_at_its_listed_version() {
+    const RETRY: &str = "/v1/internal/track-requests/retry";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let id = "TBai9OqowJvdwANTzLjAIg";
+    let ask = |key, version| {
+        let body = json!({"id": id, "expected_version": version});
+        service_call(&h, key, "POST", RETRY, body)
+    };
+    assert_eq!(ask(None, 7).status, 404);
+    assert_eq!(ask(Some("wrong"), 7).status, 404);
+    assert!(h.store.fulfilment_retries.borrow().is_empty());
+    assert_eq!(ask(Some(SEED_KEY), 8).status, 409);
+    assert_eq!(ask(Some(SEED_KEY), 7).status, 200);
+    let retries = h.store.fulfilment_retries.borrow();
+    assert_eq!(*retries, [("admin1".to_string(), id.to_string(), 7)]);
+}
+
+#[test]
+fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
+    let mut h = enabled();
+    seed_user(&h, "member1", "member@example.com");
+    h.config.track_requests_owner = Some("member1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let song = json!({"kind": "recording", "mbid": SONG_A});
+    assert_eq!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 404);
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 404);
+
+    let h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    let mut h = h;
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    for _ in 0..30 {
+        assert_ne!(seed_call(&h, Some(SEED_KEY), song.clone()).status, 429);
+    }
+    assert_eq!(seed_call(&h, Some(SEED_KEY), song).status, 429);
+}
+
+#[test]
+fn seed_status_lists_the_owner_requests_for_the_key_only() {
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    assert_eq!(seed_call(&h, Some(SEED_KEY), json!({"kind": "release", "mbid": RELEASE})).status, 201);
+
+    for key in [None, Some("wrong")] {
+        assert_eq!(seed_get(&h, key).status, 404, "{key:?}");
+    }
+    let listed = seed_get(&h, Some(SEED_KEY));
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    let requests = body(&listed)["requests"].clone();
+    assert_eq!(requests.as_array().map(Vec::len), Some(1));
+    assert_eq!(requests[0]["mbid"], RELEASE);
+    assert!(requests[0].get("revision").is_none());
+    assert_eq!(requests[0]["progress"], "queued");
+}
+
+fn key_call(h: &Harness, key: &str, method: &str, path: &str, payload: Option<serde_json::Value>) -> Response {
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        cookie: None,
+        origin: None,
+        authorization: Some(format!("Bearer {key}")),
+        stripe_signature: None,
+        body: payload.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+    };
+    block_on(handle(&h.ctx(), &req))
+}
+
+fn mint_key(h: &Harness, cookie: &str, scope: &str) -> String {
+    let minted = mint_call(h, cookie, json!({"scopes": [scope], "ttl_secs": 3600}));
+    assert_eq!(minted.status, 201, "{}", minted.body);
+    mint_secret(&body(&minted))
+}
+
+#[test]
+fn a_service_key_files_and_reads_requests_as_its_own_account() {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    let owner = seed_admin(&h, "owner", "owner@example.test");
+    seed_user(&h, "bot", "bot@example.test");
+    seed_user(&h, "plain", "plain@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let bot_cookie = magic_login(&h, "bot@example.test");
+    let plain_cookie = magic_login(&h, "plain@example.test");
+    let key = mint_key(&h, &bot_cookie, "requests:write");
+    let plain_key = mint_key(&h, &plain_cookie, "requests:write");
+    let read_key = mint_key(&h, &bot_cookie, "library:read");
+    let ask = json!({"kind": "recording", "mbid": SONG_A});
+
+    assert_eq!(ask_bound(&h, &owner, Some(&binding_of(&h, &owner)), "recording", SONG_A).status, 201);
+    let joined = key_call(&h, &key, "POST", "/v1/track-requests", Some(ask.clone()));
+    assert_eq!((joined.status, body(&joined)["outcome"].clone()), (200, json!("joined")), "{}", joined.body);
+    let again = key_call(&h, &key, "POST", "/v1/track-requests", Some(ask.clone()));
+    assert_eq!((again.status, body(&again)["outcome"].clone()), (200, json!("already_requested")));
+    assert_eq!(h.store.track_supporters.borrow().iter().filter(|s| s.1 == "bot").count(), 1);
+
+    let listed = body(&key_call(&h, &key, "GET", "/v1/me/track-requests", None));
+    assert_eq!(listed["session_binding"], serde_json::Value::Null);
+    assert_eq!(listed["requests"][0]["mbid"], SONG_A);
+    assert_eq!(listed["requests"][0]["progress"], "queued");
+
+    // The scope, the account kind and the owner gate still apply.
+    assert_eq!(key_call(&h, &read_key, "POST", "/v1/track-requests", Some(ask.clone())).status, 403);
+    assert_eq!(key_call(&h, &plain_key, "POST", "/v1/track-requests", Some(ask)).status, 404);
+    assert_eq!(key_call(&h, &key, "POST", "/v1/track-requests/search", Some(json!({"query": "fixture"}))).status, 404);
+}
+
+#[test]
+fn a_service_key_is_charged_against_its_monthly_allowance() {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    seed_user(&h, "bot", "bot@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let key = mint_key(&h, &magic_login(&h, "bot@example.test"), "requests:write");
+    let ask = |h: &Harness, mbid: &str| key_call(h, &key, "POST", "/v1/track-requests", Some(json!({"kind": "recording", "mbid": mbid})));
+    h.config.service_account_requests = 1;
+    assert_eq!(ask(&h, SONG_A).status, 201);
+    assert_eq!(ask(&h, SONG_A).status, 200, "asking again spends nothing");
+    let refused = ask(&h, SONG_B);
+    assert_eq!((refused.status, body(&refused)["code"].clone()), (402, json!("plan_limit_exceeded")));
+    let quota = body(&key_call(&h, &key, "GET", "/v1/me/track-requests", None))["quota"].clone();
+    assert_eq!((quota["limit"].clone(), quota["used"].clone()), (json!(1), json!(1)));
+    h.config.service_account_requests = crate::track_requests::UNLIMITED;
+    assert_eq!(ask(&h, SONG_B).status, 201);
+}
+
+/// A bot with a `requests:write` key under the owner gate, and the mirror's song A.
+fn live_bot() -> (Harness, String) {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    seed_user(&h, "bot", "bot@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let key = mint_key(&h, &magic_login(&h, "bot@example.test"), "requests:write");
+    (h, key)
+}
+
+fn confirmed() -> crate::request_fulfilment::LiveMatch {
+    use crate::request_fulfilment::{Candidate, Chosen, LiveMatch};
+    LiveMatch::Confirmed(Box::new(Chosen {
+        candidate: Candidate {
+            source_id: "t1".into(),
+            album: Some("Album".into()),
+            duration_ms: Some(200_000),
+            ..Candidate::default()
+        },
+        release_mbid: None,
+        recording_mbid: Some(SONG_A.into()),
+    }))
+}
+
+fn live(h: &Harness, key: &str, mbid: &str) -> Response {
+    key_call(h, key, "POST", "/v1/live-requests", Some(json!({"mbid": mbid})))
+}
+
+#[test]
+fn a_live_request_is_charged_once_and_starts_one_fetch() {
+    use crate::request_fulfilment::LiveStart;
+    let (mut h, key) = live_bot();
+    h.config.service_account_requests = 1;
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    *h.store.live_start.borrow_mut() = Some(LiveStart::Started);
+    let first = live(&h, &key, SONG_A);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let said = body(&first);
+    assert_eq!((said["status"].clone(), said["track"]["id"].clone()), (json!("live"), json!(SONG_A)));
+    let track = said["track"].clone();
+    assert_eq!((track["title"].clone(), track["album"].clone()), (json!("Song A"), json!("Album")));
+    assert_eq!(track["duration_ms"], 200_000);
+    let id = said["request_id"].as_str().unwrap().to_string();
+    assert_eq!(*h.store.live_started.borrow(), vec![id.clone()]);
+    assert_eq!(h.store.track_supporters.borrow().iter().filter(|s| s.1 == "bot").count(), 1);
+
+    let again = body(&live(&h, &key, SONG_A));
+    assert_eq!((again["status"].clone(), again["request_id"].clone()), (json!("live"), json!(id)));
+    assert_eq!(h.store.track_supporters.borrow().len(), 1, "asking again spends nothing");
+    let spent = live(&h, &key, SONG_B);
+    assert_eq!((spent.status, body(&spent)["code"].clone()), (402, json!("plan_limit_exceeded")));
+    assert_eq!(h.store.live_started.borrow().len(), 2);
+}
+
+#[test]
+fn a_track_nothing_confirms_is_not_available_and_costs_nothing() {
+    use crate::request_fulfilment::LiveMatch;
+    let (h, key) = live_bot();
+    *h.store.live_match.borrow_mut() = Some(LiveMatch::NotAvailable);
+    let said = live(&h, &key, SONG_A);
+    assert_eq!((said.status, body(&said)), (200, json!({"status": "not_available"})));
+    assert!(h.store.track_supporters.borrow().is_empty() && h.store.live_started.borrow().is_empty());
+    *h.store.live_match.borrow_mut() = Some(LiveMatch::SourceDown);
+    assert_eq!(live(&h, &key, SONG_A).status, 503);
+    assert!(h.store.track_supporters.borrow().is_empty());
+}
+
+#[test]
+fn a_track_already_in_the_library_plays_normally_and_costs_nothing() {
+    let (h, key) = live_bot();
+    h.store.track_own_audio.borrow_mut().insert(("bot".into(), SONG_A.into()));
+    let said = body(&live(&h, &key, SONG_A));
+    assert_eq!((said["status"].clone(), said["track"]["title"].clone()), (json!("available"), json!("Song A")));
+    assert!(h.store.track_supporters.borrow().is_empty());
+}
+
+#[test]
+fn a_track_the_library_has_but_the_account_lacks_is_admitted_not_fetched_again() {
+    use crate::request_fulfilment::Admission;
+    let (h, key) = live_bot();
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    *h.store.live_admission.borrow_mut() = Some(Admission::Admitted);
+    let said = body(&live(&h, &key, SONG_A));
+    assert_eq!((said["status"].clone(), said["track"]["id"].clone()), (json!("available"), json!(SONG_A)));
+    h.store.live_admitted_unplayable.set(true);
+    assert_eq!(body(&live(&h, &key, SONG_B)), json!({"status": "not_available"}));
+    *h.store.live_admission.borrow_mut() = Some(Admission::Unadmittable);
+    assert_eq!(body(&live(&h, &key, SONG_C)), json!({"status": "not_available"}));
+    assert!(h.store.track_supporters.borrow().is_empty() && h.store.live_started.borrow().is_empty());
+}
+
+#[test]
+fn a_start_the_source_refuses_declines_the_request_it_made() {
+    use crate::request_fulfilment::LiveStart;
+    let (h, key) = live_bot();
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    *h.store.live_start.borrow_mut() = Some(LiveStart::SourceDown);
+    assert_eq!(live(&h, &key, SONG_A).status, 503);
+    *h.store.live_start.borrow_mut() = Some(LiveStart::NotAvailable);
+    assert_eq!(body(&live(&h, &key, SONG_B)), json!({"status": "not_available"}));
+    let ids: Vec<_> = h.store.track_requests.borrow().iter().map(|r| r.id.clone()).collect();
+    assert_eq!(*h.store.live_declined.borrow(), ids);
+}
+
+#[test]
+fn only_a_service_key_may_ask_for_a_live_track() {
+    let (h, _) = live_bot();
+    seed_user(&h, "plain", "plain@example.test");
+    let plain = magic_login(&h, "plain@example.test");
+    let key = mint_key(&h, &plain, "requests:write");
+    let read = mint_key(&h, &magic_login(&h, "bot@example.test"), "library:read");
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    assert_eq!(live(&h, &key, SONG_A).status, 404);
+    assert_eq!(live(&h, &read, SONG_A).status, 403);
+    let cookie = h.call_full("POST", "/v1/live-requests", Some(json!({"mbid": SONG_A}).to_string()), Some(plain), Some(ORIGIN));
+    assert_eq!(cookie.status, 404);
+    assert!(h.store.live_started.borrow().is_empty());
+}

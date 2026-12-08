@@ -217,7 +217,7 @@ fn socket_open_uses_the_vault_dial_budget_and_the_shared_helper() {
 }
 
 #[test]
-fn total_budget_encloses_dial_handshake_and_statement_setup_without_reset() {
+fn total_budget_encloses_dial_and_handshake_without_reset() {
     let source = production();
     let operation = total_future(store(&source));
     for stage in [
@@ -226,7 +226,6 @@ fn total_budget_encloses_dial_handshake_and_statement_setup_without_reset() {
         "DIAL_TIMEOUT_MS",
         ".connect_raw(socket,worker::postgres_tls::PassthroughTls)",
         ".map(|(client,connection)|(PgClient::new(client),connection))",
-        "client.set_statement_timeout(",
         "Ok(client)",
     ] {
         assert!(
@@ -235,44 +234,20 @@ fn total_budget_encloses_dial_handshake_and_statement_setup_without_reset() {
         );
     }
     assert!(operation.find("socket.opened()").unwrap() < operation.find(".connect_raw(").unwrap());
-    let timeout_at = operation.find("client.set_statement_timeout(").unwrap();
-    assert!(operation.find(".connect_raw(").unwrap() < timeout_at);
-    assert!(timeout_at < operation.find("Ok(client)").unwrap());
+    assert!(operation.find(".connect_raw(").unwrap() < operation.find("Ok(client)").unwrap());
 }
 
 #[test]
-fn returned_client_finishes_setting_statement_timeout_to_the_overall_budget() {
+fn connect_sends_no_statement() {
     let source = production();
     let operation = total_future(store(&source));
     assert_eq!(
         operation.matches(".connect_raw(").count(),
         1,
-        "no second connection for SET"
+        "one connection per connect"
     );
-    assert!(
-        operation.contains("let(client,connection)="),
-        "SET must use the handshake's client"
-    );
-    assert_eq!(
-        operation.matches("statement_timeout").count(),
-        1,
-        "one SET per connection"
-    );
-    let sets = calls(operation, "client.set_statement_timeout");
-    assert_eq!(sets.len(), 1);
-    assert_eq!(sets[0].args, ["TOTAL_TIMEOUT_MS"]);
-    let wrapper = include_str!("../src/postgres.rs");
-    let setter = function_body(wrapper, "async fn set_statement_timeout(");
-    assert!(setter.contains(".batch_execute(&format!(\"SET statement_timeout = {ms}\"))"));
-    assert!(
-        sets[0].after.starts_with(".await.map_err(|_|StoreError)?"),
-        "SET must finish or fail before returning the client"
-    );
-    assert!(
-        operation.find("spawn_local(").unwrap()
-            < operation.find("client.set_statement_timeout(").unwrap(),
-        "the connection driver must be running before awaiting SET"
-    );
+    // Hyperdrive RESETs pooled backends, so a session SET bounds nothing.
+    assert!(!operation.contains("statement_timeout"));
 }
 
 #[test]

@@ -44,7 +44,7 @@ class RenamedFromTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
 
     def test_alias_sha_must_equal_entry_sha(self):
-        # A rename that also edits bytes would let the staging gate
+        # A rename that also edits bytes would let the schema gate
         # certify content that was never applied under either name.
         line = f'renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{"c" * 64}" }}]\n'
         code, output = self.run_gate(self.manifest(line))

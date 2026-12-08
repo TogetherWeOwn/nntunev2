@@ -10,6 +10,8 @@ use crate::{
 
 /// At most this many search hits are kept (also the `limit` sent).
 pub const MAX_SEARCH_RESULTS: usize = 50;
+/// A cached listing serves another file only with this long left on its grants.
+const LISTING_REUSE_S: u64 = 120;
 
 impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
@@ -84,11 +86,22 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         file: &FileId,
         now_unix: &dyn Fn() -> u64,
     ) -> Result<SignedLink, MusicSourceError> {
-        let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
-        let list: WireFileList = self.call(request).await?;
-        if list.job != job.as_str() {
-            return Err(MusicSourceError::BadResponse("job id does not match"));
-        }
+        let now = now_unix();
+        let cached = self.listing.borrow().clone();
+        let list = match cached {
+            Some(list) if list.job == job.as_str() && list.expires_at > now + LISTING_REUSE_S => {
+                list
+            }
+            _ => {
+                let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
+                let list: WireFileList = self.call(request).await?;
+                if list.job != job.as_str() {
+                    return Err(MusicSourceError::BadResponse("job id does not match"));
+                }
+                self.listing.replace(Some(list.clone()));
+                list
+            }
+        };
         let Some(found) = list.files.into_iter().find(|f| f.name == file.as_str()) else {
             return Err(MusicSourceError::NotFound);
         };
@@ -131,6 +144,7 @@ mod tests {
             source_id: SourceId::parse("t1").unwrap(),
             client_ref: SourceId::parse("req-42").unwrap(),
             callback_url: callback_url.map(str::to_owned),
+            live: false,
         }
     }
 
@@ -222,6 +236,16 @@ mod tests {
         let sent = &s.sent.borrow()[0];
         let body: serde_json::Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
         assert_eq!(body["callback_url"], callback);
+
+        let s = script(vec![reply(202, JOB)]);
+        let live = FetchRequest {
+            live: true,
+            ..fetch(None)
+        };
+        run(client(&s).start_fetch(&live)).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(s.sent.borrow()[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["priority"], "live");
 
         let s = script(vec![reply(202, JOB)]);
         let config = client(&s).config().clone().with_quality(7);
@@ -324,6 +348,30 @@ mod tests {
             let s = script(vec![reply(200, &listing("j1", 900, bad, "audio/flac"))]);
             assert!(link(&s, "01-03.flac", 0).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_listing_serves_its_jobs_other_files_while_its_grants_last() {
+        let url = "https://music.example.com/x";
+        let s = script(vec![
+            reply(200, &listing("j1", 900, url, "audio/flac")),
+            reply(200, &listing("j1", 1_700, url, "audio/flac")),
+        ]);
+        let source = client(&s);
+        let (job, file) = (
+            JobId::parse("j1").unwrap(),
+            FileId::parse("01-03.flac").unwrap(),
+        );
+        let expiry =
+            |now: u64| run(source.signed_link(&job, &file, &|| now)).map(|l| l.expires_at_unix);
+        assert_eq!([expiry(0), expiry(700)], [Ok(900), Ok(900)]);
+        assert_eq!(s.sent.borrow().len(), 1);
+        assert_eq!(
+            expiry(800),
+            Ok(1_700),
+            "a listing near expiry is fetched again"
+        );
+        assert_eq!(s.sent.borrow().len(), 2);
     }
 
     #[test]

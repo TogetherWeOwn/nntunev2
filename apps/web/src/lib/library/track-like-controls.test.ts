@@ -1,6 +1,6 @@
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
-import TrackRows from '../../routes/library/TrackRows.svelte';
+import TrackRows from '../../routes/library/tracks/TrackRows.svelte';
 import { ApiClient } from '../api/client.js';
 import PlayerQueue from '../player/PlayerQueue.svelte';
 import { createQueue } from '../player/queue.js';

@@ -17,7 +17,7 @@ from pathlib import Path
 from check_feed_access import TOKEN_FILE, read_token
 from live_replay import backfill_links, publish, stage_packet
 from live_source import BASELINE, BASELINE_DIGEST, connect, seed
-from refresh import MirrorSqlError, RefreshError, require_verified_transport
+from refresh import MirrorSqlError, RefreshError, refresh_search_views, require_verified_transport
 from stream_extract import extract
 
 LAG_LIMIT = 6 * 60 * 60
@@ -55,6 +55,8 @@ def cycle(args, report):
                 stage_packet(db, packet, args.work)
                 last, timestamp = publish(db, args.work)
                 report.update(sequence=last, published_at=timestamp.isoformat(), applied=last - sequence)
+    if refresh_search_views(args.work):
+        report["search_views"] = "refreshed"
 
 
 def main(argv=None):

@@ -147,7 +147,7 @@ Pin the staging database with the `PROGRAMMATIC_INGEST_DATABASE_OID` Worker secr
 
 Use the existing [session migration](../migrations/0062_ingest_sessions.sql),
 least-privilege upload writer, separate current authorization reader and
-[protected staging apply procedure](ops.md#staging-migrations) for any
+[migration procedure](ops.md#migrations) for any
 schema additions. Keep catalogue publication and the automatic cleanup runner
 separately gated. Qualify signed lengths and checksums, version readback and
 abort reconciliation, including lifecycle expiry for unrecorded uploads.

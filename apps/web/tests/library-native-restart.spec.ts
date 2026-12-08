@@ -5,7 +5,7 @@ import { expect, test, type ElementHandle, type Page, type TestInfo } from '@pla
  *
  * PROTECTED ACCEPTANCE BANK: this file is the only protected file. The paired
  * builder implements the control on this branch and must not edit this file.
- * Builder-owned implementation surface: `src/routes/library/+page.svelte`
+ * Builder-owned implementation surface: `src/routes/library/tracks/+page.svelte`
  * (plus, if needed, `src/lib/player/*` it already uses). Do not import the
  * demo player's Range-fetch transport or shortcut controller: `/library`
  * plays through the native `audio-player` element only.
@@ -130,7 +130,7 @@ async function openLibrary(
 			return rawLoad.call(this);
 		};
 	});
-	await page.goto(options.url ?? '/library');
+	await page.goto(options.url ?? '/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(payload.current.length);
 	return payload;
 }
@@ -584,7 +584,7 @@ test('LIBRESTART-LR10 restart follows the current element and source after Next;
 });
 
 test('LIBRESTART-LR11 an explicit restart supersedes a pending inbound-share seek for that source', async ({ page }, info) => {
-	await openLibrary(page, { url: '/library?track=lr-coral&t=77' });
+	await openLibrary(page, { url: '/library/tracks?track=lr-coral&t=77' });
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 	await expect(audio(page)).toHaveCount(1);
 	await expect.poll(() => timeOf(page)).toBe(77);
@@ -611,7 +611,7 @@ test('LIBRESTART-LR11 an explicit restart supersedes a pending inbound-share see
 });
 
 test('LIBRESTART-LR12 a share seek for one track never lands on the next source', async ({ page }, info) => {
-	await openLibrary(page, { url: '/library?track=lr-coral&t=77' });
+	await openLibrary(page, { url: '/library/tracks?track=lr-coral&t=77' });
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 	await expect.poll(() => timeOf(page)).toBe(77);
 	await mockMedia(page, { time: 77, duration: 120 });

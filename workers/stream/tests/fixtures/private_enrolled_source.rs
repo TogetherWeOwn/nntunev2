@@ -74,6 +74,7 @@ pub(super) fn cases() -> impl Iterator<Item = Case> {
         (WrongDigest, Option::None, 404, 0..0, Option::None),
         (Denied, Option::None, 404, 0..0, Option::None),
         (LeaseLost, Option::None, 404, 0..0, Option::None),
+        (LeaseLost, Some("bytes=-0"), 404, 0..0, Option::None),
         (Displaced, Option::None, 404, 0..0, Option::None),
         (Expired, Option::None, 401, 0..0, Option::None),
         (ExpiredAtWrite, Option::None, 502, 0..0, Option::None),
@@ -183,6 +184,10 @@ impl Source {
         }
     }
 
+    pub(super) fn fixture_until(&self) -> SystemTime {
+        self.fixture.pins().usable_until
+    }
+
     pub(super) fn time(&self) -> SystemTime {
         self.clock.get()
     }
@@ -273,7 +278,9 @@ impl PrivateSource for Source {
 
     async fn lease_live(&self, _: &Grant) -> bool {
         let checked = self.checked_lease.replace(true);
-        if checked && self.fault == Fault::ExpiredAtWrite {
+        // Expire during the check that gates the first byte: serial mode's
+        // second, pipelined mode's only one.
+        if (checked || self.pipelined.get()) && self.fault == Fault::ExpiredAtWrite {
             self.clock.set(self.fixture.pins().usable_until);
         }
         self.is_current()

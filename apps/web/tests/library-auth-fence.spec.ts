@@ -42,7 +42,7 @@ for (const view of ['Library', 'Liked']) test(`${view} keeps a local favorite ed
 	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: { session_binding: current, items: [] } }));
 	await page.route('**/v1/me/taste/session', (route) => route.fulfill({ json: { session_binding: current, items: [] } }));
 	const liked = view === 'Liked';
-	await page.goto(liked ? '/library/liked' : '/library');
+	await page.goto(liked ? '/library/liked' : '/library/tracks');
 	const edit = liked ? page.getByRole('button', { name: 'Remove Scoped track from Liked' })
 		: page.getByTestId('favorites-section').getByRole('button', { name: 'Unstar Scoped track', exact: true });
 	await expect(edit).toBeVisible();
@@ -91,7 +91,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 		verifies++;
 		return r.fulfill({ status, json: { session_binding: binding } });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	const retry = page.getByRole('button', { name: 'Retry', exact: true });
 	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
 	const time = () => page.getByTestId('audio-player').evaluate((el: HTMLAudioElement) => el.currentTime);
@@ -121,7 +121,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 	expect(await page.evaluate((key) => localStorage.getItem(key), favoritesKey)).toBe('["track"]');
 	failNext = true;
 	const remove = page.getByRole('button', { name: 'Remove Scoped track from Liked' });
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Favorites', exact: true }).click();
+	await page.getByTestId('shell-rail').getByRole('link', { name: /^Liked Songs/ }).click();
 	await expect(retry).toBeVisible();
 	await expect(remove).toHaveCount(0);
 	const before = await time();
@@ -131,6 +131,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 	const undo = page.getByRole('button', { name: 'Undo', exact: true });
 	const retained = await undo.elementHandle();
 	await page.getByRole('link', { name: 'Back to Your Library' }).click();
+	await page.getByRole('link', { name: 'All tracks' }).click();
 	await filter.fill('Scoped');
 	await page.getByTestId('queue-copy-link').click();
 	await expect(page.getByTestId('queue-share-fallback')).toBeVisible();
@@ -173,7 +174,7 @@ for (const view of ['Home', 'Albums', 'Artists']) {
 		const home = view === 'Home';
 		await page.route('**/v1/releases', (r) => r.fulfill({ json: [{ mbid, title: 'Scoped album', release_type: 'Album' }] }));
 		await page.route('**/v1/artists', (r) => r.fulfill({ json: [{ mbid, name: 'Scoped artist' }] }));
-		await page.goto(home ? '/home' : '/library');
+		await page.goto(home ? '/home' : '/library/tracks');
 		if (!home) await page.getByRole('button', { name: view, exact: true }).click();
 		const row = page.getByText(home ? 'Scoped track' : view === 'Albums' ? 'Scoped album' : 'Scoped artist', { exact: true });
 		const gatedRegion = page.getByRole('region', { name: home ? 'Recent searches' : 'Library collections' });

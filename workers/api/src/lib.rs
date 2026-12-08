@@ -37,9 +37,12 @@ pub mod billing_sweep;
 pub mod billing_transaction_sql;
 pub mod catalogue;
 mod catalogue_compact;
+pub mod catalogue_detail;
 #[cfg(all(target_arch = "wasm32", feature = "catalogue-playback-wasm-test"))]
 #[path = "../tests/fixtures/catalogue_playback_wasm.rs"]
 mod catalogue_playback_wasm;
+pub mod catalogue_search;
+pub mod catalogue_suggest;
 pub mod credential_session_store;
 mod field_envelope;
 pub mod handlers;
@@ -70,6 +73,7 @@ pub mod ledger;
 pub mod legacy_playlist_fixtures;
 pub mod library;
 pub mod listen_history;
+pub mod live_play_relay;
 #[doc(hidden)]
 pub mod lyrics;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
@@ -88,6 +92,7 @@ pub mod popular_feed_queue;
 pub mod popular_feed_run;
 pub mod postgres;
 pub mod preference_rows;
+pub mod private_catalogue_playable;
 pub mod private_catalogue_read;
 pub mod private_library;
 pub mod private_listening;
@@ -117,6 +122,7 @@ pub mod request_fulfilment;
 pub mod rotation;
 pub mod session;
 pub mod session_retry_store;
+mod slow_steps;
 pub mod storage_digest_read;
 pub mod stripe;
 pub mod subsonic_auth;
@@ -332,6 +338,10 @@ pub async fn billing_schedule(
 ) {
     #[cfg(feature = "encrypted-upload-caller")]
     if event.cron() == request_fulfilment::runtime::CRON {
+        // Before the tick, which then starts any follow-up the check queued.
+        if request_fulfilment::ready_check::on_the_hour(event.schedule()) {
+            request_fulfilment::ready_check::run(&env).await;
+        }
         if let Err(code) = request_fulfilment::runtime::run(&env).await {
             worker::console_error!("request fulfilment cron: {}", code);
         }

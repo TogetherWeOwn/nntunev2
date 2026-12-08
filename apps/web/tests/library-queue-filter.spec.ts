@@ -153,7 +153,7 @@ async function replace(page: Page, next = value()) {
 async function seed(page: Page, baseURL: string, payload = { current: ITEMS as unknown, status: 200 }, calls: string[] = []) {
 	await instrument(page);
 	await localOnly(page, baseURL, payload, calls);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(7);
 	for (const item of ITEMS) {
 		await page.locator(`[data-testid="library-item"][data-id="${item.id}"] button.nt-library-row`).dispatchEvent('click');

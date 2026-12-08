@@ -299,7 +299,7 @@ pub async fn programmatic_completion_worker_test(
                     track.clone(),
                     prepared,
                     verified,
-                    storage.retain_until,
+                    (storage.retain_until, None),
                 )
                 .await
             },
@@ -360,10 +360,11 @@ pub async fn programmatic_completion_worker_test(
             assert_eq!(first, Err(CompletionError::Authentication))
         }
         "reserved" => assert_eq!(first, Err(CompletionError::Upload(UploadError::Refused))),
-        "busy" | "late-revoke" | "provider-integrity" => assert_eq!(
+        "busy" | "provider-integrity" => assert_eq!(
             first,
             Err(CompletionError::Upload(UploadError::Unconfirmed))
         ),
+        "late-revoke" => assert_eq!(first, Err(CompletionError::Publish(UploadError::Refused))),
         _ => panic!("unknown completion fixture"),
     }
     let identity = uuid_text(session);

@@ -60,7 +60,13 @@ the core and require exactly one row before any response.
 | `POST /v1/session/reauthenticate/start` / `finish` | current-session-bound passkey proof and atomic single-session replacement |
 | `POST /v1/plays` | issue an entitlement-bound play grant (cookie session + exact Origin only; `plays:write` scope admission alone does not authenticate the handler or deliver native play-event writes). Body `{track_id, session_id, play_id?, takeover?}`: `session_id` is required, a client-chosen lease-holder name of 1–128 bytes, compared for equality only. The response carries `stream_url`, the absolute `GET /play/{track_id}` URL on this environment's stream Worker, or `null` until `STREAM_PUBLIC_ORIGIN` names the reviewed stream origin of the API's own environment (`https://stream.nntune.com` for `https://nntune.com`, `https://stream-staging.nntune.com` for `https://staging.nntune.com`). Send the grant there as `Authorization: Bearer` |
 | `GET /v1/tracks` | the caller's member track occurrences in `mb_track` key order (session or `library:read` bearer). With no query, the bare first-page array. With `?limit=1..100` and/or `?cursor=`, the envelope `{"items": [...], "next_cursor": ...}`, where `next_cursor` is a string or null; repeat with `cursor=next_cursor` until it is null. Keyset cursors never repeat a row or skip one that existed for the whole sweep. Unknown, repeated or malformed parameters answer 422 |
-| `GET /v1/tracks/{recording_mbid}` | the caller's first member occurrence of one recording, in the `/v1/tracks` item shape (session or `library:read` bearer). Malformed, unknown and non-member ids are the same 404 |
+| `GET /v1/tracks/{recording_mbid}` | one recording in the `/v1/tracks` item shape (session or `library:read` bearer). A recording browser play can open reads `available: true` with its `track_id`; a recording in the caller's ledger that browser play cannot open reads the caller's first member occurrence with `available: false`; any other mirror recording reads its first mirror occurrence with `available: false` (with browser playback off, the caller's first member occurrence reads `available: true` and no `track_id`; a service key reads its private publication). Malformed ids and ids the mirror lacks are the same 404 |
+| `GET /v1/releases/{mbid}` | any mirror release and its tracks in album order (session or `library:read` bearer); the release carries its nullable `release_group_mbid`, the `/v1/release-groups/{mbid}` id of its album, each track in the `/v1/tracks` item shape with `available` and, where browser play would open it, `track_id` set for the caller (a service key reads its private publication; with browser playback off, any other caller reads the library ledger). Malformed ids and releases the mirror lacks are the same 404 |
+| `GET /v1/search?q=&type=&limit=` | popularity-ranked search of the MusicBrainz mirror's `mb_search_*` views (migration 0077), not only the caller's library (session or `library:read` bearer). Artists with fewer than 3 releases, albums with fewer than 2 and tracks on albums with fewer than 5 are not searchable. A single word matches titles by prefix; several words also match inside "title artist", in either order. `q` is 2 to 100 characters; `type` is `artist`, `album` or `track` and may repeat (none means all); `limit` is 1 to 25 per type, default 10, with no offset. Answers `{"query", "artists", "albums", "tracks"}`; each track carries `available`, true when the caller can play it now, and, where browser play would open it, the `track_id` that play opens (a service key reads its private publication; with browser playback off, any other caller reads the library ledger). Albums are release groups; their `art_url` is the `GET /v1/release-groups/{mbid}/art` image below. Unknown, repeated or malformed parameters answer 422 |
+| `GET /v1/search/suggest?q=` | typeahead for the search box, same callers as `/v1/search`. `q` is 2 to 50 characters and the only parameter. Answers `{"query", "items"}` with at most 8 `{kind, mbid, title, subtitle, art_url?, album_mbid?, available?}`: artists, then albums (from 4 characters), then tracks (from 5; playable first, `available` set); several words that no title starts with also find albums by "title artist". The catalogue part is cached per colo for 1 hour |
+| `GET /v1/artists/{mbid}` | an artist from the whole MusicBrainz mirror (session or `library:read` bearer): `{"artist", "albums", "top_tracks"}`. `albums` are at most 100 typed release groups, newest first. MusicBrainz has no popularity data, so `top_tracks` (10, each with `available` and `track_id`) are the tracks the caller can play first, then those of the artist's earliest Album-type releases, chosen from the artist's first 100 releases. Malformed and unknown ids are the same 404 |
+| `GET /v1/release-groups/{mbid}` | an album from the whole mirror (session or `library:read` bearer): `{"album", "tracks"}`. A release id also opens its album, and `album.mbid` is then the release group's. Up to 16 releases are read, one per release title and year before any second pressing. `album.release_mbid` is the one with the most playable tracks, then the fewest unplayable, then the earliest; with nothing playable it is the earliest (the mirror has no release status); `tracks` are that release in album order, each with `available` and `track_id`, followed by the playable songs only the other releases hold, flagged `other_edition`. Songs match by recording or title, and a row the shown release cannot play takes the playable recording. Malformed and unknown ids are the same 404 |
+| `GET /v1/release-groups/{mbid}/art` | cover art for any release group, not only members' (session or `library:read` bearer) |
 | `POST /v1/plays/heartbeat` | renew the current playback lease (cookie session + exact Origin; not a bearer-scoped operation) |
 | `POST /v1/credentials` | mint a native REST credential (session-only, fresh-session step-up; secret rendered once in the 201 body, never stored or listed; rejects zero TTL and scope lists longer than the defined vocabulary with 422 `validation_failed`) |
 | `GET /v1/credentials` | list the caller's native REST credentials (session-only, ordinary session; ids and metadata only, no secrets) |
@@ -144,8 +150,7 @@ Known limits of this slice: attestation `x5c` chains reject (no CA
 trust store yet); magic-link delivery needs the operator's
 `EMAIL_WEBHOOK_URL` (without it links are issued but not delivered, and
 passkey signup cannot complete its inbox-proof step);
-Staging deploy rides the `staging-api` lane in
-`.github/workflows/deploy.yml` (generated per-env wrangler config from
+Production deploys from `.github/workflows/deploy-production.yml` (generated per-env wrangler config from
 public repo variables, worker-build plumbing, `--var BUILD_SHA` wiring);
 Worker secrets and the staging variable values are Operator-wired, and the
 lane skips until they are.
@@ -167,13 +172,10 @@ before any mirror connection, whether or not the binding is configured.
   arrays, legacy playback IDs and distinct `occurrence_key` values are preserved;
   mirror title/artist/duration/position fields remain null. Existing own-origin
   art-path derivation is unchanged; this does not add an art cache.
-- Nonempty member `/v1/tracks`, `/v1/releases`, `/v1/artists` and member release
+- Nonempty member `/v1/tracks`, `/v1/releases`, `/v1/artists` and release
   detail return the existing opaque 503 `service_unavailable` envelope without
   connecting when the mirror is absent. Internally this logs
   `api.db.mirror_unconfigured`, never configuration values.
-- Release detail and its track read probe app membership before requiring the
-  mirror. Malformed/nonmember IDs remain 404 (or an empty store track result),
-  not a mirror-availability oracle.
 - A configured mirror that fails to connect or execute a statement is still a
   store error, not no-enrichment mode. Existing `api.db.connect_failed.mirror_*`
   and statement-failure diagnostics remain opaque. Library store errors remain
@@ -181,8 +183,7 @@ before any mirror connection, whether or not the binding is configured.
 
 Regression coverage is in `tests/catalogue_store_postgres.rs` (real production
 store reads with disposable app rows and injected mirror acquisition), the
-handler tests in `src/handlers.rs`, and the offline deployment workflow tests in
-`e2e/tests/api-deploy-outcome.spec.ts`. CI runs these on GitHub Actions; no local
+handler tests in `src/handlers.rs`. CI runs these on GitHub Actions; no local
 full-suite transcript substitutes for exact-head Actions evidence.
 
 This follows [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md):

@@ -11,7 +11,7 @@
 import {
 	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
 } from '../auth-fence.js';
-import { paywallFromResponse, type PaywallModel } from '../billing/planLimit.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
 import { ApiError, parseErrorBody } from './errors.js';
@@ -382,8 +382,10 @@ export type TrackRequestState = {
 	request_status: TrackRequestStatus | null;
 	/** The caller backs an open request. */
 	supporting: boolean;
-	/** Someone's open request exists, so asking joins it. */
+	/** Someone's request for it is open. */
 	open_request: boolean;
+	/** How many members asked for it; absent when the API does not say. */
+	requesters?: number;
 };
 export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };
 export type TrackRequestTrack = TrackRequestState & {
@@ -469,12 +471,14 @@ function toTrackRequestQuota(value: unknown): TrackRequestQuota | null {
  * first), so `supporting` holds exactly when that request is open.
  */
 function toTrackRequestState(value: Record<string, unknown>): TrackRequestState | null {
-	const { available, request_id = null, request_status = null, supporting = false, open_request = false } = value;
+	const { available, request_id = null, request_status = null, supporting = false, open_request = false, requesters } = value;
 	if (typeof available !== 'boolean' || (request_id !== null && !isTrackRequestId(request_id)) ||
 		(request_status !== null && !isStatus(request_status)) || (request_id === null) !== (request_status === null) ||
 		typeof supporting !== 'boolean' || typeof open_request !== 'boolean' ||
-		supporting !== (request_status === 'open') || (supporting && !open_request)) return null;
-	return { available, request_id, request_status, supporting, open_request };
+		supporting !== (request_status === 'open') || (supporting && !open_request) ||
+		(requesters !== undefined && !isCount(requesters))) return null;
+	return requesters === undefined ? { available, request_id, request_status, supporting, open_request }
+		: { available, request_id, request_status, supporting, open_request, requesters };
 }
 
 function toReleaseHit(value: unknown): TrackRequestReleaseHit | null {
@@ -549,8 +553,8 @@ export class ApiClient {
 		this.token = token;
 	}
 
-	async get<T>(path: string, headers?: Record<string, string>): Promise<T> {
-		return this.request<T>(path, { method: 'GET', headers });
+	async get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
+		return this.request<T>(path, { method: 'GET', headers, signal });
 	}
 
 	async post<T>(path: string, body: unknown): Promise<T> {
@@ -574,7 +578,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -1124,6 +1128,9 @@ export class ApiClient {
 					const { code, message } = parseErrorBody(null, response.status);
 					throw new ApiError(response.status, code, message, null, false);
 				}
+				// The limit parser loads only for a limit response, in parallel with the body read.
+				const limits = response.status === 402 || response.status === 429
+					? import('../billing/planLimit.js').catch(() => null) : null;
 				// Read once (capped at 1 MiB) so the paywall and typed error
 				// share the structured contract.
 				let body: unknown = null;
@@ -1150,7 +1157,8 @@ export class ApiClient {
 				const parsed = parseErrorBody(body, response.status);
 				// The member track-request throttle is the same on every plan: the page says to wait, no upgrade prompt.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
-				const paywall = throttled ? null : paywallFromResponse({ status: response.status, headers: response.headers, body });
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				if (limits) assertCurrent();
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 			}
 			try {

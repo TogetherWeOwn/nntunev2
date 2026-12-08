@@ -16,8 +16,11 @@ pub(crate) mod fixtures;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+mod live;
 #[cfg(test)]
 mod live_stub_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
 mod matching;
@@ -47,6 +50,8 @@ mod pull_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod ready_check;
 mod regrant;
 mod review;
 #[cfg(test)]
@@ -57,6 +62,11 @@ pub(crate) mod runtime;
 pub(crate) mod runtime_ingest;
 mod scheduled;
 mod seams;
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
+mod service_admission;
 mod transitions;
 mod worker;
 mod worker_download;
@@ -65,18 +75,24 @@ mod worker_edge_tests;
 #[cfg(test)]
 mod worker_tests;
 
-pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
+pub use seams::{
+    AlbumMatch, HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints,
+};
 
 pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub use deps::MemoryDeps;
 
+pub use deps::MatchDeps;
 pub use handoff::{ticket_for, Download, IngestSink, Regrant, SinkFile, SourceHandoff};
+pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRIORITY};
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
 pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress};
-pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
+pub use pull::{
+    download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
+};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
@@ -240,8 +256,12 @@ pub enum State {
         chosen: Chosen,
         files: Vec<FileProgress>,
     },
+    /// Keeps the source job id so a live play can still be relayed until
+    /// the track is admitted.
     Ingesting {
         files: Vec<FileProgress>,
+        #[serde(default)]
+        source_job_id: Option<String>,
     },
     Playable,
     Failed {
@@ -271,7 +291,8 @@ impl State {
         )
     }
 
-    /// Whether this job occupies one of the simultaneous source slots.
+    /// Whether this job occupies one of the simultaneous source slots: only
+    /// while the source may still be working, not while its files are pulled.
     pub fn holds_source_slot(&self) -> bool {
         matches!(
             self,
@@ -281,7 +302,7 @@ impl State {
             } | Self::Fetching {
                 source_job_id: Some(_),
                 ..
-            } | Self::Pulling { .. }
+            }
         )
     }
 
@@ -293,6 +314,10 @@ impl State {
             }
             | Self::Pulling {
                 source_job_id: id, ..
+            }
+            | Self::Ingesting {
+                source_job_id: Some(id),
+                ..
             } => Some(id),
             _ => None,
         }
@@ -319,7 +344,8 @@ pub struct FulfilmentJob {
     pub last_error: Option<String>,
 }
 
-/// Who asked for a job. Auto-popular jobs have no `track_requests` row.
+/// Who asked for a job. Auto-popular jobs, and [`follow_up`]s, which share the
+/// origin, have no `track_requests` row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Origin {
@@ -359,6 +385,37 @@ pub fn auto_popular_request_id(target: &Target) -> String {
     format!("auto-popular.{kind}.{}", target.mbid.to_ascii_lowercase())
 }
 
+const FOLLOW_UP: &str = "follow-up.";
+
+/// The job that fetches one recording a ready request is still missing. It
+/// has the auto origin (no `track_requests` row, so no charge) and priority.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
+    let mbid = recording_mbid.to_ascii_lowercase();
+    FulfilmentJob {
+        request_id: format!("{FOLLOW_UP}recording.{mbid}"),
+        target: Target {
+            kind: TargetKind::Recording,
+            mbid,
+        },
+        origin: Origin::AutoPopular,
+        priority: Origin::AutoPopular.priority(),
+        state: State::Queued,
+        attempts: 0,
+        due_at: now,
+        created_at: now,
+        updated_at: now,
+        version: 0,
+        last_error: None,
+    }
+}
+
+/// A member who asks for the recording joins the job and makes it theirs, so it
+/// stops being a follow-up.
+fn is_follow_up(job: &FulfilmentJob) -> bool {
+    job.origin == Origin::AutoPopular && job.request_id.starts_with(FOLLOW_UP)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreError;
 
@@ -386,8 +443,10 @@ pub trait FulfilmentStore {
     /// inserts a fresh human job.
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
-    /// Workable jobs with `due_at <= now`: slot holders and ingests first (so
-    /// jobs waiting for a slot cannot starve its holder), then by `priority`
+    /// The job serving this request, which may be another request's job it joined.
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
+    /// Workable jobs with `due_at <= now`: slot holders, pulls and ingests first
+    /// (so jobs waiting for a slot cannot starve them), then by `priority`
     /// descending, then `due_at`, then `created_at`.
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
     /// Any job on this target, in any state and of any origin.
@@ -402,6 +461,11 @@ pub trait FulfilmentStore {
     /// Ticks never overlap (the cron holds one tick lock), which makes the
     /// count and the reserving save in the same tick atomic.
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
+    /// Jobs whose finished source files are still being pulled, less those
+    /// only waiting out another upload's digest lease.
+    async fn jobs_pulling(&self) -> Result<u32, StoreError>;
+    /// Jobs above `priority` that the tick runs and that still need a source slot.
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError>;
     async fn find_by_source_job(
         &self,
         source_job_id: &str,

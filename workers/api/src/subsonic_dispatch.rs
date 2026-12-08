@@ -96,13 +96,15 @@ pub(crate) fn private_catalogue(
         };
         let artist_id = entry.artist_mbid.unwrap_or_else(|| ARTIST_ID.into());
         let artist = entry.artist.unwrap_or_else(|| ARTIST.into());
+        let album_artist_id = entry.album_artist_mbid.unwrap_or_else(|| artist_id.clone());
+        let album_artist = entry.album_artist.unwrap_or_else(|| artist.clone());
         let album = entry.release.unwrap_or_else(|| ALBUM.into());
         artists
-            .entry(artist_id.clone())
+            .entry(album_artist_id.clone())
             .or_insert_with(|| ArtistDbRow {
-                mbid: artist_id.clone(),
-                name: artist.clone(),
-                sort_name: artist.clone(),
+                mbid: album_artist_id.clone(),
+                name: album_artist.clone(),
+                sort_name: album_artist.clone(),
                 artist_type: None,
                 country: None,
             });
@@ -113,8 +115,8 @@ pub(crate) fn private_catalogue(
                 title: album.clone(),
                 release_type: None,
                 year: None,
-                artist_mbid: Some(artist_id.clone()),
-                artist_name: Some(artist.clone()),
+                artist_mbid: Some(album_artist_id.clone()),
+                artist_name: Some(album_artist),
             });
         tracks.push(TrackDbRow {
             release_mbid: release,
@@ -124,12 +126,26 @@ pub(crate) fn private_catalogue(
             medium_no: entry.medium_no,
             track_no: entry.track_no,
             release_title: album,
-            artist_mbid: Some(artist_id),
+            artist_mbid: Some(album_artist_id),
             artist_name: Some(artist),
         });
     }
     let artists = artists.into_values().collect();
     (artists, releases.into_values().collect(), tracks)
+}
+
+/// Point each song's artist link at its album's artist. A compilation's song names its performer,
+/// who owns no album here, and the artist index holds only album artists.
+pub(crate) fn link_album_artists(releases: &[ReleaseDbRow], tracks: &mut [TrackDbRow]) {
+    let artists: HashMap<&str, &String> = releases
+        .iter()
+        .filter_map(|release| Some((release.mbid.as_str(), release.artist_mbid.as_ref()?)))
+        .collect();
+    for track in tracks {
+        if let Some(id) = artists.get(track.release_mbid.as_str()) {
+            track.artist_mbid = Some((*id).clone());
+        }
+    }
 }
 
 /// Per-request catalogue snapshot: the authenticated identity, their own

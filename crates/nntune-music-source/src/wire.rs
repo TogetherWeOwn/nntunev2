@@ -60,6 +60,8 @@ pub struct WireJobStart {
     pub quality: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<&'static str>,
 }
 
 /// Source text that may echo anything; `Debug` never prints it.
@@ -170,6 +172,8 @@ pub struct FetchRequest {
     pub source_id: SourceId,
     pub client_ref: SourceId,
     pub callback_url: Option<String>,
+    /// Asks the source to start this track now, ahead of its background queue.
+    pub live: bool,
 }
 
 impl FetchRequest {
@@ -179,6 +183,7 @@ impl FetchRequest {
             id: self.source_id.to_string(),
             quality,
             callback_url: self.callback_url.clone(),
+            priority: self.live.then_some("live"),
         }
     }
 }

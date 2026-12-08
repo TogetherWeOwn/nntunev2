@@ -1,0 +1,110 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test as base, type Page } from '@playwright/test';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { mkdir } from 'node:fs/promises';
+import { albums, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
+import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
+
+const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
+const shotDir = process.env['SHOT_DIR'];
+const test = base.extend<object, { origin: string }>({
+	origin: [async ({}, use) => {
+		await withIsolatedViteFixture({
+			configFile: false,
+			mode: 'browser-fixtures',
+			root: `${webRoot}tests/fixtures/album/`,
+			publicDir: `${webRoot}static`,
+			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`,
+				'$app/navigation': `${webRoot}tests/fixtures/playlist/navigation.ts`, '$app/state': `${webRoot}tests/fixtures/artist-page/state.ts` } },
+			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
+			server: { host: '127.0.0.1', port: 0, fs: { allow: [webRoot] } }
+		}, use);
+	}, { scope: 'worker' }]
+});
+
+const [{ image: _image, ...head }] = albums;
+const names = ['Northern Drift', 'Glass Harbor', 'Velvet Static', 'Night Train', 'Static Bloom', 'Low Tide', 'Fern Hours', 'Blue Meridian', 'Paper Lanterns', 'Last Light'];
+const trackId = (n: number) => `50000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const rows = (available: (n: number) => boolean, discs = 1) => names.map((title, n) => ({
+	mbid: trackId(n + 1), title, medium_no: discs > 1 && n >= names.length / 2 ? 2 : 1, track_no: discs > 1 && n >= names.length / 2 ? n - names.length / 2 + 1 : n + 1,
+	duration_ms: (170 + n * 23) * 1000, artist: head.artist, artist_mbid: head.artist_mbid, release_mbid: head.release_mbid, available: available(n)
+}));
+const variants = {
+	all: { album: head, tracks: rows(() => true) },
+	partly: { album: { ...head, title: 'Night Train to Bergen' }, tracks: rows((n) => n % 3 !== 2, 2) },
+	none: { album: { ...head, title: 'Static Bloom', type: 'Single' }, tracks: rows(() => false) }
+};
+
+async function open(page: Page, origin: string, variant: keyof typeof variants | number, playing?: string) {
+	await installCatalogueMocks(page);
+	if (typeof variant === 'string') await page.route(`**/v1/release-groups/${head.mbid}`, (route) => route.fulfill({ json: variants[variant] }));
+	else await page.route(`**/v1/release-groups/${head.mbid}`, (route) => route.fulfill({ status: variant, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'x', message: 'x', retryable: false } }));
+	await page.goto(`${origin}?mbid=${head.mbid}${playing ? `&playing=${playing}` : ''}`);
+}
+
+test('an album with some tracks missing plays what is there and requests the rest', async ({ page, origin }) => {
+	await open(page, origin, 'partly', trackId(2));
+	await expect(page.getByRole('heading', { level: 1, name: 'Night Train to Bergen' })).toBeVisible();
+	await expect(page.getByRole('link', { name: head.artist })).toHaveAttribute('href', `/artist/${head.artist_mbid}`);
+	await expect(page.getByText('Disc 2')).toBeVisible();
+	const list = page.getByRole('list', { name: 'Night Train to Bergen tracks' });
+	await expect(list.getByRole('button', { name: '1. Play Northern Drift' })).toBeVisible();
+	await expect(list.getByRole('button', { name: '2. Play Fern Hours' })).toBeVisible();
+	await expect(list.getByRole('listitem').filter({ hasText: 'Velvet Static' }).getByRole('button', { name: 'Request Velvet Static' })).toBeVisible();
+	await expect(list.getByRole('listitem').filter({ hasText: 'Glass Harbor' })).toHaveAttribute('aria-current', 'true');
+	await expect(page.getByRole('button', { name: 'Play Night Train to Bergen' })).toBeEnabled();
+	const save = page.getByRole('button', { name: 'Save to library' });
+	await save.click();
+	await expect(save).toHaveAttribute('aria-pressed', 'true');
+	await save.click();
+	await expect(save).toHaveAttribute('aria-pressed', 'false');
+	const { violations } = await new AxeBuilder({ page }).analyze();
+	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+});
+
+test('an album with nothing available offers a single Request album pill', async ({ page, origin }) => {
+	await open(page, origin, 'none');
+	await expect(page.getByRole('button', { name: /^Play / })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Shuffle' })).toBeDisabled();
+	await page.getByRole('button', { name: 'Request Static Bloom', exact: true }).first().click();
+	await expect(page.getByRole('status').filter({ hasText: 'Requested' })).toBeVisible();
+});
+
+test('sign-in, missing and failed loads say so in our own words', async ({ page, origin }) => {
+	await open(page, origin, 401);
+	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+	await open(page, origin, 404);
+	await expect(page.getByRole('heading', { name: 'We couldn’t find that album' })).toBeVisible();
+	await open(page, origin, 503);
+	await expect(page.getByRole('alert')).toContainText('This album didn’t load');
+	await expect(page.getByText('0123456789abcdef')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+});
+
+for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+	test(`screenshot ${name}`, async ({ browser, origin }) => {
+		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
+		await mkdir(shotDir!, { recursive: true });
+		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: 'dark' });
+		const page = await context.newPage();
+		const settle = () => page.evaluate(async () => {
+			await document.fonts.ready;
+			await Promise.all([...document.images].map((img) => img.decode().catch(() => undefined)));
+		});
+		for (const variant of ['all', 'partly', 'none'] as const) {
+			await open(page, origin, variant, variant === 'all' ? trackId(3) : undefined);
+			await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+			await settle();
+			await page.screenshot({ path: `${shotDir}/album-${variant}-${name}.png`, fullPage: true });
+		}
+		await installCatalogueMocks(page);
+		await page.route(`**/v1/release-groups/${head.mbid}`, () => undefined);
+		await page.goto(`${origin}?mbid=${head.mbid}`);
+		await expect(page.getByRole('status')).toBeAttached();
+		await page.screenshot({ path: `${shotDir}/album-loading-${name}.png` });
+		await open(page, origin, 404);
+		await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+		await page.screenshot({ path: `${shotDir}/album-missing-${name}.png` });
+		await context.close();
+	});
+}

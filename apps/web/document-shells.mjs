@@ -3,17 +3,17 @@ import { getRequest, setResponse } from '@sveltejs/kit/node';
 import { loadEnv } from 'vite';
 import { parseBuildSha } from './src/lib/build.js';
 import { serveDocumentShell } from './src/lib/observability/document-shell.js';
-import { isPublicPath } from './src/lib/shell/public-routes.js';
+import { isGuestRoute } from './src/lib/shell/public-routes.js';
 
-// Only public pages can bypass the SvelteKit session hook. The crawler stays
+// Only guest routes can bypass the SvelteKit session hook. The crawler stays
 // off so a link to a member page cannot put it in the static assets.
 /** @type {`/${string}`[]} */
 export const documentPaths = [
-	'/', '/auth/magic', '/demo/player', '/login', '/pricing', '/signup'
+	'/', '/auth/magic', '/login', '/signup'
 ];
 
 for (const path of documentPaths) {
-	if (!isPublicPath(path)) throw new Error(`Cannot prerender a member document: ${path}`);
+	if (!isGuestRoute(path)) throw new Error(`Cannot prerender a member document: ${path}`);
 }
 
 // Staging archives this directory with the adapter server. The ASSETS directory is public.

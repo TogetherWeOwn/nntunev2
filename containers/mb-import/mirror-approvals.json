@@ -31,6 +31,54 @@
       "verdict": "approve",
       "model": "claude-opus-5-5",
       "reference": "https://github.com/TogetherWeOwn/nntunev2/pull/2672#issuecomment-7399798615"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "bc68697bbaba2ff411ad604c04bd1ea986b7b093c463595e10d82c0647323020",
+      "ref": "255eca2d75261a32fbac7446db35a760d5316178",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0077 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "d13879fc896b04689d238cd1bcc39086f8773a254fec44f093e6c8811a4d8754",
+      "ref": "9fe520de6b0d15449c9cf1237ffcdb38020003c0",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0078 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "0f51a2c519f6016d414282ccb1eb96a4695cf4bf4b5d145991915e0f9fbcf5c3",
+      "ref": "85b163514623e34cc34f2a374b939766894e5cff",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0079 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "8731c8205e19d3e161e21b9a7e4aa5e9e8c04951d174845c833618c538720e68",
+      "ref": "6848b88497ce21aa9b9c720817f914d4178e9560",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0080 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "68f6e21bd82b8ea9bbdd65575dfc105663f984759d1b2408172f88afae290322",
+      "ref": "e0ab8c07c24decc9638c9e93ebb5a2d9d0d379d1",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0081 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "735de1505b9c014e392a55f5d515d476c754f5738615159d4edbbbdf2117a1bc",
+      "ref": "a84b9e30488ef9dcf3ec96ea468aeec87f1185df",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0083 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
     }
   ]
 }

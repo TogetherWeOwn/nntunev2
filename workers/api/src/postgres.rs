@@ -347,6 +347,7 @@ impl PgClient {
         self.0.is_closed()
     }
 
+    #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
     pub(crate) async fn set_statement_timeout(&self, ms: u64) -> Result<(), Error> {
         self.0
             .batch_execute(&format!("SET statement_timeout = {ms}"))

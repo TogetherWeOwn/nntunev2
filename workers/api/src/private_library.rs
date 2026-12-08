@@ -186,7 +186,7 @@ pub(crate) async fn service_key_access(
 }
 
 pub struct ServiceTrackQuery<'a> {
-    pub recording: Option<&'a str>,
+    pub recordings: Option<&'a [&'a str]>,
     pub cursor: Option<&'a TrackCursor>,
     pub limit: Option<usize>,
 }
@@ -230,7 +230,7 @@ pub(crate) async fn service_tracks(
                 (&None::<&str>, Type::TEXT),
                 (&credential, Type::TEXT),
                 (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
-                (&query.recording, Type::TEXT),
+                (&query.recordings, Type::TEXT_ARRAY),
                 (&query.cursor.map(|c| c.release_mbid.as_str()), Type::TEXT),
                 (&query.cursor.map(|c| c.medium_no), Type::INT2),
                 (&query.cursor.map(|c| c.track_no), Type::INT2),
@@ -297,6 +297,38 @@ pub(crate) async fn art_releases(
     .iter()
     .map(|row| row.try_get(0).map_err(|_| StoreError))
     .collect()
+}
+
+/// An admitted publication of recording `mbid`, for API callers that name tracks by
+/// recording. `page` keeps its exact track-id match because playback access checks share it.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn recording_entry(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    mbid: &str,
+) -> Result<Option<LibraryEntry>, StoreError> {
+    let tracks = db
+        .query_typed(
+            "SELECT t.id::text FROM public.tracks t \
+             JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
+             WHERE t.mbid = $1::text::uuid ORDER BY EXISTS (SELECT 1 \
+               FROM public.private_library_admissions a \
+               WHERE a.track_id = t.id AND a.recipient_id = $2) DESC, t.id LIMIT 8",
+            &[(&mbid, Type::TEXT), (&user, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    for track in tracks {
+        let id: String = track.try_get(0).map_err(|_| StoreError)?;
+        let Some(rows) = page(db, user, policy, None, Some(&id)).await? else {
+            break;
+        };
+        if let Some(entry) = rows.into_iter().next() {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) async fn page(
@@ -393,6 +425,8 @@ pub(crate) async fn page(
                 medium_no: position(6usize)?,
                 artist: None,
                 artist_mbid: None,
+                album_artist: None,
+                album_artist_mbid: None,
                 release: None,
                 art_url: None,
             })

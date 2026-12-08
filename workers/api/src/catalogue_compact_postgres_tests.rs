@@ -50,9 +50,10 @@ async fn compact_statements_answer_from_the_packed_mirror() {
         (LIBRARY_ENRICHMENT, vec![ids(&both), ids(&recs)], 6),
         (ARTISTS, vec![ids(&both), int8(&ten)], 1),
         (RELEASES, vec![ids(&both), int8(&ten)], 2),
+        (RELEASES_WITH_GROUP, vec![ids(&both), int8(&ten)], 2),
         (RECORDING_DURATION, vec![text(&REC)], 1),
         (RELEASE, vec![text(&R2)], 1),
-        (RELEASE_TRACKS, vec![text(&R2), ids(&recs), int8(&ten)], 2),
+        (RELEASE_TRACKS, vec![text(&R2), int8(&ten)], 2),
         (
             page.as_str(),
             vec![ids(&both), ids(&pair_recs), int8(&ten)],

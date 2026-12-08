@@ -156,13 +156,15 @@ SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE
 "#;
 
 /// Exclusively lock a non-deleting account for a private-session transaction.
+/// `NO KEY` lets foreign-key checks pass: another transaction adding a child
+/// row must not hold up this account's plays.
 ///
 /// `$1` is the TEXT user id. Keep the lock until the transaction commits or
 /// rolls back; zero rows means the account is absent or deleting and the caller
 /// must refuse the mutation. All competing private-session writers must take
 /// this fence before touching session rows, including for absent sessions.
 pub const PRIVATE_SESSION_ACCOUNT_FENCE_SQL: &str = r#"
-SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR UPDATE
+SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE
 "#;
 
 /// Outcome of a fenced write after combining the write's affected-row count

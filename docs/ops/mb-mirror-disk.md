@@ -160,9 +160,9 @@ atomicity and demonstrate a real incremental cycle, including delete,
 replacement and retry. Use the license admission and writer coordination in
 the [mirror migration procedure](../../containers/mb-import/README.md#mirror-slimming-0065).
 
-1. Record the [production release evidence](../../CONTRIBUTING.md#production-releases),
-   including exact checked and reviewed code, staging evidence, an
-   approved release plan and the protected workflow. Coordinate handback
+1. Record the production release evidence: exact checked and reviewed
+   code, green CI and the [production deploy](../ops.md#production-deploys)
+   it rode in on. Coordinate handback
    with the hourly replay operator after their release watch. Record the enabled
    timer, stop it during the approved write window, wait for the service
    to exit and reconcile local and remote checkpoint digests. Keep the

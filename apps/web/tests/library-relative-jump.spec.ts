@@ -29,7 +29,7 @@ async function openWithTrack(page: Page) {
 			calls.pause += 1;
 		};
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page
 		.locator('[data-testid="library-item"][data-id="rj-coral"]')
 		.getByRole('button', { name: /^Coral Night( — |$)/ })

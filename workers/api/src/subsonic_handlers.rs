@@ -61,7 +61,7 @@ where
     };
     match ctx
         .store
-        .insert_subsonic_credential(&issued.prepared, &claims)
+        .insert_subsonic_credential(&issued.prepared, Some(&claims))
         .await
     {
         Ok(true) => {}

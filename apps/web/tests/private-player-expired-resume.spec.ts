@@ -166,7 +166,7 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 	};
 	const main = page.getByRole('main');
 	const openNowPlaying = async () => {
-		await page.getByTestId('shell-rail').getByRole('link', { name: 'Now Playing', exact: true }).press('Enter');
+		await page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true }).press('Enter');
 		await expect(page).toHaveURL(origin + '/now-playing');
 		await expect(main.getByRole('heading', { name: selected.title, exact: true })).toBeVisible();
 		await expectPausedDecoder();

@@ -1,14 +1,18 @@
 //! Source search and MusicBrainz confirmation for one queued job.
 
-use nntune_music_source::{Isrc, MatchOutcome, MusicSource, SearchQuery, Upc};
+use futures_util::stream::{self, StreamExt};
+use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
 
+use super::deps::MatchDeps;
 use super::transitions::{fail, source_failure, transition};
 use super::{
-    Candidate, Chosen, FetchScope, FulfilmentDeps, FulfilmentJob as Job, FulfilmentSettings,
-    Mirror, Origin, State, StoreError, Target, TargetHints, TargetKind,
+    Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, Origin, State,
+    StoreError, Target, TargetHints, TargetKind,
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
+/// Mirror verdicts asked ahead of the walk over the one connection.
+const MIRROR_AHEAD: usize = 8;
 
 /// Barcodes first, as only a barcode hit can confirm a release.
 fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
@@ -24,7 +28,7 @@ fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
 /// Searches the source (barcode, ISRC, then text) and accepts a
 /// candidate only when the matcher confirms the requested MBID. Returns
 /// the job's next state without saving it; the caller saves by version.
-pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
+pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = d.settings();
     let Some(hints) = d.mirror().target_hints(&job.target).await? else {
         return Ok(fail(job, "target_not_in_mirror", now));
@@ -35,23 +39,58 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
-        for track in found {
-            let candidate = Candidate::from(&track);
-            if candidates.contains(&candidate) {
-                continue;
+        let album_requested = job.target.kind == TargetKind::Release
+            || (settings.fetch_full_album && job.origin == Origin::Human);
+        // Only hits the walk can reach: candidates not seen yet, up to the review cap.
+        let mut seen = candidates.clone();
+        let reachable: Vec<_> = found
+            .into_iter()
+            .filter(|track| {
+                let candidate = Candidate::from(track);
+                let new = !seen.contains(&candidate);
+                if new {
+                    seen.push(candidate);
+                }
+                new
+            })
+            .take(MAX_REVIEW_CANDIDATES - candidates.len())
+            .collect();
+        // Verdicts stand alone, so a few are asked ahead; the walk still decides in search
+        // order, and a confirmed hit stops further asks. Every mirror query runs inside
+        // these asks: the connection stops reading while an unpolled ask's rows wait.
+        let target = job.target.clone();
+        let target = &target;
+        let mut outcomes = stream::iter(&reachable)
+            .map(|track| async move {
+                let album = if album_requested && track.album_source_id.is_some() {
+                    d.mirror().album_at(target, track).await?
+                } else {
+                    None
+                };
+                let outcome = match album {
+                    Some(outcome) => outcome,
+                    None => d.mirror().match_track(track).await?,
+                };
+                let carries = confirmed(target, &Candidate::from(track), &outcome).is_none()
+                    && shared_isrc(&outcome)
+                    && d.mirror().target_carries(target, track).await?;
+                Ok::<_, StoreError>((outcome, carries))
+            })
+            .buffered(MIRROR_AHEAD);
+        for track in &reachable {
+            let Some(verdict) = outcomes.next().await else {
+                break;
+            };
+            let (outcome, carries) = verdict?;
+            let candidate = Candidate::from(track);
+            let mut chosen = confirmed(&job.target, &candidate, &outcome);
+            if carries {
+                chosen = Some(Chosen {
+                    candidate: candidate.clone(),
+                    release_mbid: None,
+                    recording_mbid: Some(job.target.mbid.clone()),
+                });
             }
-            let album_requested = job.target.kind == TargetKind::Release
-                || (settings.fetch_full_album && job.origin == Origin::Human);
-            let album = if album_requested && track.album_source_id.is_some() {
-                d.mirror().album_at(&job.target, &track).await?
-            } else {
-                None
-            };
-            let outcome = match album {
-                Some(outcome) => outcome,
-                None => d.mirror().match_track(&track).await?,
-            };
-            let chosen = confirmed(&job.target, &candidate, &outcome);
             let albumless = chosen.is_some();
             if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {
                 return Ok(transition(job, state, now, now));
@@ -79,6 +118,11 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
         candidates,
     };
     Ok(transition(job, review, now, now))
+}
+
+/// Several recordings share the track's ISRC and nothing else is wrong.
+fn shared_isrc(outcome: &MatchOutcome) -> bool {
+    matches!(outcome, MatchOutcome::NeedsReview { reasons } if reasons.as_slice() == [ReviewReason::IsrcAmbiguous])
 }
 
 /// A recording target accepts either match kind; a release only a release.

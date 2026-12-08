@@ -81,44 +81,17 @@ fn selection(url: &url::Url, target: Target<'_>) -> Option<(&'static str, bool)>
     Some((size.unwrap_or("500"), credit))
 }
 
-pub(super) async fn member_releases(
-    store: &PgStore,
-    user: &str,
-    policy: Option<&crate::private_listening::PrivateListening>,
-    private_only: bool,
-) -> Result<Vec<String>, StoreError> {
-    let db = store.connect().await?;
-    let mut releases = if let Some(policy) = policy {
-        crate::private_library::art_releases(&db, user, policy).await?
-    } else {
-        Vec::new()
-    };
-    if !private_only {
-        let rows = db
-            .query_typed(
-                crate::catalogue::catalogue_member_releases_statement(),
-                &[(&user, Type::TEXT)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-        for row in rows {
-            let raw: String = row.try_get(0).map_err(|_| StoreError)?;
-            releases.extend(crate::catalogue::enrichment_key(&raw));
-        }
-    }
-    Ok(releases)
-}
-
+/// Subsonic cover art is limited to the private library the key can play.
 async fn authorized_target(
     store: &PgStore,
     user: &str,
-    policy: Option<&crate::private_listening::PrivateListening>,
+    policy: &crate::private_listening::PrivateListening,
     target: Target<'_>,
-    private_only: bool,
 ) -> Result<bool, StoreError> {
     let id = target.mbid.to_ascii_lowercase();
     PgStore::bounded(async {
-        let releases = member_releases(store, user, policy, private_only).await?;
+        let db = store.connect().await?;
+        let releases = crate::private_library::art_releases(&db, user, policy).await?;
         if releases.is_empty() || (target.kind == Kind::Release && !releases.contains(&id)) {
             return Ok(false);
         }
@@ -170,6 +143,16 @@ fn image_response(body: ResponseBody, mime: &str, cache: &str) -> WorkerResult<R
     Ok(response)
 }
 
+const FILL_RETRIES: usize = 2;
+
+/// Neither an image nor a confirmed "no cover": throttled, timed out or failed.
+fn retryable(upstream: &WorkerResult<Response>) -> bool {
+    match upstream {
+        Ok(reply) => image_type(reply).is_none() && reply.status_code() != 404,
+        Err(_) => true,
+    }
+}
+
 fn placeholder(cache: &str) -> WorkerResult<Response> {
     image_response(
         ResponseBody::Body(PLACEHOLDER_IMAGE.to_vec()),
@@ -178,6 +161,15 @@ fn placeholder(cache: &str) -> WorkerResult<Response> {
     )
 }
 
+/// Browsers keep an image a day. The edge keeps it a month: a cover changes
+/// rarely, and a new key cannot be forced on a URL that names only the
+/// entity and size.
+const EDGE_IMAGE: &str = "public, max-age=86400, s-maxage=2592000";
+
+/// Public artwork never opens a database connection. An edge hit costs
+/// nothing downstream, and a miss reads (or fills) the R2 cache through the
+/// MusicBrainz Worker. Only a real image or a confirmed "no cover" is kept at
+/// the edge; a throttled or failed lookup must be asked again.
 pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResult<Response> {
     let Some(origin) = origin(env).filter(|_| matches!(method, Method::Get | Method::Head)) else {
         return Response::empty().map(|response| response.with_status(404));
@@ -188,16 +180,19 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         let Some((target, size)) = Target::public_path(path) else {
             return Response::empty().map(|response| response.with_status(404));
         };
-        let hit = fetch(env, target, size, "&cached=1").await.ok();
-        match hit.and_then(|image| image_type(&image).map(|mime| (image, mime))) {
-            Some((image, mime)) => {
-                image_response(image.into_parts().1, &mime, "public, max-age=3600")?
+        let cache = worker::Cache::default();
+        let key = format!("{origin}{path}");
+        match cache.get(key.as_str(), false).await {
+            // A cache hit has immutable headers, and the request wrapper adds its own.
+            Ok(Some(hit)) => {
+                let headers = hit.headers().clone();
+                hit.with_headers(headers)
             }
-            None => {
-                let mut response = placeholder("public, max-age=60")?;
-                response
-                    .headers_mut()
-                    .set("content-location", &format!("{origin}{ART_PLACEHOLDER}"))?;
+            _ => {
+                let (mut response, keep) = fill(env, target, size, &origin).await?;
+                if keep {
+                    let _ = cache.put(key.as_str(), response.cloned()?).await;
+                }
                 response
             }
         }
@@ -206,6 +201,45 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         response = response.into_parts().0.empty();
     }
     Ok(response)
+}
+
+/// The image (or placeholder) for one public key, and whether the edge may
+/// keep it.
+async fn fill(
+    env: &Env,
+    target: Target<'_>,
+    size: &str,
+    origin: &str,
+) -> WorkerResult<(Response, bool)> {
+    let mut upstream = fetch(env, target, size, "").await;
+    // A burst of cold covers queues at the Cover Art Archive pacing, and the
+    // MusicBrainz Worker answers 429 after its wait. Ask again rather than
+    // leave a placeholder that the page keeps for a cover that exists.
+    for _ in 0..FILL_RETRIES {
+        if !retryable(&upstream) {
+            break;
+        }
+        worker::Delay::from(std::time::Duration::from_millis(1_500)).await;
+        upstream = fetch(env, target, size, "").await;
+    }
+    if let Some(mime) = upstream.as_ref().ok().and_then(image_type) {
+        let mut image = upstream?;
+        let bytes = image.bytes().await?;
+        return Ok((
+            image_response(ResponseBody::Body(bytes), &mime, EDGE_IMAGE)?,
+            true,
+        ));
+    }
+    let missing = matches!(&upstream, Ok(reply) if reply.status_code() == 404);
+    let mut response = placeholder(if missing {
+        "public, max-age=60"
+    } else {
+        "no-store"
+    })?;
+    response
+        .headers_mut()
+        .set("content-location", &format!("{origin}{ART_PLACEHOLDER}"))?;
+    Ok((response, missing))
 }
 
 pub(super) async fn route<M, D, N>(
@@ -243,16 +277,12 @@ where
     let Some((size, credit)) = selection(&worker_req.url()?, target) else {
         return refuse(handlers::invalid_request());
     };
-    let user = match handlers::catalogue_art_caller(ctx, req).await {
-        Ok(user) => user,
-        Err(error) => return refuse(error),
-    };
-    let policy = ctx.cfg.private_listening.as_ref();
-    match authorized_target(ctx.store, &user, policy, target, false).await {
-        Ok(true) => {}
-        Ok(false) => return refuse(handlers::not_found()),
-        Err(_) => return refuse(handlers::unavailable()),
+    if let Err(error) = handlers::catalogue_art_caller(ctx, req).await {
+        return refuse(error);
     }
+    // Members browse the whole catalogue, so every artwork route serves any
+    // valid MBID. Images are public CAA and Commons files, and the caller is
+    // already authenticated.
     let mode = if credit { "&credit=1" } else { "" };
     let upstream = fetch(env, target, size, mode).await;
     let mut response = if credit {
@@ -262,6 +292,9 @@ where
             _ => return refuse(handlers::unavailable()),
         }
     } else {
+        // Only a clean "no image" is worth a minute of cache. A throttled or
+        // failed lookup must not leave a placeholder behind for the browser.
+        let missing = matches!(&upstream, Ok(reply) if reply.status_code() == 404);
         let (mut image, location) = match upstream.ok().filter(|image| image_type(image).is_some())
         {
             Some(image) => (
@@ -269,7 +302,11 @@ where
                 public_art_url(&origin, target.service_path(), target.mbid, size),
             ),
             None => (
-                placeholder("private, max-age=60")?,
+                placeholder(if missing {
+                    "private, max-age=60"
+                } else {
+                    "private, no-store"
+                })?,
                 format!("{origin}{ART_PLACEHOLDER}"),
             ),
         };
@@ -315,7 +352,7 @@ pub(super) async fn subsonic(
         _ => return refuse(code::GENERIC, "Invalid cover art size."),
     };
     let target = Target { kind, mbid };
-    match authorized_target(store, user, Some(policy), target, true).await {
+    match authorized_target(store, user, policy, target).await {
         Ok(true) => {}
         Ok(false) => return refuse(code::NOT_FOUND, "Cover art not found."),
         Err(_) => return refuse(code::GENERIC, "Cover art unavailable."),
@@ -327,14 +364,17 @@ pub(super) async fn subsonic(
 }
 
 fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    // A detail read is one segment: `/v1/tracks/{id}/lyrics` and the like carry no cover.
+    let detail = |prefix: &str| path.strip_prefix(prefix).filter(|id| !id.contains('/'));
     match path {
         "/v1/artists" => Some(("artist", "mbid", "image_url")),
         "/v1/releases" => Some(("release", "mbid", "art_url")),
-        detail if detail.starts_with("/v1/releases/") => Some(("release", "mbid", "art_url")),
         "/v1/tracks" | "/v1/library" | "/api/library" => {
             Some(("release", "release_mbid", "art_url"))
         }
-        track if track.starts_with("/v1/tracks/") => Some(("release", "release_mbid", "art_url")),
+        _ if detail("/v1/artists/").is_some() => Some(("artist", "mbid", "image_url")),
+        _ if detail("/v1/releases/").is_some() => Some(("release", "mbid", "art_url")),
+        _ if detail("/v1/tracks/").is_some() => Some(("release", "release_mbid", "art_url")),
         _ => None,
     }
 }
@@ -352,7 +392,7 @@ pub(super) fn advertise(origin: &str, path: &str, body: &mut serde_json::Value) 
             .map(Vec::as_mut_slice)
             .unwrap_or_default(),
         detail => detail
-            .get_mut("release")
+            .get_mut(kind)
             .map(std::slice::from_mut)
             .unwrap_or_default(),
     };
@@ -498,19 +538,16 @@ pub(super) async fn decorate(
     response.body = body.to_string();
 }
 
-pub(super) async fn enrich_private_entries(
+/// The mirror's names for `ids`; empty when the mirror cannot answer.
+async fn mirror_releases(
     store: &PgStore,
-    entries: &mut [crate::catalogue::LibraryEntry],
-) {
-    let ids: Vec<_> = entries
-        .iter()
-        .filter_map(|row| row.release_mbid.clone())
-        .collect();
+    ids: &[String],
+) -> Vec<crate::catalogue::LibraryReleaseHit> {
     if ids.is_empty() {
-        return;
+        return Vec::new();
     }
     let Ok(db) = store.connect_mirror().await else {
-        return;
+        return Vec::new();
     };
     let Ok(rows) = db
         .query_typed(
@@ -522,20 +559,72 @@ pub(super) async fn enrich_private_entries(
         )
         .await
     else {
-        return;
+        return Vec::new();
     };
-    let releases: HashMap<_, _> = rows
+    rows.iter()
+        .filter_map(|row| catalogue_library_release_from_row(row).ok())
+        .collect()
+}
+
+pub(super) async fn enrich_private_entries(
+    store: &PgStore,
+    entries: &mut [crate::catalogue::LibraryEntry],
+) {
+    let mut ids: Vec<String> = entries
         .iter()
-        .filter_map(|row| {
-            let hit = catalogue_library_release_from_row(row).ok()?;
-            Some((hit.release_mbid.clone(), hit))
-        })
+        .filter_map(|row| row.release_mbid.clone())
         .collect();
-    for entry in entries {
+    ids.sort();
+    ids.dedup();
+    // One entry per release: a cached set would describe a member's library.
+    let env = store.env.as_ref();
+    let key = |id: &str| catalogue_cache::key(env, &format!("release/{id}"));
+    let cached = futures_util::future::join_all(ids.iter().map(|id| async move {
+        catalogue_cache::get::<crate::catalogue::LibraryReleaseHit>(key(id).as_deref()).await
+    }))
+    .await;
+    let mut hits: Vec<_> = cached.into_iter().flatten().collect();
+    ids.retain(|id| !hits.iter().any(|hit| hit.release_mbid == *id));
+    let read = mirror_releases(store, &ids).await;
+    futures_util::future::join_all(read.iter().map(|hit| async move {
+        let ttl = catalogue_cache::LOOKUP_TTL_SECS;
+        catalogue_cache::put(key(&hit.release_mbid).as_deref(), ttl, hit).await;
+    }))
+    .await;
+    hits.extend(read);
+    let releases: HashMap<_, _> = hits
+        .into_iter()
+        .map(|hit| (hit.release_mbid.clone(), hit))
+        .collect();
+    for entry in entries.iter_mut() {
         if let Some(hit) = entry.release_mbid.as_ref().and_then(|id| releases.get(id)) {
             entry.artist_mbid.clone_from(&hit.artist_mbid);
             entry.artist.clone_from(&hit.artist_name);
             entry.release.clone_from(&hit.title);
+            let performers = hit
+                .performers
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+            let performer = performers.as_ref().and_then(|list| {
+                list.as_array()?.iter().find_map(|row| {
+                    let [recording, id, name] = row.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    entry
+                        .recording_mbids
+                        .iter()
+                        .any(|mbid| {
+                            recording
+                                .as_str()
+                                .is_some_and(|r| r.eq_ignore_ascii_case(mbid))
+                        })
+                        .then(|| Some((id.as_str()?.to_owned(), name.as_str()?.to_owned())))?
+                })
+            });
+            if let Some((id, name)) = performer {
+                entry.album_artist_mbid = entry.artist_mbid.replace(id);
+                entry.album_artist = entry.artist.replace(name);
+            }
         }
     }
 }

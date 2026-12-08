@@ -33,7 +33,10 @@ async fn private_account_fence_serializes_and_refuses_closed_accounts() {
         waiter.batch_execute("BEGIN; SET LOCAL lock_timeout = '3s'").await?;
         let holder_pid: i32 = holder.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
         let waiter_pid: i32 = waiter.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        // Another transaction's child-row insert holds this lock until it commits.
+        observer.batch_execute("BEGIN; SELECT id FROM users WHERE id = 'a' FOR KEY SHARE").await?;
         let held = fence(&holder, "a").await?;
+        observer.batch_execute("COMMIT").await?;
         let absent = fence(&holder, "missing").await?;
         let deleting = fence(&holder, "deleting").await?;
         let independent = fence(&waiter, "b").await?;
@@ -54,6 +57,7 @@ async fn private_account_fence_serializes_and_refuses_closed_accounts() {
     // error or timeout; assertions happen only after cleanup.
     let _ = holder.batch_execute("ROLLBACK").await;
     let _ = waiter.batch_execute("ROLLBACK").await;
+    let _ = observer.batch_execute("ROLLBACK").await;
     let cleanup = admin
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await;

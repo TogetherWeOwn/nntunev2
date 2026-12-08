@@ -4,7 +4,7 @@
 Owner rule (threat-model section 1, CONTRIBUTING.md): this public repo
 carries no TOG ids, internal hosts, or agent names in any public text.
 This script enforces the file-content half: it scans tracked text files
-and exits 1 on any match. Wire it into CI as part of ``ci-ok``.
+and exits 1 on any match. CI runs it in the ``public-text`` job.
 
 Banned classes (rule id -> shape):
 

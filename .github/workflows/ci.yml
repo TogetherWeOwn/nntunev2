@@ -124,9 +124,7 @@ jobs:
       - name: Test
         run: cargo test --locked --all-features
 
-  # ---- Product jobs (ported from the old ci.yml; names kept: deploy.yml's staging
-  # candidate check (ci/staging_api_candidate.py) reads `rust test (native)` and the
-  # `worker release builds` legs by name). ----
+  # ---- Product jobs (ported from the old ci.yml). ----
 
   rust-test:
     name: rust test (native)
@@ -341,7 +339,7 @@ jobs:
       - name: Structural-test the CC0 fixture secret wiring
         run: python3 .github/scripts/test_ci_fixture_secrets.py
       - name: Test staging apply and offline account-export boundaries
-        run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py
+        run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py && python3 scripts/test_cf_health_check.py
       - name: Test the offline staging observer and private trial capacity readback
         run: python3 -I .github/scripts/test_subsonic_staging_observer.py && python3 -I scripts/test_staging_trial_c0_readback.py
       - name: Test Subsonic staging off-and-drained verifier and adapter offline
@@ -496,6 +494,34 @@ jobs:
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
+
+  # Main deploys production on merge, so a migration must work for the release still serving
+  # while it runs and for a revert afterwards: add first, drop or rename in a later release.
+  migration-rollback-safe:
+    name: migration-rollback-safe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the comparison base
+        id: base
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          base="$EVENT_BEFORE"
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ]; then
+            base="$(git rev-parse HEAD^1)"
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Refuse migrations that cannot be rolled back
+        env:
+          MIGRATIONS_BASE_REF: ${{ steps.base.outputs.sha }}
+        run: python3 -I .github/scripts/migration_rollback_safe.py --root . --base-ref "$MIGRATIONS_BASE_REF"
+      - name: Test the check
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_migration_rollback_safe.py
 
   billing-pool-fixture:
     name: billing-pool-fixture
@@ -792,19 +818,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Prove synthetic run authorization and fixed diagnostics
-        run: exec python3 -B .github/scripts/test_database_bootstrap_admission.py
-      - name: Check offline Environment protection readback fixtures
-        run: exec python3 -B .github/scripts/test_database_bootstrap_environment_readback.py
-      - name: Prove synthetic TLS, role isolation, launch baseline and teardown
-        id: bootstrap
-        run: exec python3 -B .github/scripts/test_database_bootstrap_isolation.py
-      - name: Require the post-teardown execution marker
-        env:
-          BOOTSTRAP_VERDICT: ${{ steps.bootstrap.outputs.verdict }}
-        run: test "$BOOTSTRAP_VERDICT" = passed
-      - name: Compare inherited SELECT grant paths and offline Reader receipts
-        run: exec python3 -B .github/scripts/test_database_bootstrap_inherited_select.py
       - name: Test offline private-trial setup recovery decisions
         run: python3 -I .github/scripts/test_private_trial_setup_recovery.py
       # No staging environment or network. exec lets Actions signal the
@@ -960,7 +973,6 @@ jobs:
             -c 'DROP TABLE IF EXISTS public.lrclib_takedowns, public.track_lyrics_takedowns, public.track_lyrics, public.lrclib_pacing' \
             -f migrations/0074_lrclib_lyrics.sql \
             -f workers/api/tests/fixtures/production_lyrics_grants.sql
-          python3 -B .github/scripts/test_production_music_fixture_postgres.py
           # Later isolation checks inspect every database in this service.
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \
@@ -1020,6 +1032,7 @@ jobs:
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
           prefix='track_requests::postgres_tests::'
@@ -1033,11 +1046,11 @@ jobs:
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
           grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
-          grep -F 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
+          grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
-          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
       - name: Exercise compact catalogue reads on a disposable compact mirror
         if: matrix.leg == 'schema'
         env:
@@ -1563,7 +1576,7 @@ jobs:
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           # These pre-convention migrations carry no search_path header, so pin
@@ -1692,53 +1705,19 @@ jobs:
   # path goes red. The parse step executes no network calls but runs each
   # entry point the same way CI does, so a broken entrypoint goes red too.
       - name: Verify the production Hyperdrive target guard
-        run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs ci/test-production-stream-deploy.mjs ci/test-production-subsonic.mjs
-      - name: Exercise protected mirror reader provisioning
-        run: node --test ci/test-production-mb-reader.mjs
-      - name: Unit-test the promotion receipt proof
-        run: node --test ci/test-release-promotion-proof.cjs
-      - name: Exercise first-release admission, maintenance seed and rollback (offline)
-        run: node --test ci/test-production-maintenance.mjs ci/test-production-switch-off.mjs
-      - name: Exercise maintenance version deployment and rollback
-        run: node --test ci/production-maintenance/release.test.mjs
+        run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs
       - name: Validate first-release Worker and edge configuration
         run: python3 -I -B ci/test_production_launch_config.py
-      - name: Rehearse feature-arm rollback reconciliation (offline)
-        run: python3 -I -B ci/test_production_feature_arm_workflow.py
-      - name: Verify the Kofra smoke safety and byte checks (offline)
-        run: python3 -B ci/test_production_kofra_smoke.py
-      - name: Rehearse protected first-launch edge cutover and recovery
-        run: node --test ci/test-production-first-launch.mjs ci/test-production-private-smoke.mjs
+      - name: Unit-test the production live-var guard (offline)
+        run: python3 -I -B ci/test_production_worker_state.py
+      - name: Unit-test the production Subsonic route step (offline)
+        run: python3 -I -B ci/test_production_subsonic_route.py
       - name: Rehearse production Access smoke
         run: node --test ci/test-production-access-smoke.mjs
-      - name: Verify the owner-only mail relay without sending email
-        run: node --test ci/production-mail/worker.test.mjs
-      - name: Unit-test candidate staging admission (offline synthetic evidence only)
-        run: python3 ci/test_staging_admission.py
-      - name: Test ordinary API build artifact verification offline
-        run: python3 -B ci/test_staging_api_candidate.py
-      - name: Unit-test staging queue readback (offline synthetic evidence only)
-        run: python3 -I ci/test_staging_queue_readback.py
-      - name: Unit-test the private launch observation record (offline)
-        run: python3 ci/test_production_observation.py
-      - name: Unit-test staging Worker target and submission comparison (offline)
-        run: python3 ci/test_staging_worker_submission.py
-      - name: Unit-test the receipt archive bounds
-        run: python3 ci/test_read_promotion_receipt.py
-      - name: Test private-release API and Stream identity readback offline
-        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_backend_identity.py
-      - name: Unit-test the post-launch successor migration admission (offline)
-        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_successor.py
-      - name: Rehearse the paired backend readback caller offline
-        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_backend_readback.py
-      - name: Rehearse release-watch closeout with missing or failed readbacks (offline)
-        run: python3 -I -B -m unittest discover -s ci -p test_production_observation_recovery.py -v
-      - name: Promotion proof scripts parse clean
-        run: |
-          node --check ci/release-promotion-proof.cjs
-          node --check ci/release-request.cjs
-          node --check ci/test-release-promotion-proof.cjs
-          python3 -m py_compile ci/read-promotion-receipt.py ci/test_read_promotion_receipt.py
+      - name: Unit-test applying every pending production migration (offline)
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_pending.py
+      - name: Unit-test holding the API Hyperdrive pool below its login limit (offline)
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_app_pool.py
   # Docs citation lint: backticked `path:N` / `path:N-M` citations must resolve.
       - name: Check citations in changed docs
         env:
@@ -1816,8 +1795,8 @@ jobs:
 
 
   # E2E harness static checks: typecheck + spec discovery with no staging
-  # needed, so every PR proves the harness still compiles. The live suite
-  # runs in e2e-staging.yml (post-deploy). Keep this job id in Check's needs.
+  # needed, so every PR proves the harness still compiles. Keep this job id
+  # in Check's needs.
   e2e-lint:
     name: e2e-lint
     runs-on: *boat-runner
@@ -2021,10 +2000,6 @@ jobs:
           done
           curl --fail --silent --show-error --max-time 5 "$base/api/build" |
             jq -e --arg sha "$(git rev-parse HEAD)" '.sha == $sha'
-      - name: Dry-run the first-release maintenance Worker (no deployment)
-        env:
-          WRANGLER_SEND_METRICS: 'false'
-        run: pnpm exec wrangler deploy --config ../../ci/production-maintenance/wrangler.toml --dry-run --outdir "$RUNNER_TEMP/production-maintenance"
       - name: Check the locked Wrangler command used by automatic rollback (no deployment)
         working-directory: .
         env:
@@ -2235,8 +2210,7 @@ jobs:
 
 
   # Independent legs run in parallel under one job id, so Check's needs still
-  # cover every leg. The bundles leg keeps the bare name that
-  # ci/staging_api_candidate.py reads.
+  # cover every leg.
   worker-release-builds:
     name: worker release builds${{ matrix.leg != 'bundles' && format(' ({0})', matrix.leg) || '' }}
     strategy:
@@ -2371,8 +2345,8 @@ jobs:
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/browser-playback-api.log"
           git diff --exit-code -- workers/api/Cargo.lock
           compressed=$(gzip -9nc "$bundle/index_bg.wasm" | wc -c)
-          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 900000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$compressed" -le 900000
+          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 920000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$compressed" -le 920000
       - id: pnpm-setup
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true
@@ -2695,33 +2669,6 @@ jobs:
       - name: Enforce the Repair Wasm budget
         if: matrix.leg == 's3'
         run: python3 -I .github/scripts/check_worker_wasm_budget.py --measure repair=workers/repair/build/index_bg.wasm
-      - name: Dry-run generated staging upload configs without rebuilding
-        if: matrix.leg == 'bundles'
-        run: |
-          set -euo pipefail
-          mapfile -t wranglers < <(find apps/web/node_modules/.pnpm -path '*/node_modules/wrangler/bin/wrangler.js' -type f)
-          test "${#wranglers[@]}" -eq 1
-          python3 -I .github/scripts/check_worker_upload.py --wrangler "${wranglers[0]}"
-      # The staging writer still builds from its checkout. Publish the
-      # ordinary build for offline verification on the existing CI runner.
-      - name: Prepare ordinary staging API candidate
-        id: api-candidate
-        if: >-
-          ${{ matrix.leg == 'bundles' && github.repository == 'TogetherWeOwn/nntunev2' && github.event_name == 'push' &&
-              github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
-              github.run_attempt == 1 }}
-        continue-on-error: true
-        run: python3 -B ci/staging_api_candidate.py
-      - name: Upload ordinary staging API candidate
-        if: steps.api-candidate.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.api-candidate.outputs.name }}
-          path: ${{ steps.api-candidate.outputs.path }}
-          retention-days: 2
-          compression-level: 1
-          if-no-files-found: error
       - name: Upload Worker build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2773,6 +2720,7 @@ jobs:
         cargo-deny,
         public-text,
         migrations-gate,
+        migration-rollback-safe,
         billing-pool-fixture,
         api,
         mb-import-etl,

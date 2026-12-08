@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import ContextMenu from '../../src/lib/interactions/ContextMenu.svelte';
-import { contextMenu, menuAt, unavailablePlaylistAction } from '../../src/lib/interactions/context-menu.js';
+import { contextMenu, menuAt } from '../../src/lib/interactions/context-menu.js';
 
 const row = document.createElement('div');
 row.dataset.testid = 'fixture-row';
@@ -20,7 +20,7 @@ function open(point?: { x: number; y: number }) {
 		target: document.body,
 		props: {
 			request: { ...menuAt(invoker, 'Fixture actions', [
-				unavailablePlaylistAction,
+				{ label: 'Add to playlist', disabled: true, hint: 'Not available yet', run: () => {} },
 				{ label: 'One choice', children: [{ label: 'Inline action', run: () => { status.textContent = 'Inline activated'; } }] },
 				{ label: 'Destinations', children: [
 					{ label: 'First destination', run: () => { status.textContent = 'First activated'; } },

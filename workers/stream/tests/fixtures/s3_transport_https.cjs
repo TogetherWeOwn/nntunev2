@@ -715,7 +715,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       const API = new (class ServiceStub extends Fetcher {
         async fetch(req) {
           if (new URL(req.url).pathname.endsWith('/lease')) {
-            // The overlapped check passes; the post-failure recheck answers `recheck`.
+            // The check beside the reads passes; the post-failure recheck answers `recheck`.
             leases.push(recheck);
             return new Response(null, { status: leases.length === 1 ? 204 : recheck });
           }

@@ -58,6 +58,7 @@ const base = [
   { name: 'HYPERDRIVE', type: 'hyperdrive', id: app },
   { name: 'HYPERDRIVE_CACHING_DISABLED', type: 'plain_text', text: '1' },
   { name: 'PRIVATE_PLAYBACK_ENABLED', type: 'plain_text', text: 'false' },
+  { name: 'SUBSONIC_REST_ENABLED', type: 'plain_text', text: '0' },
 ];
 const armed = [
   ...base,
@@ -413,6 +414,17 @@ test('MusicBrainz Worker admission requires the reader configuration and active 
   await assert.rejects(featureArm('mb-verify:arm', phase, fixture({ cap: 6 })), /pool differs/);
 });
 
+test('arm readback accepts an armed Subsonic mount only with its keyring', async () => {
+  const on = { ...env, PRODUCTION_SUBSONIC_ENABLED: 'true' };
+  const flag = text => armed.map(row => row.name === 'SUBSONIC_REST_ENABLED' ? { ...row, text } : row);
+  const keyring = { name: 'SUBSONIC_INDEX_PEPPER', type: 'secret_text' };
+  assert.equal((await checkFeatureApi(provider([...flag('1'), keyring]), on, true)).version, version);
+  await assert.rejects(checkFeatureApi(provider(flag('1')), on, true), /Subsonic arm differs/);
+  await assert.rejects(checkFeatureApi(provider([...flag('1'), keyring]), env, true), /Subsonic arm differs/);
+  await assert.rejects(checkFeatureApi(provider(armed.filter(row => row.name !== 'SUBSONIC_REST_ENABLED')), env, true),
+    /Subsonic arm differs/);
+});
+
 test('arm readback requires both production ingest bindings, the arm and every ingest secret', async () => {
   assert.equal((await checkFeatureApi(provider(armed), env, true)).version, version);
   await assert.rejects(checkFeatureApi(provider(base), env, true), /ingest database binding/);
@@ -581,10 +593,9 @@ test('off readback refuses any remaining ingest arm or binding', async () => {
   await assert.rejects(checkFeatureApi(provider(binding), env, false), /not disarmed/);
 });
 
-test('every mode needs the accepted SHA, phase, first attempt and production zone', async () => {
+test('every mode needs a complete production deploy environment and the matching zone', async () => {
   const zone = '9'.repeat(32);
-  const accepted = { ...env, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm',
-    GITHUB_RUN_ATTEMPT: '1' };
+  const accepted = { ...env, PRODUCTION_ZONE_ID: zone };
   const api = async (path) => {
     if (path === '/zones/' + zone) {
       return { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } };
@@ -592,8 +603,9 @@ test('every mode needs the accepted SHA, phase, first attempt and production zon
     return provider(armed)(path);
   };
   assert.equal((await featureArm('readback:arm', accepted, { api })).version, version);
-  for (const change of [{ ACCEPTED_SHA: 'f'.repeat(40) }, { ACCEPTED_MODE: 'api-disarm' }, { GITHUB_RUN_ATTEMPT: '2' }]) {
-    await assert.rejects(featureArm('readback:arm', { ...accepted, ...change }, { api }), /accepted candidate/);
+  for (const change of [{ DEPLOY_SHA: 'not-a-sha' }, { CLOUDFLARE_ACCOUNT_ID: '' },
+    { PRODUCTION_API_HYPERDRIVE_ID: '' }]) {
+    await assert.rejects(featureArm('readback:arm', { ...accepted, ...change }, { api }), /environment is incomplete/);
   }
   await assert.rejects(featureArm('deploy:arm', accepted, { api }), /Unsupported feature mode/);
 });

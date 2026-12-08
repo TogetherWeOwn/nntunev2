@@ -50,23 +50,34 @@ pub(crate) const RELEASES: &str = "
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
     ORDER BY r.mbid LIMIT $2";
 
+pub(crate) const RELEASES_WITH_GROUP: &str = "
+    SELECT r.mbid::text, r.title, r.release_type, r.year,
+           r.artist_mbid::text, a.name AS artist_name, r.release_group_mbid::text
+    FROM mb_pruned.mb_release_lookup($1::uuid[]) r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY r.mbid LIMIT $2";
+
 pub(crate) const RELEASE: &str = "
     SELECT r.mbid::text, r.title, r.release_type, r.year,
-           r.artist_mbid::text, a.name AS artist_name
+           r.artist_mbid::text, a.name AS artist_name, r.release_group_mbid::text
     FROM mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]) r
     LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true";
 
+// Every track carries its release's artist: the packed mirror has no recording-to-releases
+// index, so the row layout's Various Artists fallback has no compact equivalent yet.
 pub(crate) const RELEASE_TRACKS: &str = "
     WITH tracks AS MATERIALIZED (
         SELECT recording_mbid, medium_no, track_no
         FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
-        WHERE recording_mbid = ANY($2::uuid[])
-        ORDER BY medium_no, track_no, recording_mbid LIMIT $3
+        ORDER BY medium_no, track_no, recording_mbid LIMIT $2
     )
-    SELECT t.recording_mbid::text, rec.title, rec.duration_ms, t.medium_no, t.track_no
+    SELECT t.recording_mbid::text, rec.title, rec.duration_ms, t.medium_no, t.track_no,
+           r.artist_mbid::text, a.name AS artist_name
     FROM tracks t
     JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
       ON rec.mbid = t.recording_mbid
+    LEFT JOIN mb_pruned.mb_release_lookup(ARRAY[$1::text::uuid]) r ON true
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
     ORDER BY t.medium_no, t.track_no, t.recording_mbid";
 
 const MEMBER_OCCURRENCES: &str = "

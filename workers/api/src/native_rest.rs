@@ -48,14 +48,17 @@ pub const SCOPE_PLAYS_WRITE: &str = "plays:write";
 pub const SCOPE_STREAM_READ: &str = "stream:read";
 /// Ingest job submission (ADR 0010).
 pub const SCOPE_INGEST_SUBMIT: &str = "ingest:submit";
+/// File and read the caller's own missing-track requests (ADR 0018).
+pub const SCOPE_REQUESTS_WRITE: &str = "requests:write";
 
 /// Full scope vocabulary, in ADR order. Parsing is exact against these.
-pub const ALL_SCOPES: [&str; 5] = [
+pub const ALL_SCOPES: [&str; 6] = [
     SCOPE_LIBRARY_READ,
     SCOPE_PLAYLISTS_WRITE,
     SCOPE_PLAYS_WRITE,
     SCOPE_STREAM_READ,
     SCOPE_INGEST_SUBMIT,
+    SCOPE_REQUESTS_WRITE,
 ];
 
 /// A single granted scope. Exact, case-sensitive, no trimming: anything
@@ -68,6 +71,7 @@ pub enum Scope {
     PlaysWrite,
     StreamRead,
     IngestSubmit,
+    RequestsWrite,
 }
 
 impl Scope {
@@ -79,6 +83,7 @@ impl Scope {
             Scope::PlaysWrite => SCOPE_PLAYS_WRITE,
             Scope::StreamRead => SCOPE_STREAM_READ,
             Scope::IngestSubmit => SCOPE_INGEST_SUBMIT,
+            Scope::RequestsWrite => SCOPE_REQUESTS_WRITE,
         }
     }
 
@@ -91,6 +96,7 @@ impl Scope {
             SCOPE_PLAYS_WRITE => Some(Scope::PlaysWrite),
             SCOPE_STREAM_READ => Some(Scope::StreamRead),
             SCOPE_INGEST_SUBMIT => Some(Scope::IngestSubmit),
+            SCOPE_REQUESTS_WRITE => Some(Scope::RequestsWrite),
             _ => None,
         }
     }
@@ -587,10 +593,13 @@ pub fn scope_for_operation_with(
                 || path == "/v1/artists"
                 || path == "/v1/releases"
                 || one_segment_after("/v1/releases/", path)
+                || one_segment_after("/v1/artists/", path)
+                || one_segment_after("/v1/release-groups/", path)
                 || path == "/v1/tracks"
                 || one_segment_after("/v1/tracks/", path)
                 || crate::lyrics::read_track_id(path).is_some()
                 || path == "/v1/search"
+                || path == "/v1/search/suggest"
                 || path == "/v1/playlists"
                 || target_after("/v1/playlists/", path)
             {
@@ -598,6 +607,9 @@ pub fn scope_for_operation_with(
             }
             if path == "/v1/stream" || target_after("/v1/stream/", path) {
                 return Bearer(Scope::StreamRead);
+            }
+            if path == "/v1/me/track-requests" {
+                return Bearer(Scope::RequestsWrite);
             }
             // Session-only reads (never reachable by bearer).
             if matches!(
@@ -684,6 +696,9 @@ pub fn scope_for_operation_with(
             }
             if matches!(path, "/v1/ingest" | "/v1/ingest/jobs") {
                 return Bearer(Scope::IngestSubmit);
+            }
+            if matches!(path, "/v1/track-requests" | "/v1/live-requests") {
+                return Bearer(Scope::RequestsWrite);
             }
             // Session-only writes (never reachable by bearer).
             if path == "/v1/indexers"

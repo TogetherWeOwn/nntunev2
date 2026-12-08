@@ -57,7 +57,7 @@ async function seedLibrary(
 			body: JSON.stringify(payload.current)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 }
 

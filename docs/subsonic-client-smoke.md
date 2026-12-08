@@ -1,24 +1,22 @@
 # Subsonic client smoke procedure (DSub / Symfonium / Feishin)
 
-Runs against staging once `workers/api` is deployed with the PlanetScale
-`Library`. All three clients speak the same surface; the table below is the
-acceptance checklist. Results are recorded here when the staging run lands
-(slice 1: procedure only — no staging deployment exists yet).
+Production serves the Subsonic API at `https://nntune.com/rest` once
+`PRODUCTION_SUBSONIC_ENABLED` is `true` ([Subsonic on production](ops.md#subsonic-on-production)).
+All three clients speak the same surface; the table below is the acceptance
+checklist.
 
 ## Setup (all clients)
 
-- Server URL: staging `workers/api` origin + `/rest` path handling is
-  server-side; enter the worker URL as the server address.
+- Server URL: `https://nntune.com`. Clients append `/rest/...` themselves.
 - Auth: per-client `apiKey` **without** `u`, `p`, `t` or `s`, or opt-in
   token auth with generated non-PII `u`, `t` and `s`. Never enter an account
   password or email. Plaintext `p=` and `p=enc:` must return error 42.
-  Protocol version 1.16.1. Credential lifecycle/store wiring is still pending;
-  this procedure does not claim it is deployed.
-- Use a curated, library-member FLAC track and an entitled test account.
-  Run only in an approved staging qualification window; the probes below are
-  a procedure, not permission to contact a live service.
+  Protocol version 1.16.1. Mint the key as described below.
+- Use an owner or cohort account with private-listening access and a
+  published library track. Anyone else gets error 70 or a private-listening
+  refusal by design.
 
-## Credential lifecycle (implementation; not staging evidence)
+## Credential lifecycle
 
 The native, session-only `/v1/subsonic-credentials` collection supports:
 
@@ -35,6 +33,15 @@ The native, session-only `/v1/subsonic-credentials` collection supports:
   same 404. Reissue by creating a new credential then revoking the old one;
   lost secrets cannot be recovered.
 
+There is no web screen for it yet. Sign in at `https://nntune.com` (a session older
+than ten minutes is refused, so sign in again first), open the browser console on
+that origin and run the following. Copy `api_key` straight into the client.
+
+```js
+await fetch('/v1/subsonic-credentials', {method: 'POST', headers: {'content-type': 'application/json'},
+  body: JSON.stringify({label: 'Symfonium'})}).then(r => r.json())
+```
+
 The per-owner active limit is 32, serialized in the same transaction as the
 insert. Issuance rechecks the selected live session and account under lock.
 Session-compromise recovery also revokes compatibility credentials; its
@@ -46,13 +53,13 @@ var or the native REST pepper. Its format is the bounded versioned keyring
 in `workers/api/src/subsonic_config.rs`. Missing or invalid configuration
 refuses issuance with 503 without exposing secret details or taking other
 native routes down. Token modes reuse the exact-version vault KEK set and
-the row/field-bound v2 envelope. No provisioning, credential generation or
-migration application is authorized by this procedure.
+the row/field-bound v2 envelope. The deploy provisions the keyring
+([Subsonic on production](ops.md#subsonic-on-production)).
 
-The deployed `/rest/*` mount remains off. Keep `SUBSONIC_REST_ENABLED` unset
-until Rank 92 and the launch admission checks pass. The authenticated parser
-rejects duplicates across query and form inputs and returns error 42 for
-`p=` and `p=enc:` before loading the keyring or calling the credential store.
+An unauthenticated `ping` still returns a Subsonic error envelope, which is how
+the deploy checks the route. The authenticated parser rejects duplicates
+across query and form inputs and returns error 42 for `p=` and `p=enc:`
+before loading the keyring or calling the credential store.
 
 The mount requires private-listening entitlement. It uses explicit publication
 admissions, canonical NNTune track IDs and release groups with fallback labels
@@ -88,13 +95,14 @@ rows grant no compatibility access.
 ## Quick HTTP probes (pre-client sanity)
 
 ```bash
-BASE=https://<staging-api>
-# apiKey alone (v1 answers 43 if apiKey is mixed with u/p/t/s).
-curl --connect-timeout 5 --max-time 15 "$BASE/rest/ping?apiKey=<key>&v=1.16.1&c=smoke"
-curl --connect-timeout 5 --max-time 15 "$BASE/rest/getArtists?apiKey=<key>&v=1.16.1&c=smoke&f=json"
-curl --connect-timeout 5 --max-time 60 -o /tmp/s.bin "$BASE/rest/stream?apiKey=<key>&v=1.16.1&c=smoke&id=<song-id>"
+BASE=https://nntune.com
+curl --connect-timeout 5 --max-time 15 "$BASE/rest/ping?v=1.16.1&c=smoke&f=json"                       # envelope, auth error
+curl --connect-timeout 5 --max-time 15 "$BASE/rest/ping?apiKey=<key>&v=1.16.1&c=smoke&f=json"          # status ok
+curl --connect-timeout 5 --max-time 15 "$BASE/rest/search3?apiKey=<key>&v=1.16.1&c=smoke&f=json&query=<title>"
+curl --connect-timeout 5 --max-time 15 "$BASE/rest/getAlbum?apiKey=<key>&v=1.16.1&c=smoke&f=json&id=<album-id>"
+curl --connect-timeout 5 --max-time 60 -o "$(mktemp)" -w '%{http_code} %{content_type}\n' \
+  "$BASE/rest/stream?apiKey=<key>&v=1.16.1&c=smoke&id=<song-id>"                                     # 200 audio/flac
 ```
 
-## Results
-
-Pending staging deployment (PlanetScale `Library` follow-up).
+An apiKey alone is valid; mixing it with `u`/`p`/`t`/`s` answers error 43.
+Run the clients above after the probes pass and record the date and SHA here.

@@ -42,7 +42,7 @@ import { expect, test, type Page } from '@playwright/test';
  * - `apps/web/tests/library-repeat-end-policy.spec.ts` (this file)
  * - `apps/web/src/lib/library/libraryRepeatEndPolicy.acceptance.test.ts`
  * BUILDER-OWNED implementation surface:
- * - `apps/web/src/routes/library/+page.svelte` (only)
+ * - `apps/web/src/routes/library/tracks/+page.svelte` (only)
  * - Existing queue/resume/share/sleep suites stay unchanged.
  *
  * Run from the repository root (Node 24 / pnpm 10); builds + serves
@@ -159,7 +159,7 @@ async function openLibrary(
 		},
 		{ plausible: PLAUSIBLE_REPEAT_KEYS, corrupt: seedCorruptRepeat }
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 }
 
@@ -619,7 +619,7 @@ test('[LIBREP-10] auth teardown clears pending end handling without advancing', 
 		};
 		HTMLMediaElement.prototype.pause = function () {};
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await setMode(page, 'LIBREP-10', 'queue');
 	await selectRow(page, 'lib-coral', 'Coral Night');

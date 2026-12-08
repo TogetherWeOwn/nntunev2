@@ -1,5 +1,6 @@
 //! The tick: advances due jobs through fetch, pull, ingest and playable.
 
+use futures_util::future::{join_all, select, Either};
 use nntune_music_source::{
     FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
     MusicSourceError, SourceId,
@@ -8,19 +9,35 @@ use nntune_music_source::{
 use super::matching::match_target;
 use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SECS};
 use super::{
-    Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob as Job,
-    FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror,
-    PulledFile, State, StoreError, Target, TargetKind,
+    is_follow_up, Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
+    FulfilmentJob as Job, FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff,
+    IngestStatus, Mirror, Origin, PulledFile, State, StoreError, Target, TargetKind,
+    DIGEST_RESERVED,
 };
 use nntune_music_source::MusicSourceError as E;
 
-const MAX_STEPS_PER_JOB: usize = 8;
+const MAX_STEPS_PER_JOB: usize = 16;
 /// Saved just before a start is sent; a later tick finding it fails the job
 /// rather than resend a start whose outcome is unknown.
 const START_SENT: &str = "source_start_sent";
 const TICK_BATCH: usize = 16;
-/// Files linked and handed off per step; most files one source job may list.
-const PULL_BATCH: usize = 8;
+/// Files pulled at once, each on its own writer connection; their tickets are
+/// saved before the next pair starts.
+pub(super) const PULL_LANES: usize = 2;
+/// No new round starts this long into a tick, so the last one still has at
+/// least [`PULL_BUDGET_SECS`] less this to pull in.
+const PULL_WINDOW_SECS: i64 = 4 * 60;
+/// A pull still running this long into its tick is dropped and retried, while
+/// the tick's database connection (about ten minutes) can still save progress.
+pub(super) const PULL_BUDGET_SECS: i64 = 8 * 60;
+/// Finished source jobs not yet pulled before the next one waits, so none
+/// outlasts its pull deadline in a backlog.
+const MAX_PULLING: u32 = 2;
+const RESERVED_RECHECK_SECS: u32 = 600;
+/// How long a pull may take from its `updated_at`; past it the job fails
+/// (retryable) so it stops holding back the next source job. An hour of
+/// pulling, then one digest lease (capped at an hour in 0046) and a recheck.
+const PULL_DEADLINE_SECS: i64 = 2 * 3600 + RESERVED_RECHECK_SECS as i64;
 const MAX_JOB_FILES: usize = 100;
 /// How long a fetch or ingest may run, from its `updated_at` (state entry).
 const DEADLINE_SECS: i64 = 2 * 86_400;
@@ -31,20 +48,50 @@ pub struct TickReport {
     pub lost_races: u32,
 }
 
-/// Advances every due job as far as it can go this tick.
+/// Runs rounds while there is a file to pull and the window is open. Each round
+/// advances every due job, so the next source job never waits behind a pull.
 pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickReport, StoreError> {
     let mut report = TickReport::default();
     if !deps.settings().enabled {
         return Ok(report);
     }
+    let (mut at, pull_by) = (now, now + PULL_BUDGET_SECS);
+    while run_round(deps, at, pull_by, &mut report).await? {
+        match clock(deps) {
+            Some(clock) if clock - now < PULL_WINDOW_SECS => at = clock.max(now),
+            _ => break,
+        }
+    }
+    Ok(report)
+}
+
+fn clock<D: FulfilmentDeps>(deps: &D) -> Option<i64> {
+    deps.now_unix().and_then(|t| i64::try_from(t).ok())
+}
+
+/// Advances every due job as far as it can go, pulling one batch of files at
+/// most. Returns whether it pulled.
+async fn run_round<D: FulfilmentDeps>(
+    deps: &D,
+    now: i64,
+    pull_by: i64,
+    report: &mut TickReport,
+) -> Result<bool, StoreError> {
+    let mut pulled = false;
     for mut job in deps.store().due(now, TICK_BATCH).await? {
         let mut claimed = false;
         for _ in 0..MAX_STEPS_PER_JOB {
             if !job.state.is_workable() || job.due_at > now {
                 break;
             }
+            if matches!(job.state, State::Pulling { .. }) {
+                if pulled {
+                    break;
+                }
+                pulled = true;
+            }
             let expected = job.version;
-            let next = step(deps, job.clone(), claimed, now).await?;
+            let next = step(deps, job.clone(), claimed, now, pull_by).await?;
             if next == job {
                 break;
             }
@@ -58,7 +105,7 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
             job.version = expected + 1;
         }
     }
-    Ok(report)
+    Ok(pulled)
 }
 
 fn fetch_request(s: FetchScope, c: &Chosen, id: &str, cb: Option<String>) -> Option<FetchRequest> {
@@ -71,6 +118,7 @@ fn fetch_request(s: FetchScope, c: &Chosen, id: &str, cb: Option<String>) -> Opt
         source_id: SourceId::parse(raw).ok()?,
         client_ref: SourceId::parse(id).ok()?,
         callback_url: cb,
+        live: false,
     })
 }
 
@@ -112,18 +160,40 @@ fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
 
 type Step = Result<Job, StoreError>;
 
-async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64) -> Step {
+async fn step<D: FulfilmentDeps>(
+    deps: &D,
+    mut job: Job,
+    claimed: bool,
+    now: i64,
+    pull_by: i64,
+) -> Step {
     let settings = deps.settings();
     Ok(match job.state.clone() {
         State::Queued => transition(job, State::Matching, now, now),
-        State::Matching => match_target(deps, job, now).await?,
+        State::Matching => {
+            let next = match_target(deps, job, now).await?;
+            match &next.state {
+                // A follow-up has no reviewer, so what review would say is why
+                // it cannot be fetched.
+                State::NeedsReview { reasons, .. } if is_follow_up(&next) => {
+                    let reasons = reasons.join(",");
+                    fail(next, &reasons, now)
+                }
+                _ => next,
+            }
+        }
         State::Fetching {
             scope,
             chosen,
             slot_reserved: false,
             source_job_id: None,
         } => {
-            if deps.store().source_slots_held().await? >= settings.max_simultaneous {
+            // Requested work goes first: auto jobs yield the slot to any job above them.
+            if deps.store().source_slots_held().await? >= settings.max_simultaneous
+                || deps.store().jobs_pulling().await? >= MAX_PULLING
+                || (job.origin == Origin::AutoPopular
+                    && deps.store().jobs_waiting_above(job.priority).await? > 0)
+            {
                 return Ok(wait(job, None, "waiting_for_slot", now));
             }
             transition(job, held(scope, chosen, None), now, now)
@@ -183,19 +253,28 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                         fail(job, "too_many_files", now)
                     }
                     JobState::Completed { files } => {
-                        let album_matches = match (scope, chosen.release_mbid.as_deref()) {
+                        let album = match (scope, chosen.release_mbid.as_deref()) {
                             (FetchScope::Album, Some(release)) => {
                                 deps.mirror().album_files_match(release, &files).await?
                             }
-                            (FetchScope::Album, None) => false,
-                            _ => true,
+                            _ => None,
                         };
+                        let mut chosen = chosen;
                         let mut files = identify_files(&job.target, scope, &chosen, files);
-                        if !album_matches {
-                            if job.target.kind == TargetKind::Release {
+                        match album {
+                            Some(album) => {
+                                // The source's edition may be a sibling of the requested one.
+                                chosen.release_mbid = Some(album.release_mbid);
+                                files.retain(|f| {
+                                    let at = f.disc_number.zip(f.track_number);
+                                    at.is_some_and(|at| album.positions.contains(&at))
+                                });
+                            }
+                            None if scope == FetchScope::Track => {}
+                            None if job.target.kind == TargetKind::Release => {
                                 return Ok(fail(job, "album_tracklist_mismatch", now));
                             }
-                            files.retain(|file| file.recording_mbid.is_some());
+                            None => files.retain(|file| file.recording_mbid.is_some()),
                         }
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())
@@ -219,6 +298,9 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             chosen,
             mut files,
         } => {
+            if now - job.updated_at >= PULL_DEADLINE_SECS {
+                return Ok(fail(job, "pull_overdue", now));
+            }
             let Ok(job_id) = JobId::parse(&source_job_id) else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
@@ -230,43 +312,79 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                     chosen: c,
                     files,
                 },
+                last_error: None,
                 ..job.clone()
             };
             let todo: Vec<_> = (0..files.len())
                 .filter(|&i| files[i].ticket.is_none())
+                .take(PULL_LANES)
                 .collect();
-            for i in todo.into_iter().take(PULL_BATCH) {
-                let Ok(file_id) = FileId::parse(&files[i].file_id) else {
-                    return Ok(fail(keep(files), "invalid_source_id", now));
-                };
-                let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
-                let sent = deps.source().signed_link(&job_id, &file_id, &clock);
-                let link = match sent.await {
-                    Ok(link) if link.is_usable(clock()) => link,
-                    // The client reports a link it rejects as a bad response.
-                    Ok(_) | Err(MusicSourceError::BadResponse(_)) => {
-                        return Ok(retry(settings, keep(files), "link_unusable", now))
+            let release = chosen.release_mbid.as_deref();
+            // Read here: earlier jobs in this round have used some of the tick.
+            let started = clock(deps).map_or(now, |t| t.max(now));
+            let limit = u64::try_from(pull_by - started).unwrap_or(0);
+            let pulls = todo.iter().map(|&i| {
+                let file = files[i].clone();
+                let _bytes = file.bytes;
+                let pull = pull_file(deps, &job.request_id, &job_id, file, release, now);
+                async move {
+                    let over = std::pin::pin!(deps.delay(limit));
+                    match select(std::pin::pin!(pull), over).await {
+                        Either::Left((pulled, _)) => pulled,
+                        Either::Right(_) => {
+                            // Tells a stall from a file too large for its time.
+                            #[cfg(target_arch = "wasm32")]
+                            ::worker::console_warn!(
+                                "request fulfilment pull_timed_out: bytes {:?}, limit {}s",
+                                _bytes,
+                                limit
+                            );
+                            Err(PullError::TimedOut)
+                        }
                     }
-                    Err(e) => return Ok(source_failure(settings, keep(files), e, now)),
-                };
-                let pulled = PulledFile {
-                    request_id: job.request_id.clone(),
-                    source_job_id: source_job_id.clone(),
-                    link,
-                    file: files[i].clone(),
-                    release_mbid: chosen.release_mbid.clone(),
-                };
-                match deps.ingest().submit(&pulled).await {
-                    Ok(ticket) => files[i].ticket = Some(ticket),
-                    Err(e) => return Ok(handoff_failure(settings, keep(files), e, now)),
                 }
+            });
+            // Every lane finishes before one failure is acted on, so no
+            // issued ticket is lost.
+            let mut failed = None;
+            for (i, pull) in todo.iter().copied().zip(join_all(pulls).await) {
+                match pull {
+                    Ok(ticket) => files[i].ticket = Some(ticket),
+                    // A lease wait must not hide the other lane's real failure.
+                    Err(e) => {
+                        failed = match failed {
+                            Some(PullError::Handoff(r)) if r.code == DIGEST_RESERVED => Some(e),
+                            failed => failed.or(Some(e)),
+                        }
+                    }
+                }
+            }
+            if let Some(e) = failed {
+                let job = keep(files);
+                return Ok(match e {
+                    PullError::FileId => fail(job, "invalid_source_id", now),
+                    PullError::Link => retry(settings, job, "link_unusable", now),
+                    PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
+                    PullError::Source(e) => source_failure(settings, job, e, now),
+                    PullError::Handoff(e) if e.code == DIGEST_RESERVED => {
+                        wait(job, Some(RESERVED_RECHECK_SECS), e.code, now)
+                    }
+                    PullError::Handoff(e) => handoff_failure(settings, job, e, now),
+                });
             }
             if files.iter().any(|f| f.ticket.is_none()) {
                 return Ok(keep(files));
             }
-            transition(job, State::Ingesting { files }, now, now)
+            let ingesting = State::Ingesting {
+                files,
+                source_job_id: Some(source_job_id),
+            };
+            transition(job, ingesting, now, now)
         }
-        State::Ingesting { mut files } => {
+        State::Ingesting {
+            mut files,
+            source_job_id,
+        } => {
             let mut error = None;
             for file in files.iter_mut().filter(|f| f.status == FileStatus::Pending) {
                 let ticket = file.ticket.clone().unwrap_or_default();
@@ -282,7 +400,10 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             let done = target_playable(&job.target, &files);
             let pending = files.iter().any(|f| f.status == FileStatus::Pending);
             let mut job = job;
-            job.state = State::Ingesting { files };
+            job.state = State::Ingesting {
+                files,
+                source_job_id,
+            };
             match error {
                 _ if done => transition(job, State::Playable, now, now),
                 _ if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
@@ -293,6 +414,43 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
         }
         State::NeedsReview { .. } | State::Playable | State::Failed { .. } => job,
     })
+}
+
+enum PullError {
+    FileId,
+    Link,
+    TimedOut,
+    Source(MusicSourceError),
+    Handoff(HandoffError),
+}
+
+/// Links one finished file and hands it to ingest; returns its ticket.
+async fn pull_file<D: FulfilmentDeps>(
+    deps: &D,
+    request_id: &str,
+    job_id: &JobId,
+    file: FileProgress,
+    release_mbid: Option<&str>,
+    now: i64,
+) -> Result<String, PullError> {
+    let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
+    let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
+    let sent = deps.source().signed_link(job_id, &file_id, &clock);
+    let link = match sent.await {
+        Ok(link) if link.is_usable(clock()) => link,
+        // The client reports a link it rejects as a bad response.
+        Ok(_) | Err(MusicSourceError::BadResponse(_)) => return Err(PullError::Link),
+        Err(e) => return Err(PullError::Source(e)),
+    };
+    let pulled = PulledFile {
+        request_id: request_id.to_owned(),
+        source_job_id: job_id.to_string(),
+        link,
+        file,
+        release_mbid: release_mbid.map(str::to_owned),
+    };
+    let submitted = deps.ingest().submit(&pulled).await;
+    submitted.map_err(PullError::Handoff)
 }
 
 fn target_playable(target: &Target, files: &[FileProgress]) -> bool {

@@ -89,7 +89,8 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	await expect.poll(order).toEqual(tracks.map(({ id }) => id));
 	const firstRequest = { track_id: first.id, session_id: tab };
 	const secondRequest = { track_id: second.id, session_id: tab };
-	expect(grants).toEqual([firstRequest, secondRequest]);
+	const advanceRequest = { ...secondRequest, auto_advance: true };
+	expect(grants).toEqual([firstRequest, advanceRequest]);
 	expect([...mediaUrls]).toEqual([firstUrl]);
 
 	// The next successful request must come from an explicit queue choice.
@@ -105,7 +106,7 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	await expect(status).toHaveText('Playing');
 	await expect(announcement).toHaveText(`Playing ${second.title}.`);
 	await expect.poll(order).toEqual(tracks.map(({ id }) => id));
-	expect(grants).toEqual([firstRequest, secondRequest, secondRequest]);
+	expect(grants).toEqual([firstRequest, advanceRequest, secondRequest]);
 	expect([...mediaUrls]).toEqual([firstUrl, secondUrl]);
 	await nativeEnd.dispose();
 });

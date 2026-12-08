@@ -44,7 +44,7 @@ test('offline retry renders the authenticated tab snapshot with a stale badge', 
 		});
 	});
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 	await page.getByRole('button', { name: 'Refresh' }).click();
 
@@ -66,7 +66,7 @@ test('401 clears the scoped snapshot instead of showing another session library'
 		})
 	);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByRole('alert')).toContainText(/signed out|do not have access/i);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -82,7 +82,7 @@ test('auth transition invalidates a previously authenticated tab snapshot', asyn
 			body: JSON.stringify(SEEDED.items)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 
 	const otherTab = await page.context().newPage();
@@ -119,7 +119,7 @@ test('auth transition discards an in-flight response body from the previous sess
 		}) as typeof fetch;
 	}, SEEDED.items);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect
 		.poll(() => page.evaluate(() => typeof Reflect.get(window, '__releaseLibraryBody')))
 		.toBe('function');
@@ -157,7 +157,7 @@ test('non-empty payload with no valid rows preserves the last-good snapshot', as
 		});
 	});
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Refresh' }).click();
 
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
@@ -175,7 +175,7 @@ test('offline load without session verification does not render a prior account 
 	await seedSnapshot(page);
 	await page.route('**/api/library', (route) => route.abort('failed'));
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByRole('alert')).toContainText(/not reachable/i);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -200,7 +200,7 @@ test('stale retry keeps every freshly loaded item beyond the persisted cache cap
 		});
 	});
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(250);
 	await page.getByRole('button', { name: 'Refresh' }).click();
 
@@ -220,7 +220,7 @@ test('fresh library success replaces the snapshot and hides the badge', async ({
 		})
 	);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByTestId('library-list'), 'fresh library list missing').toBeVisible();
 	await expect(page.getByTestId('library-item')).toHaveCount(1);
@@ -244,7 +244,7 @@ test('magic-link redemption invalidates another tab library snapshot', async ({ 
 			body: JSON.stringify(SEEDED.items)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 
 	const magicTab = await page.context().newPage();
@@ -300,7 +300,7 @@ test('blocked storage retains a fresh list as stale after a failed refresh', asy
 		});
 	});
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 	await page.getByRole('button', { name: 'Refresh' }).click();
 
@@ -319,7 +319,7 @@ test('a 401 without an auth receipt withholds the library and offers Retry', asy
 		})
 	);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByRole('alert')).toContainText('Could not verify your library session');
 	await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();

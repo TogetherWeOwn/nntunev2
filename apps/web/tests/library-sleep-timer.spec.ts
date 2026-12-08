@@ -7,7 +7,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	const coral = { id: 'coral', title: 'Coral', streamUrl: libraryAudioUrl('coral') };
 	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [coral] }));
-	await page.goto('/library?track=coral&t=2');
+	await page.goto('/library/tracks?track=coral&t=2');
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const status = player.getByRole('status');
 	const timer = page.getByRole('region', { name: 'Sleep timer' });
@@ -33,7 +33,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	await expect(minutes).toHaveAccessibleDescription(/positive finite number/);
 	await expect(timer.getByRole('alert')).toBeVisible();
 	await expect(timerStatus).toHaveText('Sleep in 1 minute');
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).press('Enter');
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).press('Enter');
 	await page.clock.runFor(29_500); // Also releases the router's deferred link navigation.
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(timer.getByTestId('sleep-timer-remaining')).toHaveText('0:01');

@@ -8,6 +8,9 @@
 	import { APP_VERSION } from '#lib/version.js';
 	import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
+	import { getShellAppearance } from '#lib/shell/appearance.js';
+
+	const appearanceControl = getShellAppearance()?.();
 
 	// Attribution rendering is a pure function of the shipped inventory:
 	// no fetch, loading skeleton or router state. The only failure mode is a
@@ -53,6 +56,12 @@
 <main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
 	<h1 class="nt-workbench-title">Settings</h1>
 
+	<section aria-labelledby="settings-appearance-heading">
+		<h2 class="nt-workbench-heading" id="settings-appearance-heading">Appearance</h2>
+		<p>Applies to this browser.</p>
+		{@render appearanceControl?.()}
+	</section>
+
 	<section aria-labelledby="settings-library-heading">
 		<h2 class="nt-workbench-heading" id="settings-library-heading">Your Library</h2>
 		<p>Your library, favorites and recent searches stay on this device and are never uploaded.</p>
@@ -75,7 +84,6 @@
 		<h2 class="nt-workbench-heading" id="settings-about-heading">About NNTune</h2>
 		<p>Version {APP_VERSION}{isBuildShaKnown(BUILD_SHA) ? ` · build ${BUILD_SHA.slice(0, 7)}` : ''}</p>
 		<LyricsRemovalNotice />
-		<p><a href="/#lyrics-terms">Lyrics terms</a></p>
 
 		{#if validationErrors.length > 0}
 			<p role="alert">Attribution data is unavailable.</p>

@@ -44,6 +44,17 @@ pub fn limit_of(quota: Option<i32>) -> u32 {
         None => 0,
     }
 }
+/// Monthly requests a service account may make when the Worker var is unset.
+pub const SERVICE_DEFAULT_REQUESTS: u32 = 5_000;
+
+/// `SERVICE_ACCOUNT_MONTHLY_REQUESTS`: -1 is unlimited; an unset, blank or
+/// unreadable value is the default, never unlimited.
+pub fn service_limit(raw: Option<&str>) -> u32 {
+    match raw.map(str::trim).map(str::parse::<i32>) {
+        Some(Ok(quota)) if (UNLIMITED_QUOTA..=1_000_000).contains(&quota) => limit_of(Some(quota)),
+        _ => SERVICE_DEFAULT_REQUESTS,
+    }
+}
 /// Rows the member list returns (most recent first).
 pub const MEMBER_LIST_MAX: i64 = 100;
 /// Rows the admin queue returns (open first, most supported first).
@@ -144,6 +155,9 @@ pub enum Allowance {
     /// re-reads its feature row, so a downgrade, lapse or admin edit that
     /// lands after this read still governs the spend.
     Monthly { plan_id: &'static str, limit: u32 },
+    /// A service account: the deploy-set monthly cap ([`service_limit`]),
+    /// counted in the same window as a member's.
+    Service { limit: u32 },
 }
 
 /// Who may request, and how much. Admins always may. Members need an
@@ -712,7 +726,18 @@ pub async fn create_on(
     let role: String = get(&user, "role")?;
     if !matches!(allowance, Allowance::Monthly { .. }) && !crate::admin::is_admin_role(Some(&role))
     {
-        return Ok(CreateOutcome::NotEligible);
+        // A service account's key files as itself under its own cap. The
+        // runtime role may read only user_id on this table (migration 0073).
+        let service = tx
+            .query_typed_opt(
+                "SELECT user_id FROM service_accounts WHERE user_id = $1",
+                &[(&user_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if service.is_none() {
+            return Ok(CreateOutcome::NotEligible);
+        }
     }
     tx.query_typed(
         TARGET_LOCK_SQL,
@@ -853,6 +878,13 @@ pub async fn create_on(
             return Ok(CreateOutcome::QuotaExhausted { used, limit });
         }
     }
+    if let Allowance::Service { limit } = allowance {
+        let window = quota_window_on(&tx, user_id, now).await?;
+        let used = usage_on(&tx, user_id, window).await?;
+        if used >= limit {
+            return Ok(CreateOutcome::QuotaExhausted { used, limit });
+        }
+    }
     let at = i64_of(now)?;
     let (id, outcome) = match open {
         Some((id, _, _)) => (id.clone(), CreateOutcome::Joined(id)),
@@ -885,6 +917,39 @@ pub async fn create_on(
     .map_err(|_| StoreError)?;
     tx.commit().await.map_err(|_| StoreError)?;
     Ok(outcome)
+}
+
+/// Whether the shared library already holds a published track for the recording.
+pub async fn published_recording_on(client: &impl PgQuery, mbid: &str) -> Result<bool, StoreError> {
+    let row = client
+        .query_typed_one(
+            "SELECT EXISTS (SELECT 1 FROM public.tracks t \
+               JOIN public.catalogue_s3_sources s ON s.track_id = t.id AND s.accepted_seq > 0 \
+               WHERE t.mbid = $1::text::uuid) AS published",
+            &[(&mbid, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    get(&row, "published")
+}
+
+/// Declines `request_id` while it is open with exactly one supporter, which
+/// refunds that supporter's unit.
+pub async fn decline_sole_on(
+    client: &impl PgQuery,
+    request_id: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    client
+        .execute_typed(
+            "UPDATE track_requests SET status = 'declined', resolved_at = $2, resolved_by = NULL, \
+               revision = revision + 1 WHERE id = $1 AND status = 'open' \
+               AND (SELECT count(*) FROM track_request_supporters WHERE request_id = $1) = 1",
+            &[(&request_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+        )
+        .await
+        .map(drop)
+        .map_err(|_| StoreError)
 }
 
 const TARGET_STATES_SQL: &str = "WITH wanted AS (\
@@ -1353,9 +1418,15 @@ pub async fn release_on(
     Ok(Some((release_hit(&release)?, tracks)))
 }
 
-const RECORDING_TARGET_SQL: &str = "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
-     LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
+fn recording_target_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    crate::catalogue::with_artist_join(
+        &SQL,
+        "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
+         LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
+        "WHERE rec.mbid = $1::text::uuid",
+    )
+}
 pub(crate) const COMPACT_RECORDING_TARGET_SQL: &str = "
     SELECT rec.title, a.name AS artist_name
     FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec
@@ -1373,7 +1444,7 @@ pub async fn resolve_target_on(
     }
     let sql = match kind {
         TargetKind::Recording => {
-            mirror.mirror_statement(RECORDING_TARGET_SQL, COMPACT_RECORDING_TARGET_SQL)
+            mirror.mirror_statement(recording_target_sql(), COMPACT_RECORDING_TARGET_SQL)
         }
         TargetKind::Release => {
             mirror.mirror_statement(RELEASE_SQL, crate::catalogue_compact::RELEASE)

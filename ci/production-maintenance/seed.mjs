@@ -7,7 +7,7 @@ const shaPattern = /^[0-9a-f]{40}$/;
 const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const empty = (value) => Array.isArray(value) && value.length === 0;
 const page = '?page=1&per_page=2';
-const workerInventory = /^(?:\/accounts\/[0-9a-f]{32}\/workers)?\/workers(?:\/[0-9a-f]{32}\/versions)?$/;
+const workerInventory = /^(?:\/accounts\/[0-9a-f]{32}\/workers)?\/workers(?:\/[0-9a-f]{32}\/versions)?$|^\/accounts\/[0-9a-f]{32}\/workers\/scripts\/nntune-[a-z]+\/versions$/;
 const workerDomainInventory = /^\/accounts\/[0-9a-f]{32}\/workers\/domains$/;
 
 export function workerRequestHasNoErrors(path, method, errors) {

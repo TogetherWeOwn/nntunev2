@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Run the search ranking SQL for a fixed query set and print position 1.
+
+Usage: search_ranking_eval.py [--dsn CONNINFO] [--runs N]
+
+Connects with psql (so PG* variables work) to a database that holds the
+`mb_search_*` views from migration 0077, or plain tables of the same name and
+columns, and runs workers/api/src/catalogue_search/*.sql exactly as the API
+does. It only reads. Exits 1 when any query misses position 1.
+"""
+
+import argparse
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+SQL = Path(__file__).resolve().parents[1] / "workers/api/src/catalogue_search"
+# (query, kind, expected title, expected artist or None)
+CASES = [
+    ("lover", "albums", "Lover", "Taylor Swift"),
+    ("lover taylor swift", "albums", "Lover", "Taylor Swift"),
+    ("lover taylor swift", "tracks", "Lover", "Taylor Swift"),
+    ("taylor", "artists", "Taylor Swift", None),
+    ("taylor swift", "artists", "Taylor Swift", None),
+    ("folklore", "albums", "folklore", "Taylor Swift"),
+    ("sour olivia rodrigo", "albums", "SOUR", "Olivia Rodrigo"),
+    ("thriller", "albums", "Thriller", "Michael Jackson"),
+    ("rumours", "albums", "Rumours", "Fleetwood Mac"),
+    ("nevermind", "albums", "Nevermind", "Nirvana"),
+    ("anti-hero", "tracks", "Anti-Hero", "Taylor Swift"),
+    ("short n' sweet", "albums", "Short n' Sweet", "Sabrina Carpenter"),
+    ("bad guy", "tracks", "bad guy", "Billie Eilish"),
+    ("blinding lights", "tracks", "Blinding Lights", "The Weeknd"),
+    ("drivers license", "tracks", "drivers license", "Olivia Rodrigo"),
+    ("graduation kanye", "albums", "Graduation", "Ye"),
+    ("ctrl sza", "albums", "Ctrl", "SZA"),
+    ("hit me hard and soft", "albums", "Hit Me Hard and Soft", "Billie Eilish"),
+]
+# Result columns holding (title, artist) per kind.
+COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
+
+
+def fold(text):
+    """MusicBrainz spells hyphens and apostrophes with typographic marks."""
+    return text.lower().replace("\u2010", "-").replace("\u2019", "'")
+
+
+def pattern(query):
+    """`like_pattern` in catalogue_search.rs."""
+    query = query.lower()
+    while query and not query[0].isalnum():
+        query = query[1:]
+    return "".join(c if c.isalnum() or c == " " else "_" for c in query)
+
+
+def run(dsn, kind, query, limit, runs, floor="0.6"):
+    sql = (SQL / f"{kind}.sql").read_text()
+    script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
+              f"PREPARE q(text, bigint, text) AS {sql};", "\\timing on"]
+    script += [f"EXECUTE q(:'q', {limit}, :'p');"] * runs
+    out = subprocess.run(
+        ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}"],
+        input="\n".join(script), capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    times = [float(m[1]) for line in out if (m := re.match(r"Time: ([0-9.]+) ms", line))]
+    rows = [line.split("\t") for line in out if "\t" in line]
+    first = rows[: len(rows) // runs]
+    return first, statistics.median(times)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--dsn", default="")
+    cli.add_argument("--runs", type=int, default=3)
+    args = cli.parse_args()
+    misses = 0
+    print(f"{'query':<20} {'kind':<8} {'ms':>7}  {'rank':<5} position 1")
+    for query, kind, title, artist in CASES:
+        # As search_mirror: several words try 0.8 first and retry a short page at 0.6.
+        rows, ms = run(args.dsn, kind, query, 10, args.runs, "0.8" if " " in query else "0.6")
+        if " " in query and kind != "artists" and len(rows) < 10:
+            rows, retry = run(args.dsn, kind, query, 10, args.runs)
+            ms += retry
+        name, by = COLUMNS[kind]
+
+        def matches(row):
+            return fold(row[name]) == fold(title) and (artist is None or row[by] == artist)
+
+        rank = next((i + 1 for i, row in enumerate(rows) if matches(row)), None)
+        misses += rank != 1
+        top = rows[0] if rows else None
+        shown = "-" if top is None else top[name] + (f" ({top[by]})" if by else "")
+        print(f"{query:<20} {kind:<8} {ms:>7.1f}  {rank or '>10':<5} {shown}")
+    print(f"position 1: {len(CASES) - misses}/{len(CASES)}")
+    return 1 if misses else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

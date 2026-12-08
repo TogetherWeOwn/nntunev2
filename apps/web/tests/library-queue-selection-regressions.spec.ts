@@ -30,7 +30,12 @@ const test = base.extend<{ componentPage: Page }, { componentOrigin: string }>({
 		await page.route('**/*', (route) => new URL(route.request().url()).origin === componentOrigin
 			? route.continue() : route.abort());
 		await page.goto(componentOrigin);
-		await expect.poll(() => page.evaluate(() => Boolean(window.queuePick))).toBe(true);
+		// A dependency re-optimization can leave the first load with failed module requests, so a miss reloads.
+		await expect.poll(async () => {
+			const ready = await page.evaluate(() => Boolean(window.queuePick)).catch(() => false);
+			if (!ready) await page.reload().catch(() => {});
+			return ready;
+		}, { timeout: 30_000, intervals: [3_000] }).toBe(true);
 		await use(page);
 	}
 });
@@ -63,7 +68,7 @@ test('filtered library selection keeps the selected identity and complete arrang
 		if (url.pathname.startsWith('/api/') || route.request().resourceType() === 'media') return route.abort();
 		return route.continue();
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 	for (const id of ['reg-mike', 'reg-zulu', 'reg-alpha']) {
 		await page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`).click();

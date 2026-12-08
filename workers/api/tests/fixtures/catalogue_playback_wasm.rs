@@ -96,13 +96,14 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
         session_id: "catalogue-tab".into(),
         play_id: None,
         request_id: None,
+        auto_advance: false,
     };
     let service = PrivatePlayback {
         policy: Some(&policy),
         grant_secret: grant_key.as_bytes(),
     };
     let receipt = service
-        .open_browser(&mut db, &claims, &start, scope, now)
+        .open_browser(&mut db, &claims, &start, scope, now, None)
         .await
         .unwrap()
         .expect("issued private playback receipt");

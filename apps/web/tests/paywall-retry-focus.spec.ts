@@ -141,7 +141,7 @@ test('Retry from a billing page that unmounted never replays its portal request'
 	);
 	// Build history with a client-side link so the layout (and its modal)
 	// stays mounted; a document load would restore a layout without one.
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Account', exact: true }).click();
 	await expect(page).toHaveURL(/\/account\/billing\/?$/);
@@ -152,7 +152,7 @@ test('Retry from a billing page that unmounted never replays its portal request'
 	// Leave through history: the layout-owned modal survives; the billing
 	// component and its opener do not.
 	await page.goBack();
-	await expect(page).toHaveURL(/\/library\/?$/);
+	await expect(page).toHaveURL(/\/library\/tracks\/?$/);
 	await expect(opener).toHaveCount(0);
 	await expect(dialog).toBeVisible();
 	const replay = page

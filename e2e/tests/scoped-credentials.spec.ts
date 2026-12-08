@@ -20,7 +20,7 @@ import {
 // scope-matrix denials by name, header-only transport, names-only
 // diagnostics.
 //
-// NO file-level skip here by design (see demo-audio-contract.spec.ts): the
+// NO file-level skip here by design: the
 // offline describe pins the contract table on every PR (via
 // `npm run test:unit`) with no staging, while each live test skips green
 // when STAGING_BASE_URL is unset and fails closed once it is configured.
@@ -40,17 +40,19 @@ const SCOPES = [
   'plays:write',
   'stream:read',
   'ingest:submit',
+  'requests:write',
 ] as const;
 
 type Scope = (typeof SCOPES)[number];
 
 /** Scope-gate route per scope, not a promise of handler authentication/support. */
 const CANONICAL_ROUTE: Record<Scope, { method: 'GET' | 'POST'; path: string }> = {
-  'library:read': { method: 'GET', path: '/v1/search' },
+  'library:read': { method: 'GET', path: '/v1/playlists' },
   'playlists:write': { method: 'POST', path: '/v1/playlists' },
   'plays:write': { method: 'POST', path: '/v1/plays' },
   'stream:read': { method: 'GET', path: '/v1/stream' },
   'ingest:submit': { method: 'POST', path: '/v1/ingest' },
+  'requests:write': { method: 'POST', path: '/v1/track-requests' },
 };
 
 /** Routes no bearer credential may ever reach (session-only per ADR 0010). */
@@ -105,7 +107,7 @@ type MatrixCase = {
  *    there is session-only, so a bearer with no Origin/session is rejected
  *    401 at that stage. Armed, the grant takes stream:read, so plays:write
  *    is refused 403 by name at the scope gate.
- *  - library:read on GET /v1/search: scope gate passes, data route is
+ *  - library:read on GET /v1/playlists: scope gate passes, data route is
  *    still the plain 404 (route-stage verdict, not a feature acceptance).
  *  - wrong scope on either route: 403 by name.
  */
@@ -113,12 +115,12 @@ function bearerOnlyMatrix(headlessArmed: boolean): ReadonlyArray<MatrixCase> {
   return [
     {
       id: 'search-own',
-      name: 'GET /v1/search with library:read: plain 404 (data route stage)',
+      name: 'GET /v1/playlists with library:read: plain 404 (data route stage)',
       credentialScope: 'library:read',
       method: 'GET',
-      path: '/v1/search',
+      path: '/v1/playlists',
       expectedStatus: 404,
-      reason: 'library own-scope /v1/search must be exactly 404',
+      reason: 'library own-scope /v1/playlists must be exactly 404',
     },
     headlessArmed
       ? {
@@ -152,12 +154,12 @@ function bearerOnlyMatrix(headlessArmed: boolean): ReadonlyArray<MatrixCase> {
     },
     {
       id: 'search-wrong-scope',
-      name: 'GET /v1/search with plays:write: 403 (wrong scope by name)',
+      name: 'GET /v1/playlists with plays:write: 403 (wrong scope by name)',
       credentialScope: 'plays:write',
       method: 'GET',
-      path: '/v1/search',
+      path: '/v1/playlists',
       expectedStatus: 403,
-      reason: 'wrong-scope /v1/search must be exactly 403',
+      reason: 'wrong-scope /v1/playlists must be exactly 403',
     },
   ];
 }
@@ -346,12 +348,16 @@ test.describe('credential contract table (offline, no staging)', () => {
       'plays:write',
       'stream:read',
       'ingest:submit',
+      'requests:write',
     ]);
   });
 
   test('every scope has a canonical bearer route; session-only set is disjoint', () => {
+    const bearerRoutes = new Set(
+      Object.values(CANONICAL_ROUTE).map((r) => `${r.method} ${r.path}`),
+    );
+    expect(bearerRoutes.size).toBe(SCOPES.length);
     const bearerPaths = new Set(Object.values(CANONICAL_ROUTE).map((r) => r.path));
-    expect(bearerPaths.size).toBe(SCOPES.length);
     for (const path of SESSION_ONLY_PATHS) {
       expect(bearerPaths.has(path), `${path} must not double as a bearer route`).toBe(false);
     }
@@ -373,10 +379,10 @@ test.describe('credential contract table (offline, no staging)', () => {
         matrix.map((c) => [c.credentialScope, c.method, c.path, c.expectedStatus]),
         `headless armed=${armed}`,
       ).toEqual([
-        ['library:read', 'GET', '/v1/search', 404],
+        ['library:read', 'GET', '/v1/playlists', 404],
         ['plays:write', 'POST', '/v1/plays', playsOwn],
         ['library:read', 'POST', '/v1/plays', 403],
-        ['plays:write', 'GET', '/v1/search', 403],
+        ['plays:write', 'GET', '/v1/playlists', 403],
       ]);
       expect(new Set(matrix.map((c) => c.id)).size).toBe(matrix.length);
       expect(matrix.filter((c) => c.armDependent).map((c) => c.id)).toEqual(['plays-own']);

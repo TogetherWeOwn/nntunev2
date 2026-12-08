@@ -1,6 +1,9 @@
 use super::{only_replace, Image};
 use crate::ArtistUrl;
-use futures_util::{future::Either, FutureExt, StreamExt};
+use futures_util::{
+    future::{join_all, Either},
+    FutureExt, StreamExt,
+};
 use serde_json::Value;
 use worker::{
     AbortController, Bucket, Date, Delay, Env, Error, Fetch, Headers, Request, RequestInit,
@@ -10,7 +13,21 @@ use worker::{
 const USER_AGENT: &str = "nntune/2 ( https://nntune.com )";
 const MAX_IMAGE_BYTES: usize = 2_000_000;
 const MAX_JSON_BYTES: usize = 65_536;
-const MIN_INTERVAL_MS: u64 = 1_250;
+/// How often one lane of an origin may start a request: R2 limits writes to
+/// one key to one per second. Cover Art Archive serves static files; the
+/// Wikimedia APIs ask for a steady, identified client, so they get fewer lanes.
+const LANE_INTERVAL_MS: u64 = 1_250;
+const COVER_LANES: u64 = 24;
+const WIKI_LANES: u64 = 2;
+/// How many lanes one look at the rate limit reads.
+const LANES_PER_LOOK: u64 = 6;
+/// A cover fetch that has not finished by then is dropped and asked again by
+/// the API: a hung connection should cost a short wait, not eight seconds three
+/// times. The Wikimedia lookups keep the longer limit.
+const COVER_DEADLINE_S: u64 = 5;
+const DOWNLOAD_DEADLINE_S: u64 = 8;
+/// The longest one request waits for its slot before answering 429.
+const MAX_WAIT_MS: u64 = 12_000;
 
 fn unavailable() -> Error {
     Error::RustError("art source unavailable".into())
@@ -20,24 +37,62 @@ fn rate_limited() -> Error {
     Error::RateLimitExceeded("art source cooling down".into())
 }
 
-/// R2 conditional writes limit origin requests across Worker isolates.
-async fn throttle(bucket: &Bucket, origin: &str) -> Result<()> {
-    let key = format!("art/v1/rate/{origin}");
-    let now = Date::now().as_millis();
-    let previous = bucket.head(&key).await?;
-    if previous
-        .as_ref()
-        .is_some_and(|object| now.saturating_sub(object.uploaded().as_millis()) < MIN_INTERVAL_MS)
-    {
-        return Err(rate_limited());
+/// Waits for a free slot of an origin instead of refusing, so a page of
+/// images loads in a few seconds rather than one image per interval. R2
+/// conditional writes keep the spacing across Worker isolates. R2 allows one
+/// write per second to a key, so an origin has several lanes, each used at
+/// most once per `LANE_INTERVAL_MS`, and the origin's rate is the lane count
+/// over that interval.
+async fn throttle(bucket: &Bucket, origin: &str, lanes: u64) -> Result<()> {
+    let started = Date::now().as_millis();
+    loop {
+        // A few neighbouring lanes from a random start, not all of them: one
+        // round of reads instead of several (a Worker keeps six connections
+        // open), and waiters spread over the lanes.
+        let first = (worker::js_sys::Math::random() * lanes as f64) as u64;
+        let states = join_all((0..LANES_PER_LOOK.min(lanes)).map(|offset| async move {
+            let lane = (first + offset) % lanes;
+            let key = format!("art/v1/rate/{origin}-{lane}");
+            let previous = bucket.head(&key).await?;
+            let free_at = previous
+                .as_ref()
+                .map_or(0, |object| object.uploaded().as_millis() + LANE_INTERVAL_MS);
+            Ok::<_, Error>((free_at, key, previous))
+        }))
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+        let now = Date::now().as_millis();
+        let (mut free, busy): (Vec<_>, Vec<_>) = states
+            .into_iter()
+            .partition(|(free_at, ..)| *free_at <= now);
+        if free.is_empty() {
+            let soonest = busy.iter().map(|(free_at, ..)| *free_at).min();
+            // Spread the waiters so they do not all wake on the same millisecond.
+            let wait = soonest.ok_or_else(rate_limited)?.saturating_sub(now)
+                + (worker::js_sys::Math::random() * 100.0) as u64;
+            if now.saturating_sub(started) + wait > MAX_WAIT_MS {
+                return Err(rate_limited());
+            }
+            Delay::from(std::time::Duration::from_millis(wait)).await;
+            continue;
+        }
+        if now.saturating_sub(started) > MAX_WAIT_MS {
+            return Err(rate_limited());
+        }
+        // A random free lane: waiters that all take the first one lose the
+        // conditional write to each other and pay for every retry.
+        let pick = (worker::js_sys::Math::random() * free.len() as f64) as usize;
+        let (_, key, previous) = free.swap_remove(pick.min(free.len() - 1));
+        let taken = bucket
+            .put(&key, now.to_string())
+            .only_if(only_replace(previous.as_ref()))
+            .execute()
+            .await?;
+        if taken.is_some() {
+            return Ok(());
+        }
     }
-    bucket
-        .put(key, now.to_string())
-        .only_if(only_replace(previous.as_ref()))
-        .execute()
-        .await?
-        .ok_or_else(rate_limited)?;
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +121,7 @@ fn trusted_url(source: Source, url: &Url) -> bool {
         (Source::Cover, Some(host)) if host.ends_with(".archive.org") => path
             .split_once("/items/")
             .is_some_and(|(_, tail)| tail.starts_with("mbid-")),
-        (Source::Wikidata, Some("query.wikidata.org")) => path == "/sparql",
+        (Source::Wikidata, Some("www.wikidata.org")) => path == "/w/api.php",
         (Source::Commons, Some("commons.wikimedia.org")) => path == "/w/api.php",
         (Source::CommonsImage, Some("upload.wikimedia.org")) => {
             path.starts_with("/wikipedia/commons/")
@@ -121,7 +176,11 @@ async fn download(url: Url, source: Source, cap: usize) -> Result<Option<(Vec<u8
         }
         Err(unavailable())
     };
-    let deadline = Delay::from(std::time::Duration::from_secs(8));
+    let limit = match source {
+        Source::Cover => COVER_DEADLINE_S,
+        _ => DOWNLOAD_DEADLINE_S,
+    };
+    let deadline = Delay::from(std::time::Duration::from_secs(limit));
     let outcome = futures_util::future::select(fetch.boxed_local(), deadline).await;
     controller.abort();
     match outcome {
@@ -186,21 +245,36 @@ async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Optio
         Some((Source::Wikidata, qid)) => qid,
         _ => return Ok(None),
     };
-    let query =
-        format!("SELECT ?image WHERE {{ wd:{qid} wdt:P18 ?image . }} ORDER BY ?image LIMIT 1");
-    let mut url = Url::parse("https://query.wikidata.org/sparql")?;
+    let mut url = Url::parse("https://www.wikidata.org/w/api.php")?;
     url.query_pairs_mut()
-        .append_pair("query", &query)
+        .append_pair("action", "wbgetclaims")
+        .append_pair("entity", &qid)
+        .append_pair("property", "P18")
         .append_pair("format", "json");
-    throttle(bucket, "wikidata").await?;
+    throttle(bucket, "wikidata", WIKI_LANES).await?;
     let result = json(url, Source::Wikidata).await?;
-    let rows = result["results"]["bindings"]
-        .as_array()
-        .ok_or_else(unavailable)?;
-    Ok(rows
-        .first()
-        .and_then(|row| row["image"]["value"].as_str())
-        .and_then(commons_filename))
+    // MediaWiki reports errors as HTTP 200 without `claims`; that is not "no image".
+    if !result["claims"].is_object() {
+        return Err(unavailable());
+    }
+    Ok(image_claim(&result))
+}
+
+/// The entity's image: a preferred claim over a normal one, a deprecated one
+/// never, the first by name among equals.
+fn image_claim(result: &Value) -> Option<String> {
+    let mut found: Vec<(bool, &str)> = result["claims"]["P18"]
+        .as_array()?
+        .iter()
+        .filter(|claim| claim["rank"] != "deprecated")
+        .filter_map(|claim| {
+            let name = claim["mainsnak"]["datavalue"]["value"].as_str()?;
+            let usable = !name.is_empty() && name.len() <= 256 && !name.contains('|');
+            usable.then_some((claim["rank"] != "preferred", name))
+        })
+        .collect();
+    found.sort_unstable();
+    found.first().map(|(_, name)| (*name).to_owned())
 }
 
 fn plain_text(markup: &str) -> String {
@@ -261,7 +335,7 @@ async fn artist(env: &Env, bucket: &Bucket, mbid: &str, size: &str) -> Result<Op
         ("iiextmetadatafilter", "License|LicenseShortName|Artist"),
         ("titles", &format!("File:{filename}")),
     ]);
-    throttle(bucket, "commons").await?;
+    throttle(bucket, "commons", WIKI_LANES).await?;
     let result = json(url, Source::Commons).await?;
     let pages = result["query"]["pages"]
         .as_array()
@@ -297,6 +371,18 @@ pub async fn load(
         "release" | "release-group" => (),
         _ => return Ok(None),
     }
+    let found = cover(bucket, kind, &mbid, size).await?;
+    if found.is_some() || kind != "release" {
+        return Ok(found);
+    }
+    // The release's own edition has no front cover: use the album's.
+    match crate::http_layer::art_release_group(env, &mbid).await? {
+        Some(group) => cover(bucket, "release-group", &group, size).await,
+        None => Ok(None),
+    }
+}
+
+async fn cover(bucket: &Bucket, kind: &str, mbid: &str, size: &str) -> Result<Option<Image>> {
     let suffix = if size == "original" {
         String::new()
     } else {
@@ -305,14 +391,13 @@ pub async fn load(
     let url = Url::parse(&format!(
         "https://coverartarchive.org/{kind}/{mbid}/front{suffix}"
     ))?;
-    throttle(bucket, "cover-art-archive").await?;
-    Ok(download(url, Source::Cover, MAX_IMAGE_BYTES)
-        .await?
-        .map(|(bytes, location)| Image {
-            bytes,
-            credit: None,
-            revision: cover_revision(&location),
-        }))
+    throttle(bucket, "cover-art-archive", COVER_LANES).await?;
+    let fetched = download(url, Source::Cover, MAX_IMAGE_BYTES).await;
+    Ok(fetched?.map(|(bytes, location)| Image {
+        bytes,
+        credit: None,
+        revision: cover_revision(&location),
+    }))
 }
 
 /// The Cover Art Archive image id in the final archive URL, for example
@@ -385,6 +470,22 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn the_wikidata_image_claim_prefers_preferred_and_skips_deprecated() {
+        let claim = |rank: &str, name: &str| serde_json::json!({"rank": rank, "mainsnak": {"datavalue": {"value": name}}});
+        let result = serde_json::json!({"claims": {"P18": [
+            claim("deprecated", "A.jpg"),
+            claim("normal", "C.jpg"),
+            claim("normal", "B|x.jpg"),
+            claim("preferred", "Z.jpg"),
+            claim("normal", "B.jpg"),
+        ]}});
+        assert_eq!(image_claim(&result).as_deref(), Some("Z.jpg"));
+        let normal = serde_json::json!({"claims": {"P18": [claim("normal", "C.jpg"), claim("normal", "B.jpg")]}});
+        assert_eq!(image_claim(&normal).as_deref(), Some("B.jpg"));
+        assert_eq!(image_claim(&serde_json::json!({"claims": {}})), None);
     }
 
     #[test]

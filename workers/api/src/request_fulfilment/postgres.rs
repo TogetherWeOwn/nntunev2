@@ -3,7 +3,9 @@
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
-use super::{FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target};
+use super::{
+    FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, FOLLOW_UP, LIVE_PRIORITY,
+};
 use crate::popular_feed_run::RunLock;
 use crate::postgres::{PgConnect, PgQuery};
 
@@ -74,12 +76,21 @@ const OWNER_REQUEST: &str = "fulfilment_jobs.origin = 'human' AND EXISTS ( \
       AND NOT EXISTS (SELECT FROM track_request_supporters other \
                      WHERE other.request_id = r.id AND other.user_id <> $2))";
 
+/// What a store scoped to owner `$2` runs. Live jobs and ready-request
+/// follow-ups run for anyone.
+fn in_scope() -> String {
+    format!(
+        "($2::text IS NULL OR priority >= {LIVE_PRIORITY} OR request_id LIKE '{FOLLOW_UP}%' \
+          OR ({OWNER_REQUEST}))"
+    )
+}
+
 pub(crate) type OwnerProgress = std::collections::HashMap<String, serde_json::Value>;
 
 const RETRYABLE: &str = "NOT holds_slot AND (state = 'needs_review' OR
     (state = 'failed' AND job->'state'->>'reason' IN ('source_job_failed',
      'target_not_in_mirror', 'album_tracklist_mismatch', 'too_many_files',
-     'target_file_missing', 'rejected_in_review')))";
+     'target_file_missing', 'pull_overdue', 'pull_timed_out', 'rejected_in_review')))";
 
 pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerProgress> {
     let sql = format!(
@@ -225,7 +236,7 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
        AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
-       AND ($3::text IS NULL OR (EXISTS (SELECT FROM track_request_supporters s \
+       AND ($3::text IS NULL OR j.priority >= $4 OR (EXISTS (SELECT FROM track_request_supporters s \
            WHERE s.request_id = r.id AND s.user_id = $3) AND NOT EXISTS (SELECT \
            FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
      RETURNING r.id";
@@ -293,13 +304,20 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         self.first(sql, request_id).await
     }
 
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE request_id = COALESCE( \
+                   (SELECT job_id FROM fulfilment_job_requests WHERE request_id = $1), $1)";
+        self.first(sql, request_id).await
+    }
+
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND state NOT IN ('needs_review', 'playable', 'failed') \
-                   AND ($2::text IS NULL OR ({OWNER_REQUEST})) \
-                   ORDER BY (holds_slot OR state = 'ingesting') DESC, priority DESC, due_at, \
-                     created_at, request_id LIMIT $3"
+                   AND {} \
+                   ORDER BY (holds_slot OR state IN ('pulling', 'ingesting')) DESC, priority DESC, due_at, \
+                     created_at, request_id LIMIT $3",
+            in_scope()
         );
         let limit = db(i64::try_from(limit))?;
         let client = self.client.lock().await;
@@ -333,11 +351,29 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         self.count(sql, &[]).await
     }
 
+    async fn jobs_pulling(&self) -> Result<u32, StoreError> {
+        let sql = "SELECT count(*) FROM fulfilment_jobs WHERE state = 'pulling' \
+                   AND job->>'last_error' IS DISTINCT FROM 'fulfilment_digest_reserved'";
+        self.count(sql, &[]).await
+    }
+
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError> {
+        let sql = format!(
+            "SELECT count(*) FROM fulfilment_jobs WHERE priority > $1 \
+             AND (state IN ('queued', 'matching') OR (state = 'fetching' AND NOT holds_slot)) \
+             AND {}",
+            in_scope()
+        );
+        self.count(&sql, &[(&priority, Type::INT2), (&self.owner, Type::TEXT)])
+            .await
+    }
+
     async fn find_by_source_job(&self, id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         if let Some(owner) = &self.owner {
             let sql = format!(
                 "SELECT job::text FROM fulfilment_jobs WHERE source_job_id = $1 \
-                 AND {OWNER_REQUEST} ORDER BY request_id LIMIT 1"
+                 AND {} ORDER BY request_id LIMIT 1",
+                in_scope()
             );
             let client = self.client.lock().await;
             return Ok(jobs(
@@ -377,10 +413,11 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             return Err(StoreError);
         }
         if job.state == State::Playable && current.state != State::Playable {
-            let params: [Param<'_>; 3] = [
+            let params: [Param<'_>; 4] = [
                 (&job.request_id, Type::TEXT),
                 (&job.updated_at, Type::INT8),
                 (&self.owner, Type::TEXT),
+                (&LIVE_PRIORITY, Type::INT2),
             ];
             let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
             let marked: Vec<String> = rows

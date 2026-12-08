@@ -1,6 +1,6 @@
 # Missing-track requests
 
-The [fulfilment queue](request-fulfilment-staging.md) serves the configured admin owner.
+The fulfilment queue serves the configured admin owner.
 With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
 under the policies below, and the queue admits their requests by demand
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
@@ -12,7 +12,9 @@ it on.
 
 ## Switch
 
-The API Worker var `TRACK_REQUESTS_ENABLED` must be exactly `"1"`. Any
+The API Worker var `TRACK_REQUESTS_ENABLED` or `REQUEST_FULFILMENT_ENABLED`
+must be exactly `"1"` (production sets the latter with the fulfilment arm),
+and the `REQUEST_FULFILMENT_OWNER_ID` secret must name the owner. Any
 other value, or no value, leaves every route below answering a normally
 sized request with the plain unknown-path 404 before authentication or any
 database read. A body over the shared body limit is refused before route
@@ -27,9 +29,8 @@ Switch-on order:
    only.
 2. Confirm the MusicBrainz mirror binding serves the target environment,
    then merge a reviewed PR that adds `TRACK_REQUESTS_ENABLED = "1"` to the
-   generated `[env.staging.vars]` block in `.github/workflows/deploy.yml`
-   (at production time, the reviewed production API Wrangler config). Never
-   set it in the dashboard: the next deploy replaces dashboard vars.
+   production API's `[vars]` in `workers/api/wrangler.toml`. Never set it in
+   the dashboard: the next deploy replaces dashboard vars.
 3. Confirm `GET /v1/admin/plan-features` shows every paid tier
    `enabled: false`.
 4. Enable tiers one by one with `PUT /v1/admin/plan-features/{plan}/track_requests`
@@ -66,10 +67,12 @@ requests for fulfilment at most four times a minute.
 
 ## Routes
 
-Member routes require a cookie session. A presented bearer gets the
-404, and mutations require the exact Origin.
+Member routes require a cookie session, and mutations require the exact
+Origin. A presented bearer gets the 404, except on create and the member
+list, which also take a `requests:write` key
+([service keys](#service-keys)).
 
-Every route, member and admin, read or write, requires the
+Every cookie route, member and admin, read or write, requires the
 `x-nntune-session-binding` header. The page gets it first from
 `GET /v1/me/likes/session`; the summary and both admin reads also return
 it as `session_binding`. A missing binding, or one from a session that was
@@ -83,7 +86,7 @@ sweep. Member rows carry no `revision`.
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
-| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
+| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
 | `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
 
 Request outcomes:
@@ -118,6 +121,81 @@ including the automatic fulfilment sweep, and every plan write bumps the
 revision, so a stale tab gets `409 conflict` instead of undoing a newer
 change.
 
+### Service keys
+
+`POST /v1/track-requests` and `GET /v1/me/track-requests` also answer an
+`ntk_` key with the `requests:write` scope (ADR 0010). They run exactly as
+for a cookie member, as the key's own user: the request counts against that
+user's allowance and adds that user as a supporter of the target, even when
+someone else's request is already open. Asking again is the same
+`already_requested` no-op. A key needs no Origin or session binding, and the
+list's `session_binding` is `null`. Poll a request by its `kind` and `mbid`:
+`status` is `open`, `fulfilled` or `declined`, and `progress` is the member
+stage.
+
+Eligibility is the cookie rule, with one addition. A service account (a
+`service_accounts` row) may file whatever the owner gate or paid mode. It
+spends one unit per request like a member, against the API Worker var
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (default 5000, `-1` unlimited; a value
+that is not a whole number from -1 to 1000000 reads as the default) in the
+same quota window, with declined requests refunded. Calls stay limited to
+20 creates a minute, and the fulfilment queue's source budget bounds the
+work. A key on any other account follows the cookie rules, so
+under the owner gate it gets the 404. Search, release and retry stay
+cookie-only. Mint the key on the service account's session with
+`requests:write`; keys minted before this scope existed lack it.
+
+### Seed feeder route
+
+`POST /v1/internal/track-requests` takes `{"kind", "mbid"}` like the owner's
+request and files it as the configured owner in the same queue, so the same
+cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
+(a Worker secret of at least 32 characters, from the production Environment
+secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
+or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
+open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Revoke or rotate it by
+setting the Environment secret to a new value and re-arming. Deleting it does not
+clear the Worker secret, because Wrangler keeps secrets across deploys.
+
+### Service-account keys
+
+A service account has no browser session, so its key cannot come from
+`POST /v1/credentials`. The same seed key (and the same 404 for anything
+else) also serves `GET /v1/internal/service-credentials` (each service
+account with its keys' ids, prefixes, scopes and revocation, never a
+secret), `POST /v1/internal/service-credentials` (`{"user_id", "label"}`
+issues a 365-day key with exactly `library:read`, `stream:read` and
+`requests:write`; the secret is in that 201 body only) and
+`POST /v1/internal/service-credentials/revoke` (`{"user_id", "id"}`). Issue and
+revoke are audited under the owner. `POST /v1/internal/subsonic-credentials` (`{"label"}`) and
+`.../subsonic-credentials/revoke` (`{"id"}`) do the same for an apiKey of the configured owner, who passes the
+private-listening gate by role, so the operator can check `/rest` without a browser. The owner never plays through
+Subsonic, so add `"user_id"` of a service account to issue or revoke a key that can `stream`. `scripts/service_key.py` drives them: it
+writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
+and never prints it. Issue the new key, prove it, then revoke the old one.
+The `live-play-probe` workflow (manual, `main` only, `production` Environment)
+uses the same routes to issue a temporary bot key, time the bot's live-play
+calls, and revoke it; a run that cannot revoke fails and names the key's label.
+Each run, and a final step that runs even on cancel, also revokes any
+`live-play-probe-*` key an earlier run left behind.
+
+### Live requests
+
+`POST /v1/live-requests` with `{"mbid"}` (a recording) is the bot's "play it
+now": a service-account key with `requests:write` only; a member or session gets the
+unknown-path 404 and a key without that scope 403. It answers `{"status":"available","track"}` when the
+track is already playable for the account, or is published to the shared
+library and so is admitted to the account on the spot (never fetched a second
+time or charged), `{"status":"not_available"}` when
+no source candidate is confirmed to be that recording or the shared library
+holds it in a way the account cannot be given (nothing is fetched or
+charged), and otherwise `{"status":"live","request_id","track"}` after
+starting one single-track fetch at the highest priority. The request is
+charged like any other (a repeat or a join costs what ADR 0018 says), and the
+normal callback, pull and ingest finish it, so the next play comes from the
+library. A source that is down gives 503 and the request it made is declined
+and refunded.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`
@@ -127,6 +205,37 @@ reads the queue in the transaction that rechecks the admin. A member read
 sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
+
+When fulfilment publishes a track, it also admits it to each service account
+supporting an open request for that recording, under the private-listening
+cohort's invite that account redeemed, so the bot can play it. This is best
+effort inside the publish transaction: if the writer's grants
+(`scripts/request_fulfilment_grants.sql`) were not re-applied, the ingest still
+succeeds and the track is simply not admitted.
+
+### Ready requests play in full
+
+A member sees the album page, never the exact edition a request names, and
+fulfilment accepts any edition of the release group. So a release request is
+complete when each of its tracks has a playable match on that album page (same
+recording, or same title ignoring case), and a recording request when the
+recording is playable.
+
+The cron checks every ready request on its first run of each hour
+(`request_fulfilment/ready_check.rs`). A release track that is not in the
+library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
+to it, so nothing is charged, it yields the source slot to requested work, and
+it shares the hourly job budget. A follow-up that cannot be fetched stays
+`failed` with its reason and is not tried again.
+
+Results are in the API Worker's logs, under one `trace_id` per run:
+
+| `event` | Meaning |
+| --- | --- |
+| `api.ready_check.short` (error) | A request is short and some track has no recorded reason, including a recording that is in the library but not on the album page |
+| `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
+| `api.ready_check.done` | The run's totals |
+| `api.ready_check.failed` (error) | The run did not finish; `stage` says where |
 
 ## Data
 
@@ -144,8 +253,8 @@ configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
 `"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
 `MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
 
-Staging arms it only when the repository variable
-`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`: the deploy adds the
-var and both secrets from the protected `staging` environment, or fails.
+Production arms it only when the repository variable
+`REQUEST_FULFILMENT_PRODUCTION_ENABLED` is exactly `true`: the next deploy
+adds the var and both secrets from the `production` Environment, or fails.
 Switch-off: unset the variable and redeploy, then revoke the key at the
 source and delete both Worker secrets, which survive deploys.

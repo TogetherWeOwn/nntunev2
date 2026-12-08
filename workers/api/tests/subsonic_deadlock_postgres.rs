@@ -337,7 +337,7 @@ async fn reauthentication_overlapping_issuance_completes_without_deadlock() {
         let result = contender_runtime().block_on(async move {
             let store = session_retry_store_for_postgres_test(issue_client);
             store
-                .insert_subsonic_credential(&credential, &session)
+                .insert_subsonic_credential(&credential, Some(&session))
                 .await
         });
         let _ = issue_tx.send(result);

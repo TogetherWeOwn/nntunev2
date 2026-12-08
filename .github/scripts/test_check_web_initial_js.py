@@ -87,13 +87,21 @@ def test_measures_startup_nodes_page_blocking_and_load_time_imports() -> None:
     assert rows["/home"]["raw"] == 1_370 + 300 + 70 + 5_000 + 50, rows
 
 
-def test_overage_fails_and_is_annotated() -> None:
+def test_enforced_route_overage_fails_and_is_annotated() -> None:
     summary = Path(tempfile.mkdtemp()) / "summary.md"
-    with patch.multiple(mod, BUDGET_ROUTE_GZIP_BYTES=10, TARGET_ROUTE_SPECIFIC_GZIP_BYTES=10):
+    with patch.multiple(mod, TARGET_ROUTE_SPECIFIC_GZIP_BYTES=10):
         code, text = _run(_fixture(), {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)})
     assert code == 1 and "initial JS: FAIL:" in text and "::error::initial JS over budget" in text, text
-    assert "/home gzip " in text and "/home specific " in text, text
+    assert "initial JS:   / specific " in text and "WARNING (not enforced): /home specific " in text, text
+    assert "::warning::initial JS over target" in text, text
     assert "| `/home` | app | 8 |" in summary.read_text(encoding="utf-8")
+
+
+def test_other_route_overage_only_warns() -> None:
+    with patch.multiple(mod, TARGET_ROUTE_GZIP_BYTES=250):
+        code, text = _run(_fixture())
+    assert code == 0 and "initial JS: PASS:" in text, text
+    assert "WARNING (not enforced): /home gzip " in text and "initial JS:   / gzip " not in text, text
 
 
 def test_missing_or_malformed_manifest_fails_closed() -> None:
