@@ -250,7 +250,7 @@ fn a_pull_past_its_deadline_fails_retryably_and_stops_counting() {
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state.as_str(), "pulling");
     assert_eq!(block_on(d.store.jobs_pulling()), Ok(1));
-    block_on(run_tick(&d, job.updated_at + 3600)).unwrap();
+    block_on(run_tick(&d, job.updated_at + 7800)).unwrap();
     let reason = "pull_overdue".to_string();
     assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
     assert_eq!(block_on(d.store.jobs_pulling()), Ok(0));

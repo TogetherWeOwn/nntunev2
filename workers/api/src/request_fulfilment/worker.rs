@@ -32,12 +32,11 @@ const PULL_BUDGET_SECS: i64 = 8 * 60;
 /// Finished source jobs not yet pulled before the next one waits, so none
 /// outlasts its pull deadline in a backlog.
 const MAX_PULLING: u32 = 2;
-/// How long a pull may take from its `updated_at`; past it the job fails
-/// (retryable) so it stops holding back the next source job.
-const PULL_DEADLINE_SECS: i64 = 3600;
 const RESERVED_RECHECK_SECS: u32 = 600;
-/// Longest another upload holds a digest lease.
-const RESERVATION_SECS: i64 = 3600;
+/// How long a pull may take from its `updated_at`; past it the job fails
+/// (retryable) so it stops holding back the next source job. An hour of
+/// pulling, then one digest lease (capped at an hour in 0046) and a recheck.
+const PULL_DEADLINE_SECS: i64 = 2 * 3600 + RESERVED_RECHECK_SECS as i64;
 const MAX_JOB_FILES: usize = 100;
 /// How long a fetch or ingest may run, from its `updated_at` (state entry).
 const DEADLINE_SECS: i64 = 2 * 86_400;
@@ -284,10 +283,7 @@ async fn step<D: FulfilmentDeps>(
             chosen,
             mut files,
         } => {
-            // A lease taken after the pull began can outlive its deadline.
-            let waiting = job.last_error.as_deref() == Some(DIGEST_RESERVED);
-            let grace = if waiting { RESERVATION_SECS } else { 0 };
-            if now - job.updated_at >= PULL_DEADLINE_SECS + grace {
+            if now - job.updated_at >= PULL_DEADLINE_SECS {
                 return Ok(fail(job, "pull_overdue", now));
             }
             let Ok(job_id) = JobId::parse(&source_job_id) else {
