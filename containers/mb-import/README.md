@@ -622,6 +622,15 @@ once it is populated, apply the swap migration that renames it to
 `mb_search_track` and drops `_next` from `mb_refresh_search()` in the same file. Rollback is a forward migration dropping the view and
 restoring the 0077 function.
 
+0083 is that swap: it drops `mb_search_track`, renames `mb_search_track_next`
+and its indexes to the old names, and puts `mb_refresh_search()` back to three
+views. It refuses while the old view is populated and the new one is not, so
+check `ispopulated` and the row count before planning it. The renamed view keeps
+its grants and the schema digest returns to 0080's. `DROP` briefly blocks
+search reads; the runner's lock timeout fails the apply if a refresh holds the
+view, so rerun it then. Rollback is a forward migration recreating the 0077
+view, which then needs a refresh before readers use it.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
