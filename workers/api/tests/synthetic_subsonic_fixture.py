@@ -125,7 +125,7 @@ def mirror_files():
     return ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
             "0017_mb_replication_packet_ledger.sql", "0030_mb_mirror_w6b.sql",
             "0064_mb_cc0_refresh_state.sql", "0065_mb_mirror_slim.sql", "0070_mb_recording_credits.sql",
-            "0071_mb_url_link_indexes.sql")
+            "0071_mb_url_link_indexes.sql", "0077_mb_search_views.sql")
 
 
 def snapshot_sql():

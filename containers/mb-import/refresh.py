@@ -35,6 +35,8 @@ TABLES = {
 SCHEMA_SEQUENCE = 31
 LAG_LIMIT_SECONDS = 96 * 60 * 60
 STATE = "public.mb_cc0_refresh_state"
+SEARCH_VIEWS_INTERVAL = 24 * 60 * 60
+SEARCH_VIEWS_TIMEOUT = 3300000  # Under psql()'s one hour subprocess limit.
 
 
 class RefreshError(Exception):
@@ -203,13 +205,13 @@ def write_changes(sql, timestamp):
              f"ROW({','.join(f'old.{column}' for column in key_columns)}));")
 
 
-def psql(*, statement=None, script=None):
+def psql(*, statement=None, script=None, statement_timeout=300000):
     try:
         command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"]
         if statement is not None:
             command.extend(["-c", statement])
         env = {**os.environ, "LC_ALL": "C", "PGCONNECT_TIMEOUT": "15", "PGGSSENCMODE": "disable",
-               "PGOPTIONS": "-c lock_timeout=15000 -c statement_timeout=300000"}
+               "PGOPTIONS": f"-c lock_timeout=15000 -c statement_timeout={statement_timeout}"}
         result = subprocess.run(command, stdin=script, capture_output=True, env=env,
                                 check=True, text=True, timeout=3600)
     except subprocess.CalledProcessError as error:
@@ -222,6 +224,20 @@ def psql(*, statement=None, script=None):
     except subprocess.SubprocessError as error:
         raise RefreshError("mirror transaction or connection failed") from error
     return result.stdout.strip()
+
+
+def refresh_search_views(work):
+    """Rebuild the mb_search_* views (0077) if the last rebuild is over a day old.
+
+    Popularity moves slowly and a rebuild reads the whole mirror, so replay and
+    refresh runs share this daily stamp. The first call also populates them.
+    """
+    stamp = work / "search-views.refreshed"
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < SEARCH_VIEWS_INTERVAL:
+        return False
+    psql(statement="SELECT public.mb_refresh_search()", statement_timeout=SEARCH_VIEWS_TIMEOUT)
+    stamp.touch()
+    return True
 
 
 def apply(before, after, work):
@@ -292,6 +308,7 @@ def main(argv=None):
                 return 0
             with tempfile.TemporaryDirectory(dir=args.work) as work:
                 current = cycle(args.spool, Path(work))
+            refresh_search_views(args.work)
             lag = max(0, int((datetime.now(timezone.utc) - current.timestamp).total_seconds()))
             report.update(sequence=current.sequence, lag_seconds=lag)
             if lag > LAG_LIMIT_SECONDS:
