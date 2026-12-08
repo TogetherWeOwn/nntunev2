@@ -340,6 +340,18 @@ pub async fn load(
         "release" | "release-group" => (),
         _ => return Ok(None),
     }
+    let found = cover(bucket, kind, &mbid, size).await?;
+    if found.is_some() || kind != "release" {
+        return Ok(found);
+    }
+    // The release's own edition has no front cover: use the album's.
+    match crate::http_layer::art_release_group(env, &mbid).await? {
+        Some(group) => cover(bucket, "release-group", &group, size).await,
+        None => Ok(None),
+    }
+}
+
+async fn cover(bucket: &Bucket, kind: &str, mbid: &str, size: &str) -> Result<Option<Image>> {
     let suffix = if size == "original" {
         String::new()
     } else {
