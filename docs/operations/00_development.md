@@ -67,7 +67,7 @@ CI evidence, not local transcripts.
 ## Production health check
 
 `python3 scripts/cf_health_check.py [--hours 24] [--json]` reports art 5xx rate, art edge
-cache hit rate, API wall p50 and p95 (overall and member-facing) and Worker errors from
+cache hit rate (the API's Cache API lookups), API wall p50 and p95 (overall and member-facing) and Worker errors from
 Cloudflare. It reads `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `NNTUNE_ZONE_ID`
 from the environment; the token needs read access to account Analytics, Workers
 Observability and zone Analytics. Flags such as `--max-art-5xx 0.01` or `--max-p95-ms 2000`

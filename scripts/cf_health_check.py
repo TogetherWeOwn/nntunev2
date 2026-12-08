@@ -94,10 +94,15 @@ def groups(aggregate):
 
 
 def parse_edge(rows):
+    # The zone dataset also logs the Worker's own Cache API calls, where a lookup miss is a 504
+    # and a store is a 204. Visitors are `eyeball`; the Worker's edge cache is `edgeWorkerCacheAPI`.
     status, cache = Counter(), Counter()
     for row in rows:
-        status[row["dimensions"]["edgeResponseStatus"]] += row["count"]
-        cache[row["dimensions"]["cacheStatus"]] += row["count"]
+        source = row["dimensions"]["requestSource"]
+        if source == "eyeball":
+            status[row["dimensions"]["edgeResponseStatus"]] += row["count"]
+        elif source == "edgeWorkerCacheAPI":
+            cache[row["dimensions"]["cacheStatus"]] += row["count"]
     total, errors = sum(status.values()), sum(n for s, n in status.items() if s >= 500)
     cacheable = sum(n for k, n in cache.items() if k in CACHEABLE)
     return {"requests": total, "5xx": errors, "rate_5xx": ratio(errors, total),
@@ -138,7 +143,7 @@ def fetch_edge(now, hours):
     query = """query($z: String!, $f: ZoneHttpRequestsAdaptiveGroupsFilter_InputObject!) {
       viewer { zones(filter: {zoneTag: $z}) {
         httpRequestsAdaptiveGroups(limit: 1000, filter: $f) {
-          count dimensions { cacheStatus edgeResponseStatus } } } } }"""
+          count dimensions { requestSource cacheStatus edgeResponseStatus } } } } }"""
     window = {"datetime_geq": iso(now - timedelta(hours=hours)), "datetime_leq": iso(now),
               "OR": [{"clientRequestPath_like": path} for path in ART_PATHS]}
     zone = graphql(query, {"z": os.environ["NNTUNE_ZONE_ID"], "f": window})["zones"][0]
@@ -231,7 +236,7 @@ def render(report):
     section("Art 5xx, edge ", "art_edge", lambda d: f"{pct(d['rate_5xx'])} ({d['5xx']}/{d['requests']})")
     section("Art 5xx, API  ", "art_api", lambda d: f"{pct(d['rate_5xx'])} ({d['5xx']}/{d['requests']})")
     section("Art cache hit ", "art_edge", lambda d: (
-        f"{pct(d['cache_hit_rate'])} of {d['cacheable']} cacheable; cacheStatus "
+        f"{pct(d['cache_hit_rate'])} of {d['cacheable']} lookups; cacheStatus "
         + (", ".join(f"{k}={v}" for k, v in d["cache"].items()) or "none seen")))
     section("Member latency", "latency_member",
             lambda d: f"p50 {ms(d['p50_ms'])}, p95 {ms(d['p95_ms'])} ({d['requests']} requests)")
