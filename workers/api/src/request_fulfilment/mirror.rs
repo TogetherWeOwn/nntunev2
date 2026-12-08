@@ -207,31 +207,33 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
 /// A mirror lookup past this long logs its kind, even when a deadline drops it unfinished.
 const SLOW_QUERY_MS: u64 = 500;
 
-struct Timed {
+struct Timed<'a> {
     kind: &'static str,
+    trace: Option<&'a str>,
     started: u64,
     rows: Option<usize>,
 }
 
-impl Timed {
-    fn new(kind: &'static str) -> Self {
+impl<'a> Timed<'a> {
+    fn new(kind: &'static str, trace: Option<&'a str>) -> Self {
         let started = crate::slow_steps::now_ms();
         Self {
             kind,
+            trace,
             started,
             rows: None,
         }
     }
 }
 
-impl Drop for Timed {
+impl Drop for Timed<'_> {
     fn drop(&mut self) {
         let ms = crate::slow_steps::now_ms().saturating_sub(self.started);
         if ms < SLOW_QUERY_MS {
             return;
         }
         let fields = serde_json::json!({"kind": self.kind, "ms": ms, "rows": self.rows});
-        let trace = crate::logging::resolve_trace_id(None);
+        let trace = crate::logging::resolve_trace_id(self.trace);
         let level = crate::logging::Level::Warn;
         crate::worker_entry::emit_record(level, "api.mirror.slow_query", &trace, fields);
     }
@@ -239,6 +241,7 @@ impl Drop for Timed {
 
 pub struct PgMirror<C> {
     client: C,
+    trace: Option<String>,
 }
 
 type Res<T> = Result<T, StoreError>;
@@ -250,11 +253,21 @@ type Found = (Vec<MbRecording>, bool);
 impl<C: PgQuery> PgMirror<C> {
     /// `client` is a connection to the mirror cluster (`MB_DB`).
     pub fn new(client: C) -> Self {
-        Self { client }
+        Self {
+            client,
+            trace: None,
+        }
+    }
+
+    /// Slow-lookup records carry this request trace id.
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    pub(crate) fn traced(self, trace: &str) -> Self {
+        let trace = Some(trace.to_owned());
+        Self { trace, ..self }
     }
 
     async fn rows(&self, kind: &'static str, sql: &str, params: &[Param<'_>]) -> Res<Vec<Row>> {
-        let mut timed = Timed::new(kind);
+        let mut timed = Timed::new(kind, self.trace.as_deref());
         let rows = self.client.query_typed(sql, params).await;
         let rows = rows.map_err(|_| StoreError)?;
         timed.rows = Some(rows.len());

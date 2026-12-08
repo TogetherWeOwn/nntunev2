@@ -8948,9 +8948,15 @@ impl Store for PgStore {
             return Self::bounded(
                 async {
                     let mirror = self.connect_mirror().await?;
-                    crate::request_fulfilment::runtime::live_match(env, mirror, mbid, now)
-                        .await
-                        .map_err(|_| StoreError)
+                    crate::request_fulfilment::runtime::live_match(
+                        env,
+                        mirror,
+                        &self.trace_id,
+                        mbid,
+                        now,
+                    )
+                    .await
+                    .map_err(|_| StoreError)
                 },
                 LIVE_MATCH_TIMEOUT_MS,
             )
