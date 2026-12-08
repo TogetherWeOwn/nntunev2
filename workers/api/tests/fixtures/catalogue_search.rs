@@ -94,3 +94,38 @@ fn search_query_string_follows_the_documented_contract() {
         assert_eq!(parse(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn suggest_lists_artists_then_albums_then_playable_tracks() {
+    const OWNED: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    let (h, cookie, _) = play_bearer_harness("library:read", false);
+    seed_catalogue(&h);
+    let item = |kind: &str, mbid: &str| serde_json::json!({"kind": kind, "mbid": mbid, "title": "T", "subtitle": ""});
+    let other = "aaaaaaaa-0000-4000-8000-000000000002";
+    h.store.suggestions.replace(
+        serde_json::from_value(serde_json::json!([item("artist", "artist-1"), item("track", other), item("track", OWNED)]))
+            .unwrap(),
+    );
+    h.store.track_shared_audio.borrow_mut().insert(OWNED.into());
+    let get = |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, Some(ORIGIN));
+    assert_eq!(get("/v1/search/suggest?q=ti", None).status, 401);
+    assert_eq!(get("/v1/search/suggest?q=t", Some(cookie.clone())).status, 422);
+    let response = get("/v1/search/suggest?q=%20TI", Some(cookie));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(body["query"], "ti");
+    let items: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["kind"].as_str().unwrap(), i["mbid"].as_str().unwrap(), i["available"].as_bool()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("artist", "artist-1", None),
+            ("track", OWNED, Some(true)),
+            ("track", "aaaaaaaa-0000-4000-8000-000000000002", Some(false)),
+        ]
+    );
+}

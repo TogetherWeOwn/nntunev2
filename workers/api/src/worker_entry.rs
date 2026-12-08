@@ -61,6 +61,39 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 /// split the app-side page (above) from mirror enrichment (this binding).
 /// Must match `wrangler.toml.example`; the shared `nntunev2-mb` config id
 /// is inventoried in docs/ops.md like the mb worker's `MB_DB_BINDING`.
+/// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
+/// cache is per colo and absent on `workers.dev`, where every call misses.
+mod suggest_cache {
+    use crate::catalogue_suggest::Suggestion;
+
+    pub(super) const BUDGET_MS: u64 = 2_000;
+    const TTL_SECONDS: u32 = 60;
+
+    pub(super) fn key(q: &str) -> String {
+        let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
+        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}")
+    }
+
+    pub(super) async fn get(key: &str) -> Option<Vec<Suggestion>> {
+        let mut hit = worker::Cache::default().get(key, false).await.ok()??;
+        hit.json().await.ok()
+    }
+
+    pub(super) async fn put(key: &str, found: &[Suggestion]) {
+        let Ok(mut response) = worker::Response::from_json(&found) else {
+            return;
+        };
+        let cache_control = format!("public, max-age={TTL_SECONDS}");
+        if response
+            .headers_mut()
+            .set("Cache-Control", &cache_control)
+            .is_ok()
+        {
+            let _ = worker::Cache::default().put(key, response).await;
+        }
+    }
+}
+
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 /// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
@@ -7466,6 +7499,33 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+    }
+
+    /// The catalogue part is shared, so it is cached per colo by the
+    /// normalised query; a hit never opens a mirror connection.
+    async fn catalogue_suggest(
+        &self,
+        query: &crate::catalogue_suggest::SuggestQuery,
+    ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
+        let key = suggest_cache::key(&query.q);
+        if let Some(hit) = suggest_cache::get(&key).await {
+            return Ok(hit);
+        }
+        let found = Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                crate::catalogue_suggest::suggest_mirror(&mirror, query)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_suggest");
+                    })
+            },
+            suggest_cache::BUDGET_MS,
+        )
+        .await?;
+        suggest_cache::put(&key, &found).await;
+        Ok(found)
     }
 
     async fn catalogue_page(

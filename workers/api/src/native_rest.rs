@@ -599,6 +599,7 @@ pub fn scope_for_operation_with(
                 || one_segment_after("/v1/tracks/", path)
                 || crate::lyrics::read_track_id(path).is_some()
                 || path == "/v1/search"
+                || path == "/v1/search/suggest"
                 || path == "/v1/playlists"
                 || target_after("/v1/playlists/", path)
             {
