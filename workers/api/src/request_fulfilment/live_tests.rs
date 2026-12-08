@@ -145,4 +145,15 @@ fn a_refused_start_fails_the_job_instead_of_leaving_it_to_run_unlive() {
     };
     assert_eq!(reason, "source_start_failed");
     assert!(d.source.started.borrow().is_empty());
+
+    let chosen = confirmed(&d);
+    d.source
+        .start_errors
+        .borrow_mut()
+        .push(MusicSourceError::NotFound);
+    assert_eq!(start(&d, "r2", chosen, 0), LiveStart::NotAvailable);
+    let State::Failed { reason } = d.store.job("r2").unwrap().state else {
+        panic!("not failed")
+    };
+    assert_eq!(reason, "source_track_gone");
 }
