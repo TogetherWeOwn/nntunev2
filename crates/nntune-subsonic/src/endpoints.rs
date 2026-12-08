@@ -1200,6 +1200,10 @@ pub fn handle_endpoint<S: Library>(
             EndpointResult::Doc(vec![])
         }
         "getBookmarks" => EndpointResult::Doc(vec![("bookmarks".to_string(), Value::Map(vec![]))]),
+        "getInternetRadioStations" => EndpointResult::Doc(vec![(
+            "internetRadioStations".to_string(),
+            Value::Map(vec![]),
+        )]),
         "getScanStatus" => EndpointResult::Doc(vec![(
             "scanStatus".to_string(),
             Value::map(vec![

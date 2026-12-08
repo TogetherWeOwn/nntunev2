@@ -1383,3 +1383,18 @@ fn scan_status_is_a_subsonic_document() {
         "{text}"
     );
 }
+
+#[test]
+fn internet_radio_stations_is_an_empty_list_not_a_failure() {
+    let app = SubsonicApp::new(MemStore::seeded());
+    let text = String::from_utf8(get(
+        &app,
+        "/rest/getInternetRadioStations",
+        &format!("{KEY}&f=json"),
+    ))
+    .unwrap();
+    assert!(
+        text.contains("\"status\":\"ok\"") && text.contains("\"internetRadioStations\""),
+        "{text}"
+    );
+}
