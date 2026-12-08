@@ -50,16 +50,33 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         release_mbid: mbid(release),
         available: false,
         track_id: None,
+        other_edition: false,
     };
+    let titled = |release: u32, no: i16, title: &str| AlbumTrack {
+        title: title.into(),
+        ..track(release, no)
+    };
+    // All three releases play two songs; 600 misses the fewest and wins.
     let album_page = Page::Album(AlbumPage {
         album: AlbumInfo {
             hit: album_hit(300),
             release_mbid: None,
         },
-        tracks: vec![track(500, 1), track(500, 2), track(600, 1), track(600, 2)],
+        tracks: vec![
+            titled(500, 1, "One"),
+            titled(500, 2, "Bonus"),
+            titled(500, 3, " three "),
+            titled(500, 4, "Lost"),
+            titled(550, 1, "one"),
+            titled(550, 2, "bonus"),
+            titled(550, 3, "two"),
+            titled(550, 4, "Lost"),
+            titled(600, 1, "One"),
+            titled(600, 2, "Two"),
+            titled(600, 3, "Three"),
+        ],
     });
-    // The earliest release (500) shares one playable recording; 600 has two and wins.
-    for playable in [112, 901, 1001, 1002] {
+    for playable in [112, 901, 903, 952, 953, 1001, 1002] {
         h.store.track_shared_audio.borrow_mut().insert(mbid(playable));
     }
     let get = |h: &Harness, path: &str| {
@@ -88,8 +105,30 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     let (status, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["album"]["release_mbid"], mbid(600));
-    assert_eq!(page["tracks"].as_array().map(Vec::len), Some(2));
-    assert_eq!(page["tracks"][1]["available"], true);
+    let rows: Vec<_> = page["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let text = |key| t[key].as_str().unwrap().to_owned();
+            (text("mbid"), text("title"), t["other_edition"] == true)
+        })
+        .collect();
+    // "Three" plays 500's recording in place; 550's "bonus" follows once.
+    let want = [
+        (1001, "One", false),
+        (1002, "Two", false),
+        (903, "Three", false),
+        (952, "bonus", true),
+    ]
+    .map(|(n, title, other)| (mbid(n), title.to_owned(), other));
+    assert_eq!(rows, want, "{page}");
+    // Nothing playable: the earliest release, not the shortest.
+    let shared = h.store.track_shared_audio.take();
+    h.store.detail_page.replace(Some(album_page.clone()));
+    let (_, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
+    assert_eq!(page["album"]["release_mbid"], mbid(500), "{page}");
+    h.store.track_shared_audio.replace(shared);
     h.store.detail_page.replace(None);
     for path in [
         format!("/v1/artists/{}", mbid(2)),

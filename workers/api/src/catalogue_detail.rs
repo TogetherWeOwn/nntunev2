@@ -12,7 +12,10 @@
 //! ten shown are read from `mb_recording`, because joining all of them there is
 //! most of a first visit's time.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use serde::Serialize;
 use tokio_postgres::{
@@ -58,9 +61,15 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\
      FROM mb_release_group g LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
-const GROUP_TRACKS_SQL: &str = "WITH rel AS MATERIALIZED (SELECT mbid, year FROM mb_release \
-       WHERE release_group_mbid = $1::text::uuid \
-       ORDER BY year ASC NULLS LAST, mbid ASC LIMIT 20) \
+// One edition per release title and year is read before any second pressing:
+// the earliest editions alone are mostly pressings of one tracklist, and miss
+// the later expanded ones. 16, not more: these run longer, and a cold read has
+// to stay at what the 20 earliest cost.
+const GROUP_TRACKS_SQL: &str = "WITH rel AS MATERIALIZED (SELECT mbid, year FROM \
+       (SELECT mbid, year, row_number() OVER (PARTITION BY year, title \
+           ORDER BY mbid ASC) AS n \
+         FROM mb_release WHERE release_group_mbid = $1::text::uuid) ed \
+       ORDER BY n, year ASC NULLS LAST, mbid ASC LIMIT 16) \
      SELECT rel.mbid::text AS release_mbid, t.recording_mbid::text AS mbid, \
        rec.title, rec.duration_ms, t.medium_no, t.track_no \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
@@ -106,9 +115,12 @@ pub struct AlbumTrack {
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
+    /// A playable song the shown release lacks, listed after its tracks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other_edition: bool,
 }
 
-/// An album with the tracks of up to 20 of its releases, earliest first.
+/// An album with the tracks of up to 16 of its releases, earliest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumPage {
     pub album: AlbumInfo,
@@ -116,28 +128,60 @@ pub struct AlbumPage {
 }
 
 impl AlbumPage {
-    /// Keep the tracks of one representative release: the one with the most
-    /// playable recordings, earliest on a tie. Editions share some recordings,
-    /// so "earliest with any playable" picked an edition we never published.
+    /// Show one release: the most playable tracks, then the fewest unplayable,
+    /// then the earliest. With nothing playable only the date counts, or the
+    /// shortest sampler would stand for the album. Playable songs from the other releases follow it. A
+    /// song is its recording or its title, so one the shown release cannot play
+    /// takes the playable recording in its own row.
     fn resolve(mut self, available: &Playable) -> Self {
-        let mut playable: Vec<(&str, usize)> = Vec::new();
+        let mut releases: Vec<(&str, usize, usize)> = Vec::new();
         for t in &mut self.tracks {
             t.available = available.contains_key(&t.mbid);
             t.track_id = available.get(&t.mbid).cloned().flatten();
-            match playable.iter_mut().find(|(r, _)| *r == t.release_mbid) {
-                Some((_, n)) => *n += usize::from(t.available),
-                None => playable.push((&t.release_mbid, usize::from(t.available))),
+            let (playable, missing) = (usize::from(t.available), usize::from(!t.available));
+            match releases.iter_mut().find(|(r, ..)| *r == t.release_mbid) {
+                Some(r) => {
+                    r.1 += playable;
+                    r.2 += missing;
+                }
+                None => releases.push((&t.release_mbid, playable, missing)),
             }
         }
-        let pick = playable
+        self.album.release_mbid = releases
             .iter()
-            .fold(None, |best: Option<&(&str, usize)>, r| match best {
-                Some(b) if b.1 >= r.1 => best,
-                _ => Some(r),
-            });
-        self.album.release_mbid = pick.map(|(r, _)| (*r).to_owned());
-        self.tracks
-            .retain(|t| Some(&t.release_mbid) == self.album.release_mbid.as_ref());
+            .min_by_key(|(_, playable, missing)| {
+                (Reverse(*playable), (*playable > 0).then_some(*missing))
+            })
+            .map(|(r, ..)| (*r).to_owned());
+        let (mut page, others): (Vec<_>, Vec<_>) = self
+            .tracks
+            .into_iter()
+            .partition(|t| Some(&t.release_mbid) == self.album.release_mbid.as_ref());
+        let name = |t: &AlbumTrack| t.title.trim().to_lowercase();
+        let mut seen: HashSet<String> = page.iter().map(|t| t.mbid.clone()).collect();
+        for t in others.into_iter().filter(|t| t.available) {
+            let title = name(&t);
+            if !seen.insert(t.mbid.clone())
+                || page.iter().any(|row| row.available && name(row) == title)
+            {
+                continue;
+            }
+            match page.iter_mut().find(|row| name(row) == title) {
+                Some(row) => {
+                    *row = AlbumTrack {
+                        title: std::mem::take(&mut row.title),
+                        medium_no: row.medium_no,
+                        track_no: row.track_no,
+                        ..t
+                    }
+                }
+                None => page.push(AlbumTrack {
+                    other_edition: true,
+                    ..t
+                }),
+            }
+        }
+        self.tracks = page;
         self
     }
 }
@@ -304,6 +348,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
                 release_mbid: row.try_get("release_mbid")?,
                 available: false,
                 track_id: None,
+                other_edition: false,
             })
         })
         .collect::<Result<_, Error>>()?;
