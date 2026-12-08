@@ -6,7 +6,6 @@ import {
 	LIBRARY_SAVED_KEY,
 	libraryContextKey
 } from './cache.js';
-import { ensureLibraryScope } from './scope.js';
 
 export type SavedKind = 'album' | 'artist' | 'playlist';
 
@@ -95,8 +94,9 @@ function createSavedStore() {
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
 		if (!loadedKey) {
-			return void ensureLibraryScope().then((generation) => {
-				unsavedGeneration ??= generation;
+			// Loaded on use: it needs the app environment, which shared components and first loads skip.
+			return void import('./scope.js').then(async (scope) => {
+				unsavedGeneration ??= await scope.ensureLibraryScope();
 				sync();
 			});
 		}

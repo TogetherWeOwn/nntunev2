@@ -110,10 +110,10 @@ describe('saved items', () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 		saved.reload();
 		local.setItem(AUTH_GENERATION_KEY, 'generation-a');
-		vi.mocked(ensureLibraryScope).mockResolvedValueOnce('generation-a');
+		vi.mocked(ensureLibraryScope).mockClear().mockResolvedValueOnce('generation-a');
 		saved.upsert(album('1'));
-		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalled());
-		await Promise.resolve();
+		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledOnce());
+		await new Promise((resolve) => setTimeout(resolve));
 
 		local.setItem(AUTH_GENERATION_KEY, 'generation-b');
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-b');
