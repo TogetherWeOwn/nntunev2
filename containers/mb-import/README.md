@@ -607,6 +607,19 @@ replay timer is already stopped for the apply. About 460 MB. The narrow
 `mb_release_artist_idx` stays, which avoids regressions elsewhere; dropping it saves 90 MB later. If the artist page plan still reads the table after the apply, `VACUUM` `mb_release` outside the runner.
 Rollback is a forward migration dropping the index.
 
+## Track search over every popular release (0081)
+
+0081 creates `mb_search_track_next`, the replacement for `mb_search_track`
+that also holds recordings whose canonical release is outside a popular
+release group (about 12% more rows). It copies `mb_search_track`'s `SELECT`
+grants and adds itself to `mb_refresh_search()`, so no grant step follows the
+apply. Apply it through the protected mirror modes like `0065`; creating an
+empty view blocks nothing. The next job refresh populates it; to do that
+sooner, age the replay job's `search-views.refreshed` stamp past a day. Only
+once it is populated, apply the swap migration that renames it to
+`mb_search_track`. Rollback is a forward migration dropping the view and
+restoring the 0077 function.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw

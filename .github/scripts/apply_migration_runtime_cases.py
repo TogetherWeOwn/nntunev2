@@ -77,6 +77,7 @@ MIRROR_FILES = [
      "4848a0b7454c797adfa430301651dac0041878c58df6e84b7c2b84991e455d84"),
     ("0080_mb_release_artist_covering_index.sql",
      "a7f363067a27304c45df022f1f8ce3542dc42b3cf281481b8b7ebfc506c3c512"),
+    ("0081_mb_search_track_next.sql", "fed5901736a46f6254b04d6a545ed73233d2d6b80bb0638d0064e56a7ea861dd"),
 ]
 
 ADVISORY_KEY = 7271901
