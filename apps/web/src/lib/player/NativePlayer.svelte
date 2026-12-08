@@ -102,6 +102,11 @@
 			{/if}
 			{#if sticky}
 				{#if shellQueue.wide}
+					<button class="nt-player-icon" class:active={shellQueue.nowPlaying} type="button" id="nt-player-now"
+						aria-label="Now playing view" title="Now playing view" aria-pressed={shellQueue.nowPlaying}
+						onclick={() => { shellQueue.open = false; shellQueue.nowPlaying = !shellQueue.nowPlaying; }}>
+						<Icon name="disc-3" size={18} />
+					</button>
 					<button class="nt-player-icon" class:active={shellQueue.open} type="button" id="nt-player-queue"
 						aria-label="Queue" title="Queue" aria-pressed={shellQueue.open} onclick={() => { shellQueue.open = !shellQueue.open; }}>
 						<Icon name="list-music" size={18} />

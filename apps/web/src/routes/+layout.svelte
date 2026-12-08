@@ -568,7 +568,8 @@
 		</div>
 	</header>
 	{/if}
-	{#snippet appBody()}
+	{#snippet appBody(nowPlaying: Snippet | null = null)}
+	{@const panel = nowPlaying ?? rightSnippet}
 	<div class="nt-body" class:nt-body-focused={focusedPlayer}>
 		{#if !focusedPlayer}
 		<div class="nt-rail" data-testid="shell-rail">
@@ -580,9 +581,9 @@
 		</div>
 		{/if}
 		{@render children()}
-		{#if rightSnippet}
+		{#if panel}
 			<aside class="nt-right-panel nt-wrap" data-testid="right-panel">
-				{@render rightSnippet()}
+				{@render panel()}
 			</aside>
 		{/if}
 	</div>

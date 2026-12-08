@@ -20,7 +20,7 @@
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
-		children: Snippet;
+		children: Snippet<[nowPlaying: Snippet | null]>;
 		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
@@ -82,6 +82,13 @@
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
 	});
+	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
+	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
+	$effect(() => {
+		if (showNowPlaying && !NowPlayingPanel) void import('./NowPlayingPanel.svelte').then((view) => (NowPlayingPanel = view.default));
+	});
+	// Any control that asks for the queue, including a route's own, takes the panel back.
+	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
 	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
 		const wide = matchMedia('(min-width: 800px)');
@@ -91,16 +98,17 @@
 		const storage = browserStorage('local');
 		media.restoreRepeat(storage);
 		media.speed.restore(storage);
-		return () => { wide.removeEventListener('change', follow); shellQueue.open = false; clearMiniPlayerHint(); player.destroy(); };
+		return () => { wide.removeEventListener('change', follow); shellQueue.open = shellQueue.nowPlaying = false; clearMiniPlayerHint(); player.destroy(); };
 	});
 </script>
 <svelte:window onkeydown={onShortcutKeydown} />
 {#snippet queueSlot()}{#if QueuePanel}<QueuePanel />{/if}{/snippet}
+{#snippet nowPlayingSlot()}{#if NowPlayingPanel}<NowPlayingPanel />{/if}{/snippet}
 {#snippet soundControls(part: 'controls' | 'status')}
 	{#if controls}<controls.VolumeControls {...$sound} {part} compact={sticky} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />{/if}
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
-{@render children()}
+{@render children(showNowPlaying ? nowPlayingSlot : null)}
 {#snippet favoriteAction(statusOnly: boolean, compact = false)}
 	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} {compact} />{/if}
 {/snippet}
