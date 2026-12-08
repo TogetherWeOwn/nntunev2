@@ -556,7 +556,7 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 	await expect(pause).toBeVisible();
 	await expect(shortcuts).toBeHidden();
 
-	const search = page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true });
+	const search = page.getByTestId('shell-topbar').getByRole('combobox', { name: 'Search', exact: true });
 	await search.focus();
 	await expect(search).toBeFocused();
 	await page.keyboard.press('n');

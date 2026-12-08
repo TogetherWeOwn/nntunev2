@@ -370,18 +370,6 @@
 		}
 	});
 
-	// Top-bar search: plain navigation to the Search page, never
-	// search-as-you-type. No request fires until the Search page itself
-	// loads its results from the library API.
-	let searchText = $state('');
-
-	function onSearchSubmit(event: SubmitEvent): void {
-		event.preventDefault();
-		const query = searchText.trim();
-		searchText = '';
-		goto(query ? `/search?q=${encodeURIComponent(query)}` : '/search');
-	}
-
 	// Shell display state, bridged from the shell stores into renderable
 	// $state. Subscriptions live for the layout's lifetime.
 	let toasts = $state<Toast[]>([]);
@@ -530,20 +518,7 @@
 					<Icon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
 				</a>
 			</nav>
-			<form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={onSearchSubmit}>
-				<Icon name="search" size={20} />
-				<input
-					type="search"
-					name="q"
-					aria-label="Search"
-					placeholder="Search artists, albums and tracks"
-					autocomplete="off"
-					bind:value={searchText}
-				/>
-				<a class="nt-browse" href="/search" aria-label="Browse" title="Browse" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
-					<Icon name="folder" size={20} />
-				</a>
-			</form>
+			{#if data?.shellSearch}<data.shellSearch browseCurrent={primaryDestination === 'search'} />{/if}
 		</div>
 		<div class="nt-menu-root" data-menu-root onfocusout={onMenuFocusOut}>
 			<button
@@ -712,7 +687,7 @@
 	.nt-brand { margin-inline-end: var(--nt-space-2); }
 	.nt-topbar .nt-brand-name { position: absolute; clip-path: inset(50%); }
 
-	.nt-round, .nt-topbar-search, .nt-appearance-control {
+	.nt-round, :global(.nt-topbar-search), .nt-appearance-control {
 		min-block-size: var(--nt-control);
 		border: 0;
 		background: var(--nt-shell-elevated);
@@ -733,17 +708,18 @@
 	.nt-history { min-block-size: var(--nt-control-sm); block-size: var(--nt-control-sm); inline-size: var(--nt-control-sm); }
 	.nt-history:disabled { opacity: .4; cursor: default; }
 
-	.nt-round:not(:disabled):hover, .nt-topbar-search:hover, .nt-appearance-control:hover {
+	.nt-round:not(:disabled):hover, :global(.nt-topbar-search):hover, .nt-appearance-control:hover {
 		background: var(--nt-shell-hover);
 	}
 
-	.nt-topbar-search, .nt-appearance-control {
+	:global(.nt-topbar-search), .nt-appearance-control {
 		display: flex;
 		align-items: center;
 		gap: .65rem;
 	}
 
-	.nt-topbar-search {
+	:global(.nt-topbar-search) {
+		position: relative;
 		flex: 1 1 0;
 		min-inline-size: 0;
 		max-inline-size: 30rem;
@@ -752,12 +728,12 @@
 		color: var(--nt-fg-muted);
 	}
 
-	.nt-topbar-search:focus-within, .nt-appearance-control:focus-within {
+	:global(.nt-topbar-search):focus-within, .nt-appearance-control:focus-within {
 		outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring);
 		outline-offset: var(--nt-focus-ring-offset);
 	}
 
-	.nt-topbar-search input {
+	:global(.nt-topbar-search input) {
 		min-inline-size: 0;
 		width: 100%;
 		padding: .4rem 0;
@@ -769,7 +745,7 @@
 		font-size: var(--nt-text-sm);
 	}
 
-	.nt-browse {
+	:global(.nt-browse) {
 		display: grid;
 		flex: none;
 		place-items: center;
@@ -780,7 +756,7 @@
 		box-sizing: content-box;
 		color: var(--nt-fg-muted);
 	}
-	.nt-browse:hover, .nt-browse[aria-current='page'] { color: var(--nt-fg); }
+	:global(.nt-browse:hover), :global(.nt-browse[aria-current='page']) { color: var(--nt-fg); }
 
 	.nt-appearance-control {
 		position: relative;
@@ -924,10 +900,10 @@
 		.nt-body { display: block; block-size: auto; min-block-size: calc(100dvh - var(--nt-topbar-h) - var(--nt-tabbar-h) - var(--nt-active-player-h, 0px)); padding: 0; }
 		.nt-body > :global(main) { overflow: visible; border-radius: 0; background: none; }
 		.nt-topbar { grid-template-columns: auto minmax(0, 1fr) auto; gap: .45rem; padding-inline: .65rem; }
-		.nt-history, .nt-topbar-nav, .nt-browse { display: none; }
-		.nt-topbar-search, .nt-menu-root > button { min-block-size: 2.45rem; }
+		.nt-history, .nt-topbar-nav, :global(.nt-browse) { display: none; }
+		:global(.nt-topbar-search), .nt-menu-root > button { min-block-size: 2.45rem; }
 		.nt-menu-root > button { inline-size: 2.45rem; }
-		.nt-topbar-search { max-inline-size: none; padding-inline-end: 1rem; }
+		:global(.nt-topbar-search) { max-inline-size: none; padding-inline-end: 1rem; }
 		.nt-brand { font-size: 1.05rem; gap: .35rem; margin: 0; }
 		.nt-topbar .nt-brand { gap: 0; }
 		.nt-mark { inline-size: 1.65rem; border-radius: .5rem; }

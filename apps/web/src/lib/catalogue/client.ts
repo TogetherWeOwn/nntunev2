@@ -18,6 +18,11 @@ export type CatalogueTrack = {
 	track_id?: string;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
+/** One `GET /v1/search/suggest` row; a track's `album_mbid` is where selecting it goes. */
+export type CatalogueSuggestion = {
+	kind: 'artist' | 'album' | 'track'; mbid: string; title: string; subtitle: string;
+	album_mbid?: string; available?: boolean;
+};
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
 export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
 
