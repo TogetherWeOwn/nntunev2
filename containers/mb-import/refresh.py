@@ -229,8 +229,8 @@ def psql(*, statement=None, script=None, statement_timeout=300000):
 def refresh_search_views(work):
     """Rebuild the mb_search_* views (0077) if the last rebuild is over a day old.
 
-    Popularity moves slowly and a rebuild reads the whole mirror, so replay and
-    refresh runs share this daily stamp. The first call also populates them.
+    Popularity moves slowly and a rebuild reads the whole mirror, so each job
+    stamps its own work directory. The first call also populates them.
     """
     stamp = work / "search-views.refreshed"
     if stamp.exists() and time.time() - stamp.stat().st_mtime < SEARCH_VIEWS_INTERVAL:

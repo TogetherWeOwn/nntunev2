@@ -561,8 +561,10 @@ that reads them before that first refresh.
 
 The replay and refresh jobs call `mb_refresh_search()` through
 `refresh.refresh_search_views`, at most once a day (stamp file
-`search-views.refreshed` in their work directory), so the first scheduled run
-after the migration also populates the views. The function is `SECURITY
+`search-views.refreshed` in each job's own work directory), so the first
+scheduled run after the migration also populates the views. Order: apply 0077
+and its grants, then reinstall the host job code; job code that calls the
+function before then fails every run at the refresh step after publishing. The function is `SECURITY
 DEFINER` because the replay role must not own `mb_*` objects (`runtime_role`
 refuses it). Its `search_path` is `pg_catalog, pg_temp` so a caller's temporary
 objects cannot shadow what it reads. In the same session that applies 0077, as
