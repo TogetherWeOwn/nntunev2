@@ -57,13 +57,13 @@ describe('catalogue client', () => {
 });
 
 describe('reading tracks by id', () => {
-	const found = (mbid: string) => ({ mbid, title: `T ${mbid[0]}`, release_mbid: A, release: 'R', art_url: `/v1/releases/${A}/art` });
+	const found = (mbid: string) => ({ mbid, title: `T ${mbid[0]}`, release_mbid: A, release: 'R', track_id: B, art_url: `/v1/releases/${A}/art` });
 	it('reads a member row as available and treats a 404 or a bad id as unresolved', async () => {
 		const get = vi.fn(async (path: string) => {
 			if (path.endsWith(C)) throw new ApiError(404, 'not_found', 'x', null, false);
 			return found(path.slice(-36));
 		});
-		expect(await readTrack({ get } as never, A, new AbortController().signal)).toMatchObject({ mbid: A, available: true, art_url: `/v1/art/release/${A}/500` });
+		expect(await readTrack({ get } as never, A, new AbortController().signal)).toMatchObject({ mbid: A, available: true, track_id: B, art_url: `/v1/art/release/${A}/500` });
 		expect(await readTrack({ get } as never, C, new AbortController().signal)).toBeNull();
 		expect(await readTrack({ get } as never, 'nope', new AbortController().signal)).toBeNull();
 		expect(get).toHaveBeenCalledTimes(2);

@@ -5876,7 +5876,8 @@ where
 /// `GET /v1/tracks/{recording_mbid}`: one recording in the `/v1/tracks`
 /// item shape. The caller's first member occurrence is `available`; any
 /// other mirror recording reads its first mirror occurrence with `available`
-/// false. Only single-segment, well-formed MBIDs reach the store; malformed
+/// false. With browser playback on, `available` and `track_id` instead
+/// follow what browser play would open, as on the album page. Only single-segment, well-formed MBIDs reach the store; malformed
 /// and mirror-unknown recordings are the same plain 404. Authentication
 /// posture matches [`catalogue_artists`].
 async fn catalogue_track<S, M, D, N>(
@@ -5904,7 +5905,9 @@ where
         cursor: None,
         limit: Some(1),
     };
-    let row = match catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await {
+    let service = catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await;
+    let serviced = matches!(service, Ok(Some(_)));
+    let row = match service {
         Ok(Some(page)) => Ok(page.rows.into_iter().next()),
         Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
         Err(err) => Err(err),
@@ -5914,11 +5917,25 @@ where
         Ok(None) => (ctx.store.mirror_track(mbid).await, false),
         Err(err) => (Err(err), false),
     };
-    match row {
-        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row, available)),
-        Ok(None) => not_found(),
-        Err(_) => unavailable(),
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let mut track = crate::catalogue::track_response(&row, available);
+    if !serviced {
+        // Same answer the album page gives: what browser play would open.
+        let lower = mbid.to_ascii_lowercase();
+        match browser_playable(ctx.store, ctx.cfg, &user_id, &[&lower]).await {
+            Ok(Some(found)) => {
+                track.track_id = found.get(&lower).cloned().flatten();
+                track.available = track.track_id.is_some();
+            }
+            Ok(None) => {}
+            Err(_) => return unavailable(),
+        }
     }
+    catalogue_response(&track)
 }
 
 /// `GET /v1/search`: the whole MusicBrainz catalogue; each track says
@@ -6027,22 +6044,8 @@ pub(crate) async fn available_recordings(
             .map(|row| (row.recording_mbid, None))
             .collect());
     }
-    if let Some(policy) = cfg
-        .private_listening
-        .as_ref()
-        .filter(|_| store.browser_playback_enabled())
-    {
-        let valid: Vec<&str> = mbids
-            .iter()
-            .copied()
-            .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
-            .collect();
-        return Ok(store
-            .browser_playable_tracks(user_id, policy, &valid)
-            .await?
-            .into_iter()
-            .map(|(mbid, track)| (mbid, Some(track)))
-            .collect());
+    if let Some(playable) = browser_playable(store, cfg, user_id, mbids).await? {
+        return Ok(playable);
     }
     use crate::track_requests::TargetKind::Recording;
     let targets: Vec<_> = mbids
@@ -6055,6 +6058,37 @@ pub(crate) async fn available_recordings(
         .filter(|state| state.available)
         .map(|state| (state.mbid, None))
         .collect())
+}
+
+/// Recording to the track id browser play opens, or `None` when browser
+/// playback is off and the library ledger answers instead.
+async fn browser_playable(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    mbids: &[&str],
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    let Some(policy) = cfg
+        .private_listening
+        .as_ref()
+        .filter(|_| store.browser_playback_enabled())
+    else {
+        return Ok(None);
+    };
+    let valid: Vec<&str> = mbids
+        .iter()
+        .copied()
+        .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
+        .collect();
+    let found = store
+        .browser_playable_tracks(user_id, policy, &valid)
+        .await?;
+    Ok(Some(
+        found
+            .into_iter()
+            .map(|(mbid, track)| (mbid, Some(track)))
+            .collect(),
+    ))
 }
 
 async fn catalogue_service_query(
@@ -33394,7 +33428,7 @@ pub(crate) mod tests {
 
     #[test]
     fn track_read_flags_member_tracks_available_for_sessions_and_scoped_bearers() {
-        let h = peppered_harness();
+        let mut h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
         seed_user(&h, "u2", "b@example.com");
         let cookie = magic_login(&h, "a@example.com");
@@ -33455,6 +33489,36 @@ pub(crate) mod tests {
         let item: serde_json::Value = serde_json::from_str(&other.body).unwrap();
         assert_eq!(item["release_mbid"], other_release.as_str());
         assert_eq!(item["available"], false);
+        // Browser play on: any member plays a published recording by its track id,
+        // whoever's request or library it came from.
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": "u1", "invite_ids": [1], "expires_at": NOW + 3600})
+                .to_string(),
+        );
+        h.store.browser_playback_armed.set(true);
+        h.store
+            .browser_playable
+            .borrow_mut()
+            .insert(other_recording.clone(), "track-9".into());
+        let published = h.call_bearer(
+            "GET",
+            &format!("/v1/tracks/{}", other_recording.to_ascii_uppercase()),
+            Some(format!("Bearer {library}")),
+        );
+        assert_eq!(published.status, 200, "{}", published.body);
+        let item: serde_json::Value = serde_json::from_str(&published.body).unwrap();
+        assert_eq!(
+            (&item["available"], &item["track_id"]),
+            (&true.into(), &"track-9".into())
+        );
+        let unpublished = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        let item: serde_json::Value = serde_json::from_str(&unpublished.body).unwrap();
+        assert_eq!(
+            (&item["available"], item.get("track_id")),
+            (&false.into(), None)
+        );
+        h.store.browser_playback_armed.set(false);
+        h.config.private_listening = None;
         // A recording the mirror lacks, malformed and nested shapes are one
         // indistinguishable 404.
         for missing in [
