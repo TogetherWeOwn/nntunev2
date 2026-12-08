@@ -299,7 +299,7 @@ pub async fn programmatic_completion_worker_test(
                     track.clone(),
                     prepared,
                     verified,
-                    storage.retain_until,
+                    (storage.retain_until, None),
                 )
                 .await
             },
