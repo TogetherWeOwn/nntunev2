@@ -459,7 +459,10 @@ security finding requiring a CISO disposition before merge):
   these lets a write commit behind the marker and repopulate state the
   erasure pass already swept.
 - A fence that takes no lock (plain `deleting_at IS NULL` predicate
-  without `FOR SHARE`): reopens the marker race the lock closes.
+  without `FOR SHARE`): reopens the marker race the lock closes. The one
+  exception is request-fulfilment publication (ADR 0002 rule 3): its
+  unlocked early check is followed, after the inserts and in the same
+  transaction, by the locked fence that decides.
 - An exemption that outlives its bound (once the F-DEL-01 bound is
   implemented): auth/session writers exempt while the operation is
   `running`, any new exemption not tied to the `scheduled` state, or

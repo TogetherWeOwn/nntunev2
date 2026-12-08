@@ -91,6 +91,30 @@ pub async fn stage_with_duration(
     result: &PublishedObject<'_>,
     duration_ms: Option<u64>,
 ) -> Result<String, PublicationError> {
+    stage_row(tx, matched, result, duration_ms, TRACK).await
+}
+
+/// [`stage_with_duration`] without locking the owner's row. The caller must
+/// take that `FOR SHARE` writer fence later in the same transaction.
+pub async fn stage_before_owner_fence(
+    tx: &mut Transaction<'_>,
+    matched: &VerifiedOccurrence<'_>,
+    result: &PublishedObject<'_>,
+    duration_ms: Option<u64>,
+) -> Result<String, PublicationError> {
+    let sql = TRACK.replacen(" FOR SHARE) owner", ") owner", 1);
+    stage_row(tx, matched, result, duration_ms, &sql).await
+}
+
+const TRACK: &str = include_str!("catalogue_publication/track.sql");
+
+async fn stage_row(
+    tx: &mut Transaction<'_>,
+    matched: &VerifiedOccurrence<'_>,
+    result: &PublishedObject<'_>,
+    duration_ms: Option<u64>,
+    track_sql: &str,
+) -> Result<String, PublicationError> {
     use PublicationError::Refused;
     let duration_ms = duration_ms
         .map(i32::try_from)
@@ -130,10 +154,7 @@ pub async fn stage_with_duration(
     let savepoint = tx.transaction().await?;
     let staged = async {
         let job = savepoint
-            .query_typed_opt(
-                include_str!("catalogue_publication/track.sql"),
-                &track_params,
-            )
+            .query_typed_opt(track_sql, &track_params)
             .await?
             .ok_or(Refused)?;
         let seq: i64 = job.get(0);

@@ -686,7 +686,8 @@ account sweep supersedes and cancels) and the user in one transaction, so no
 the erased account learns the result from the confirmation email (ADR 0006),
 and a later `GET /v1/operations/{id}` for it is `404`.
 
-Every writer that can create or restore user-owned state first takes
+Every writer that can create or restore user-owned state takes, before its
+writes unless noted below,
 `SELECT ... FOR SHARE` on the user's `users` row and rejects a non-NULL
 `deleting_at`; library/playlist mutations also take `FOR SHARE` on the target
 container and reject its marker. This includes ingest `write`, membership and
@@ -723,7 +724,10 @@ writer fails closed with native `409 Conflict` carrying
 Deletion sets the corresponding marker with an
 UPDATE (conflicting with writer locks), waiting for already-started writers; no
 writer can pass a marker check and commit after the marker. Publication holds
-these locks through its inserts. Stream hash serialization and the release
+these locks through its inserts, except request-fulfilment publication, which
+takes the user lock after its inserts and holds it to commit: its transaction
+runs far from the database, and that account's play starts wait on the row. A
+marker set meanwhile still refuses the publication. Stream hash serialization and the release
 serializer remain additional locks, not substitutes for the user/container
 fence. Re-enumerate memberships and entries under the relevant serializers
 until empty before deleting containers or the user's ingest-job records; the
