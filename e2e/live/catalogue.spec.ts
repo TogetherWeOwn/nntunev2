@@ -8,7 +8,9 @@ const cards = (page: import('@playwright/test').Page, kind: 'artist' | 'album') 
 const REQUEST_LIST_MAX = 100;
 
 type MemberRequest = { kind: 'release' | 'recording'; mbid: string; title: string; progress: string };
-type Track = { title: string; available: boolean };
+type Track = { mbid: string; title: string; available: boolean };
+type Tracks = { tracks: Track[] };
+const titleKey = (title: string) => title.trim().toLowerCase();
 
 /** A same-origin GET from the signed-in page, so it carries the member's session. */
 const read = <T>(page: import('@playwright/test').Page, url: string, headers: Record<string, string> = {}) =>
@@ -109,17 +111,30 @@ liveSuite('live catalogue', () => {
     let album: string | undefined;
     await journey.step(`check ${ready.length} ready requests`, async () => {
       for (const { kind, mbid, title } of ready) {
-        const path = kind === 'release' ? `/v1/releases/${mbid}` : `/v1/tracks/${mbid}`;
-        const { status, body } = await read<Track & { tracks?: Track[] }>(page, path);
-        const tracks = (kind === 'release' ? body?.tracks : body && [body]) ?? [];
-        const missing = tracks.filter((track) => !track.available).map((track) => track.title);
-        if (!tracks.length) unplayable.push(`unplayable: ${title}: no tracks (HTTP ${status})`);
-        else if (missing.length) unplayable.push(`unplayable: ${title}: ${missing.join(' | ')}`);
-        if (kind === 'release' && tracks.some((track) => track.available)) album ??= `/album/${mbid}`;
+        if (kind === 'recording') {
+          const { status, body } = await read<Track>(page, `/v1/tracks/${mbid}`);
+          if (!body?.available) unplayable.push(`unplayable: ${title}: ${body?.title ?? `HTTP ${status}`}`);
+          continue;
+        }
+        const release = await read<Tracks & { release: { release_group_mbid: string | null } }>(page, `/v1/releases/${mbid}`);
+        if (!release.body?.tracks.length) {
+          unplayable.push(`unplayable: ${title}: no tracks (HTTP ${release.status})`);
+          continue;
+        }
+        // The album page shows one edition of the release group, not necessarily the requested one.
+        const group = release.body.release.release_group_mbid;
+        const shown = group ? await read<Tracks>(page, `/v1/release-groups/${group}`) : null;
+        const playable = shown?.body?.tracks.filter((track) => track.available) ?? [];
+        const recordings = new Set(playable.map((track) => track.mbid));
+        const titles = new Set(playable.map((track) => titleKey(track.title)));
+        const missing = release.body.tracks.filter((track) => !recordings.has(track.mbid) && !titles.has(titleKey(track.title))).map((track) => track.title);
+        const failed = shown?.body ? '' : ` (album page: ${shown ? `HTTP ${shown.status}` : 'no release group'})`;
+        if (missing.length) unplayable.push(`unplayable: ${title}: ${missing.join(' | ')}${failed}`);
+        if (playable.length) album ??= `/album/${group}`;
       }
     });
     await journey.attach('ready-requests', { listed: requests.length, ready: ready.length, unplayable });
-    expect.soft(unplayable, ['every track of a ready request is playable', ...unplayable].join('\n')).toEqual([]);
+    expect.soft(unplayable, ['every track of a ready request has a playable match', ...unplayable].join('\n')).toEqual([]);
 
     const path = album;
     if (path) await journey.step('play a track from a ready album', () => playAlbum(page, path));
