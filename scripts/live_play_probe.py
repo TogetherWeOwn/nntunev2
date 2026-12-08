@@ -11,6 +11,7 @@ timings only.
 """
 import json
 import os
+import re
 import secrets
 import statistics
 import sys
@@ -22,6 +23,14 @@ import urllib.request
 ORIGIN = os.environ.get("NNTUNE_ORIGIN", "https://nntune.com")
 RANGE = 4 * 1024 * 1024
 AGENT = "nntune-live-play-probe"
+MAX_ITEMS = 8
+BUDGET_SECS = 600  # stop starting work well inside the job's 15-minute limit
+MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+class Empty:
+    def read(self, *_):
+        return b""
 
 
 class Http:
@@ -42,6 +51,8 @@ class Http:
                 return resp.status, dict(resp.headers), resp
         except urllib.error.HTTPError as err:
             return err.code, dict(err.headers), err
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return 0, {}, Empty()
 
     def json(self, method, path, body=None):
         status, _, resp = self.call(method, path, body)
@@ -65,6 +76,7 @@ def issue_key(seed, label):
     mask(user_id)
     status, issued = admin.json("POST", "/v1/internal/service-credentials", {"user_id": user_id, "label": label})
     if status != 201 or not issued:
+        revoke_labelled(admin, user_id, label)
         sys.exit(f"key issue refused: {status}")
     mask(issued["secret"])
     return admin, user_id, issued["id"], issued["secret"]
@@ -72,7 +84,18 @@ def issue_key(seed, label):
 
 def revoke_key(admin, user_id, key_id):
     status, _ = admin.json("POST", "/v1/internal/service-credentials/revoke", {"user_id": user_id, "id": key_id})
-    print(f"probe key revoked: HTTP {status}")
+    if status not in (200, 204):
+        sys.exit(f"probe key NOT revoked: HTTP {status}; revoke it by its label")
+    print("probe key revoked")
+
+
+def revoke_labelled(admin, user_id, label):
+    """A timed-out issue may still have stored a key; find it by its unique label."""
+    _, listed = admin.json("GET", "/v1/internal/service-credentials")
+    for account in (listed or {}).get("accounts", []):
+        for cred in account.get("credentials", []):
+            if cred.get("label") == label and not cred.get("revoked_at"):
+                revoke_key(admin, user_id, cred["id"])
 
 
 def flac_info(head):
@@ -91,6 +114,7 @@ def play(bot, mbid, session):
     status, issued = bot.json("POST", "/v1/plays", {"track_id": mbid, "session_id": session})
     if status != 200 or not issued:
         return {"plays_status": status}, None
+    mask(issued["grant"])
     plays_ms = round((time.monotonic() - t) * 1000)
     t = time.monotonic()
     status, headers, resp = Http(issued["grant"]).call("GET", issued["stream_url"], headers={"range": f"bytes=0-{RANGE - 1}"})
@@ -108,8 +132,11 @@ def play(bot, mbid, session):
 
 
 def start(bot, queries, session):
-    rows = []
+    rows, deadline = [], time.monotonic() + BUDGET_SECS
     for query in queries:
+        if time.monotonic() > deadline:
+            rows.append({"query": query, "skipped": "time budget"})
+            continue
         status, found = bot.json("GET", "/v1/search?" + urllib.parse.urlencode({"q": query, "type": "track", "limit": "10"}))
         candidates = [t for t in (found or {}).get("tracks", []) if t.get("available") is False][:3]
         row = {"query": query, "search_status": status}
@@ -154,14 +181,16 @@ def main():
     try:
         bot = Http(key)
         if mode == "start":
-            queries = [q.strip() for q in os.environ["PROBE_QUERIES"].split(";") if q.strip()]
+            queries = [q.strip() for q in os.environ["PROBE_QUERIES"].split(";") if q.strip()][:MAX_ITEMS]
             rows = start(bot, queries, session)
             audio = [r["play_to_audio_ms"] for r in rows if "play_to_audio_ms" in r]
             summary = {"n": len(audio), "p50_ms": statistics.median(audio) if audio else None,
                        "max_ms": max(audio) if audio else None}
             report = {"mode": mode, "summary": summary, "rows": rows}
         else:
-            mbids = [m.strip().lower() for m in os.environ["PROBE_MBIDS"].split(",") if m.strip()]
+            mbids = [m.strip().lower() for m in os.environ["PROBE_MBIDS"].split(",") if m.strip()][:MAX_ITEMS]
+            if not all(MBID.fullmatch(m) for m in mbids):
+                sys.exit("mbids must be recording MBIDs")
             rows, extra = verify(bot, mbids, session)
             report = {"mode": mode, "rows": rows, **extra}
     finally:

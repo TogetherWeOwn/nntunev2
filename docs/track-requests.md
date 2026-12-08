@@ -173,6 +173,9 @@ private-listening gate by role, so the operator can check `/rest` without a brow
 Subsonic, so add `"user_id"` of a service account to issue or revoke a key that can `stream`. `scripts/service_key.py` drives them: it
 writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
 and never prints it. Issue the new key, prove it, then revoke the old one.
+The `live-play-probe` workflow (manual, `main` only, `production` Environment)
+uses the same routes to issue a temporary bot key, time the bot's live-play
+calls, and revoke it; a run that cannot revoke fails and names the key's label.
 
 ## Fulfilment
 
