@@ -35,6 +35,7 @@ export interface ListingAccount {
 export function createLibraryListing(player: Player, options: { onLoaded?: (restoredQueue: boolean) => void; onBoundary?: () => void } = {}) {
 	let items = $state.raw<LibraryItem[]>([]);
 	let loading = $state(true);
+	let staleAt = $state<string | null>(null);
 	let loadError = $state<string | null>(null);
 	let unavailable = $state(false);
 	let requiresSignIn = $state(false);
@@ -78,6 +79,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 			} else trackLikes?.retire();
 			items = state.items;
 			loading = state.loading;
+			staleAt = state.staleAt;
 			loadError = state.loadError;
 			unavailable = state.libraryUnavailable;
 			requiresSignIn = state.requiresSignIn;
@@ -107,6 +109,7 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 	return {
 		get items() { return items; },
 		get loading() { return loading; },
+		get staleAt() { return staleAt; },
 		get loadError() { return loadError; },
 		get unavailable() { return unavailable; },
 		get requiresSignIn() { return requiresSignIn; },

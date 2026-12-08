@@ -3,6 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { staleLabel } from '#lib/library/cache.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import { rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { addRowsToQueue, copyRowLink, playRows, queuedRow } from '#lib/library/play-rows.js';
@@ -115,8 +116,8 @@
 	{#if listing.loading && rows.length === 0}
 		<p role="status" class="notice">Loading new songs…</p>
 	{:else if !ready && rows.length === 0}
-		<section class="notice" role="alert">
-			<p>{status}</p>
+		<section class="notice">
+			<p class="notice" role="alert">{status}</p>
 			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>
 			{:else}<button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button>{/if}
 		</section>
@@ -127,8 +128,17 @@
 			canPlay={shown.length > 0} playLabel="Play New on NNTune" playing={playing && inList}
 			onplay={() => (inList ? void player.media.playCurrent() : playAll())} onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => playAll(shuffled(shown))}
-			menu={[{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) }]}
+			menu={[
+				{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },
+				{ label: 'Refresh', disabled: listing.loading, run: () => void listing.refresh() }
+			]}
 			bind:query bind:sort bind:view sorts={sortChoices(rows)} />
+		{#if listing.staleAt}
+			<p class="notice stale" role="status">
+				<span data-testid="library-stale-badge">{staleLabel(listing.staleAt)}</span>
+				<button type="button" class="pill" disabled={listing.loading} onclick={() => void listing.refresh()}>Retry</button>
+			</p>
+		{/if}
 		{#if shareInvalid}
 			<p data-testid="library-share-invalid" role="alert" class="notice">That link does not match a song here. Pick one from the list.</p>
 		{/if}
@@ -150,6 +160,7 @@
 	.library-page { display: grid; align-content: start; gap: var(--nt-space-px-24); position: relative; }
 	.tile { display: grid; place-items: center; inline-size: 100%; block-size: 100%; background: linear-gradient(135deg, var(--nt-accent), color-mix(in srgb, var(--nt-accent) 40%, #6d28d9)); color: var(--nt-accent-fg); font-size: 4rem; font-weight: var(--nt-weight-display); letter-spacing: -0.05em; }
 	.notice { margin: 0; color: var(--nt-fg-muted); }
+	.stale { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-px-12); }
 	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); }
 	.pill { display: inline-grid; align-items: center; min-block-size: var(--nt-control); padding: 0 var(--nt-space-px-24); border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-fg); color: var(--nt-bg); font: inherit; font-weight: var(--nt-weight-strong); text-decoration: none; cursor: pointer; }
 </style>
