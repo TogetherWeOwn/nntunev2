@@ -905,6 +905,11 @@ pub trait Store {
         false
     }
 
+    /// The request's trace, for step timings logged outside the store.
+    fn trace_id(&self) -> &str {
+        ""
+    }
+
     /// Read the deletion and cohort prechecks together when supported.
     /// If this read is unavailable, the caller runs the separate checks.
     fn browser_play_access(
