@@ -5,7 +5,7 @@ use std::{cell::RefCell, future::Future};
 
 const SLOW_MS: u64 = 300;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     return worker::Date::now().as_millis();
     #[cfg(not(target_arch = "wasm32"))]
