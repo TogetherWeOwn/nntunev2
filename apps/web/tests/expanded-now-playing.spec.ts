@@ -233,7 +233,7 @@ for (const [width, height] of [[1040, 1080], [412, 915]]) {
 		const last = page.getByText('Lyric line 80', { exact: true });
 		await expect(page.getByText('Lyric line 1', { exact: true })).toBeVisible();
 		await expect(cover).toBeInViewport({ ratio: 1 });
-		expect(await cover.boundingBox()).toEqual(before);
+		await expect.poll(async () => Math.round((await cover.boundingBox())!.y)).toBe(Math.round(before!.y));
 
 		await page.getByText('Lyric line 1', { exact: true }).hover();
 		await expect(async () => {

@@ -33,7 +33,14 @@
 
 	$effect(() => () => session.dispose());
 	// A reader who scrolls ahead is not pulled back to the sung line for a few seconds.
-	const holdFollow = () => { readAheadUntil = Date.now() + 5000; };
+	$effect(() => {
+		const panel = disclosure;
+		if (!panel) return;
+		const stop = new AbortController();
+		const hold = () => { readAheadUntil = Date.now() + 5000; };
+		for (const type of ['wheel', 'pointerdown', 'keydown']) panel.addEventListener(type, hold, { passive: true, signal: stop.signal });
+		return () => stop.abort();
+	});
 	// Keep the sung line centred inside the panel; scrollIntoView would also scroll the page.
 	$effect(() => {
 		const panel = disclosure;
@@ -107,7 +114,7 @@
 </script>
 
 {#if supported || hasLines}
-	<details bind:this={disclosure} open={startOpen} onwheel={holdFollow} ontouchmove={holdFollow} ontoggle={(event) => { open = event.currentTarget.open; }}>
+	<details bind:this={disclosure} open={startOpen} class="lyrics" ontoggle={(event) => { open = event.currentTarget.open; }}>
 		<summary><Icon name="list-music" size={17} /> Lyrics</summary>
 		{#if remote?.instrumental}
 			<p>Instrumental</p>
