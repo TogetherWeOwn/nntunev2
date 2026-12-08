@@ -10,6 +10,8 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 	test.describe(title, () => {
 		test.use(context);
 		test('renders all four approved listening surfaces', async ({ page }) => {
+			// Home greets by hour, and the approved snapshots were taken in the evening.
+			await page.clock.setFixedTime(new Date('2026-01-01T20:00:00Z'));
 			await installApprovedDesignFixture(page);
 			await page.goto('/library/tracks');
 			await expect(page.getByTestId('library-list')).toBeVisible();
