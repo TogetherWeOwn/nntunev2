@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     ledger::is_valid_key_field,
     play_grant::{issue_live_at, LiveGrant, MAX_GRANT_TTL},
-    private_playback::browser::{service_streams, ServiceOpen, PREFIX},
+    private_playback::browser::{refuse, service_streams, ServiceOpen, PREFIX},
     request_fulfilment::LIVE_PRIORITY,
     worker_entry::{
         acquire_chosen_lease_slot, lock_playback_account, query_playback_lease_slots,
@@ -69,13 +69,13 @@ impl PrivatePlayback<'_> {
             .await;
             timeout.map_err(|_| StoreError)?;
             let Some(max_streams) = streams? else {
-                return Ok(ServiceOpen::NotService);
+                return refuse(tx, ServiceOpen::NotService).await;
             };
             if !locked? {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             }
             let Some(job) = job.map_err(|_| StoreError)? else {
-                return Ok(ServiceOpen::Refused);
+                return refuse(tx, ServiceOpen::Refused).await;
             };
             let source_job_id: String = job.try_get(0).map_err(|_| StoreError)?;
             let (sealed, slots) = futures_util::future::join(
