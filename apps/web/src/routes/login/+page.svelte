@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { invalidateLibraryCache } from '#lib/library/cache.js';
-	import { ApiError } from '#lib/api/errors.js';
+	import type { ApiError } from '#lib/api/errors.js';
 	import { stashSignedInEmail } from '#lib/signed-in-email.js';
-	import { serializePublicKeyCredential, toRequestOptions } from '#lib/webauthn.js';
+
+	// By name: the error class loads with the API client, after the first request.
+	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
 
 	// Teardown is permanent even when a transport or authenticator ignores abort.
 	const attempt = new AbortController();
@@ -40,7 +41,7 @@
 			status = 'sent';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			status = error instanceof ApiError && error.paywall ? 'idle' : 'error';
+			status = isApiError(error) && error.paywall ? 'idle' : 'error';
 		}
 	}
 
@@ -70,7 +71,12 @@
 		}
 		passkeyStatus = 'working';
 		try {
-			const { ApiClient } = await import('#lib/api/client.js');
+			// Both chunks load before the ceremony starts, so the authenticator
+			// prompt still follows the click without a further fetch.
+			const [{ ApiClient }, { serializePublicKeyCredential, toRequestOptions }] = await Promise.all([
+				import('#lib/api/client.js'),
+				import('#lib/webauthn.js')
+			]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			// Email-first login: the API answers the same shape for known
@@ -104,6 +110,9 @@
 			) {
 				throw new Error('credential missing assertion fields');
 			}
+			// Load the purge before the request: a failed import must not follow a signed-in session.
+			const { invalidateLibraryCache } = await import('#lib/library/cache.js');
+			if (attempt.signal.aborted) return;
 			// Exact finish shape (the API rejects unknown fields).
 			await client.loginFinish(
 				{
@@ -121,7 +130,7 @@
 			if (!attempt.signal.aborted) window.location.href = '/library';
 		} catch (error) {
 			if (attempt.signal.aborted) return;
-			if (error instanceof ApiError && error.paywall) {
+			if (isApiError(error) && error.paywall) {
 				passkeyStatus = 'idle';
 				return;
 			}

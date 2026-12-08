@@ -16,6 +16,9 @@
 
 import { clearUsageWarnings } from '../billing/usageWarnings.js';
 import type { AccountSession } from '../auth-fence.js';
+import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from './storage-keys.js';
+
+export { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY };
 
 export interface LibraryItem {
 	id: string;
@@ -37,15 +40,6 @@ export const LIBRARY_QUEUE_KEY = 'nntune.library.queue.v1';
 export const LIBRARY_AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
 /** Session-only provenance: JSON [auth-context, verified session binding]. */
 export const LIBRARY_SESSION_BINDING_KEY = 'nntune.library.session-binding.v1';
-export const LIBRARY_AUTH_TRANSITION_KEY = 'nntune.library.auth-transition.v1';
-/**
- * Base key for device-local favorites. Values live in `localStorage` under
- * `${LIBRARY_FAVORITES_KEY}.${auth-context}` — the same session auth-context
- * scoping discipline as the snapshot keys — as a JSON array of track-id
- * strings. The bare base key is the legacy unscoped value, cleared (never
- * read) at the auth boundary.
- */
-export const LIBRARY_FAVORITES_KEY = 'nntune.library.favorites.v1';
 /**
  * Base key for device-local recent find queries; same auth-context scoping
  * and legacy-base-key handling as favorites (see `recent-finds.ts`).

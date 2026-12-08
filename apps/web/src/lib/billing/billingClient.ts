@@ -15,7 +15,7 @@
  * helpers only. No Stripe secret ever touches this code.
  */
 
-import { paywallFromResponse, type PaywallModel } from './planLimit.js';
+import type { PaywallModel } from './planLimit.js';
 import type { AccountSession } from '../auth-fence.js';
 import { isJsonBodyTooLarge, readCappedJson } from '../api/cappedJson.js';
 import { parseErrorBody } from '../api/errors.js';
@@ -259,6 +259,9 @@ async function requestJson<T>(
 		assertCurrent();
 		requestId = responseReference(res.headers);
 		if (!res.ok) {
+			// The limit parser loads only for a limit response, in parallel with the body read.
+			const limits = res.status === 402 || res.status === 429
+				? import('./planLimit.js').catch(() => null) : null;
 			let body: unknown = null;
 			try {
 				// Time bounds the read; the byte cap bounds how much is
@@ -286,7 +289,8 @@ async function requestJson<T>(
 			// Client-side calls surface 402/429 through the layout listener; if it
 			// has not registered yet, the pending model replays on subscription.
 			// During SSR, no model is queued and the typed error remains the fallback.
-			const paywall = paywallFromResponse({ status: res.status, headers: res.headers, body });
+			const paywall = (await limits)?.paywallFromResponse({ status: res.status, headers: res.headers, body }) ?? null;
+			assertCurrent();
 			const hint = parsed.message ? `: ${parsed.message}` : '';
 			throw new BillingApiError(res.status, label, hint, parsed.code, parsed.retryable, paywall);
 		}

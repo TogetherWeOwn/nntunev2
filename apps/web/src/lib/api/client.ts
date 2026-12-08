@@ -11,7 +11,7 @@
 import {
 	captureAuthFence, runAuthMutation, SESSION_BINDING_HEADER, validSessionBinding, type AccountSession
 } from '../auth-fence.js';
-import { paywallFromResponse, type PaywallModel } from '../billing/planLimit.js';
+import type { PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
 import { ApiError, parseErrorBody } from './errors.js';
@@ -352,16 +352,6 @@ export function isTrackRequestQuery(query: string): boolean {
 	return length >= TRACK_REQUEST_QUERY_BOUNDS[0] && length <= TRACK_REQUEST_QUERY_BOUNDS[1] &&
 		!/\p{Cc}/u.test(text) && /[\p{Alphabetic}\p{N}]{3}/u.test(text);
 }
-export type CatalogueArtistHit = { mbid: string; name: string; type: string | null; country: string | null };
-export type CatalogueAlbumHit = { mbid: string; title: string; type: string | null; year: number | null; artist_mbid: string | null; artist: string | null; art_url: string };
-/** `available` is true when the caller can play the track now; false means it can be requested. */
-export type CatalogueTrackHit = { mbid: string; title: string; artist_mbid: string | null; artist: string | null; release_mbid: string | null;
-	release: string | null; year: number | null; duration_ms: number | null; art_url: string | null; available: boolean };
-export type CatalogueSearch = { query: string; artists: CatalogueArtistHit[]; albums: CatalogueAlbumHit[]; tracks: CatalogueTrackHit[] };
-export type CatalogueArtistPage = { artist: CatalogueArtistHit; albums: CatalogueAlbumHit[]; top_tracks: CatalogueTrackHit[] };
-export type CatalogueAlbumTrack = { mbid: string; title: string; medium_no: number; track_no: number; duration_ms: number | null;
-	artist: string | null; artist_mbid: string | null; release_mbid: string; available: boolean };
-export type CatalogueAlbumPage = { album: CatalogueAlbumHit & { release_mbid: string | null }; tracks: CatalogueAlbumTrack[] };
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
@@ -823,35 +813,6 @@ export class ApiClient {
 		return { eligible: data.eligible, quota, requests, binding };
 	}
 
-	/** Search the whole MusicBrainz catalogue (2 to 100 characters); tracks say whether the member can play them. */
-	async searchCatalogue(query: string, signal: AbortSignal): Promise<CatalogueSearch> {
-		const text = query.trim().replace(/\s+/g, ' ');
-		if ([...text].length < 2 || [...text].length > 100 || /\p{Cc}/u.test(text)) throw new TypeError('Invalid catalogue search query');
-		const { data, status } = await this.requestWithStatus<Partial<CatalogueSearch> | null>(
-			`/v1/search?${new URLSearchParams({ q: text })}`, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
-		);
-		if (status !== 200 || !Array.isArray(data?.artists) || !Array.isArray(data.albums) || !Array.isArray(data.tracks))
-			throw new ApiError(status, 'request_failed', 'Invalid search response', null, false);
-		return data as CatalogueSearch;
-	}
-
-	/** An artist page from the whole catalogue: albums and top tracks, each track flagged `available`. */
-	async catalogueArtist(mbid: string, signal: AbortSignal): Promise<CatalogueArtistPage> {
-		return this.cataloguePage<CatalogueArtistPage>(`/v1/artists/${mbid}`, mbid, signal, 'top_tracks');
-	}
-
-	/** An album (release group) page: the tracks of its representative release, each flagged `available`. */
-	async catalogueAlbum(mbid: string, signal: AbortSignal): Promise<CatalogueAlbumPage> {
-		return this.cataloguePage<CatalogueAlbumPage>(`/v1/release-groups/${mbid}`, mbid, signal, 'tracks');
-	}
-
-	private async cataloguePage<T extends Record<string, unknown>>(path: string, mbid: string, signal: AbortSignal, list: string): Promise<T> {
-		if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(mbid)) throw new TypeError('Invalid catalogue id');
-		const { data, status } = await this.requestWithStatus<T | null>(path, { method: 'GET', cache: 'no-store', redirect: 'error', signal });
-		if (status !== 200 || !Array.isArray(data?.[list])) throw new ApiError(status, 'request_failed', 'Invalid catalogue response', null, false);
-		return data as T;
-	}
-
 	/** Search mirror releases by title or artist. */
 	async searchTrackRequestReleases(query: string, signal: AbortSignal): Promise<TrackRequestReleaseHit[]> {
 		if (!isTrackRequestQuery(query)) throw new TypeError('Invalid track request query');
@@ -1167,6 +1128,9 @@ export class ApiClient {
 					const { code, message } = parseErrorBody(null, response.status);
 					throw new ApiError(response.status, code, message, null, false);
 				}
+				// The limit parser loads only for a limit response, in parallel with the body read.
+				const limits = response.status === 402 || response.status === 429
+					? import('../billing/planLimit.js').catch(() => null) : null;
 				// Read once (capped at 1 MiB) so the paywall and typed error
 				// share the structured contract.
 				let body: unknown = null;
@@ -1193,7 +1157,8 @@ export class ApiClient {
 				const parsed = parseErrorBody(body, response.status);
 				// The member track-request throttle is the same on every plan: the page says to wait, no upgrade prompt.
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
-				const paywall = throttled ? null : paywallFromResponse({ status: response.status, headers: response.headers, body });
+				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
+				if (limits) assertCurrent();
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 			}
 			try {
