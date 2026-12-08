@@ -14,14 +14,27 @@ const MAX_REVIEW_CANDIDATES: usize = 20;
 /// Mirror verdicts asked ahead of the walk over the one connection.
 const MIRROR_AHEAD: usize = 8;
 
-/// Barcodes first, as only a barcode hit can confirm a release.
+/// Barcodes first, as only a barcode hit can confirm a release. A recording
+/// with several ISRCs is usually carried under just one of them, which the
+/// text search finds in one ask, so it goes before them.
 fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
     let upcs = hints.barcodes.iter().filter_map(|v| Upc::parse(v).ok());
-    let isrcs = hints.isrcs.iter().filter_map(|v| Isrc::parse(v).ok());
+    let isrcs: Vec<_> = hints
+        .isrcs
+        .iter()
+        .filter_map(|v| Isrc::parse(v).ok())
+        .collect();
     let text = |a: &str| SearchQuery::artist_title(a, &hints.title).ok();
+    let text = hints.artist.as_deref().and_then(text);
+    let (before, after) = if isrcs.len() > 1 {
+        (text, None)
+    } else {
+        (None, text)
+    };
     let mut out: Vec<_> = upcs.map(SearchQuery::Upc).collect();
-    out.extend(isrcs.map(SearchQuery::Isrc));
-    out.extend(hints.artist.as_deref().and_then(text));
+    out.extend(before);
+    out.extend(isrcs.into_iter().map(SearchQuery::Isrc));
+    out.extend(after);
     out
 }
 
