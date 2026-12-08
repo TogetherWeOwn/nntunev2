@@ -111,10 +111,8 @@ pub(crate) async fn adopt_twin(
     }
     let seq: i64 = tx
         .query_typed_opt(
-            "WITH owner AS MATERIALIZED (SELECT id FROM public.users
-               WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL FOR SHARE)
-             INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
-             SELECT $1, id, $1, 'done' FROM owner RETURNING accepted_seq",
+            "INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
+             SELECT $1, $2, $1, 'done' RETURNING accepted_seq",
             &[(&ticket, Type::TEXT), (&owner, Type::TEXT)],
         )
         .await
@@ -183,6 +181,7 @@ pub(crate) async fn adopt_twin(
     .ok_or(Refused)?;
     admit_requesters(tx, policy, owner, (&track_id, ticket)).await;
     attach_reference(tx, &track_id, retain_until).await?;
+    fence_owner(tx, owner).await?;
     Ok(Some(ticket.to_owned()))
 }
 
@@ -240,10 +239,8 @@ pub(crate) async fn publish(
         .map(|(_, pin)| pin.version.ok_or(Refused))
         .collect::<Result<Vec<_>, _>>()?;
     tx.query_typed_opt(
-        "WITH owner AS MATERIALIZED (SELECT id FROM public.users
-           WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL FOR SHARE)
-         INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
-         SELECT $1, id, $1, 'done' FROM owner RETURNING id",
+        "INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
+         SELECT $1, $2, $1, 'done' RETURNING id",
         &[(&ticket, Type::TEXT), (&owner, Type::TEXT)],
     )
     .await
@@ -271,7 +268,22 @@ pub(crate) async fn publish(
         .await
         .map_err(|_| Unconfirmed)?;
     admit_requesters(tx, policy, owner, (&track, ticket)).await;
-    attach_reference(tx, &track, retain_until).await
+    attach_reference(tx, &track, retain_until).await?;
+    fence_owner(tx, owner).await
+}
+
+/// The writer fence (ADR 0002), taken after the inserts: the cron runs far from
+/// the database, and this account's play starts wait while the lock is held.
+async fn fence_owner(tx: &Transaction<'_>, owner: &str) -> Result<(), UploadError> {
+    tx.query_typed_opt(
+        "SELECT id FROM public.users
+         WHERE id = $1 AND role = 'admin' AND deleting_at IS NULL FOR SHARE",
+        &[(&owner, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| UploadError::Unconfirmed)?
+    .map(|_| ())
+    .ok_or(UploadError::Refused)
 }
 
 async fn attach_reference(
