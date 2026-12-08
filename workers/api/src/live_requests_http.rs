@@ -9,6 +9,18 @@ use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget,
 
 pub(super) const PATH: &str = "/v1/live-requests";
 const LIVE_REQUESTS_PER_MINUTE: u64 = 30;
+/// TWO Music abandons a live request after 8 s. The source start and the reply still
+/// follow the charge, so a request this old answers 503 instead of charging.
+const CHARGE_CUTOFF_MS: f64 = 6_300.0;
+
+#[cfg(target_arch = "wasm32")]
+fn clock_ms() -> f64 {
+    worker::js_sys::Date::now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_ms() -> f64 {
+    0.0
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +59,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    let started = clock_ms();
     let Some((_, credential)) = bearer else {
         return not_found();
     };
@@ -131,6 +144,9 @@ where
         Ok(LiveMatch::NotAvailable) => return answer("not_available", None),
         Ok(LiveMatch::SourceDown) | Err(_) => return unavailable(),
     };
+    if clock_ms() - started > CHARGE_CUTOFF_MS {
+        return unavailable();
+    }
     let Ok(new_id) = random_id::<16>() else {
         return internal();
     };

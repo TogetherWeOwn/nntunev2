@@ -64,9 +64,8 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 /// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
-/// TWO Music abandons a live request after 8 s, and a later `live` answer is already
-/// charged. The steps around the match took up to about 2.2 s on production, so the
-/// match, the slowest and most variable step, gets the rest.
+/// TWO Music abandons a live request after 8 s. The match is its slowest and most
+/// variable step; the charge cutoff in `live_requests_http` guards the whole request.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 5_500;
 
