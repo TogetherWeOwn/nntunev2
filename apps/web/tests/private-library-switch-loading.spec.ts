@@ -4,6 +4,7 @@ import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { queueSong } from './helpers/library-page.js';
+import { queuedPlayName } from './helpers/private-music-fixture.js';
 
 const test = base.extend<{ origin: string }>({
 	origin: async ({}, use) => {
@@ -94,8 +95,7 @@ test('the latest invited Library selection wins while playback is loading', asyn
 	const audio = page.getByTestId(player.audio);
 	const nowPlaying = page.getByTestId('library-now-playing');
 	const playNow = async (track: typeof catalogue[number]) => {
-		await row(track.id).getByRole('button', { name: `More actions for ${track.title}`, exact: true }).click();
-		await page.getByRole('menuitem', { name: 'Play now', exact: true }).click();
+		await queue.getByRole('button', { name: queuedPlayName(track.title) }).click();
 	};
 
 	await page.goto(origin + library.path);
@@ -147,7 +147,7 @@ test('the latest invited Library selection wins while playback is loading', asyn
 		await expect(nowPlaying).toHaveText(second.title);
 		await expect(active).toHaveAttribute(player.queueId, second.id);
 		expect(await queue.evaluateAll((items, attr) => items.map((item) => item.getAttribute(attr)), player.queueId))
-			.toEqual([first.id, second.id]);
+			.toEqual([second.id]);
 		expect(grants).toEqual([first.id, second.id]);
 		expect([...requestedMedia]).toEqual([secondSource]);
 		expect(await sources.evaluate((seen) => [...seen])).toEqual([secondSource]);

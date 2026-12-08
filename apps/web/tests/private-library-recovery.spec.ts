@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { pageAction } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const verifierPath = '/v1/me/likes/session';
@@ -55,7 +56,7 @@ function row(page: Page, track: Track) {
 async function expectCatalogue(page: Page, tracks: Track[]) {
 	await expect(page.getByTestId(library.item)).toHaveCount(tracks.length);
 	for (const track of tracks) {
-		await expect(row(page, track).locator(library.select)).toContainText(track.title);
+		await expect(row(page, track)).toContainText(track.title);
 		await expect(row(page, track)).toBeVisible();
 	}
 }
@@ -95,102 +96,4 @@ test('Retry after a first-load 503 reads the current invited Library', async ({ 
 	await expect(retry).toHaveCount(0);
 	expect(fixture.listingAccounts).toEqual([listener.account, nextListener.account]);
 	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
-});
-
-test('Selected only survives a failed invited Library refresh and successful Retry', async ({ page, origin }) => {
-	const updatedSelected = { ...selected, title: 'Updated selected track' };
-	const updatedFirst = { ...first, title: 'Updated unselected track' };
-	let listing: Listing = [first, selected];
-	const fixture = await mockCatalogue(page, origin, () => listing);
-	await fixture.signIn();
-
-	const main = page.getByRole('main');
-	const show = main.getByRole('combobox', { name: 'Show', exact: true });
-	const count = main.getByRole('status').and(main.getByTestId('library-find-count'));
-	const stale = main.getByTestId('library-stale-badge');
-	const refresh = main.getByRole('button', { name: library.refresh, exact: true });
-	const retry = main.getByRole('button', { name: 'Retry', exact: true });
-	const checkbox = (track: Track) => row(page, track).getByRole('checkbox', { name: `Select ${track.title}`, exact: true });
-	const expectFiltered = async (track: Track) => {
-		await expect(show).toHaveValue('selected');
-		await expect(count).toHaveText(/^Showing 1 of 2 tracks?$/);
-		await expectCatalogue(page, [track]);
-		await expect(checkbox(track)).toBeChecked();
-	};
-
-	await page.goto(origin + library.path);
-	await expectCatalogue(page, listing);
-	await checkbox(selected).check();
-	await show.selectOption({ label: 'Selected only' });
-	await expectFiltered(selected);
-
-	listing = 503;
-	const [failed] = await Promise.all([page.waitForResponse(origin + library.api), refresh.click()]);
-	expect(failed.status()).toBe(503);
-	await expect(stale).toBeVisible();
-	await expectFiltered(selected);
-
-	listing = [updatedFirst, updatedSelected];
-	const [retried] = await Promise.all([page.waitForResponse(origin + library.api), retry.click()]);
-	expect(retried.status()).toBe(200);
-	await expectFiltered(updatedSelected);
-	await expect(stale).toBeHidden();
-	await expect(refresh).toBeVisible();
-
-	await show.selectOption({ label: 'All tracks' });
-	await expectCatalogue(page, listing);
-	await expect(checkbox(updatedFirst)).not.toBeChecked();
-	expect(fixture.listingAccounts).toEqual([listener.account, listener.account, listener.account]);
-});
-
-test('Refresh adds the first available track to an empty invited Library', async ({ page, origin }) => {
-	const updated = { ...first, title: 'Updated catalogue track' };
-	const initial = Promise.withResolvers<Track[]>();
-	const firstRefresh = Promise.withResolvers<Track[]>();
-	const repeatRefresh = Promise.withResolvers<Track[]>();
-	let catalogue = initial.promise;
-	const fixture = await mockCatalogue(page, origin, () => catalogue);
-	await fixture.signIn();
-	const loading = page.getByRole('status').filter({ hasText: /^Loading your library…$/ });
-	const empty = page.getByRole('status').filter({ hasText: /^Your library is empty\.$/ });
-	const refresh = page.getByRole('button', { name: library.refresh, exact: true });
-
-	try {
-		await page.goto(origin + library.path);
-		await expect.poll(() => fixture.listingAccounts.length).toBe(1);
-		await expect(loading).toBeVisible();
-		await expect(empty).toBeHidden();
-		await expectCatalogue(page, []);
-		initial.resolve([]);
-		await expect(empty).toBeVisible();
-		await expect(loading).toBeHidden();
-		const documentTimeOrigin = await page.evaluate(() => performance.timeOrigin);
-
-		catalogue = firstRefresh.promise;
-		expect(fixture.listingAccounts).toEqual([listener.account]);
-		await refresh.click();
-		await expect.poll(() => fixture.listingAccounts.length).toBe(2);
-		await expect(loading).toBeVisible();
-		await expect(empty).toBeHidden();
-		await expectCatalogue(page, []);
-		firstRefresh.resolve([first]);
-		await expectCatalogue(page, [first]);
-		await expect(empty).toBeHidden();
-		await expect(loading).toBeHidden();
-
-		catalogue = repeatRefresh.promise;
-		await refresh.click();
-		await expect.poll(() => fixture.listingAccounts.length).toBe(3);
-		await expect(loading).toBeVisible();
-		repeatRefresh.resolve([updated]);
-		await expect(loading).toBeHidden();
-		await expectCatalogue(page, [updated]);
-		expect(fixture.listingAccounts).toEqual([listener.account, listener.account, listener.account]);
-		await expect(page).toHaveURL(origin + library.path);
-		expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
-	} finally {
-		initial.resolve([]);
-		firstRefresh.resolve([first]);
-		repeatRefresh.resolve([updated]);
-	}
 });

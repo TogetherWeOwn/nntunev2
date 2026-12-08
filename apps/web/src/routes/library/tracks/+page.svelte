@@ -93,9 +93,7 @@
 
 	const ready = $derived(!listing.loading && !listing.loadError && !listing.unavailable && !listing.requiresSignIn);
 	const status = $derived(
-		listing.requiresSignIn ? 'Sign in to see what is new on NNTune.'
-			: listing.unavailable ? 'New songs are not available right now. Try again in a moment.'
-			: listing.loadError
+		listing.loadError ?? (listing.requiresSignIn ? 'Sign in to see what is new on NNTune.' : 'New songs are not available right now. Try again in a moment.')
 	);
 
 	function playAll(list = shown): void {
@@ -119,11 +117,12 @@
 		<section class="notice">
 			<p class="notice" role="alert">{status}</p>
 			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>
-			{:else}<button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button>{/if}
+			{:else}<button type="button" class="pill" onclick={() => void listing.refresh()}>Retry</button>{/if}
 		</section>
 	{:else if rows.length === 0}
 		<EmptyState icon="list-music" title="Nothing new yet" hint="New songs show up here as soon as they can play." action={{ label: 'Find songs', href: '/search' }} />
 	{:else}
+		{#if listing.loading}<p role="status" class="nt-visually-hidden">Loading new songs…</p>{/if}
 		<ActionRow
 			canPlay={shown.length > 0} playLabel="Play New on NNTune" playing={playing && inList}
 			onplay={() => (inList ? void player.media.playCurrent() : playAll())} onpause={() => player.media.pauseCurrent()}

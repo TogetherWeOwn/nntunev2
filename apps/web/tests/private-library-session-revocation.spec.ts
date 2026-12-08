@@ -50,7 +50,7 @@ test('a late successful Library refresh cannot publish tracks after session revo
 		const rows = tab.getByTestId(library.item);
 		await expect(rows).toHaveCount(1);
 		await expect(rows).toHaveAttribute(library.id, expected.id);
-		await expect(rows.getByRole('button', { name: expected.title, exact: true })).toBeVisible();
+		await expect(rows.getByText(expected.title, { exact: true })).toBeVisible();
 	}
 
 	const controlContext = await browser.newContext({ serviceWorkers: 'block' });
@@ -77,7 +77,7 @@ test('a late successful Library refresh cannot publish tracks after session revo
 
 		await pageAction(page, 'Refresh');
 		await refreshStarted.promise;
-		await expect(page.getByRole('status').filter({ hasText: 'Loading your library…' })).toBeVisible();
+		await expect(page.getByRole('status').filter({ hasText: 'Loading new songs…' })).toBeVisible();
 		// Revoke the synthetic server session while the browser still holds its cookie.
 		expect(sessions.delete(invitee.cookie)).toBe(true);
 		const listing = page.waitForResponse(listingUrl);
@@ -93,7 +93,7 @@ test('a late successful Library refresh cannot publish tracks after session revo
 		await expect(page).toHaveURL(libraryUrl);
 		expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
 
-		await control.getByRole('button', { name: library.refresh, exact: true }).click();
+		await pageAction(control, 'Refresh');
 		await expectTrack(control, controlUpdated);
 		await expect(page.getByTestId(library.item)).toHaveCount(0);
 		expect(await staleRowObserved.evaluate(({ rendered }) => rendered)).toBe(false);

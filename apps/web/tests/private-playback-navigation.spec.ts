@@ -3,6 +3,7 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { visitNewSongs } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const tracks = [
@@ -64,7 +65,8 @@ test('invited playback keeps its decoder and grant session across member navigat
 	await expect(expand).toBeFocused();
 	await expect(bar.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
-	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+	await expect(page).toHaveURL(origin + '/library');
+	await visitNewSongs(page);
 	await expect(page).toHaveURL(origin + library.path);
 	await expect(page.getByTestId(library.item)).toHaveCount(tracks.length);
 	await expect(audio).toHaveCount(1);

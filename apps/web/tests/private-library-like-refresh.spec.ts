@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { pageAction } from './helpers/library-page.js';
 
 test('the invited Library preserves a Like confirmed during an older refresh', async ({ page, context, origin }) => {
 	const { library } = PRIVATE_MUSIC;
@@ -67,12 +68,11 @@ test('the invited Library preserves a Like confirmed during an older refresh', a
 	await page.goto(origin + library.path);
 	const row = page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`));
 	const like = (title: string) => row.getByRole('button', { name: `Like ${title}`, exact: true });
-	const refresh = page.getByRole('button', { name: library.refresh, exact: true });
-	const loading = page.getByRole('status').filter({ hasText: 'Loading your library…' });
+	const loading = page.getByRole('status').filter({ hasText: 'Loading new songs…' });
 	await expect(like(titles[0])).toHaveAttribute('aria-pressed', 'false');
 
 	try {
-		await refresh.click();
+		await pageAction(page, 'Refresh');
 		await refreshStarted.promise;
 		await expect(loading).toBeVisible();
 		await expect(like(titles[0])).toBeEnabled();
@@ -94,7 +94,7 @@ test('the invited Library preserves a Like confirmed during an older refresh', a
 
 	// A later refresh must show a subsequent change made elsewhere.
 	serverLiked = false;
-	await refresh.click();
+	await pageAction(page, 'Refresh');
 	await expect(like(titles[2])).toHaveAttribute('aria-pressed', 'false');
 	await expect(loading).toBeHidden();
 	expect([listings, reads, tasteReads, writes]).toEqual([3, 3, 3, 1]);

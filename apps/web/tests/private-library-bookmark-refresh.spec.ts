@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, observeMediaSources, test } from './helpers/private-music-fixture.js';
-import { pageAction } from './helpers/library-page.js';
+import { openQueue, pageAction, queueClick } from './helpers/library-page.js';
 
 test('the invited Library reopens a same-title track bookmark after refresh', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -45,7 +45,7 @@ test('the invited Library reopens a same-title track bookmark after refresh', as
 	const mediaSources = await observeMediaSources(page);
 	const rows = page.getByTestId('library-list').getByTestId(library.item);
 	const rowIds = () => rows.evaluateAll((nodes, attribute) => nodes.map((node) => node.getAttribute(attribute)), library.id);
-	const titleButtons = rows.getByRole('button', { name: title, exact: true });
+	const titleButtons = rows.getByText(title, { exact: true });
 	const queue = page.getByTestId(player.queueItem);
 	const current = page.locator(player.currentQueueItem);
 	await expect.poll(rowIds).toEqual([other.id, saved.id]);
@@ -67,6 +67,7 @@ test('the invited Library reopens a same-title track bookmark after refresh', as
 	const expectBookmarkedTrack = async () => {
 		await openBookmark.click();
 		await expect(page).toHaveURL(bookmark);
+		await openQueue(page);
 		await expect(queue).toHaveCount(1);
 		await expect(current).toBeVisible();
 		await expect(current).toHaveAttribute(player.queueId, saved.id);
@@ -76,8 +77,8 @@ test('the invited Library reopens a same-title track bookmark after refresh', as
 	await expectBookmarkedTrack();
 	await page.getByRole('link', { name: 'Return to Library', exact: true }).click();
 	await expect(page).toHaveURL(libraryUrl);
-	await queue.getByRole('button', { name: `More actions for ${title}`, exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Remove from queue', exact: true }).click();
+	await openQueue(page);
+	await queueClick(queue.getByRole('button', { name: `Remove ${title} from queue`, exact: true }));
 	await expect(queue).toHaveCount(0);
 	expect(listings).toBe(1);
 

@@ -47,3 +47,12 @@ export async function queueClick(button: Locator): Promise<void> {
 export function nextTrack(page: Page): Locator {
 	return page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Next track', exact: true });
 }
+
+/** A client-side visit to New on NNTune, which the shell does not link to yet. */
+export async function visitNewSongs(page: Page): Promise<void> {
+	await page.getByRole('main').evaluate((main) => {
+		const link = Object.assign(document.createElement('a'), { href: '/library/tracks', textContent: 'Visit new songs' });
+		main.append(link);
+	});
+	await page.getByRole('link', { name: 'Visit new songs', exact: true }).click();
+}
