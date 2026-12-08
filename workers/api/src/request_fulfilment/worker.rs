@@ -1,6 +1,6 @@
 //! The tick: advances due jobs through fetch, pull, ingest and playable.
 
-use futures_util::future::join_all;
+use futures_util::future::{join_all, select, Either};
 use nntune_music_source::{
     FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
     MusicSourceError, SourceId,
@@ -26,6 +26,9 @@ pub(super) const PULL_LANES: usize = 2;
 /// No new round starts this long into a tick, so it ends before the next cron
 /// and well inside its database connection (about ten minutes).
 const PULL_WINDOW_SECS: i64 = 4 * 60;
+/// A file past this is dropped and retried. Added to [`PULL_WINDOW_SECS`] it
+/// stays inside the tick's database connection, so progress is still saved.
+const PULL_TIMEOUT_SECS: u64 = 3 * 60;
 /// Finished source jobs not yet pulled before the next one waits, so none
 /// outlasts its pull deadline in a backlog.
 const MAX_PULLING: u32 = 2;
@@ -290,7 +293,14 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             let release = chosen.release_mbid.as_deref();
             let pulls = todo.iter().map(|&i| {
                 let file = files[i].clone();
-                pull_file(deps, &job.request_id, &job_id, file, release, now)
+                let pull = pull_file(deps, &job.request_id, &job_id, file, release, now);
+                async move {
+                    let limit = std::pin::pin!(deps.delay(PULL_TIMEOUT_SECS));
+                    match select(std::pin::pin!(pull), limit).await {
+                        Either::Left((pulled, _)) => pulled,
+                        Either::Right(_) => Err(PullError::TimedOut),
+                    }
+                }
             });
             // Every lane finishes before one failure is acted on, so no
             // issued ticket is lost.
@@ -306,6 +316,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                 return Ok(match e {
                     PullError::FileId => fail(job, "invalid_source_id", now),
                     PullError::Link => retry(settings, job, "link_unusable", now),
+                    PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
                     PullError::Source(e) => source_failure(settings, job, e, now),
                     PullError::Handoff(e) => handoff_failure(settings, job, e, now),
                 });
@@ -357,6 +368,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
 enum PullError {
     FileId,
     Link,
+    TimedOut,
     Source(MusicSourceError),
     Handoff(HandoffError),
 }

@@ -29,6 +29,7 @@ impl<D: FulfilmentDeps> MatchDeps for D {
     }
 }
 
+#[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait FulfilmentDeps {
     type Source: MusicSource;
     type Store: FulfilmentStore;
@@ -48,6 +49,8 @@ pub trait FulfilmentDeps {
     fn now_unix(&self) -> Option<u64> {
         None
     }
+    /// Resolves after `secs`; bounds each file pull.
+    async fn delay(&self, secs: u64);
 }
 
 /// Every fake wired together, with settings the test controls.
@@ -89,4 +92,6 @@ impl FulfilmentDeps for MemoryDeps {
         let last = clock.last().copied();
         (clock.len() > 1).then(|| clock.pop()).flatten().or(last)
     }
+    // Already over, so only a pull that pends times out.
+    async fn delay(&self, _: u64) {}
 }
