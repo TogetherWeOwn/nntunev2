@@ -576,6 +576,18 @@ because no mirror default privileges cover new relations. Apply it through the
 protected mirror modes like `0065`; creating empty views blocks nothing.
 Rollback is a forward migration dropping the function and the views.
 
+## Suggest indexes (0078)
+
+0078 adds a covering prefix index to each search view, so search typeahead
+reads only the index, and has autovacuum visit the views after 1% change
+(an unvacuumed page sends the scan back to the heap). Apply it through the
+protected mirror modes like `0065`; `CREATE INDEX` blocks a view refresh but
+not reads. It needs no grant, job change or refresh: the indexes are built from
+the populated views. The columns share one btree entry (about 2.7 kB at most,
+1.4 kB used by the longest title today), so a refresh failing with `index row
+size ... exceeds` means dropping that view's index. Rollback is a forward
+migration dropping the three indexes.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw

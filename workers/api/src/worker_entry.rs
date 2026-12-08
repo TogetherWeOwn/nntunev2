@@ -74,7 +74,8 @@ const LIVE_MATCH_TIMEOUT_MS: u64 = 5_500;
 /// cache is per colo and absent on `workers.dev`, where every call misses.
 mod suggest_cache {
     pub(super) const BUDGET_MS: u64 = 2_000;
-    pub(super) const TTL_SECONDS: u32 = 60;
+    /// The search views refresh daily, so an hour adds little staleness.
+    pub(super) const TTL_SECONDS: u32 = 3_600;
 
     pub(super) fn key(q: &str) -> String {
         let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
