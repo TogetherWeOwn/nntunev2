@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 ORIGIN = os.environ.get("NNTUNE_ORIGIN", "https://nntune.com")
 RANGE = 4 * 1024 * 1024
@@ -163,10 +164,12 @@ def play(bot, mbid, session):
     started = time.monotonic()
     issued = call(bot, "POST", "/v1/plays", {"track_id": mbid, "session_id": session})
     grant = issued.json() or {}
-    if issued.status != 200 or not {"grant", "stream_url", "play_id", "lease_epoch"} <= grant.keys():
-        return {"plays_status": issued.status}, None
-    mask(grant["grant"])
     plays_ms = round((time.monotonic() - started) * 1000)
+    if issued.status != 200 or not {"grant", "stream_url", "play_id", "lease_epoch"} <= grant.keys():
+        code = grant.get("code") if isinstance(grant, dict) else None
+        return {"plays_status": issued.status, "plays_ms": plays_ms,
+                "plays_error": code if isinstance(code, str) else None}, None
+    mask(grant["grant"])
     t = time.monotonic()
     reply, attempts, began, refused = first_range(grant["grant"], grant["stream_url"])
     done = time.monotonic()
@@ -244,6 +247,8 @@ def main():
     session, rows, report = secrets.token_hex(32), [], {"mode": mode}
     try:
         if mode == "start":
+            # A recording nobody requested and no library holds should be refused (403), not 503.
+            report["control"] = play(key, str(uuid.uuid4()), session)[0]
             start(key, items, session, rows, deadline)
         else:
             report.update(verify(key, items, session, rows, deadline))
