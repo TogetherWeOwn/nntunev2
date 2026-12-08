@@ -20,14 +20,14 @@ liveSuite('live catalogue', () => {
   });
 
   test('search: nonsense shows an empty state', async ({ page, journey }) => {
-    await journey.step('search "zzqxqzz"', () => page.goto(results('zzqxqzz', 'all')));
-    await journey.step('empty state', () => expect(page.getByText('No results for “zzqxqzz”')).toBeVisible());
+    await journey.step('search "xqjvbkwpq"', () => page.goto(results('xqjvbkwpq', 'all')));
+    await journey.step('empty state', () => expect(page.getByText('No results for “xqjvbkwpq”')).toBeVisible());
   });
 
   test('autocomplete: suggestions within 300 ms of the last keystroke', async ({ page, journey }) => {
     await page.goto('/home');
     await journey.step('type "tayl" in the top bar', async () => {
-      const box = page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search' });
+      const box = page.getByTestId('shell-topbar').getByRole('combobox', { name: 'Search', exact: true });
       await box.click();
       await box.pressSequentially('tayl');
       const typed = Date.now();
