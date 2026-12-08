@@ -1,9 +1,23 @@
-import { audio, expect, expectCovers, fulfilledAlbums, liveSuite, LOVER, playLover, test } from './fixtures.js';
+import { audio, expect, expectCovers, liveSuite, LOVER, playAlbum, playLover, test } from './fixtures.js';
 
 const ARTIST = '/artist/20244d07-534f-4eff-b4d4-930878889970';
 const LOVER_RELEASE = '/album/1390df0b-e470-426d-bec6-8ba50190fdaa';
 const results = (q: string, type: string) => `/search?${new URLSearchParams({ q, type })}`;
 const cards = (page: import('@playwright/test').Page, kind: 'artist' | 'album') => page.locator(`main article a.title[href^="/${kind}/"]`);
+// The member request list returns the newest rows only, with no cursor to read the rest.
+const REQUEST_LIST_MAX = 100;
+
+type MemberRequest = { kind: 'release' | 'recording'; mbid: string; title: string; progress: string };
+type Track = { mbid: string; title: string; available: boolean };
+type Tracks = { tracks: Track[] };
+const titleKey = (title: string) => title.trim().toLowerCase();
+
+/** A same-origin GET from the signed-in page, so it carries the member's session. */
+const read = <T>(page: import('@playwright/test').Page, url: string, headers: Record<string, string> = {}) =>
+  page.evaluate(async ([target, sent]) => {
+    const response = await fetch(target, { headers: sent, cache: 'no-store' });
+    return { status: response.status, body: response.ok ? await response.json() : null };
+  }, [url, headers] as const) as Promise<{ status: number; body: T | null }>;
 
 liveSuite('live catalogue', () => {
   test('search: single word puts Taylor Swift first among artists', async ({ page, journey }) => {
@@ -80,22 +94,49 @@ liveSuite('live catalogue', () => {
     });
   });
 
-  test('every fulfilled album plays', async ({ page, journey }) => {
-    const ids = fulfilledAlbums();
-    test.skip(!ids.length, 'NNTUNE_LIVE_FULFILLED is not set');
-    test.setTimeout(60_000 + ids.length * 30_000);
-    const outcomes: { id: string; ok: boolean; reason?: string }[] = [];
-    for (const id of ids) {
-      await journey.step(`album ${id}`, async () => {
-        await page.goto(`/album/${id}`);
-        await page.locator('main[aria-busy="false"]').waitFor();
-        const play = page.getByRole('button', { name: /^Play / }).first();
-        const tracks = await page.getByRole('button', { name: /^\d+\. Play / }).count();
-        const reason = (await play.count()) === 0 ? 'no Play button' : !(await play.isEnabled()) ? 'Play disabled' : tracks === 0 ? 'no available track' : undefined;
-        outcomes.push({ id, ok: !reason, ...(reason && { reason }) });
-      });
-    }
-    await journey.attach('fulfilled-albums', outcomes);
-    expect(outcomes.filter((outcome) => !outcome.ok)).toEqual([]);
+  test('every ready request is playable in full', async ({ page, journey }) => {
+    await page.goto('/requests');
+    const requests = await journey.step('read my requests', async () => {
+      const session = await read<{ session_binding: string }>(page, '/v1/me/likes/session');
+      const list = await read<{ requests: MemberRequest[] }>(page, '/v1/me/track-requests', { 'x-nntune-session-binding': session.body?.session_binding ?? '' });
+      expect(list.status).toBe(200);
+      return list.body?.requests ?? [];
+    });
+    expect.soft(requests.length, `the request list stops at ${REQUEST_LIST_MAX} rows, so older requests went unchecked`).toBeLessThan(REQUEST_LIST_MAX);
+    const ready = requests.filter((request) => request.progress === 'ready');
+    test.skip(!ready.length, 'this member has no ready request');
+    test.setTimeout(120_000 + ready.length * 5_000);
+
+    const unplayable: string[] = [];
+    let album: string | undefined;
+    await journey.step(`check ${ready.length} ready requests`, async () => {
+      for (const { kind, mbid, title } of ready) {
+        if (kind === 'recording') {
+          const { status, body } = await read<Track>(page, `/v1/tracks/${mbid}`);
+          if (!body?.available) unplayable.push(`unplayable: ${title}: ${body?.title ?? `HTTP ${status}`}`);
+          continue;
+        }
+        const release = await read<Tracks & { release: { release_group_mbid: string | null } }>(page, `/v1/releases/${mbid}`);
+        if (!release.body?.tracks.length) {
+          unplayable.push(`unplayable: ${title}: no tracks (HTTP ${release.status})`);
+          continue;
+        }
+        // The album page shows one edition of the release group, not necessarily the requested one.
+        const group = release.body.release.release_group_mbid;
+        const shown = group ? await read<Tracks>(page, `/v1/release-groups/${group}`) : null;
+        const playable = shown?.body?.tracks.filter((track) => track.available) ?? [];
+        const recordings = new Set(playable.map((track) => track.mbid));
+        const titles = new Set(playable.map((track) => titleKey(track.title)));
+        const missing = release.body.tracks.filter((track) => !recordings.has(track.mbid) && !titles.has(titleKey(track.title))).map((track) => track.title);
+        const failed = shown?.body ? '' : ` (album page: ${shown ? `HTTP ${shown.status}` : 'no release group'})`;
+        if (missing.length) unplayable.push(`unplayable: ${title}: ${missing.join(' | ')}${failed}`);
+        if (playable.length) album ??= `/album/${group}`;
+      }
+    });
+    await journey.attach('ready-requests', { listed: requests.length, ready: ready.length, unplayable });
+    expect.soft(unplayable, ['every track of a ready request has a playable match', ...unplayable].join('\n')).toEqual([]);
+
+    const path = album;
+    if (path) await journey.step('play a track from a ready album', () => playAlbum(page, path));
   });
 });

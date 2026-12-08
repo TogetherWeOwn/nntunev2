@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
 
 export { expect };
@@ -60,15 +59,17 @@ export const navigate = (page: Page, path: string) =>
 
 export const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
 
-/** Opens Lover, starts its first fulfilled track and waits until it has audibly advanced. Returns the track title. */
-export async function playLover(page: Page): Promise<string> {
-  await page.goto(LOVER);
+/** Opens an album, starts its first playable track and waits until it has audibly advanced. Returns the track title. */
+export async function playAlbum(page: Page, path: string): Promise<string> {
+  await page.goto(path);
   const row = page.getByRole('button', { name: /^\d+\. Play / }).first();
   const label = (await row.getAttribute('aria-label')) ?? '';
   await row.click();
   await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement) => !a.paused && a.currentTime), { timeout: 45_000 }).toBeGreaterThanOrEqual(2);
   return label.replace(/^\d+\. Play /, '');
 }
+
+export const playLover = (page: Page) => playAlbum(page, LOVER);
 
 /** Every image is a real cover (decoded, not the placeholder fallback); failing images are attached by URL path. */
 export async function expectCovers(journey: Journey, name: string, images: Locator) {
@@ -82,10 +83,3 @@ export async function expectCovers(journey: Journey, name: string, images: Locat
     throw error;
   }
 }
-
-export const fulfilledAlbums = (): string[] => {
-  const path = process.env.NNTUNE_LIVE_FULFILLED;
-  const ids: unknown = path ? JSON.parse(readFileSync(path, 'utf8')) : [];
-  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id))) throw new Error('NNTUNE_LIVE_FULFILLED must name a JSON file holding an array of release-group MBIDs');
-  return ids;
-};

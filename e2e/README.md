@@ -315,13 +315,15 @@ How the suite uses them:
 
 ## Live signed-in suite
 
-`live/` holds signed-in journeys (login, search, autocomplete, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, on a disposable remote desktop, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, create and delete playlists, and request a song when asked to; it never touches passkey, billing or account settings.
+`live/` holds signed-in journeys (login, search, autocomplete, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, on a disposable remote desktop, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, create and delete playlists; it never submits a song request and never touches passkey, billing or account settings.
+
+The suite reads the member's own requests at run time, so nobody supplies a list. A member sees the album page, never the exact edition, so a ready release request is complete when every track on the requested release has a playable match on its release group's album page: the same recording, or the same title ignoring case and surrounding space. A ready recording request is complete when that recording is `available` to that member. A failure names the request and its unmatched tracks. The request list returns at most 100 rows with no cursor, so the check fails if it is full.
 
 ```sh
 NNTUNE_LIVE_STATE=/path/to/state.json npm run e2e:live
 ```
 
-Optional: `NNTUNE_LIVE_BASE` (default `https://nntune.com`), `NNTUNE_LIVE_REPORT` (JSON report, default `live-report.json`), `NNTUNE_LIVE_HEADED=1` with `NNTUNE_LIVE_SLOWMO=<ms>`, `NNTUNE_LIVE_FULFILLED` (path to a JSON file holding an array of release-group MBIDs, for the every-fulfilled-album journey) and `NNTUNE_LIVE_REQUEST_QUERY` (a search whose first unavailable song is requested; the request journey runs only when this is set, because a request cannot be withdrawn and starts a real fetch). Each test attaches its step timings with the `x-request-id` and `x-trace-id` of the API calls it made.
+Optional: `NNTUNE_LIVE_BASE` (default `https://nntune.com`), `NNTUNE_LIVE_REPORT` (JSON report, default `live-report.json`), `NNTUNE_LIVE_HEADED=1` with `NNTUNE_LIVE_SLOWMO=<ms>` and `NNTUNE_LIVE_REQUEST_QUERY` (never for the owner account; a search whose first unavailable song is requested. The request journey runs only when this is set, because a request cannot be withdrawn and starts a real fetch). Each test attaches its step timings with the `x-request-id` and `x-trace-id` of the API calls it made.
 
 The session is a real member's: traces, screenshots and video are off, and the state file, report and `test-results/` stay on the ops host. Never commit them or upload them to CI.
 
