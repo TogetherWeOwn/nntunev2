@@ -44,7 +44,7 @@ export async function queueClick(button: Locator): Promise<void> {
 	await button.click();
 }
 
-export function nextTrack(page: Page): Locator {
+export function nextButton(page: Page): Locator {
 	return page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Next track', exact: true });
 }
 

@@ -3,7 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { observeMediaSources, test } from './helpers/private-music-fixture.js';
-import { nextTrack, queueSong } from './helpers/library-page.js';
+import { nextButton, queueSong } from './helpers/library-page.js';
 
 declare global {
 	interface Window { __privatePausedNext?: MediaSessionActionHandler }
@@ -48,7 +48,7 @@ for (const entry of ['in-app Next', 'Media Session Next Track'] as const) {
 		const queue = page.getByTestId(player.queueItem);
 		const order = () => queue.evaluateAll((rows, attr) => rows.map((row) => row.getAttribute(attr)), player.queueId);
 		const next = entry === 'in-app Next'
-			? () => nextTrack(page).click()
+			? () => nextButton(page).click()
 			: async () => {
 				await expect.poll(() => page.evaluate(() => typeof window.__privatePausedNext)).toBe('function');
 				await page.evaluate(() => window.__privatePausedNext!({ action: 'nexttrack' }));
@@ -102,7 +102,7 @@ for (const entry of ['in-app Next', 'Media Session Next Track'] as const) {
 		expect([...new Set(tailMedia)]).toEqual([origin + initial.path, origin + selected.path]);
 		const tail = await audio.evaluateHandle((node: HTMLAudioElement) => ({ node, position: node.currentTime }));
 
-		if (entry === 'in-app Next') await expect(nextTrack(page)).toBeDisabled();
+		if (entry === 'in-app Next') await expect(nextButton(page)).toBeDisabled();
 		else await next();
 		await expect(active).toHaveAttribute(player.queueId, successor.id);
 		await expect(nowPlaying).toHaveText(successor.title);

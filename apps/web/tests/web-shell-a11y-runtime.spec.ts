@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { nextButton } from './helpers/library-page.js';
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
 	test.describe(`${viewport.width}px web shell`, () => {
@@ -21,7 +22,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 			await expect(page.getByRole('list', { name: 'Playback queue' })).toBeAttached();
 			await page.screenshot({ path: testInfo.outputPath('queue-empty.png'), fullPage: true });
 			// Queue control only: the row also carries a star toggle button.
-			const mangoButton = page.getByTestId('library-item').filter({ hasText: 'Mango Season' }).locator('button.nt-library-row');
+			const mangoButton = page.getByTestId('library-item').filter({ hasText: 'Mango Season' });
 			await expect(mangoButton).toHaveAccessibleName('Mango Season — Acceptance Band');
 			await expect(mangoButton).not.toHaveAttribute('aria-pressed');
 			await mangoButton.click();
@@ -47,7 +48,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 			})).toBe(0);
 			await page.screenshot({ path: testInfo.outputPath('queue-appended.png'), fullPage: true });
 
-			await page.getByTestId('player-next').click();
+			await nextButton(page).click();
 			await expect(nowPlaying).toContainText('Apple Cart');
 			expect(await nowPlaying.evaluate((element) => {
 				const observed = element as HTMLElement & { mutations: MutationRecord[]; observer: MutationObserver };

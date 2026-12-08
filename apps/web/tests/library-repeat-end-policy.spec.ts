@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { expectRepeat } from './helpers/library-page.js';
+import { expectRepeat, nextButton } from './helpers/library-page.js';
 
 /**
  * Test-Author owned RED acceptance for LIBREPEAT: advance at end of track with
@@ -443,7 +443,7 @@ test('[LIBREP-03] Off stops truthfully at the tail and stale ends stay inert', a
 	await selectRow(page, 'lib-coral', 'Coral Night');
 	await selectRow(page, 'lib-pine', 'Pine Morning');
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	await page.getByTestId('player-next').click();
+	await nextButton(page).click();
 	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 	await playCurrent(page);
 	await setAudioTime(page, 41);
@@ -679,7 +679,7 @@ test('[LIBREP-11] a stop stays terminal: no advance after it under any mode', as
 		await setMode(page, `LIBREP-11-${value}`, value);
 		await selectRow(page, 'lib-coral', 'Coral Night');
 		await selectRow(page, 'lib-pine', 'Pine Morning');
-		await page.getByTestId('player-next').click();
+		await nextButton(page).click();
 		await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 		await playCurrent(page);
 		if (value === 'off') {
@@ -731,10 +731,10 @@ test('[LIBREP-12] explicit Next stays clamped at the tail under every mode', asy
 		await setMode(page, `LIBREP-12-${value}`, value);
 		await selectRow(page, 'lib-coral', 'Coral Night');
 		await selectRow(page, 'lib-pine', 'Pine Morning');
-		await page.getByTestId('player-next').click();
+		await nextButton(page).click();
 		await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 		const before = await mediaCalls(page);
-		await page.getByTestId('player-next').click();
+		await nextButton(page).click();
 		await settle(page);
 		expect(
 			await mediaCalls(page).then((calls) => calls.play),

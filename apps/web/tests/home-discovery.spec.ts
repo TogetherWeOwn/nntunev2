@@ -154,7 +154,7 @@ test('Home keeps scoped recent searches hidden until a successful Retry', async 
 	await page.route(
 		'**/api/library',
 		async (route) => {
-			await expect(shelf.getByRole('status')).toHaveText('Loading your library…');
+			await expect(shelf.getByRole('status')).toHaveText('Loading new songs…');
 			await expect(shelf.getByRole('article')).toHaveCount(0);
 			await expect(shelf.getByRole('link', { name: 'Search your library' })).toHaveCount(0);
 			await expect(recent).toHaveCount(0);

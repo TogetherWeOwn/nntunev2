@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { expectRepeat, pageAction } from './helpers/library-page.js';
+import { expectRepeat, nextButton, pageAction, setRepeat } from './helpers/library-page.js';
 
 /**
  * Supplemental Test-Author-owned library repeat acceptance. Keep the original
@@ -90,7 +90,7 @@ async function enqueue(page: Page, ids = ['lib-coral', 'lib-pine', 'lib-ember'])
 }
 
 async function setMode(page: Page, mode: Mode) {
-	await page.getByTestId('player-repeat').selectOption(mode);
+	await setRepeat(page, mode);
 	await expect(page.getByTestId('repeat-status')).toContainText(
 		new RegExp(`Repeat:\\s*${mode}`, 'i')
 	);
@@ -356,8 +356,8 @@ for (const scenario of [
 		await enqueue(page, scenario.singleton ? ['lib-pine'] : undefined);
 		await setMode(page, scenario.mode);
 		if (scenario.tail) {
-			await page.getByTestId('player-next').click();
-			await page.getByTestId('player-next').click();
+			await nextButton(page).click();
+			await nextButton(page).click();
 			await expect(page.getByTestId('now-playing')).toContainText('Ember Line');
 		}
 		await playCurrent(page);

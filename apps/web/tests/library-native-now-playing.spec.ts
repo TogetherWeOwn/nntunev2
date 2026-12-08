@@ -3,6 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { QueueState, Track } from '../src/lib/player/queue.js';
 import type {} from './fixtures/library-now-playing/mount.js';
 import { withIsolatedViteFixture } from './vite-fixture.helpers.js';
+import { nextButton } from './helpers/library-page.js';
 
 /**
  * LIBNOWPLAY — native library player identity acceptance, tests-only handoff.
@@ -210,7 +211,7 @@ test('LIBNOWPLAY-LN07 real play-next then Next updates both readout and stream',
 	await replace(page);
 	await row(page, 'ln-ember').getByRole('button', { name: 'Play Ember Noon next', exact: true }).click();
 	const beforeNext = await identity(page, 'Coral Night', 'Mira North', 'Ember Noon');
-	await page.getByTestId('player-next').click();
+	await nextButton(page).click();
 	await check(info, { beforeNext: expectedCoral, afterNext: expectedEmber }, {
 		beforeNext, afterNext: await identity(page, 'Ember Noon', 'West Quartet', 'Coral Night')
 	});
@@ -244,7 +245,7 @@ test('LIBNOWPLAY-LN10 empty/invalid current and blank streams hide the WHOLE Pla
 test('LIBNOWPLAY-LN12 stream loss and clear remove previously visible identity, not just audio', async ({ libraryPage: page }, info) => {
 	await replace(page, state(0, [TRACKS[0], { ...TRACKS[1], streamUrl: '' }]));
 	const before = await identity(page, 'Coral Night', 'Mira North');
-	await page.getByTestId('player-next').click();
+	await nextButton(page).click();
 	const noStream = await hidden(page);
 	await replace(page);
 	await page.getByRole('button', { name: 'Clear queue', exact: true }).click();

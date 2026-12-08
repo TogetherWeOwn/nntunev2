@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { nextButton } from './helpers/library-page.js';
 
 /**
  * Auth-transition acceptance: a qualifying security result (logout or
@@ -359,7 +360,7 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 		await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 		await expect(page.getByTestId('library-item')).toHaveCount(1);
 		await expect(page.getByTestId('now-playing')).toHaveText('Queue is empty');
-		await expect(page.getByTestId('player-next')).toBeDisabled();
+		await expect(nextButton(page)).toBeDisabled();
 		await expect(page.locator('audio')).toHaveCount(0);
 	});
 }
@@ -370,7 +371,7 @@ test('abandoned logout success resets the same-window replacement library and fe
 	const observed = await fixtures(page, ['/v1/session/logout', '/api/library']);
 	const endpoint = await beginSecurity(page, 'logout');
 	await clientNavigate(page, '/library/tracks');
-	await expect(page.getByText('Loading your library…')).toBeVisible();
+	await expect(page.getByText('Loading new songs…')).toBeVisible();
 	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 	observed.navigations.length = 0;
 	await page.evaluate(() => {
@@ -478,7 +479,7 @@ test('abandoned revoke-all 401 purges and resets without any message or redirect
 	const observed = await fixtures(page, ['/v1/session/revoke-all', '/api/library']);
 	const endpoint = await beginSecurity(page, 'revoke-all');
 	await clientNavigate(page, '/library/tracks');
-	await expect(page.getByText('Loading your library…')).toBeVisible();
+	await expect(page.getByText('Loading new songs…')).toBeVisible();
 	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
 	observed.navigations.length = 0;
 

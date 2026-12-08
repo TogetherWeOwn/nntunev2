@@ -1,4 +1,5 @@
 import { expect, test, type ElementHandle, type Page, type TestInfo } from '@playwright/test';
+import { nextButton } from './helpers/library-page.js';
 
 /**
  * LIBRESTART — restart the current native library track, tests-only handoff.
@@ -545,7 +546,7 @@ test('LIBRESTART-LR10 restart follows the current element and source after Next;
 		el.__lrMarker = 'pre-next';
 	});
 
-	await page.getByTestId('player-next').click();
+	await nextButton(page).click();
 	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 	const replaced = !(await audio(page).evaluate(
 		(el: HTMLAudioElement & { __lrMarker?: string }) => el.__lrMarker === 'pre-next'
@@ -617,7 +618,7 @@ test('LIBRESTART-LR12 a share seek for one track never lands on the next source'
 	await mockMedia(page, { time: 77, duration: 120 });
 
 	await selectRow(page, 'lr-pine', 'Pine Morning');
-	await page.getByTestId('player-next').click();
+	await nextButton(page).click();
 	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 	await mockMedia(page, { time: 12, duration: 200 });
 	await signalMedia(page);

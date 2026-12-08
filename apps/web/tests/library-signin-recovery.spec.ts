@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { queueSong } from './helpers/library-page.js';
 
 /**
  * Acceptance: the library error state offers typed sign-in recovery.
@@ -93,7 +94,7 @@ function signInLink(page: Page): Locator {
 function libraryRow(page: Page, id: string): Locator {
 	// Queue control only: each row also carries a star toggle button, so an
 	// unfiltered query resolves to 2 elements and trips strict mode.
-	return page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`);
+	return page.locator(`[data-testid="library-item"][data-id="${id}"]`);
 }
 
 async function expectNoPrivateTracks(page: Page): Promise<void> {
@@ -135,7 +136,7 @@ test('success then 401 offers sign-in, and the prior queue never reaches the nex
 
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Private Song One');
-	await libraryRow(page, 'track-mine-1').click();
+	await queueSong(libraryRow(page, 'track-mine-1'));
 	await expect(page.getByTestId('queue-item')).toHaveCount(1);
 	await expect(page.getByTestId('now-playing')).toContainText('Private Song One');
 

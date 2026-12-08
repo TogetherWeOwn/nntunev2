@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { libraryAudioUrl } from './helpers/library-test-audio.js';
+import { queueSong } from './helpers/library-page.js';
 
 const sessionA = 'A'.repeat(43);
 const sessionB = 'E'.repeat(43);
@@ -13,7 +14,7 @@ const catalogue = [
 const queueRows = (page: Page) => page.getByTestId('queue-item');
 const currentRow = (page: Page) => page.locator('[data-testid="queue-item"][aria-current="true"]');
 const listings = (page: Page) => page.getByTestId('library-item');
-const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`);
+const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
 const deferred = () => Promise.withResolvers<void>();
 const storedQueue = (page: Page) => page.evaluate(
 	(prefix) => Object.keys(sessionStorage).filter((key) => key.startsWith(prefix))
@@ -32,7 +33,7 @@ async function mockLibrary(page: Page) {
 async function addTracks(page: Page) {
 	await page.goto('/library/tracks');
 	await expect(listings(page)).toHaveCount(3);
-	for (const { id } of catalogue) await libraryRow(page, id).click();
+	for (const { id } of catalogue) await queueSong(libraryRow(page, id));
 	await expect(queueRows(page)).toHaveCount(3);
 }
 
@@ -120,7 +121,7 @@ test('share verification preserves a pending route navigation and consumes the L
 		releaseVerification.resolve();
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'first');
 		await expect(page).toHaveURL(link);
-		await libraryRow(page, 'third').click();
+		await queueSong(libraryRow(page, 'third'));
 		await page.getByRole('button', { name: 'Select Third Song', exact: true }).click();
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	} finally {
@@ -160,7 +161,7 @@ test('Library discards saved IDs on an account replacement with overlapping trac
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
 	await expect(listings(page)).toHaveCount(3);
 	await expect(queueRows(page)).toHaveCount(0);
-	await libraryRow(page, 'second').click();
+	await queueSong(libraryRow(page, 'second'));
 	expect(await storedQueue(page)).toEqual([{ orderIds: ['second'], currentId: 'second' }]);
 });
 
@@ -228,7 +229,7 @@ for (const [kind, raw] of [
 		await expect(listings(page)).toHaveCount(3);
 		await expect(queueRows(page)).toHaveCount(0);
 		expect(await storedQueue(page)).toEqual([]);
-		await libraryRow(page, 'second').click();
+		await queueSong(libraryRow(page, 'second'));
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', 'second');
 	});
 }

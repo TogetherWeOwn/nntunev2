@@ -3,7 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { freshTrialPublication, privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
-import { nextTrack, pageAction, queueSong } from './helpers/library-page.js';
+import { nextButton, pageAction, queueSong } from './helpers/library-page.js';
 
 test('the invited Library keeps late metadata with each same-title publication through selection', async ({
 	browser, page, origin
@@ -113,7 +113,7 @@ test('the invited Library keeps late metadata with each same-title publication t
 	};
 	await expectPlayingMetadata(() => page.getByRole('region', { name: 'Player', exact: true })
 		.getByRole('button', { name: 'Play', exact: true }).click(), publication);
-	await expectPlayingMetadata(() => nextTrack(page).click(), companion);
+	await expectPlayingMetadata(() => nextButton(page).click(), companion);
 	await expect.poll(rowIds).toEqual([companion.id, publishedId]);
 	await expectLabels();
 });

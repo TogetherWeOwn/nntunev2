@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { nextButton } from './helpers/library-page.js';
 
 const track = {
 	id: 'expanded-coral',
@@ -28,7 +29,7 @@ async function startPlayback(page: Page) {
 	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await expect(page.getByTestId('now-playing')).toContainText(track.title);
-	await expect(page.getByTestId('player-next')).toBeVisible();
+	await expect(nextButton(page)).toBeVisible();
 	const decoder = await page.waitForSelector('audio');
 	// The existing same-origin fixture serves real Range-capable PCM WAV. No
 	// replacement media methods or synthetic playback events are needed.
@@ -123,7 +124,7 @@ for (const width of [320, 360, 390]) {
 				await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 				await expect(page).toHaveURL(/\/library\/tracks$/);
 				await expect(page.getByTestId('now-playing')).toContainText(track.title);
-				await expect(page.getByTestId('player-next')).toBeVisible();
+				await expect(nextButton(page)).toBeVisible();
 				await expectSamePlayback();
 			});
 		});
@@ -420,7 +421,7 @@ for (const paused of [true, false]) {
 		await expect(enter).toHaveCount(0);
 		await expectSamePlayback();
 		await expect(page.getByTestId('now-playing')).toContainText(track.title);
-		await expect(page.getByTestId('player-next')).toBeVisible();
+		await expect(nextButton(page)).toBeVisible();
 	});
 }
 

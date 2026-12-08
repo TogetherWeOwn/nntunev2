@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-const CONTEXT = 'library-spotify-fixture';
+const CONTEXT = 'library-songs-fixture';
 const BINDING = 'A'.repeat(43);
 const RELEASE = '5b11f4ce-a62d-471e-81fc-a69a8278c7da';
 const songs = Array.from({ length: 40 }, (_, index) => ({

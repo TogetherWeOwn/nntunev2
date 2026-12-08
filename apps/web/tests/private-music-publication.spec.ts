@@ -5,7 +5,7 @@ import { freshTrialPublication, privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from
 import { seekProofFailure, seekViaPlayerUi, waitForPaused } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SNAPSHOT_KEY } from '../src/lib/library/cache.js';
-import { expectRepeat, nextTrack, pageAction, queueSong } from './helpers/library-page.js';
+import { expectRepeat, nextButton, pageAction, queueSong } from './helpers/library-page.js';
 
 const uploadedId = '00000000-0000-4000-8000-000000000001';
 const companionId = '00000000-0000-4000-8000-000000000002';
@@ -116,7 +116,7 @@ test('fresh private publication keeps its Library ID as display metadata arrives
 	const { fraction } = await seekViaPlayerUi(page, audio, 0.55);
 	await expect(audio).toHaveAttribute('data-seeked', 'yes');
 	expect(seekProofFailure(await waitForPaused(audio, true, 5_000, 'Seek did not finish paused'), fraction, true)).toBeNull();
-	await nextTrack(page).click();
+	await nextButton(page).click();
 	await expect(active).toHaveAttribute(PRIVATE_MUSIC.player.queueId, companionId);
 
 	revoked = true;

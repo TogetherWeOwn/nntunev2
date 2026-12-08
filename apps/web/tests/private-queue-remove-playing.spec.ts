@@ -3,7 +3,7 @@ import { expect, test as base, type Page, type Request, type Route } from '@play
 import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { nextTrack, queueClick, queueSong } from './helpers/library-page.js';
+import { nextButton, queueClick, queueSong } from './helpers/library-page.js';
 
 const fixtureCookie = 'private_music_fixture_session';
 const listener = `${fixtureCookie}=synthetic-listener`;
@@ -199,7 +199,7 @@ test('Next plays the reordered private successor with a fresh grant', async ({ p
 	const { first, upcoming, later, grantUrl, grants, mediaPath, tab, firstSource, queue, active, audio, player, assertQueue } =
 		await openInvitedQueue(page, origin);
 	const nowPlaying = player.getByTestId('library-now-playing');
-	const next = nextTrack(page);
+	const next = nextButton(page);
 	// The click and grant fetch use the same browser clock.
 	const nextClick = await next.evaluateHandle((button) => {
 		const click = { at: 0 };

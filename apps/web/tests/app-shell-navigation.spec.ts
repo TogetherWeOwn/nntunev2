@@ -4,6 +4,7 @@ import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixtur
 import { albums, artists, installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const PRESENCE_TIMEOUT = 3000;
 const BUILDER = 'Builder: add the compact shell nav landmark to the root layout.';
@@ -431,7 +432,7 @@ test('[NAV-02c v2] entity and look-alike routes mark no primary destination', as
 test.fixme('[NAV-03b v2] playback state survives client-side navigation', async ({ page }) => {
 	await mockLibrary(page, 200, PLAYABLE_ITEMS);
 	await page.goto('/library/tracks');
-	await page.getByTestId('library-item').first().click();
+	await queueSong(page.getByTestId('library-item').first());
 	const player = page.getByTestId('audio-player');
 	await expect(
 		page.getByTestId('now-playing'),

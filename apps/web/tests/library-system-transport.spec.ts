@@ -59,7 +59,7 @@ const systemAction = (page: Page, action: 'play' | 'pause' | 'nexttrack' | 'prev
 test('system Previous and Next navigate the persistent queue without autoplay', async ({ page }) => {
 	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: libraryAudioUrl('system-second') };
 	await openWithSystemControls(page, [coral, second]);
-	await page.getByTestId('library-item').and(page.locator(`[data-id="${second.id}"]`)).click();
+	await queueSong(page.getByTestId('library-item').and(page.locator(`[data-id="${second.id}"]`)));
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
 	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);

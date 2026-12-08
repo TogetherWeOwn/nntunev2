@@ -121,7 +121,7 @@
 				<span class="index">
 					{#if row.playable}
 						<button type="button" class="start" aria-label={`Play ${row.title}`} onclick={() => onplay(row)}>
-							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{index + 1}</span>{/if}
+							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number" aria-hidden="true" data-number={index + 1}></span>{/if}
 							<span class="glyph"><Icon name="play" size={16} /></span>
 						</button>
 					{:else}<span class="number">{index + 1}</span>{/if}
@@ -177,6 +177,7 @@
 	.glyph { display: none; color: var(--nt-fg); }
 	.row:hover .glyph, .start:focus-visible .glyph { display: grid; }
 	.row:hover .number, .row:hover .bars, .start:focus-visible .number, .start:focus-visible .bars { visibility: hidden; }
+	.start .number::before { content: attr(data-number); }
 	.current .number { color: var(--nt-accent); }
 	.bars { display: flex; align-items: end; gap: 2px; block-size: 14px; }
 	.bars i { inline-size: 3px; block-size: 100%; background: var(--nt-accent); animation: bar 900ms ease-in-out infinite alternate; }

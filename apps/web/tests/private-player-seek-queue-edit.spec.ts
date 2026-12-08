@@ -3,7 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
-import { nextTrack, queueClick, queueSong } from './helpers/library-page.js';
+import { nextButton, queueClick, queueSong } from './helpers/library-page.js';
 
 const duration = 14;
 const tracks = ['Current tone', 'Removed successor', 'New successor'].map((title, index) => ({
@@ -168,7 +168,7 @@ for (const paused of [false, true]) {
 		expect(grants).toEqual([initialGrant]);
 		expect([...mediaRequests]).toEqual([currentSource]);
 
-		await nextTrack(page).click();
+		await nextButton(page).click();
 		await expect(active).toHaveAttribute(player.queueId, successor.id);
 		await expect.poll(queueOrder).toEqual(editedOrder.slice(editedOrder.indexOf(successor.id)));
 		expect((await events.jsonValue()).some(({ type }) => type === 'ended')).toBe(false);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { nextButton } from './helpers/library-page.js';
 
 const coral = { id: 'retry-coral', title: 'Coral', streamUrl: '/api/demo/audio?track=coral' };
 const moss = { id: 'retry-moss', title: 'Moss', streamUrl: '/api/demo/audio?track=moss' };
@@ -77,7 +78,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 		await expect(audio).toHaveAttribute('data-loads', '1');
 		await expect(page.locator('audio')).toHaveCount(1);
 		await expect(page.getByTestId('now-playing')).toContainText('Coral');
-		await expect(page.getByTestId('player-next')).toBeVisible();
+		await expect(nextButton(page)).toBeVisible();
 	} finally {
 		release.resolve();
 	}
