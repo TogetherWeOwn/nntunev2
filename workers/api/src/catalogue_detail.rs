@@ -46,12 +46,18 @@ const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
        rel AS MATERIALIZED (SELECT mbid, year, \
          row_number() OVER (ORDER BY (release_type = 'Album') DESC NULLS LAST, \
            year ASC NULLS LAST, mbid ASC) AS ord FROM ed WHERE n <= 3 ORDER BY ord LIMIT 150) \
-     SELECT t.recording_mbid::text AS mbid, \
-       rel.mbid::text AS release_mbid, r.title AS release_title, rel.year \
-     FROM rel JOIN mb_release r ON r.mbid = rel.mbid JOIN mb_track t ON t.release_mbid = rel.mbid \
+     SELECT t.recording_mbid::text AS mbid, rel.mbid::text AS release_mbid, rel.year \
+     FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
-const RECORDINGS_SQL: &str = "SELECT mbid::text AS mbid, title, duration_ms FROM mb_recording \
-     WHERE mbid = ANY($1::text[]::uuid[])";
+const TITLES_SQL: &str = "SELECT w.recording AS mbid, rec.title, rec.duration_ms, \
+     rel.title AS release_title \
+     FROM unnest($1::text[], $2::text[]) AS w(recording, release) \
+     JOIN mb_recording rec ON rec.mbid = w.recording::uuid \
+     JOIN mb_release rel ON rel.mbid = w.release::uuid";
+
+/// What a shown track still needs from the mirror: its title and length and
+/// its release's title, by recording.
+pub type Titles = HashMap<String, (String, Option<i32>, String)>;
 const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.artist_mbid::text AS artist_mbid, a.name AS artist \
@@ -166,33 +172,30 @@ impl Page {
         mbids
     }
 
-    /// The shown recordings whose title is not read yet: only the page's few
-    /// top tracks, so the mirror's recording table is read for ten rows, not
-    /// for every candidate.
-    pub fn untitled(&self, available: &Playable) -> Vec<String> {
+    /// The shown tracks whose titles are not read yet, as (recording, release):
+    /// only the page's few top tracks, so the mirror's recording and release
+    /// tables are read for ten rows, not for every candidate.
+    pub fn untitled(&self, available: &Playable) -> Vec<(String, String)> {
         match self {
             Self::Artist(page) => page
                 .top_tracks(available)
                 .into_iter()
                 .filter(|t| t.title.is_empty())
-                .map(|t| t.mbid)
+                .filter_map(|t| Some((t.mbid, t.release_mbid?)))
                 .collect(),
             Self::Album(_) => Vec::new(),
         }
     }
 
-    pub fn render(
-        self,
-        available: &Playable,
-        titles: &HashMap<String, (String, Option<i32>)>,
-    ) -> serde_json::Value {
+    pub fn render(self, available: &Playable, titles: &Titles) -> serde_json::Value {
         match self {
             Self::Artist(page) => {
                 let mut tracks = page.top_tracks(available);
                 for track in &mut tracks {
-                    if let Some((title, duration_ms)) = titles.get(&track.mbid) {
+                    if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                         track.title.clone_from(title);
                         track.duration_ms = *duration_ms;
+                        track.release = Some(release.clone());
                     }
                 }
                 tracks.retain(|t| !t.title.is_empty());
@@ -214,19 +217,33 @@ fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
     (mbid, Type::TEXT)
 }
 
-/// Title and length of each recording, for the few tracks a page shows.
-pub(crate) async fn recordings(
+/// Titles for the few tracks a page shows, given as (recording, release).
+pub(crate) async fn titles(
     db: &impl PgQuery,
-    mbids: &[String],
-) -> Result<HashMap<String, (String, Option<i32>)>, Error> {
+    wanted: &[(String, String)],
+) -> Result<Titles, Error> {
+    let (recordings, releases): (Vec<&str>, Vec<&str>) = wanted
+        .iter()
+        .map(|(recording, release)| (recording.as_str(), release.as_str()))
+        .unzip();
     let rows = db
-        .query_typed(RECORDINGS_SQL, &[(&mbids, Type::TEXT_ARRAY)])
+        .query_typed(
+            TITLES_SQL,
+            &[
+                (&recordings, Type::TEXT_ARRAY),
+                (&releases, Type::TEXT_ARRAY),
+            ],
+        )
         .await?;
     rows.iter()
         .map(|row| {
             Ok((
                 row.try_get("mbid")?,
-                (row.try_get("title")?, row.try_get("duration_ms")?),
+                (
+                    row.try_get("title")?,
+                    row.try_get("duration_ms")?,
+                    row.try_get("release_title")?,
+                ),
             ))
         })
         .collect()
@@ -262,7 +279,7 @@ async fn artist_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<ArtistPage
             title: String::new(),
             artist_mbid: Some(artist.mbid.clone()),
             artist: Some(artist.name.clone()),
-            release: row.try_get("release_title")?,
+            release: None,
             year: row.try_get("year")?,
             duration_ms: None,
             release_mbid: Some(release_mbid),
