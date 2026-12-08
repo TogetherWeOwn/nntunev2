@@ -250,7 +250,12 @@ fn a_stalled_file_times_out_keeps_issued_tickets_and_fails_after_its_attempts() 
     assert_eq!(tickets, [true, false]);
     let error = job.last_error.as_deref();
     assert_eq!((job.attempts, error), (1, Some("pull_timed_out")));
-    for _ in 1..d.settings.max_attempts {
+    // A pull gets what is left of eight minutes: all of them at the tick's
+    // start, 280 s when it starts 200 s in.
+    *d.clock.borrow_mut() = vec![job.due_at as u64 + 200];
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    assert_eq!(*d.cut_off.borrow(), [480, 280]);
+    for _ in 2..d.settings.max_attempts {
         let due = d.store.job("r1").unwrap().due_at;
         block_on(run_tick(&d, due)).unwrap();
     }
@@ -375,7 +380,7 @@ fn a_link_expired_on_arrival_is_never_handed_off() {
     complete(&d, "r1", vec![file("f1", 1)]);
     // Valid when requested (clock 900), expired by the reply (clock 1000);
     // the tick's own time (900) would still call it usable.
-    (d.clock, d.source.link_expiry) = (vec![1_000, 900].into(), Some(1_000));
+    (d.clock, d.source.link_expiry) = (vec![1_000, 900, 900].into(), Some(1_000));
     block_on(run_tick(&d, 900)).unwrap();
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state.as_str(), "pulling");
