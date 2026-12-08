@@ -36,6 +36,8 @@ const MAX_PULLING: u32 = 2;
 /// (retryable) so it stops holding back the next source job.
 const PULL_DEADLINE_SECS: i64 = 3600;
 const RESERVED_RECHECK_SECS: u32 = 600;
+/// Longest another upload holds a digest lease.
+const RESERVATION_SECS: i64 = 3600;
 const MAX_JOB_FILES: usize = 100;
 /// How long a fetch or ingest may run, from its `updated_at` (state entry).
 const DEADLINE_SECS: i64 = 2 * 86_400;
@@ -282,7 +284,10 @@ async fn step<D: FulfilmentDeps>(
             chosen,
             mut files,
         } => {
-            if now - job.updated_at >= PULL_DEADLINE_SECS {
+            // A lease taken after the pull began can outlive its deadline.
+            let waiting = job.last_error.as_deref() == Some(DIGEST_RESERVED);
+            let grace = if waiting { RESERVATION_SECS } else { 0 };
+            if now - job.updated_at >= PULL_DEADLINE_SECS + grace {
                 return Ok(fail(job, "pull_overdue", now));
             }
             let Ok(job_id) = JobId::parse(&source_job_id) else {
@@ -333,7 +338,13 @@ async fn step<D: FulfilmentDeps>(
             for (i, pull) in todo.iter().copied().zip(join_all(pulls).await) {
                 match pull {
                     Ok(ticket) => files[i].ticket = Some(ticket),
-                    Err(e) => failed = failed.or(Some(e)),
+                    // A lease wait must not hide the other lane's real failure.
+                    Err(e) => {
+                        failed = match failed {
+                            Some(PullError::Handoff(r)) if r.code == DIGEST_RESERVED => Some(e),
+                            failed => failed.or(Some(e)),
+                        }
+                    }
                 }
             }
             if let Some(e) = failed {

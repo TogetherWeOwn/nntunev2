@@ -196,6 +196,11 @@ fn a_reserved_digest_waits_without_spending_an_attempt() {
     let error = job.last_error.as_deref();
     assert_eq!((job.attempts, error), (0, Some(DIGEST_RESERVED)));
     assert_eq!(job.due_at, POLL_SECS + 600);
+    // The lease can outlive the pull's own hour; the job keeps waiting.
+    let late = job.updated_at + 3600;
+    block_on(run_tick(&d, late)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert!(matches!(job.state, State::Pulling { .. }), "{job:?}");
     d.ingest.reserved.borrow_mut().clear();
     block_on(run_tick(&d, job.due_at)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
