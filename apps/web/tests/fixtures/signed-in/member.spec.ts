@@ -109,7 +109,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expectVisual(page, main, `recent-${name}`);
 
 		await page.goto('/requests');
-		await main.getByRole('combobox', { name: 'Search songs, artists and albums' }).fill('Harbor Echoes');
+		await main.getByRole('searchbox').fill('Harbor Echoes');
 		await main.getByRole('button', { name: 'Search', exact: true }).click();
 		await main.getByRole('button', { name: 'Harbor Echoes' }).click();
 		const release = main.getByRole('region', { name: 'Harbor Echoes' });
