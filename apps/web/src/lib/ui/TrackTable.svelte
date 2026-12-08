@@ -1,0 +1,220 @@
+<script lang="ts">
+	/**
+	 * The one song table (album, playlist, Liked Songs, New on NNTune, search): a sticky header and
+	 * one row per `TrackRow`. It plays nothing itself; the page owns the player.
+	 *
+	 * rows        what to show, already filtered and sorted (see `arrangeRows`)
+	 * label       accessible name of the list
+	 * onplay      play from this row: double-click, Enter, the hover glyph, or a tap on touch
+	 * playingId   id of the current queue track: accent title, and bars while `playing`
+	 * highlightId a deep-linked row: tinted, and scrolled into view once it exists
+	 * view        'list' (56px rows with cover art) or 'compact' (40px, artist inline)
+	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
+	 * onqueue / oncopylink  menu entries, shown only when given
+	 * extraActions  page-specific menu entries, added after the standard ones
+	 * request     what an unplayable row shows in place of play (a Request button)
+	 * listTestId / itemTestId  `data-testid` for the list and its rows, for pages that keep a hook
+	 */
+	import type { Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
+	import Icon from '../design/Icon.svelte';
+	import ContextMenu from '../interactions/ContextMenu.svelte';
+	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
+	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import Artwork from '../player/Artwork.svelte';
+	import { formatTrackDuration } from '../trackRequests.js';
+	import type { TrackRow } from './track-table.js';
+
+	type RowLike = { liked: boolean; pending: boolean; toggle: () => void | Promise<void> };
+
+	let {
+		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
+		onqueue, oncopylink, extraActions, request, listTestId, itemTestId
+	}: {
+		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
+		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
+		likes?: (row: TrackRow) => RowLike | undefined;
+		onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void;
+		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>;
+		listTestId?: string; itemTestId?: string;
+	} = $props();
+
+	const hasAlbum = $derived(rows.some((row) => row.album));
+	const hasDate = $derived(rows.some((row) => row.addedAt !== undefined));
+	let selectedKey = $state<string | null>(null);
+	let list = $state<HTMLOListElement>();
+	let menu = $state.raw<MenuRequest | null>(null);
+	let pointer = 'mouse';
+	let scrolledFor: string | null = null;
+
+	$effect(() => {
+		const target = highlightId && rows.some((row) => row.id === highlightId) ? highlightId : null;
+		if (!target) return void (scrolledFor = null);
+		if (scrolledFor === target) return;
+		scrolledFor = target;
+		const row = [...(list?.children ?? [])].find((item) => item.getAttribute('data-id') === target);
+		row?.scrollIntoView({ block: 'center' });
+	});
+
+	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+	function actionsFor(row: TrackRow): MenuAction[] {
+		const heart = likes?.(row);
+		return [
+			...(onqueue ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
+			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
+			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
+			...(row.playable ? [addToPlaylistAction([row.id])] : []),
+			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
+			...(oncopylink ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
+			...(extraActions?.(row) ?? [])
+		];
+	}
+
+	function openMenu(row: TrackRow, invoker: HTMLElement, point?: { x: number; y: number }) {
+		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
+		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
+	}
+
+	function rowClick(event: MouseEvent, row: TrackRow) {
+		if ((event.target as Element).closest('a, button')) return;
+		selectedKey = row.key;
+		if (pointer !== 'mouse' && row.playable) onplay(row);
+	}
+
+	function rowKey(event: KeyboardEvent, row: TrackRow) {
+		if (event.target !== event.currentTarget) return;
+		if (event.key === 'Enter' && row.playable) {
+			event.preventDefault();
+			onplay(row);
+		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			const sibling = event.key === 'ArrowDown' ? (event.currentTarget as HTMLElement).nextElementSibling : (event.currentTarget as HTMLElement).previousElementSibling;
+			(sibling as HTMLElement | null)?.focus();
+		}
+	}
+</script>
+
+<div class="wrap">
+<div class="table" class:compact={view === 'compact'} class:album={hasAlbum} class:date={hasDate}>
+	<div class="head" aria-hidden="true">
+		<span class="index">#</span><span>Title</span>
+		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
+		{#if hasDate}<span class="date-cell">Date added</span>{/if}
+		<span></span><span class="duration"><Icon name="clock" size={16} /></span><span></span>
+	</div>
+	<ol bind:this={list} aria-label={label} data-testid={listTestId}>
+		{#each rows as row, index (row.key)}
+			{@const current = row.playable && row.id === playingId}
+			{@const heart = likes?.(row)}
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
+			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key}
+				class:highlighted={row.id === highlightId} data-id={row.id} data-testid={itemTestId}
+				aria-current={current ? 'true' : undefined} tabindex={index === 0 || selectedKey === row.key ? 0 : -1}
+				use:contextMenu={(invoker, point) => openMenu(row, invoker, point)}
+				onpointerdown={(event) => (pointer = event.pointerType)}
+				onclick={(event) => rowClick(event, row)}
+				ondblclick={(event) => { if (row.playable && !(event.target as Element).closest('a, button')) onplay(row); }}
+				onkeydown={(event) => rowKey(event, row)}>
+				<span class="index">
+					{#if row.playable}
+						<button type="button" class="start" aria-label={`Play ${row.title}`} onclick={() => onplay(row)}>
+							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{index + 1}</span>{/if}
+							<span class="glyph"><Icon name="play" size={16} /></span>
+						</button>
+					{:else}<span class="number">{index + 1}</span>{/if}
+				</span>
+				<span class="title-cell">
+					<Artwork src={row.artUrl} sizes="2.5rem" alt="" class="art" />
+					<span class="text">
+						{#if row.playable}<span class="title">{row.title}{#if current}<span class="nt-visually-hidden">, now playing</span>{/if}</span>
+						{:else}<span class="title">{row.title}</span>{/if}
+						{#if row.artist}
+							<span class="artist">{#if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}</span>
+						{/if}
+					</span>
+				</span>
+				{#if hasAlbum}<span class="album-cell">{#if row.album && row.albumHref}<a href={row.albumHref}>{row.album}</a>{:else}{row.album ?? ''}{/if}</span>{/if}
+				{#if hasDate}<span class="date-cell">{row.addedAt === undefined ? '' : addedOn(row.addedAt)}</span>{/if}
+				<span class="heart-cell">
+					{#if heart}
+						<button type="button" class="heart" class:on={heart.liked} aria-label={`Like ${row.title}`} aria-pressed={heart.liked}
+							aria-disabled={heart.pending} onclick={() => { if (!heart.pending) void heart.toggle(); }}>
+							<Icon name={heart.liked ? 'heart-filled' : 'heart'} size={18} />
+						</button>
+					{/if}
+				</span>
+				<span class="duration">
+					{#if !row.playable && request}{@render request(row)}{:else}{formatTrackDuration(row.durationMs)}{/if}
+				</span>
+				<span class="more-cell">
+					<button type="button" class="more" data-testid="track-more" aria-haspopup="menu" aria-label={`More options for ${row.title}`}
+						onclick={(event) => openMenu(row, event.currentTarget)}><Icon name="more-horizontal" size={18} /></button>
+				</span>
+			</li>
+		{/each}
+	</ol>
+</div>
+</div>
+{#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
+
+<style>
+	.wrap { container-type: inline-size; }
+	.table { --cols: 2.5rem minmax(0, 1fr) 2.5rem 3.25rem 2.5rem; }
+	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
+	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	ol { display: grid; margin: 0; padding: 0; list-style: none; }
+	.row { min-block-size: 3.5rem; border-radius: var(--nt-radius-sm); outline-offset: -2px; }
+	.compact .row { min-block-size: 2.5rem; }
+	.row:hover, .row:focus-within { background: var(--nt-shell-hover); }
+	.row.selected { background: var(--nt-surface-tint-hover); }
+	.row.highlighted { background: var(--nt-accent-tint); }
+	.index { display: grid; place-items: center; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; }
+	.row button.start { display: grid; place-items: center; inline-size: 100%; block-size: 2rem; min-block-size: 0; padding: 0; border: 0; border-radius: var(--nt-radius-sm); background: none; color: inherit; cursor: pointer; }
+	.start > * { grid-area: 1 / 1; }
+	.glyph { display: none; color: var(--nt-fg); }
+	.row:hover .glyph, .start:focus-visible .glyph { display: grid; }
+	.row:hover .number, .row:hover .bars, .start:focus-visible .number, .start:focus-visible .bars { visibility: hidden; }
+	.current .number { color: var(--nt-accent); }
+	.bars { display: flex; align-items: end; gap: 2px; block-size: 14px; }
+	.bars i { inline-size: 3px; block-size: 100%; background: var(--nt-accent); animation: bar 900ms ease-in-out infinite alternate; }
+	.bars i:nth-child(2) { animation-delay: -300ms; }
+	.bars i:nth-child(3) { animation-delay: -600ms; }
+	@keyframes bar { from { block-size: 30%; } to { block-size: 100%; } }
+	.title-cell { display: flex; align-items: center; gap: var(--nt-space-px-12); min-inline-size: 0; }
+	.title-cell :global(.art) { flex: none; inline-size: 2.5rem; block-size: 2.5rem; border-radius: var(--nt-radius-sm); object-fit: cover; }
+	.compact .title-cell :global(.art) { display: none; }
+	.text { display: grid; min-inline-size: 0; }
+	.compact .text { display: flex; align-items: baseline; gap: var(--nt-space-px-8); }
+	.title, .artist, .album-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.title { font-size: var(--nt-text-base); line-height: var(--nt-leading-base); }
+	.current .title { color: var(--nt-accent); }
+	.artist, .album-cell, .date-cell { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.row a { color: inherit; text-decoration: none; }
+	.row a:hover { color: var(--nt-fg); text-decoration: underline; }
+	.dim :is(.text, .index), .dim .title-cell :global(.art) { opacity: 0.55; }
+	.album-cell, .date-cell { display: none; }
+	.duration { display: grid; justify-items: end; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; }
+	.row button.heart, .row button.more { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; min-block-size: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; }
+	.row:hover :is(.heart, .more), .row:focus-within :is(.heart, .more), .row button.heart.on, :is(.heart, .more):focus-visible { opacity: 1; }
+	.row button.heart.on { color: var(--nt-accent); }
+	.row button.heart:hover, .row button.more:hover { color: var(--nt-fg); }
+	.row button.heart[aria-disabled='true'] { cursor: wait; }
+	@media (pointer: coarse) { .row button.heart, .row button.more { opacity: 1; } }
+	@container (min-width: 56.25rem) {
+		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 2.5rem 3.25rem 2.5rem; }
+		.album .album-cell { display: block; }
+	}
+	@container (min-width: 68.75rem) {
+		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem 2.5rem 3.25rem 2.5rem; }
+		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem 2.5rem 3.25rem 2.5rem; }
+		.date .date-cell { display: block; }
+	}
+	@container (max-width: 37.5rem) {
+		.table { --cols: minmax(0, 1fr) 2.5rem; }
+		.head { display: none; }
+		.row { padding-inline: var(--nt-space-px-8); }
+		.index, .heart-cell, .duration { display: none; }
+	}
+	@media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }
+</style>
