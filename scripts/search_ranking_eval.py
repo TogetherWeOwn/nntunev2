@@ -49,12 +49,16 @@ def fold(text):
 
 def pattern(query):
     """`like_pattern` in catalogue_search.rs."""
-    return "".join(c if c.isalnum() or c == " " else "_" for c in query.lower())
+    query = query.lower()
+    while query and not query[0].isalnum():
+        query = query[1:]
+    return "".join(c if c.isalnum() or c == " " else "_" for c in query)
 
 
-def run(dsn, kind, query, limit, runs):
+def run(dsn, kind, query, limit, runs, floor="0.6"):
     sql = (SQL / f"{kind}.sql").read_text()
-    script = [f"PREPARE q(text, bigint, text) AS {sql};", "\\timing on"]
+    script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
+              f"PREPARE q(text, bigint, text) AS {sql};", "\\timing on"]
     script += [f"EXECUTE q(:'q', {limit}, :'p');"] * runs
     out = subprocess.run(
         ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}"],
@@ -74,7 +78,11 @@ def main():
     misses = 0
     print(f"{'query':<20} {'kind':<8} {'ms':>7}  {'rank':<5} position 1")
     for query, kind, title, artist in CASES:
-        rows, ms = run(args.dsn, kind, query, 10, args.runs)
+        # As search_mirror: several words try 0.8 first and retry a short page at 0.6.
+        rows, ms = run(args.dsn, kind, query, 10, args.runs, "0.8" if " " in query else "0.6")
+        if " " in query and kind != "artists" and len(rows) < 10:
+            rows, retry = run(args.dsn, kind, query, 10, args.runs)
+            ms += retry
         name, by = COLUMNS[kind]
 
         def matches(row):

@@ -106,8 +106,10 @@ pub struct SearchResults {
 
 /// `q` lowered, with punctuation as LIKE `_`: MusicBrainz stores "Anti‐Hero"
 /// with U+2010 and "n’" with U+2019, so a typed "anti-hero" or "n'" must match.
+/// Leading punctuation is dropped: a pattern opening with `_` scans every row.
 pub(crate) fn like_pattern(q: &str) -> String {
-    q.to_lowercase()
+    q.trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || c == ' ' {
@@ -197,6 +199,9 @@ pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
 ) -> Result<SearchResults, StoreError> {
+    if !query.q.chars().any(char::is_alphanumeric) {
+        return Ok(SearchResults::default());
+    }
     let several = query.q.contains(' ');
     if several {
         word_floor(db, "0.8").await?;
