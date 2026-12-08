@@ -315,7 +315,7 @@ How the suite uses them:
 
 ## Live signed-in suite
 
-`live/` holds signed-in journeys (login, search, autocomplete, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, through Boat, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, request and create playlists; it never touches passkey, billing or account settings.
+`live/` holds signed-in journeys (login, search, autocomplete, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, on a disposable remote desktop, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, request and create playlists; it never touches passkey, billing or account settings.
 
 ```sh
 NNTUNE_LIVE_STATE=/path/to/state.json npm run e2e:live
