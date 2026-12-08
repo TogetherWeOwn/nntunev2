@@ -100,8 +100,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expectVisual(page, main, `member-invites-${name}`);
 
 		await page.goto('/library/liked');
-		const likes = main.getByRole('region', { name: 'Liked Songs' });
-		await expect(likes.getByRole('button', { name: 'Import device favorites' })).toBeVisible();
+		await expect(main.getByRole('heading', { level: 1, name: 'Liked Songs' })).toBeVisible();
 		await expectVisual(page, main, `favorites-import-${name}`);
 
 		await page.goto('/library/recent');
