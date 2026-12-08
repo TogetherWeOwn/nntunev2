@@ -2663,9 +2663,11 @@ impl PgStore {
         // fires) names the `api.db.connect_failed.*` record below; the
         // caller still sees only the opaque `StoreError`.
         let reached = std::cell::Cell::new("api.db.connect_failed.binding");
-        // One overall budget encloses dial, handshake, driver spawn, and
-        // statement setup: the handshake and SET consume the time left
-        // after dial rather than resetting the clock.
+        // One overall budget encloses dial, handshake and driver spawn: the
+        // handshake consumes the time left after dial rather than resetting
+        // the clock. Hyperdrive RESETs each pooled backend when it returns,
+        // so a session SET here would cost a round trip and bound nothing;
+        // each Store method races its statements through Self::bounded.
         let connected = with_deadline(
             async {
                 let client = if trial_database_armed(env).ok_or(StoreError)? {
@@ -2730,14 +2732,6 @@ impl PgStore {
                     });
                     client
                 };
-                // Connect-time SET of the total budget; Hyperdrive RESETs
-                // pooled backends, so each Store method additionally races
-                // its statements through Self::bounded.
-                reached.set("api.db.connect_failed.set_timeout");
-                client
-                    .set_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
                 Ok(client)
             },
             TOTAL_TIMEOUT_MS,
@@ -2855,11 +2849,6 @@ impl PgStore {
                 wasm_bindgen_futures::spawn_local(async move {
                     let _ = Self::connection_diagnostic(connection, &trace_id, &build_sha).await;
                 });
-                reached.set("api.db.connect_failed.mirror_set_timeout");
-                client
-                    .set_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
                 Ok(client)
             },
             TOTAL_TIMEOUT_MS,
@@ -12022,18 +12011,16 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 26] = [
+    const DB_FAILURE_EVENTS: [&str; 24] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
         "api.db.connect_failed.dial",
         "api.db.connect_failed.handshake",
-        "api.db.connect_failed.set_timeout",
         "api.db.connect_failed.mirror_binding",
         "api.db.connect_failed.mirror_socket",
         "api.db.connect_failed.mirror_dial",
         "api.db.connect_failed.mirror_handshake",
-        "api.db.connect_failed.mirror_set_timeout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
         "api.db.statement_failed.reap_unverified_users",
