@@ -382,7 +382,7 @@
 	$effect(() => {
 		try {
 			const marked = Object.keys(window.sessionStorage).some((key) => key.startsWith(`${LIBRARY_FAVORITES_KEY}.`));
-			if (marked) void import('#lib/library/cache.js').then((cache) => cache.resumeFavoritesPurges());
+			if (marked) void import('#lib/library/cache.js').then((cache) => cache.resumeFavoritesPurges(), () => {});
 		} catch {
 			// Storage is unavailable: nothing was marked.
 		}
@@ -614,6 +614,8 @@
 {#if toasts.length > 0}
 	{#await import('#lib/shell/ToastHost.svelte') then { default: ToastHost }}
 		<ToastHost {toasts} />
+	{:catch}
+		<!-- An offline chunk miss drops the toast instead of throwing an unhandled rejection. -->
 	{/await}
 {/if}
 

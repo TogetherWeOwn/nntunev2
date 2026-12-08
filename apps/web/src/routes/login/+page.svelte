@@ -110,6 +110,9 @@
 			) {
 				throw new Error('credential missing assertion fields');
 			}
+			// Load the purge before the request: a failed import must not follow a signed-in session.
+			const { invalidateLibraryCache } = await import('#lib/library/cache.js');
+			if (attempt.signal.aborted) return;
 			// Exact finish shape (the API rejects unknown fields).
 			await client.loginFinish(
 				{
@@ -123,7 +126,6 @@
 			);
 			if (attempt.signal.aborted) return;
 			stashSignedInEmail(attemptedEmail);
-			const { invalidateLibraryCache } = await import('#lib/library/cache.js');
 			await invalidateLibraryCache();
 			if (!attempt.signal.aborted) window.location.href = '/library';
 		} catch (error) {

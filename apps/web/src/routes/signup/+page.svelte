@@ -78,7 +78,10 @@
 
 	let webauthn: Promise<typeof import('#lib/webauthn.js')> | undefined;
 	function webauthnModule() {
-		return (webauthn ??= import('#lib/webauthn.js'));
+		return (webauthn ??= import('#lib/webauthn.js').catch((error) => {
+			webauthn = undefined;
+			throw error;
+		}));
 	}
 
 	async function startAccount(event: SubmitEvent) {
@@ -192,7 +195,11 @@
 			}
 			// Exact finish shape (the API rejects unknown fields): the
 			// emailed code proves inbox control before the key enrolls.
-			const { ApiClient } = await import('#lib/api/client.js');
+			// Load the purge before the request: a failed import must not follow a created account.
+			const [{ ApiClient }, { invalidateLibraryCache }] = await Promise.all([
+				import('#lib/api/client.js'),
+				import('#lib/library/cache.js')
+			]);
 			if (attempt.signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			const result = await client.registerFinish(
@@ -208,7 +215,6 @@
 			);
 			if (attempt.signal.aborted) return;
 			privateListening = result.private_listening === true;
-			const { invalidateLibraryCache } = await import('#lib/library/cache.js');
 			const purge = invalidateLibraryCache();
 			status = 'created';
 			stashSignedInEmail(email.trim());
