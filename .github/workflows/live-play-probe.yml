@@ -50,3 +50,8 @@ jobs:
             { echo '```json'; cat "$RUNNER_TEMP/report.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
+      - name: Revoke any probe key left behind
+        if: always()
+        env:
+          REQUEST_SEED_KEY: ${{ secrets.PRODUCTION_REQUEST_SEED_KEY }}
+        run: python3 -I scripts/live_play_probe.py sweep

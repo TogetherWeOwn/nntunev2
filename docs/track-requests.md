@@ -176,6 +176,8 @@ and never prints it. Issue the new key, prove it, then revoke the old one.
 The `live-play-probe` workflow (manual, `main` only, `production` Environment)
 uses the same routes to issue a temporary bot key, time the bot's live-play
 calls, and revoke it; a run that cannot revoke fails and names the key's label.
+Each run, and a final step that runs even on cancel, also revokes any
+`live-play-probe-*` key an earlier run left behind.
 
 ## Fulfilment
 
