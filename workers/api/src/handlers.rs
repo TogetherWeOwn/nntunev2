@@ -2588,10 +2588,11 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
-    /// Titles of the given (recording, release) pairs from the mirror.
+    /// Titles of the given recordings and, at the same positions, releases.
     fn catalogue_titles(
         &self,
-        _wanted: &[(String, String)],
+        _recordings: &[String],
+        _releases: &[String],
     ) -> impl Future<Output = Result<crate::catalogue_detail::Titles, StoreError>> {
         async { Ok(Default::default()) }
     }
@@ -6292,11 +6293,11 @@ where
             Ok(available) => available,
             Err(_) => return unavailable(),
         };
-    let untitled = page.untitled(&available);
-    let titles = if untitled.is_empty() {
+    let (recordings, releases) = page.untitled(&available);
+    let titles = if recordings.is_empty() {
         Default::default()
     } else {
-        match ctx.store.catalogue_titles(&untitled).await {
+        match ctx.store.catalogue_titles(&recordings, &releases).await {
             Ok(titles) => titles,
             Err(_) => return unavailable(),
         }

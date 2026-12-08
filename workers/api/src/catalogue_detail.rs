@@ -172,18 +172,19 @@ impl Page {
         mbids
     }
 
-    /// The shown tracks whose titles are not read yet, as (recording, release):
-    /// only the page's few top tracks, so the mirror's recording and release
-    /// tables are read for ten rows, not for every candidate.
-    pub fn untitled(&self, available: &Playable) -> Vec<(String, String)> {
+    /// The shown tracks whose titles are not read yet, as the recordings and,
+    /// at the same positions, their releases: only the page's few top tracks,
+    /// so the mirror's recording and release tables are read for ten rows, not
+    /// for every candidate.
+    pub fn untitled(&self, available: &Playable) -> (Vec<String>, Vec<String>) {
         match self {
             Self::Artist(page) => page
                 .top_tracks(available)
                 .into_iter()
                 .filter(|t| t.title.is_empty())
                 .filter_map(|t| Some((t.mbid, t.release_mbid?)))
-                .collect(),
-            Self::Album(_) => Vec::new(),
+                .unzip(),
+            Self::Album(_) => Default::default(),
         }
     }
 
@@ -217,15 +218,13 @@ fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
     (mbid, Type::TEXT)
 }
 
-/// Titles for the few tracks a page shows, given as (recording, release).
+/// Titles for the few tracks a page shows: the recordings and, at the same
+/// positions, their releases.
 pub(crate) async fn titles(
     db: &impl PgQuery,
-    wanted: &[(String, String)],
+    recordings: &[String],
+    releases: &[String],
 ) -> Result<Titles, Error> {
-    let (recordings, releases): (Vec<&str>, Vec<&str>) = wanted
-        .iter()
-        .map(|(recording, release)| (recording.as_str(), release.as_str()))
-        .unzip();
     let rows = db
         .query_typed(
             TITLES_SQL,

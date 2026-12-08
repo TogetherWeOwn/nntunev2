@@ -7748,13 +7748,14 @@ impl Store for PgStore {
 
     async fn catalogue_titles(
         &self,
-        wanted: &[(String, String)],
+        recordings: &[String],
+        releases: &[String],
     ) -> Result<crate::catalogue_detail::Titles, StoreError> {
         Self::bounded(
             async {
                 self.require_mirror()?;
                 let db = self.connect_mirror().await?;
-                crate::catalogue_detail::titles(&db, wanted)
+                crate::catalogue_detail::titles(&db, recordings, releases)
                     .await
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_titles");
