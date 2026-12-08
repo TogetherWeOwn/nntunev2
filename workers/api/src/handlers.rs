@@ -907,6 +907,19 @@ pub trait Store {
         async { None }
     }
 
+    /// The session row, with the browser-play prechecks of
+    /// [`Self::browser_play_access`] read in the same statement when the
+    /// store can. `None` access means the caller reads them separately.
+    fn session_with_browser_play_access(
+        &self,
+        id: &str,
+        _signed_user_id: &str,
+        _policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<(SessionRecord, Option<BrowserPlayAccess>)>, StoreError>>
+    {
+        async move { Ok(self.session_by_id(id).await?.map(|record| (record, None))) }
+    }
+
     /// Recording MBID to the published track id this caller's browser play
     /// opens, for each of `recordings` it can play.
     fn browser_playable_tracks(
@@ -3733,6 +3746,44 @@ where
         let token = session_cookie_value(req).ok_or_else(generic_auth)?;
         let claims = self.authenticate_session_token(&token).await?;
         Ok((claims, token))
+    }
+
+    /// [`Self::authenticate`] for the browser play route: while the cohort
+    /// policy is live, the session and the deletion and cohort prechecks
+    /// come back from one read. The checks run in `authenticate`'s order.
+    async fn authenticate_browser_play(
+        &self,
+        req: &Request,
+    ) -> Result<(SessionClaims, Option<BrowserPlayAccess>), Response> {
+        let Some(policy) = self
+            .cfg
+            .private_listening
+            .as_ref()
+            .filter(|policy| self.now < policy.expires_at)
+        else {
+            return Ok((self.authenticate(req, true).await?.0, None));
+        };
+        match req.origin.as_deref() {
+            Some(origin) if origin == self.cfg.origin => {}
+            _ => return Err(generic_auth()),
+        }
+        let token = session_cookie_value(req).ok_or_else(generic_auth)?;
+        let verified = session::VerifiedSession::verify(&self.cfg.session_keys(), &token, self.now)
+            .map_err(session_error_response)?;
+        let (record, access) = self
+            .store
+            .session_with_browser_play_access(
+                verified.session_id(),
+                verified.signed_user_id(),
+                policy,
+            )
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(generic_auth)?;
+        let claims = verified
+            .check_record(&record)
+            .map_err(session_error_response)?;
+        Ok((claims, access))
     }
 
     async fn authenticate_session_token(&self, token: &str) -> Result<SessionClaims, Response> {
@@ -8200,6 +8251,7 @@ async fn browser_play_binding<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     claims: &SessionClaims,
     expected: Option<&str>,
+    access: Option<BrowserPlayAccess>,
 ) -> Result<String, Response>
 where
     S: Store + SingleUseStore,
@@ -8214,7 +8266,11 @@ where
         .as_ref()
         .filter(|policy| binding.is_ok() && ctx.now < policy.expires_at)
     {
-        match ctx.store.browser_play_access(&claims.user_id, policy).await {
+        let access = match access {
+            Some(access) => Some(access),
+            None => ctx.store.browser_play_access(&claims.user_id, policy).await,
+        };
+        match access {
             Some(BrowserPlayAccess::Allowed) => return binding,
             Some(BrowserPlayAccess::Deleting) => return Err(account_deleting_response()),
             Some(BrowserPlayAccess::Denied) => return Err(private_listening_required()),
@@ -8250,11 +8306,11 @@ where
     {
         return not_found();
     }
-    let (claims, _) = match ctx.authenticate(req, true).await {
+    let (claims, access) = match ctx.authenticate_browser_play(req).await {
         Ok(pair) => pair,
         Err(response) => return response,
     };
-    let binding = match browser_play_binding(ctx, &claims, expected).await {
+    let binding = match browser_play_binding(ctx, &claims, expected, access).await {
         Ok(binding) => binding,
         Err(response) => return response,
     };

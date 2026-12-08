@@ -394,6 +394,21 @@ pub fn playback_lease_select_statement() -> &'static str {
     "SELECT session_id, track_id, play_id, epoch, expires_at, COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) AS continuation_deadline FROM playback_leases WHERE user_id = $1"
 }
 
+/// The slot-zero conditional upsert, with the receipt column spliced in or not.
+macro_rules! lease_acquire_sql {
+    ($column:literal, $value:literal, $set:literal) => {
+        concat!(
+            "INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline, continuation_epoch",
+            $column,
+            ") SELECT $1, $2, $3, $4, 1, LEAST($5, $8), $6, $8, 1",
+            $value,
+            " FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_leases.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline, continuation_epoch = playback_leases.epoch + 1",
+            $set,
+            " WHERE playback_leases.expires_at <= $6 OR (playback_leases.continuation_epoch = playback_leases.epoch AND playback_leases.continuation_deadline <= $6) OR playback_leases.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
+        )
+    };
+}
+
 /// Parameters: user_id, session_id, track_id, play_id, expires_at, now,
 /// takeover, continuation_deadline. Atomic acquire: inserts at epoch 1,
 /// or replaces the row at epoch+1 when either expiry boundary is reached, the
@@ -405,7 +420,19 @@ pub fn playback_lease_select_statement() -> &'static str {
 /// row, never from a client-supplied value, so concurrent acquires
 /// cannot mint colliding epochs.
 pub fn playback_lease_acquire_statement() -> &'static str {
-    "INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline, continuation_epoch) SELECT $1, $2, $3, $4, 1, LEAST($5, $8), $6, $8, 1 FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_leases.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline, continuation_epoch = playback_leases.epoch + 1 WHERE playback_leases.expires_at <= $6 OR (playback_leases.continuation_epoch = playback_leases.epoch AND playback_leases.continuation_deadline <= $6) OR playback_leases.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
+    lease_acquire_sql!("", "", "")
+}
+
+/// [`playback_lease_acquire_statement`] that also writes the browser receipt
+/// in the same row write. `$9` is the receipt JSON text; its `epoch` member
+/// is set here to the epoch this statement assigns, which only the database
+/// knows, so the lease and its receipt commit as one write.
+pub fn playback_lease_acquire_with_receipt_statement() -> &'static str {
+    lease_acquire_sql!(
+        ", browser_receipt",
+        ", jsonb_set($9::text::jsonb, '{epoch}', '1')",
+        ", browser_receipt = jsonb_set($9::text::jsonb, '{epoch}', to_jsonb(playback_leases.epoch + 1))"
+    )
 }
 
 /// Parameters: user_id, session_id, play_id, epoch, expires_at, now.

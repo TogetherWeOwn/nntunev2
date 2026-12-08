@@ -118,7 +118,14 @@ impl PrivatePlayback<'_> {
             _ => return Ok(Some(false)),
         };
         if self
-            .receipt_policy(&caller, &user, &lease, &pins, seconds(now())?)
+            .receipt_policy(
+                &caller,
+                &user,
+                lease.expires_at,
+                lease.continuation_deadline,
+                &pins,
+                seconds(now())?,
+            )
             .is_none()
         {
             return Ok(Some(false));
