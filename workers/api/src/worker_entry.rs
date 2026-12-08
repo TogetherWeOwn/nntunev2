@@ -10584,7 +10584,9 @@ where
 {
     if matches!(
         nntune_subsonic::routes::route(path),
-        nntune_subsonic::routes::Route::Endpoint("ping" | "getLicense")
+        nntune_subsonic::routes::Route::Endpoint(
+            "ping" | "getLicense" | "getInternetRadioStations"
+        )
     ) {
         Ok(R::default())
     } else {

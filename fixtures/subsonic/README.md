@@ -67,7 +67,7 @@ then these fixtures pin the port's v1-derived contract, not v1 bytes.
 ## Error codes (Subsonic standard, as in v1)
 
 - `0` refused ops (`jukeboxControl`, `getVideos`, `getVideoInfo`,
-  `getCaptions`, `savePlayQueueByIndex`, 4 internet-radio ops) with
+  `getCaptions`, `savePlayQueueByIndex`, 3 internet-radio ops) with
   `The {op} operation is not supported by this server.` — HTTP 200.
 - `10` required parameter missing (also token auth without `s`, and an
   invalid JSONP callback, which falls back to JSON error 10 as in v1);
