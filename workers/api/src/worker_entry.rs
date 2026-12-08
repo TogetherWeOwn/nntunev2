@@ -64,6 +64,10 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 /// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
+/// TWO Music abandons a live request after 8 s, and a later `live` answer is already
+/// charged. Only the match, the slowest and most variable step, gets this tighter bound.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+const LIVE_MATCH_TIMEOUT_MS: u64 = 4_500;
 
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
@@ -8885,7 +8889,7 @@ impl Store for PgStore {
                         .await
                         .map_err(|_| StoreError)
                 },
-                TOTAL_TIMEOUT_MS,
+                LIVE_MATCH_TIMEOUT_MS,
             )
             .await;
         }

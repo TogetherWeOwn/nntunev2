@@ -1,5 +1,6 @@
 //! Source search and MusicBrainz confirmation for one queued job.
 
+use futures_util::stream::{self, StreamExt};
 use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
 
 use super::deps::MatchDeps;
@@ -10,6 +11,8 @@ use super::{
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
+/// Mirror verdicts asked ahead of the walk over the one connection.
+const MIRROR_AHEAD: usize = 8;
 
 /// Barcodes first, as only a barcode hit can confirm a release.
 fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
@@ -36,26 +39,49 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
-        for track in found {
-            let candidate = Candidate::from(&track);
-            if candidates.contains(&candidate) {
-                continue;
-            }
-            let album_requested = job.target.kind == TargetKind::Release
-                || (settings.fetch_full_album && job.origin == Origin::Human);
-            let album = if album_requested && track.album_source_id.is_some() {
-                d.mirror().album_at(&job.target, &track).await?
-            } else {
-                None
+        let album_requested = job.target.kind == TargetKind::Release
+            || (settings.fetch_full_album && job.origin == Origin::Human);
+        // Only hits the walk can reach: candidates not seen yet, up to the review cap.
+        let mut seen = candidates.clone();
+        let reachable: Vec<_> = found
+            .into_iter()
+            .filter(|track| {
+                let candidate = Candidate::from(track);
+                let new = !seen.contains(&candidate);
+                if new {
+                    seen.push(candidate);
+                }
+                new
+            })
+            .take(MAX_REVIEW_CANDIDATES - candidates.len())
+            .collect();
+        // Verdicts stand alone, so a few are asked ahead; the walk still decides in search
+        // order, and a confirmed hit stops further asks.
+        let target = job.target.clone();
+        let target = &target;
+        let mut outcomes = stream::iter(&reachable)
+            .map(|track| async move {
+                let album = if album_requested && track.album_source_id.is_some() {
+                    d.mirror().album_at(target, track).await?
+                } else {
+                    None
+                };
+                match album {
+                    Some(outcome) => Ok(outcome),
+                    None => d.mirror().match_track(track).await,
+                }
+            })
+            .buffered(MIRROR_AHEAD);
+        for track in &reachable {
+            let Some(outcome) = outcomes.next().await else {
+                break;
             };
-            let outcome = match album {
-                Some(outcome) => outcome,
-                None => d.mirror().match_track(&track).await?,
-            };
+            let outcome = outcome?;
+            let candidate = Candidate::from(track);
             let mut chosen = confirmed(&job.target, &candidate, &outcome);
             if chosen.is_none()
                 && shared_isrc(&outcome)
-                && d.mirror().target_carries(&job.target, &track).await?
+                && d.mirror().target_carries(&job.target, track).await?
             {
                 chosen = Some(Chosen {
                     candidate: candidate.clone(),
