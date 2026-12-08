@@ -360,10 +360,15 @@ pub async fn programmatic_completion_worker_test(
             assert_eq!(first, Err(CompletionError::Authentication))
         }
         "reserved" => assert_eq!(first, Err(CompletionError::Upload(UploadError::Refused))),
-        "busy" | "late-revoke" | "provider-integrity" => assert_eq!(
+        "provider-integrity" => assert_eq!(
             first,
             Err(CompletionError::Upload(UploadError::Unconfirmed))
         ),
+        "busy" => assert_eq!(
+            first,
+            Err(CompletionError::Publish(UploadError::Unconfirmed))
+        ),
+        "late-revoke" => assert_eq!(first, Err(CompletionError::Publish(UploadError::Refused))),
         _ => panic!("unknown completion fixture"),
     }
     let identity = uuid_text(session);
