@@ -95,20 +95,21 @@ pub(crate) use provider::Signature;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
-    use crate::catalogue::TrackDbRow;
+    use crate::catalogue::{TrackDbRow, VARIOUS_ARTISTS_MBID};
     use nntune_music_source::transport::{HttpRequest, Method};
     use url::Url;
 
     const MAX_TEXT: usize = 64 * 1024;
     const MAX_LINES: usize = 1024;
 
-    // No album: LRCLIB's get filters by it, so a copy on a compilation would miss the
-    // album copy that title, artist and length already pin.
-    #[derive(Serialize)]
+    #[derive(Clone, Copy, Serialize)]
     pub(crate) struct Signature<'a> {
         title: &'a str,
         artist: &'a str,
+        album: &'a str,
         duration_ms: i32,
+        #[serde(skip)]
+        compilation: bool,
     }
 
     impl<'a> Signature<'a> {
@@ -116,17 +117,23 @@ mod provider {
             let signature = Self {
                 title: row.title.trim(),
                 artist: row.artist_name.as_deref()?.trim(),
+                album: row.release_title.trim(),
                 duration_ms: row.duration_ms?,
+                compilation: row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID),
             };
             ([signature.title, signature.artist]
                 .iter()
-                .all(|name| !name.is_empty() && name.len() <= 1024 && !name.contains('\0'))
+                .all(|name| !name.is_empty())
+                && (signature.compilation || !signature.album.is_empty())
+                && [signature.title, signature.artist, signature.album]
+                    .iter()
+                    .all(|name| name.len() <= 1024 && !name.contains('\0'))
                 && (1000..=3_600_000).contains(&signature.duration_ms))
             .then_some(signature)
         }
 
-        /// A row on a compilation that still names Various Artists looks up the recording's
-        /// credited artist instead.
+        /// A compilation's own album says nothing about the song, so its row
+        /// carries the recording's credited artist and no album.
         pub(crate) fn for_recording_credit(
             mut row: TrackDbRow,
             credited: Option<String>,
@@ -137,8 +144,16 @@ mod provider {
                 .filter(|name| !name.trim().is_empty() && own.as_deref() != Some(name.as_str()))
             {
                 row.artist_name = Some(artist);
+                row.release_title.clear();
             }
             row
+        }
+
+        /// LRCLIB's get filters by album, so a track whose album has no copy there (a
+        /// compilation's, under its performer) asks once more without it. A row still
+        /// naming Various Artists does not: that name alone matches unrelated songs.
+        pub(crate) fn without_album(&self) -> Option<Self> {
+            (!self.album.is_empty() && !self.compilation).then_some(Self { album: "", ..*self })
         }
 
         pub(crate) fn key(&self) -> String {
@@ -153,6 +168,9 @@ mod provider {
             url.query_pairs_mut()
                 .append_pair("track_name", self.title)
                 .append_pair("artist_name", self.artist);
+            if !self.album.is_empty() {
+                url.query_pairs_mut().append_pair("album_name", self.album);
+            }
             if !search {
                 url.query_pairs_mut().append_pair(
                     "duration",
@@ -167,6 +185,8 @@ mod provider {
             }
         }
 
+        // The album only steers LRCLIB's lookup: a copy on a compilation files under another
+        // album there, and title, artist and length already pin the recording.
         fn matches(&self, record: &Record) -> bool {
             let names = [
                 (self.title, &record.track_name),
@@ -335,7 +355,9 @@ mod provider {
         const TRACK: Signature<'static> = Signature {
             title: "A & B",
             artist: "North",
+            album: "Example Album",
             duration_ms: 61_250,
+            compilation: false,
         };
 
         fn record() -> serde_json::Value {
@@ -353,7 +375,11 @@ mod provider {
             assert!(request.body.is_none());
             let url = Url::parse(&request.url).unwrap();
             assert_eq!(url.path(), "/api/get");
-            let tracks = [("track_name", "A & B"), ("artist_name", "North")];
+            let tracks = [
+                ("track_name", "A & B"),
+                ("artist_name", "North"),
+                ("album_name", "Example Album"),
+            ];
             let mut exact = tracks.to_vec();
             exact.push(("duration", "61.25"));
             let expected = exact
@@ -421,15 +447,24 @@ mod provider {
                     .unwrap()
             };
             assert!(decode(&signature, &other_album).is_some());
+            assert!(signature.without_album().is_none());
+            let wide = TRACK.without_album().unwrap();
+            assert!(!wide.request(false).url.contains("album_name"));
             let mut wrong_artist = other_album.clone();
             wrong_artist["artistName"] = serde_json::json!("South");
             assert!(decode(&signature, &wrong_artist).is_none());
             for credit in [None, Some("Various Artists".to_owned())] {
                 let unresolved = Signature::for_recording_credit(row.clone(), credit);
                 assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
+                assert_eq!(unresolved.release_title, "Hits 2012");
+                assert!(Signature::new(&unresolved)
+                    .unwrap()
+                    .without_album()
+                    .is_none());
             }
             let mut blank = row;
-            blank.artist_name = Some(" ".into());
+            blank.artist_mbid = Some("a".into());
+            blank.release_title = " ".into();
             assert!(Signature::new(&blank).is_none());
         }
 
