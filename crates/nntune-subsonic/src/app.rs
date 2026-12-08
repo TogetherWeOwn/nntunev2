@@ -17,10 +17,10 @@ use crate::staging_rejection::{fixed_staging_rejection, RejectionFormat, Staging
 /// refused with error 10 before any parsing — its parameters cannot be
 /// trusted, so nothing downstream may act on a prefix of them.
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
-/// Serialized response body ceiling for production mode (256 KiB), matching
+/// Serialized response body ceiling for production mode (1 MiB), matching
 /// the staging bounded document ceiling. Oversized responses fail closed before
-/// allocating the response buffer.
-pub const MAX_PRODUCTION_RESPONSE_BYTES: usize = 256 * 1024;
+/// allocating the response buffer. A full `search3` page of 500 songs is about 430 KiB.
+pub const MAX_PRODUCTION_RESPONSE_BYTES: usize = 1024 * 1024;
 use crate::library::Library;
 use crate::routes::{route_request, Route};
 use std::cell::RefCell;
