@@ -11,7 +11,7 @@ use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SEC
 use super::{
     Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob as Job,
     FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror,
-    PulledFile, State, StoreError, Target, TargetKind,
+    PulledFile, State, StoreError, Target, TargetKind, DIGEST_RESERVED,
 };
 use nntune_music_source::MusicSourceError as E;
 
@@ -35,6 +35,7 @@ const MAX_PULLING: u32 = 2;
 /// How long a pull may take from its `updated_at`; past it the job fails
 /// (retryable) so it stops holding back the next source job.
 const PULL_DEADLINE_SECS: i64 = 3600;
+const RESERVED_RECHECK_SECS: u32 = 600;
 const MAX_JOB_FILES: usize = 100;
 /// How long a fetch or ingest may run, from its `updated_at` (state entry).
 const DEADLINE_SECS: i64 = 2 * 86_400;
@@ -342,6 +343,9 @@ async fn step<D: FulfilmentDeps>(
                     PullError::Link => retry(settings, job, "link_unusable", now),
                     PullError::TimedOut => retry(settings, job, "pull_timed_out", now),
                     PullError::Source(e) => source_failure(settings, job, e, now),
+                    PullError::Handoff(e) if e.code == DIGEST_RESERVED => {
+                        wait(job, Some(RESERVED_RECHECK_SECS), e.code, now)
+                    }
                     PullError::Handoff(e) => handoff_failure(settings, job, e, now),
                 });
             }

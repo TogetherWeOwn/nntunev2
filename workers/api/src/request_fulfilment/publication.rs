@@ -186,6 +186,32 @@ pub(crate) async fn adopt_twin(
     Ok(Some(ticket.to_owned()))
 }
 
+/// Whether another upload holds a live digest lease on `verified`'s bytes.
+pub(crate) async fn digest_reserved(
+    tx: &Transaction<'_>,
+    verified: &VerifiedFile,
+    environment: [u8; 16],
+    library: [u8; 16],
+) -> Result<bool, UploadError> {
+    let (environment, library) = (uuid_text(environment), uuid_text(library));
+    let bytes = i64::try_from(verified.bytes).map_err(|_| UploadError::Refused)?;
+    tx.query_typed_opt(
+        "SELECT 1 FROM public.storage_digest_reservations
+         WHERE (environment_id, library_id) = ($1::text::uuid, $2::text::uuid)
+           AND plaintext_sha256 = decode($3, 'hex') AND plaintext_bytes = $4
+           AND expires_at > clock_timestamp()",
+        &[
+            (&environment, Type::TEXT),
+            (&library, Type::TEXT),
+            (&verified.sha256, Type::TEXT),
+            (&bytes, Type::INT8),
+        ],
+    )
+    .await
+    .map(|row| row.is_some())
+    .map_err(|_| UploadError::Unconfirmed)
+}
+
 pub(crate) async fn publish(
     tx: &mut Transaction<'_>,
     ticket: &str,

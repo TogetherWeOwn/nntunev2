@@ -185,6 +185,23 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
 }
 
 #[test]
+fn a_reserved_digest_waits_without_spending_an_attempt() {
+    let d = album_deps();
+    d.ingest.reserved.borrow_mut().push("f2".into());
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    let error = job.last_error.as_deref();
+    assert_eq!((job.attempts, error), (0, Some(DIGEST_RESERVED)));
+    assert_eq!(job.due_at, POLL_SECS + 600);
+    d.ingest.reserved.borrow_mut().clear();
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+}
+
+#[test]
 fn a_tick_pulls_pairs_until_its_window_closes_and_an_oversized_album_fails() {
     let d = album_deps();
     enqueue(&d, "r1", recording());

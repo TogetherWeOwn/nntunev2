@@ -88,7 +88,9 @@ pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
 pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress};
-pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
+pub use pull::{
+    download_request, held_to, verify_stream, VerifiedFile, DIGEST_RESERVED, MAX_FILE_BYTES,
+};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
