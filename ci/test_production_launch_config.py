@@ -86,6 +86,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         }
         rendered = launch.api_config(env, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
+        self.assertEqual(rendered["vars"]["MUSIC_SOURCE_MAX_CONCURRENT_JOBS"], "4")
         self.assertNotIn("SERVICE_ACCOUNT_MONTHLY_REQUESTS", rendered["vars"])
         for value in ("-1", "5000", "1000000"):
             capped = launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
