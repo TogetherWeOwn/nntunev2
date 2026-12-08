@@ -1,7 +1,8 @@
 use nntune_core::s3_locator::{S3Binding, S3Locator};
 use nntune_ingest::{
     catalogue_publication::{
-        stage_before_owner_fence, PublishedObject, VerifiedOccurrence, MAX_TRACK_TITLE_BYTES,
+        stage_before_owner_fence, PublicationError, PublishedObject, VerifiedOccurrence,
+        MAX_TRACK_TITLE_BYTES,
     },
     multipart::readback_inventory::VerifiedCompletedReadback,
     track_writers::{validate_track_row, TrackRow},
@@ -51,6 +52,38 @@ pub(crate) async fn published(
         )
         .await
         .map(|row| row.is_some())
+        .map_err(|_| UploadError::Unconfirmed)
+}
+
+/// The ticket already serving `track`, when it plays.
+pub(crate) async fn serving(
+    writer: &Client,
+    track: TrackRow<'_>,
+    (owner, environment, library): (&str, [u8; 16], [u8; 16]),
+) -> Result<Option<String>, UploadError> {
+    let (environment, library) = (uuid_text(environment), uuid_text(library));
+    let row = writer
+        .query_typed_opt(
+            &format!(
+                "SELECT j.id {PUBLISHED}
+                   AND (t.release_id, t.medium_no, t.track_no, t.mbid)
+                     = ($4::text::uuid, $5, $6, $7::text::uuid)
+                 ORDER BY j.id LIMIT 1"
+            ),
+            &[
+                (&owner, Type::TEXT),
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
+                (&track.release_id, Type::TEXT),
+                (&track.medium_no, Type::INT4),
+                (&track.track_no, Type::INT4),
+                (&track.mbid, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| UploadError::Unconfirmed)?;
+    row.map(|row| row.try_get(0))
+        .transpose()
         .map_err(|_| UploadError::Unconfirmed)
 }
 
@@ -213,6 +246,36 @@ pub(crate) async fn digest_reserved(
     .map_err(|_| UploadError::Unconfirmed)
 }
 
+/// Ends the digest lease `object`'s upload took, and no other's: a later
+/// attempt's lease names its own object.
+pub(crate) async fn release_lease(
+    writer: &Client,
+    verified: &VerifiedFile,
+    (environment, library): ([u8; 16], [u8; 16]),
+    object: [u8; 16],
+) -> Result<(), UploadError> {
+    let (environment, library) = (uuid_text(environment), uuid_text(library));
+    let bytes = i64::try_from(verified.bytes).map_err(|_| UploadError::Refused)?;
+    writer
+        .query_typed(
+            "SELECT public.release_storage_digest(object_id, generation)
+             FROM public.storage_digest_reservations
+             WHERE (environment_id, library_id) = ($1::text::uuid, $2::text::uuid)
+               AND plaintext_sha256 = decode($3, 'hex') AND plaintext_bytes = $4
+               AND object_id = $5::text::uuid",
+            &[
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
+                (&verified.sha256, Type::TEXT),
+                (&bytes, Type::INT8),
+                (&uuid_text(object), Type::TEXT),
+            ],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|_| UploadError::Unconfirmed)
+}
+
 pub(crate) async fn publish(
     tx: &mut Transaction<'_>,
     ticket: &str,
@@ -270,7 +333,10 @@ pub(crate) async fn publish(
     };
     let track = stage_before_owner_fence(tx, &occurrence, &receipt, Some(duration))
         .await
-        .map_err(|_| Unconfirmed)?;
+        .map_err(|error| match error {
+            PublicationError::Refused => Refused,
+            PublicationError::Indeterminate => Unconfirmed,
+        })?;
     admit_requesters(tx, policy, owner, (&track, ticket)).await;
     attach_reference(tx, &track, retain_until).await?;
     fence_owner(tx, owner).await

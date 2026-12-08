@@ -24,7 +24,7 @@ use crate::{
     ingest_session_http::Receipt,
     ingest_session_http::PRODUCTION_TARGET,
     ingest_session_key::{create, CreateResult},
-    ingest_session_lifecycle::abort,
+    ingest_session_lifecycle::{abort, LifecycleError},
     ingest_session_part::{register, PartCommitment, PartScope},
     ingest_session_request::Request,
     ingest_session_stage_policy::worker::{database_target, secret, StageRuntime},
@@ -37,7 +37,7 @@ use crate::{
 use super::{
     publication,
     pull::{refuse, retry},
-    worker::PULL_LANES,
+    worker::{PULL_BUDGET_SECS, PULL_LANES},
     HandoffError, IngestStatus, VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
 };
 
@@ -53,6 +53,8 @@ pub(super) struct ProgrammaticSink<'a> {
     bucket: String,
     cohort: Option<PrivateListening>,
     fixture_only: bool,
+    /// Unix seconds by which an upload must end, ahead of the tick's pull budget.
+    upload_by: u64,
 }
 
 pub(super) struct Tags {
@@ -83,6 +85,9 @@ const STAGING_TONE_BYTES: u64 = 177_175;
 // fixtures/synthetic-flac/private-staging/tone-a.flac (CC0).
 const STAGING_TONE_SHA256: &str =
     "c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259";
+/// Each cleanup step after a failed upload. An upload stops with room for
+/// both left in the tick's pull budget, so a hang still frees its digest lease.
+const CLEANUP_SECS: u64 = 10;
 const INGEST_UNAVAILABLE: HandoffError = HandoffError {
     code: "fulfilment_ingest_unavailable",
     retryable: true,
@@ -155,6 +160,7 @@ impl<'a> ProgrammaticSink<'a> {
                 .var("REQUEST_FULFILMENT_SOURCE_AUDIO")
                 .ok()
                 .is_some_and(|flag| flag.to_string() == "1"),
+            upload_by: clock() + PULL_BUDGET_SECS as u64 - 3 * CLEANUP_SECS,
         };
         sink.authority().await.map_err(|e| e.code)?;
         Ok(sink)
@@ -362,13 +368,31 @@ impl<'a> ProgrammaticSink<'a> {
             .await
             .map_err(|error| match error {
                 CompletionError::Upload(error) => upload_error(error),
-                _ => refuse("fulfilment_invalid_flac"),
+                CompletionError::Publish(UploadError::Refused) => {
+                    retry("fulfilment_publish_refused")
+                }
+                CompletionError::Publish(UploadError::Unconfirmed) => {
+                    retry("fulfilment_publish_unconfirmed")
+                }
+                CompletionError::InvalidMedia | CompletionError::Authentication => {
+                    refuse("fulfilment_invalid_flac")
+                }
             })
-        }
-        .await;
-        if result.is_err() {
+        };
+        let left_ms = self.upload_by.saturating_sub(clock()) * 1000;
+        let result = with_deadline(result, left_ms, retry("fulfilment_upload_timed_out")).await;
+        if let Err(error) = &result {
+            worker::console_warn!("request fulfilment upload failed: {}", error.code);
+            let lease = publication::release_lease(
+                &writer,
+                verified,
+                (scope.environment, scope.library),
+                session,
+            );
+            let _ = with_deadline(lease, CLEANUP_SECS * 1000, UploadError::Unconfirmed).await;
             // Terminal completed sessions are fenced by the normal lifecycle.
-            let _ = abort(&mut writer, auth, &parts, reload).await;
+            let aborted = async { abort(&mut writer, auth, &parts, reload).await.map(|_| ()) };
+            let _ = with_deadline(aborted, CLEANUP_SECS * 1000, LifecycleError::Unconfirmed).await;
         }
         result
     }
@@ -412,6 +436,21 @@ impl<'a> ProgrammaticSink<'a> {
         )
         .await
         .map(|found| found.then_some(IngestStatus::Playable))
+        .map_err(upload_error)
+    }
+
+    pub(super) async fn serving(&self, tags: &Tags) -> Result<Option<String>, HandoffError> {
+        if self.fixture_only {
+            return Ok(None);
+        }
+        let writer = self.writer().await;
+        let scope = self.runtime.scope();
+        publication::serving(
+            &writer,
+            tags.track_row(),
+            (&self.owner, scope.environment, scope.library),
+        )
+        .await
         .map_err(upload_error)
     }
 

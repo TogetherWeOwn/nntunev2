@@ -352,7 +352,8 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     }
 
     async fn jobs_pulling(&self) -> Result<u32, StoreError> {
-        let sql = "SELECT count(*) FROM fulfilment_jobs WHERE state = 'pulling'";
+        let sql = "SELECT count(*) FROM fulfilment_jobs WHERE state = 'pulling' \
+                   AND job->>'last_error' IS DISTINCT FROM 'fulfilment_digest_reserved'";
         self.count(sql, &[]).await
     }
 

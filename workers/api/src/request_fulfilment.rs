@@ -461,7 +461,8 @@ pub trait FulfilmentStore {
     /// Ticks never overlap (the cron holds one tick lock), which makes the
     /// count and the reserving save in the same tick atomic.
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
-    /// Jobs whose finished source files are still being pulled.
+    /// Jobs whose finished source files are still being pulled, less those
+    /// only waiting out another upload's digest lease.
     async fn jobs_pulling(&self) -> Result<u32, StoreError>;
     /// Jobs above `priority` that the tick runs and that still need a source slot.
     async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError>;
