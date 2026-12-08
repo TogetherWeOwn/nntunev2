@@ -184,6 +184,9 @@ fn assert_bounded(piece: &str, name: &str) {
             "suggest_cache::BUDGET_MS",
             "self.connect()",
         )
+    } else if name == "live_match" {
+        // TWO Music abandons a live request after 8 s.
+        ("Self::bounded", "LIVE_MATCH_TIMEOUT_MS", "self.connect()")
     } else {
         ("Self::bounded", "TOTAL_TIMEOUT_MS", "self.connect()")
     };
