@@ -194,6 +194,16 @@ impl FulfilmentStore for MemoryStore {
         Ok(js.values().filter(pulling).count() as u32)
     }
 
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        let waiting = |j: &&FulfilmentJob| {
+            let unslotted = matches!(j.state, State::Queued | State::Matching)
+                || (j.state.as_str() == "fetching" && !j.state.holds_source_slot());
+            j.priority > priority && unslotted
+        };
+        Ok(js.values().filter(waiting).count() as u32)
+    }
+
     async fn find_by_source_job(
         &self,
         source_job_id: &str,

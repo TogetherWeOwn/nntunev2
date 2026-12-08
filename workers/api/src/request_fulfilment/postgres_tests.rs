@@ -342,6 +342,17 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         panic!("expected exactly one owner job");
     };
     assert_eq!(only.request_id, "rf-private-request");
+    // A ready-request follow-up runs in owner scope, behind the owner's job only.
+    let follow_up = super::follow_up("a0a00000-0000-4000-8000-0000000000f1", NOW);
+    assert!(all.insert(&follow_up).await.unwrap());
+    let due = scoped.due(NOW, 16).await.unwrap();
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[1].request_id, follow_up.request_id);
+    let ahead = (
+        scoped.jobs_waiting_above(follow_up.priority).await.unwrap(),
+        all.jobs_waiting_above(follow_up.priority).await.unwrap(),
+    );
+    assert_eq!(ahead, (1, 2));
     let retry = |actor, version| {
         super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
     };

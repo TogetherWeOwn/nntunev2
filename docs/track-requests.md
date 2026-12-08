@@ -213,6 +213,30 @@ effort inside the publish transaction: if the writer's grants
 (`scripts/request_fulfilment_grants.sql`) were not re-applied, the ingest still
 succeeds and the track is simply not admitted.
 
+### Ready requests play in full
+
+A member sees the album page, never the exact edition a request names, and
+fulfilment accepts any edition of the release group. So a release request is
+complete when each of its tracks has a playable match on that album page (same
+recording, or same title ignoring case), and a recording request when the
+recording is playable.
+
+The cron checks every ready request on its first run of each hour
+(`request_fulfilment/ready_check.rs`). A release track that is not in the
+library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
+to it, so nothing is charged, it yields the source slot to requested work, and
+it shares the hourly job budget. A follow-up that cannot be fetched stays
+`failed` with its reason and is not tried again.
+
+Results are in the API Worker's logs, under one `trace_id` per run:
+
+| `event` | Meaning |
+| --- | --- |
+| `api.ready_check.short` (error) | A request is short and some track has no recorded reason, including a recording that is in the library but not on the album page |
+| `api.ready_check.explained` (warn) | Short, but every missing track has a job that says why |
+| `api.ready_check.done` | The run's totals |
+| `api.ready_check.failed` (error) | The run did not finish; `stage` says where |
+
 ## Data
 
 - `plan_features`: per-plan feature switch and quota.
