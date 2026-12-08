@@ -79,7 +79,7 @@ where
         Ok(None) => return not_found(),
         Err(_) => return internal(),
     };
-    // `Some(row)` when the service library holds it: that row has the album and length.
+    // Outer `Some` = playable; inner `Some(row)` only when the service query answered.
     let playable = || async {
         let bearer = Some((user_id.as_str(), credential));
         let query = crate::private_library::ServiceTrackQuery {
@@ -101,7 +101,8 @@ where
     let held = |row: Option<crate::catalogue::TrackDbRow>| {
         let (album, duration) = row.map_or((None, None), |row| {
             let duration = row.duration_ms.and_then(|ms| u32::try_from(ms).ok());
-            (Some(row.release_title), duration)
+            let album = Some(row.release_title).filter(|title| !title.is_empty());
+            (album, duration)
         });
         answer("available", Some(track(&target, album, duration)))
     };
