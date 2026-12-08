@@ -155,5 +155,5 @@ fn a_refused_start_fails_the_job_instead_of_leaving_it_to_run_unlive() {
     let State::Failed { reason } = d.store.job("r2").unwrap().state else {
         panic!("not failed")
     };
-    assert_eq!(reason, "source_track_gone");
+    assert_eq!(reason, "source_not_found");
 }

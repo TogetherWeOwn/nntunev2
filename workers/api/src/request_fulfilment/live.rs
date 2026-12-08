@@ -181,9 +181,9 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
                 LiveStart::Started,
             )
         }
-        // The store withdrew the track after the search listed it; retrying cannot help.
+        // The source no longer has the track the search listed; retrying cannot help.
         Err(MusicSourceError::NotFound) => {
-            (fail(job, "source_track_gone", now), LiveStart::NotAvailable)
+            (fail(job, "source_not_found", now), LiveStart::NotAvailable)
         }
         Err(_) => (fail(job, "source_start_failed", now), LiveStart::SourceDown),
     };
