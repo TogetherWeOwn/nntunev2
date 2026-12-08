@@ -174,7 +174,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         # Unset keeps the Worker default; -1 is unlimited.
         if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
             variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
-                env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS", r"-1|[0-9]{1,7}")
+                env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS", r"-1|[0-9]{1,6}|1000000")
     return {
         "name": API,
         "main": "build/worker/shim.mjs",
