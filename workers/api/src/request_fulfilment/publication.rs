@@ -79,7 +79,7 @@ pub(crate) async fn adopt_twin(
         .query_typed_opt(
             &format!(
                 "SELECT w.object_id::text, t.duration_ms, j.id,
-                   (t.release_id, t.medium_no, t.track_no) = ($6::text::uuid, $7, $8)
+                   (t.release_id, t.medium_no, t.track_no, t.mbid) = ($6::text::uuid, $7, $8, $9::text::uuid)
                  {PUBLISHED} AND w.plaintext_sha256 = decode($4, 'hex')
                    AND w.plaintext_bytes = $5
                  ORDER BY 4 DESC, j.id LIMIT 1 FOR UPDATE OF w"
@@ -93,6 +93,7 @@ pub(crate) async fn adopt_twin(
                 (&track.release_id, Type::TEXT),
                 (&track.medium_no, Type::INT4),
                 (&track.track_no, Type::INT4),
+                (&track.mbid, Type::TEXT),
             ],
         )
         .await
