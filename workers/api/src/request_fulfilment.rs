@@ -247,8 +247,12 @@ pub enum State {
         chosen: Chosen,
         files: Vec<FileProgress>,
     },
+    /// Keeps the source job id so a live play can still be relayed until
+    /// the track is admitted.
     Ingesting {
         files: Vec<FileProgress>,
+        #[serde(default)]
+        source_job_id: Option<String>,
     },
     Playable,
     Failed {
@@ -300,6 +304,10 @@ impl State {
             }
             | Self::Pulling {
                 source_job_id: id, ..
+            }
+            | Self::Ingesting {
+                source_job_id: Some(id),
+                ..
             } => Some(id),
             _ => None,
         }

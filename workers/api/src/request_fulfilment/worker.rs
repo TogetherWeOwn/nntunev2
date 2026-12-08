@@ -290,9 +290,16 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             if files.iter().any(|f| f.ticket.is_none()) {
                 return Ok(keep(files));
             }
-            transition(job, State::Ingesting { files }, now, now)
+            let ingesting = State::Ingesting {
+                files,
+                source_job_id: Some(source_job_id),
+            };
+            transition(job, ingesting, now, now)
         }
-        State::Ingesting { mut files } => {
+        State::Ingesting {
+            mut files,
+            source_job_id,
+        } => {
             let mut error = None;
             for file in files.iter_mut().filter(|f| f.status == FileStatus::Pending) {
                 let ticket = file.ticket.clone().unwrap_or_default();
@@ -308,7 +315,10 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             let done = target_playable(&job.target, &files);
             let pending = files.iter().any(|f| f.status == FileStatus::Pending);
             let mut job = job;
-            job.state = State::Ingesting { files };
+            job.state = State::Ingesting {
+                files,
+                source_job_id,
+            };
             match error {
                 _ if done => transition(job, State::Playable, now, now),
                 _ if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
