@@ -150,7 +150,7 @@ cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
 (a Worker secret of at least 32 characters, from the production Environment
 secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
 or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
-open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. Revoke or rotate it by
+open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Revoke or rotate it by
 setting the Environment secret to a new value and re-arming. Deleting it does not
 clear the Worker secret, because Wrangler keeps secrets across deploys.
 
