@@ -1,9 +1,14 @@
-import { audio, expect, expectCovers, fulfilledAlbums, liveSuite, LOVER, playLover, test } from './fixtures.js';
+import { audio, expect, expectCovers, liveSuite, LOVER, playAlbum, playLover, test } from './fixtures.js';
 
 const ARTIST = '/artist/20244d07-534f-4eff-b4d4-930878889970';
 const LOVER_RELEASE = '/album/1390df0b-e470-426d-bec6-8ba50190fdaa';
 const results = (q: string, type: string) => `/search?${new URLSearchParams({ q, type })}`;
 const cards = (page: import('@playwright/test').Page, kind: 'artist' | 'album') => page.locator(`main article a.title[href^="/${kind}/"]`);
+// The member request list returns the newest rows only, with no cursor to read the rest.
+const REQUEST_LIST_MAX = 100;
+
+type MemberRequest = { kind: 'release' | 'recording'; mbid: string; title: string; progress: string };
+type Track = { title: string; available: boolean };
 
 liveSuite('live catalogue', () => {
   test('search: single word puts Taylor Swift first among artists', async ({ page, journey }) => {
@@ -80,22 +85,39 @@ liveSuite('live catalogue', () => {
     });
   });
 
-  test('every fulfilled album plays', async ({ page, journey }) => {
-    const ids = fulfilledAlbums();
-    test.skip(!ids.length, 'NNTUNE_LIVE_FULFILLED is not set');
-    test.setTimeout(60_000 + ids.length * 30_000);
-    const outcomes: { id: string; ok: boolean; reason?: string }[] = [];
-    for (const id of ids) {
-      await journey.step(`album ${id}`, async () => {
-        await page.goto(`/album/${id}`);
-        await page.locator('main[aria-busy="false"]').waitFor();
-        const play = page.getByRole('button', { name: /^Play / }).first();
-        const tracks = await page.getByRole('button', { name: /^\d+\. Play / }).count();
-        const reason = (await play.count()) === 0 ? 'no Play button' : !(await play.isEnabled()) ? 'Play disabled' : tracks === 0 ? 'no available track' : undefined;
-        outcomes.push({ id, ok: !reason, ...(reason && { reason }) });
-      });
-    }
-    await journey.attach('fulfilled-albums', outcomes);
-    expect(outcomes.filter((outcome) => !outcome.ok)).toEqual([]);
+  test('every ready request is playable in full', async ({ page, journey }) => {
+    const requests = await journey.step('read my requests', async () => {
+      const listed = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/me/track-requests');
+      await page.goto('/requests');
+      const response = await listed;
+      expect(response.status()).toBe(200);
+      return ((await response.json()) as { requests: MemberRequest[] }).requests;
+    });
+    expect.soft(requests.length, `the request list stops at ${REQUEST_LIST_MAX} rows, so older requests went unchecked`).toBeLessThan(REQUEST_LIST_MAX);
+    const ready = requests.filter((request) => request.progress === 'ready');
+    test.skip(!ready.length, 'this member has no ready request');
+    test.setTimeout(120_000 + ready.length * 5_000);
+
+    const unplayable: string[] = [];
+    let album: string | undefined;
+    await journey.step(`check ${ready.length} ready requests`, async () => {
+      for (const { kind, mbid, title } of ready) {
+        const path = kind === 'release' ? `/v1/releases/${mbid}` : `/v1/tracks/${mbid}`;
+        const { status, body } = await page.evaluate(async (url) => {
+          const response = await fetch(url, { cache: 'no-store' });
+          return { status: response.status, body: response.ok ? await response.json() : null };
+        }, path);
+        const tracks: Track[] = (kind === 'release' ? body?.tracks : body && [body]) ?? [];
+        const missing = tracks.filter((track) => !track.available).map((track) => track.title);
+        if (!tracks.length) unplayable.push(`unplayable: ${title}: no tracks (HTTP ${status})`);
+        else if (missing.length) unplayable.push(`unplayable: ${title}: ${missing.join(' | ')}`);
+        if (kind === 'release' && tracks.some((track) => track.available)) album ??= `/album/${mbid}`;
+      }
+    });
+    await journey.attach('ready-requests', { listed: requests.length, ready: ready.length, unplayable });
+    expect.soft(unplayable, ['every track of a ready request is playable', ...unplayable].join('\n')).toEqual([]);
+
+    const path = album;
+    if (path) await journey.step('play a track from a ready album', () => playAlbum(page, path));
   });
 });
