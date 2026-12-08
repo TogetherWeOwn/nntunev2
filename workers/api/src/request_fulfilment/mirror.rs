@@ -320,12 +320,19 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             Some(isrc) => self.by_isrc(isrc.as_str()).await?,
             None => (Vec::new(), false),
         };
-        let (by_text, text_cut) = self.by_artist_title(track).await?;
-        let evidence = MbEvidence {
-            releases_for_barcode: Vec::new(),
+        let mut evidence = MbEvidence {
             recordings_for_isrc: by_isrc,
-            recordings_for_artist_title: by_text,
+            ..MbEvidence::default()
         };
+        // An ISRC decision outranks text, and text rows only repeat the same
+        // recording lengths, so skip the slow artist lookup when ISRC decides.
+        let early = judge(track, &evidence, [isrc_cut, false]);
+        if matches!(early, MatchOutcome::RecordingMatch { basis, .. } if basis == MatchBasis::Isrc)
+        {
+            return Ok(early);
+        }
+        let (by_text, text_cut) = self.by_artist_title(track).await?;
+        evidence.recordings_for_artist_title = by_text;
         Ok(judge(track, &evidence, [isrc_cut, text_cut]))
     }
 
