@@ -288,6 +288,12 @@
 	.playback-settings > :global(div:has(> select)) { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .45rem; }
 	.playback-settings :global(select), .playback-settings :global(summary) { min-block-size: 1.9rem; }
 	.playback-settings :global(p) { grid-column: 1 / -1; margin: .3rem 0 0; }
+	/* Open lyrics fill the room under the controls and scroll on their own, so the row never outgrows the screen. */
+	@media (width >= 44rem) {
+		.media-view:has(:global(details[open])) { block-size: calc(100dvh - var(--nt-topbar-h)); }
+		.media-view:has(:global(details[open])) .track-details { display: flex; flex-direction: column; align-self: stretch; margin-block-end: 0; }
+		.track-details > :global(details[open]) { flex: 1 1 0; min-block-size: 8rem; }
+	}
 	@media (width <= 55rem) { .media-view { gap: 1.65rem; } }
 	@media (width < 50rem) { .fullscreen-unavailable .fullscreen-control { display: none; } }
 	@media (width < 44rem) {
@@ -295,6 +301,7 @@
 		.artwork { inline-size: min(100%, 20.5rem); margin-inline: auto; }
 		.artwork figcaption { display: none; }
 		.track-details { margin-block: 1.12rem 0; }
+		.track-details > :global(details[open]) { max-block-size: calc(100dvh - var(--nt-topbar-h) - 1rem); }
 	}
 	.queue-link, .back-chevron { display: none; }
 	@media (width < 50rem) {

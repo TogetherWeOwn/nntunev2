@@ -213,6 +213,38 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	expect(newTrackRequests).toBe(1);
 });
 
+for (const [width, height] of [[1040, 1080], [412, 915]]) {
+	test(`open lyrics keep the cover in view and scroll to the last line at ${width}px`, async ({ page }) => {
+		const id = '11111111-2222-4333-8444-555555555557';
+		const lines = Array.from({ length: 80 }, (_, index) => ({ tMs: index * 1000, text: `Lyric line ${index + 1}` }));
+		await page.setViewportSize({ width, height });
+		await mockLibraryAudio(page);
+		await page.route('**/api/library', (route) => route.fulfill({ json: [{ ...track, id }] }));
+		await page.route(`**/v1/tracks/${id}/lyrics`, (route) =>
+			route.fulfill({ json: { trackId: id, source: 'lrclib', synced: true, instrumental: false, lines, plain: null } }));
+		await page.goto('/library/tracks');
+		await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+		await miniLink(page).press('Enter');
+		const cover = page.getByTestId('expanded-media').getByTestId('track-artwork');
+		await expect(cover).toBeInViewport({ ratio: 1 });
+		const before = await cover.boundingBox();
+
+		await page.getByText('Lyrics', { exact: true }).click();
+		const last = page.getByText('Lyric line 80', { exact: true });
+		await expect(page.getByText('Lyric line 1', { exact: true })).toBeVisible();
+		await expect(cover).toBeInViewport({ ratio: 1 });
+		expect(await cover.boundingBox()).toEqual(before);
+
+		await page.getByText('Lyric line 1', { exact: true }).hover();
+		await expect(async () => {
+			await page.mouse.wheel(0, 600);
+			await expect(last).toBeInViewport({ ratio: 1, timeout: 300 });
+		}).toPass({ timeout: 15_000 });
+		// Stacked on a phone the page itself scrolls past the cover; side by side the cover stays put.
+		if (width >= 704) await expect(cover).toBeInViewport({ ratio: 1 });
+	});
+}
+
 test('a short route leaves the mobile mini-player in view', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 1200 });
 	await startPlayback(page);
