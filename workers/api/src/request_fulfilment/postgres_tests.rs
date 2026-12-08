@@ -558,7 +558,8 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
 
 #[tokio::test]
 async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_it() {
-    use super::service_admission::admit_requesters;
+    use super::service_admission::{admit_recording, admit_requesters};
+    use super::Admission;
     use crate::private_listening::PrivateListening;
 
     let client = connect_to("nntune_admission_ci").await;
@@ -646,5 +647,49 @@ async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_i
         admit(Some(&all), owner, ticket).await,
         0,
         "a closed request admits nothing"
+    );
+
+    // By recording: no request needed (it was declined above), and a track
+    // already published is never reported as missing.
+    let admit_mbid = async |policy: Option<&PrivateListening>, who: &str, mbid: &str| {
+        admit_recording(&writer, policy, owner, (who, mbid))
+            .await
+            .unwrap()
+    };
+    let none = "0b0b0000-0000-4000-8000-000000000000";
+    let published =
+        |mbid: &'static str| crate::track_requests::published_recording_on(&client, mbid);
+    assert!(published(mbid).await.unwrap() && !published(none).await.unwrap());
+    assert_eq!(admit_mbid(None, bot, mbid).await, Admission::Unpublished);
+    let other = policy("someone-else", "[701]");
+    assert_eq!(
+        admit_mbid(Some(&other), bot, mbid).await,
+        Admission::Unpublished
+    );
+    assert_eq!(
+        admit_mbid(Some(&all), bot, none).await,
+        Admission::Unpublished
+    );
+    assert_eq!(
+        admit_mbid(Some(&all), plain, mbid).await,
+        Admission::Unadmittable
+    );
+    let none_held = "SELECT count(*)::text FROM private_library_admissions";
+    assert_eq!(text(&client, none_held).await, "0");
+    assert_eq!(admit_mbid(Some(&all), bot, mbid).await, Admission::Admitted);
+    assert_eq!(text(&client, admissions).await, bot);
+    assert_eq!(
+        admit_mbid(Some(&all), bot, &mbid.to_uppercase()).await,
+        Admission::Unpublished,
+        "the caller lowercases the recording id"
+    );
+    assert_eq!(admit_mbid(Some(&all), bot, mbid).await, Admission::Admitted);
+    client
+        .batch_execute("UPDATE invite_codes SET revoked_at = 3 WHERE id = 701")
+        .await
+        .unwrap();
+    assert_eq!(
+        admit_mbid(Some(&all), bot, mbid).await,
+        Admission::Unadmittable
     );
 }

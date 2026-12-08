@@ -8595,6 +8595,33 @@ impl Store for PgStore {
         Err(StoreError)
     }
 
+    async fn admit_service_recording(
+        &self,
+        account: &str,
+        mbid: &str,
+    ) -> Result<crate::request_fulfilment::Admission, StoreError> {
+        use crate::request_fulfilment::Admission;
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                if !crate::track_requests::published_recording_on(&client, mbid).await? {
+                    return Ok(Admission::Unpublished);
+                }
+                drop(client);
+                #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                if let Some(env) = &self.env {
+                    return crate::request_fulfilment::runtime::admit_account(env, account, mbid)
+                        .await
+                        .map_err(|_| StoreError);
+                }
+                let _ = account;
+                Err(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn live_start(
         &self,
         request_id: &str,

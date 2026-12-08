@@ -4,7 +4,7 @@
 
 use super::track_requests_http::{coded, eligible_post};
 use super::*;
-use crate::request_fulfilment::{LiveMatch, LiveStart};
+use crate::request_fulfilment::{Admission, LiveMatch, LiveStart};
 use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget, TargetKind};
 
 pub(super) const PATH: &str = "/v1/live-requests";
@@ -92,6 +92,12 @@ where
             return answer("available", Some(track(&target, None, None)))
         }
         Ok(_) => {}
+        Err(_) => return unavailable(),
+    }
+    match ctx.store.admit_service_recording(&user_id, &mbid).await {
+        Ok(Admission::Admitted) => return answer("available", Some(track(&target, None, None))),
+        Ok(Admission::Unadmittable) => return answer("not_available", None),
+        Ok(Admission::Unpublished) => {}
         Err(_) => return unavailable(),
     }
     let now = i64::try_from(ctx.now).unwrap_or(i64::MAX);

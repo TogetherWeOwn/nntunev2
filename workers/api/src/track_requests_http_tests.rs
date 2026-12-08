@@ -1153,6 +1153,19 @@ fn a_track_already_in_the_library_plays_normally_and_costs_nothing() {
 }
 
 #[test]
+fn a_track_the_library_has_but_the_account_lacks_is_admitted_not_fetched_again() {
+    use crate::request_fulfilment::Admission;
+    let (h, key) = live_bot();
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    *h.store.live_admission.borrow_mut() = Some(Admission::Admitted);
+    let said = body(&live(&h, &key, SONG_A));
+    assert_eq!((said["status"].clone(), said["track"]["id"].clone()), (json!("available"), json!(SONG_A)));
+    *h.store.live_admission.borrow_mut() = Some(Admission::Unadmittable);
+    assert_eq!(body(&live(&h, &key, SONG_A)), json!({"status": "not_available"}));
+    assert!(h.store.track_supporters.borrow().is_empty() && h.store.live_started.borrow().is_empty());
+}
+
+#[test]
 fn a_start_the_source_refuses_declines_the_request_it_made() {
     use crate::request_fulfilment::LiveStart;
     let (h, key) = live_bot();

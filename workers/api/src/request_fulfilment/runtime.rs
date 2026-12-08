@@ -8,6 +8,7 @@ use crate::{
     ingest_session_stage_policy::worker::secret,
     music_source_runtime::{source_config_from_env, SourceUnavailable, WorkerTransport},
     postgres::{PgClient, PgQuery},
+    private_listening::PrivateListening,
     worker_entry::{
         collect_worker_body, connect_fulfilment, connect_fulfilment_app, CollectedBody,
     },
@@ -19,10 +20,11 @@ use super::{
     enqueue_request,
     queue::make_source_job_due,
     run_tick_scheduled,
-    runtime_ingest::{clock, ProgrammaticSink},
-    start_live, Chosen, FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink, IngestStatus,
-    LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester, SinkFile, SourceHandoff,
-    SourceRegrant, Target, TargetKind, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
+    runtime_ingest::{clock, connect_writer, ProgrammaticSink},
+    service_admission::admit_recording,
+    start_live, Admission, Chosen, FulfilmentDeps, FulfilmentSettings, HandoffError, IngestSink,
+    IngestStatus, LiveMatch, LiveStart, PgFulfilmentStore, PgMirror, Requester, SinkFile,
+    SourceHandoff, SourceRegrant, Target, TargetKind, VerifiedFile, WorkerDownload, LIVE_DOWNLOAD,
 };
 
 pub(crate) const CRON: &str = "*/5 * * * *";
@@ -206,6 +208,22 @@ pub(crate) async fn live_start(
     let source = Source::new(config, WorkerTransport);
     let store = PgFulfilmentStore::new(app);
     start_live(&source, &store, callback, request_id, mbid, chosen, now).await
+}
+
+/// Puts a recording already published to the shared library into the service
+/// account's library, so a play of it never needs a second download.
+pub(crate) async fn admit_account(
+    env: &Env,
+    account: &str,
+    mbid: &str,
+) -> Result<Admission, super::StoreError> {
+    let cohort = env.var("PRIVATE_LISTENING_COHORT").ok();
+    let Some(policy) = cohort.and_then(|raw| PrivateListening::parse(&raw.to_string())) else {
+        return Ok(Admission::Unpublished);
+    };
+    let owner = secret(env, "REQUEST_FULFILMENT_OWNER_ID").ok_or(super::StoreError)?;
+    let (_, writer, _) = connect_writer(env).await.map_err(|_| super::StoreError)?;
+    admit_recording(&writer, Some(&policy), &owner, (account, mbid)).await
 }
 
 pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {

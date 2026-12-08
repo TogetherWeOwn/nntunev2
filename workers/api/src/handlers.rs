@@ -1892,6 +1892,15 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::request_fulfilment::LiveMatch, StoreError>> {
         async { Err(StoreError) }
     }
+    /// Admits a recording already published to the shared library to a
+    /// service account's library (`request_fulfilment::Admission`).
+    fn admit_service_recording(
+        &self,
+        _account: &str,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::Admission, StoreError>> {
+        async { Err(StoreError) }
+    }
     /// Start the live fetch for a charged request (`request_fulfilment::start_live`).
     fn live_start(
         &self,
@@ -11286,6 +11295,7 @@ pub(crate) mod tests {
         live_start: RefCell<Option<crate::request_fulfilment::LiveStart>>,
         live_started: RefCell<Vec<String>>,
         live_declined: RefCell<Vec<String>>,
+        live_admission: RefCell<Option<crate::request_fulfilment::Admission>>,
         service_accounts: RefCell<HashSet<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
@@ -14217,6 +14227,16 @@ pub(crate) mod tests {
             _now: i64,
         ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
             self.live_match.borrow().clone().ok_or(StoreError)
+        }
+        async fn admit_service_recording(
+            &self,
+            _account: &str,
+            _mbid: &str,
+        ) -> Result<crate::request_fulfilment::Admission, StoreError> {
+            Ok(self
+                .live_admission
+                .borrow()
+                .unwrap_or(crate::request_fulfilment::Admission::Unpublished))
         }
         async fn live_start(
             &self,
