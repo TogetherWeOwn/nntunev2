@@ -83,6 +83,25 @@ describe('saved items', () => {
 		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`)).not.toContain('"2"');
 	});
 
+	it('keeps changes made before the tab has a context once the context appears, but not across a transition', () => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		saved.upsert(album('1'));
+		local.setItem(`${LIBRARY_SAVED_KEY}.account-a`, JSON.stringify([{ ...album('old'), savedAt: 1 }]));
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
+		saved.sync();
+		expect(saved.items.map((item) => item.id)).toEqual(['1', 'old']);
+		expect(JSON.parse(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`) ?? '[]')).toHaveLength(2);
+
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		notifyLocalAuthTransition();
+		saved.upsert(album('2'));
+		notifyLocalAuthTransition();
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-b');
+		saved.sync();
+		expect(saved.items).toEqual([]);
+	});
+
 	it('is purged at the auth boundary and on a local auth transition', async () => {
 		saved.upsert(album('1'));
 		local.setItem(LIBRARY_SAVED_KEY, '[]');

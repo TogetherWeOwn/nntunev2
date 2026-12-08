@@ -5,6 +5,7 @@ import {
 	LIBRARY_SAVED_KEY,
 	libraryContextKey
 } from './cache.js';
+import { ensureLibraryScope } from './scope.js';
 
 export type SavedKind = 'album' | 'artist' | 'playlist';
 
@@ -58,12 +59,19 @@ function createSavedStore() {
 	let loadedKey: string | null = null;
 	let watching = false;
 
-	function reload() {
+	// Changes made before the tab has an account context only exist in memory; `adopt` keeps
+	// them when the first context appears. An auth transition always drops them.
+	function reload(adopt = false) {
+		const unsaved = adopt && !loadedKey ? items : [];
 		loadedKey = currentKey();
 		try {
 			items = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : [];
 		} catch {
 			items = [];
+		}
+		if (unsaved.length && loadedKey) {
+			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
+			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
 		}
 		watch();
 	}
@@ -72,7 +80,7 @@ function createSavedStore() {
 	function watch() {
 		if (watching || typeof window === 'undefined') return;
 		watching = true;
-		subscribeLocalAuthTransition(reload);
+		subscribeLocalAuthTransition(() => reload());
 		window.addEventListener?.('storage', (event) => {
 			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reload();
 		});
@@ -80,7 +88,7 @@ function createSavedStore() {
 
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
-		if (!loadedKey) return;
+		if (!loadedKey) return void ensureLibraryScope().then(sync);
 		try {
 			browserStorage('local')?.setItem(loadedKey, JSON.stringify(items));
 		} catch {
@@ -89,7 +97,7 @@ function createSavedStore() {
 	}
 
 	function sync() {
-		if (currentKey() !== loadedKey) reload();
+		if (currentKey() !== loadedKey) reload(true);
 	}
 
 	function upsert(item: Omit<SavedItem, 'savedAt'>) {
@@ -128,7 +136,7 @@ function createSavedStore() {
 		},
 		remove,
 		upsert,
-		reload,
+		reload: () => reload(),
 		sync
 	};
 }

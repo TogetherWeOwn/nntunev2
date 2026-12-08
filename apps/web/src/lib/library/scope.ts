@@ -1,0 +1,27 @@
+import { captureAuthFence } from '../auth-fence.js';
+import { browserStorage, establishVerifiedLibraryScope, libraryContextKey, LIBRARY_SAVED_KEY } from './cache.js';
+import { readSessionBinding } from './session-verification.js';
+
+let pending: Promise<void> | undefined;
+
+/**
+ * Give this tab a verified device scope without waiting for a library listing, so
+ * saves made on any signed-in page can persist. Signed out, offline or fenced out
+ * leaves the scope unset and callers keep their data in memory.
+ */
+export function ensureLibraryScope(): Promise<void> {
+	const session = browserStorage('session');
+	if (!session || libraryContextKey(session, LIBRARY_SAVED_KEY)) return Promise.resolve();
+	return (pending ??= (async () => {
+		try {
+			const fence = await captureAuthFence();
+			if (!fence) return;
+			const binding = await readSessionBinding(fence.signal, fence);
+			if (binding) await fence.run(() => establishVerifiedLibraryScope(session, binding));
+		} catch {
+			// Unverified: the change stays in memory for this visit.
+		} finally {
+			pending = undefined;
+		}
+	})());
+}
