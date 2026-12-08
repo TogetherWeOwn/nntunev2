@@ -137,6 +137,13 @@ jobs:
           name: worker-mb
           path: workers/mb/build
 
+      # Before migrations: verify-runtime logs in as the login this pool can otherwise fill.
+      - name: Hold the API's Hyperdrive pool below its login limit
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: timeout -k 2s 30s python3 -I .github/scripts/production_app_pool.py
+
       - name: Apply pending app migrations
         env:
           PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
