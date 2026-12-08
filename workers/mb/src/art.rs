@@ -288,7 +288,7 @@ pub(super) fn prewarm(
             let Ok(req) = Request::new(&url, worker::Method::Get) else {
                 return;
             };
-            let _ = serve(&req, &env, target).await;
+            let _ = serve(&req, &env, None, target).await;
             if size != "original" {
                 worker::Delay::from(std::time::Duration::from_millis(1_250)).await;
             }
@@ -297,7 +297,12 @@ pub(super) fn prewarm(
     status(202, "private, no-store").map(Some)
 }
 
-pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Result<Response> {
+pub(super) async fn serve(
+    req: &Request,
+    env: &Env,
+    ctx: Option<&worker::Context>,
+    target: Target<'_>,
+) -> Result<Response> {
     if req.method() != worker::Method::Get
         || !env
             .var("ART_ENABLED")
@@ -350,23 +355,61 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         let metadata = object_metadata(target, size, &image, &decoded);
         Some((image.bytes, mime, metadata))
     });
-    let found = image.is_some();
-    let decoded_at = Date::now().as_millis();
-    cache_image(&bucket, &key, existing, image).await?;
     worker::console_log!(
-        "art_store_probe kind={} size={size} upstream_and_decode_ms={} store_ms={}",
+        "art_store_probe kind={} size={size} upstream_and_decode_ms={}",
         target.kind_path(),
-        decoded_at - started,
-        Date::now().as_millis() - decoded_at
+        Date::now().as_millis() - started
     );
-    if found {
-        match bucket.get(&key).execute().await? {
-            Some(object) => render_image(object, credit),
-            None => status(503, "private, no-store"),
+    // The caller waits for the archive, not for our own write: the object is
+    // stored after the reply, and a second request that arrives first only
+    // fetches it again.
+    let key_owned = key.clone();
+    let stored = {
+        let env = env.clone();
+        let copy = image.clone();
+        async move {
+            if let Ok(bucket) = env.bucket("ART_CACHE") {
+                let _ = cache_image(&bucket, &key_owned, existing, copy).await;
+            }
         }
-    } else {
-        status(404, "private, max-age=60")
+    };
+    match image {
+        Some((bytes, mime, _)) if !credit => {
+            defer(ctx, stored).await;
+            image_reply(bytes, mime)
+        }
+        Some(_) => {
+            stored.await;
+            match bucket.get(&key).execute().await? {
+                Some(object) => render_image(object, credit),
+                None => status(503, "private, no-store"),
+            }
+        }
+        None => {
+            defer(ctx, stored).await;
+            status(404, "private, max-age=60")
+        }
     }
+}
+
+/// After the reply when there is a request context, before it otherwise.
+async fn defer(
+    ctx: Option<&worker::Context>,
+    work: impl std::future::Future<Output = ()> + 'static,
+) {
+    match ctx {
+        Some(ctx) => ctx.wait_until(work),
+        None => work.await,
+    }
+}
+
+fn image_reply(bytes: Vec<u8>, mime: &str) -> Result<Response> {
+    let mut response = Response::from_bytes(bytes)?;
+    let headers = response.headers_mut();
+    headers.set("content-type", mime)?;
+    headers.set("cache-control", IMMUTABLE)?;
+    headers.set("x-content-type-options", "nosniff")?;
+    Ok(response)
 }
 
 #[cfg(test)]
