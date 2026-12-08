@@ -750,14 +750,15 @@ set `origin_connection_limit` strictly below that role's limit, with at least
 one connection of headroom, because the cap is soft and can overshoot by one.
 The rehearsal passed with role limits of 6 and pools of 5. For the production
 ingest logins, the [reviewed connection plan](../ci/production-ingest-connection-plan.json)
-holds both numbers. The production deploy job ("Verify the Hyperdrives and
-ingest logins" in `deploy-production.yml`) checks it on every deploy:
-`verify-logins` requires each live role's limit to match the plan, refusing
-any Hyperdrive whose cap is absent or not below that limit by the headroom.
-Repair a config made earlier with the default cap by changing only its cap
-in place (`wrangler hyperdrive update <id> --origin-connection-limit 5`).
-That keeps the ID serving and rollback versions bind, and the next
-production deploy reads it back.
+holds both numbers; no deploy step re-checks them. Change only a cap in place
+(`wrangler hyperdrive update <id> --origin-connection-limit 5`), which keeps
+the ID serving and rollback versions bind.
+
+The API's own pool (`PRODUCTION_API_HYPERDRIVE_ID`, login `nntune_launch_runtime`,
+`CONNECTION LIMIT 10`) kept the default 60 until 2026-12-08, when it filled the
+login: API connects failed and the deploy's `verify-runtime` login was refused.
+Every production deploy now holds it at 7 before migrating
+(`.github/scripts/production_app_pool.py`).
 
 The protected mirror reader plan uses separate uncached pools and read logins on the same origin. Both readers
 share compute and availability with replay. Production binding needs its own

@@ -1701,6 +1701,8 @@ jobs:
         run: node --test ci/test-production-access-smoke.mjs
       - name: Unit-test applying every pending production migration (offline)
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_pending.py
+      - name: Unit-test holding the API Hyperdrive pool below its login limit (offline)
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_app_pool.py
   # Docs citation lint: backticked `path:N` / `path:N-M` citations must resolve.
       - name: Check citations in changed docs
         env:
