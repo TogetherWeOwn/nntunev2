@@ -33,9 +33,10 @@ const TOP_TRACKS: usize = 10;
 
 const ARTIST_SQL: &str = "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
-// Only the newest 200 groups (with ties) are read: they hold the newest 100
-// typed ones unless over half of them are untyped, and a prolific artist has
-// up to thousands of groups.
+// Only the newest 200 groups (with ties) are joined to `mb_release_group`; a
+// prolific artist has up to thousands. They hold the newest 100 typed ones
+// unless 100 or more of them are untyped or missing there, and then the list is
+// only shorter, never different.
 const ARTIST_ALBUMS_SQL: &str =
     "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      h.year, g.artist_mbid::text AS artist_mbid, a.name AS artist \
