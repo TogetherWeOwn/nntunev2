@@ -13,7 +13,8 @@ pub const SUGGEST_LIMIT: usize = 8;
 
 /// One statement and one round trip: names that start with the query, ranked
 /// as `/v1/search` ranks them (similarity plus `0.3 * ln(1 + releases)`).
-/// `$1` is the lowered query, `$2` its LIKE pattern. A short prefix matches
+/// `$1` is the lowered query, `$2` its LIKE pattern, `$3` the length of the
+/// pattern's literal prefix (the part the index narrows on). A short prefix matches
 /// tens of thousands of rows ("the": 880 ms of tracks), so albums start at 4
 /// characters and tracks at 5; artists are cheap at any length. Tracks come in
 /// eights, more than the slots, so the caller's playable ones can move up.
@@ -23,10 +24,10 @@ const PREFIX_SQL: &str = "\
  FROM mb_search_artist WHERE lower(name) LIKE $2 \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
 UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL \
- FROM mb_search_album WHERE length($1) >= 4 AND lower(name) LIKE $2 \
+ FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
 UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text \
- FROM mb_search_track WHERE length($1) >= 5 AND lower(title) LIKE $2 \
+ FROM mb_search_track WHERE $3 >= 5 AND lower(title) LIKE $2 \
  ORDER BY similarity(title, $1) + 0.3 * ln(1 + pop) DESC, title, mbid LIMIT 8)";
 
 /// Several words that no title starts with ("lover taylor swift"): `<%` finds
@@ -62,6 +63,16 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
 impl SuggestQuery {
     fn like_pattern(&self) -> String {
         format!("{}%", crate::catalogue_search::like_pattern(&self.q))
+    }
+
+    /// Characters before the pattern's first `_` wildcard: punctuation
+    /// after them narrows nothing, so it must not pass the length gates.
+    fn literal_prefix_len(&self) -> i32 {
+        let literal = self
+            .q
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == ' ');
+        literal.count() as i32
     }
 }
 
@@ -141,15 +152,21 @@ pub(crate) async fn suggest_mirror(
     db: &impl PgQuery,
     query: &SuggestQuery,
 ) -> Result<Vec<Suggestion>, StoreError> {
-    let q = &query.q;
-    let length = q.chars().count();
-    // One character (or none, a bare `%`) would read most of every view.
-    if length < 2 {
+    let (q, literal) = (&query.q, query.literal_prefix_len());
+    // One literal character (or none, a bare `%`) would read most of every view.
+    if literal < 2 {
         return Ok(Vec::new());
     }
     let pattern = query.like_pattern();
     let rows = db
-        .query_typed(PREFIX_SQL, &[(q, Type::TEXT), (&pattern, Type::TEXT)])
+        .query_typed(
+            PREFIX_SQL,
+            &[
+                (q, Type::TEXT),
+                (&pattern, Type::TEXT),
+                (&literal, Type::INT4),
+            ],
+        )
         .await
         .map_err(|_| StoreError)?;
     let mut found: Vec<Suggestion> = rows
@@ -158,7 +175,7 @@ pub(crate) async fn suggest_mirror(
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
     if q.contains(' ')
-        && length >= 4
+        && q.chars().count() >= 4
         && count(&found, Kind::Album) + count(&found, Kind::Track) == 0
     {
         let rows = db
@@ -212,6 +229,10 @@ mod tests {
         assert_eq!(q("q=%27%27%27%27t"), Some("t".into()));
         assert_eq!(q("q=....The"), Some("the".into()));
         assert_eq!(pattern("q=%27til"), "til%");
+        let literal = |q: &str| parse_suggest_query(q).unwrap().literal_prefix_len();
+        assert_eq!(literal("q=a...."), 1);
+        assert_eq!(literal("q=the%20b%27s"), 5);
+        assert_eq!(literal("q=Anti-H"), 4);
         for bad in ["q=ab&limit=3", "q=ab&q=cd", "q=a%00b", ""] {
             assert_eq!(q(bad), None, "{bad}");
         }
