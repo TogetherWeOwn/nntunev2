@@ -407,6 +407,9 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .filter(|key| !key.is_empty());
     config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
+    config.service_account_requests = crate::track_requests::service_limit(
+        env_string(env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS").as_deref(),
+    );
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))

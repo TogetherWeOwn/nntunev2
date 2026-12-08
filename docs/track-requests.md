@@ -134,10 +134,13 @@ list's `session_binding` is `null`. Poll a request by its `kind` and `mbid`:
 stage.
 
 Eligibility is the cookie rule, with one addition. A service account (a
-`service_accounts` row) may file whatever the owner gate or paid mode, with
-no monthly cap: its internal plan carries no request quota. Calls stay
-limited to 20 creates a minute, and the fulfilment queue's source budget
-bounds the work. A key on any other account follows the cookie rules, so
+`service_accounts` row) may file whatever the owner gate or paid mode. It
+spends one unit per request like a member, against the API Worker var
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (default 5000, `-1` unlimited; a value
+that is not a whole number from -1 to 1000000 reads as the default) in the
+same quota window, with declined requests refunded. Calls stay limited to
+20 creates a minute, and the fulfilment queue's source budget bounds the
+work. A key on any other account follows the cookie rules, so
 under the owner gate it gets the 404. Search, release and retry stay
 cookie-only. Mint the key on the service account's session with
 `requests:write`; keys minted before this scope existed lack it.

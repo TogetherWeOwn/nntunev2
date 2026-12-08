@@ -105,7 +105,8 @@ fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
 /// (`None` = not eligible). `bearer` is the user of a key the scope gate
 /// already admitted. Every route checks the role first, then requires the
 /// page's session binding of a cookie caller. A service account files as
-/// itself with no monthly cap: its internal plan carries no request quota.
+/// itself under `SERVICE_ACCOUNT_MONTHLY_REQUESTS`: its internal plan has no
+/// plan feature row.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -141,8 +142,12 @@ where
     if let Some(claims) = &claims {
         require_session_binding(claims, expected)?;
     }
-    if admin || service {
+    if admin {
         return Ok((user_id, claims, Some(Allowance::Unlimited)));
+    }
+    if service {
+        let limit = ctx.cfg.service_account_requests;
+        return Ok((user_id, claims, Some(Allowance::Service { limit })));
     }
     let subscription = ctx
         .store
@@ -183,7 +188,11 @@ where
     let used = ctx.store.track_request_usage(user_id, window);
     let used = used.await.map_err(|_| internal())?;
     let limit = match allowance {
-        Allowance::Monthly { limit, .. } if limit != tr::UNLIMITED => Some(limit),
+        Allowance::Monthly { limit, .. } | Allowance::Service { limit }
+            if limit != tr::UNLIMITED =>
+        {
+            Some(limit)
+        }
         _ => None,
     };
     Ok((used, limit, window.1))

@@ -1144,7 +1144,7 @@ protection is a main-only branch policy. By purpose — read
 | App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, artwork, the music-P1 fixture); var `PRODUCTION_ZONE_ID`; secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` while Subsonic is on |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, artwork, the music-P1 fixture); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed); secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` while Subsonic is on |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.

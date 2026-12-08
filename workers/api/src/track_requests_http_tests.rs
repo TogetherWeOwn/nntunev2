@@ -1054,3 +1054,23 @@ fn a_service_key_files_and_reads_requests_as_its_own_account() {
     assert_eq!(key_call(&h, &plain_key, "POST", "/v1/track-requests", Some(ask)).status, 404);
     assert_eq!(key_call(&h, &key, "POST", "/v1/track-requests/search", Some(json!({"query": "fixture"}))).status, 404);
 }
+
+#[test]
+fn a_service_key_is_charged_against_its_monthly_allowance() {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    seed_user(&h, "bot", "bot@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let key = mint_key(&h, &magic_login(&h, "bot@example.test"), "requests:write");
+    let ask = |h: &Harness, mbid: &str| key_call(h, &key, "POST", "/v1/track-requests", Some(json!({"kind": "recording", "mbid": mbid})));
+    h.config.service_account_requests = 1;
+    assert_eq!(ask(&h, SONG_A).status, 201);
+    assert_eq!(ask(&h, SONG_A).status, 200, "asking again spends nothing");
+    let refused = ask(&h, SONG_B);
+    assert_eq!((refused.status, body(&refused)["code"].clone()), (402, json!("plan_limit_exceeded")));
+    let quota = body(&key_call(&h, &key, "GET", "/v1/me/track-requests", None))["quota"].clone();
+    assert_eq!((quota["limit"].clone(), quota["used"].clone()), (json!(1), json!(1)));
+    h.config.service_account_requests = crate::track_requests::UNLIMITED;
+    assert_eq!(ask(&h, SONG_B).status, 201);
+}
