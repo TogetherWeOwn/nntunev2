@@ -24,6 +24,7 @@ STREAM = "nntune-stream"
 MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
 ART_ORIGIN = "https://art.nntune.com"
+DATABASE_REGION = "aws:us-east-1"
 FULFILMENT_CRON = "*/5 * * * *"
 # The tick pulls each lossless file twice (hash, then seal), so a 16-track album spends far more than the default
 # 30 s of CPU. A tick killed at the default limit never releases its 30-minute run lease and stalls the queue.
@@ -184,6 +185,9 @@ def api_config(env, *, verified_hyperdrive_ids):
         "compatibility_flags": ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"],
         "workers_dev": False,
         "preview_urls": False,
+        # Every request makes several sequential Hyperdrive round trips to PlanetScale in AWS us-east-1;
+        # running beside it makes each one cheap instead of crossing the caller-to-origin path.
+        "placement": {"region": DATABASE_REGION},
         "observability": {
             "enabled": True,
             "head_sampling_rate": 1.0,
@@ -232,6 +236,7 @@ def mb_config(env, *, verified_hyperdrive_ids):
         "compatibility_date": "2026-10-01",
         "workers_dev": False,
         "preview_urls": False,
+        "placement": {"region": DATABASE_REGION},
         "observability": {
             "enabled": True,
             "head_sampling_rate": 1.0,
