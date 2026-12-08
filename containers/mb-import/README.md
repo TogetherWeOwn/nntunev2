@@ -595,6 +595,18 @@ the heap. `/v1/search` uses the covering indexes too. Apply it the same way;
 fails the apply if a refresh holds one, so rerun it then. Rollback is a forward
 migration recreating the three 0077 indexes.
 
+## Artist page index (0080)
+
+0080 adds one covering index on `mb_release (artist_mbid)`, so the artist
+page's two release reads (album list and candidate tracks) are index-only
+scans instead of reading an artist's releases from scattered heap blocks. It
+also has autovacuum visit `mb_release` after 1% change, which keeps those scans
+off the heap. Apply it through the protected mirror modes like `0065`; the plain
+`CREATE INDEX` takes a lock that blocks replay writes, not reads, and the
+replay timer is already stopped for the apply. About 460 MB. The narrow
+`mb_release_artist_idx` stays, which avoids regressions elsewhere; dropping it saves 90 MB later. If the artist page plan still reads the table after the apply, `VACUUM` `mb_release` outside the runner.
+Rollback is a forward migration dropping the index.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
