@@ -79,7 +79,7 @@ async function openLibrary(page: Page, reply: Reply = { items: ITEMS }) {
 	await page.route('**/api/library', (route) => route.fulfill({
 		status: reply.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply.items)
 	}));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expectView(page, ORIGINAL);
 	await expect(ordering(page).locator('option:checked')).toHaveText('Original order');
 	return { requests, writes };

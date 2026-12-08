@@ -7,7 +7,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
  *
  * From repo root (existing package scripts and mocked-browser harness):
  *   pnpm --dir apps/web check
- *   pnpm --dir apps/web test src/routes/library/bulk-queue.acceptance.test.ts
+ *   pnpm --dir apps/web test src/routes/library/tracks/bulk-queue.acceptance.test.ts
  *   pnpm --dir apps/web test:e2e tests/library-bulk-queue.spec.ts --workers=1
  * Omit an extra `--` with this pnpm version: otherwise the runners ignore the
  * focus/options and run the whole suite. Linux browsers may need the host's
@@ -80,7 +80,7 @@ async function mockLibrary(page: Page, reply: Reply = { items: ITEMS }) {
 }
 
 async function openLibrary(page: Page, count = ITEMS.length) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	if (count > 0) await expect(page.getByTestId('library-item')).toHaveCount(count);
 	else await expect(page.getByRole('status').filter({ hasText: /your library is empty/i })).toBeVisible();
 }
@@ -223,7 +223,7 @@ test('BULK-06 initial pending/refused response never enables bulk; Retry only lo
 		await pending;
 		await route.fulfill({ status: 401, contentType: 'application/json', body: '{}' });
 	});
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByRole('status').filter({ hasText: /loading/i })).toBeVisible();
 	await expectUnavailable(page);
 	release();

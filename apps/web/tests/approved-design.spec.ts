@@ -10,14 +10,16 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 	test.describe(title, () => {
 		test.use(context);
 		test('renders all four approved listening surfaces', async ({ page }) => {
+			// Home greets by hour, and the approved snapshots were taken in the evening.
+			await page.clock.setFixedTime(new Date('2026-01-01T20:00:00Z'));
 			await installApprovedDesignFixture(page);
-			await page.goto('/library');
+			await page.goto('/library/tracks');
 			await expect(page.getByTestId('library-list')).toBeVisible();
 			await page.getByRole('button', { name: 'Albums', exact: true }).click();
 			await expect(page.getByText('Catalogue fixture album')).toBeVisible();
 			const navigation = page.getByRole('navigation', { name: 'Primary', exact: true });
 			await Promise.all([page.waitForURL('/home'), navigation.getByRole('link', { name: 'Home', exact: true }).click()]);
-			await navigation.getByRole('link', { name: 'Your Library', exact: true }).click();
+			await page.goto('/library/tracks?view=albums');
 			await prepareApprovedDesignPlayback(page);
 			const snapshot = approvedDesignScreenshot(page, suffix);
 			await snapshot('library');
@@ -39,9 +41,9 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			await expect(favorite).toHaveAttribute('aria-pressed', 'false');
 			await expect(page.getByTestId('player-favorite-status')).toHaveText('Unstarred Northern Drift.');
 			await page.getByRole('button', { name: 'Back', exact: true }).click();
-			await page.getByRole('link', { name: 'View album', exact: true }).click();
+			await page.getByRole('link', { name: /Catalogue fixture album/ }).click();
 			await expect(page.getByRole('heading', { name: 'All albums' })).toBeVisible();
-			await expect(page.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Northern Drift');
+			await expect(page.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Catalogue fixture album');
 			await page.getByRole('searchbox', { name: 'Filter library' }).fill('Glass Harbor');
 			await page.getByRole('button', { name: 'Select', exact: true }).click();
 			await page.getByRole('checkbox', { name: 'Select Glass Harbor', exact: true }).check();

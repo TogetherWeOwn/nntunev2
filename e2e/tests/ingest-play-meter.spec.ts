@@ -187,7 +187,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
     await expect(status, 'NZB ingest did not complete').toContainText(/complete|ready|done/i, {
       timeout: 240_000,
     });
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await expect(
       page.getByTestId(TESTIDS.libraryItem).first(),
       'ingested track missing from library',
@@ -224,7 +224,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
     expect(trackId, 'library is empty — ingest spec must run first').toBeTruthy();
 
     await applyAccountToPage(page, account, baseURL);
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     const libraryItems = page.getByTestId(TESTIDS.libraryItem);
     await expect(
       libraryItems.first(),
@@ -380,7 +380,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
     // gate that misses client-rendered players, with no fixed sleep as the
     // assertion mechanism.
     await applyAccountToPage(page, account, baseURL);
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForHydration(page, 'meter');
     const player = page.getByTestId(TESTIDS.audioPlayer);
     const playerVisible = await player
@@ -433,7 +433,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
     page.on('pageerror', (error) => pageErrorNames.push(error.name || 'Error'));
 
     await applyAccountToPage(page, account, baseURL);
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForHydration(page, 'ingest');
     const item = page.getByTestId(TESTIDS.libraryItem).first();
     await expect(item, 'synthetic staged track missing from library — ingest spec must run first').toBeVisible({
@@ -593,7 +593,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
     await applyAccountToPage(page, account, baseURL);
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForHydration(page, 'ingest');
     const firstTrack = page.getByTestId(TESTIDS.libraryItem).first();
     await expect(
@@ -824,7 +824,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
     };
 
     await applyAccountToPage(page, account, baseURL);
-    await page.goto(`${baseURL}/library`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${baseURL}/library/tracks`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForHydration(page, 'ingest');
     const item = page.getByTestId(TESTIDS.libraryItem).first();
     await expect(

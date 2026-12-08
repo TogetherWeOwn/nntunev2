@@ -150,9 +150,26 @@ cron fulfils it. It answers only to `Authorization: Bearer <REQUEST_SEED_KEY>`
 (a Worker secret of at least 32 characters, from the production Environment
 secret `PRODUCTION_REQUEST_SEED_KEY` when fulfilment is armed). With no key set
 or a missing or wrong bearer it is the unknown-path 404. A repeat joins the
-open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. Revoke or rotate it by
+open request, and calls are limited to 30 a minute. `GET` on the same path, with the same key, lists the owner's newest requests with their stage and fulfilment, for the feeder. `POST /v1/internal/track-requests/retry` with `{id, expected_version}` (the `retry_version` that list shows) requeues a failed or parked request as the owner's retry button does. Revoke or rotate it by
 setting the Environment secret to a new value and re-arming. Deleting it does not
 clear the Worker secret, because Wrangler keeps secrets across deploys.
+
+### Service-account keys
+
+A service account has no browser session, so its key cannot come from
+`POST /v1/credentials`. The same seed key (and the same 404 for anything
+else) also serves `GET /v1/internal/service-credentials` (each service
+account with its keys' ids, prefixes, scopes and revocation, never a
+secret), `POST /v1/internal/service-credentials` (`{"user_id", "label"}`
+issues a 365-day key with exactly `library:read`, `stream:read` and
+`requests:write`; the secret is in that 201 body only) and
+`POST /v1/internal/service-credentials/revoke` (`{"user_id", "id"}`). Issue and
+revoke are audited under the owner. `POST /v1/internal/subsonic-credentials` (`{"label"}`) and
+`.../subsonic-credentials/revoke` (`{"id"}`) do the same for an apiKey of the configured owner, who passes the
+private-listening gate by role, so the operator can check `/rest` without a browser. The owner never plays through
+Subsonic, so add `"user_id"` of a service account to issue or revoke a key that can `stream`. `scripts/service_key.py` drives them: it
+writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
+and never prints it. Issue the new key, prove it, then revoke the old one.
 
 ## Fulfilment
 

@@ -9,16 +9,16 @@ const views = { desktop: { width: 1440, height: 900 }, phone: { width: 390, heig
 
 async function playFive(page: Page): Promise<void> {
 	await installApprovedDesignFixture(page);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toBeVisible();
 	await page.getByRole('button', { name: 'Albums', exact: true }).click();
 	await expect(page.getByText('Catalogue fixture album')).toBeVisible();
 	const navigation = page.getByRole('navigation', { name: 'Primary', exact: true });
 	await Promise.all([page.waitForURL('/home'), navigation.getByRole('link', { name: 'Home', exact: true }).click()]);
-	await navigation.getByRole('link', { name: 'Your Library', exact: true }).click();
+	await page.goto('/library/tracks?view=albums');
 	await prepareApprovedDesignPlayback(page);
 	await navigation.getByRole('link', { name: 'Home', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 }
 
 async function shoot(page: Page, name: string): Promise<void> {

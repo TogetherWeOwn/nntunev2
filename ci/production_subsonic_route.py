@@ -1,4 +1,5 @@
-"""Publish the `nntune.com/rest/*` route to the production API Worker.
+"""Publish a route to the production API Worker: `nntune.com/rest/*` by default, or the pattern
+given as the one argument (the public artwork path on the Stream host).
 
 `wrangler deploy` of the API renders no routes and a `routes` key would replace every route the
 API holds (`/v1/*`, `/healthz`, the artwork patterns), so this adds the one Subsonic route alone.
@@ -28,16 +29,17 @@ def call(method, path, body=None):
         sys.exit(f"Cloudflare refused {method} {path.rsplit('/', 1)[-1]}: HTTP {error.code}")
 
 
-def ensure_route(zone, send=call):
+def ensure_route(zone, send=call, pattern=PATTERN):
     path = f"/zones/{zone}/workers/routes"
-    held = [row for row in send("GET", path) if row["pattern"] == PATTERN]
+    held = [row for row in send("GET", path) if row["pattern"] == pattern]
     if any(row["script"] != SCRIPT for row in held):
-        sys.exit(f"{PATTERN} already belongs to another Worker")
+        sys.exit(f"{pattern} already belongs to another Worker")
     if held:
         return "present"
-    send("POST", path, {"pattern": PATTERN, "script": SCRIPT})
+    send("POST", path, {"pattern": pattern, "script": SCRIPT})
     return "created"
 
 
 if __name__ == "__main__":
-    print(f"{PATTERN} -> {SCRIPT}: {ensure_route(os.environ['PRODUCTION_ZONE_ID'])}")
+    route = sys.argv[1] if len(sys.argv) > 1 else PATTERN
+    print(f"{route} -> {SCRIPT}: {ensure_route(os.environ['PRODUCTION_ZONE_ID'], pattern=route)}")

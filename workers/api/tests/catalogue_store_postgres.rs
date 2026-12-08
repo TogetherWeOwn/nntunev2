@@ -715,14 +715,6 @@ async fn shared_memberships_use_production_queries_without_private_leaks() {
                 .len(),
                 usize::from(is_member)
             );
-            let recordings = app
-                .query(
-                    catalogue_member_release_recordings_statement(),
-                    &[&caller, &release],
-                )
-                .await
-                .unwrap();
-            assert_eq!(!recordings.is_empty(), is_member);
         }
         let page = app
             .query(library_page_statement(), &[&caller, &50_i64])

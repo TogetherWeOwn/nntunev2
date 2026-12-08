@@ -157,6 +157,15 @@ pub struct ReleaseDbRow {
     pub artist_name: Option<String>,
 }
 
+/// A [`ReleaseDbRow`] plus its release group, as the native `/v1/releases`
+/// reads return it. The group rides beside the row instead of inside it
+/// because Subsonic's memory budget charges `size_of::<ReleaseDbRow>()` per row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseWithGroup {
+    pub row: ReleaseDbRow,
+    pub release_group_mbid: Option<String>,
+}
+
 /// One `mb_track` occurrence (joined through to the artist) as the store
 /// returns it. Feeds [`track_response`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,6 +287,7 @@ pub struct ReleaseResponse {
     pub year: Option<i16>,
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
+    pub release_group_mbid: Option<String>,
     pub art_url: Option<String>,
     /// `#rrggbb` of the release front cover, stored by the artwork cache.
     /// Filled after mapping; `None` when absent, unsuitable or not yet
@@ -351,7 +361,8 @@ pub fn artist_response(row: &ArtistDbRow) -> ArtistResponse {
 }
 
 /// Map one release row to its response.
-pub fn release_response(row: &ReleaseDbRow) -> ReleaseResponse {
+pub fn release_response(release: &ReleaseWithGroup) -> ReleaseResponse {
+    let row = &release.row;
     ReleaseResponse {
         mbid: row.mbid.clone(),
         title: row.title.clone(),
@@ -359,6 +370,7 @@ pub fn release_response(row: &ReleaseDbRow) -> ReleaseResponse {
         year: row.year,
         artist_mbid: row.artist_mbid.clone(),
         artist: row.artist_name.clone(),
+        release_group_mbid: release.release_group_mbid.clone(),
         art_url: release_art_path(&row.mbid),
         cover_dominant_color: None,
     }
@@ -416,11 +428,12 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
 /// statement selects recording columns only. `available` holds the
 /// recordings the caller can play.
 pub fn assemble_release_detail(
-    release: &ReleaseDbRow,
+    release: &ReleaseWithGroup,
     tracks: &[ReleaseTrackDbRow],
     available: &std::collections::HashSet<String>,
 ) -> ReleaseDetail {
     let detail = release_response(release);
+    let release = &release.row;
     ReleaseDetail {
         tracks: tracks
             .iter()
@@ -646,28 +659,6 @@ pub fn member_release_mbids(rows: &[MembershipReleaseRow]) -> Vec<String> {
     mbids
 }
 
-/// One app-side ledger row's recording for the per-release membership gate:
-/// a distinct recording MBID the caller owns on one release. Same no-cast
-/// discipline as [`MembershipReleaseRow`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MembershipReleaseRecordingRow {
-    pub recording_mbid: String,
-}
-
-/// Distinct well-formed recording MBIDs the caller owns on one release,
-/// sorted for a stable probe. Feeds the release detail's member-only track
-/// read (ADR 0006: a detail read that returns catalog ids resolves each one
-/// through the caller's memberships).
-pub fn member_recording_mbids(rows: &[MembershipReleaseRecordingRow]) -> Vec<String> {
-    let mut mbids: Vec<String> = rows
-        .iter()
-        .filter_map(|row| enrichment_key(&row.recording_mbid))
-        .collect();
-    mbids.sort();
-    mbids.dedup();
-    mbids
-}
-
 /// Distinct well-formed (release, recording) pairs the caller owns, sorted
 /// and deduplicated for a stable probe. The mirror's exact-pair join probes
 /// these directly (see [`tracks_list_statement`] and
@@ -755,24 +746,6 @@ pub fn catalogue_member_track_pairs_statement() -> &'static str {
      ORDER BY release_mbid ASC, recording_mbid ASC"
 }
 
-/// App-side distinct member recordings on one release for the release
-/// detail's track read: every own-or-shared recording on that release.
-/// Parameters: owner user id ($1), requested release MBID lowercased through
-/// [`enrichment_key`] ($2), same case-insensitive gate as
-/// [`catalogue_release_membership_statement`]. Uncapped like the other
-/// membership enumerations — a release's distinct recordings are bounded by
-/// the release itself — while the mirror read stays capped at
-/// [`CATALOGUE_RELEASE_TRACKS_MAX`].
-pub fn catalogue_member_release_recordings_statement() -> &'static str {
-    "SELECT DISTINCT u.recording_mbid AS recording_mbid \
-     FROM library l \
-     JOIN LATERAL (SELECT value AS recording_mbid \
-     FROM unnest(l.recording_mbids) AS u2(value)) AS u ON true \
-     WHERE (l.user_id = $1 OR l.user_id IS NULL) AND lower(l.release_mbid) = $2 \
-     AND coalesce(cardinality(l.recording_mbids), 0) > 0 \
-     ORDER BY recording_mbid ASC"
-}
-
 /// App-side release membership probe. Parameters: owner user id ($1),
 /// requested release MBID lowercased through [`enrichment_key`] ($2).
 /// `lower()` keeps the check case-insensitive like the mirror's `::uuid`
@@ -824,9 +797,21 @@ pub fn artists_list_statement() -> &'static str {
 /// ordered by MBID. Parameters: the caller's well-formed member release
 /// MBIDs ($1, same cast and pre-filter as above), row bound ($2,
 /// [`CATALOGUE_MAX_PAGE_SIZE`]).
+///
+/// Subsonic reads this one: its per-row byte charge stays exact, so the
+/// release group column lives only in [`releases_list_with_group_statement`].
 pub fn releases_list_statement() -> &'static str {
     "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
      r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
+}
+
+/// [`releases_list_statement`] plus each release's group, for `/v1/releases`.
+pub fn releases_list_with_group_statement() -> &'static str {
+    "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
+     r.artist_mbid::text AS artist_mbid, a.name AS artist_name, \
+     r.release_group_mbid::text AS release_group_mbid \
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
 }
@@ -865,7 +850,8 @@ pub fn tracks_list_statement() -> &'static str {
 /// the detail read's existence probe.
 pub fn release_read_statement() -> &'static str {
     "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     r.artist_mbid::text AS artist_mbid, a.name AS artist_name, \
+     r.release_group_mbid::text AS release_group_mbid \
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = $1::text::uuid"
 }
@@ -1255,13 +1241,16 @@ mod tests {
 
     #[test]
     fn release_detail_fills_track_context_from_release() {
-        let release = ReleaseDbRow {
-            mbid: GOOD_RELEASE.to_string(),
-            title: "Power, Corruption & Lies".to_string(),
-            release_type: Some("Album".to_string()),
-            year: Some(1983),
-            artist_mbid: Some("artist-mbid-here-0000-000000000000".to_string()),
-            artist_name: Some("New Order".to_string()),
+        let release = ReleaseWithGroup {
+            row: ReleaseDbRow {
+                mbid: GOOD_RELEASE.to_string(),
+                title: "Power, Corruption & Lies".to_string(),
+                release_type: Some("Album".to_string()),
+                year: Some(1983),
+                artist_mbid: Some("artist-mbid-here-0000-000000000000".to_string()),
+                artist_name: Some("New Order".to_string()),
+            },
+            release_group_mbid: Some(GOOD_MBID.to_string()),
         };
         let tracks = vec![ReleaseTrackDbRow {
             recording_mbid: GOOD_MBID.to_string(),
@@ -1273,6 +1262,10 @@ mod tests {
         let available = std::collections::HashSet::from([GOOD_MBID.to_string()]);
         let detail = assemble_release_detail(&release, &tracks, &available);
         assert_eq!(detail.release.mbid, GOOD_RELEASE);
+        assert_eq!(
+            detail.release.release_group_mbid.as_deref(),
+            Some(GOOD_MBID)
+        );
         assert_eq!(
             detail.release.art_url.as_deref(),
             Some(format!("/v1/releases/{GOOD_RELEASE}/art").as_str())
@@ -1325,6 +1318,7 @@ mod tests {
             library_releases_statement(),
             artists_list_statement(),
             releases_list_statement(),
+            releases_list_with_group_statement(),
             tracks_list_statement(),
             release_read_statement(),
             release_tracks_statement(),
@@ -1377,7 +1371,6 @@ mod tests {
         for statement in [
             catalogue_member_releases_statement(),
             catalogue_member_track_pairs_statement(),
-            catalogue_member_release_recordings_statement(),
             catalogue_release_membership_statement(),
         ] {
             assert!(
@@ -1448,19 +1441,11 @@ mod tests {
             !pairs.contains("LIMIT"),
             "member pairs must not cap the enumeration: {pairs}"
         );
-        let recordings = catalogue_member_release_recordings_statement();
-        assert!(recordings.contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
-        assert!(recordings.contains("lower(l.release_mbid) = $2"));
-        assert!(recordings.contains("unnest(l.recording_mbids)"));
-        assert!(
-            !recordings.contains("LIMIT"),
-            "member release recordings must not cap the enumeration: {recordings}"
-        );
         let membership = catalogue_release_membership_statement();
         assert!(membership.contains("(user_id = $1 OR user_id IS NULL) AND"));
         assert!(membership.contains("lower(release_mbid) = $2"));
         assert!(membership.ends_with("LIMIT 1"));
-        for statement in [releases, pairs, recordings] {
+        for statement in [releases, pairs] {
             assert!(
                 !statement.contains("mb_"),
                 "app-side membership must not name mirror tables: {statement}"
@@ -1517,23 +1502,6 @@ mod tests {
             member_pair_columns(&[]),
             (Vec::<String>::new(), Vec::<String>::new()),
             "no pairs bind two empty arrays (zero mirror rows)"
-        );
-        // Release-detail recordings normalize the same way: uppercase
-        // meets lowercase, poison never leaves.
-        let release_rows = vec![
-            MembershipReleaseRecordingRow {
-                recording_mbid: GOOD_MBID.to_string(),
-            },
-            MembershipReleaseRecordingRow {
-                recording_mbid: GOOD_MBID_UPPER.to_string(),
-            },
-            MembershipReleaseRecordingRow {
-                recording_mbid: "not-a-uuid".to_string(),
-            },
-        ];
-        assert_eq!(
-            member_recording_mbids(&release_rows),
-            vec![GOOD_MBID.to_string()]
         );
         let member = TrackDbRow {
             release_mbid: GOOD_RELEASE.to_ascii_uppercase(),

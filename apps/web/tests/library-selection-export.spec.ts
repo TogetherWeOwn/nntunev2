@@ -269,7 +269,7 @@ async function open(
 			body: JSON.stringify(items)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 	await expect(selectionCount(page)).toContainText('0 selected');
 }

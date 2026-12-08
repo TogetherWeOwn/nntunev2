@@ -7,7 +7,6 @@ declare global {
 		// interface PageData {}
 		interface PageState {
 			libraryShareOwner?: string;
-			libraryAlbums?: true;
 			nowPlayingFromMini?: true;
 		}
 	}

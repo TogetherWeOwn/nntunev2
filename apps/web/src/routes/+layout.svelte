@@ -325,12 +325,6 @@
 		return !event.defaultPrevented && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 	}
 
-	function openLibraryAlbums(event: MouseEvent): void {
-		if (!ordinaryLinkClick(event)) return;
-		event.preventDefault();
-		void goto('/library', { state: { libraryAlbums: true } });
-	}
-
 	function openNowPlaying(event: MouseEvent): void {
 		if (!ordinaryLinkClick(event)) return;
 		event.preventDefault();
@@ -612,7 +606,7 @@
 	<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
 		<Icon name="search" size={18} /><span>Search</span>
 	</a>
-	<a href="/library" onclick={openLibraryAlbums} aria-current={primaryDestination === 'library' ? 'page' : undefined}>
+	<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
 		<Icon name="library" size={18} /><span>Your Library</span>
 	</a>
 {/snippet}

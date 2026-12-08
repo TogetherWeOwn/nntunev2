@@ -33,11 +33,11 @@ for (const [name, context] of Object.entries(viewports)) {
 				artist_name: 'North Quay', status: 'open', created_at: 1_790_000_000, resolved_at: null, supporters: 2 }],
 			session_binding: visualBinding
 		} }));
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await page.getByTestId('library-list').waitFor();
 		const primary = page.getByRole('navigation', { name: 'Primary', exact: true });
 		await primary.getByRole('link', { name: 'Home', exact: true }).click();
-		await primary.getByRole('link', { name: 'Your Library', exact: true }).click();
+		await page.goto('/library/tracks?view=albums');
 		await prepareApprovedDesignPlayback(page);
 		const shoot = async (screen: string) => {
 			await page.evaluate(() => document.fonts.ready);

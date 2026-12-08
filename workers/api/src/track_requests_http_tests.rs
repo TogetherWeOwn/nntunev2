@@ -836,6 +836,131 @@ fn seed_route_takes_only_the_key_and_queues_idempotently_as_the_owner() {
     assert_eq!(seed_call(&h, Some(SEED_KEY), json!(["release"])).status, 422);
 }
 
+fn service_call(h: &Harness, key: Option<&str>, method: &str, path: &str, payload: serde_json::Value) -> Response {
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        cookie: None,
+        origin: None,
+        authorization: key.map(|k| format!("Bearer {k}")),
+        stripe_signature: None,
+        body: if method == "GET" { Vec::new() } else { payload.to_string().into_bytes() },
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, None))
+}
+
+#[test]
+fn seed_key_issues_and_revokes_a_service_account_credential() {
+    const LIST: &str = "/v1/internal/service-credentials";
+    const REVOKE: &str = "/v1/internal/service-credentials/revoke";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    seed_user(&h, "bot1", "bot@example.com");
+    seed_user(&h, "member1", "member@example.com");
+    h.store.service_accounts.borrow_mut().insert("bot1".into());
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let mint = json!({"user_id": "bot1", "label": "music bot"});
+
+    for key in [None, Some("wrong")] {
+        for (method, path) in [("GET", LIST), ("POST", LIST), ("POST", REVOKE)] {
+            assert_eq!(service_call(&h, key, method, path, mint.clone()).status, 404, "{method} {path}");
+        }
+    }
+    assert!(h.store.native_credentials.borrow().is_empty());
+    // Only a service account takes a key.
+    let plain = service_call(&h, Some(SEED_KEY), "POST", LIST, json!({"user_id": "member1"}));
+    assert_eq!(plain.status, 404);
+    let extra = service_call(&h, Some(SEED_KEY), "POST", LIST, json!({"user_id": "bot1", "scopes": ["ingest:submit"]}));
+    assert_eq!(extra.status, 422);
+
+    let made = service_call(&h, Some(SEED_KEY), "POST", LIST, mint);
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made = body(&made);
+    assert_eq!(made["scopes"], json!(["library:read", "stream:read", "requests:write"]));
+    assert!(made["secret"].as_str().unwrap().starts_with("ntk_"));
+    let id = made["id"].as_str().unwrap().to_string();
+    assert_eq!(audits_with(&h, &format!("service_credential_created:{id}")), 1);
+
+    let listed = body(&service_call(&h, Some(SEED_KEY), "GET", LIST, json!(null)));
+    assert_eq!(listed["accounts"][0]["user_id"], "bot1");
+    assert_eq!(listed["accounts"][0]["credentials"][0]["id"], id.as_str());
+    assert!(!listed.to_string().contains("secret"));
+
+    let gone = service_call(&h, Some(SEED_KEY), "POST", REVOKE, json!({"user_id": "bot1", "id": id}));
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let listed = body(&service_call(&h, Some(SEED_KEY), "GET", LIST, json!(null)));
+    assert!(listed["accounts"][0]["credentials"][0]["revoked_at"].is_u64());
+    assert_eq!(audits_with(&h, &format!("service_credential_revoked:{id}")), 1);
+    let foreign = service_call(&h, Some(SEED_KEY), "POST", REVOKE, json!({"user_id": "member1", "id": id}));
+    assert_eq!(foreign.status, 404);
+}
+
+#[test]
+fn seed_key_issues_and_revokes_an_owner_subsonic_key() {
+    const ISSUE: &str = "/v1/internal/subsonic-credentials";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    h.config.subsonic_index = Some(
+        crate::subsonic_config::SubsonicIndexConfig::parse(
+            &json!({"current_version": 1, "keys": {"1": crate::b64::encode(&[7; 32])}}).to_string(),
+        )
+        .unwrap(),
+    );
+    let label = json!({"label": "smoke"});
+    assert_eq!(service_call(&h, Some("wrong"), "POST", ISSUE, label.clone()).status, 404);
+    assert!(h.store.subsonic_credentials.borrow().is_empty());
+
+    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, label);
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made = body(&made);
+    assert!(made["api_key"].as_str().is_some_and(|key| !key.is_empty()));
+    let id = made["id"].as_str().unwrap().to_string();
+    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "admin1");
+
+    let gone = service_call(&h, Some(SEED_KEY), "POST", "/v1/internal/subsonic-credentials/revoke", json!({"id": id}));
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert!(h.store.subsonic_credentials.borrow()[&id].1.revoked_at.is_some());
+
+    let named = |user_id: &str| json!({"label": "smoke", "user_id": user_id});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1")).status, 404);
+    seed_user(&h, "bot1", "bot@example.com");
+    h.store.service_accounts.borrow_mut().insert("bot1".into());
+    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1"));
+    assert_eq!(made.status, 201, "{}", made.body);
+    let id = body(&made)["id"].as_str().unwrap().to_string();
+    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "bot1");
+    let revoke = "/v1/internal/subsonic-credentials/revoke";
+    let wrong = json!({"id": id, "user_id": "admin1"});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, wrong).status, 404);
+    let gone = json!({"id": id, "user_id": "bot1"});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, gone).status, 200);
+}
+
+#[test]
+fn seed_key_retries_an_owner_request_at_its_listed_version() {
+    const RETRY: &str = "/v1/internal/track-requests/retry";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let id = "TBai9OqowJvdwANTzLjAIg";
+    let ask = |key, version| {
+        let body = json!({"id": id, "expected_version": version});
+        service_call(&h, key, "POST", RETRY, body)
+    };
+    assert_eq!(ask(None, 7).status, 404);
+    assert_eq!(ask(Some("wrong"), 7).status, 404);
+    assert!(h.store.fulfilment_retries.borrow().is_empty());
+    assert_eq!(ask(Some(SEED_KEY), 8).status, 409);
+    assert_eq!(ask(Some(SEED_KEY), 7).status, 200);
+    let retries = h.store.fulfilment_retries.borrow();
+    assert_eq!(*retries, [("admin1".to_string(), id.to_string(), 7)]);
+}
+
 #[test]
 fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
     let mut h = enabled();

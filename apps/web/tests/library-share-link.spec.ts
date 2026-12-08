@@ -60,7 +60,7 @@ import { expect, test, type Page } from '@playwright/test';
  * - `apps/web/tests/library-share-link.spec.ts` (this file)
  * - `apps/web/src/lib/library/shareLink.acceptance.test.ts`
  * BUILDER-OWNED implementation surface:
- * - `apps/web/src/routes/library/+page.svelte` (only)
+ * - `apps/web/src/routes/library/tracks/+page.svelte` (only)
  * - Existing share/seek suites stay unchanged.
  *
  * Run from the repository root (Node 24 / pnpm 10); builds + serves
@@ -119,7 +119,7 @@ async function openLibrary(
 	page: Page,
 	options: { url?: string; items?: LibraryItem[]; clipboard?: ClipboardMode; duration?: number } = {}
 ) {
-	const { url = '/library', items = ITEMS, clipboard = 'fulfilled', duration = null } = options;
+	const { url = '/library/tracks', items = ITEMS, clipboard = 'fulfilled', duration = null } = options;
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(items) })
 	);
@@ -361,7 +361,7 @@ test('[LIBSHARE-04] copied URL carries only track/t: no search, hash, grant, or 
 }) => {
 	// Synthetic token-like fixture values only; none may enter the result.
 	await openLibrary(page, {
-		url: '/library?track=share-pine&t=10&token=SYNTHETIC_TOKEN_123&session=SYNTHETIC_SESSION_abc&grant=signed-grant-xyz&provider=acme#/frag?bearer=SYNTHETIC_BEARER'
+		url: '/library/tracks?track=share-pine&t=10&token=SYNTHETIC_TOKEN_123&session=SYNTHETIC_SESSION_abc&grant=signed-grant-xyz&provider=acme#/frag?bearer=SYNTHETIC_BEARER'
 	});
 	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 	const copy = await expectRowCopyButton(page, 'LIBSHARE-04', 'share-pine', 'Pine Morning');
@@ -429,7 +429,7 @@ test('[LIBSHARE-12] fallback renders the URL as safe text: no HTML injection fro
 	page
 }) => {
 	await openLibrary(page, {
-		url: '/library?track=share-coral&t=5&x=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E#%3Cscript%3Ealert(2)%3C%2Fscript%3E',
+		url: '/library/tracks?track=share-coral&t=5&x=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E#%3Cscript%3Ealert(2)%3C%2Fscript%3E',
 		clipboard: 'missing'
 	});
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
@@ -529,7 +529,7 @@ test('[LIBSHARE-15] copy never plays, pauses, seeks, changes queue/order/selecti
 test('[LIBSHARE-16] opening a valid link selects the track and seeks without autoplay', async ({
 	page
 }) => {
-	await openLibrary(page, { url: '/library?track=share-pine&t=77' });
+	await openLibrary(page, { url: '/library/tracks?track=share-pine&t=77' });
 
 	await expect(page.getByTestId('queue-item')).toHaveCount(1);
 	expect(await currentQueueId(page)).toBe('share-pine');

@@ -32,7 +32,7 @@ async function openLink(page: Page, { waitForMetadata = false } = {}) {
 			return Promise.resolve();
 		};
 	}, waitForMetadata);
-	await page.goto('/library?track=coral&t=90');
+	await page.goto('/library/tracks?track=coral&t=90');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expect(page.getByTestId('audio-player')).toHaveCount(1);
 	await expect(page.locator('[data-testid="queue-item"][aria-current="true"]')).toHaveAttribute(

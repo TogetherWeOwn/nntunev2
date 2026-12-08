@@ -1,6 +1,8 @@
 use nntune_api::billing::{resolve_effective_plan, SubscriptionView};
 use nntune_api::billing_reconcile::RENEWAL_GRACE_SECS;
-use nntune_api::catalogue::{assemble_release_detail, ReleaseDbRow, ReleaseTrackDbRow};
+use nntune_api::catalogue::{
+    assemble_release_detail, ReleaseDbRow, ReleaseTrackDbRow, ReleaseWithGroup,
+};
 use nntune_api::library::{prepare_genre_insert, prepare_playlist_insert, LibraryError};
 use nntune_api::native_rest::{
     authorize, issue_credential, scope_for_operation, CredentialError, NativeRestRecord, Pepper,
@@ -26,13 +28,16 @@ fn renewal_grace_never_outlasts_the_paid_end_plus_seven_days() {
 
 #[test]
 fn release_detail_omits_art_for_malformed_release_identity() {
-    let release = ReleaseDbRow {
-        mbid: "../me".into(),
-        title: "Synthetic release".into(),
-        release_type: None,
-        year: None,
-        artist_mbid: None,
-        artist_name: None,
+    let release = ReleaseWithGroup {
+        row: ReleaseDbRow {
+            mbid: "../me".into(),
+            title: "Synthetic release".into(),
+            release_type: None,
+            year: None,
+            artist_mbid: None,
+            artist_name: None,
+        },
+        release_group_mbid: None,
     };
     let tracks = [ReleaseTrackDbRow {
         recording_mbid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),

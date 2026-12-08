@@ -40,7 +40,7 @@ async function routeLibrary(page: Page, payload: { current: unknown }): Promise<
 
 async function seedLibrary(page: Page, payload: { current: unknown } = { current: ITEMS }) {
 	await routeLibrary(page, payload);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(
 		(payload.current as unknown[]).length
 	);
@@ -111,7 +111,7 @@ for (const refusal of [401, 403, 404]) {
 			contentType: 'application/json',
 			body: JSON.stringify(status === 200 ? ITEMS : { error: 'refused' })
 		}));
-		await page.goto('/library');
+		await page.goto('/library/tracks');
 		await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 
 		// Plain toggle-off empties membership without clearing the last anchor.

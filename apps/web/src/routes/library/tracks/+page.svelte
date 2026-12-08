@@ -910,7 +910,7 @@
 			shareEntryUrl = new URL(window.location.href);
 			const params = page.url.searchParams;
 			albumQuery = params.get('album') ?? '';
-			collectionFilter = (params.has('album') || params.get('view') === 'albums' || (page.state.libraryAlbums && !params.has('track')))
+			collectionFilter = (params.has('album') || params.get('view') === 'albums')
 				? 'saved-albums' : 'tracks';
 			// The router restores the entry's snapshot after this callback.
 			void tick().then(() => applyShareLink());

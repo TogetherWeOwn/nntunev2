@@ -10,7 +10,7 @@ test('pointer and keyboard seek the real layout decoder and follow its readback'
 	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
 	const rangeResponse = page.waitForResponse((r) => r.url().endsWith(items[0].streamUrl) && r.status() === 206);
-	await page.goto(`/library?track=${items[0].id}&t=2`);
+	await page.goto(`/library/tracks?track=${items[0].id}&t=2`);
 	const region = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = page.getByTestId('audio-player');
 	const slider = region.getByRole('slider', { name: 'Seek', exact: true });

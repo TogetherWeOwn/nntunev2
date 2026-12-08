@@ -75,7 +75,7 @@ async function openLibrary(page: Page, deferAutomatic = false) {
 			this.dispatchEvent(new Event('pause'));
 		};
 	}, deferAutomatic);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 }
 

@@ -3092,6 +3092,17 @@ fn catalogue_release_from_row(
     })
 }
 
+/// Map a native release read (`releases_list_with_group_statement`,
+/// `release_read_statement`) to its row plus release group.
+fn catalogue_release_with_group_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::catalogue::ReleaseWithGroup, StoreError> {
+    Ok(crate::catalogue::ReleaseWithGroup {
+        row: catalogue_release_from_row(row)?,
+        release_group_mbid: row.try_get("release_group_mbid").map_err(|_| StoreError)?,
+    })
+}
+
 /// Map a fully joined `mb_track` occurrence row to the catalogue row.
 fn catalogue_track_from_row(
     row: &tokio_postgres::Row,
@@ -6738,12 +6749,12 @@ impl Store for PgStore {
     async fn insert_subsonic_credential(
         &self,
         row: &crate::subsonic_lifecycle::PreparedCredential,
-        session: &crate::session::SessionClaims,
+        session: Option<&crate::session::SessionClaims>,
     ) -> Result<bool, StoreError> {
         Self::bounded(
             async {
                 let mut client = self.connect().await?;
-                subsonic_pg::insert(&mut client, row, session).await
+                subsonic_pg::insert_for(&mut client, row, session).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -6814,6 +6825,38 @@ impl Store for PgStore {
                     session_id,
                 )
                 .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn insert_service_credential(&self, row: &NativeCredentialRow) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::credential_session_store::insert_service_credential(&mut client, row).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    // Production grants the runtime role only (user_id, max_concurrent_streams) on this table (0073).
+    async fn service_account_ids(&self) -> Result<Vec<String>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        "SELECT user_id FROM service_accounts ORDER BY user_id LIMIT 32",
+                        &[],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                rows.iter()
+                    .map(|row| row.try_get(0).map_err(|_| StoreError))
+                    .collect()
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7120,7 +7163,7 @@ impl Store for PgStore {
     async fn catalogue_releases(
         &self,
         user_id: &str,
-    ) -> Result<Vec<crate::catalogue::ReleaseDbRow>, StoreError> {
+    ) -> Result<Vec<crate::catalogue::ReleaseWithGroup>, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -7156,12 +7199,14 @@ impl Store for PgStore {
                     || self.statement_failed("api.db.statement_failed.catalogue_releases");
                 let rows = mirror
                     .query_typed(
-                        crate::catalogue::releases_list_statement(),
+                        crate::catalogue::releases_list_with_group_statement(),
                         &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
                     )
                     .await
                     .map_err(|_| statement_failed())?;
-                rows.iter().map(catalogue_release_from_row).collect()
+                rows.iter()
+                    .map(catalogue_release_with_group_from_row)
+                    .collect()
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7522,7 +7567,7 @@ impl Store for PgStore {
     async fn catalogue_release(
         &self,
         mbid: &str,
-    ) -> Result<Option<crate::catalogue::ReleaseDbRow>, StoreError> {
+    ) -> Result<Option<crate::catalogue::ReleaseWithGroup>, StoreError> {
         Self::bounded(
             async {
                 self.require_mirror()?;
@@ -7543,7 +7588,9 @@ impl Store for PgStore {
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
-                rows.first().map(catalogue_release_from_row).transpose()
+                rows.first()
+                    .map(catalogue_release_with_group_from_row)
+                    .transpose()
             },
             TOTAL_TIMEOUT_MS,
         )

@@ -15,6 +15,7 @@ use crate::track_requests::{
 
 pub(super) const ME_PATH: &str = "/v1/me/track-requests";
 pub(super) const SEED_PATH: &str = "/v1/internal/track-requests";
+pub(super) const SEED_RETRY_PATH: &str = "/v1/internal/track-requests/retry";
 pub(super) const CREATE_PATH: &str = "/v1/track-requests";
 pub(super) const SEARCH_PATH: &str = "/v1/track-requests/search";
 pub(super) const RETRY_PATH: &str = "/v1/track-requests/retry";
@@ -578,7 +579,7 @@ pub(crate) fn seed_key_matches(configured: &str, authorization: Option<&str>) ->
 /// The configured owner when the request carries the seed key. Anything
 /// else (no key setting, a wrong bearer, a non-admin or deleting owner) is
 /// the plain unknown-path 404.
-async fn seed_owner<'a, S, M, D, N>(
+pub(super) async fn seed_owner<'a, S, M, D, N>(
     ctx: &'a Ctx<'_, S, M, D, N>,
     req: &Request,
 ) -> Result<&'a str, Response>
@@ -663,6 +664,37 @@ where
 struct RetryBody {
     id: String,
     expected_version: u64,
+}
+
+/// `POST /v1/internal/track-requests/retry` — the seed key requeues one of
+/// the owner's failed or parked requests, with the `retry_version` the
+/// seed status listed. Same effect as the owner's retry button.
+pub(super) async fn seed_retry<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let owner = match seed_owner(ctx, req).await {
+        Ok(owner) => owner,
+        Err(resp) => return resp,
+    };
+    let Some(body) = parse_body::<RetryBody>(req) else {
+        return validation_failed("invalid request or version");
+    };
+    if !valid_request_id(&body.id) || i64::try_from(body.expected_version).is_err() {
+        return validation_failed("invalid request or version");
+    }
+    match ctx
+        .store
+        .retry_owner_request(owner, &body.id, body.expected_version, ctx.now)
+        .await
+    {
+        Ok(true) => json_response(200, serde_json::json!({"state": "queued"})),
+        Ok(false) => coded("conflict", "this request has changed or cannot be retried"),
+        Err(_) => internal(),
+    }
 }
 
 pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: AsyncDns>(

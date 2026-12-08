@@ -2,12 +2,15 @@
 
 use crate::account_deletion::WRITER_FENCE_USER_SQL;
 use crate::handlers::{NativeCredentialRow, StoreError};
-use crate::postgres::{PgConnect, PgQuery};
+use crate::postgres::{PgConnect, PgQuery, PgTransaction};
 use tokio_postgres::types::Type;
 
 const ISSUING_SESSION_SQL: &str =
     "SELECT id FROM sessions WHERE id = $1 AND user_id = $2 AND revoked = FALSE \
      AND created_at <= $3 AND expires_at > $3 FOR SHARE";
+const SERVICE_ACCOUNT_FENCED_SQL: &str = "SELECT u.id FROM users u \
+     JOIN service_accounts s ON s.user_id = u.id \
+     WHERE u.id = $1 AND u.deleting_at IS NULL FOR SHARE OF u";
 const REVOKE_SESSIONS_SQL: &str = "UPDATE sessions SET revoked = TRUE WHERE user_id = $1";
 const REVOKE_NATIVE_CREDENTIALS_SQL: &str = "UPDATE native_rest_credentials SET revoked_at = $2 \
      WHERE user_id = $1 AND revoked_at IS NULL RETURNING id";
@@ -47,6 +50,15 @@ pub async fn insert_native_credential(
     if session.len() != 1 {
         return Err(StoreError);
     }
+    insert_credential_row(&transaction, row, issued_at).await?;
+    transaction.commit().await.map_err(|_| StoreError)
+}
+
+async fn insert_credential_row(
+    transaction: &PgTransaction<'_>,
+    row: &NativeCredentialRow,
+    issued_at: i64,
+) -> Result<(), StoreError> {
     let scopes: Vec<String> = row
         .record
         .scopes
@@ -82,6 +94,30 @@ pub async fn insert_native_credential(
     if inserted.len() != 1 {
         return Err(StoreError);
     }
+    Ok(())
+}
+
+/// Insert a credential for a service account with no browser session to
+/// lock. The caller is the seed-key route, which has already named the
+/// account. The account must still exist, not be deleting, and hold a
+/// `service_accounts` row, all checked under the same fence as issuance.
+pub async fn insert_service_credential(
+    client: &mut impl PgConnect,
+    row: &NativeCredentialRow,
+) -> Result<(), StoreError> {
+    let issued_at = i64::try_from(row.record.created_at).map_err(|_| StoreError)?;
+    let transaction = client.read_committed().await.map_err(|_| StoreError)?;
+    let service = transaction
+        .query_typed(
+            SERVICE_ACCOUNT_FENCED_SQL,
+            &[(&row.record.user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if service.len() != 1 {
+        return Err(StoreError);
+    }
+    insert_credential_row(&transaction, row, issued_at).await?;
     transaction.commit().await.map_err(|_| StoreError)
 }
 

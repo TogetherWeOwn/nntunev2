@@ -109,7 +109,7 @@ test('initial 401 offers a keyboard-accessible sign-in link and hides the seeded
 	const behavior: { current: LibraryBehavior } = { current: { kind: 'status', status: 401 } };
 	await routeLibrary(page, behavior);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByRole('alert')).toBeVisible();
 	await expectNoPrivateTracks(page);
@@ -133,7 +133,7 @@ test('success then 401 offers sign-in, and the prior queue never reaches the nex
 	const behavior: { current: LibraryBehavior } = { current: { kind: 'ok', items: MINE } };
 	await routeLibrary(page, behavior);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Private Song One');
 	await libraryRow(page, 'track-mine-1').click();
 	await expect(page.getByTestId('queue-item')).toHaveCount(1);
@@ -165,7 +165,7 @@ test('403 stays session-neutral: private state cleared, Retry kept, no sign-in l
 	const behavior: { current: LibraryBehavior } = { current: { kind: 'status', status: 403 } };
 	await routeLibrary(page, behavior);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	const alert = page.getByRole('alert');
 	await expect(alert).toBeVisible();

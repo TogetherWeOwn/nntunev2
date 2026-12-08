@@ -32,11 +32,12 @@ const ROUTES = [
 	'/search',
 	'/settings',
 	'/library',
+	'/library/tracks',
 	'/library/liked',
 	'/library/recent'
 ] as const;
 
-const MOBILE_ROUTES = new Set<string>(['/demo/player', '/library']);
+const MOBILE_ROUTES = new Set<string>(['/demo/player', '/library', '/library/tracks']);
 
 async function mockApi(page: Page, route: string) {
 	await page.route('**/v1/**', (r) =>
@@ -47,7 +48,7 @@ async function mockApi(page: Page, route: string) {
 	// their result rows and remove controls only from the same rows, so
 	// they scan populated too.
 	const library =
-		route === '/library' || route === '/search' || route === '/library/liked'
+		route === '/library/tracks' || route === '/search' || route === '/library/liked'
 			? [
 					{ id: 'mango', title: 'Mango Season', artist: 'Acceptance Band' },
 					{ id: 'apple', title: 'Apple Cart', artist: 'Acceptance Band' }
@@ -105,7 +106,7 @@ async function visit(page: Page, route: string) {
 	if (route === '/demo/player') {
 		await expect(page.getByTestId('leveling-toggle')).toBeVisible();
 	}
-	if (route === '/library') {
+	if (route === '/library/tracks') {
 		await expect(page.getByTestId('library-item').first()).toBeVisible();
 	}
 	if (route === '/search') {

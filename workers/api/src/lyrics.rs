@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) const NOT_FOUND: &str = r#"{"error":"lyrics_not_found"}"#;
 pub(crate) const REMOVED: &str = r#"{"error":"lyrics_removed"}"#;
+pub(crate) const DISABLED: &str = r#"{"error":"lyrics_disabled"}"#;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const USER_AGENT: &str = "NNTune (https://nntune.com)";
@@ -26,6 +27,8 @@ pub enum Lookup {
     Found(Lyrics),
     Missing,
     Removed,
+    /// An admin switched lyrics off, so no lookup ran.
+    Disabled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -11,7 +11,7 @@ async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = '
 	await page.setViewportSize({ width, height: 900 });
 	await page.emulateMedia({ colorScheme: theme });
 	await page.route('**/api/library', (route) => route.fulfill({ json: [fixture] }));
-	await page.goto(`/library?track=${fixture.id}&t=2`);
+	await page.goto(`/library/tracks?track=${fixture.id}&t=2`);
 	const region = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = region.locator('audio[controls][data-testid="audio-player"]');
 	const identity = region.getByTestId('library-now-playing');
@@ -41,13 +41,13 @@ async function openStickyQueue(page: Page) {
 	await mockLibraryAudio(page);
 	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: libraryAudioUrl('compact-moss') };
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, next] }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
 	const bar = page.getByTestId('player-bar');
 	const title = bar.getByTestId('library-now-playing');
 	await expect(title).toContainText(track.title);
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	return { bar, title, next };
 }
 

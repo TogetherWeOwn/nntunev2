@@ -107,7 +107,7 @@ async function openLibrary(page: Page, baseURL: string, traffic: Traffic): Promi
 		localStorage.clear();
 	});
 	await localOnly(page, baseURL, LIBRARY, traffic);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(LIBRARY.length);
 }
 

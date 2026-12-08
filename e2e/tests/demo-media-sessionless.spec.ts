@@ -21,18 +21,18 @@ import { apiGet, applyAccountToPage } from '../helpers/accounts.js';
 //
 const SIGNED_OUT_LIBRARY = /^You are signed out or do not have access to this library\.$/;
 
-function anonymousLibraryPagePath(probe: WallProbe, baseURL: string): '/login' | '/library' {
+function anonymousLibraryPagePath(probe: WallProbe, baseURL: string): '/login' | '/library/tracks' {
   assertNoAccessWall(probe, 'demo-library-gate');
   if (probe.status === 200 && isStagingOrigin(probe.url, baseURL)) {
     const { pathname } = new URL(probe.url);
-    if (pathname === '/login' || pathname === '/library') return pathname;
+    if (pathname === '/login' || pathname === '/library/tracks') return pathname;
   }
   throw new Error('[demo-library-gate] expected the Library or sign-in page on the staging origin');
 }
 
 async function assertRenderedLibraryDenial(
   page: Page,
-  path: '/login' | '/library',
+  path: '/login' | '/library/tracks',
   timeout?: number,
 ): Promise<void> {
   const check = expect.configure({ timeout });
@@ -81,7 +81,7 @@ test.describe('demo media and library are denied sessionless', () => {
     // Sessionless browser: Access pair only, cookies cleared — no app session.
     await applyAccountToPage(page, null, baseURL);
     await page.context().clearCookies();
-    const response = await page.goto(`${baseURL}/library`, {
+    const response = await page.goto(`${baseURL}/library/tracks`, {
       waitUntil: 'domcontentloaded',
       timeout: 30_000,
     });
@@ -104,8 +104,8 @@ test.describe('anonymous Library denial (offline fixtures)', () => {
   const origin = 'https://library.example.test';
 
   test('requires an exact same-origin Library or sign-in page', () => {
-    const probe: WallProbe = { status: 200, headers: {}, bodyText: '', url: origin + '/library' };
-    expect(anonymousLibraryPagePath(probe, origin)).toBe('/library');
+    const probe: WallProbe = { status: 200, headers: {}, bodyText: '', url: origin + '/library/tracks' };
+    expect(anonymousLibraryPagePath(probe, origin)).toBe('/library/tracks');
     expect(anonymousLibraryPagePath({ ...probe, url: origin + '/login?next=%2Flibrary' }, origin)).toBe('/login');
     for (const url of [
       origin + '/logins',
@@ -126,7 +126,7 @@ test.describe('anonymous Library denial (offline fixtures)', () => {
     const alert = '<p role="alert">You are signed out or do not have access to this library.</p>';
     const link = '<a href="/login">Sign in</a>';
     await page.setContent(alert + link);
-    await assertRenderedLibraryDenial(page, '/library');
+    await assertRenderedLibraryDenial(page, '/library/tracks');
     await page.setContent('<h1>Sign in</h1>');
     await assertRenderedLibraryDenial(page, '/login');
 
@@ -138,7 +138,7 @@ test.describe('anonymous Library denial (offline fixtures)', () => {
       alert + link + '<div data-testid="library-item">Fixture track</div>',
     ]) {
       await page.setContent(html);
-      await expect(assertRenderedLibraryDenial(page, '/library', 300)).rejects.toThrow();
+      await expect(assertRenderedLibraryDenial(page, '/library/tracks', 300)).rejects.toThrow();
     }
     await page.setContent('<h1>Library</h1>');
     await expect(assertRenderedLibraryDenial(page, '/login', 300)).rejects.toThrow();

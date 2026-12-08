@@ -34,7 +34,7 @@ test('library sidebar', async ({ page }) => {
 	await installCatalogueMocks(page);
 	await installApprovedDesignFixture(page);
 	await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: visualBinding } }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByTestId('library-list').waitFor();
 	const shoot = async (name: string) => {
 		await page.evaluate(() => document.fonts.ready);

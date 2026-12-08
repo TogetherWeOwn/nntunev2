@@ -39,7 +39,7 @@ test('a seeded duplicate snapshot is still not rendered before the session is ve
 	);
 	await page.route('**/api/library', (route) => route.abort('failed'));
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	await expect(page.getByRole('alert')).toContainText(/not reachable/i);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);

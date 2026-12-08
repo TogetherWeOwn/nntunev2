@@ -7,7 +7,7 @@ import type {} from './fixtures/library-tab-title/mount.js';
 /**
  * LIBTITLE protected acceptance bank (tests only; ship with the Builder's GREEN
  * implementation, not as a separate failing PR). Protected: this spec,
- * fixtures/library-tab-title/* and src/routes/library/tab-title.acceptance.test.ts.
+ * fixtures/library-tab-title/* and src/routes/library/tracks/tab-title.acceptance.test.ts.
  *
  * Canonical commands from apps/web (Node 24, cached pnpm/Chromium):
  *   pnpm check
@@ -40,7 +40,7 @@ const TRACKS: Track[] = [
 ];
 const CATALOGUE: Record<string, unknown>[] = TRACKS.map(({ id, title, artist }) => ({ id, title, artist }));
 const webRoot = decodeURIComponent(new URL('../', import.meta.url).pathname);
-const routePath = `${webRoot}src/routes/library/+page.svelte`;
+const routePath = `${webRoot}src/routes/library/tracks/+page.svelte`;
 const fixtureRoot = decodeURIComponent(new URL('./fixtures/library-tab-title/', import.meta.url).pathname);
 const test = base.extend<{ mountedLibrary: Page }, { libraryOrigin: string }>({
 	libraryOrigin: [async ({}, use) => {
@@ -54,7 +54,7 @@ const test = base.extend<{ mountedLibrary: Page }, { libraryOrigin: string }>({
 				'$app/state': `${webRoot}tests/fixtures/library-page-state.ts`,
 				'$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`,
 				'$app/navigation': `${fixtureRoot}navigation.ts`,
-				'../../../src/routes/library/+page.svelte': `${webRoot}tests/fixtures/LibraryPlayerHarness.svelte`
+				'../../../src/routes/library/tracks/+page.svelte': `${webRoot}tests/fixtures/LibraryPlayerHarness.svelte`
 			} },
 			plugins: [{
 				name: 'acceptance-library-title-input', enforce: 'pre',
@@ -107,7 +107,7 @@ const queueRow = (page: Page, id: string) => page.locator(`[data-testid="queue-i
 const add = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"] button.nt-library-row`).click();
 async function seed(page: Page, origin: string, payload = { items: CATALOGUE, status: 200 }, calls: string[] = []) {
 	await localOnly(page, origin, payload, calls);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(payload.items.length);
 }
 async function replace(page: Page, states: QueueState[]) {

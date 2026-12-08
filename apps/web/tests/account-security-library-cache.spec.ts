@@ -88,7 +88,7 @@ async function openLibraryTab(page: Page): Promise<void> {
 			body: JSON.stringify(SEEDED.items)
 		})
 	);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 }
 

@@ -105,7 +105,7 @@ async function mockLibrary(page: Page, reply: Reply = { items: ITEMS }) {
 }
 
 async function openLibrary(page: Page, count = ITEMS.length) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	if (count > 0) await expect(page.getByTestId('library-item')).toHaveCount(count);
 	else await expect(page.getByRole('status').filter({ hasText: /your library is empty/i })).toBeVisible();
 }

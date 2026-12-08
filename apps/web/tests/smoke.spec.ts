@@ -86,7 +86,7 @@ test('contract routes resolve and render their e2e hooks', async ({ page, reques
 	await expect(page.getByTestId('signup-email')).toBeVisible();
 	await expect(page.getByTestId('signup-submit')).toBeVisible();
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('usage-meter')).toBeVisible();
 
 	// User NZB import retired: the route is gone, so no
@@ -207,7 +207,7 @@ test('library renders no audio element while the selected track has no stream UR
 		})
 	);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(1);
 	await expect(page.locator('audio')).toHaveCount(0);
 
@@ -222,7 +222,7 @@ test('library renders no audio element while the selected track has no stream UR
 });
 
 test('library usage copy is honest not-available-yet text', async ({ page }) => {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 
 	const meter = page.getByTestId('usage-meter');
 	await expect(meter).toBeVisible();
@@ -246,7 +246,7 @@ test('retired user NZB import accepts no upload or URL anywhere', async ({ page 
 		page.getByRole('link', { name: /select nzb locally/i })
 	).toHaveCount(0);
 
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('import-file')).toHaveCount(0);
 	await expect(page.getByTestId('import-status')).toHaveCount(0);
 	await expect(

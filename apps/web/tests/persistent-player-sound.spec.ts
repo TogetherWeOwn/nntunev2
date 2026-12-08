@@ -10,7 +10,7 @@ const tracks = [
 async function openLibrary(page: Page) {
 	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: tracks }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await page.getByTestId('library-item').filter({ hasText: 'Sound A' }).click();
 	const player = page.getByRole('region', { name: 'Player', exact: true });
 	const audio = player.getByTestId('audio-player');
@@ -55,6 +55,8 @@ test('keyboard and native sound stay in sync across routes, replacement and relo
 	await expect(page.getByTestId('audio-player')).toHaveCount(1);
 	await nav.getByRole('link', { name: 'Your Library', exact: true }).click();
 	await expect(page).toHaveURL(/\/library$/);
+	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+	await expect(page).toHaveURL(/\/library\/tracks$/);
 	expect(await old.evaluate((node) => node === document.querySelector('[data-testid="audio-player"]'))).toBe(true);
 
 	await page.getByTestId('library-item').filter({ hasText: 'Sound B' }).click();

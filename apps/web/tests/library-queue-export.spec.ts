@@ -117,8 +117,8 @@ async function openLibrary(page: Page, clipboard: ClipboardMode = 'fulfilled', s
 		};
 		HTMLMediaElement.prototype.pause = function () { probe.media.pause += 1; };
 	}, clipboard);
-	await page.goto('/library');
-	await expect(page).toHaveURL(/\/library$/);
+	await page.goto('/library/tracks');
+	await expect(page).toHaveURL(/\/library\/tracks$/);
 	await expect(main(page).getByTestId('library-item')).toHaveCount(ITEMS.length);
 	if (seed) {
 		for (const id of INITIAL_IDS) await addTrack(page, id);

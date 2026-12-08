@@ -46,7 +46,7 @@ test.beforeEach(async ({ context }) => {
 
 test('clearing a loaded-tracks find keeps focus on the find field', async ({ page }) => {
 	await mockLibrary(page);
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 
 	const field = findField(page);

@@ -36,7 +36,7 @@ async function mockLibrary(page: Page) {
 }
 
 async function openLibrary(page: Page) {
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expectRows(page, API_IDS);
 }

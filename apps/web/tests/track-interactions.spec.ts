@@ -20,7 +20,7 @@ test.afterEach(() => { expect(pageErrors).toEqual([]); });
 async function seed(page: Page, items: Array<{ id: string; title: string; artist?: string; streamUrl?: string }> = ITEMS) {
 	page.on('pageerror', (error) => pageErrors.push(error.message));
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(items.length);
 	// A click on server-rendered rows is lost, so wait for the root layout's hydration marker.
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
@@ -377,7 +377,7 @@ test('library Play now retains queued audio and plays once when refresh omits st
 	let current: typeof ITEMS = withStream;
 	page.on('pageerror', (error) => pageErrors.push(error.message));
 	await page.route('**/api/library', (route) => route.fulfill({ json: current }));
-	await page.goto('/library');
+	await page.goto('/library/tracks');
 	await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(ITEMS.length);
 	await libraryRow(page, 'coral').locator('.nt-library-row').click();
 	await expect.poll(() => queueIds(page)).toEqual(['coral']);
