@@ -187,6 +187,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["name"], "nntune-api")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
+        self.assertEqual(config["placement"], {"region": "aws:us-east-1"}, "beside the PlanetScale origin")
         self.assertEqual(config["observability"], {
             "enabled": True,
             "head_sampling_rate": 1.0,
@@ -301,6 +302,7 @@ class ProductionLaunchConfig(unittest.TestCase):
     def test_mb_worker_uses_the_verified_production_mirror_and_private_cache(self):
         env = BASE | {"PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
         config = launch.mb_config(env, verified_hyperdrive_ids=[MB_DB])
+        self.assertEqual(config["placement"], {"region": "aws:us-east-1"})
         self.assertEqual(config["name"], "nntune-mb-production")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
