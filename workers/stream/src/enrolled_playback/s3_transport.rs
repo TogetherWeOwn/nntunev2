@@ -26,7 +26,10 @@ use worker::{
 };
 use zeroize::Zeroizing;
 
-use super::{read_observation::ReadObservation, S3Get, S3GetReply};
+use super::{
+    read_observation::{log_storage_read, ReadObservation},
+    S3Get, S3GetReply,
+};
 pub(super) use crate::s3_range_response::valid_version;
 use crate::{
     grant::{hmac_sha256, sha256},
@@ -45,6 +48,7 @@ pub struct S3Reader {
     access_key: String,
     secret_key: Zeroizing<String>,
     pub(super) observation: Option<Rc<ReadObservation>>,
+    pub(super) trace: Option<String>,
 }
 
 impl S3Reader {
@@ -80,6 +84,7 @@ impl S3Reader {
             access_key,
             secret_key,
             observation: None,
+            trace: None,
         })
     }
 
@@ -229,12 +234,25 @@ impl S3Reader {
         }
         let request = Request::new_with_str_and_init(&url, &init).map_err(|_| refused())?;
         abort.check()?;
+        let sent = Date::now().as_millis();
         let response: Response = JsFuture::from(abort.scope.fetch_with_request(&request))
             .await
             .map_err(|_| refused())?
             .dyn_into()
             .map_err(|_| refused())?;
         abort.check()?;
+        log_storage_read(
+            self.trace.as_deref(),
+            if range.is_some() { "media" } else { "page" },
+            response.status(),
+            Date::now().as_millis().saturating_sub(sent),
+            response
+                .headers()
+                .get("server-timing")
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
 
         let headers = response.headers();
         let header = |name| headers.get(name).map_err(|_| refused());

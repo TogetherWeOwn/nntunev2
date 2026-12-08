@@ -20,6 +20,48 @@ use super::s3_transport::hex;
 use crate::grant::sha256;
 use crate::trace;
 
+/// What the storage Worker says about one read in its `server-timing` header:
+/// milliseconds it held the request, whether its isolate had just started,
+/// and the isolate's age in milliseconds.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct StorageTiming {
+    pub(super) entry_ms: u64,
+    pub(super) new_isolate: bool,
+    pub(super) age_ms: u64,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) fn parse_storage_timing(header: &str) -> Option<StorageTiming> {
+    let (mut entry_ms, mut new_isolate, mut age_ms) = (None, None, None);
+    for metric in header.split(',') {
+        let mut parts = metric.trim().split(';');
+        let name = parts.next()?;
+        for param in parts {
+            let (key, value) = param.trim().split_once('=')?;
+            let value = value.trim_matches('"');
+            match (name, key) {
+                ("entry", "dur") => entry_ms = value.parse().ok(),
+                ("age", "dur") => age_ms = value.parse().ok(),
+                ("isolate", "desc") => new_isolate = Some(value == "new"),
+                _ => {}
+            }
+        }
+    }
+    Some(StorageTiming {
+        entry_ms: entry_ms?,
+        new_isolate: new_isolate?,
+        age_ms: age_ms?,
+    })
+}
+
+/// Reads worth a log line: slow ones, any answered from a new isolate, and
+/// one in sixteen of the rest so the fast side can be compared.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) fn worth_logging(wait_ms: u64, timing: &StorageTiming, draw: u64) -> bool {
+    wait_ms >= 150 || timing.new_isolate || draw.is_multiple_of(16)
+}
+
 fn observation_id<'a>(
     selected_environment: bool,
     selector: &'a str,
@@ -145,9 +187,87 @@ impl ReadObservation {
     }
 }
 
+/// One line per sampled storage read: what Stream waited for the response
+/// headers against what the storage Worker says it held the request, so the
+/// remainder is the hop between them.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn log_storage_read(
+    trace: Option<&str>,
+    kind: &str,
+    status: u16,
+    wait_ms: u64,
+    header: Option<&str>,
+) {
+    let Some(timing) = header.and_then(parse_storage_timing) else {
+        return;
+    };
+    if !worth_logging(wait_ms, &timing, Date::now() as u64) {
+        return;
+    }
+    let mut fields = trace::LogFields::new();
+    if fields.insert_str("kind", kind).is_err()
+        || fields.insert_uint("status", u64::from(status)).is_err()
+        || fields.insert_uint("wait_ms", wait_ms).is_err()
+        || fields.insert_uint("storage_ms", timing.entry_ms).is_err()
+        || fields
+            .insert_bool("new_isolate", timing.new_isolate)
+            .is_err()
+        || fields.insert_uint("isolate_age_ms", timing.age_ms).is_err()
+    {
+        return;
+    }
+    let trace = trace
+        .filter(|trace| trace::is_valid_trace_id(trace))
+        .unwrap_or("00000000000000000000000000000000");
+    if let Some(line) = trace::render_log_line(
+        &String::from(Date::new_0().to_iso_string()),
+        "info",
+        trace,
+        "storage_read_timing",
+        &fields,
+    ) {
+        worker::console_log!("{}", line);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::observation_id;
+    use super::{observation_id, parse_storage_timing, worth_logging, StorageTiming};
+
+    #[test]
+    fn storage_timing_is_read_from_the_server_timing_header() {
+        let timing = parse_storage_timing(r#"entry;dur=84, isolate;desc="new", age;dur=1200"#);
+        assert_eq!(
+            timing,
+            Some(StorageTiming {
+                entry_ms: 84,
+                new_isolate: true,
+                age_ms: 1200
+            })
+        );
+        assert_eq!(parse_storage_timing("cdn-cache;desc=HIT"), None);
+        assert_eq!(
+            parse_storage_timing(r#"entry;dur=x, isolate;desc="warm", age;dur=1"#),
+            None
+        );
+    }
+
+    #[test]
+    fn slow_new_and_one_in_sixteen_reads_are_logged() {
+        let warm = StorageTiming {
+            entry_ms: 60,
+            new_isolate: false,
+            age_ms: 9,
+        };
+        assert!(!worth_logging(100, &warm, 1));
+        assert!(worth_logging(150, &warm, 1));
+        assert!(worth_logging(100, &warm, 32));
+        let new = StorageTiming {
+            new_isolate: true,
+            ..warm
+        };
+        assert!(worth_logging(100, &new, 1));
+    }
 
     #[test]
     fn protected_observation_is_separate_from_the_request_trace() {
