@@ -15,11 +15,16 @@ async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Prom
 	if (owner && binding) player.bindBrowserPlayback(owner, binding);
 }
 
+let latestPlay = 0;
+
 /** Queues the available tracks like a Library "play" does and starts the one at `startIndex`. */
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number): Promise<void> {
 	const start = tracks[startIndex];
 	if (!start?.available) return;
+	const intent = ++latestPlay;
 	await bindBrowserSession(player);
+	// A later click may have started while this one waited for the session.
+	if (intent !== latestPlay) return;
 	const playable = tracks.filter((track) => track.available);
 	const { queue, media } = player;
 	queue.adoptCatalogueTracks(playable.map(playId));
