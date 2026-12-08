@@ -1,223 +1,100 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
-	import { subscribeAuthFenceInvalidation } from '#lib/auth-fence.js';
-	import AccountLikes from '#lib/library/AccountLikes.svelte';
-	import {
-		browserStorage,
-		invalidateLibraryCache,
-		libraryItemKey,
-		type LibraryItem
-	} from '#lib/library/cache.js';
-	import {
-		favoritesKey,
-		loadFavorites,
-		selectFavoriteItems,
-		updateStoredFavorites
-	} from '#lib/library/favorites.js';
-	import { restoreFavoriteId } from '#lib/library/favorites-order.js';
-	import { mountLibraryRefresher } from '#lib/library/mount-refresher.js';
-	import { displayArtist, displayTitle } from '#lib/library/order.js';
-	import { recentPlayTitles } from '#lib/library/recent-plays.js';
-	import { createLibraryRefresher, type LibraryRefreshUpdate } from '#lib/library/refresh.js';
-	import { pushToast } from '#lib/shell/toasts.js';
+	import { shuffled } from '#lib/catalogue/play.js';
+	import { rowsFromLibrary } from '#lib/library/library-rows.js';
+	import { createLibraryListing } from '#lib/library/listing.svelte.js';
+	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
+	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
+	import { currentTrack } from '#lib/player/queue.js';
+	import ActionRow from '#lib/ui/ActionRow.svelte';
+	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
+	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import TrackTable from '#lib/ui/TrackTable.svelte';
+	import { arrangeRows, songCount, sortChoices, type SortId, type TrackRow } from '#lib/ui/track-table.js';
 
-	// Liked is the visitor's starred subset of their own library: loaded
-	// rows projected through the device-local favorites for this auth
-	// context. Removing a favorite persists immediately and offers Undo.
-	let items = $state<LibraryItem[]>([]);
-	let loading = $state(true);
-	let loadError = $state<string | null>(null);
-	let libraryUnavailable = $state(false);
-	let requiresSignIn = $state(false);
+	const player = getAppPlayer();
+	const queueStore = player.queue;
+	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
+	const playing = $derived(player.transportStatus === 'playing' || player.transportStatus === 'starting');
+	const listing = createLibraryListing(player);
+	onMount(() => listing.start());
 
-	let libraryBinding = $state<string>();
-	let deviceScope = $state<string>();
-	const refresher = createLibraryRefresher({
-		sessionStorage: () => browserStorage('session'),
-		invalidateLibraryCache,
-		onStateChange: (state, { isCurrent, authoritative, authBoundary, sessionBinding, deviceScope: verifiedScope, storageScope, accountSession }) => {
-			if (!isCurrent()) return;
-			if (storageScope !== undefined) {
-				session = storageScope;
-				owner = accountSession;
-			}
-			if (authBoundary && !state.verificationSuspended) {
-				session = null;
-				owner = undefined;
-			}
-			const key = favoritesKey(session);
-			if ((authBoundary && !state.verificationSuspended) || (sessionBinding && favoriteVisitKey !== key)) {
-				pendingChanges.clear();
-				retryPending = false;
-				favoriteVisitKey = null;
-				favoriteIds = [];
-			}
-			libraryBinding = sessionBinding;
-			deviceScope = verifiedScope;
-			if (authoritative && !authBoundary && !state.libraryUnavailable) {
-				favoriteVisitKey = key;
-				favoriteIds = currentFavorites();
-				if (retryPending) void persistPendingChanges();
-			}
-			items = state.items;
-			loading = state.loading;
-			loadError = state.loadError;
-			libraryUnavailable = state.libraryUnavailable;
-			requiresSignIn = state.requiresSignIn;
-		}
-	});
+	const likes = $derived(listing.likes);
+	const ready = $derived(!!likes?.likes && !listing.loading && !listing.loadError && !listing.unavailable);
 
-	onMount(() => {
-		const lifetime = new AbortController();
-		subscribeAuthFenceInvalidation(refresher.suspendVerification, lifetime.signal);
-		const dispose = mountLibraryRefresher(refresher);
-		return () => { lifetime.abort(); dispose(); };
-	});
-
-	let session = $state.raw<ReturnType<typeof browserStorage>>(null);
-	let owner: LibraryRefreshUpdate['accountSession'];
-	const local = browserStorage('local');
-	let favoriteIds = $state<string[]>([]);
-	let favoriteVisitKey: string | null = null;
-
-	const liked = $derived(selectFavoriteItems(items, favoriteIds));
-
-	const titles = $derived(recentPlayTitles(items));
-
-	type FavoriteChange = (ids: readonly string[]) => readonly string[];
-	const pendingChanges = new Map<string, FavoriteChange>();
-	let retryPending = false;
-
-	async function retireDeviceIds(scope: string, ids: readonly string[], verify: () => Promise<boolean>,
-		run: NonNullable<LibraryRefreshUpdate['runIfCurrent']>): Promise<boolean> {
-		const pending = new Map(pendingChanges);
-		const remaining = await updateStoredFavorites(session, local, scope,
-			(stored) => stored.filter((id) => !ids.includes(id)), verify, run);
-		return !!remaining && !!(await run(() => {
-			for (const id of ids) if (pendingChanges.get(id) === pending.get(id)) pendingChanges.delete(id);
-			favoriteIds = currentFavorites();
-			return true;
-		}));
-	}
-
-	function applyChanges(ids: readonly string[], changes = pendingChanges): string[] {
-		for (const change of changes.values()) ids = change(ids);
-		return [...ids];
-	}
-
-	function currentFavorites(): string[] {
-		return applyChanges(loadFavorites(session, local, favoriteIds));
-	}
-
-	function persistChange(id: string, change: FavoriteChange): void {
-		const scope = favoriteVisitKey, receipt = owner;
-		if (!scope || (receipt && !receipt.isCurrent()) || refresher.state.verificationSuspended || scope !== favoritesKey(session)) return;
-		pendingChanges.delete(id);
-		pendingChanges.set(id, change);
-		favoriteIds = currentFavorites();
-		void persistPendingChanges();
-	}
-
-	async function persistPendingChanges(): Promise<void> {
-		const scope = favoriteVisitKey, receipt = owner, storage = session;
-		if (!scope || !pendingChanges.size || scope !== favoritesKey(storage)) return;
-		retryPending = false;
-		let changes = pendingChanges;
-		let guarded = false, admitted = false;
-		const run: LibraryRefreshUpdate['runIfCurrent'] = receipt && ((work) => {
-			guarded = true;
-			return receipt.run(() => {
-				admitted = true;
-				return work();
-			});
+	// Hearts join the listing on the id they are stored under; a heart whose song is not in the
+	// listing has nothing to show, so it stays out rather than appearing as an unknown track.
+	const rows = $derived.by(() => {
+		const byTarget = new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : [])));
+		return (likes?.likes ?? []).flatMap((like): TrackRow[] => {
+			const row = like.kind === 'track' ? byTarget.get(like.targetId) : undefined;
+			if (!row || likes?.controls(row.id)?.liked === false) return [];
+			return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
 		});
-		const stored = await updateStoredFavorites(storage, local, scope, (ids) => {
-			changes = new Map(pendingChanges);
-			return applyChanges(ids, changes);
-		}, undefined, run);
-		if (scope !== favoriteVisitKey) return;
-		if (!stored && receipt && (!receipt.isCurrent() || (guarded && !admitted))) {
-			retryPending = true;
-			if (owner !== receipt && owner?.isCurrent()) void persistPendingChanges();
-			return;
-		}
-		if (!stored || (receipt && !receipt.isCurrent())) return;
-		for (const [id, saved] of changes) if (pendingChanges.get(id) === saved) pendingChanges.delete(id);
-		favoriteIds = currentFavorites();
-	}
-
-	function removeFavorite(id: string, title: string): void {
-		// A missing stored id is an already-completed removal, not evidence
-		// that storage is stale. Reconcile the rendered list without saving.
-		const previous = currentFavorites();
-		const previousIndex = previous.indexOf(id);
-		if (previousIndex < 0) {
-			favoriteIds = previous;
-			return;
-		}
-		const anchor = {
-			previousIndex,
-			predecessor: previousIndex > 0 ? previous[previousIndex - 1] : null,
-			successor: previousIndex < previous.length - 1 ? previous[previousIndex + 1] : null
-		};
-		const key = favoriteVisitKey;
-		void persistChange(id, (ids) => ids.filter((entry) => entry !== id));
-		pushToast(`Removed “${title}” from Liked.`, {
-			action: {
-				label: 'Undo',
-				run: () => {
-					if (!key || key !== favoriteVisitKey) return;
-					// Restore only this track against the stored list, so a
-					// navigation or another tab's save is never overwritten,
-					// and anchor on the surviving successor so adjacent Undos
-					// restore the original order in either sequence.
-					void persistChange(id, (ids) => restoreFavoriteId(ids, id, anchor));
-				}
-			}
-		});
-	}
+	});
+	let query = $state('');
+	let sort = $state<SortId>('custom');
+	let view = $state<'list' | 'compact'>('list');
+	const shown = $derived(arrangeRows(rows, { sort, query }));
+	const inList = $derived(playingId !== null && rows.some((row) => row.id === playingId));
+	const status = $derived(
+		listing.requiresSignIn ? 'Sign in to see your Liked Songs.'
+			: listing.unavailable ? 'Liked Songs are not available right now. Try again in a moment.'
+			: (listing.loadError ?? likes?.feedback ?? '')
+	);
 </script>
 
 <svelte:head>
-	<title>Liked — NNTune</title>
+	<title>Liked Songs — NNTune</title>
 </svelte:head>
 
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
-	<h1 class="nt-workbench-title">Liked</h1>
-	<p><a href="/library">Back to Your Library</a></p>
+<main class="nt-workbench-page nt-signed-page liked-page" id="main-content" aria-busy={!ready && !status}>
+	<CollectionHeader eyebrow="Playlist" title="Liked Songs">
+		{#snippet cover()}<span class="tile" aria-hidden="true"><svg viewBox="0 0 24 24" width="96" height="96" fill="currentColor"><path d="M12 20.5C7 16.5 3 13.2 3 9.3 3 6.4 5.2 4.5 7.7 4.5c1.7 0 3.3.9 4.3 2.4 1-1.5 2.6-2.4 4.3-2.4 2.5 0 4.7 1.9 4.7 4.8 0 3.9-4 7.2-9 11.2z"/></svg></span>{/snippet}
+		{#snippet meta()}<strong>You</strong>{#if ready}<span>{songCount(rows.length)}</span>{/if}{/snippet}
+	</CollectionHeader>
 
-	{#if loading}
-		<p role="status">Loading your liked tracks…</p>
-	{:else if requiresSignIn}
-		<p>
-			Sign in to see your liked tracks. <a href="/login">Sign in</a>
-		</p>
-	{:else if loadError}
-		<div role="alert">
-			<p>Could not load your library: {loadError}</p>
-			<button type="button" onclick={() => refresher.refresh()}>Retry</button>
-		</div>
-	{:else if libraryUnavailable}
-		<p>Your library is not available yet.</p>
-	{:else if liked.length === 0}
-		<p class="nt-signed-empty">No liked tracks yet. Star tracks in Your Library to find them here.</p>
+	{#if status}
+		<section class="notice" role="alert">
+			<p>{status}</p>
+			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>
+			{:else}<button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button>{/if}
+		</section>
+	{:else if !ready}
+		<p role="status" class="notice">Loading your Liked Songs…</p>
 	{:else}
-		<h2 class="nt-workbench-heading">Device favorites</h2>
-		<ul class="nt-signed-list" role="list">
-			{#each liked as item (libraryItemKey(item))}
-				<li>
-					{displayTitle(item)}{displayArtist(item) ? ` — ${displayArtist(item)}` : ''}
-					<button type="button" onclick={() => removeFavorite(item.id, displayTitle(item))}>
-						Remove {displayTitle(item)} from Liked
-					</button>
-				</li>
-			{/each}
-		</ul>
-	{/if}
-	{#if !loading && !requiresSignIn && !loadError}
-		<AccountLikes {titles} {libraryBinding} {deviceScope} storageScope={session} readDeviceIds={currentFavorites} {retireDeviceIds}
-			deviceCount={deviceScope ? favoriteIds.length : 0} onSessionChanged={refresher.handleLocalAuthTransition}
-			onVerificationSuspended={refresher.suspendVerification} />
+		{#if listing.account}
+			<MoveFavorites account={listing.account} onmoved={() => void listing.refresh()}
+				onSessionChanged={listing.handleLocalAuthTransition} onVerificationSuspended={listing.suspendVerification} />
+		{/if}
+		{#if rows.length === 0}
+			<EmptyState icon="heart" title="Songs you like will appear here" hint="Save songs by tapping the heart." action={{ label: 'Find songs', href: '/search' }} />
+		{:else}
+			<ActionRow
+				playLabel="Play Liked Songs" playing={playing && inList}
+				onplay={() => (inList ? void player.media.playCurrent() : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
+				onshuffle={() => void playRows(player, shuffled(shown))}
+				menu={[{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) }]}
+				bind:query bind:sort bind:view sorts={sortChoices(rows)} />
+			{#if shown.length === 0}
+				<p class="notice">No songs match “{query}”.</p>
+			{:else}
+				<TrackTable
+					rows={shown} label="Liked Songs" {view} {playingId} {playing}
+					onplay={(row) => void playRows(player, shown, row.id)}
+					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(row)}
+					likes={(row) => likes?.controls(row.id)} />
+			{/if}
+		{/if}
 	{/if}
 </main>
+
+<style>
+	.liked-page { display: grid; align-content: start; gap: var(--nt-space-px-24); position: relative; }
+	.tile { display: grid; place-items: center; inline-size: 100%; block-size: 100%; background: linear-gradient(135deg, #5b3df5, var(--nt-accent)); color: #fff; }
+	.notice { margin: 0; color: var(--nt-fg-muted); }
+	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); }
+	.pill { display: inline-grid; align-items: center; min-block-size: var(--nt-control); padding: 0 var(--nt-space-px-24); border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-fg); color: var(--nt-bg); font: inherit; font-weight: var(--nt-weight-strong); text-decoration: none; cursor: pointer; }
+</style>
