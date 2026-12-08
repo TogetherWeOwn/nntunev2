@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { albums, artists, installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 
@@ -616,3 +617,23 @@ test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keep
 	await expect(signIn).toHaveAttribute('href', '/login');
 	await expectShellPresent(page, 'signed-out /library');
 });
+
+// A member opens these by URL with no earlier page to leave the player context
+// behind. Each must render its own page, not the 500 shell.
+const COLD_MEMBER_ROUTES = [
+	`/album/${albums[0].mbid}`, `/artist/${artists[0].mbid}`, '/playlist/abc', '/queue', '/search', '/now-playing',
+	'/library', '/library/tracks', '/library/liked', '/library/recent', '/home', '/requests', '/settings', '/account/billing'
+];
+
+for (const path of COLD_MEMBER_ROUTES) {
+	test(`${path} cold-loads without a missing player context`, async ({ page }) => {
+		const errors: string[] = [];
+		page.on('pageerror', (error) => errors.push(error.message));
+		await installCatalogueMocks(page);
+		await mockLibrary(page, 200, []);
+		await page.goto(path);
+		await expect(page.getByRole('main')).toBeVisible();
+		await expect(page.getByRole('heading', { name: /Something went wrong/ })).toHaveCount(0);
+		expect(errors.filter((message) => message.includes('missing_context'))).toEqual([]);
+	});
+}
