@@ -71,6 +71,7 @@ pub mod ledger;
 pub mod legacy_playlist_fixtures;
 pub mod library;
 pub mod listen_history;
+pub mod live_play_relay;
 #[doc(hidden)]
 pub mod lyrics;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
@@ -89,6 +90,7 @@ pub mod popular_feed_queue;
 pub mod popular_feed_run;
 pub mod postgres;
 pub mod preference_rows;
+pub mod private_catalogue_playable;
 pub mod private_catalogue_read;
 pub mod private_library;
 pub mod private_listening;

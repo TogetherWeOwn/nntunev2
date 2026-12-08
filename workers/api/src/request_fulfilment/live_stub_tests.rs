@@ -67,6 +67,7 @@ pub(super) fn pulled(wire: &Wire) -> PulledFile {
         source_id: SourceId::parse("trk-3").unwrap(),
         client_ref: SourceId::parse("r1").unwrap(),
         callback_url: None,
+        live: false,
     };
     let job_id = block_on(source.start_fetch(&fetch)).unwrap().job_id;
     wire.now.set(T0 + 60);

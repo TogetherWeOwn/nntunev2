@@ -2,6 +2,7 @@
 	import Icon from '../design/Icon.svelte';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { CatalogueTrack } from './client.js';
+	import { playId } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 
 	let { tracks, playingId = null, onplay, label, album = false, onremove }: {
@@ -19,7 +20,7 @@
 {/if}
 <ol class="tracks" aria-label={label}>
 	{#each tracks as track, index (track.mbid)}
-		{@const playing = track.available && track.mbid === playingId}
+		{@const playing = track.available && playId(track) === playingId}
 		{@const number = (album && track.track_no) || index + 1}
 		{#if multiDisc && track.medium_no !== tracks[index - 1]?.medium_no}
 			<li class="disc"><Icon name="disc-3" size={16} />Disc {track.medium_no ?? 1}</li>

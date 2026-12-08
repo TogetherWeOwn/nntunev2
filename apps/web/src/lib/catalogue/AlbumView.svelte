@@ -2,6 +2,8 @@
 	import '../design/signed-in.css';
 	import { onDestroy, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { observeAccountSession } from '../auth-fence.js';
 	import Icon from '../design/Icon.svelte';
@@ -10,7 +12,7 @@
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
-	import { artistImagePath, artPath, readAlbum, type AlbumDetail } from './client.js';
+	import { artistImagePath, readAlbum, type AlbumDetail } from './client.js';
 	import { playTracks, shuffled, span } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import TrackList from './TrackList.svelte';
@@ -41,7 +43,10 @@
 			const owner = await account.capture();
 			if (!owner) return void (view = { kind: 'error' });
 			const data = await readAlbum(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
-			if (!signal.aborted) view = { kind: 'ready', data };
+			if (signal.aborted) return;
+			view = { kind: 'ready', data };
+			// A release id opens its album; shallow, so the album's own id replaces it without a second load.
+			if (data.album.mbid !== id.toLowerCase()) void goto(`/album/${data.album.mbid}`, { shallow: true, replace: true, state: page.state });
 		} catch (cause) {
 			if (signal.aborted) return;
 			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
@@ -65,7 +70,7 @@
 		{@const total = tracks.reduce((sum, track) => sum + (track.duration_ms ?? 0), 0)}
 		{@const isSaved = saved.has('album', album.mbid)}
 		<header class="hero">
-			<Artwork src={artPath(album.art_url)} alt={`${album.title} cover`} class="cover" />
+			<Artwork src={album.art_url} sizes="(max-width: 40rem) 62vw, 14.5rem" eager alt={`${album.title} cover`} class="cover" />
 			<div class="head">
 				<p class="kind">{album.type ?? 'Album'}</p>
 				<h1 class={titleSize(album.title)}>{album.title}</h1>
@@ -88,7 +93,7 @@
 			{/if}
 			<button type="button" class="round" aria-label="Shuffle" disabled={!open.length} onclick={() => playTracks(player, shuffled(open), 0)}><Icon name="shuffle" size={20} /></button>
 			<button type="button" class="round" class:on={isSaved} aria-label="Save to library" aria-pressed={isSaved}
-				onclick={() => saved.toggle({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: artPath(album.art_url) })}>
+				onclick={() => saved.toggle({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}>
 				<Icon name={isSaved ? 'check' : 'plus'} size={20} />
 			</button>
 		</div>

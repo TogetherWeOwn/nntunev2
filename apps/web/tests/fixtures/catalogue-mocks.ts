@@ -46,7 +46,7 @@ const binding = `${'a'.repeat(42)}A`;
 /** Mocks the catalogue routes, their art and the track-request calls behind the Request button. */
 export async function installCatalogueMocks(page: Page): Promise<void> {
 	const json = (route: import('@playwright/test').Route, body: unknown, status = 200) => route.fulfill({ status, json: body });
-	await page.route((url) => /^\/v1\/(search|artists\/|release-groups\/|releases\/[^/]+\/art|tracks\/|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
+	await page.route((url) => /^\/v1\/(search|art\/|artists\/|release-groups\/|tracks\/|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
 		const parts = pathname.split('/');
@@ -61,9 +61,14 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				tracks: type && type !== 'track' ? [] : tracks.filter((row) => hit(row.title) || hit(row.artist)).map(strip)
 			});
 		}
-		if (parts[3] === bareArtist.mbid && parts[4] === 'image') return json(route, { error: 'not found' }, 404);
+		if (parts[2] === 'art') {
+			const [kind, id] = [parts[3], parts[4]];
+			if (kind === 'artist' && id === bareArtist.mbid) return json(route, { error: 'not found' }, 404);
+			const image = kind === 'artist' ? artists.find((row) => row.mbid === id)?.image
+				: albums.find((row) => (kind === 'release' ? row.release_mbid : row.mbid) === id)?.image;
+			return route.fulfill({ path: art(image ?? 'north'), contentType: 'image/webp' });
+		}
 		if (parts[3] === bareArtist.mbid) return json(route, { artist: bareArtist, albums: bareAlbums, top_tracks: bareTracks });
-		if (parts[2] === 'artists' && parts[4] === 'image') return route.fulfill({ path: art(artists.find((row) => row.mbid === parts[3])?.image ?? 'north'), contentType: 'image/webp' });
 		if (parts[2] === 'artists') {
 			const artist = artists.find((row) => row.mbid === parts[3]);
 			if (!artist) return json(route, { error: 'not found' }, 404);
@@ -74,7 +79,6 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				top_tracks: tracks.filter((row) => row.artist_mbid === artist.mbid).sort((a, b) => Number(b.available) - Number(a.available)).map(({ medium_no: _m, track_no: _t, ...row }) => row)
 			});
 		}
-		if (parts[2] === 'release-groups' && parts[4] === 'art') return route.fulfill({ path: art(albums.find((row) => row.mbid === parts[3])?.image ?? 'north'), contentType: 'image/webp' });
 		if (parts[2] === 'release-groups') {
 			const album = albums.find((row) => row.mbid === parts[3]);
 			if (!album) return json(route, { error: 'not found' }, 404);
@@ -87,7 +91,6 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			const { available, ...member } = tracks.find((row) => row.mbid === parts[3]) ?? { available: false };
 			return available ? json(route, member) : json(route, { error: 'not found' }, 404);
 		}
-		if (parts[2] === 'releases') return route.fulfill({ path: art(albums.find((row) => row.release_mbid === parts[3])?.image ?? 'north'), contentType: 'image/webp' });
 		if (pathname === '/v1/me/likes/session') return json(route, { session_binding: binding });
 		if (pathname === '/v1/me/track-requests') {
 			return json(route, { eligible: true, quota: { limit: 5, used: 1, remaining: 4, resets_at: 1893456000 }, requests: [], session_binding: binding });

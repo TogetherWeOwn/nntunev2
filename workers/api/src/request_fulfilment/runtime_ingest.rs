@@ -1,6 +1,9 @@
 use std::time::{Duration, UNIX_EPOCH};
 
-use futures_util::{lock::Mutex, Stream, StreamExt};
+use futures_util::{
+    lock::{Mutex, MutexGuard},
+    Stream, StreamExt,
+};
 use nntune_core::{
     media::{Header, PLAIN_CHUNK_SIZE},
     origin_sealer::{OriginSealer, SealedChunk},
@@ -26,6 +29,7 @@ use crate::{
     ingest_session_request::Request,
     ingest_session_stage_policy::worker::{database_target, secret, StageRuntime},
     ingest_session_upload::load_upload,
+    private_listening::PrivateListening,
     storage_digest_read::uuid_text,
     worker_entry::{now_millis, with_deadline},
 };
@@ -33,6 +37,7 @@ use crate::{
 use super::{
     publication,
     pull::{refuse, retry},
+    worker::PULL_LANES,
     HandoffError, IngestStatus, VerifiedFile, OWNERLESS_CATALOGUE_SQL,
 };
 
@@ -44,8 +49,9 @@ pub(super) struct ProgrammaticSink<'a> {
     bearer: Zeroizing<String>,
     root: Zeroizing<[u8; 32]>,
     reader: Client,
-    writer: Mutex<Client>,
+    writers: [Mutex<Client>; PULL_LANES],
     bucket: String,
+    cohort: Option<PrivateListening>,
     fixture_only: bool,
 }
 
@@ -82,39 +88,52 @@ const INGEST_UNAVAILABLE: HandoffError = HandoffError {
     retryable: true,
 };
 
+/// The fulfilment writer, checked against the production catalogue.
+pub(super) async fn connect_writer(
+    env: &Env,
+) -> Result<(StageRuntime, Client, String), &'static str> {
+    let config_error = "fulfilment_ingest_unconfigured";
+    let target = database_target(env).ok_or(config_error)?;
+    let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
+    let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
+    let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+        .await
+        .map_err(|_| config_error)?;
+    if target == &PRODUCTION_TARGET {
+        let scope = runtime.scope();
+        with_deadline(
+            async {
+                writer
+                    .query_typed_opt(
+                        OWNERLESS_CATALOGUE_SQL,
+                        &[
+                            (&uuid_text(scope.environment), Type::TEXT),
+                            (&uuid_text(scope.library), Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| config_error)?
+                    .ok_or(config_error)
+            },
+            AUTHORITY_TIMEOUT_MS,
+            config_error,
+        )
+        .await?;
+    }
+    Ok((runtime, writer, bucket))
+}
+
 impl<'a> ProgrammaticSink<'a> {
     pub(super) async fn connect(env: &'a Env, owner: &str) -> Result<Self, &'static str> {
         let config_error = "fulfilment_ingest_unconfigured";
+        let (runtime, first, bucket) = connect_writer(env).await?;
         let target = database_target(env).ok_or(config_error)?;
-        let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
+        let second = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+            .await
+            .map_err(|_| config_error)?;
         let bearer = secret(env, "REQUEST_FULFILMENT_INGEST_BEARER").ok_or(config_error)?;
         let credential = runtime.credential(&bearer).ok_or(config_error)?.to_owned();
         let root = StageRuntime::root(env).ok_or(config_error)?;
-        let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
-        let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
-            .await
-            .map_err(|_| config_error)?;
-        if target == &PRODUCTION_TARGET {
-            let scope = runtime.scope();
-            with_deadline(
-                async {
-                    writer
-                        .query_typed_opt(
-                            OWNERLESS_CATALOGUE_SQL,
-                            &[
-                                (&uuid_text(scope.environment), Type::TEXT),
-                                (&uuid_text(scope.library), Type::TEXT),
-                            ],
-                        )
-                        .await
-                        .map_err(|_| config_error)?
-                        .ok_or(config_error)
-                },
-                AUTHORITY_TIMEOUT_MS,
-                config_error,
-            )
-            .await?;
-        }
         let reader = StageRuntime::connect_reader(env)
             .await
             .map_err(|_| config_error)?;
@@ -126,8 +145,12 @@ impl<'a> ProgrammaticSink<'a> {
             bearer,
             root,
             reader,
-            writer: Mutex::new(writer),
+            writers: [Mutex::new(first), Mutex::new(second)],
             bucket,
+            cohort: env
+                .var("PRIVATE_LISTENING_COHORT")
+                .ok()
+                .and_then(|raw| PrivateListening::parse(&raw.to_string())),
             fixture_only: !env
                 .var("REQUEST_FULFILMENT_SOURCE_AUDIO")
                 .ok()
@@ -135,6 +158,14 @@ impl<'a> ProgrammaticSink<'a> {
         };
         sink.authority().await.map_err(|e| e.code)?;
         Ok(sink)
+    }
+
+    /// An idle writer: at most [`PULL_LANES`] pulls run at once.
+    async fn writer(&self) -> MutexGuard<'_, Client> {
+        match self.writers.iter().find_map(Mutex::try_lock) {
+            Some(writer) => writer,
+            None => self.writers[0].lock().await,
+        }
     }
 
     async fn authority(
@@ -185,7 +216,7 @@ impl<'a> ProgrammaticSink<'a> {
         };
         let scope = self.runtime.scope();
         let reload = async |id: &str| self.runtime.read_authority(&self.reader, id).await;
-        let mut writer = self.writer.lock().await;
+        let mut writer = self.writer().await;
         // A fresh sealer on each attempt. A lost commit is reconciled via
         // status(ticket) before handing the same file off again.
         let attempt = format!(
@@ -323,7 +354,7 @@ impl<'a> ProgrammaticSink<'a> {
                         tags.track_row(),
                         prepared,
                         verified,
-                        retain_until,
+                        (retain_until, self.cohort.as_ref()),
                     )
                     .await
                 },
@@ -358,7 +389,7 @@ impl<'a> ProgrammaticSink<'a> {
     }
 
     pub(super) async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
-        let writer = self.writer.lock().await;
+        let writer = self.writer().await;
         let scope = self.runtime.scope();
         publication::published(
             &writer,

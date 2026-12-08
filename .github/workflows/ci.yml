@@ -339,7 +339,7 @@ jobs:
       - name: Structural-test the CC0 fixture secret wiring
         run: python3 .github/scripts/test_ci_fixture_secrets.py
       - name: Test staging apply and offline account-export boundaries
-        run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py
+        run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py && python3 scripts/test_cf_health_check.py
       - name: Test the offline staging observer and private trial capacity readback
         run: python3 -I .github/scripts/test_subsonic_staging_observer.py && python3 -I scripts/test_staging_trial_c0_readback.py
       - name: Test Subsonic staging off-and-drained verifier and adapter offline
@@ -1032,6 +1032,7 @@ jobs:
             -c 'CREATE DATABASE nntune_request_quota_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_admission_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
           prefix='track_requests::postgres_tests::'
@@ -1045,11 +1046,11 @@ jobs:
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
           grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
-          grep -F 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
+          grep -F 'test result: ok. 6 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
-          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -1562,7 +1563,7 @@ jobs:
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           # These pre-convention migrations carry no search_path header, so pin
@@ -1700,6 +1701,8 @@ jobs:
         run: node --test ci/test-production-access-smoke.mjs
       - name: Unit-test applying every pending production migration (offline)
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_pending.py
+      - name: Unit-test holding the API Hyperdrive pool below its login limit (offline)
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_app_pool.py
   # Docs citation lint: backticked `path:N` / `path:N-M` citations must resolve.
       - name: Check citations in changed docs
         env:

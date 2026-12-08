@@ -107,6 +107,21 @@ the same decisions against R2.
   api Worker signs with the same value). Missing or empty fails closed:
   `500 internal_error`, no bytes.
 
+## Live plays (`v5` grant)
+
+A `v5` grant (`grant::verify_live`; `user|track|play|epoch|exp|source_job`,
+MAC over `v5.` and the payload) makes `GET /play/{track_id}` relay the music
+source's live bytes for a track still downloading (`live_play.rs`). This
+Worker verifies the grant and the track binding, then calls the API's
+`/internal/v1/live-play` over the `API` service binding with the grant and the
+`Range` header. The API re-verifies the grant, re-checks that its play still holds a lease
+slot (a replaced, ended or lapsed play gets `401` on its next read), holds the source key, and
+streams the source's `200`/`206` body; status, `Content-Range` (a total that
+stays fixed), `Content-Length` and `Content-Type` pass through. Source
+failures arrive as bare statuses and render as `404`, `416` or
+`502` + `Retry-After`. No delivered bytes are reported: a live grant belongs
+to a service account, which has no hour meter.
+
 ## Sonari completion callback
 
 Stream forwards `POST /v1/internal/request-fulfilment/source-callback` to the

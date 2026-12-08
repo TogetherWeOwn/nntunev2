@@ -12,7 +12,8 @@
 	import QueueFilter from './QueueFilter.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { pointerQueueDrag } from '../interactions/pointer-queue-drag.js';
-	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
+	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import { contextMenu, menuAt, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '../interactions/track-drag.js';
 
 	interface Props {
@@ -643,7 +644,7 @@
 				const starred = ids.every((x) => favoriteIds.has(x));
 				actions.push({ label: starred ? 'Unstar all' : 'Star all', run: () => toggleFavorites(ids, starred) });
 			}
-			actions.push(unavailablePlaylistAction);
+			actions.push(addToPlaylistAction(ids));
 			if (onremoveids) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const beforeIds = visibleEntries.map(({ track }) => track.id);
 				onremoveids?.(ids);
@@ -666,7 +667,7 @@
 				const starred = favoriteIds.has(id);
 				actions.push({ label: starred ? 'Unstar' : 'Star', run: () => toggleFavorites([id], starred) });
 			}
-			actions.push(unavailablePlaylistAction);
+			actions.push(addToPlaylistAction([id]));
 			if (oncopylink) actions.push({ label: 'Copy link', run: () => { if (at() >= 0) oncopylink?.(id); } });
 			if (onremove) actions.push({ label: 'Remove from queue', destructive: true, run: () => {
 				const i = at();

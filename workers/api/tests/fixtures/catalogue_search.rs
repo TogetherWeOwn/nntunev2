@@ -21,6 +21,7 @@ fn search_marks_what_each_caller_can_play() {
         duration_ms: None,
         art_url: None,
         available: false,
+        track_id: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OWNED), hit(SERVICE_ONLY)],
@@ -48,14 +49,16 @@ fn search_marks_what_each_caller_can_play() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|track| track["available"].as_bool().unwrap())
+            .map(|track| (track["mbid"].as_str().unwrap().to_owned(), track["available"].as_bool().unwrap()))
             .collect::<Vec<_>>()
     };
+    // Playable tracks come first, whatever the order the mirror ranked them in.
+    let order = |playable: &str, other: &str| [(playable.to_owned(), true), (other.to_owned(), false)];
     let path = "/v1/search?q=time";
     assert_eq!(h.call_full("GET", path, None, None, Some(ORIGIN)).status, 401);
     assert_eq!(member("/v1/search?q=t").status, 422);
-    assert_eq!(flags(member(path)), [true, false]);
-    assert_eq!(flags(bearer(path)), [true, false]);
+    assert_eq!(flags(member(path)), order(OWNED, SERVICE_ONLY));
+    assert_eq!(flags(bearer(path)), order(OWNED, SERVICE_ONLY));
 
     let credential = block_on(h.store.native_credentials_for_user("user-plays-1")).unwrap()[0]
         .record
@@ -67,8 +70,8 @@ fn search_marks_what_each_caller_can_play() {
         ..sample
     };
     h.store.service_catalogue.rows.replace(vec![published]);
-    assert_eq!(flags(bearer(path)), [false, true]);
-    assert_eq!(flags(member(path)), [true, false]);
+    assert_eq!(flags(bearer(path)), order(SERVICE_ONLY, OWNED));
+    assert_eq!(flags(member(path)), order(OWNED, SERVICE_ONLY));
 }
 
 #[test]
@@ -80,6 +83,9 @@ fn search_query_string_follows_the_documented_contract() {
     let some = parse("q=ab&type=album&type=track&limit=25").unwrap();
     assert!(!some.artists && some.albums && some.tracks);
     assert_eq!(some.limit, 25);
+    let pattern = crate::catalogue_search::like_pattern;
+    assert_eq!(pattern("Anti-Hero"), "anti_hero");
+    assert_eq!(pattern("Short n' Sweet"), "short n_ sweet");
     let long = format!("q={}", "x".repeat(101));
     for bad in [
         "", "q=a", "q=ab&q=cd", "q=ab&type=label", "q=ab&limit=0", "q=ab&limit=26",

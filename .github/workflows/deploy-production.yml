@@ -91,6 +91,7 @@ jobs:
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
+      SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS }}
       HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
       PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
       PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
@@ -135,6 +136,13 @@ jobs:
         with:
           name: worker-mb
           path: workers/mb/build
+
+      # Before migrations: verify-runtime logs in as the login this pool can otherwise fill.
+      - name: Hold the API's Hyperdrive pool below its login limit
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: timeout -k 2s 30s python3 -I .github/scripts/production_app_pool.py
 
       - name: Apply pending app migrations
         env:
@@ -318,6 +326,17 @@ jobs:
           done
           echo '::error::https://stream.nntune.com/v1/art/placeholder is not an image'
           exit 1
+
+      # Idempotent and last, so an ownership refusal never holds back the Workers. The fulfilment
+      # writer's column grants live in a script, not a migration.
+      - name: Apply request-fulfilment database grants
+        if: env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'
+        env:
+          REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          REQUEST_FULFILMENT_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          REQUEST_FULFILMENT_DB_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
+          REQUEST_FULFILMENT_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+        run: python3 -EsB .github/scripts/request_fulfilment_database.py production
 
   status:
     name: Publish the deploy / production status

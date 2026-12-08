@@ -188,6 +188,98 @@ pub(crate) fn verify_private(
     Ok((grant, digest.ok_or(GrantError::Malformed)?))
 }
 
+/// A verified live grant: the play of a track the source is still
+/// downloading, bound to the source job it is read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveGrant {
+    pub user_id: String,
+    pub track_id: String,
+    pub play_id: String,
+    pub lease_epoch: u64,
+    pub source_job_id: String,
+    pub exp_unix: u64,
+}
+
+/// Sign a live grant (`v5`): `user|track|play|epoch|exp|source_job`, MAC over
+/// `v5.` and the encoded payload like `v3`/`v4`. The raw signer, as
+/// [`issue_v2`]; the `api` Worker mints it with the same clamp.
+pub fn issue_live(grant: &LiveGrant, secret: &[u8]) -> String {
+    let payload = format!(
+        "{}|{}|{}|{}|{}|{}",
+        grant.user_id,
+        grant.track_id,
+        grant.play_id,
+        grant.lease_epoch,
+        grant.exp_unix,
+        grant.source_job_id
+    );
+    let payload_b64 = base64url_encode(payload.as_bytes());
+    let sig = hmac_sha256(secret, format!("v5.{payload_b64}").as_bytes());
+    format!("v5.{payload_b64}.{}", base64url_encode(&sig))
+}
+
+/// Verify a live grant. Same expiry, TTL-cap and clock-skew rules as the
+/// other versions; any other version is [`GrantError::Malformed`] here.
+pub fn verify_live(token: &str, secret: &[u8], now_unix: u64) -> Result<LiveGrant, GrantError> {
+    let rest = token.strip_prefix("v5.").ok_or(GrantError::Malformed)?;
+    let (payload_b64, sig_b64) = rest.split_once('.').ok_or(GrantError::Malformed)?;
+    if token.len() > MAX_GRANT_TOKEN_BYTES
+        || secret.len() < 32
+        || payload_b64.is_empty()
+        || sig_b64.len() > HMAC_ENCODED_BYTES
+    {
+        return Err(GrantError::Malformed);
+    }
+    let sig = base64url_decode(sig_b64).ok_or(GrantError::Malformed)?;
+    let expected = hmac_sha256(secret, &token.as_bytes()[..3 + payload_b64.len()]);
+    if sig.len() != 32 || !constant_time_eq(&sig, &expected) {
+        return Err(GrantError::BadSignature);
+    }
+    let payload = base64url_decode(payload_b64)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or(GrantError::Malformed)?;
+    let mut parts = payload.split('|');
+    let (Some(user), Some(track), Some(play), Some(epoch), Some(exp), Some(job), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return Err(GrantError::Malformed);
+    };
+    let job_ok = !job.is_empty()
+        && job.len() <= 128
+        && job
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !crate::meter::is_valid_key_field(user, 128)
+        || !crate::meter::is_valid_key_field(track, 512)
+        || !crate::meter::is_valid_key_field(play, 512)
+        || !job_ok
+    {
+        return Err(GrantError::Malformed);
+    }
+    let lease_epoch = parse_decimal(epoch).ok_or(GrantError::Malformed)?;
+    let exp_unix = parse_decimal(exp).ok_or(GrantError::Malformed)?;
+    if now_unix >= exp_unix {
+        return Err(GrantError::Expired);
+    }
+    if exp_unix - now_unix > MAX_GRANT_TTL + CLOCK_SKEW_SECS {
+        return Err(GrantError::TtlTooLong);
+    }
+    Ok(LiveGrant {
+        user_id: user.into(),
+        track_id: track.into(),
+        play_id: play.into(),
+        lease_epoch,
+        source_job_id: job.into(),
+        exp_unix,
+    })
+}
+
 fn verify_signed(
     token: &str,
     secret: &[u8],

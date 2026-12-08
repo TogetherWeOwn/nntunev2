@@ -86,6 +86,13 @@ class ProductionLaunchConfig(unittest.TestCase):
         }
         rendered = launch.api_config(env, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
+        self.assertNotIn("SERVICE_ACCOUNT_MONTHLY_REQUESTS", rendered["vars"])
+        for value in ("-1", "5000", "1000000"):
+            capped = launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
+            self.assertEqual(capped["vars"]["SERVICE_ACCOUNT_MONTHLY_REQUESTS"], value)
+        for value in ("many", "1000001"):
+            with self.assertRaises(ValueError):
+                launch.api_config(env | {"SERVICE_ACCOUNT_MONTHLY_REQUESTS": value}, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
         self.assertEqual(rendered["limits"], {"cpu_ms": 300000})
         for key in ("PRODUCTION_MB_HYPERDRIVE_ID",
@@ -180,6 +187,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["name"], "nntune-api")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
+        self.assertEqual(config["placement"], {"region": "aws:us-east-1"}, "beside the PlanetScale origin")
         self.assertEqual(config["observability"], {
             "enabled": True,
             "head_sampling_rate": 1.0,
@@ -294,6 +302,7 @@ class ProductionLaunchConfig(unittest.TestCase):
     def test_mb_worker_uses_the_verified_production_mirror_and_private_cache(self):
         env = BASE | {"PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
         config = launch.mb_config(env, verified_hyperdrive_ids=[MB_DB])
+        self.assertEqual(config["placement"], {"region": "aws:us-east-1"})
         self.assertEqual(config["name"], "nntune-mb-production")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])

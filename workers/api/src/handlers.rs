@@ -284,6 +284,8 @@ pub struct Config {
     pub(crate) track_requests_seed_key: Option<String>,
     /// Paid members may request (`REQUEST_FULFILMENT_PAID_MEMBERS`, ADR 0018).
     pub(crate) track_requests_paid: bool,
+    /// Monthly requests a service account may make (`SERVICE_ACCOUNT_MONTHLY_REQUESTS`).
+    pub(crate) service_account_requests: u32,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -411,6 +413,7 @@ impl Config {
             track_requests_owner: None,
             track_requests_seed_key: None,
             track_requests_paid: false,
+            service_account_requests: crate::track_requests::SERVICE_DEFAULT_REQUESTS,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -904,6 +907,17 @@ pub trait Store {
         async { None }
     }
 
+    /// Recording MBID to the published track id this caller's browser play
+    /// opens, for each of `recordings` it can play.
+    fn browser_playable_tracks(
+        &self,
+        _user_id: &str,
+        _policy: &crate::private_listening::PrivateListening,
+        _recordings: &[&str],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+
     fn open_browser_playback(
         &self,
         _claims: &SessionClaims,
@@ -927,6 +941,25 @@ pub trait Store {
     ) -> impl Future<
         Output = Result<
             crate::private_playback::browser::ServiceOpen<browser_playback_relay::BrowserReceipt>,
+            StoreError,
+        >,
+    > {
+        async { Ok(crate::private_playback::browser::ServiceOpen::NotService) }
+    }
+
+    /// Start a service account's play of a track its open live request is
+    /// still downloading: the fallback when the private library has no row.
+    fn open_live_playback(
+        &self,
+        _user_id: &str,
+        _track_id: &str,
+        _session_id: &str,
+        _config: &Config,
+    ) -> impl Future<
+        Output = Result<
+            crate::private_playback::browser::ServiceOpen<
+                crate::private_playback::live::LiveReceipt,
+            >,
             StoreError,
         >,
     > {
@@ -1859,6 +1892,42 @@ pub trait Store {
             StoreError,
         >,
     > {
+        async { Err(StoreError) }
+    }
+    /// Strictly match a recording against the music source
+    /// (`request_fulfilment::match_live`).
+    fn live_match(
+        &self,
+        _mbid: &str,
+        _now: i64,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::LiveMatch, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Admits a recording already published to the shared library to a
+    /// service account's library (`request_fulfilment::Admission`).
+    fn admit_service_recording(
+        &self,
+        _account: &str,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::Admission, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Start the live fetch for a charged request (`request_fulfilment::start_live`).
+    fn live_start(
+        &self,
+        _request_id: &str,
+        _mbid: &str,
+        _chosen: &crate::request_fulfilment::Chosen,
+        _now: i64,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::LiveStart, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Declines a still-open request that has only one supporter, refunding its unit.
+    fn decline_live_request(
+        &self,
+        _request_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> {
         async { Err(StoreError) }
     }
     /// Resolve a request target's display text from the mirror.
@@ -5807,7 +5876,8 @@ where
 /// `GET /v1/tracks/{recording_mbid}`: one recording in the `/v1/tracks`
 /// item shape. The caller's first member occurrence is `available`; any
 /// other mirror recording reads its first mirror occurrence with `available`
-/// false. Only single-segment, well-formed MBIDs reach the store; malformed
+/// false. With browser playback on, `available` and `track_id` instead
+/// follow what browser play would open, as on the album page. Only single-segment, well-formed MBIDs reach the store; malformed
 /// and mirror-unknown recordings are the same plain 404. Authentication
 /// posture matches [`catalogue_artists`].
 async fn catalogue_track<S, M, D, N>(
@@ -5835,7 +5905,9 @@ where
         cursor: None,
         limit: Some(1),
     };
-    let row = match catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await {
+    let service = catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await;
+    let serviced = matches!(service, Ok(Some(_)));
+    let row = match service {
         Ok(Some(page)) => Ok(page.rows.into_iter().next()),
         Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
         Err(err) => Err(err),
@@ -5845,11 +5917,25 @@ where
         Ok(None) => (ctx.store.mirror_track(mbid).await, false),
         Err(err) => (Err(err), false),
     };
-    match row {
-        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row, available)),
-        Ok(None) => not_found(),
-        Err(_) => unavailable(),
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let mut track = crate::catalogue::track_response(&row, available);
+    if !serviced {
+        // Same answer the album page gives: what browser play would open.
+        let lower = mbid.to_ascii_lowercase();
+        match browser_playable(ctx.store, ctx.cfg, &user_id, &[&lower]).await {
+            Ok(Some(found)) => {
+                track.track_id = found.get(&lower).cloned().flatten();
+                track.available = track.track_id.is_some();
+            }
+            Ok(None) => {}
+            Err(_) => return unavailable(),
+        }
     }
+    catalogue_response(&track)
 }
 
 /// `GET /v1/search`: the whole MusicBrainz catalogue; each track says
@@ -5881,9 +5967,10 @@ where
         Ok(available) => found
             .tracks
             .iter_mut()
-            .for_each(|t| t.available = available.contains(&t.mbid)),
+            .for_each(|t| t.set_playable(&available)),
         Err(_) => return unavailable(),
     }
+    found.tracks.sort_by_key(|t| !t.available);
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
         "artists": found.artists,
@@ -5932,15 +6019,17 @@ where
     }
 }
 
-/// Which recordings the caller can play: a service key reads the private
-/// publication `/v1/tracks` serves, anyone else the library ledger (own or shared).
+/// Which recordings the caller can play, each with the track id that play
+/// opens. A service key reads the private publication `/v1/tracks` serves.
+/// With browser playback on, anyone else gets exactly what browser play would
+/// open; with it off, the library ledger (own or shared), which has no ids.
 pub(crate) async fn available_recordings(
     store: &impl Store,
     cfg: &Config,
     user_id: &str,
     bearer: Option<(&str, &str)>,
     mbids: &[&str],
-) -> Result<std::collections::HashSet<String>, StoreError> {
+) -> Result<crate::catalogue::Playable, StoreError> {
     if mbids.is_empty() {
         return Ok(Default::default());
     }
@@ -5953,8 +6042,11 @@ pub(crate) async fn available_recordings(
         return Ok(page
             .rows
             .into_iter()
-            .map(|row| row.recording_mbid)
+            .map(|row| (row.recording_mbid, None))
             .collect());
+    }
+    if let Some(playable) = browser_playable(store, cfg, user_id, mbids).await? {
+        return Ok(playable);
     }
     use crate::track_requests::TargetKind::Recording;
     let targets: Vec<_> = mbids
@@ -5965,8 +6057,39 @@ pub(crate) async fn available_recordings(
     Ok(states
         .into_iter()
         .filter(|state| state.available)
-        .map(|state| state.mbid)
+        .map(|state| (state.mbid, None))
         .collect())
+}
+
+/// Recording to the track id browser play opens, or `None` when browser
+/// playback is off and the library ledger answers instead.
+async fn browser_playable(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    mbids: &[&str],
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    let Some(policy) = cfg
+        .private_listening
+        .as_ref()
+        .filter(|_| store.browser_playback_enabled())
+    else {
+        return Ok(None);
+    };
+    let valid: Vec<&str> = mbids
+        .iter()
+        .copied()
+        .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
+        .collect();
+    let found = store
+        .browser_playable_tracks(user_id, policy, &valid)
+        .await?;
+    Ok(Some(
+        found
+            .into_iter()
+            .map(|(mbid, track)| (mbid, Some(track)))
+            .collect(),
+    ))
 }
 
 async fn catalogue_service_query(
@@ -6129,6 +6252,9 @@ mod track_requests_http;
 
 #[path = "service_credentials_http.rs"]
 mod service_credentials_http;
+
+#[path = "live_requests_http.rs"]
+mod live_requests_http;
 
 #[allow(dead_code)] // Prepared, with no production route or caller.
 #[path = "listen_history_receiver.rs"]
@@ -7943,6 +8069,48 @@ where
         .await;
     let error =
         |error: crate::api_error::ApiError| json_response(error.status, serde_json::json!(error));
+    if matches!(opened, Ok(ServiceOpen::Refused)) {
+        let live = ctx
+            .store
+            .open_live_playback(user_id, &body.track_id, &body.session_id, ctx.cfg)
+            .await;
+        match live {
+            Ok(ServiceOpen::Opened(live)) => {
+                let mut response = json_response(
+                    200,
+                    serde_json::json!({
+                        "grant": live.grant.token,
+                        "play_id": live.lease.play_id,
+                        "lease_epoch": live.lease.epoch,
+                        "expires_at": live.grant.exp_unix,
+                        "lease_expires_at": live.lease.expires_at,
+                        "heartbeat_interval_secs": null,
+                        "stream_url": ctx.cfg.stream_url(&live.lease.track_id),
+                    }),
+                );
+                response
+                    .extra_headers
+                    .push(("cache-control".into(), "private, no-store".into()));
+                return Some(response);
+            }
+            Ok(ServiceOpen::Held {
+                max_streams,
+                retry_after_secs,
+            }) => {
+                return Some(plan_limit_refusal(
+                    crate::plan_limits::deny_concurrent_lease(
+                        &crate::plan_limits::PlanCaps {
+                            stream_seconds_month: 0,
+                            max_concurrent_streams: max_streams,
+                        },
+                        retry_after_secs,
+                    ),
+                ))
+            }
+            Err(_) => return Some(unavailable()),
+            Ok(_) => {}
+        }
+    }
     Some(match opened {
         Ok(ServiceOpen::NotService) => return None,
         Ok(ServiceOpen::Opened(receipt)) if receipt.user_id == user_id => {
@@ -10784,6 +10952,10 @@ where
             })
             .await
         }
+        ("POST", live_requests_http::PATH) if ctx.cfg.track_requests => {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            heap_route(|| live_requests_http::create(ctx, req, bearer)).await
+        }
         ("POST", requests::SEED_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::seed(ctx, req)).await
         }
@@ -11182,6 +11354,15 @@ pub(crate) mod tests {
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
+        /// Live requests: the strict match and start outcomes to answer, the
+        /// request ids a start was sent for and the ones declined.
+        live_match: RefCell<Option<crate::request_fulfilment::LiveMatch>>,
+        live_start: RefCell<Option<crate::request_fulfilment::LiveStart>>,
+        live_started: RefCell<Vec<String>>,
+        live_declined: RefCell<Vec<String>>,
+        live_admission: RefCell<Option<crate::request_fulfilment::Admission>>,
+        /// An admission lands on a file the play read still refuses (quarantine).
+        live_admitted_unplayable: Cell<bool>,
         service_accounts: RefCell<HashSet<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
@@ -11208,6 +11389,7 @@ pub(crate) mod tests {
         meter_meta: RefCell<HashMap<(String, String), crate::meter_sink::TrackMeterMeta>>,
         browser_receipt: RefCell<Option<browser_playback_relay::BrowserReceipt>>,
         browser_playback_armed: std::cell::Cell<bool>,
+        browser_playable: RefCell<HashMap<String, String>>,
         browser_playback_opens: std::cell::Cell<usize>,
         /// Queued service-key outcomes (front first) and the calls taking them.
         service_opens: RefCell<
@@ -11218,6 +11400,14 @@ pub(crate) mod tests {
             >,
         >,
         service_open_calls: RefCell<Vec<ServiceOpenCall>>,
+        live_opens: RefCell<
+            Vec<
+                crate::private_playback::browser::ServiceOpen<
+                    crate::private_playback::live::LiveReceipt,
+                >,
+            >,
+        >,
+        live_open_calls: RefCell<Vec<(String, String, String)>>,
         /// Stored play windows by idempotency key, mirroring the
         /// monotonic upsert (see `record_play_window`).
         play_windows: RefCell<HashMap<String, crate::ledger::PlayWindow>>,
@@ -11572,6 +11762,19 @@ pub(crate) mod tests {
             self.browser_playback_armed.get()
         }
 
+        async fn browser_playable_tracks(
+            &self,
+            _: &str,
+            _: &crate::private_listening::PrivateListening,
+            recordings: &[&str],
+        ) -> Result<HashMap<String, String>, StoreError> {
+            let playable = self.browser_playable.borrow();
+            Ok(recordings
+                .iter()
+                .filter_map(|mbid| Some((mbid.to_string(), playable.get(*mbid)?.clone())))
+                .collect())
+        }
+
         async fn open_browser_playback(
             &self,
             _: &SessionClaims,
@@ -11613,6 +11816,29 @@ pub(crate) mod tests {
             (!queue.is_empty())
                 .then(|| queue.remove(0))
                 .ok_or(StoreError)
+        }
+
+        async fn open_live_playback(
+            &self,
+            user: &str,
+            track: &str,
+            session: &str,
+            _: &Config,
+        ) -> Result<
+            crate::private_playback::browser::ServiceOpen<
+                crate::private_playback::live::LiveReceipt,
+            >,
+            StoreError,
+        > {
+            self.live_open_calls
+                .borrow_mut()
+                .push((user.into(), track.into(), session.into()));
+            let mut queue = self.live_opens.borrow_mut();
+            Ok(if queue.is_empty() {
+                crate::private_playback::browser::ServiceOpen::NotService
+            } else {
+                queue.remove(0)
+            })
         }
 
         async fn admin_invite_tree(
@@ -13805,6 +14031,12 @@ pub(crate) mod tests {
                     return Ok(CreateOutcome::QuotaExhausted { used, limit });
                 }
             }
+            if let Allowance::Service { limit } = allowance {
+                let used = self.track_request_usage(user_id, month).await?;
+                if used >= limit {
+                    return Ok(CreateOutcome::QuotaExhausted { used, limit });
+                }
+            }
             let (id, outcome) = match open {
                 Some(id) => (id.clone(), CreateOutcome::Joined(id)),
                 None => {
@@ -14069,6 +14301,48 @@ pub(crate) mod tests {
                 },
                 tracks,
             )))
+        }
+        async fn live_match(
+            &self,
+            _mbid: &str,
+            _now: i64,
+        ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
+            self.live_match.borrow().clone().ok_or(StoreError)
+        }
+        async fn admit_service_recording(
+            &self,
+            account: &str,
+            mbid: &str,
+        ) -> Result<crate::request_fulfilment::Admission, StoreError> {
+            use crate::request_fulfilment::Admission;
+            let admission = self
+                .live_admission
+                .borrow()
+                .unwrap_or(Admission::Unpublished);
+            if admission == Admission::Admitted && !self.live_admitted_unplayable.get() {
+                self.track_own_audio
+                    .borrow_mut()
+                    .insert((account.into(), mbid.into()));
+            }
+            Ok(admission)
+        }
+        async fn live_start(
+            &self,
+            request_id: &str,
+            _mbid: &str,
+            _chosen: &crate::request_fulfilment::Chosen,
+            _now: i64,
+        ) -> Result<crate::request_fulfilment::LiveStart, StoreError> {
+            self.live_started.borrow_mut().push(request_id.to_string());
+            self.live_start.borrow().ok_or(StoreError)
+        }
+        async fn decline_live_request(
+            &self,
+            request_id: &str,
+            _now: u64,
+        ) -> Result<(), StoreError> {
+            self.live_declined.borrow_mut().push(request_id.to_string());
+            Ok(())
         }
         async fn track_request_target(
             &self,
@@ -22533,6 +22807,7 @@ pub(crate) mod tests {
 
     include!("../tests/fixtures/private_media_relay.rs");
     include!("../tests/fixtures/service_key_playback.rs");
+    include!("../tests/fixtures/live_play.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
@@ -33154,7 +33429,7 @@ pub(crate) mod tests {
 
     #[test]
     fn track_read_flags_member_tracks_available_for_sessions_and_scoped_bearers() {
-        let h = peppered_harness();
+        let mut h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
         seed_user(&h, "u2", "b@example.com");
         let cookie = magic_login(&h, "a@example.com");
@@ -33215,6 +33490,36 @@ pub(crate) mod tests {
         let item: serde_json::Value = serde_json::from_str(&other.body).unwrap();
         assert_eq!(item["release_mbid"], other_release.as_str());
         assert_eq!(item["available"], false);
+        // Browser play on: any member plays a published recording by its track id,
+        // whoever's request or library it came from.
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(
+            &serde_json::json!({"owner_user_id": "u1", "invite_ids": [1], "expires_at": NOW + 3600})
+                .to_string(),
+        );
+        h.store.browser_playback_armed.set(true);
+        h.store
+            .browser_playable
+            .borrow_mut()
+            .insert(other_recording.clone(), "track-9".into());
+        let published = h.call_bearer(
+            "GET",
+            &format!("/v1/tracks/{}", other_recording.to_ascii_uppercase()),
+            Some(format!("Bearer {library}")),
+        );
+        assert_eq!(published.status, 200, "{}", published.body);
+        let item: serde_json::Value = serde_json::from_str(&published.body).unwrap();
+        assert_eq!(
+            (&item["available"], &item["track_id"]),
+            (&true.into(), &"track-9".into())
+        );
+        let unpublished = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        let item: serde_json::Value = serde_json::from_str(&unpublished.body).unwrap();
+        assert_eq!(
+            (&item["available"], item.get("track_id")),
+            (&false.into(), None)
+        );
+        h.store.browser_playback_armed.set(false);
+        h.config.private_listening = None;
         // A recording the mirror lacks, malformed and nested shapes are one
         // indistinguishable 404.
         for missing in [

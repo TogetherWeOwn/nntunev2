@@ -32,6 +32,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         duration_ms: None,
         art_url: None,
         available: false,
+        track_id: None,
     };
     let artist_page = Page::Artist(ArtistPage {
         albums: vec![album_hit(300)],
@@ -48,6 +49,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         artist_mbid: None,
         release_mbid: mbid(release),
         available: false,
+        track_id: None,
     };
     let album_page = Page::Album(AlbumPage {
         album: AlbumInfo {
@@ -58,7 +60,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     });
     h.store.track_shared_audio.borrow_mut().insert(mbid(112));
     h.store.track_shared_audio.borrow_mut().insert(mbid(1002));
-    let get = |path: &str| {
+    let get = |h: &Harness, path: &str| {
         let req = Request {
             method: "GET".into(),
             path: path.into(),
@@ -73,7 +75,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         (response.status, body)
     };
     h.store.detail_page.replace(Some(artist_page));
-    let (status, page) = get(&format!("/v1/artists/{}", mbid(1)));
+    let (status, page) = get(&h, &format!("/v1/artists/{}", mbid(1)));
     assert_eq!(status, 200, "{page}");
     let top = page["top_tracks"].as_array().unwrap();
     assert_eq!(top.len(), 10);
@@ -81,7 +83,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     assert!(top[1..].iter().all(|t| t["available"] == false));
     assert_eq!(page["albums"][0]["art_url"], format!("/v1/release-groups/{}/art", mbid(300)));
     h.store.detail_page.replace(Some(album_page.clone()));
-    let (status, page) = get(&format!("/v1/release-groups/{}", mbid(300)));
+    let (status, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["album"]["release_mbid"], mbid(600));
     assert_eq!(page["tracks"].as_array().map(Vec::len), Some(2));
@@ -92,9 +94,23 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         "/v1/artists/not-an-mbid".into(),
         "/v1/release-groups/not-an-mbid".into(),
     ] {
-        assert_eq!(get(&path).0, 404, "{path}");
+        assert_eq!(get(&h, &path).0, 404, "{path}");
     }
     h.store.detail_page.replace(Some(album_page));
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        &serde_json::json!({"owner_user_id": "user-plays-1", "invite_ids": [1], "expires_at": NOW + 3600}).to_string(),
+    );
+    // Browser play on: the page lists what browser play would open, by track id.
+    h.store.browser_playback_armed.set(true);
+    h.store.browser_playable.borrow_mut().insert(mbid(1001), "track-1001".into());
+    let (status, page) = get(&h, &format!("/v1/release-groups/{}", mbid(300)));
+    assert_eq!(status, 200, "{page}");
+    let tracks = page["tracks"].as_array().unwrap();
+    assert_eq!(tracks.iter().filter(|t| t["available"] == true).count(), 1);
+    assert!(tracks.iter().any(|t| t["mbid"] == mbid(1001) && t["track_id"] == "track-1001"));
+    assert!(tracks.iter().all(|t| t["available"] == true || t.get("track_id").is_none()));
+    h.store.browser_playback_armed.set(false);
+    h.config.private_listening = None;
     let bearer = Request {
         method: "GET".into(),
         path: format!("/v1/release-groups/{}", mbid(300)),

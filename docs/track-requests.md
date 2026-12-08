@@ -86,7 +86,7 @@ sweep. Member rows carry no `revision`.
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
-| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
+| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available` (the caller can play it), the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
 | `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
 
 Request outcomes:
@@ -134,10 +134,13 @@ list's `session_binding` is `null`. Poll a request by its `kind` and `mbid`:
 stage.
 
 Eligibility is the cookie rule, with one addition. A service account (a
-`service_accounts` row) may file whatever the owner gate or paid mode, with
-no monthly cap: its internal plan carries no request quota. Calls stay
-limited to 20 creates a minute, and the fulfilment queue's source budget
-bounds the work. A key on any other account follows the cookie rules, so
+`service_accounts` row) may file whatever the owner gate or paid mode. It
+spends one unit per request like a member, against the API Worker var
+`SERVICE_ACCOUNT_MONTHLY_REQUESTS` (default 5000, `-1` unlimited; a value
+that is not a whole number from -1 to 1000000 reads as the default) in the
+same quota window, with declined requests refunded. Calls stay limited to
+20 creates a minute, and the fulfilment queue's source budget bounds the
+work. A key on any other account follows the cookie rules, so
 under the owner gate it gets the 404. Search, release and retry stay
 cookie-only. Mint the key on the service account's session with
 `requests:write`; keys minted before this scope existed lack it.
@@ -170,6 +173,28 @@ private-listening gate by role, so the operator can check `/rest` without a brow
 Subsonic, so add `"user_id"` of a service account to issue or revoke a key that can `stream`. `scripts/service_key.py` drives them: it
 writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
 and never prints it. Issue the new key, prove it, then revoke the old one.
+The `live-play-probe` workflow (manual, `main` only, `production` Environment)
+uses the same routes to issue a temporary bot key, time the bot's live-play
+calls, and revoke it; a run that cannot revoke fails and names the key's label.
+Each run, and a final step that runs even on cancel, also revokes any
+`live-play-probe-*` key an earlier run left behind.
+
+### Live requests
+
+`POST /v1/live-requests` with `{"mbid"}` (a recording) is the bot's "play it
+now": a service-account key with `requests:write` only; a member or session gets the
+unknown-path 404 and a key without that scope 403. It answers `{"status":"available","track"}` when the
+track is already playable for the account, or is published to the shared
+library and so is admitted to the account on the spot (never fetched a second
+time or charged), `{"status":"not_available"}` when
+no source candidate is confirmed to be that recording or the shared library
+holds it in a way the account cannot be given (nothing is fetched or
+charged), and otherwise `{"status":"live","request_id","track"}` after
+starting one single-track fetch at the highest priority. The request is
+charged like any other (a repeat or a join costs what ADR 0018 says), and the
+normal callback, pull and ingest finish it, so the next play comes from the
+library. A source that is down gives 503 and the request it made is declined
+and refunded.
 
 ## Fulfilment
 
@@ -180,6 +205,13 @@ reads the queue in the transaction that rechecks the admin. A member read
 sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
+
+When fulfilment publishes a track, it also admits it to each service account
+supporting an open request for that recording, under the private-listening
+cohort's invite that account redeemed, so the bot can play it. This is best
+effort inside the publish transaction: if the writer's grants
+(`scripts/request_fulfilment_grants.sql`) were not re-applied, the ingest still
+succeeds and the track is simply not admitted.
 
 ## Data
 

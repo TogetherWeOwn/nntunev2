@@ -6,6 +6,29 @@ use nntune_music_source::MusicSource;
 use super::memory::{FakeIngest, MemoryMirror, MemorySource, MemoryStore};
 use super::{FulfilmentSettings, FulfilmentStore, IngestHandoff, Mirror};
 
+/// What matching reads: the settings, the source and the mirror.
+pub trait MatchDeps {
+    type Source: MusicSource;
+    type Mirror: Mirror;
+    fn settings(&self) -> &FulfilmentSettings;
+    fn source(&self) -> &Self::Source;
+    fn mirror(&self) -> &Self::Mirror;
+}
+
+impl<D: FulfilmentDeps> MatchDeps for D {
+    type Source = D::Source;
+    type Mirror = D::Mirror;
+    fn settings(&self) -> &FulfilmentSettings {
+        FulfilmentDeps::settings(self)
+    }
+    fn source(&self) -> &Self::Source {
+        FulfilmentDeps::source(self)
+    }
+    fn mirror(&self) -> &Self::Mirror {
+        FulfilmentDeps::mirror(self)
+    }
+}
+
 pub trait FulfilmentDeps {
     type Source: MusicSource;
     type Store: FulfilmentStore;

@@ -19,6 +19,10 @@ pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
+    /// The release a fetched album matches instead of the requested one.
+    pub album_edition: Option<super::AlbumMatch>,
+    /// Recordings that carry the fetched track's ISRC.
+    pub carriers: Vec<String>,
 }
 
 impl Mirror for MemoryMirror {
@@ -39,12 +43,28 @@ impl Mirror for MemoryMirror {
         Ok(found.cloned().unwrap_or(fallback))
     }
 
+    async fn target_carries(
+        &self,
+        target: &Target,
+        _: &nntune_music_source::SourceTrack,
+    ) -> Result<bool, StoreError> {
+        Ok(self.carriers.contains(&target.mbid))
+    }
+
     async fn album_files_match(
         &self,
-        _: &str,
+        release: &str,
         files: &[nntune_music_source::JobFile],
-    ) -> Result<bool, StoreError> {
-        Ok(!self.reject_albums && !files.is_empty())
+    ) -> Result<Option<super::AlbumMatch>, StoreError> {
+        if let Some(edition) = &self.album_edition {
+            return Ok(Some(edition.clone()));
+        }
+        let positions = |f: &nntune_music_source::JobFile| Some((f.disc_number?, f.track_number?));
+        let matched = (!self.reject_albums && !files.is_empty()).then(|| super::AlbumMatch {
+            release_mbid: release.to_owned(),
+            positions: files.iter().filter_map(positions).collect(),
+        });
+        Ok(matched)
     }
 }
 
@@ -121,6 +141,14 @@ impl FulfilmentStore for MemoryStore {
         Ok(job)
     }
 
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let joined = self.joined.borrow();
+        let serving = joined
+            .iter()
+            .find(|(_, ids)| ids.iter().any(|id| id == request_id));
+        Ok(self.job(serving.map_or(request_id, |(job, _)| job.as_str())))
+    }
+
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
         #[cfg(test)]
         self.calls.borrow_mut().push("due");
@@ -132,8 +160,9 @@ impl FulfilmentStore for MemoryStore {
         let js = self.jobs.borrow();
         let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
         // Stable: ties keep request-id order from the map.
-        let ingesting = |j: &FulfilmentJob| matches!(j.state, State::Ingesting { .. });
-        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || ingesting(j));
+        let moving =
+            |j: &FulfilmentJob| matches!(j.state, State::Pulling { .. } | State::Ingesting { .. });
+        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || moving(j));
         let rank = |j: &FulfilmentJob| (std::cmp::Reverse(j.priority), j.due_at, j.created_at);
         due.sort_by_key(|j| (late(j), rank(j)));
         due.truncate(limit);
@@ -157,6 +186,12 @@ impl FulfilmentStore for MemoryStore {
     async fn source_slots_held(&self) -> Result<u32, StoreError> {
         let js = self.jobs.borrow();
         Ok(js.values().filter(|j| j.state.holds_source_slot()).count() as u32)
+    }
+
+    async fn jobs_pulling(&self) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        let pulling = |j: &&FulfilmentJob| matches!(j.state, State::Pulling { .. });
+        Ok(js.values().filter(pulling).count() as u32)
     }
 
     async fn find_by_source_job(

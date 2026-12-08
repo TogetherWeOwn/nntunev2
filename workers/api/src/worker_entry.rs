@@ -407,6 +407,9 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .filter(|key| !key.is_empty());
     config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
+    config.service_account_requests = crate::track_requests::service_limit(
+        env_string(env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS").as_deref(),
+    );
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
@@ -2861,6 +2864,24 @@ impl PgStore {
         }
     }
 
+    /// Names which headless playback open failed; the caller still sees
+    /// only the opaque `StoreError`.
+    fn record_open_failure<T>(
+        &self,
+        event: &str,
+        opened: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if opened.is_err() {
+            let build_sha = self
+                .env
+                .as_ref()
+                .map(build_sha_from_env)
+                .unwrap_or_default();
+            let _ = Self::db_failure(event, &self.trace_id, &build_sha, None);
+        }
+        opened
+    }
+
     /// The one database-failure record shape. No detail in logs: driver
     /// errors can carry host/role strings, so only the fixed event name
     /// says where it failed, plus the optional fixed-shape `sqlstate`
@@ -5306,6 +5327,33 @@ impl Store for PgStore {
         .ok()
     }
 
+    async fn browser_playable_tracks(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+        recordings: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        use private_browser_worker::Settings;
+        Self::bounded(
+            async {
+                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                    return Ok(Default::default());
+                };
+                let db = self.connect().await?;
+                crate::private_catalogue_playable::playable_tracks(
+                    &db,
+                    user_id,
+                    policy,
+                    settings.scope(),
+                    recordings,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn open_browser_playback(
         &self,
         claims: &crate::session::SessionClaims,
@@ -5358,7 +5406,7 @@ impl Store for PgStore {
         if !cfg.headless_playback {
             return Ok(ServiceOpen::NotService);
         }
-        Self::bounded(
+        let opened = Self::bounded(
             async {
                 let (Some(settings), Some(service)) =
                     (self.env.as_ref().and_then(Settings::load), service(cfg))
@@ -5382,7 +5430,45 @@ impl Store for PgStore {
             },
             TOTAL_TIMEOUT_MS,
         )
-        .await
+        .await;
+        self.record_open_failure("api.plays.service_open_failed", opened)
+    }
+
+    async fn open_live_playback(
+        &self,
+        user_id: &str,
+        track_id: &str,
+        session_id: &str,
+        cfg: &Config,
+    ) -> Result<
+        crate::private_playback::browser::ServiceOpen<crate::private_playback::live::LiveReceipt>,
+        StoreError,
+    > {
+        use crate::private_playback::browser::ServiceOpen;
+        use private_browser_worker::service;
+        if !cfg.headless_playback {
+            return Ok(ServiceOpen::NotService);
+        }
+        let opened = Self::bounded(
+            async {
+                let Some(service) = service(cfg) else {
+                    return Ok(ServiceOpen::NotService);
+                };
+                let mut db = self.connect().await?;
+                service
+                    .open_live_key(
+                        &mut db,
+                        user_id,
+                        track_id,
+                        session_id,
+                        private_browser_worker::now,
+                    )
+                    .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await;
+        self.record_open_failure("api.plays.live_open_failed", opened)
     }
 
     async fn browser_playback_receipt(
@@ -8534,6 +8620,91 @@ impl Store for PgStore {
         .await
     }
 
+    async fn live_match(
+        &self,
+        mbid: &str,
+        now: i64,
+    ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
+        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+        if let Some(env) = &self.env {
+            return Self::bounded(
+                async {
+                    let mirror = self.connect_mirror().await?;
+                    crate::request_fulfilment::runtime::live_match(env, mirror, mbid, now)
+                        .await
+                        .map_err(|_| StoreError)
+                },
+                TOTAL_TIMEOUT_MS,
+            )
+            .await;
+        }
+        let _ = (mbid, now);
+        Err(StoreError)
+    }
+
+    async fn admit_service_recording(
+        &self,
+        account: &str,
+        mbid: &str,
+    ) -> Result<crate::request_fulfilment::Admission, StoreError> {
+        use crate::request_fulfilment::Admission;
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                if !crate::track_requests::published_recording_on(&client, mbid).await? {
+                    return Ok(Admission::Unpublished);
+                }
+                drop(client);
+                #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                if let Some(env) = &self.env {
+                    return crate::request_fulfilment::runtime::admit_account(env, account, mbid)
+                        .await
+                        .map_err(|_| StoreError);
+                }
+                let _ = account;
+                Err(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn live_start(
+        &self,
+        request_id: &str,
+        mbid: &str,
+        chosen: &crate::request_fulfilment::Chosen,
+        now: i64,
+    ) -> Result<crate::request_fulfilment::LiveStart, StoreError> {
+        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+        if let Some(env) = &self.env {
+            return Self::bounded(
+                async {
+                    let app = self.connect_owned().await?;
+                    let live = (request_id, mbid, chosen.clone());
+                    crate::request_fulfilment::runtime::live_start(env, app, live, now)
+                        .await
+                        .map_err(|_| StoreError)
+                },
+                TOTAL_TIMEOUT_MS,
+            )
+            .await;
+        }
+        let _ = (request_id, mbid, chosen, now);
+        Err(StoreError)
+    }
+
+    async fn decline_live_request(&self, request_id: &str, now: u64) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::decline_sole_on(&client, request_id, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn track_request_target(
         &self,
         kind: crate::track_requests::TargetKind,
@@ -11019,6 +11190,26 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         let result =
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
         return finish_early(result, "/v1/{catalogue}/artwork");
+    }
+    if request.path == crate::live_play_relay::RELAY_PATH {
+        let lease_held = async |grant: &crate::play_grant::LiveGrant| {
+            if !config.headless_playback {
+                return Some(false);
+            }
+            let check = async {
+                let db = ctx.store.connect().await?;
+                let slots = query_playback_lease_slots(&db, &grant.user_id).await?;
+                Ok::<_, StoreError>(crate::playback::lease_holds(
+                    &slots,
+                    &grant.play_id,
+                    grant.lease_epoch,
+                    ctx.now,
+                ))
+            };
+            with_deadline(check, 4_500, StoreError).await.ok()
+        };
+        let result = boxed(crate::live_play_relay::relay(&req, &env, lease_held)).await;
+        return finish_early(result, crate::live_play_relay::RELAY_PATH);
     }
     let served_method = request.method.clone();
     let served_path = served_display_path(&request.path);

@@ -102,6 +102,23 @@ fn unsure_matches_wait_for_review_with_reasons() {
 }
 
 #[test]
+fn a_shared_isrc_resolves_only_when_the_requested_recording_carries_it() {
+    let shared = || MatchOutcome::NeedsReview {
+        reasons: vec![ReviewReason::IsrcAmbiguous],
+    };
+    let job = matched(&deps(shared()), recording(), 0);
+    assert_eq!(why(&job), ["isrc_ambiguous"]);
+    let mut d = deps(shared());
+    d.mirror.carriers = vec![REC.into()];
+    let job = matched(&d, recording(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Track, None));
+    let mut d = deps(shared());
+    d.mirror.carriers = vec![REC.into()];
+    let job = matched(&d, release(), 0);
+    assert_eq!(why(&job), ["isrc_ambiguous"]);
+}
+
+#[test]
 fn review_lists_are_bounded_and_unknown_targets_fail() {
     let mut d = deps(isrc_match());
     d.source.results.clear();

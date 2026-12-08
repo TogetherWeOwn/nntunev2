@@ -125,5 +125,9 @@ if __name__ == "__main__":
         else:
             sys.exit("usage: production_migrate.py verify-runtime|apply")
     except (ApplyError, StagingApplyError, GateError, CategorizedFailure, OSError, TypeError, ValueError, KeyError,
-            IndexError, subprocess.TimeoutExpired, KeyboardInterrupt):
-        sys.exit("Production migration refused. Reconcile target and migration ledger before retrying.")
+            IndexError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        # These messages are fixed text or already redacted (psql output never is);
+        # a wrapped cause shows only its class.
+        cause = f" <- {type(error.__cause__).__name__}" if error.__cause__ else ""
+        sys.exit(f"Production migration refused ({type(error).__name__}: {error}{cause}). "
+                 "Reconcile target and migration ledger before retrying.")

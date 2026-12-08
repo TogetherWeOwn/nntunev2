@@ -201,7 +201,9 @@ fn assert_bounded(piece: &str, name: &str) {
     // TOTAL_TIMEOUT_MS race with the statements.
     assert!(
         call.args[0].contains(connection)
-            || (connection == "self.connect()" && call.args[0].contains("self.connect_mirror()")),
+            || (connection == "self.connect()"
+                && (call.args[0].contains("self.connect_mirror()")
+                    || call.args[0].contains("self.connect_owned()"))),
         "{name} must connect or open the audit transaction inside the bound operation"
     );
     assert_eq!(call.args[1], budget, "{name} must use its named budget");

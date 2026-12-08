@@ -71,7 +71,7 @@ struct PlanFeatureBody {
     expected_revision: u64,
 }
 
-fn coded(code: &str, message: &str) -> Response {
+pub(super) fn coded(code: &str, message: &str) -> Response {
     let error = crate::api_error::ApiError::by_code(code, message);
     json_response(error.status, serde_json::json!(error))
 }
@@ -105,7 +105,8 @@ fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
 /// (`None` = not eligible). `bearer` is the user of a key the scope gate
 /// already admitted. Every route checks the role first, then requires the
 /// page's session binding of a cookie caller. A service account files as
-/// itself with no monthly cap: its internal plan carries no request quota.
+/// itself under `SERVICE_ACCOUNT_MONTHLY_REQUESTS`: its internal plan has no
+/// plan feature row.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -141,8 +142,12 @@ where
     if let Some(claims) = &claims {
         require_session_binding(claims, expected)?;
     }
-    if admin || service {
+    if admin {
         return Ok((user_id, claims, Some(Allowance::Unlimited)));
+    }
+    if service {
+        let limit = ctx.cfg.service_account_requests;
+        return Ok((user_id, claims, Some(Allowance::Service { limit })));
     }
     let subscription = ctx
         .store
@@ -183,7 +188,11 @@ where
     let used = ctx.store.track_request_usage(user_id, window);
     let used = used.await.map_err(|_| internal())?;
     let limit = match allowance {
-        Allowance::Monthly { limit, .. } if limit != tr::UNLIMITED => Some(limit),
+        Allowance::Monthly { limit, .. } | Allowance::Service { limit }
+            if limit != tr::UNLIMITED =>
+        {
+            Some(limit)
+        }
         _ => None,
     };
     Ok((used, limit, window.1))
@@ -191,7 +200,7 @@ where
 
 /// Eligible member with a parsed JSON object body and a rate slot claimed
 /// under the deletion fence (a fenced account claims none).
-async fn eligible_post<S, M, D, N, T>(
+pub(super) async fn eligible_post<S, M, D, N, T>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     scope: &str,
@@ -416,13 +425,26 @@ where
         Ok(states) => states,
         Err(_) => return internal(),
     };
+    // Playable, not merely held: the page and this list must agree.
+    let recordings: Vec<&str> = targets[1..].iter().map(|(_, mbid)| mbid.as_str()).collect();
+    let playable = match available_recordings(ctx.store, ctx.cfg, &user_id, None, &recordings).await
+    {
+        Ok(playable) => playable,
+        Err(_) => return internal(),
+    };
+    let all_playable =
+        !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains_key(*mbid));
     let state_of = |kind: TargetKind, mbid: &str| {
         states
             .iter()
             .find(|state| state.kind == kind.as_str() && state.mbid == mbid)
             .map(|state| {
+                let available = match kind {
+                    TargetKind::Recording => playable.contains_key(mbid),
+                    TargetKind::Release => state.available || all_playable,
+                };
                 serde_json::json!({
-                    "available": state.available,
+                    "available": available,
                     "request_id": state.request_id,
                     "request_status": state.request_status,
                     "supporting": state.supporting,

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -67,7 +68,7 @@ class RefreshTest(unittest.TestCase):
         os.environ["PGDATABASE"] = db
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
                           "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
-                          "0065_mb_mirror_slim.sql"):
+                          "0065_mb_mirror_slim.sql", "0077_mb_search_views.sql"):
             sql((ROOT / "migrations" / migration).read_text())
         sql((ROOT / "migrations" / "0064_mb_cc0_refresh_state.sql").read_text())
         # 0065 removes exactly these objects; the writers below run without them.
@@ -138,6 +139,18 @@ class RefreshTest(unittest.TestCase):
                     if event == "lag":
                         snapshot(spool, NEXT + 1, "2025-02-09T04:05:06Z", schema=32)
             self.assertEqual(sql("SELECT xmin,sequence FROM mb_cc0_refresh_state"), checkpoint)
+
+
+class SearchViewsTest(unittest.TestCase):
+    def test_rebuild_runs_at_most_daily(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(refresh, "psql") as psql:
+            work = Path(directory)
+            self.assertTrue(refresh.refresh_search_views(work))
+            self.assertFalse(refresh.refresh_search_views(work))
+            old = time.time() - refresh.SEARCH_VIEWS_INTERVAL - 1
+            os.utime(work / "search-views.refreshed", (old, old))
+            self.assertTrue(refresh.refresh_search_views(work))
+            self.assertEqual(psql.call_count, 2)
 
 
 if __name__ == "__main__":

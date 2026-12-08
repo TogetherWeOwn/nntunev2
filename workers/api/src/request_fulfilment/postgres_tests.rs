@@ -402,6 +402,92 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         .await,
         "open"
     );
+
+    let live_mbid = "a0a00000-0000-4000-8000-000000000004";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role) VALUES
+               ('rf-bot', 'rf-bot@example.test', 1, 'member');
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('rf-live-request', 'recording', '{live_mbid}', 'Live track', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-live-request', 'rf-bot', 1), ('rf-live-request', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    let mut live = job("rf-live-request", "recording", live_mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-live-scope"));
+    live.due_at = NOW + 60;
+    assert!(scoped.insert(&live).await.unwrap());
+    assert!(wake(&scoped, "sj-live-scope", NOW).await.unwrap());
+    let due = scoped.due(NOW, 16).await.unwrap();
+    assert!(due.iter().any(|j| j.request_id == "rf-live-request"));
+    let seen = scoped.job_for_request("rf-live-request").await.unwrap();
+    assert_eq!(seen.unwrap().priority, super::LIVE_PRIORITY);
+    assert!(scoped
+        .job_for_request("no-such-request")
+        .await
+        .unwrap()
+        .is_none());
+    let mut done = scoped.get("rf-live-request").await.unwrap().unwrap();
+    done.state = State::Playable;
+    assert!(scoped.save(&done, done.version).await.unwrap());
+    let status = "SELECT status FROM track_requests WHERE id = 'rf-live-request'";
+    assert_eq!(text(&observer, status).await, "fulfilled");
+
+    let shared = "a0a00000-0000-4000-8000-000000000005";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('rf-sole', 'recording', '{shared}', 'Sole', 1),
+               ('rf-shared', 'recording', 'a0a00000-0000-4000-8000-000000000006', 'Shared', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-sole', 'rf-bot', 1), ('rf-shared', 'rf-bot', 1), ('rf-shared', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    for id in ["rf-sole", "rf-shared"] {
+        crate::track_requests::decline_sole_on(&observer, id, NOW as u64)
+            .await
+            .unwrap();
+    }
+    let state = |id| format!("SELECT status FROM track_requests WHERE id = '{id}'");
+    assert_eq!(text(&observer, &state("rf-sole")).await, "declined");
+    assert_eq!(text(&observer, &state("rf-shared")).await, "open");
+
+    use super::fixtures::{deps, isrc_match, REC as FIXTURE_REC};
+    use super::{match_live, start_live, LiveMatch, LiveStart};
+    let source = deps(isrc_match());
+    let LiveMatch::Confirmed(chosen) = match_live(&source, FIXTURE_REC, 0).await.unwrap() else {
+        panic!("not confirmed");
+    };
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('rf-live-join', 'recording', '{FIXTURE_REC}', 'Joined', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-live-join', 'rf-bot', 1), ('rf-live-join', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let started = start_live(
+            &source.source,
+            &all,
+            None,
+            "rf-live-join",
+            FIXTURE_REC,
+            *chosen.clone(),
+            NOW,
+        );
+        assert_eq!(started.await.unwrap(), LiveStart::Started);
+    }
+    assert_eq!(source.source.started.borrow().len(), 1, "one start in all");
+    let joined = all.get("rf-live-join").await.unwrap().unwrap();
+    assert_eq!(joined.priority, super::LIVE_PRIORITY);
+    assert!(joined.state.source_job_id().is_some());
+    assert!(!scoped.due(NOW + 3600, 16).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -468,4 +554,141 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert_eq!(admitted(8, 2, NOW + 1).await, ["b1"]);
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
+}
+
+#[tokio::test]
+async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_it() {
+    use super::service_admission::{admit_recording, admit_requesters};
+    use super::Admission;
+    use crate::private_listening::PrivateListening;
+
+    let client = connect_to("nntune_admission_ci").await;
+    let mut writer = connect_to("nntune_admission_ci").await;
+    let (owner, bot, plain) = ("adm-owner", "adm-bot", "adm-plain");
+    let (mbid, track) = (REC, "a0a00000-0000-4000-8000-0000000000a1");
+    client
+        .batch_execute(&format!(
+            "{schema}
+             CREATE TABLE public.catalogue_s3_sources (track_id UUID, source_job_id TEXT,
+               accepted_seq BIGINT, object_id UUID);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('{owner}', 'adm-owner@example.test', 1, 'admin', NULL),
+               ('{bot}', 'adm-bot@example.test', 1, 'member', 'h-bot'),
+               ('{plain}', 'adm-plain@example.test', 1, 'member', 'h-plain');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('{bot}', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (701, 'h-bot', TRUE, 1, '{owner}', 'admin', 'adm-bot@example.test', 100, '{bot}', 2),
+               (702, 'h-plain', TRUE, 1, '{owner}', 'admin', 'adm-plain@example.test', 100, '{plain}', 2);
+             INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no)
+               VALUES ('{track}', '{mbid}', gen_random_uuid(), 'Song', 1, 1);
+             INSERT INTO catalogue_s3_sources VALUES
+               ('{track}', 'ticket-1', 1, 'a0a00000-0000-4000-8000-0000000000b1');
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('adm-request', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('adm-request', '{bot}', 1), ('adm-request', '{plain}', 2);",
+            schema = include_str!("../private_library_schema.sql"),
+        ))
+        .await
+        .unwrap();
+    let policy = |owner: &str, invites: &str| {
+        PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{owner}","invite_ids":{invites},"expires_at":4000000000}}"#
+        ))
+        .unwrap()
+    };
+    let ticket = (track, "ticket-1");
+    let admissions = "SELECT recipient_id FROM private_library_admissions ORDER BY 1";
+    let mut admit = async |policy: Option<&PrivateListening>, who: &str, ticket| {
+        let mut tx = writer.transaction().await.unwrap();
+        let count = admit_requesters(&mut tx, policy, who, ticket).await;
+        tx.commit().await.unwrap();
+        count
+    };
+
+    let all = policy(owner, "[701, 702]");
+    assert_eq!(
+        admit(Some(&policy("someone-else", "[701]")), owner, ticket).await,
+        0
+    );
+    assert_eq!(admit(Some(&all), "someone-else", ticket).await, 0);
+    assert_eq!(admit(None, owner, ticket).await, 0);
+    assert_eq!(admit(Some(&all), owner, (track, "other-ticket")).await, 0);
+    assert_eq!(admit(Some(&policy(owner, "[702]")), owner, ticket).await, 0);
+    assert_eq!(admit(Some(&all), owner, ticket).await, 1);
+    assert_eq!(text(&client, admissions).await, bot);
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "replay changes nothing"
+    );
+
+    client
+        .batch_execute(
+            "DELETE FROM private_library_admissions;
+             UPDATE invite_codes SET revoked_at = 3 WHERE id = 701;",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "a revoked invite admits nothing"
+    );
+    client
+        .batch_execute(
+            "UPDATE invite_codes SET revoked_at = NULL WHERE id = 701;
+             UPDATE track_requests SET status = 'declined', resolved_at = 3;",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "a closed request admits nothing"
+    );
+
+    // By recording: no request needed (it was declined above), and a track
+    // already published is never reported as missing.
+    let admit_mbid = async |policy: Option<&PrivateListening>, who: &str, mbid: &str| {
+        admit_recording(&writer, policy, owner, (who, mbid))
+            .await
+            .unwrap()
+    };
+    let none = "0b0b0000-0000-4000-8000-000000000000";
+    let published =
+        |mbid: &'static str| crate::track_requests::published_recording_on(&client, mbid);
+    assert!(published(mbid).await.unwrap() && !published(none).await.unwrap());
+    assert_eq!(admit_mbid(None, bot, mbid).await, Admission::Unpublished);
+    let other = policy("someone-else", "[701]");
+    assert_eq!(
+        admit_mbid(Some(&other), bot, mbid).await,
+        Admission::Unpublished
+    );
+    assert_eq!(
+        admit_mbid(Some(&all), bot, none).await,
+        Admission::Unpublished
+    );
+    assert_eq!(
+        admit_mbid(Some(&all), plain, mbid).await,
+        Admission::Unadmittable
+    );
+    let none_held = "SELECT count(*)::text FROM private_library_admissions";
+    assert_eq!(text(&client, none_held).await, "0");
+    assert_eq!(admit_mbid(Some(&all), bot, mbid).await, Admission::Admitted);
+    assert_eq!(text(&client, admissions).await, bot);
+    assert_eq!(
+        admit_mbid(Some(&all), bot, &mbid.to_uppercase()).await,
+        Admission::Admitted,
+        "admitting again is a no-op, whatever the id's case"
+    );
+    client
+        .batch_execute("UPDATE invite_codes SET revoked_at = 3 WHERE id = 701")
+        .await
+        .unwrap();
+    assert_eq!(
+        admit_mbid(Some(&all), bot, mbid).await,
+        Admission::Unadmittable
+    );
 }

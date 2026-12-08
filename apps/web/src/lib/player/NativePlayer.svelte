@@ -65,7 +65,7 @@
 			{#if sticky}
 				<div data-testid="mini-player">
 					<a class="nt-player-track" id="nt-player-track" href="/now-playing" onclick={openNowPlaying}>
-						<span class="nt-player-art" aria-hidden="true"><Artwork src={currentTrack.artworkUrl} /></span>
+						<span class="nt-player-art" aria-hidden="true"><Artwork src={currentTrack.artworkUrl} eager /></span>
 						<span class="nt-player-identity" data-testid="library-now-playing">
 							<strong>{displayTitle(currentTrack)}</strong>{#if displayArtist(currentTrack)}<span class="nt-visually-hidden">{' — '}</span><small>{displayArtist(currentTrack)}</small>{/if}
 						</span>

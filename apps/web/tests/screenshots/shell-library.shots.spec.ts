@@ -9,7 +9,7 @@ test.use({ colorScheme: 'dark', reducedMotion: 'reduce', viewport: { width: 1440
 
 const savedItems = [
 	...[0, 2, 4].map((n, i) => ({ kind: 'album', id: albums[n]!.mbid, title: albums[n]!.title, subtitle: albums[n]!.artist, artPath: albums[n]!.art_url, savedAt: 800 - i })),
-	...[0, 1, 3].map((n, i) => ({ kind: 'artist', id: artists[n]!.mbid, title: artists[n]!.name, subtitle: '', artPath: `/v1/artists/${artists[n]!.mbid}/image`, savedAt: 700 - i })),
+	...[0, 1, 3].map((n, i) => ({ kind: 'artist', id: artists[n]!.mbid, title: artists[n]!.name, subtitle: '', artPath: `/v1/art/artist/${artists[n]!.mbid}/250`, savedAt: 700 - i })),
 	{ kind: 'playlist', id: 'late-night', title: 'Late night drive', subtitle: 'You', artPath: null, savedAt: 600 },
 	{ kind: 'playlist', id: 'focus', title: 'Focus', subtitle: 'You', artPath: null, savedAt: 500 }
 ];

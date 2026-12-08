@@ -43,7 +43,9 @@ listening already does. For a service account (an internal, non-billable
 `service_accounts` plan row), that library is the private-library tracks
 the owner admitted to the account. Its plays get a private-storage grant
 for one fixed track window, in up to the plan's concurrent streams (the
-[service account rules](../playback-leases.md#service-accounts-private-library)). Every renewal that names a `play_id` is strict:
+[service account rules](../playback-leases.md#service-accounts-private-library)),
+or the track an open live request of the account is still downloading (a live
+grant, read from the music source through the API Worker). Every renewal that names a `play_id` is strict:
 one whose play is no longer live gets 409 and never starts a new play.
 
 The native client contract is in [Playback leases](../playback-leases.md).

@@ -865,6 +865,88 @@ async fn browser_stream_aborts_at_the_next_chunk_after_lease_revocation() {
     assert_eq!(replay.unwrap_err().status, 404);
 }
 
+/// The first two lease checks answer at once; later ones wait for `answer`.
+struct HeldLease {
+    inner: Source,
+    checks: Cell<usize>,
+    answer: Cell<Option<bool>>,
+}
+
+impl PrivateSource for HeldLease {
+    type Body = <Source as PrivateSource>::Body;
+
+    async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>> {
+        self.inner.resolve(grant).await
+    }
+
+    async fn lease_live(&self, _: &Grant) -> bool {
+        if self.checks.replace(self.checks.get() + 1) < 2 {
+            return true;
+        }
+        std::future::poll_fn(|_| self.answer.get().map_or(Poll::Pending, Poll::Ready)).await
+    }
+
+    async fn media(&self, get: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>> {
+        self.inner.media(get).await
+    }
+
+    async fn page(
+        &self,
+        bucket: &str,
+        pin: ReadbackPin<'_>,
+        length: u32,
+        until: SystemTime,
+    ) -> io::Result<(String, Vec<u8>)> {
+        self.inner.page(bucket, pin, length, until).await
+    }
+}
+
+#[tokio::test]
+async fn a_pending_lease_check_does_not_hold_delivery_and_its_denial_stops_a_blocked_write() {
+    let request = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(BROWSER_TOKEN.into()),
+        range: Some("bytes=65534-65536".into()),
+        trace_id: None,
+    };
+    for denied in [false, true] {
+        let source = HeldLease {
+            inner: Source::browser(),
+            checks: Cell::new(0),
+            answer: Cell::new(None),
+        };
+        let sink = Sink::default();
+        let mut play = Box::pin(serve(
+            &request,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || source.inner.time(),
+            |_| Ok(Some(&sink)),
+            |_| {},
+        ));
+        // Accept the first chunk's two bytes, leaving the second chunk's
+        // write blocked while its lease check is unanswered.
+        for _ in 0..2 {
+            sink.writable.set(true);
+            assert!(futures_util::poll!(&mut play).is_pending());
+        }
+        assert_eq!(*sink.output.borrow(), b"AY");
+
+        if denied {
+            source.answer.set(Some(false));
+            assert!(
+                matches!(futures_util::poll!(&mut play), Poll::Ready(Err(error)) if error.status == 404)
+            );
+            assert!(sink.aborted.get());
+            assert_eq!(*sink.output.borrow(), b"AY");
+        } else {
+            sink.writable.set(true);
+            assert!(futures_util::poll!(&mut play).is_pending());
+            assert_eq!(*sink.output.borrow(), b"AYZ");
+        }
+    }
+}
+
 #[tokio::test]
 async fn successful_seek_reports_all_written_bytes_and_meters_only_new_bytes() {
     use nntune_stream::{

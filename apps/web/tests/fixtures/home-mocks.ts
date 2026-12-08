@@ -8,8 +8,8 @@ const library = owned.map((track) => ({
 	duration_ms: track.duration_ms, art_url: `https://art.nntune.com/v1/art/release/${track.release_mbid}/500`
 }));
 const saved = [
-	{ kind: 'album', id: albums[2]!.mbid, title: albums[2]!.title, subtitle: albums[2]!.artist, artPath: `/v1/release-groups/${albums[2]!.mbid}/art?size=250`, savedAt: 3 },
-	{ kind: 'artist', id: artists[1]!.mbid, title: artists[1]!.name, subtitle: 'Artist', artPath: `/v1/artists/${artists[1]!.mbid}/image?size=250`, savedAt: 2 },
+	{ kind: 'album', id: albums[2]!.mbid, title: albums[2]!.title, subtitle: albums[2]!.artist, artPath: `/v1/art/release-group/${albums[2]!.mbid}/250`, savedAt: 3 },
+	{ kind: 'artist', id: artists[1]!.mbid, title: artists[1]!.name, subtitle: 'Artist', artPath: `/v1/art/artist/${artists[1]!.mbid}/250`, savedAt: 2 },
 	{ kind: 'playlist', id: 'late', title: 'Late night drive', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: [] }
 ];
 

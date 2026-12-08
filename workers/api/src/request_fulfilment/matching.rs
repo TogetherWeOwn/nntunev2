@@ -1,11 +1,12 @@
 //! Source search and MusicBrainz confirmation for one queued job.
 
-use nntune_music_source::{Isrc, MatchOutcome, MusicSource, SearchQuery, Upc};
+use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
 
+use super::deps::MatchDeps;
 use super::transitions::{fail, source_failure, transition};
 use super::{
-    Candidate, Chosen, FetchScope, FulfilmentDeps, FulfilmentJob as Job, FulfilmentSettings,
-    Mirror, Origin, State, StoreError, Target, TargetHints, TargetKind,
+    Candidate, Chosen, FetchScope, FulfilmentJob as Job, FulfilmentSettings, Mirror, Origin, State,
+    StoreError, Target, TargetHints, TargetKind,
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
@@ -24,7 +25,7 @@ fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
 /// Searches the source (barcode, ISRC, then text) and accepts a
 /// candidate only when the matcher confirms the requested MBID. Returns
 /// the job's next state without saving it; the caller saves by version.
-pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
+pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = d.settings();
     let Some(hints) = d.mirror().target_hints(&job.target).await? else {
         return Ok(fail(job, "target_not_in_mirror", now));
@@ -51,7 +52,17 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
                 Some(outcome) => outcome,
                 None => d.mirror().match_track(&track).await?,
             };
-            let chosen = confirmed(&job.target, &candidate, &outcome);
+            let mut chosen = confirmed(&job.target, &candidate, &outcome);
+            if chosen.is_none()
+                && shared_isrc(&outcome)
+                && d.mirror().target_carries(&job.target, &track).await?
+            {
+                chosen = Some(Chosen {
+                    candidate: candidate.clone(),
+                    release_mbid: None,
+                    recording_mbid: Some(job.target.mbid.clone()),
+                });
+            }
             let albumless = chosen.is_some();
             if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {
                 return Ok(transition(job, state, now, now));
@@ -79,6 +90,11 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
         candidates,
     };
     Ok(transition(job, review, now, now))
+}
+
+/// Several recordings share the track's ISRC and nothing else is wrong.
+fn shared_isrc(outcome: &MatchOutcome) -> bool {
+    matches!(outcome, MatchOutcome::NeedsReview { reasons } if reasons.as_slice() == [ReviewReason::IsrcAmbiguous])
 }
 
 /// A recording target accepts either match kind; a release only a release.
