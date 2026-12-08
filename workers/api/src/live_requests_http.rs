@@ -121,27 +121,34 @@ where
         });
         answer("available", Some(track(&target, album, duration)))
     };
-    match playable().await {
-        Ok(Some(row)) => return held(row),
-        Ok(None) => {}
-        Err(_) => return unavailable(),
-    }
-    match ctx.store.admit_service_recording(&user_id, &mbid).await {
-        // An admitted file can still be quarantined or out of scope; only the
-        // play read's own answer makes it `available`.
-        Ok(Admission::Admitted) => {
-            return match playable().await {
+    // `Err` is the answer when the account can already have the track.
+    let checks = async {
+        match playable().await {
+            Ok(Some(row)) => return Err(held(row)),
+            Ok(None) => {}
+            Err(_) => return Err(unavailable()),
+        }
+        match ctx.store.admit_service_recording(&user_id, &mbid).await {
+            // An admitted file can still be quarantined or out of scope; only the
+            // play read's own answer makes it `available`.
+            Ok(Admission::Admitted) => Err(match playable().await {
                 Ok(Some(row)) => held(row),
                 Ok(None) => answer("not_available", None),
                 Err(_) => unavailable(),
-            }
+            }),
+            Ok(Admission::Unadmittable) => Err(answer("not_available", None)),
+            Ok(Admission::Unpublished) => Ok(()),
+            Err(_) => Err(unavailable()),
         }
-        Ok(Admission::Unadmittable) => return answer("not_available", None),
-        Ok(Admission::Unpublished) => {}
-        Err(_) => return unavailable(),
-    }
+    };
     let now = i64::try_from(ctx.now).unwrap_or(i64::MAX);
-    let chosen = match ctx.store.live_match(&mbid, now).await {
+    // The source match only reads, so it runs alongside the checks and is dropped if they answer.
+    let matching = async { Ok(ctx.store.live_match(&mbid, now).await) };
+    let matched = match futures_util::future::try_join(checks, matching).await {
+        Ok(((), matched)) => matched,
+        Err(answered) => return answered,
+    };
+    let chosen = match matched {
         Ok(LiveMatch::Confirmed(chosen)) => chosen,
         Ok(LiveMatch::NotAvailable) => return answer("not_available", None),
         Ok(LiveMatch::SourceDown) | Err(_) => return unavailable(),
