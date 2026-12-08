@@ -86,6 +86,6 @@ export async function expectCovers(journey: Journey, name: string, images: Locat
 export const fulfilledAlbums = (): string[] => {
   const path = process.env.NNTUNE_LIVE_FULFILLED;
   const ids: unknown = path ? JSON.parse(readFileSync(path, 'utf8')) : [];
-  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id))) throw new Error('NNTUNE_LIVE_FULFILLED must be a JSON array of release MBIDs');
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id))) throw new Error('NNTUNE_LIVE_FULFILLED must name a JSON file holding an array of release-group MBIDs');
   return ids;
 };

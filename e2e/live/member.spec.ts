@@ -97,11 +97,8 @@ liveSuite('live member', () => {
         await expect(page.getByRole('heading', { name: 'We couldn’t find that playlist' })).toBeVisible();
       });
     } finally {
-      if (!id) {
-        await page.goto('/library');
-        const link = page.locator('main a[href^="/playlist/"]').filter({ hasText: name }).first();
-        if (await link.count()) id = ((await link.getAttribute('href')) ?? '').split('/').pop() ?? '';
-      }
+      // Create navigates to the new playlist, so a failure after that still knows its id.
+      id ||= /\/playlist\/([^/?#]+)/.exec(page.url())?.[1] ?? '';
       if (id) {
         await page.goto(`/playlist/${id}`);
         if (await page.getByRole('button', { name: 'More options' }).count()) await remove();
