@@ -29,7 +29,7 @@ pub(super) const PULL_LANES: usize = 2;
 const PULL_WINDOW_SECS: i64 = 4 * 60;
 /// A pull still running this long into its tick is dropped and retried, while
 /// the tick's database connection (about ten minutes) can still save progress.
-const PULL_BUDGET_SECS: i64 = 8 * 60;
+pub(super) const PULL_BUDGET_SECS: i64 = 8 * 60;
 /// Finished source jobs not yet pulled before the next one waits, so none
 /// outlasts its pull deadline in a backlog.
 const MAX_PULLING: u32 = 2;

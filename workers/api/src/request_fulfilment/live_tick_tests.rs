@@ -66,6 +66,9 @@ impl IngestSink for KeepSink {
             }
         }))
     }
+    async fn serving(&self, _: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
+        Ok(None)
+    }
     async fn adopt_twin(
         &self,
         _: &str,
@@ -247,10 +250,10 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
     );
     let seen = d.wire.stub.seen();
     assert!(seen.iter().all(|s| s.authorized && !s.url.contains(KEY)));
-    // Pass one's link, then a fresh grant for pass two: two listings, two pulls.
+    // Pass two reuses pass one's unexpired grant: one listing, two pulls.
     let listings = seen.iter().filter(|s| s.url.ends_with("/files")).count();
     let pulls = seen.iter().filter(|s| s.url.contains(".flac")).count();
-    assert_eq!((listings, pulls), (2, 2), "{seen:?}");
+    assert_eq!((listings, pulls), (1, 2), "{seen:?}");
 }
 
 #[test]

@@ -44,10 +44,12 @@ pub struct CompleteStorage<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CompletionError {
     Upload(UploadError),
+    /// The final commit, publication included, after a verified readback.
+    Publish(UploadError),
     InvalidMedia,
     Authentication,
 }
-use CompletionError::{Authentication, InvalidMedia, Upload};
+use CompletionError::{Authentication, InvalidMedia, Publish, Upload};
 use UploadError::{Refused, Unconfirmed};
 
 impl From<UploadError> for CompletionError {
@@ -244,7 +246,7 @@ pub(crate) async fn complete_and_publish(
                 },
             )
             .await
-            .map_err(|_| Unconfirmed)?;
+            .map_err(Publish)?;
         Ok(())
     }
     .await;

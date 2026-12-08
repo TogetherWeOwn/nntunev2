@@ -230,6 +230,11 @@ fn a_reserved_digest_waits_without_spending_an_attempt() {
     let error = job.last_error.as_deref();
     assert_eq!((job.attempts, error), (0, Some(DIGEST_RESERVED)));
     assert_eq!(job.due_at, POLL_SECS + 600);
+    assert_eq!(
+        block_on(d.store.jobs_pulling()),
+        Ok(0),
+        "a lease wait holds no pull lane"
+    );
     // The lease can outlive the pull's own hour; the job keeps waiting.
     let late = job.updated_at + 3600;
     block_on(run_tick(&d, late)).unwrap();
