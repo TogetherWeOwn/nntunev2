@@ -58,8 +58,10 @@ cheap while the open pool is small.
 vars, not code:
 
 - `MUSIC_SOURCE_MAX_CONCURRENT_JOBS` (1–8, default the source config's
-  owner default of 1) sets the slots held at once. Admission keeps at
-  most two unfinished member jobs per slot.
+  owner default of 1) sets the slots held at once. A job holds its slot
+  while the source may still be fetching, not while NNTune pulls the
+  finished files. Admission keeps at most two unfinished member jobs per
+  slot.
 - `MUSIC_SOURCE_MAX_JOBS_PER_HOUR` (1–600, default 12) caps new member
   jobs admitted in any rolling hour. Retries of an admitted job are
   bounded by its attempt limit, not by this cap.

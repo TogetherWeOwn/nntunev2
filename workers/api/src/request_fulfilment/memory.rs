@@ -160,8 +160,9 @@ impl FulfilmentStore for MemoryStore {
         let js = self.jobs.borrow();
         let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
         // Stable: ties keep request-id order from the map.
-        let ingesting = |j: &FulfilmentJob| matches!(j.state, State::Ingesting { .. });
-        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || ingesting(j));
+        let moving =
+            |j: &FulfilmentJob| matches!(j.state, State::Pulling { .. } | State::Ingesting { .. });
+        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || moving(j));
         let rank = |j: &FulfilmentJob| (std::cmp::Reverse(j.priority), j.due_at, j.created_at);
         due.sort_by_key(|j| (late(j), rank(j)));
         due.truncate(limit);
@@ -185,6 +186,12 @@ impl FulfilmentStore for MemoryStore {
     async fn source_slots_held(&self) -> Result<u32, StoreError> {
         let js = self.jobs.borrow();
         Ok(js.values().filter(|j| j.state.holds_source_slot()).count() as u32)
+    }
+
+    async fn jobs_pulling(&self) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        let pulling = |j: &&FulfilmentJob| matches!(j.state, State::Pulling { .. });
+        Ok(js.values().filter(pulling).count() as u32)
     }
 
     async fn find_by_source_job(

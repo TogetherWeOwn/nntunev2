@@ -304,7 +304,7 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND state NOT IN ('needs_review', 'playable', 'failed') \
                    AND ($2::text IS NULL OR priority >= {LIVE_PRIORITY} OR ({OWNER_REQUEST})) \
-                   ORDER BY (holds_slot OR state = 'ingesting') DESC, priority DESC, due_at, \
+                   ORDER BY (holds_slot OR state IN ('pulling', 'ingesting')) DESC, priority DESC, due_at, \
                      created_at, request_id LIMIT $3"
         );
         let limit = db(i64::try_from(limit))?;
@@ -336,6 +336,11 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
 
     async fn source_slots_held(&self) -> Result<u32, StoreError> {
         let sql = "SELECT count(*) FROM fulfilment_jobs WHERE holds_slot";
+        self.count(sql, &[]).await
+    }
+
+    async fn jobs_pulling(&self) -> Result<u32, StoreError> {
+        let sql = "SELECT count(*) FROM fulfilment_jobs WHERE state = 'pulling'";
         self.count(sql, &[]).await
     }
 

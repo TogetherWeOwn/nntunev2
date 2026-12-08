@@ -225,7 +225,8 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
             "acquire t-2 {}..{} after [due], fetching v{fetched_version}",
             second.0, second.1
         ),
-        format!("release t-2 after [due due], playable v{playable_version}"),
+        // A tick that pulled reads the queue once more before it ends.
+        format!("release t-2 after [due due due], playable v{playable_version}"),
     ];
     assert_eq!(*lease.log.borrow(), want);
     assert!(lease.held.borrow().is_none());

@@ -1,5 +1,6 @@
 //! The tick: advances due jobs through fetch, pull, ingest and playable.
 
+use futures_util::future::join_all;
 use nntune_music_source::{
     FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
     MusicSourceError, SourceId,
@@ -19,13 +20,17 @@ const MAX_STEPS_PER_JOB: usize = 16;
 /// rather than resend a start whose outcome is unknown.
 const START_SENT: &str = "source_start_sent";
 const TICK_BATCH: usize = 16;
-/// One file per step, so each is saved before the next starts, and at most
-/// this many files per tick: a tick that outlives its database connection
-/// (about ten minutes) loses its work and its lease release.
-const PULL_BATCH: usize = 1;
-const PULLS_PER_TICK: usize = 4;
+/// Files pulled at once, each on its own writer connection; their tickets are
+/// saved before the next pair starts.
+pub(super) const PULL_LANES: usize = 2;
+/// No new round starts this long into a tick, so it ends before the next cron
+/// and well inside its database connection (about ten minutes).
+const PULL_WINDOW_SECS: i64 = 4 * 60;
+/// Finished source jobs not yet pulled before the next one waits, so none
+/// outlasts its pull deadline in a backlog.
+const MAX_PULLING: u32 = 2;
 /// How long a pull may take from its `updated_at`; past it the job fails
-/// (retryable) so its source slot is freed.
+/// (retryable) so it stops holding back the next source job.
 const PULL_DEADLINE_SECS: i64 = 3600;
 const MAX_JOB_FILES: usize = 100;
 /// How long a fetch or ingest may run, from its `updated_at` (state entry).
@@ -37,13 +42,31 @@ pub struct TickReport {
     pub lost_races: u32,
 }
 
-/// Advances every due job as far as it can go this tick.
+/// Runs rounds while there is a file to pull and the window is open. Each round
+/// advances every due job, so the next source job never waits behind a pull.
 pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickReport, StoreError> {
     let mut report = TickReport::default();
     if !deps.settings().enabled {
         return Ok(report);
     }
-    let mut pulls = 0;
+    let mut at = now;
+    while run_round(deps, at, &mut report).await? {
+        match deps.now_unix().and_then(|t| i64::try_from(t).ok()) {
+            Some(clock) if clock - now < PULL_WINDOW_SECS => at = clock.max(now),
+            _ => break,
+        }
+    }
+    Ok(report)
+}
+
+/// Advances every due job as far as it can go, pulling one batch of files at
+/// most. Returns whether it pulled.
+async fn run_round<D: FulfilmentDeps>(
+    deps: &D,
+    now: i64,
+    report: &mut TickReport,
+) -> Result<bool, StoreError> {
+    let mut pulled = false;
     for mut job in deps.store().due(now, TICK_BATCH).await? {
         let mut claimed = false;
         for _ in 0..MAX_STEPS_PER_JOB {
@@ -51,10 +74,10 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
                 break;
             }
             if matches!(job.state, State::Pulling { .. }) {
-                if pulls == PULLS_PER_TICK {
+                if pulled {
                     break;
                 }
-                pulls += 1;
+                pulled = true;
             }
             let expected = job.version;
             let next = step(deps, job.clone(), claimed, now).await?;
@@ -71,7 +94,7 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
             job.version = expected + 1;
         }
     }
-    Ok(report)
+    Ok(pulled)
 }
 
 fn fetch_request(s: FetchScope, c: &Chosen, id: &str, cb: Option<String>) -> Option<FetchRequest> {
@@ -137,7 +160,9 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             slot_reserved: false,
             source_job_id: None,
         } => {
-            if deps.store().source_slots_held().await? >= settings.max_simultaneous {
+            if deps.store().source_slots_held().await? >= settings.max_simultaneous
+                || deps.store().jobs_pulling().await? >= MAX_PULLING
+            {
                 return Ok(wait(job, None, "waiting_for_slot", now));
             }
             transition(job, held(scope, chosen, None), now, now)
@@ -260,32 +285,30 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             };
             let todo: Vec<_> = (0..files.len())
                 .filter(|&i| files[i].ticket.is_none())
+                .take(PULL_LANES)
                 .collect();
-            for i in todo.into_iter().take(PULL_BATCH) {
-                let Ok(file_id) = FileId::parse(&files[i].file_id) else {
-                    return Ok(fail(keep(files), "invalid_source_id", now));
-                };
-                let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
-                let sent = deps.source().signed_link(&job_id, &file_id, &clock);
-                let link = match sent.await {
-                    Ok(link) if link.is_usable(clock()) => link,
-                    // The client reports a link it rejects as a bad response.
-                    Ok(_) | Err(MusicSourceError::BadResponse(_)) => {
-                        return Ok(retry(settings, keep(files), "link_unusable", now))
-                    }
-                    Err(e) => return Ok(source_failure(settings, keep(files), e, now)),
-                };
-                let pulled = PulledFile {
-                    request_id: job.request_id.clone(),
-                    source_job_id: source_job_id.clone(),
-                    link,
-                    file: files[i].clone(),
-                    release_mbid: chosen.release_mbid.clone(),
-                };
-                match deps.ingest().submit(&pulled).await {
+            let release = chosen.release_mbid.as_deref();
+            let pulls = todo.iter().map(|&i| {
+                let file = files[i].clone();
+                pull_file(deps, &job.request_id, &job_id, file, release, now)
+            });
+            // Every lane finishes before one failure is acted on, so no
+            // issued ticket is lost.
+            let mut failed = None;
+            for (i, pull) in todo.iter().copied().zip(join_all(pulls).await) {
+                match pull {
                     Ok(ticket) => files[i].ticket = Some(ticket),
-                    Err(e) => return Ok(handoff_failure(settings, keep(files), e, now)),
+                    Err(e) => failed = failed.or(Some(e)),
                 }
+            }
+            if let Some(e) = failed {
+                let job = keep(files);
+                return Ok(match e {
+                    PullError::FileId => fail(job, "invalid_source_id", now),
+                    PullError::Link => retry(settings, job, "link_unusable", now),
+                    PullError::Source(e) => source_failure(settings, job, e, now),
+                    PullError::Handoff(e) => handoff_failure(settings, job, e, now),
+                });
             }
             if files.iter().any(|f| f.ticket.is_none()) {
                 return Ok(keep(files));
@@ -329,6 +352,42 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
         }
         State::NeedsReview { .. } | State::Playable | State::Failed { .. } => job,
     })
+}
+
+enum PullError {
+    FileId,
+    Link,
+    Source(MusicSourceError),
+    Handoff(HandoffError),
+}
+
+/// Links one finished file and hands it to ingest; returns its ticket.
+async fn pull_file<D: FulfilmentDeps>(
+    deps: &D,
+    request_id: &str,
+    job_id: &JobId,
+    file: FileProgress,
+    release_mbid: Option<&str>,
+    now: i64,
+) -> Result<String, PullError> {
+    let file_id = FileId::parse(&file.file_id).map_err(|_| PullError::FileId)?;
+    let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
+    let sent = deps.source().signed_link(job_id, &file_id, &clock);
+    let link = match sent.await {
+        Ok(link) if link.is_usable(clock()) => link,
+        // The client reports a link it rejects as a bad response.
+        Ok(_) | Err(MusicSourceError::BadResponse(_)) => return Err(PullError::Link),
+        Err(e) => return Err(PullError::Source(e)),
+    };
+    let pulled = PulledFile {
+        request_id: request_id.to_owned(),
+        source_job_id: job_id.to_string(),
+        link,
+        file,
+        release_mbid: release_mbid.map(str::to_owned),
+    };
+    let submitted = deps.ingest().submit(&pulled).await;
+    submitted.map_err(PullError::Handoff)
 }
 
 fn target_playable(target: &Target, files: &[FileProgress]) -> bool {

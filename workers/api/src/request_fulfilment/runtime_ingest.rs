@@ -1,6 +1,9 @@
 use std::time::{Duration, UNIX_EPOCH};
 
-use futures_util::{lock::Mutex, Stream, StreamExt};
+use futures_util::{
+    lock::{Mutex, MutexGuard},
+    Stream, StreamExt,
+};
 use nntune_core::{
     media::{Header, PLAIN_CHUNK_SIZE},
     origin_sealer::{OriginSealer, SealedChunk},
@@ -34,6 +37,7 @@ use crate::{
 use super::{
     publication,
     pull::{refuse, retry},
+    worker::PULL_LANES,
     HandoffError, IngestStatus, VerifiedFile, OWNERLESS_CATALOGUE_SQL,
 };
 
@@ -45,7 +49,7 @@ pub(super) struct ProgrammaticSink<'a> {
     bearer: Zeroizing<String>,
     root: Zeroizing<[u8; 32]>,
     reader: Client,
-    writer: Mutex<Client>,
+    writers: [Mutex<Client>; PULL_LANES],
     bucket: String,
     cohort: Option<PrivateListening>,
     fixture_only: bool,
@@ -122,7 +126,11 @@ pub(super) async fn connect_writer(
 impl<'a> ProgrammaticSink<'a> {
     pub(super) async fn connect(env: &'a Env, owner: &str) -> Result<Self, &'static str> {
         let config_error = "fulfilment_ingest_unconfigured";
-        let (runtime, writer, bucket) = connect_writer(env).await?;
+        let (runtime, first, bucket) = connect_writer(env).await?;
+        let target = database_target(env).ok_or(config_error)?;
+        let second = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+            .await
+            .map_err(|_| config_error)?;
         let bearer = secret(env, "REQUEST_FULFILMENT_INGEST_BEARER").ok_or(config_error)?;
         let credential = runtime.credential(&bearer).ok_or(config_error)?.to_owned();
         let root = StageRuntime::root(env).ok_or(config_error)?;
@@ -137,7 +145,7 @@ impl<'a> ProgrammaticSink<'a> {
             bearer,
             root,
             reader,
-            writer: Mutex::new(writer),
+            writers: [Mutex::new(first), Mutex::new(second)],
             bucket,
             cohort: env
                 .var("PRIVATE_LISTENING_COHORT")
@@ -150,6 +158,14 @@ impl<'a> ProgrammaticSink<'a> {
         };
         sink.authority().await.map_err(|e| e.code)?;
         Ok(sink)
+    }
+
+    /// An idle writer: at most [`PULL_LANES`] pulls run at once.
+    async fn writer(&self) -> MutexGuard<'_, Client> {
+        match self.writers.iter().find_map(Mutex::try_lock) {
+            Some(writer) => writer,
+            None => self.writers[0].lock().await,
+        }
     }
 
     async fn authority(
@@ -200,7 +216,7 @@ impl<'a> ProgrammaticSink<'a> {
         };
         let scope = self.runtime.scope();
         let reload = async |id: &str| self.runtime.read_authority(&self.reader, id).await;
-        let mut writer = self.writer.lock().await;
+        let mut writer = self.writer().await;
         // A fresh sealer on each attempt. A lost commit is reconciled via
         // status(ticket) before handing the same file off again.
         let attempt = format!(
@@ -373,7 +389,7 @@ impl<'a> ProgrammaticSink<'a> {
     }
 
     pub(super) async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
-        let writer = self.writer.lock().await;
+        let writer = self.writer().await;
         let scope = self.runtime.scope();
         publication::published(
             &writer,
