@@ -13,7 +13,7 @@ use crate::{
     track_writers::{validate_track_row, TrackRow},
 };
 
-pub(crate) const MAX_TRACK_TITLE_BYTES: usize = 4096;
+pub const MAX_TRACK_TITLE_BYTES: usize = 4096;
 
 /// Trusted handoff binding an already authorized, verified job to the
 /// matched occurrence and the exact object that backed the match.

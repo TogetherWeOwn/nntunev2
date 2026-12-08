@@ -66,6 +66,14 @@ impl IngestSink for KeepSink {
             }
         }))
     }
+    async fn adopt_twin(
+        &self,
+        _: &str,
+        _: SinkFile<'_>,
+        _: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        Ok(None)
+    }
 }
 
 /// One lease with snapshots of the store at acquisition and release.
