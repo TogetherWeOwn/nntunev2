@@ -7745,6 +7745,26 @@ impl Store for PgStore {
         .await
     }
 
+    async fn catalogue_recordings(
+        &self,
+        mbids: &[String],
+    ) -> Result<std::collections::HashMap<String, (String, Option<i32>)>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let db = self.connect_mirror().await?;
+                crate::catalogue_detail::recordings(&db, mbids)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_recordings");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn service_catalogue_tracks(
         &self,
         user_id: &str,

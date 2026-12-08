@@ -1631,7 +1631,10 @@ async fn album_page_opens_from_its_release_group_or_one_of_its_releases() {
             Default::default(),
         );
         let page = store.catalogue_page(Kind::ReleaseGroup, id).await;
-        let page = page.unwrap().unwrap().render(&Default::default());
+        let page = page
+            .unwrap()
+            .unwrap()
+            .render(&Default::default(), &Default::default());
         assert_eq!(page["album"]["mbid"], GROUP);
         assert_eq!(page["tracks"][0]["mbid"], RECORDING);
     }

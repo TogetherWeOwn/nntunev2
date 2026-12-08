@@ -2588,6 +2588,14 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
+    /// Title and length of the given recordings from the mirror.
+    fn catalogue_recordings(
+        &self,
+        _mbids: &[String],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, (String, Option<i32>)>, StoreError>>
+    {
+        async { Ok(Default::default()) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -6280,10 +6288,21 @@ where
         Err(_) => return unavailable(),
     };
     let recordings = page.recordings();
-    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
-        Ok(available) => catalogue_response(&page.render(&available)),
-        Err(_) => unavailable(),
-    }
+    let available =
+        match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
+            Ok(available) => available,
+            Err(_) => return unavailable(),
+        };
+    let untitled = page.untitled(&available);
+    let titles = if untitled.is_empty() {
+        Default::default()
+    } else {
+        match ctx.store.catalogue_recordings(&untitled).await {
+            Ok(titles) => titles,
+            Err(_) => return unavailable(),
+        }
+    };
+    catalogue_response(&page.render(&available, &titles))
 }
 
 /// Which recordings the caller can play, each with the track id that play
