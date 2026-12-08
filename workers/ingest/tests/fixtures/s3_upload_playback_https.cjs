@@ -433,7 +433,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
       assert.equal(await closed, false);
       await interrupted.settled;
       assert.deepEqual(operations.splice(0), ['GET range', 'GET page']);
-      assert.deepEqual(custody.splice(0), ['resolve', 'lease', 'lease']);
+      assert.deepEqual(custody.splice(0), ['resolve', 'lease', 'lease', 'lease']);
       const prefix = { ...interval, start: 65_535, end: 65_536 };
       const tail = { ...interval, start: 65_536, end: 65_537 };
       assert.deepEqual(reports, [prefix]);
@@ -475,7 +475,10 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
   assert.equal(Number(streamInfo & ((1n << 36n) - 1n)), 617_400, 'total samples');
   assert.equal(sha256(full.bytes), plaintextHash);
   assert.deepEqual(operations.splice(0), ['GET range', 'GET page']);
-  assert.deepEqual(custody.splice(0), ['resolve', 'lease', 'lease', 'lease', 'lease']);
+  // The third chunk starts no check of its own while the second's is unanswered.
+  const fullCustody = custody.splice(0);
+  assert.deepEqual(fullCustody.slice(0, 4), ['resolve', 'lease', 'lease', 'lease']);
+  assert.deepEqual(fullCustody.slice(4), fullCustody.length > 4 ? ['lease'] : []);
 
   expectedRange = suffixRange;
   const partial = await request(lastByte);
@@ -559,7 +562,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
       await assert.rejects(client.read());
       await interrupted.settled;
       assert.deepEqual(operations.splice(0), ['GET range', 'GET page']);
-      assert.deepEqual(custody.splice(0), ['resolve', 'lease', 'lease']);
+      assert.deepEqual(custody.splice(0), ['resolve', 'lease', 'lease', 'lease']);
       const deliveredPrefix = { ...interval, start, end: cursor };
       assert.deepEqual(reports, [deliveredPrefix]);
 

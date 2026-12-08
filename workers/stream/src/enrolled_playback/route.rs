@@ -3,8 +3,8 @@
 use std::{
     future::{poll_fn, Future},
     io,
-    pin::pin,
-    task::Poll,
+    pin::{pin, Pin},
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -54,7 +54,7 @@ pub trait PrivateSource {
     }
     /// Overlap independent round trips before the first byte: the first
     /// lease check with resolve and the first sidecar page with the media
-    /// GET. Each part's own lease check still runs after its read.
+    /// GET. The first part's own lease check still runs after its read.
     fn pipelined(&self) -> bool {
         false
     }
@@ -276,8 +276,15 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             file_bytes: Some(len),
         })
     });
+    // A check per chunk, awaited, caps throughput at one chunk per round trip.
+    // Once headers are out, one check at a time runs alongside delivery.
+    let mut lease = pin!(None);
     let result = async {
         while let Some(index) = play.next_page(now()).map_err(|_| unavailable())? {
+            let started = writer.is_some();
+            if started && lease.is_none() {
+                lease.set(Some(source.lease_live(&grant)));
+            }
             let next = async {
                 let open = async {
                     if cached
@@ -293,7 +300,7 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
                         .ok_or_else(unavailable)
                 };
                 let part = open.await?;
-                if !source.lease_live(&grant).await {
+                if !started && !source.lease_live(&grant).await {
                     return Err(ApiError::not_found());
                 }
                 if now() >= until {
@@ -312,6 +319,9 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
                     {
                         return Poll::Ready(Err(unavailable()));
                     }
+                    if denied(lease.as_mut(), cx) {
+                        return Poll::Ready(Err(ApiError::not_found()));
+                    }
                     next.as_mut().poll(cx)
                 })
                 .await?
@@ -324,12 +334,16 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             while !remaining.is_empty() {
                 let accepted = poll_fn(|cx| {
                     if now() >= until || writer.poll_cancel(cx).is_ready() {
-                        return Poll::Ready(Err(SourceError::Cancelled));
+                        return Poll::Ready(Err(unavailable()));
                     }
-                    writer.poll_write(cx, remaining)
+                    // A check left unpolled behind a blocked write would pass
+                    // its request deadline and read as denied.
+                    if denied(lease.as_mut(), cx) {
+                        return Poll::Ready(Err(ApiError::not_found()));
+                    }
+                    writer.poll_write(cx, remaining).map_err(|_| unavailable())
                 })
-                .await
-                .map_err(|_| unavailable())?;
+                .await?;
                 if accepted == 0 {
                     return Err(unavailable());
                 }
@@ -358,6 +372,16 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
         }
         (None, Err(error)) => Err(displaced(error).await),
     }
+}
+
+/// Poll the in-flight lease check, if any, and clear it once it answers.
+fn denied<F: Future<Output = bool>>(mut check: Pin<&mut Option<F>>, cx: &mut Context<'_>) -> bool {
+    let answer = check.as_mut().as_pin_mut().map(|check| check.poll(cx));
+    let Some(Poll::Ready(live)) = answer else {
+        return false;
+    };
+    check.set(None);
+    !live
 }
 
 /// Poll both futures on the same task. Return the first error at once and
