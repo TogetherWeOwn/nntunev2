@@ -102,12 +102,14 @@ mod provider {
     const MAX_TEXT: usize = 64 * 1024;
     const MAX_LINES: usize = 1024;
 
-    #[derive(Serialize)]
+    #[derive(Clone, Copy, Serialize)]
     pub(crate) struct Signature<'a> {
         title: &'a str,
         artist: &'a str,
         album: &'a str,
         duration_ms: i32,
+        #[serde(skip)]
+        compilation: bool,
     }
 
     impl<'a> Signature<'a> {
@@ -117,12 +119,12 @@ mod provider {
                 artist: row.artist_name.as_deref()?.trim(),
                 album: row.release_title.trim(),
                 duration_ms: row.duration_ms?,
+                compilation: row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID),
             };
-            let compilation = row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID);
             ([signature.title, signature.artist]
                 .iter()
                 .all(|name| !name.is_empty())
-                && (compilation || !signature.album.is_empty())
+                && (signature.compilation || !signature.album.is_empty())
                 && [signature.title, signature.artist, signature.album]
                     .iter()
                     .all(|name| name.len() <= 1024 && !name.contains('\0'))
@@ -145,6 +147,13 @@ mod provider {
                 row.release_title.clear();
             }
             row
+        }
+
+        /// LRCLIB's get filters by album, so a track whose album has no copy there (a
+        /// compilation's, under its performer) asks once more without it. A row still
+        /// credited to Various Artists does not: that name alone matches unrelated songs.
+        pub(crate) fn without_album(&self) -> Option<Self> {
+            (!self.album.is_empty() && !self.compilation).then_some(Self { album: "", ..*self })
         }
 
         pub(crate) fn key(&self) -> String {
@@ -348,6 +357,7 @@ mod provider {
             artist: "North",
             album: "Example Album",
             duration_ms: 61_250,
+            compilation: false,
         };
 
         fn record() -> serde_json::Value {
@@ -437,6 +447,9 @@ mod provider {
                     .unwrap()
             };
             assert!(decode(&signature, &other_album).is_some());
+            assert!(signature.without_album().is_none());
+            let wide = TRACK.without_album().unwrap();
+            assert!(!wide.request(false).url.contains("album_name"));
             let mut wrong_artist = other_album.clone();
             wrong_artist["artistName"] = serde_json::json!("South");
             assert!(decode(&signature, &wrong_artist).is_none());
@@ -444,6 +457,10 @@ mod provider {
                 let unresolved = Signature::for_recording_credit(row.clone(), credit);
                 assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
                 assert_eq!(unresolved.release_title, "Hits 2012");
+                assert!(Signature::new(&unresolved)
+                    .unwrap()
+                    .without_album()
+                    .is_none());
             }
             let mut blank = row;
             blank.artist_mbid = Some("a".into());
