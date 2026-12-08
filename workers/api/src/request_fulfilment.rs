@@ -16,8 +16,11 @@ pub(crate) mod fixtures;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+mod live;
 #[cfg(test)]
 mod live_stub_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod live_tick_tests;
 mod matching;
@@ -73,7 +76,9 @@ pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub use deps::MemoryDeps;
 
+pub use deps::MatchDeps;
 pub use handoff::{ticket_for, Download, IngestSink, Regrant, SinkFile, SourceHandoff};
+pub use live::{match_live, start_live, LiveMatch, LiveStart, LIVE_PRIORITY};
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
@@ -388,6 +393,8 @@ pub trait FulfilmentStore {
     /// inserts a fresh human job.
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
+    /// The job serving this request, which may be another request's job it joined.
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     /// Workable jobs with `due_at <= now`: slot holders and ingests first (so
     /// jobs waiting for a slot cannot starve its holder), then by `priority`
     /// descending, then `due_at`, then `created_at`.

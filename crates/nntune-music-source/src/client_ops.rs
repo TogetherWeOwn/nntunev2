@@ -131,6 +131,7 @@ mod tests {
             source_id: SourceId::parse("t1").unwrap(),
             client_ref: SourceId::parse("req-42").unwrap(),
             callback_url: callback_url.map(str::to_owned),
+            live: false,
         }
     }
 
@@ -222,6 +223,16 @@ mod tests {
         let sent = &s.sent.borrow()[0];
         let body: serde_json::Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
         assert_eq!(body["callback_url"], callback);
+
+        let s = script(vec![reply(202, JOB)]);
+        let live = FetchRequest {
+            live: true,
+            ..fetch(None)
+        };
+        run(client(&s).start_fetch(&live)).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(s.sent.borrow()[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["priority"], "live");
 
         let s = script(vec![reply(202, JOB)]);
         let config = client(&s).config().clone().with_quality(7);

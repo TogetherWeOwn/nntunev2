@@ -293,6 +293,12 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         self.first(sql, request_id).await
     }
 
+    async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE request_id = COALESCE( \
+                   (SELECT job_id FROM fulfilment_job_requests WHERE request_id = $1), $1)";
+        self.first(sql, request_id).await
+    }
+
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \

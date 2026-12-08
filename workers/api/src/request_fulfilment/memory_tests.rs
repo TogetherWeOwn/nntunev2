@@ -50,6 +50,7 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
         source_id: id(track),
         client_ref: id("r1"),
         callback_url: None,
+        live: false,
     };
     let first = now(source.start_fetch(&start(FetchKind::Track, "t1"))).unwrap();
     let (f1, f2) = (FileId::parse("f1").unwrap(), FileId::parse("f2").unwrap());

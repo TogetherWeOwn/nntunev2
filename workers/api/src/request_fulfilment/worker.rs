@@ -84,6 +84,7 @@ fn fetch_request(s: FetchScope, c: &Chosen, id: &str, cb: Option<String>) -> Opt
         source_id: SourceId::parse(raw).ok()?,
         client_ref: SourceId::parse(id).ok()?,
         callback_url: cb,
+        live: false,
     })
 }
 
