@@ -184,6 +184,13 @@ sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
 
+When fulfilment publishes a track, it also admits it to each service account
+supporting an open request for that recording, under the private-listening
+cohort's invite that account redeemed, so the bot can play it. This is best
+effort inside the publish transaction: if the writer's grants
+(`scripts/request_fulfilment_grants.sql`) were not re-applied, the ingest still
+succeeds and the track is simply not admitted.
+
 ## Data
 
 - `plan_features`: per-plan feature switch and quota.
