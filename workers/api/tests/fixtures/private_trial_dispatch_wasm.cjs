@@ -143,9 +143,8 @@ test('releases and artists need the session library to fill artwork; any release
   };
   const art = (path) => dispatch(new Request(origin + '/v1/' + path, { headers: { cookie } }), env);
   for (const path of [`releases/${id(21)}/art`, `artists/${id(23)}/image`]) {
-    assert.equal((await art(path)).status, 404);
+    assert.equal((await art(path)).status, 200, 'catalogue art is not member-scoped');
   }
-  assert.deepEqual(calls, []);
   const release = await art(`releases/${id(11).toUpperCase()}/art`);
   assert.equal(release.headers.get('content-location'), `${publicOrigin}/v1/art/release/${id(11)}/500`);
   assert.equal(await release.text(), 'fixture image');
@@ -157,6 +156,8 @@ test('releases and artists need the session library to fill artwork; any release
   const open = await art(`release-groups/${id(22)}/art`);
   assert.equal(open.headers.get('content-location'), `${publicOrigin}/v1/art/placeholder`);
   assert.deepEqual(calls, [
+    [`/internal/art/release/${id(21)}`, '?size=500'],
+    [`/internal/art/artist/${id(23)}`, '?size=500'],
     [`/internal/art/release/${id(11)}`, '?size=500'],
     [`/internal/art/release-group/${id(12)}`, '?size=500'],
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
