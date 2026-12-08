@@ -9,8 +9,17 @@
 	import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
+	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
+	import { onMount } from 'svelte';
 
 	const appearanceControl = getShellAppearance()?.();
+
+	let settled = $state(false);
+	let saveFailed = $state(false);
+	onMount(() => void catalogueVisibility.playableOnly().then(() => (settled = true)));
+	async function toggle() {
+		saveFailed = !(await catalogueVisibility.set(!catalogueVisibility.showUnavailable));
+	}
 
 	// Attribution rendering is a pure function of the shipped inventory:
 	// no fetch, loading skeleton or router state. The only failure mode is a
@@ -60,6 +69,23 @@
 		<h2 class="nt-workbench-heading" id="settings-appearance-heading">Appearance</h2>
 		<p>Applies to this browser.</p>
 		{@render appearanceControl?.()}
+	</section>
+
+	<section aria-labelledby="settings-catalogue-heading">
+		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">Catalogue</h2>
+		<div class="row">
+			<div>
+				<label for="show-unavailable" id="show-unavailable-label">Show songs we don’t have yet</label>
+				<p id="show-unavailable-hint">Turn off to see only songs you can play right now. Songs we don’t have stay hidden, with no Request buttons.</p>
+			</div>
+			<button type="button" class="switch" id="show-unavailable" role="switch" aria-checked={catalogueVisibility.showUnavailable}
+				aria-labelledby="show-unavailable-label" aria-describedby="show-unavailable-hint" disabled={!catalogueVisibility.loaded} onclick={toggle}><span></span></button>
+		</div>
+		{#if settled && !catalogueVisibility.loaded}
+			<p role="alert">We couldn’t load this setting. Reload the page to try again.</p>
+		{:else if saveFailed}
+			<p role="alert">We couldn’t save this setting. Try again.</p>
+		{/if}
 	</section>
 
 	<section aria-labelledby="settings-library-heading">
@@ -126,3 +152,17 @@
 		</li>
 	{/snippet}
 </main>
+
+<style>
+	.row { display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-16); }
+	.row label { font-weight: var(--nt-weight-strong); }
+	.row p { margin: var(--nt-space-px-4) 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.row button.switch { flex: none; position: relative; inline-size: 2.75rem; min-block-size: 0; block-size: 1.5rem; padding: 0; border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint-press); box-shadow: inset 0 0 0 1px var(--nt-fg-muted); cursor: pointer; transition: background-color 120ms; }
+	.row button.switch:hover:enabled { background: var(--nt-surface-tint-press); }
+	.row button.switch[aria-checked='true'], .row button.switch[aria-checked='true']:hover:enabled { background: var(--nt-accent); box-shadow: none; }
+	.row button.switch:focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
+	.row button.switch:disabled { cursor: default; }
+	.switch span { position: absolute; inset-block-start: 0.1875rem; inset-inline-start: 0.1875rem; inline-size: 1.125rem; block-size: 1.125rem; border-radius: 50%; background: var(--nt-fg); transition: transform 120ms; }
+	.switch[aria-checked='true'] span { background: var(--nt-accent-fg); transform: translateX(1.25rem); }
+	@media (prefers-reduced-motion: reduce) { .row button.switch, .switch span { transition: none; } }
+</style>

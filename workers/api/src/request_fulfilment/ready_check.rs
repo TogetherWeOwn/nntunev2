@@ -231,7 +231,7 @@ mod run {
             })
         };
         let tracks: Result<_, tokio_postgres::Error> = rows.iter().map(track).collect();
-        let page = catalogue_detail::read(mirror, Kind::ReleaseGroup, mbid).await;
+        let page = catalogue_detail::read(mirror, Kind::ReleaseGroup, mbid, None).await;
         Ok((tracks.map_err(|_| "mirror")?, page.map_err(|_| "mirror")?))
     }
 
@@ -289,7 +289,7 @@ mod run {
             .iter()
             .map(|(mbid, (tracks, page))| {
                 let page = page.clone();
-                let page = page.map_or(Value::Null, |p| p.render(&playable, &untitled));
+                let page = page.map_or(Value::Null, |p| p.render(&playable, &untitled, false));
                 (*mbid, (tracks.as_slice(), page))
             })
             .collect();

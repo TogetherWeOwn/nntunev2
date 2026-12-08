@@ -21,6 +21,7 @@
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import SearchBox from '#lib/search/SearchBox.svelte';
+	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
 	const tabs: { id: Tab; label: string; api?: 'track' | 'artist' | 'album' }[] = [
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
@@ -93,12 +94,13 @@
 	$effect(() => {
 		const [q, active] = [query, tab];
 		void attempt;
+		void catalogueVisibility.version;
 		if (q.length < QUERY_MIN) return void (phase = 'idle');
 		const controller = new AbortController();
 		const { signal } = controller;
 		phase = 'loading';
 		reference = undefined;
-		read(signal, (client) => searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10)).then((results) => {
+		read(signal, async (client) => searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10, await catalogueVisibility.playableOnly())).then((results) => {
 			if (signal.aborted) return;
 			if (!results) return void (phase = 'sign-in');
 			shown = { tab: active.id, results };
@@ -171,7 +173,11 @@
 			{:else}
 				<div class="notice empty">
 					<p><strong>No {tab.id === 'all' ? 'results' : tab.label.toLowerCase()} for “{query}”</strong></p>
-					<p>Check the spelling or try fewer or different words.</p>
+					{#if catalogueVisibility.showUnavailable}
+						<p>Check the spelling or try fewer or different words.</p>
+					{:else}
+						<p>Songs we don’t have yet are hidden. <a href="/settings">Show them in Settings</a></p>
+					{/if}
 				</div>
 			{/if}
 		</div>

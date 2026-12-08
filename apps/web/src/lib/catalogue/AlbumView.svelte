@@ -11,6 +11,7 @@
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { artistImagePath, readAlbum, type AlbumDetail } from './client.js';
 	import { playTracks, shuffled, span } from './play.js';
@@ -32,6 +33,7 @@
 	$effect(() => {
 		const id = mbid;
 		void attempt;
+		void catalogueVisibility.version;
 		untrack(() => void load(id));
 	});
 
@@ -42,7 +44,9 @@
 		try {
 			const owner = await account.capture();
 			if (!owner) return void (view = { kind: 'error' });
-			const data = await readAlbum(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
+			const playableOnly = await catalogueVisibility.playableOnly();
+			if (signal.aborted) return;
+			const data = await readAlbum(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal, playableOnly);
 			if (signal.aborted) return;
 			view = { kind: 'ready', data };
 			// A release id opens its album; shallow, so the album's own id replaces it without a second load.
@@ -84,7 +88,7 @@
 			</div>
 		</header>
 		<div class="actions">
-			{#if open.length || !album.release_mbid}
+			{#if open.length || !album.release_mbid || !catalogueVisibility.showUnavailable}
 				<button type="button" class="play" disabled={!open.length} aria-label={open.length ? `Play ${album.title}` : 'Nothing to play yet'} onclick={() => playTracks(player, tracks, tracks.indexOf(open[0]!))}>
 					<Icon name="play" size={24} />
 				</button>
@@ -97,7 +101,11 @@
 				<Icon name={isSaved ? 'check' : 'plus'} size={20} />
 			</button>
 		</div>
-		<div><TrackList album label={`${album.title} tracks`} {tracks} {playingId} onplay={(index) => playTracks(player, tracks, index)} /></div>
+		{#if tracks.length || catalogueVisibility.showUnavailable}
+			<div><TrackList album label={`${album.title} tracks`} {tracks} {playingId} onplay={(index) => playTracks(player, tracks, index)} /></div>
+		{:else}
+			<p class="empty">Nothing to play from this album yet. <a href="/settings">Show songs we don’t have yet</a></p>
+		{/if}
 	{:else if view.kind === 'loading'}
 		<div class="hero" role="status"><span class="nt-visually-hidden">Loading album</span><div class="cover skeleton"></div><div class="head"><i class="skeleton line short"></i><i class="skeleton line"></i></div></div>
 		<div class="actions"><i class="skeleton play"></i></div>
@@ -138,6 +146,7 @@
 	.meta :global(.avatar + *)::before { content: none; }
 	.meta a { color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; }
 	.meta a:hover { text-decoration: underline; }
+	.empty { margin: 0; color: var(--nt-fg-muted); }
 	.actions { display: flex; align-items: center; gap: var(--nt-space-px-16); }
 	main.album .actions button { padding: 0; }
 	main.album .actions button.play { inline-size: var(--nt-control-lg); block-size: var(--nt-control-lg); border: 0; border-radius: 50%; background: var(--nt-accent); color: var(--nt-accent-fg); }

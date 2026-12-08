@@ -36,13 +36,17 @@ const ARTIST_SQL: &str = "SELECT mbid::text AS mbid, name, type, country::text A
 // Only the newest 200 groups (with ties) are joined to `mb_release_group`; a
 // prolific artist has up to thousands. They hold the newest 100 typed ones
 // unless 100 or more of them are untyped or missing there, and then the list is
-// only shorter, never different.
+// only shorter, never different. `$2` is the recordings the caller can play, or
+// NULL for every album: only groups holding one stay, with their full year.
 const ARTIST_ALBUMS_SQL: &str =
     "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      h.year, g.artist_mbid::text AS artist_mbid, a.name AS artist \
      FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
          rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
        WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
+         AND ($2::text[] IS NULL OR r.release_group_mbid IN (SELECT r2.release_group_mbid \
+           FROM mb_track t JOIN mb_release r2 ON r2.mbid = t.release_mbid \
+           WHERE t.recording_mbid = ANY($2::text[]::uuid[]))) \
        GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
      JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.\"type\" IS NOT NULL \
@@ -59,6 +63,15 @@ const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
 // One "recording release" string per shown track, not two arrays: a second
 // array's code pushed the browser playback Worker over its Wasm ceiling.
+// The artist's playable recordings, on the earliest release that holds each.
+const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
+       (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
+         t.release_mbid::text AS release_mbid, r.year \
+       FROM mb_track t JOIN mb_release r ON r.mbid = t.release_mbid \
+       WHERE r.artist_mbid = $1::text::uuid AND t.recording_mbid = ANY($2::text[]::uuid[]) \
+       ORDER BY t.recording_mbid, (r.release_type = 'Album') DESC NULLS LAST, \
+         r.year ASC NULLS LAST, r.mbid ASC) p \
+     ORDER BY year ASC NULLS LAST, release_mbid ASC, mbid ASC LIMIT 2000";
 const TITLES_SQL: &str = "SELECT split_part(w.k, ' ', 1) AS mbid, rec.title, rec.duration_ms, \
      rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
      JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
@@ -237,7 +250,13 @@ impl Page {
         }
     }
 
-    pub fn render(self, available: &Playable, titles: &Titles) -> serde_json::Value {
+    /// `playable_only` drops an album's tracks the caller cannot play.
+    pub fn render(
+        self,
+        available: &Playable,
+        titles: &Titles,
+        playable_only: bool,
+    ) -> serde_json::Value {
         match self {
             Self::Artist(page) => {
                 let mut tracks = page.top_tracks(available);
@@ -256,7 +275,8 @@ impl Page {
                 })
             }
             Self::Album(page) => {
-                let page = page.resolve(available);
+                let mut page = page.resolve(available);
+                page.tracks.retain(|t| t.available || !playable_only);
                 serde_json::json!({"album": page.album, "tracks": page.tracks})
             }
         }
@@ -287,21 +307,41 @@ pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Title
 }
 
 /// Read a page on one mirror transaction; `None` when the id is unknown.
-pub(crate) async fn read(db: &impl PgQuery, kind: Kind, mbid: &str) -> Result<Option<Page>, Error> {
+pub(crate) async fn read(
+    db: &impl PgQuery,
+    kind: Kind,
+    mbid: &str,
+    only: Option<&[String]>,
+) -> Result<Option<Page>, Error> {
     Ok(match kind {
-        Kind::Artist => artist_page(db, &mbid).await?.map(Page::Artist),
+        Kind::Artist => artist_page(db, &mbid, only).await?.map(Page::Artist),
         Kind::ReleaseGroup => album_page(db, &mbid).await?.map(Page::Album),
     })
 }
 
-async fn artist_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<ArtistPage>, Error> {
+async fn artist_page(
+    db: &impl PgQuery,
+    mbid: &&str,
+    only: Option<&[String]>,
+) -> Result<Option<ArtistPage>, Error> {
     let found = db.query_typed(ARTIST_SQL, &[param(mbid)]).await?;
     let Some(row) = found.first() else {
         return Ok(None);
     };
     let artist = artist(row)?;
-    let albums = db.query_typed(ARTIST_ALBUMS_SQL, &[param(mbid)]).await?;
-    let tracks = db.query_typed(ARTIST_TRACKS_SQL, &[param(mbid)]).await?;
+    let albums = db
+        .query_typed(ARTIST_ALBUMS_SQL, &[param(mbid), (&only, Type::TEXT_ARRAY)])
+        .await?;
+    let tracks = match only {
+        Some(_) => {
+            db.query_typed(
+                ARTIST_PLAYABLE_TRACKS_SQL,
+                &[param(mbid), (&only, Type::TEXT_ARRAY)],
+            )
+            .await?
+        }
+        None => db.query_typed(ARTIST_TRACKS_SQL, &[param(mbid)]).await?,
+    };
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
     for row in &tracks {

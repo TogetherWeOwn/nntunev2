@@ -145,3 +145,13 @@ describe('settings About NNTune (licences/about)', () => {
 		expect(head()).toContain('nntune:attributions:schema');
 	});
 });
+
+describe('settings Catalogue', () => {
+	it('puts the show-unavailable switch, labelled and described, before Your Library', () => {
+		const html = body();
+		const row = html.slice(html.indexOf('id="settings-catalogue-heading"'), html.indexOf('id="settings-library-heading"'));
+		expect(row).toMatch(/<label for="show-unavailable"[^>]*>Show songs we don’t have yet<\/label>/);
+		expect(row).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-labelledby="show-unavailable-label"[^>]*aria-describedby="show-unavailable-hint"/);
+		expect(row).toContain('Songs we don’t have stay hidden, with no Request buttons.');
+	});
+});

@@ -421,3 +421,8 @@ sha256 = "a8b8d12058e33d04045737a4e9fef4599671510cdb0decb784ac2e2868f8aca8"
 file = "0083_mb_search_track_swap.sql"
 target = "mirror"
 sha256 = "aa95c485d8c5ecad9711c1854b687532ea1573fb654cba1bf363518c872bd21d"
+
+[[migration]]
+file = "0084_member_settings.sql"
+target = "app"
+sha256 = "8bf55d858519a0691a745d8845f06d57f33837cfa54fcdedbb105a50a499884b"
