@@ -7,12 +7,12 @@
 
 	let { tracks, playingId = null, onplay, label, album = false, onremove }: {
 		tracks: readonly CatalogueTrack[]; playingId?: string | null; onplay: (index: number) => void; label: string;
-		/** Album table: a sticky column header, disc subheaders on multi-disc releases, and rows numbered by track number. */
+		/** Album table: a sticky column header, subheaders for discs and for other editions' songs, and rows numbered by track number. */
 		album?: boolean;
 		/** Playlist rows: the action cell holds Remove instead of Request, and tracks that cannot play are dimmed. */
 		onremove?: (track: CatalogueTrack) => void;
 	} = $props();
-	const multiDisc = $derived(album && new Set(tracks.map((track) => track.medium_no)).size > 1);
+	const multiDisc = $derived(album && new Set(tracks.filter((track) => !track.other_edition).map((track) => track.medium_no)).size > 1);
 </script>
 
 {#if album}
@@ -21,8 +21,10 @@
 <ol class="tracks" aria-label={label}>
 	{#each tracks as track, index (track.mbid)}
 		{@const playing = track.available && playId(track) === playingId}
-		{@const number = (album && track.track_no) || index + 1}
-		{#if multiDisc && track.medium_no !== tracks[index - 1]?.medium_no}
+		{@const number = (album && !track.other_edition && track.track_no) || index + 1}
+		{#if album && track.other_edition}
+			{#if !tracks[index - 1]?.other_edition}<li class="disc"><Icon name="disc-3" size={16} />From other editions</li>{/if}
+		{:else if multiDisc && track.medium_no !== tracks[index - 1]?.medium_no}
 			<li class="disc"><Icon name="disc-3" size={16} />Disc {track.medium_no ?? 1}</li>
 		{/if}
 		<li class="row" class:playing class:dim={onremove && !track.available} aria-current={playing ? 'true' : undefined}>

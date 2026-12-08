@@ -16,6 +16,8 @@ export type CatalogueTrack = {
 	available: boolean;
 	/** The track id playback opens, when the API plays by track; otherwise play by `mbid`. */
 	track_id?: string;
+	/** An album's playable song that the shown release lacks; listed after its tracks. */
+	other_edition?: true;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
 /** One `GET /v1/search/suggest` row; a track's `album_mbid` is where selecting it goes. */
@@ -69,7 +71,7 @@ function track(row: Json): CatalogueTrack | null {
 		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
 		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
-		...(track_id && { track_id })
+		...(track_id && { track_id }), ...(row.other_edition === true && { other_edition: true as const })
 	};
 }
 
