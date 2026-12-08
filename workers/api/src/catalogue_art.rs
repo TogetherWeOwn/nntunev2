@@ -81,7 +81,7 @@ fn selection(url: &url::Url, target: Target<'_>) -> Option<(&'static str, bool)>
     Some((size.unwrap_or("500"), credit))
 }
 
-/// Subsonic cover art is limited to the private library the key can play.
+/// Subsonic cover art is limited to the shared catalogue's playable releases.
 async fn authorized_target(
     store: &PgStore,
     user: &str,
@@ -91,7 +91,11 @@ async fn authorized_target(
     let id = target.mbid.to_ascii_lowercase();
     PgStore::bounded(async {
         let db = store.connect().await?;
-        let releases = crate::private_library::art_releases(&db, user, policy).await?;
+        let settings = private_browser_worker::Settings::load(store.env.as_ref().ok_or(StoreError)?)
+            .ok_or(StoreError)?;
+        let releases =
+            crate::private_library::shared_art_releases(&db, user, policy, settings.scope())
+                .await?;
         if releases.is_empty() || (target.kind == Kind::Release && !releases.contains(&id)) {
             return Ok(false);
         }

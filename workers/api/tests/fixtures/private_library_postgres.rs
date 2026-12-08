@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    private_library::{art_releases, page, stage_admission, subsonic_access, Admission},
+    private_library::{
+        art_releases, page, shared_art_releases, shared_page, stage_admission, subsonic_access,
+        Admission,
+    },
     worker_entry::playback_store_for_postgres_test,
 };
 use nntune_ingest::catalogue_publication::{stage, PublicationError::Refused, PublishedObject};
@@ -296,11 +299,6 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .unwrap()
     );
     assert!(
-        !subsonic_access(&writer, RECIPIENT, &credential, MBID, policy)
-            .await
-            .unwrap()
-    );
-    assert!(
         !subsonic_access(&writer, OTHER_MEMBER, &credential, &track, policy)
             .await
             .unwrap()
@@ -326,6 +324,32 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         },
         root_version: source.root_version_id,
     };
+    // The shared catalogue needs no admission: the owner and the invitee list and play it alike,
+    // and a caller outside the cohort gets nothing.
+    for user in [ISSUER, RECIPIENT] {
+        let entries = shared_page(&writer, user, policy, scope, None, 50)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            [track.as_str()]
+        );
+        assert_eq!(
+            shared_art_releases(&writer, user, policy, scope)
+                .await
+                .unwrap(),
+            [MBID]
+        );
+    }
+    assert!(shared_page(&writer, "catalogue-other", policy, scope, None, 50)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(shared_art_releases(&writer, "catalogue-other", policy, scope)
+        .await
+        .unwrap()
+        .is_empty());
     let storage_deadline = SystemTime::now() + Duration::from_secs(120);
     assert!(
         writer

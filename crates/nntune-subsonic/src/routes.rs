@@ -1,6 +1,6 @@
 //! Route table, ported from v1 `routes/subsonic.php`.
 //!
-//! 49 supported endpoints (GET or POST, optional `.view` suffix), 9 explicit
+//! 50 supported endpoints (GET or POST, optional `.view` suffix), 9 explicit
 //! refusals answered inside the envelope with error 0 (`UnsupportedOperation`
 //! in v1), and `hls.m3u8` as a plain 410 (a stream URL, not a document).
 //! Anything else under `/rest/` is a plain 404 outside the envelope.
@@ -61,6 +61,7 @@ pub const SUPPORTED_ENDPOINTS: &[&str] = &[
     "getPlayQueue",
     "savePlayQueue",
     "getBookmarks",
+    "getScanStatus",
 ];
 
 /// Endpoints with no backing store: explicit error 0, never a 404.
@@ -141,7 +142,7 @@ mod tests {
             Route::PublicEndpoint("getOpenSubsonicExtensions")
         );
         assert_eq!(route("/rest/tokenInfo"), Route::Endpoint("tokenInfo"));
-        assert_eq!(SUPPORTED_ENDPOINTS.len(), 49);
+        assert_eq!(SUPPORTED_ENDPOINTS.len(), 50);
         assert_eq!(UNSUPPORTED_ENDPOINTS.len(), 9);
     }
 }

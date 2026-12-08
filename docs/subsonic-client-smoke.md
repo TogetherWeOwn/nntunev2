@@ -12,9 +12,8 @@ checklist.
   token auth with generated non-PII `u`, `t` and `s`. Never enter an account
   password or email. Plaintext `p=` and `p=enc:` must return error 42.
   Protocol version 1.16.1. Mint the key as described below.
-- Use an owner or cohort account with private-listening access and a
-  published library track. Anyone else gets error 70 or a private-listening
-  refusal by design.
+- Use an owner or cohort account with private-listening access. Anyone else gets a
+  private-listening refusal by design. A track with no published audio answers error 70.
 
 ## Credential lifecycle
 
@@ -61,12 +60,12 @@ the deploy checks the route. The authenticated parser rejects duplicates
 across query and form inputs and returns error 42 for `p=` and `p=enc:`
 before loading the keyring or calling the credential store.
 
-The mount requires private-listening entitlement. It uses explicit publication
-admissions, canonical NNTune track IDs and release groups with fallback labels
-where metadata is absent. Playback rechecks the credential, invitation and
-track admission before using the shared Stream binding, lease and FLAC meter.
-Same-track Range requests reuse the credential's live lease. Verify seeks and
-track changes in Amperfy, Feishin and Symfonium in the authorized window.
+The mount requires private-listening entitlement. It lists the shared catalogue, the same
+tracks browser play opens (the newest 1,024), whoever published them, with canonical NNTune
+track IDs and release groups with fallback labels where metadata is absent. No per-member
+admission is needed. Playback rechecks the credential and entitlement before using the shared
+Stream binding, lease and FLAC meter. Same-track Range requests reuse the credential's live
+lease. Verify seeks and track changes in Amperfy, Feishin and Symfonium in the authorized window.
 
 Grants travel only through the private service binding. Shared ingest ledger
 rows grant no compatibility access.

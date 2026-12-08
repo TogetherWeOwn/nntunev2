@@ -1,6 +1,6 @@
 //! NNTune v2 Subsonic-compatible API surface (Rust).
 //!
-//! Ported from v1 `routes/subsonic.php` behaviour: the same 49 endpoints,
+//! Ported from v1 `routes/subsonic.php` behaviour: the same endpoints,
 //! the same envelope, the same refusal codes. The [`Library`] trait is the
 //! seam where PlanetScale (via Hyperdrive) plugs in; [`MemStore`] backs
 //! tests and golden fixtures.
