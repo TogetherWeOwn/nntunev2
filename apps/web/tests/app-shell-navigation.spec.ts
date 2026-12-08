@@ -4,7 +4,7 @@ import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixtur
 import { albums, artists, installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
-import { queueSong } from './helpers/library-page.js';
+import { nextButton, queueSong } from './helpers/library-page.js';
 
 const PRESENCE_TIMEOUT = 3000;
 const BUILDER = 'Builder: add the compact shell nav landmark to the root layout.';
@@ -276,7 +276,7 @@ test('[NAV-08c] links stay discoverable with an unavailable library', async ({ p
 	await mockAccountApis(page);
 	await mockLibrary(page, 404, { error: 'not found' });
 	await page.goto('/library/tracks');
-	await expect(page.getByRole('main')).toContainText(/not available yet/i);
+	await expect(page.getByRole('main')).toContainText(/not available right now/i);
 	await expectShellPresent(page, 'unavailable /library');
 	await expectShellDestinationsDiscoverable(page, 'library state under test');
 	await goToAccount(page);
@@ -535,7 +535,7 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 
 	const main = page.getByRole('main');
 	for (const track of tracks) {
-		await main.getByRole('button', { name: track.title, exact: true }).click();
+		await queueSong(main.getByTestId(library.item).filter({ hasText: track.title }));
 	}
 	const current = page.locator(playerHooks.currentQueueItem);
 	await expect(page.getByTestId(playerHooks.queueItem)).toHaveCount(2);
@@ -579,7 +579,7 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 	await expect(shortcuts).toBeHidden();
 	await expect(pause).toBeFocused();
 
-	const next = page.getByTestId(playerHooks.next);
+	const next = nextButton(page);
 	await next.focus();
 	await expect(next).toBeFocused();
 	await page.keyboard.press('Enter');

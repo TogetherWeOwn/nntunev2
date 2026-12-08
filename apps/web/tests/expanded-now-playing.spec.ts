@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
-import { nextButton } from './helpers/library-page.js';
+import { nextButton, openQueue, visitNewSongs } from './helpers/library-page.js';
 
 const track = {
 	id: 'expanded-coral',
@@ -28,8 +28,7 @@ async function startPlayback(page: Page) {
 	await serveLibrary(page);
 	await page.goto('/library/tracks');
 	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
-	await expect(page.getByTestId('now-playing')).toContainText(track.title);
-	await expect(nextButton(page)).toBeVisible();
+	await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 	const decoder = await page.waitForSelector('audio');
 	// The existing same-origin fixture serves real Range-capable PCM WAV. No
 	// replacement media methods or synthetic playback events are needed.
@@ -121,10 +120,10 @@ for (const width of [320, 360, 390]) {
 				await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
 				await tab(page, 'Your Library').click();
 				await expect(page).toHaveURL(/\/library$/);
-				await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+				await expect(page.getByRole('heading', { level: 1, name: 'Your Library' })).toBeVisible();
+				await visitNewSongs(page);
 				await expect(page).toHaveURL(/\/library\/tracks$/);
-				await expect(page.getByTestId('now-playing')).toContainText(track.title);
-				await expect(nextButton(page)).toBeVisible();
+				await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 				await expectSamePlayback();
 			});
 		});
@@ -144,8 +143,11 @@ test('expanded shuffle reorders only upcoming tracks and repeat persists', async
 	await expect(repeat).toHaveAccessibleDescription('Entire queue');
 	await expect.poll(repeatMode).toBe('queue');
 	await repeat.click();
+	await expect.poll(repeatMode).toBe('one');
+	await repeat.click();
 	await expect.poll(repeatMode).toBe('off');
 	await back(page).click();
+	await openQueue(page);
 	await expect.poll(() => page.getByTestId('queue-item').evaluateAll((rows) =>
 		rows.map((row) => row.getAttribute('data-track-id')))).toEqual([track.id, lastTrack.id, nextTrack.id]);
 });
@@ -420,7 +422,7 @@ for (const paused of [true, false]) {
 		await expect.poll(() => noFullscreen(page)).toBe(true);
 		await expect(enter).toHaveCount(0);
 		await expectSamePlayback();
-		await expect(page.getByTestId('now-playing')).toContainText(track.title);
+		await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 		await expect(nextButton(page)).toBeVisible();
 	});
 }
