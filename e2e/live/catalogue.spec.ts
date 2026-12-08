@@ -10,6 +10,13 @@ const REQUEST_LIST_MAX = 100;
 type MemberRequest = { kind: 'release' | 'recording'; mbid: string; title: string; progress: string };
 type Track = { title: string; available: boolean };
 
+/** A same-origin GET from the signed-in page, so it carries the member's session. */
+const read = <T>(page: import('@playwright/test').Page, url: string, headers: Record<string, string> = {}) =>
+  page.evaluate(async ([target, sent]) => {
+    const response = await fetch(target, { headers: sent, cache: 'no-store' });
+    return { status: response.status, body: response.ok ? await response.json() : null };
+  }, [url, headers] as const) as Promise<{ status: number; body: T | null }>;
+
 liveSuite('live catalogue', () => {
   test('search: single word puts Taylor Swift first among artists', async ({ page, journey }) => {
     await journey.step('search "taylor"', () => page.goto(results('taylor', 'artists')));
@@ -86,12 +93,12 @@ liveSuite('live catalogue', () => {
   });
 
   test('every ready request is playable in full', async ({ page, journey }) => {
+    await page.goto('/requests');
     const requests = await journey.step('read my requests', async () => {
-      const listed = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/me/track-requests');
-      await page.goto('/requests');
-      const response = await listed;
-      expect(response.status()).toBe(200);
-      return ((await response.json()) as { requests: MemberRequest[] }).requests;
+      const session = await read<{ session_binding: string }>(page, '/v1/me/likes/session');
+      const list = await read<{ requests: MemberRequest[] }>(page, '/v1/me/track-requests', { 'x-nntune-session-binding': session.body?.session_binding ?? '' });
+      expect(list.status).toBe(200);
+      return list.body?.requests ?? [];
     });
     expect.soft(requests.length, `the request list stops at ${REQUEST_LIST_MAX} rows, so older requests went unchecked`).toBeLessThan(REQUEST_LIST_MAX);
     const ready = requests.filter((request) => request.progress === 'ready');
@@ -103,11 +110,8 @@ liveSuite('live catalogue', () => {
     await journey.step(`check ${ready.length} ready requests`, async () => {
       for (const { kind, mbid, title } of ready) {
         const path = kind === 'release' ? `/v1/releases/${mbid}` : `/v1/tracks/${mbid}`;
-        const { status, body } = await page.evaluate(async (url) => {
-          const response = await fetch(url, { cache: 'no-store' });
-          return { status: response.status, body: response.ok ? await response.json() : null };
-        }, path);
-        const tracks: Track[] = (kind === 'release' ? body?.tracks : body && [body]) ?? [];
+        const { status, body } = await read<Track & { tracks?: Track[] }>(page, path);
+        const tracks = (kind === 'release' ? body?.tracks : body && [body]) ?? [];
         const missing = tracks.filter((track) => !track.available).map((track) => track.title);
         if (!tracks.length) unplayable.push(`unplayable: ${title}: no tracks (HTTP ${status})`);
         else if (missing.length) unplayable.push(`unplayable: ${title}: ${missing.join(' | ')}`);
