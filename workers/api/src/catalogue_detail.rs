@@ -49,11 +49,12 @@ const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
      SELECT t.recording_mbid::text AS mbid, rel.mbid::text AS release_mbid, rel.year \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
-const TITLES_SQL: &str = "SELECT w.recording AS mbid, rec.title, rec.duration_ms, \
-     rel.title AS release_title \
-     FROM unnest($1::text[], $2::text[]) AS w(recording, release) \
-     JOIN mb_recording rec ON rec.mbid = w.recording::uuid \
-     JOIN mb_release rel ON rel.mbid = w.release::uuid";
+// One "recording release" string per shown track, not two arrays: a second
+// array's code pushed the browser playback Worker over its Wasm ceiling.
+const TITLES_SQL: &str = "SELECT split_part(w.k, ' ', 1) AS mbid, rec.title, rec.duration_ms, \
+     rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
+     JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
+     JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid";
 
 /// What a shown track still needs from the mirror: its title and length and
 /// its release's title, by recording.
@@ -172,19 +173,18 @@ impl Page {
         mbids
     }
 
-    /// The shown tracks whose titles are not read yet, as the recordings and,
-    /// at the same positions, their releases: only the page's few top tracks,
-    /// so the mirror's recording and release tables are read for ten rows, not
-    /// for every candidate.
-    pub fn untitled(&self, available: &Playable) -> (Vec<String>, Vec<String>) {
+    /// The shown tracks whose titles are not read yet, each as "recording
+    /// release": only the page's few top tracks, so the mirror's recording and
+    /// release tables are read for ten rows, not for every candidate.
+    pub fn untitled(&self, available: &Playable) -> Vec<String> {
         match self {
             Self::Artist(page) => page
                 .top_tracks(available)
                 .into_iter()
                 .filter(|t| t.title.is_empty())
-                .filter_map(|t| Some((t.mbid, t.release_mbid?)))
-                .unzip(),
-            Self::Album(_) => Default::default(),
+                .filter_map(|t| Some(t.mbid + " " + &t.release_mbid?))
+                .collect(),
+            Self::Album(_) => Vec::new(),
         }
     }
 
@@ -218,21 +218,10 @@ fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
     (mbid, Type::TEXT)
 }
 
-/// Titles for the few tracks a page shows: the recordings and, at the same
-/// positions, their releases.
-pub(crate) async fn titles(
-    db: &impl PgQuery,
-    recordings: &[String],
-    releases: &[String],
-) -> Result<Titles, Error> {
+/// Titles for the few tracks a page shows, given as "recording release".
+pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Titles, Error> {
     let rows = db
-        .query_typed(
-            TITLES_SQL,
-            &[
-                (&recordings, Type::TEXT_ARRAY),
-                (&releases, Type::TEXT_ARRAY),
-            ],
-        )
+        .query_typed(TITLES_SQL, &[(&wanted, Type::TEXT_ARRAY)])
         .await?;
     rows.iter()
         .map(|row| {
