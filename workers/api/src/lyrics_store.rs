@@ -202,10 +202,9 @@ async fn lookup(signature: &Signature<'_>) -> Result<Option<Lyrics>, i64> {
         .await
         .map_err(|_| FAILURE_BACKOFF_MS)?;
     if let (404, Some(wide)) = (response.status, signature.without_album()) {
-        response = WorkerTransport
-            .send(wide.request(false), 1500)
-            .await
-            .map_err(|_| FAILURE_BACKOFF_MS)?;
+        if let Ok(retried) = WorkerTransport.send(wide.request(false), 1500).await {
+            response = retried;
+        }
     }
     match response.status {
         200 if response.body.len() <= nntune_music_source::client::MAX_RESPONSE_BYTES => signature

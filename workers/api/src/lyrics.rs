@@ -151,7 +151,7 @@ mod provider {
 
         /// LRCLIB's get filters by album, so a track whose album has no copy there (a
         /// compilation's, under its performer) asks once more without it. A row still
-        /// naming Various Artists does not: that name alone matches unrelated songs.
+        /// credited to Various Artists does not: that name alone matches unrelated songs.
         pub(crate) fn without_album(&self) -> Option<Self> {
             (!self.album.is_empty() && !self.compilation).then_some(Self { album: "", ..*self })
         }
