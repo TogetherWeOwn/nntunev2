@@ -1,6 +1,5 @@
 import { captureAuthFence } from '../auth-fence.js';
 import { browserStorage, establishVerifiedLibraryScope, libraryContextKey, LIBRARY_SAVED_KEY } from './cache.js';
-import { readSessionBinding } from './session-verification.js';
 
 let pending: Promise<string | undefined> | undefined;
 
@@ -18,6 +17,8 @@ export function ensureLibraryScope(): Promise<string | undefined> {
 			const fence = await captureAuthFence();
 			if (!fence) return;
 			try {
+				// Loaded on use: a static import here splits shared API code out of every library first load.
+				const { readSessionBinding } = await import('./session-verification.js');
 				const binding = await readSessionBinding(fence.signal, fence);
 				if (binding) await fence.run(() => establishVerifiedLibraryScope(session, binding));
 			} catch {
