@@ -310,15 +310,21 @@ pub(crate) async fn recording_entry(
 ) -> Result<Option<LibraryEntry>, StoreError> {
     let tracks = db
         .query_typed(
-            "SELECT id::text FROM public.tracks WHERE mbid = $1::text::uuid ORDER BY id LIMIT 8",
-            &[(&mbid, Type::TEXT)],
+            "SELECT t.id::text FROM public.tracks t \
+             JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
+             WHERE t.mbid = $1::text::uuid ORDER BY EXISTS (SELECT 1 \
+               FROM public.private_library_admissions a \
+               WHERE a.track_id = t.id AND a.recipient_id = $2) DESC, t.id LIMIT 8",
+            &[(&mbid, Type::TEXT), (&user, Type::TEXT)],
         )
         .await
         .map_err(|_| StoreError)?;
     for track in tracks {
         let id: String = track.try_get(0).map_err(|_| StoreError)?;
-        let entry = page(db, user, policy, None, Some(&id)).await?;
-        if let Some(entry) = entry.and_then(|rows| rows.into_iter().next()) {
+        let Some(rows) = page(db, user, policy, None, Some(&id)).await? else {
+            break;
+        };
+        if let Some(entry) = rows.into_iter().next() {
             return Ok(Some(entry));
         }
     }

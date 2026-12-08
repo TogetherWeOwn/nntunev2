@@ -1206,7 +1206,7 @@ On a removal request, block the track first. Reauthenticate as an administrator
 and send a `PUT` to
 `/v1/admin/tracks/{track_id}/lyrics/takedown` from the same-origin browser session.
 With private listening on, use the published track id of each publication: a
-recording MBID there blocks nothing.
+recording MBID does not block a private publication.
 Send `{"requesting_org":"Example Rights Holder","requested_at_ms":1796426880000}`
 with the request date in Unix milliseconds. Include `lrclib_id` as a positive
 integer when known. Record only the organisation name. The API records when
