@@ -1,0 +1,144 @@
+//! `POST /v1/live-requests`: a service account asks to play a recording the
+//! library lacks. The track is matched strictly, charged like a request, and
+//! fetched now while the normal fulfilment pipeline ingests it.
+
+use super::track_requests_http::{coded, eligible_post};
+use super::*;
+use crate::request_fulfilment::{LiveMatch, LiveStart};
+use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget, TargetKind};
+
+pub(super) const PATH: &str = "/v1/live-requests";
+const LIVE_REQUESTS_PER_MINUTE: u64 = 30;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Body {
+    mbid: String,
+}
+
+fn answer(status: &str, track: Option<serde_json::Value>) -> Response {
+    let mut said = serde_json::json!({"status": status});
+    if let Some(track) = track {
+        said["track"] = track;
+    }
+    json_response(200, said)
+}
+
+fn track(
+    target: &RequestTarget,
+    album: Option<String>,
+    duration_ms: Option<u32>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": target.mbid, "title": target.title, "artist": target.artist_name,
+        "album": album, "duration_ms": duration_ms,
+    })
+}
+
+/// `bearer` is the service key's user and credential id.
+pub(super) async fn create<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let Some((_, credential)) = bearer else {
+        return not_found();
+    };
+    let (user_id, allowance, body): (_, _, Body) = match eligible_post(
+        ctx,
+        req,
+        "track_requests.live",
+        LIVE_REQUESTS_PER_MINUTE,
+        None,
+        bearer.map(|(user, _)| user),
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    if !matches!(allowance, Allowance::Service { .. }) {
+        return not_found();
+    }
+    if !crate::catalogue::is_catalogue_mbid(&body.mbid) {
+        return validation_failed("mbid must be a MusicBrainz id");
+    }
+    let mbid = body.mbid.to_ascii_lowercase();
+    let target = match ctx
+        .store
+        .track_request_target(TargetKind::Recording, &mbid)
+        .await
+    {
+        Ok(Some(target)) => target,
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    };
+    let held = available_recordings(
+        ctx.store,
+        ctx.cfg,
+        &user_id,
+        Some((&user_id, credential)),
+        &[&mbid],
+    )
+    .await;
+    match held {
+        Ok(held) if held.contains(&mbid) => {
+            return answer("available", Some(track(&target, None, None)))
+        }
+        Ok(_) => {}
+        Err(_) => return unavailable(),
+    }
+    let now = i64::try_from(ctx.now).unwrap_or(i64::MAX);
+    let chosen = match ctx.store.live_match(&mbid, now).await {
+        Ok(LiveMatch::Confirmed(chosen)) => chosen,
+        Ok(LiveMatch::NotAvailable) => return answer("not_available", None),
+        Ok(LiveMatch::SourceDown) | Err(_) => return unavailable(),
+    };
+    let Ok(new_id) = random_id::<16>() else {
+        return internal();
+    };
+    let month = tr::month_window(ctx.now);
+    let charged = ctx
+        .store
+        .create_track_request(&user_id, &target, allowance, month, ctx.now, &new_id)
+        .await;
+    let (request_id, created) = match charged {
+        Ok(CreateOutcome::Created(id)) => (id, true),
+        Ok(CreateOutcome::Joined(id) | CreateOutcome::AlreadySupporting(id)) => (id, false),
+        Ok(CreateOutcome::NotFindable) => return answer("not_available", None),
+        Ok(CreateOutcome::AlreadyAvailable) => return answer("not_available", None),
+        Ok(CreateOutcome::QuotaExhausted { limit, .. }) => {
+            return plan_limit_refusal(crate::plan_limits::deny_track_requests_month(limit));
+        }
+        Ok(CreateOutcome::AccountDeleting) => return account_deleting_response(),
+        Ok(CreateOutcome::NotEligible | CreateOutcome::SharedRequest) => {
+            return coded("forbidden", "live requests need a service account");
+        }
+        Err(_) => return internal(),
+    };
+    match ctx.store.live_start(&request_id, &mbid, &chosen, now).await {
+        Ok(LiveStart::Started) => {
+            let (album, duration) = (chosen.candidate.album, chosen.candidate.duration_ms);
+            json_response(
+                200,
+                serde_json::json!({
+                    "status": "live", "request_id": request_id,
+                    "track": track(&target, album, duration),
+                }),
+            )
+        }
+        Ok(LiveStart::NotAvailable) => answer("not_available", None),
+        Ok(LiveStart::SourceDown) | Err(_) => {
+            if created {
+                let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
+            }
+            unavailable()
+        }
+    }
+}

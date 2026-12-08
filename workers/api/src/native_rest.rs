@@ -696,7 +696,7 @@ pub fn scope_for_operation_with(
             if matches!(path, "/v1/ingest" | "/v1/ingest/jobs") {
                 return Bearer(Scope::IngestSubmit);
             }
-            if path == "/v1/track-requests" {
+            if matches!(path, "/v1/track-requests" | "/v1/live-requests") {
                 return Bearer(Scope::RequestsWrite);
             }
             // Session-only writes (never reachable by bearer).

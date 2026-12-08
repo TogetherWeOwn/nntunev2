@@ -1074,3 +1074,106 @@ fn a_service_key_is_charged_against_its_monthly_allowance() {
     h.config.service_account_requests = crate::track_requests::UNLIMITED;
     assert_eq!(ask(&h, SONG_B).status, 201);
 }
+
+/// A bot with a `requests:write` key under the owner gate, and the mirror's song A.
+fn live_bot() -> (Harness, String) {
+    let mut h = enabled();
+    h.config = h.config.with_native_rest_pepper(vec![7u8; 32], 1);
+    h.config.track_requests_owner = Some("owner".into());
+    seed_user(&h, "bot", "bot@example.test");
+    h.store.service_accounts.borrow_mut().insert("bot".into());
+    let key = mint_key(&h, &magic_login(&h, "bot@example.test"), "requests:write");
+    (h, key)
+}
+
+fn confirmed() -> crate::request_fulfilment::LiveMatch {
+    use crate::request_fulfilment::{Candidate, Chosen, LiveMatch};
+    LiveMatch::Confirmed(Box::new(Chosen {
+        candidate: Candidate {
+            source_id: "t1".into(),
+            album: Some("Album".into()),
+            duration_ms: Some(200_000),
+            ..Candidate::default()
+        },
+        release_mbid: None,
+        recording_mbid: Some(SONG_A.into()),
+    }))
+}
+
+fn live(h: &Harness, key: &str, mbid: &str) -> Response {
+    key_call(h, key, "POST", "/v1/live-requests", Some(json!({"mbid": mbid})))
+}
+
+#[test]
+fn a_live_request_is_charged_once_and_starts_one_fetch() {
+    use crate::request_fulfilment::LiveStart;
+    let (mut h, key) = live_bot();
+    h.config.service_account_requests = 1;
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    *h.store.live_start.borrow_mut() = Some(LiveStart::Started);
+    let first = live(&h, &key, SONG_A);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let said = body(&first);
+    assert_eq!((said["status"].clone(), said["track"]["id"].clone()), (json!("live"), json!(SONG_A)));
+    let track = said["track"].clone();
+    assert_eq!((track["title"].clone(), track["album"].clone()), (json!("Song A"), json!("Album")));
+    assert_eq!(track["duration_ms"], 200_000);
+    let id = said["request_id"].as_str().unwrap().to_string();
+    assert_eq!(*h.store.live_started.borrow(), vec![id.clone()]);
+    assert_eq!(h.store.track_supporters.borrow().iter().filter(|s| s.1 == "bot").count(), 1);
+
+    let again = body(&live(&h, &key, SONG_A));
+    assert_eq!((again["status"].clone(), again["request_id"].clone()), (json!("live"), json!(id)));
+    assert_eq!(h.store.track_supporters.borrow().len(), 1, "asking again spends nothing");
+    let spent = live(&h, &key, SONG_B);
+    assert_eq!((spent.status, body(&spent)["code"].clone()), (402, json!("plan_limit_exceeded")));
+    assert_eq!(h.store.live_started.borrow().len(), 2);
+}
+
+#[test]
+fn a_track_nothing_confirms_is_not_available_and_costs_nothing() {
+    use crate::request_fulfilment::LiveMatch;
+    let (h, key) = live_bot();
+    *h.store.live_match.borrow_mut() = Some(LiveMatch::NotAvailable);
+    let said = live(&h, &key, SONG_A);
+    assert_eq!((said.status, body(&said)), (200, json!({"status": "not_available"})));
+    assert!(h.store.track_supporters.borrow().is_empty() && h.store.live_started.borrow().is_empty());
+    *h.store.live_match.borrow_mut() = Some(LiveMatch::SourceDown);
+    assert_eq!(live(&h, &key, SONG_A).status, 503);
+    assert!(h.store.track_supporters.borrow().is_empty());
+}
+
+#[test]
+fn a_track_already_in_the_library_plays_normally_and_costs_nothing() {
+    let (h, key) = live_bot();
+    h.store.track_own_audio.borrow_mut().insert(("bot".into(), SONG_A.into()));
+    let said = body(&live(&h, &key, SONG_A));
+    assert_eq!((said["status"].clone(), said["track"]["title"].clone()), (json!("available"), json!("Song A")));
+    assert!(h.store.track_supporters.borrow().is_empty());
+}
+
+#[test]
+fn a_start_the_source_refuses_declines_the_request_it_made() {
+    use crate::request_fulfilment::LiveStart;
+    let (h, key) = live_bot();
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    *h.store.live_start.borrow_mut() = Some(LiveStart::SourceDown);
+    assert_eq!(live(&h, &key, SONG_A).status, 503);
+    let id = h.store.track_requests.borrow()[0].id.clone();
+    assert_eq!(*h.store.live_declined.borrow(), vec![id]);
+}
+
+#[test]
+fn only_a_service_key_may_ask_for_a_live_track() {
+    let (h, _) = live_bot();
+    seed_user(&h, "plain", "plain@example.test");
+    let plain = magic_login(&h, "plain@example.test");
+    let key = mint_key(&h, &plain, "requests:write");
+    let read = mint_key(&h, &magic_login(&h, "bot@example.test"), "library:read");
+    *h.store.live_match.borrow_mut() = Some(confirmed());
+    assert_eq!(live(&h, &key, SONG_A).status, 404);
+    assert_eq!(live(&h, &read, SONG_A).status, 403);
+    let cookie = h.call_full("POST", "/v1/live-requests", Some(json!({"mbid": SONG_A}).to_string()), Some(plain), Some(ORIGIN));
+    assert_eq!(cookie.status, 404);
+    assert!(h.store.live_started.borrow().is_empty());
+}

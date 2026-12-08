@@ -6,14 +6,12 @@ use crate::{
     ledger::is_valid_key_field,
     play_grant::{issue_live_at, LiveGrant, MAX_GRANT_TTL},
     private_playback::browser::{service_streams, ServiceOpen, PREFIX},
+    request_fulfilment::LIVE_PRIORITY,
     worker_entry::{
         acquire_chosen_lease_slot, lock_playback_account, query_playback_lease_slots,
         seal_lapsed_leases,
     },
 };
-
-/// Fulfilment priority of a request a member is waiting on right now.
-pub(crate) const LIVE_PRIORITY: i16 = 1000;
 
 /// The request's job must be one this account supports, still open, and
 /// already started at the source. Only `fetching`, `pulling` and `ingesting`
