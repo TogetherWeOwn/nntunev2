@@ -73,7 +73,8 @@
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LibraryQueueHost from './LibraryQueueHost.svelte';
 	import type ContextMenu from '#lib/interactions/ContextMenu.svelte';
-	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
+	import { addToPlaylistAction } from '#lib/library/playlist-menu.js';
+	import { contextMenu, menuAt, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
 	import {
 		addTrack,
@@ -1572,7 +1573,7 @@
 		const actions = playbackMenuActions(ids, source);
 		actions.push(
 			{ label: `${starred ? 'Unstar' : 'Star'}${ids.length > 1 ? ' all' : ''}`, run: () => favoriteInteractionIds(ids, starred, false, source()) },
-			unavailablePlaylistAction
+			addToPlaylistAction(ids)
 		);
 		if (ids.length === 1) actions.push({ label: 'Copy link', run: () => {
 			const current = source().find((track) => track.id === id);
@@ -1619,7 +1620,7 @@
 			{ label: 'Unstar', run: () => {
 				if (availableInteractionIds([id]).length && favoriteIds.has(id)) unstarFromShelf(id);
 			} },
-			unavailablePlaylistAction,
+			addToPlaylistAction([id]),
 			{ label: 'Copy link', run: () => { if (availableInteractionIds([id]).length) void copyTrackLink(id); } }
 		);
 		trackMenu = { ...menuAt(target, `Actions for ${displayTitle(track)}`, actions), fallbackFocus: () => {

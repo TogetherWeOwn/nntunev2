@@ -8,11 +8,6 @@ export type MenuAction = {
 	hint?: string;
 } & ({ run: () => void; children?: never } | { children: MenuAction[]; run?: never });
 
-/** Reserved until routed playlist endpoints and a picker are available. */
-export const unavailablePlaylistAction: MenuAction = {
-	label: 'Add to playlist', disabled: true, hint: 'Not available yet', run: () => {}
-};
-
 /** One-choice groups add no navigation; keep their sole action inline. */
 export function inlineSingleActions(actions: readonly MenuAction[]): MenuAction[] {
 	return actions.flatMap<MenuAction>((action) => {

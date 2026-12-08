@@ -47,7 +47,7 @@ test('More, right-click and keyboard menus share actions, navigation and return 
 	await page.keyboard.press('End');
 	await expect(menu(page).getByRole('menuitem', { name: 'Copy link' })).toBeFocused();
 	await page.keyboard.press('ArrowUp');
-	await expect(menu(page).getByRole('menuitem', { name: 'Add to playlist, not available yet' })).toBeFocused();
+	await expect(menu(page).getByRole('menuitem', { name: /^Add to (new )?playlist/ })).toBeFocused();
 	await page.keyboard.press('ArrowUp');
 	const star = menu(page).getByRole('menuitem', { name: 'Star', exact: true });
 	await expect(star).toBeFocused();
@@ -71,45 +71,6 @@ test('More, right-click and keyboard menus share actions, navigation and return 
 	await expect(page.getByTestId('queue-item')).toHaveCount(1);
 	await expect(page.getByTestId('queue-item')).toHaveAttribute('data-track-id', 'coral');
 	await expect(page.locator('audio[src]:not([src=""])')).toHaveCount(0);
-});
-
-test('reserved playlist slots are discoverable but never activate or persist', async ({ page }) => {
-	await seed(page);
-	await queueAll(page);
-	const requests: string[] = [];
-	page.on('request', (request) => requests.push(request.url()));
-	const snapshot = () => page.evaluate(() => ({
-		queue: [...document.querySelectorAll('[data-testid="queue-item"]')].map((row) => row.getAttribute('data-track-id')),
-		current: document.querySelector('[data-testid="now-playing"]')?.textContent,
-		local: { ...localStorage }, session: { ...sessionStorage }
-	}));
-	for (const more of [libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore), queueRow(page, 'coral').getByTestId(TESTIDS.queueMore)]) {
-		const before = await snapshot();
-		await more.click();
-		const slot = menu(page).getByRole('menuitem', { name: 'Add to playlist, not available yet', exact: true });
-		await expect(slot).toHaveAttribute('aria-disabled', 'true');
-		await expect(slot).toContainText('Not available yet');
-		await page.keyboard.press('Home');
-		for (let step = 0; step < 14 && !await slot.evaluate((node) => node === document.activeElement); step++) {
-			await page.keyboard.press('ArrowDown');
-		}
-		await expect(slot).toBeFocused();
-		for (const key of ['Enter', 'Space']) {
-			await page.keyboard.press(key);
-			await expect(slot).toBeFocused();
-			await expect(menu(page)).toBeVisible();
-			expect(await snapshot()).toEqual(before);
-		}
-		// aria-disabled items remain discoverable, unlike native disabled buttons.
-		await slot.click({ force: true });
-		await expect(menu(page)).toBeVisible();
-		expect(await snapshot()).toEqual(before);
-		await page.keyboard.press('Home');
-		await page.keyboard.press('a');
-		await expect(slot).not.toBeFocused();
-		await page.keyboard.press('Escape');
-	}
-	expect(requests).toEqual([]);
 });
 
 test('modifier selection and list-scoped select all do not queue or change favorites', async ({ page }) => {

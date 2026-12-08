@@ -26,7 +26,7 @@
 	// Availability is per member, so the cache lives and dies with this visit.
 	const cache = new Map<string, CatalogueTrack | null>();
 	const account = observeAccountSession(() => { abort?.abort(); status = { kind: 'signin' }; });
-	onMount(() => saved.reload());
+	onMount(() => saved.sync());
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();

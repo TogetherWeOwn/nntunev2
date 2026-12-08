@@ -1,3 +1,4 @@
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import {
 	browserStorage,
@@ -52,18 +53,30 @@ function parseStored(raw: string | null): SavedItem[] {
 }
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
+const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
 	let loadedKey: string | null = null;
 	let watching = false;
+	let unsavedGeneration: string | undefined;
 
-	function reload() {
+	// Changes made before the tab has an account context only exist in memory; `adopt` keeps
+	// them when the first context appears under the same auth generation (a page restored from
+	// the back/forward cache can miss the transition signal). A transition always drops them.
+	function reload(adopt = false) {
+		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
+		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
 		loadedKey = currentKey();
+		if (loadedKey || !adopt) unsavedGeneration = undefined;
 		try {
 			items = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : [];
 		} catch {
 			items = [];
+		}
+		if (unsaved.length && loadedKey) {
+			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
+			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
 		}
 		watch();
 	}
@@ -72,7 +85,7 @@ function createSavedStore() {
 	function watch() {
 		if (watching || typeof window === 'undefined') return;
 		watching = true;
-		subscribeLocalAuthTransition(reload);
+		subscribeLocalAuthTransition(() => reload());
 		window.addEventListener?.('storage', (event) => {
 			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reload();
 		});
@@ -80,7 +93,13 @@ function createSavedStore() {
 
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
-		if (!loadedKey) return;
+		if (!loadedKey) {
+			// Loaded on use: it needs the app environment, which shared components and first loads skip.
+			return void import('./scope.js').then(async (scope) => {
+				unsavedGeneration ??= await scope.ensureLibraryScope();
+				sync();
+			}, () => {});
+		}
 		try {
 			browserStorage('local')?.setItem(loadedKey, JSON.stringify(items));
 		} catch {
@@ -89,7 +108,7 @@ function createSavedStore() {
 	}
 
 	function sync() {
-		if (currentKey() !== loadedKey) reload();
+		if (currentKey() !== loadedKey) reload(true);
 	}
 
 	function upsert(item: Omit<SavedItem, 'savedAt'>) {
@@ -128,7 +147,7 @@ function createSavedStore() {
 		},
 		remove,
 		upsert,
-		reload,
+		reload: () => reload(),
 		sync
 	};
 }

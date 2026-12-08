@@ -92,10 +92,9 @@ including the old current track when selected. Queue toolbar moves and Play next
 retain queue order even when checkboxes were activated in reverse order.
 Later queue/auth changes invalidate pending playback feedback. Done restores stranded focus to a surviving control rather than the
 page body; group drops resolve insertion boundaries outside the moving IDs.
-Copy link is inline rather than a one-choice submenu. The playlist slot
-is reserved and disabled with a "Not available yet" hint; backend routes
-and a playlist picker are pending. Arrow keys can discover the slot, but
-activation changes nothing and type-ahead skips it. Touch queue
+Copy link is inline rather than a one-choice submenu. Add to playlist
+lists your playlists plus New playlist, or adds to a new playlist when you
+have none. Touch queue
 grips autoscroll the nearest scrolling pane while held at its edge; drop,
 Escape, hidden-page and unmount cleanup stop the animation.
 Pending long-presses cancel on page blur, hiding, scroll or pointer release
