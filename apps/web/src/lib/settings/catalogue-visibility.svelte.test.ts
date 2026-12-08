@@ -82,3 +82,12 @@ it('saves quick changes in order so the last click is the one kept', async () =>
 	expect(bodies).toEqual(['{"show_unavailable":false}', '{"show_unavailable":true}']);
 	expect(visibility.showUnavailable).toBe(true);
 });
+
+it('goes back to the last saved value when two quick saves both fail', async () => {
+	const visibility = await store();
+	fetchMock.mockResolvedValueOnce(reply(true));
+	await visibility.playableOnly();
+	fetchMock.mockResolvedValue(new Response('{}', { status: 500 }));
+	await Promise.all([visibility.set(false), visibility.set(true)]);
+	expect(visibility.showUnavailable).toBe(true);
+});

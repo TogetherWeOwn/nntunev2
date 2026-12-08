@@ -49,7 +49,7 @@ pub(crate) async fn playable_tracks(
                 (&uuid_text(publication.provider_configuration), Type::TEXT),
                 (&publication.bucket, Type::TEXT),
                 (
-                    &i64::try_from(CATALOGUE_MAX).map_err(|_| StoreError)?,
+                    &i64::try_from(CATALOGUE_MAX + 1).map_err(|_| StoreError)?,
                     Type::INT8,
                 ),
             ],

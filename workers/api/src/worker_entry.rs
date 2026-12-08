@@ -5576,6 +5576,7 @@ impl Store for PgStore {
                     );
                     return Err(StoreError);
                 }
+                tx.commit().await.map_err(|_| StoreError)?;
                 Ok(all)
             },
             TOTAL_TIMEOUT_MS,

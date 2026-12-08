@@ -8,6 +8,8 @@ function createCatalogueVisibility() {
 	let showUnavailable = $state(true);
 	let version = $state(0);
 	let loaded = $state(false);
+	// The last value the server confirmed, which a failed save goes back to.
+	let confirmed = true;
 	let pending: Promise<void> | undefined;
 	let epoch = 0;
 	// Saves run one after another so the last click is the value the server keeps.
@@ -23,6 +25,7 @@ function createCatalogueVisibility() {
 		epoch++;
 		pending = undefined;
 		loaded = false;
+		confirmed = true;
 		publish(true);
 	});
 
@@ -43,6 +46,7 @@ function createCatalogueVisibility() {
 				const value = await (await client()).getMemberSettings();
 				if (run === epoch) {
 					loaded = true;
+					confirmed = value;
 					publish(value);
 				}
 			} catch (cause) {
@@ -68,18 +72,19 @@ function createCatalogueVisibility() {
 		/** Applies the choice at once, saves it, and puts it back if saving fails. */
 		async set(next: boolean) {
 			if (next === showUnavailable) return true;
-			const [previous, run] = [showUnavailable, epoch];
+			const run = epoch;
 			publish(next);
 			const save = saves.then(async () => {
 				if (run !== epoch) throw new Error('Account changed');
 				await (await client()).putMemberSettings(next);
+				if (run === epoch) confirmed = next;
 			});
 			saves = save.catch(() => {});
 			try {
 				await save;
 				return true;
 			} catch {
-				if (run === epoch && showUnavailable === next) publish(previous);
+				if (run === epoch && showUnavailable === next) publish(confirmed);
 				return false;
 			}
 		}
