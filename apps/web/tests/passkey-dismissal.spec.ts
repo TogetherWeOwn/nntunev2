@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test as privateMusicTest } from './helpers/private-music-fixture.js';
-import { pageAction } from './helpers/library-page.js';
+import { pageAction, visitNewSongs } from './helpers/library-page.js';
 
 /**
  * Acceptance: dismissing the passkey prompt must be told apart from a
@@ -296,11 +296,11 @@ privateMusicTest('a signed-out invitee reaches Library tracks after passkey sign
 	expect((await finished).ok()).toBe(true);
 
 	await expect(page).toHaveURL(origin + library.landing);
-	await page.getByRole('link', { name: 'All tracks' }).click();
+	await visitNewSongs(page);
 	await expect(page).toHaveURL(bookmark);
 	await expect(rows).toHaveCount(1);
 	await expect(rows).toHaveAttribute(library.id, track.id);
-	await expect(rows.getByRole('button', { name: track.title, exact: true })).toBeVisible();
+	await expect(rows.getByRole('button', { name: `Play ${track.title}`, exact: true })).toBeVisible();
 });
 
 function privateSignupFixture() {
@@ -381,7 +381,7 @@ function privateSignupFixture() {
 		await page.getByLabel(signup.emailCode, { exact: true }).fill(emailCode);
 		await page.getByRole('button', { name: signup.finish, exact: true }).click();
 		await expect(page).toHaveURL(library.landing);
-		await page.getByRole('link', { name: 'All tracks' }).click();
+		await visitNewSongs(page);
 		await expect(page).toHaveURL(library.path);
 		await expect(track(page)).toBeVisible();
 	}
@@ -554,7 +554,7 @@ test.describe('same-browser private invite retry', () => {
 		await expect(page).toHaveURL(library.landing);
 		const [allowedLibrary] = await Promise.all([
 			page.waitForResponse(new URL(library.api, origin).href),
-			page.getByRole('link', { name: 'All tracks' }).click()
+			visitNewSongs(page)
 		]);
 		expect(allowedLibrary.status()).toBe(200);
 		await expect(page).toHaveURL(library.path);

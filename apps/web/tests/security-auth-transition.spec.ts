@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { nextButton } from './helpers/library-page.js';
+import { visitNewSongs } from './helpers/library-page.js';
 
 /**
  * Auth-transition acceptance: a qualifying security result (logout or
@@ -357,10 +357,12 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 		await expect(page.locator('audio, [data-testid="library-now-playing"], [data-testid="mini-player"]')).toHaveCount(0);
 		expect(await audio.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
 		await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
-		await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+		await expect(page).toHaveURL(/\/library$/);
+		await expect(page.getByRole('heading', { level: 1, name: 'Your Library' })).toBeVisible();
+		await visitNewSongs(page);
 		await expect(page.getByTestId('library-item')).toHaveCount(1);
-		await expect(page.getByTestId('now-playing')).toHaveText('Queue is empty');
-		await expect(nextButton(page)).toBeDisabled();
+		// Nothing is queued, so there is no player at all.
+		await expect(page.getByTestId('library-now-playing')).toHaveCount(0);
 		await expect(page.locator('audio')).toHaveCount(0);
 	});
 }
@@ -413,15 +415,23 @@ test('abandoned logout success resets the same-window replacement library and fe
 
 for (const { path, signIn } of [
 	{ path: '/home', signIn: 'Sign in to see your library.' },
-	{ path: '/library/liked', signIn: 'Sign in to see your liked tracks.' },
+	{ path: '/library/liked', signIn: 'Sign in to see your Liked Songs.' },
 	{ path: '/search?q=Juniper', signIn: 'Sign in to search the catalogue.' }
 ]) {
 	for (const delivery of ['same-document', 'storage']) {
 		test(`${delivery} auth transition clears visible rows on ${path}`, async ({ page }) => {
 			await fixtures(page, ['/v1/session/logout']);
-			await page.route('**/api/library', (route) =>
-				route.fulfill({ json: [{ id: 'fixture-juniper', title: 'Juniper Track' }] })
-			);
+			const binding = 'A'.repeat(43);
+			const liked = path === '/library/liked';
+			await page.route('**/api/library', (route) => route.fulfill({
+				headers: liked ? { 'x-nntune-session-binding': binding } : {},
+				json: [{ id: 'fixture-juniper', title: 'Juniper Track' }]
+			}));
+			if (liked) {
+				await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: binding } }));
+				await page.route('**/v1/me/likes', (route) => route.fulfill({ json: { session_binding: binding,
+					items: [{ kind: 'track', target_id: 'fixture-juniper', created_at: 1_700_000_000 }] } }));
+			}
 			await page.route('**/v1/search*', (route) => route.fulfill({ json: {
 				query: 'Juniper', artists: [], albums: [],
 				tracks: [{ mbid: '40000000-0000-4000-8000-000000000001', title: 'Juniper Track', available: true }]
@@ -450,7 +460,7 @@ for (const { path, signIn } of [
 					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
 				}
 				await expect(recent).toBeVisible();
-			} else if (path.startsWith('/search') && endpoint !== null) {
+			} else if (endpoint !== null) {
 				// New reads are fenced while the logout is held, so no rows load.
 			} else {
 				await expect(row).toBeVisible();
