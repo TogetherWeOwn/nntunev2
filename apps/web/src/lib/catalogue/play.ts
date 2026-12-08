@@ -1,6 +1,6 @@
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { insertTracks, type Track } from '../player/queue.js';
-import { artPath, type CatalogueTrack } from './client.js';
+import { type CatalogueTrack } from './client.js';
 
 /** Queues the available tracks like a Library "play" does and starts the one at `startIndex`. */
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number): Promise<void> {
@@ -18,7 +18,7 @@ export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks
 }
 
 function queuedTrack(track: CatalogueTrack): Track {
-	const art = artPath(track.art_url);
+	const art = track.art_url;
 	return {
 		id: track.mbid, title: track.title, artist: track.artist ?? '', streamUrl: '',
 		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {}),

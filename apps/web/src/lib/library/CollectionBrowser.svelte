@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '../api/client.js';
-	import { ARTWORK_PLACEHOLDER_SRC } from '../player/artwork.js';
+	import Artwork from '../player/Artwork.svelte';
+	import { artAt } from './art.js';
 	import { displayCollections, loadCollections, type Collection, type CollectionFilter, type CollectionSort } from './collections.js';
 	import type { LibraryRefreshUpdate } from './refresh.js';
 
@@ -105,15 +106,10 @@
 			<ul role="list" data-view={layout}>
 				{#each visible as row (`${row.kind}:${row.id}`)}
 					<li data-kind={row.kind}>
-						<img alt="" src={row.artAvailable && row.artPath ? `${row.artPath}?size=250` : row.artPath ?? ARTWORK_PLACEHOLDER_SRC} loading="lazy" referrerpolicy="no-referrer"
-							onload={({ currentTarget }) => { if (row.kind === 'Artist' && row.artAvailable && row.artPath && currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) {
-								credits[row.id] ??= fetch(`${row.artPath}?size=250&credit=1`).then((reply) => reply.ok ? reply.json() : null).catch(() => null);
-							} }}
-							onerror={({ currentTarget }) => {
-								if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) {
-									currentTarget.setAttribute('src', ARTWORK_PLACEHOLDER_SRC);
-								}
-							}} />
+						<Artwork src={artAt(row.artPath, 250)} color={row.color} sizes={layout === 'grid' ? '(min-width: 48rem) 12rem, 45vw' : undefined}
+							onload={({ currentTarget }) => { if (row.kind === 'Artist' && row.artPath && (currentTarget as HTMLElement).dataset.fallback !== 'true') {
+								credits[row.id] ??= fetch(`/v1/artists/${row.id}/image?size=250&credit=1`).then((reply) => reply.ok ? reply.json() : null).catch(() => null);
+							} }} />
 						<div>
 							<strong>{row.title}</strong>
 							<p>{row.kind}{row.creator ? ` · ${row.creator}` : ''}</p>
@@ -155,14 +151,14 @@
 		overflow-wrap: anywhere;
 	}
 	li p { margin: 0; color: var(--nt-fg-muted); }
-	img {
+	li :global(img) {
 		width: var(--nt-space-px-40);
 		aspect-ratio: 1;
 		flex-shrink: 0;
 		object-fit: cover;
 		border-radius: var(--nt-radius-pane);
 	}
-	[data-kind='Artist'] img { border-radius: var(--nt-radius-pill); }
+	[data-kind='Artist'] :global(img) { border-radius: var(--nt-radius-pill); }
 	[data-view='grid'] {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -179,5 +175,5 @@
 	@container collections (inline-size >= 34rem) {
 		[data-view='grid'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 	}
-	[data-view='grid'] img { display: block; width: 100%; margin-bottom: var(--nt-space-2); }
+	[data-view='grid'] :global(img) { display: block; width: 100%; margin-bottom: var(--nt-space-2); }
 </style>

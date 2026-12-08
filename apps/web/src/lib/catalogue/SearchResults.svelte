@@ -3,7 +3,8 @@
 </script>
 
 <script lang="ts">
-	import { artistImagePath, artPath, type SearchResults } from './client.js';
+	import { artAt } from '../library/art.js';
+	import { artistImagePath, type SearchResults } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import Shelf from './Shelf.svelte';
 	import TopResult from './TopResult.svelte';
@@ -31,7 +32,7 @@
 {/snippet}
 {#snippet albumCards()}
 	{#each albums as album (album.mbid)}
-		<MediaCard title={album.title} lines={albumLines(album)} art={artPath(album.art_url, 250)} href={`/album/${album.mbid}`} />
+		<MediaCard title={album.title} lines={albumLines(album)} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
 	{/each}
 {/snippet}
 
@@ -43,7 +44,7 @@
 				{#if 'name' in top}
 					<TopResult title={top.name} label="Artist" art={artistImagePath(top.mbid, 500)} href={`/artist/${top.mbid}`} round />
 				{:else}
-					<TopResult title={top.title} label={['Album', top.artist].filter(Boolean).join(' · ')} art={artPath(top.art_url)} href={`/album/${top.mbid}`} />
+					<TopResult title={top.title} label={['Album', top.artist].filter(Boolean).join(' · ')} art={top.art_url} href={`/album/${top.mbid}`} />
 				{/if}
 			</div>
 		{/if}

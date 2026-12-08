@@ -25,8 +25,8 @@ const test = base.extend<object, { origin: string }>({
 });
 
 const savedItems = [
-	...albums.slice(0, 5).map((album, n) => ({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist, artPath: `${album.art_url}?size=250`, savedAt: 10 + n })),
-	...artists.slice(0, 3).map((artist, n) => ({ kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: `/v1/artists/${artist.mbid}/image?size=250`, savedAt: 20 + n })),
+	...albums.slice(0, 5).map((album, n) => ({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist, artPath: `/v1/art/release-group/${album.mbid}/250`, savedAt: 10 + n })),
+	...artists.slice(0, 3).map((artist, n) => ({ kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: `/v1/art/artist/${artist.mbid}/250`, savedAt: 20 + n })),
 	{ kind: 'playlist', id: 'mix', title: 'Late night drive', subtitle: 'Playlist', artPath: null, savedAt: 30, trackIds: [] }
 ];
 

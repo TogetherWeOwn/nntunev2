@@ -17,7 +17,7 @@
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import Icon from '#lib/design/Icon.svelte';
-	import { libraryArt } from '#lib/library/art.js';
+	import { artAt, libraryArt } from '#lib/library/art.js';
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { saved } from '#lib/library/saved.svelte.js';
@@ -118,7 +118,6 @@
 	const recent = $derived(recentIds.flatMap((id) => byId.get(id) ?? []));
 	const albums = $derived(collections.filter((row) => row.kind === 'Album'));
 	const artists = $derived(collections.filter((row) => row.kind === 'Artist'));
-	const art = (path: string | null) => path && `${path}?size=250`;
 	const albumHref = (row: Collection) => row.releaseGroupMbid
 		? `/album/${row.releaseGroupMbid}`
 		: '/library?' + new URLSearchParams({ album: row.title });
@@ -188,7 +187,7 @@
 	{#if albums.length > 0}
 		<Shelf title="Albums in your library">
 			{#each albums as row (row.id)}
-				<MediaCard title={row.title} lines={[row.creator]} art={art(row.artPath)} href={albumHref(row)} />
+				<MediaCard title={row.title} lines={[row.creator]} art={artAt(row.artPath, 250)} color={row.color} href={albumHref(row)} />
 			{/each}
 		</Shelf>
 	{/if}

@@ -7,7 +7,8 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
-	import { artistImagePath, artPath, searchCatalogue, type CatalogueTrack, type SearchResults } from '#lib/catalogue/client.js';
+	import { artAt } from '#lib/library/art.js';
+	import { artistImagePath, searchCatalogue, type CatalogueTrack, type SearchResults } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
@@ -189,7 +190,7 @@
 			{#if browse.albums.length}
 				<Shelf title="Albums in your library" href="/library">
 					{#each browse.albums.slice(0, 12) as album (album.id)}
-						<MediaCard title={album.title} lines={[album.creator]} art={artPath(album.artPath, 250)}
+						<MediaCard title={album.title} lines={[album.creator]} art={artAt(album.artPath, 250)} color={album.color}
 							href={`/library?${new URLSearchParams({ album: album.title })}`} />
 					{/each}
 				</Shelf>

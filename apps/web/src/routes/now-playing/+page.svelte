@@ -154,7 +154,7 @@
 		<PlaybackView {track}>
 			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
 				<figure class="artwork" class:paused>
-					<Artwork src={track.artworkUrl} />
+					<Artwork src={track.artworkUrl} eager sizes="(max-width: 48rem) 20.5rem, 36rem" />
 					{#if track.album || lossless}<figcaption><span>{track.album ?? ''}</span>{#if lossless}<FormatBadge label="LOSSLESS FLAC" />{/if}</figcaption>{/if}
 				</figure>
 				<div class="track-details">

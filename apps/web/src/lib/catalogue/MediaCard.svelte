@@ -4,15 +4,15 @@
 	import type { TrackRequestKind } from '../api/client.js';
 	import RequestButton from './RequestButton.svelte';
 
-	let { title, lines = [], art, href, round = false, available = true, onplay, request }: {
-		title: string; lines?: readonly string[]; art: string | null; href: string; round?: boolean; available?: boolean;
+	let { title, lines = [], art, color = null, href, round = false, available = true, onplay, request }: {
+		title: string; lines?: readonly string[]; art: string | null; color?: string | null; href: string; round?: boolean; available?: boolean;
 		onplay?: () => void; request?: { kind: TrackRequestKind; mbid: string };
 	} = $props();
 </script>
 
 <article class="card" class:round>
 	<div class="art">
-		<Artwork src={art} alt={`${title} artwork`} class="image" />
+		<Artwork src={art} {color} sizes="9.5rem" alt={`${title} artwork`} class="image" />
 		{#if !available}<span class="chip">Not in catalogue</span>{/if}
 		<div class="action">
 			{#if available && onplay}
