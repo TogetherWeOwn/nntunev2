@@ -71,8 +71,8 @@ export async function installApprovedDesignFixture(page: Page): Promise<void> {
 	await page.route(`**/v1/tracks/${currentTrackId}/lyrics`, (route) => route.fulfill({ json: {
 		trackId: currentTrackId, source: 'lrclib', synced: true, instrumental: false, lines: lyrics, plain: null
 	} }));
-	await page.route('**/v1/releases/*/art?size=*', (route) => {
-		const id = new URL(route.request().url()).pathname.split('/')[3];
+	await page.route('**/v1/art/release/*/*', (route) => {
+		const id = new URL(route.request().url()).pathname.split('/')[4];
 		const row = rows.find(({ release_mbid }) => release_mbid === id);
 		if (!row) return route.fulfill({ status: 404 });
 		return route.fulfill({ path: fileURLToPath(new URL(`${row.art}.webp`, fixtures)), contentType: 'image/webp' });

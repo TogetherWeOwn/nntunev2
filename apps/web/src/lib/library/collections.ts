@@ -1,4 +1,4 @@
-import { catalogueArt } from './art.js';
+import { artColor, catalogueArt } from './art.js';
 import { canonicalMetadata, findNeedle } from './canonical-compare.js';
 
 export type CollectionFilter = 'all' | 'albums' | 'artists';
@@ -9,7 +9,7 @@ export type Collection = {
 	title: string;
 	creator: string;
 	artPath: string | null;
-	artAvailable?: true;
+	color?: string;
 	releaseGroupMbid?: string;
 };
 
@@ -22,22 +22,20 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 	const seen = new Set<string>();
 	return value.flatMap((entry: unknown) => {
 		if (typeof entry !== 'object' || entry === null) throw new Error('Invalid catalogue row');
-		const { mbid, title, name, artist, art_url, image_url, release_type, release_group_mbid } = entry as Record<string, unknown>;
+		const { mbid, title, name, artist, art_url, image_url, cover_dominant_color, release_type, release_group_mbid } = entry as Record<string, unknown>;
 		const label = kind === 'Album' ? title : name;
 		if (typeof mbid !== 'string' || !MBID.test(mbid) || typeof label !== 'string') throw new Error('Invalid catalogue row');
 		const id = mbid.toLowerCase();
 		if (seen.has(id)) throw new Error('Duplicate catalogue row');
 		seen.add(id);
 		if (kind === 'Album' && release_type !== 'Album') return [];
-		const source = kind === 'Album' ? art_url : image_url;
-		const artPath = catalogueArt(kind === 'Album' ? 'release' : 'artist', mbid, source);
 		return {
 			id,
 			kind,
 			title: label.trim() ? label : (kind === 'Album' ? 'Untitled album' : 'Unknown artist'),
 			creator: kind === 'Album' && typeof artist === 'string' ? artist : '',
-			artPath,
-			...(artPath && source !== artPath ? { artAvailable: true as const } : {}),
+			artPath: catalogueArt(kind === 'Album' ? 'release' : 'artist', mbid, kind === 'Album' ? art_url : image_url),
+			...(kind === 'Album' && artColor(cover_dominant_color) ? { color: artColor(cover_dominant_color)! } : {}),
 			...(kind === 'Album' && typeof release_group_mbid === 'string' && MBID.test(release_group_mbid)
 				? { releaseGroupMbid: release_group_mbid.toLowerCase() } : {})
 		};

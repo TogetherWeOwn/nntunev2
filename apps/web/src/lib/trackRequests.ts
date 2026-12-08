@@ -9,8 +9,7 @@ import type {
 	TrackRequestStatus
 } from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
-import { artPath } from './catalogue/client.js';
-import { catalogueArt } from './library/art.js';
+import { artUrl } from './library/art.js';
 
 /**
  * - `available`: in the library, play it; there is nothing to request.
@@ -127,7 +126,7 @@ export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'progress' | 
 
 /** Release art; a track request names a recording, which has none. */
 export const requestArt = (kind: 'release' | 'recording', mbid: string) =>
-	kind === 'release' ? artPath(catalogueArt('release', mbid, `/v1/releases/${mbid}/art`), 250) : null;
+	kind === 'release' ? artUrl('release', mbid, 250) : null;
 
 /** Where an available release request is found; the library filters its albums by title. */
 export const requestLibraryHref = (row: Pick<TrackRequest, 'kind' | 'title' | 'fulfilment' | 'progress' | 'status'>) =>

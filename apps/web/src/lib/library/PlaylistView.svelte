@@ -5,7 +5,8 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { observeAccountSession } from '../auth-fence.js';
-	import { artPath, readTracks, type CatalogueTrack } from '../catalogue/client.js';
+	import { artAt } from './art.js';
+	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 	import { playTracks, shuffled, span } from '../catalogue/play.js';
 	import TrackList from '../catalogue/TrackList.svelte';
 	import Icon from '../design/Icon.svelte';
@@ -108,9 +109,9 @@
 	{:else}
 		<header class="hero">
 			{#if covers.length === 4}
-				<div class="cover collage">{#each covers as src (src)}<Artwork src={artPath(src, 250)} />{/each}</div>
+				<div class="cover collage">{#each covers as src (src)}<Artwork src={artAt(src, 250)} />{/each}</div>
 			{:else}
-				<Artwork src={artPath(covers[0] ?? null)} alt={`${playlist.title} cover`} class="cover" />
+				<Artwork src={covers[0] ?? null} alt={`${playlist.title} cover`} class="cover" />
 			{/if}
 			<div class="head">
 				<p class="kind">Playlist</p>

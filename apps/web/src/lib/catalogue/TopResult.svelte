@@ -5,7 +5,7 @@
 </script>
 
 <article class="top" class:round>
-	<Artwork src={art} alt={`${title} artwork`} class="image" />
+	<Artwork src={art} sizes="5.75rem" alt={`${title} artwork`} class="image" />
 	<a class="title" {href}>{title}</a>
 	<p class="label">{label}</p>
 </article>

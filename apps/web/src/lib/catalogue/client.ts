@@ -1,5 +1,5 @@
 import { ApiError } from '../api/errors.js';
-import { catalogueArt } from '../library/art.js';
+import { artColor, artUrl, catalogueArt, type ArtSize } from '../library/art.js';
 
 export type CatalogueArtist = { mbid: string; name: string; type: string | null; country: string | null };
 export type CatalogueAlbum = {
@@ -127,6 +127,4 @@ export async function readTracks(client: Reader, ids: readonly string[], signal:
 	return cache;
 }
 
-/** `size` goes through the same art routes the library uses. */
-export const artPath = (art: string | null, size: 250 | 500 | 1200 = 500) => art && `${art}?size=${size}`;
-export const artistImagePath = (mbid: string, size: 250 | 500 | 1200 = 500) => artPath(catalogueArt('artist', mbid, `/v1/artists/${mbid}/image`), size);
+export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('artist', mbid, size);

@@ -1,6 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
-import { artPath, artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readTrack, readTracks, searchCatalogue } from './client.js';
+import { artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readTrack, readTracks, searchCatalogue } from './client.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -19,9 +19,9 @@ describe('catalogue parsing', () => {
 			]
 		});
 		expect(results.artists).toEqual([{ mbid: A, name: 'Aurora', type: 'Group', country: 'NO' }]);
-		expect(results.albums.map((row) => [row.mbid, row.art_url])).toEqual([[B, `/v1/release-groups/${B}/art`], [C, null]]);
+		expect(results.albums.map((row) => [row.mbid, row.art_url])).toEqual([[B, `/v1/art/release-group/${B}/500`], [C, null]]);
 		expect(results.tracks.map((row) => [row.mbid, row.available, row.art_url, row.duration_ms])).toEqual([
-			[C, true, `/v1/releases/${A}/art`, 1000], [A, false, null, null]
+			[C, true, `/v1/art/release/${A}/500`, 1000], [A, false, null, null]
 		]);
 	});
 
@@ -34,10 +34,8 @@ describe('catalogue parsing', () => {
 		expect(album.tracks[0]).toMatchObject({ medium_no: 1, track_no: 2, available: false, release: 'T' });
 	});
 
-	it('builds art paths on the trusted same-origin routes', () => {
-		expect(artPath(`/v1/release-groups/${A}/art`, 250)).toBe(`/v1/release-groups/${A}/art?size=250`);
-		expect(artPath(null)).toBeNull();
-		expect(artistImagePath(A)).toBe(`/v1/artists/${A}/image?size=500`);
+	it('builds art paths on the public same-origin route', () => {
+		expect(artistImagePath(A.toUpperCase(), 250)).toBe(`/v1/art/artist/${A}/250`);
 		expect(artistImagePath('bad')).toBeNull();
 	});
 });
@@ -64,7 +62,7 @@ describe('reading tracks by id', () => {
 			if (path.endsWith(C)) throw new ApiError(404, 'not_found', 'x', null, false);
 			return found(path.slice(-36));
 		});
-		expect(await readTrack({ get } as never, A, new AbortController().signal)).toMatchObject({ mbid: A, available: true, art_url: `/v1/releases/${A}/art` });
+		expect(await readTrack({ get } as never, A, new AbortController().signal)).toMatchObject({ mbid: A, available: true, art_url: `/v1/art/release/${A}/500` });
 		expect(await readTrack({ get } as never, C, new AbortController().signal)).toBeNull();
 		expect(await readTrack({ get } as never, 'nope', new AbortController().signal)).toBeNull();
 		expect(get).toHaveBeenCalledTimes(2);

@@ -5,10 +5,11 @@
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import {
-		artistImagePath, artPath, isMbid, readArtist,
+		artistImagePath, isMbid, readArtist,
 		type CatalogueAlbum, type ArtistDetail
 	} from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import { artAt } from '#lib/library/art.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import TrackList from '#lib/catalogue/TrackList.svelte';
 	import { playTracks } from '#lib/catalogue/play.js';
@@ -122,7 +123,7 @@
 						{/if}
 					{/snippet}
 					{#each albums.filter(current.match) as album (album.mbid)}
-						<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artPath(album.art_url, 250)} href={`/album/${album.mbid}`} />
+						<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
 					{/each}
 				</Shelf>
 			{:else if !popular.length}
