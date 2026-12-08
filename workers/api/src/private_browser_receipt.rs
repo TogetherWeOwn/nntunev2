@@ -1,5 +1,6 @@
 //! The current browser play's immutable pins live on the same row as its lease.
 use super::*;
+use crate::slow_steps::{mark, timed, Steps};
 use crate::{
     ledger::{derive_play_idempotency_key, is_valid_key_field},
     private_catalogue_read::{lookup_scoped, PublicationScope},
@@ -565,6 +566,7 @@ impl PrivatePlayback<'_> {
         input: &BrowserStart,
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
+        steps: Option<&Steps<'_>>,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
         self.open(
             db,
@@ -574,6 +576,7 @@ impl PrivatePlayback<'_> {
             false,
             scope,
             now,
+            steps,
         )
         .await
     }
@@ -596,7 +599,7 @@ impl PrivatePlayback<'_> {
             request_id: None,
             auto_advance: false,
         };
-        self.open(db, caller, user, &input, resume_range, scope, now)
+        self.open(db, caller, user, &input, resume_range, scope, now, None)
             .await
     }
 
@@ -853,6 +856,7 @@ impl PrivatePlayback<'_> {
         resume_range: bool,
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
+        steps: Option<&Steps<'_>>,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
         let operation = async {
             let Some(policy) = self
@@ -880,6 +884,7 @@ impl PrivatePlayback<'_> {
                 return Ok(None);
             }
             let tx = db.read_committed().await.map_err(|_| StoreError)?;
+            mark(steps, "begin_ms");
             // Each sequential statement costs a Hyperdrive round trip, so the
             // reads go in one flight on this transaction and the lease write
             // with its re-checks in a second. Postgres runs a flight in send
@@ -895,8 +900,12 @@ impl PrivatePlayback<'_> {
                 (sealed_zero, sealed_extra, extra_slots_live),
             ) = futures_util::future::join3(
                 futures_util::future::join3(
-                    tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
-                    lock_playback_account(&tx, user),
+                    timed(
+                        steps,
+                        "first_reply_ms",
+                        tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
+                    ),
+                    timed(steps, "fence_ms", lock_playback_account(&tx, user)),
                     caller.authorized(&tx, policy, user, track),
                 ),
                 futures_util::future::join3(
@@ -914,6 +923,7 @@ impl PrivatePlayback<'_> {
                 ),
             )
             .await;
+            mark(steps, "reads_ms");
             timeout.map_err(|_| StoreError)?;
             if !locked? || !authorized? {
                 return Ok(None);
@@ -1037,12 +1047,17 @@ impl PrivatePlayback<'_> {
                         Ok(())
                     }
                 },
-                acquire_browser_lease(
-                    &tx, user, tab, track, &pins.play, start, end, takeover, &json,
+                timed(
+                    steps,
+                    "lease_ms",
+                    acquire_browser_lease(
+                        &tx, user, tab, track, &pins.play, start, end, takeover, &json,
+                    ),
                 ),
                 receipt_reads(&tx, &caller, policy, user, track, &pins.play, &pins, scope),
             )
             .await;
+            mark(steps, "recheck_ms");
             marked?;
             let Some(epoch) = acquired? else {
                 return Ok(None);
@@ -1062,6 +1077,7 @@ impl PrivatePlayback<'_> {
                 return Ok(None);
             };
             tx.commit().await.map_err(|_| StoreError)?;
+            mark(steps, "commit_ms");
             Ok((now() < receipt.music.grant_deadline).then_some(receipt))
         };
         with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await

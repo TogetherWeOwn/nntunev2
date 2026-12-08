@@ -5466,7 +5466,9 @@ impl Store for PgStore {
         );
         Self::bounded(
             async {
-                let client = self.connect().await?;
+                use crate::slow_steps::{timed, Steps};
+                let steps = Steps::new(&self.trace_id, "access");
+                let client = timed(Some(&steps), "connected_ms", self.connect()).await?;
                 let row = client
                     .query_typed_opt(
                         SQL,
@@ -5541,7 +5543,9 @@ impl Store for PgStore {
                 let Some(service) = service(cfg) else {
                     return Ok(None);
                 };
-                let mut db = self.connect().await?;
+                use crate::slow_steps::{timed, Steps};
+                let steps = Steps::new(&self.trace_id, "open");
+                let mut db = timed(Some(&steps), "connected_ms", self.connect()).await?;
                 Ok(service
                     .open_browser(
                         &mut db,
@@ -5549,6 +5553,7 @@ impl Store for PgStore {
                         input,
                         settings.scope(),
                         private_browser_worker::now,
+                        Some(&steps),
                     )
                     .await?
                     .map(|receipt| receipt.relay().clone()))

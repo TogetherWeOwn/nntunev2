@@ -103,7 +103,7 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
         grant_secret: grant_key.as_bytes(),
     };
     let receipt = service
-        .open_browser(&mut db, &claims, &start, scope, now)
+        .open_browser(&mut db, &claims, &start, scope, now, None)
         .await
         .unwrap()
         .expect("issued private playback receipt");
