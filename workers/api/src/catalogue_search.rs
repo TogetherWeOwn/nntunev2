@@ -6,7 +6,8 @@
 //! are not searchable: the whole-mirror trigram search that once filled short
 //! pages took seconds. The handler adds `available`.
 
-use serde::Serialize;
+use futures_util::future::{try_join3, try_join4};
+use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error, Row};
 
 use crate::{catalogue::release_art_path, handlers::StoreError, postgres::PgQuery};
@@ -23,6 +24,21 @@ pub struct SearchQuery {
     pub albums: bool,
     pub tracks: bool,
     pub limit: usize,
+}
+
+impl SearchQuery {
+    /// Everything [`search_mirror`] reads, and nothing about the caller.
+    pub(crate) fn cache_key(&self) -> String {
+        let kinds: String = [self.artists, self.albums, self.tracks]
+            .map(|wanted| if wanted { '1' } else { '0' })
+            .iter()
+            .collect();
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", &self.q)
+            .append_pair("kinds", &kinds)
+            .append_pair("limit", &self.limit.to_string())
+            .finish()
+    }
 }
 
 /// Parse the raw query string: `q` once (2 to 100 characters, no control
@@ -55,7 +71,7 @@ pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
         })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistHit {
     pub mbid: String,
     pub name: String,
@@ -63,7 +79,7 @@ pub struct ArtistHit {
     pub country: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumHit {
     pub mbid: String,
     pub title: String,
@@ -74,7 +90,7 @@ pub struct AlbumHit {
     pub art_url: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackHit {
     pub mbid: String,
     pub title: String,
@@ -97,7 +113,7 @@ impl TrackHit {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchResults {
     pub artists: Vec<ArtistHit>,
     pub albums: Vec<AlbumHit>,
@@ -123,10 +139,14 @@ pub(crate) fn like_pattern(q: &str) -> String {
 
 async fn run<T>(
     db: &impl PgQuery,
+    wanted: bool,
     statement: &str,
     query: &SearchQuery,
     hit: fn(&Row) -> Result<T, Error>,
 ) -> Result<Vec<T>, StoreError> {
+    if !wanted {
+        return Ok(Vec::new());
+    }
     let bound = i64::try_from(query.limit).map_err(|_| StoreError)?;
     let pattern = like_pattern(&query.q);
     db.query_typed(
@@ -184,7 +204,10 @@ fn track(row: &Row) -> Result<TrackHit, Error> {
     })
 }
 
-async fn word_floor(db: &impl PgQuery, floor: &str) -> Result<(), StoreError> {
+async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreError> {
+    let Some(floor) = floor else {
+        return Ok(());
+    };
     let set = "SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)";
     db.query_typed(set, &[(&floor, Type::TEXT)])
         .await
@@ -192,9 +215,11 @@ async fn word_floor(db: &impl PgQuery, floor: &str) -> Result<(), StoreError> {
         .map_err(|_| StoreError)
 }
 
-/// Search the kinds `query` asks for on one mirror transaction. Several words
-/// try a high `<%` floor first: at the 0.6 default "love me" scored 14k albums
-/// and 40k tracks (1.3 s). A short page retries at the default.
+/// Search the kinds `query` asks for on one mirror transaction, each pass in
+/// one flight: the floor is sent first, so it applies to the searches behind
+/// it. Several words try a high `<%` floor first: at the 0.6 default "love me"
+/// scored 14k albums and 40k tracks (1.3 s). A short page retries at the
+/// default.
 pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
@@ -203,28 +228,32 @@ pub(crate) async fn search_mirror(
         return Ok(SearchResults::default());
     }
     let several = query.q.contains(' ');
-    if several {
-        word_floor(db, "0.8").await?;
-    }
-    let mut results = SearchResults::default();
-    if query.artists {
-        results.artists = run(db, ARTISTS_SQL, query, artist).await?;
-    }
-    if query.albums {
-        results.albums = run(db, ALBUMS_SQL, query, album).await?;
-    }
-    if query.tracks {
-        results.tracks = run(db, TRACKS_SQL, query, track).await?;
-    }
+    let (_, artists, albums, tracks) = try_join4(
+        word_floor(db, several.then_some("0.8")),
+        run(db, query.artists, ARTISTS_SQL, query, artist),
+        run(db, query.albums, ALBUMS_SQL, query, album),
+        run(db, query.tracks, TRACKS_SQL, query, track),
+    )
+    .await?;
+    let mut results = SearchResults {
+        artists,
+        albums,
+        tracks,
+    };
     let short_albums = query.albums && results.albums.len() < query.limit;
     let short_tracks = query.tracks && results.tracks.len() < query.limit;
     if several && (short_albums || short_tracks) {
-        word_floor(db, "0.6").await?;
+        let (_, albums, tracks) = try_join3(
+            word_floor(db, Some("0.6")),
+            run(db, short_albums, ALBUMS_SQL, query, album),
+            run(db, short_tracks, TRACKS_SQL, query, track),
+        )
+        .await?;
         if short_albums {
-            results.albums = run(db, ALBUMS_SQL, query, album).await?;
+            results.albums = albums;
         }
         if short_tracks {
-            results.tracks = run(db, TRACKS_SQL, query, track).await?;
+            results.tracks = tracks;
         }
     }
     Ok(results)
