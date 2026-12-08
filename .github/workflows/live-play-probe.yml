@@ -42,7 +42,11 @@ jobs:
           PROBE_MBIDS: ${{ inputs.mbids }}
           MODE: ${{ inputs.mode }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           python3 -I scripts/live_play_probe.py "$MODE" "$RUNNER_TEMP/report.json"
-          cat "$RUNNER_TEMP/report.json"
-          { echo '```json'; cat "$RUNNER_TEMP/report.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          status=$?
+          if [ -f "$RUNNER_TEMP/report.json" ]; then
+            cat "$RUNNER_TEMP/report.json"
+            { echo '```json'; cat "$RUNNER_TEMP/report.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"

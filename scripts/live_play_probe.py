@@ -25,7 +25,9 @@ import urllib.request
 
 ORIGIN = os.environ.get("NNTUNE_ORIGIN", "https://nntune.com")
 RANGE = 4 * 1024 * 1024
-RANGE_BUDGET_SECS = 15  # the bot's per-range retry budget
+RANGE_BUDGET_SECS = 15  # the bot's per-range budget, retries included
+RANGE_TRIES = 3
+LIVE_TIMEOUT_SECS, CALL_TIMEOUT_SECS = 8, 10  # the bot's own client timeouts
 AGENT = "nntune-live-play-probe"
 MAX_ITEMS = 8
 BUDGET_SECS = 600  # stop starting work well inside the job's 15-minute limit
@@ -46,7 +48,7 @@ class Reply:
         return next((v for k, v in self.headers.items() if k.lower() == name), None)
 
 
-def call(bearer, method, url, body=None, headers=None):
+def call(bearer, method, url, body=None, headers=None, timeout=CALL_TIMEOUT_SECS):
     """One request, fully read inside the connection. Network errors are status 0."""
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url if url.startswith("https://") else ORIGIN + url, data=data, method=method)
@@ -57,7 +59,7 @@ def call(bearer, method, url, body=None, headers=None):
     for name, value in (headers or {}).items():
         req.add_header(name, value)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             first = resp.read(1)
             at = time.monotonic()
             return Reply(resp.status, dict(resp.headers), first + resp.read(), at)
@@ -84,13 +86,13 @@ def issue_key(seed, label):
         revoke_labelled(seed, user_id, label)
         sys.exit(f"key issue refused: HTTP {issued.status}")
     mask(key["secret"])
-    return user_id, key["id"], key["secret"]
+    return user_id, key["id"], key["secret"], label
 
 
-def revoke_key(seed, user_id, key_id):
+def revoke_key(seed, user_id, key_id, label):
     reply = call(seed, "POST", "/v1/internal/service-credentials/revoke", {"user_id": user_id, "id": key_id})
     if reply.status not in (200, 204):
-        sys.exit(f"probe key NOT revoked (HTTP {reply.status}); revoke it by its label")
+        sys.exit(f"probe key NOT revoked (HTTP {reply.status}); revoke the key labelled {label}")
     print("probe key revoked")
 
 
@@ -100,7 +102,7 @@ def revoke_labelled(seed, user_id, label):
     for account in listed.get("accounts", []):
         for cred in account.get("credentials", []):
             if cred.get("label") == label and not cred.get("revoked_at"):
-                revoke_key(seed, user_id, cred["id"])
+                revoke_key(seed, user_id, cred["id"], label)
 
 
 def flac_info(head):
@@ -114,27 +116,32 @@ def flac_info(head):
 
 
 def first_range(grant, url):
-    """The player's first read: retried like the bot, accepted only on its rules."""
+    """The player's first read: retried like the bot, accepted only on its rules.
+    Returns the reply, attempts, when the last attempt began, and any refusal."""
     deadline, attempts = time.monotonic() + RANGE_BUDGET_SECS, 0
     while True:
         attempts += 1
-        reply = call(grant, "GET", url, headers={"range": f"bytes=0-{RANGE - 1}"})
-        if reply.status in (0, 408, 429) or reply.status >= 500:
+        began = time.monotonic()
+        reply = call(grant, "GET", url, headers={"range": f"bytes=0-{RANGE - 1}"},
+                     timeout=max(deadline - began, 0.1))
+        if time.monotonic() > deadline:
+            return reply, attempts, began, f"over the bot's {RANGE_BUDGET_SECS} s budget"
+        if reply.status in (0, 500, 502, 503, 504):
             try:
                 wait = float(reply.header("retry-after") or 0.1 * attempts)
             except ValueError:
                 wait = 0.1 * attempts
-            if time.monotonic() + wait < deadline:
+            if attempts < RANGE_TRIES and time.monotonic() + wait < deadline:
                 time.sleep(wait)
                 continue
-            return reply, attempts, f"gave up after HTTP {reply.status}"
+            return reply, attempts, began, f"gave up after HTTP {reply.status}"
         match = re.fullmatch(r"bytes 0-(\d+)/(\d+)", reply.header("content-range") or "")
         if reply.status != 206 or not match:
-            return reply, attempts, f"HTTP {reply.status} without a 0- range"
+            return reply, attempts, began, f"HTTP {reply.status} without a 0- range"
         end, total = int(match[1]), int(match[2])
         if end != min(RANGE, total) - 1 or len(reply.body) != end + 1:
-            return reply, attempts, "short or wrong range"
-        return reply, attempts, None
+            return reply, attempts, began, "short or wrong range"
+        return reply, attempts, began, None
 
 
 def play(bot, mbid, session):
@@ -147,21 +154,20 @@ def play(bot, mbid, session):
     mask(grant["grant"])
     plays_ms = round((time.monotonic() - started) * 1000)
     t = time.monotonic()
-    reply, attempts, refused = first_range(grant["grant"], grant["stream_url"])
+    reply, attempts, began, refused = first_range(grant["grant"], grant["stream_url"])
     done = time.monotonic()
     row = {"plays_ms": plays_ms, "grant": grant["grant"].split(".", 1)[0], "range_status": reply.status,
            "range_attempts": attempts, "range_ms": round((done - t) * 1000),
            "total": (reply.header("content-range") or "").rpartition("/")[2], "flac": flac_info(reply.body)}
     if reply.first_byte_at:
-        row["ttfb_ms"] = round((reply.first_byte_at - t) * 1000)
+        row["ttfb_ms"] = round((reply.first_byte_at - began) * 1000)
     if refused:
         row["refused"] = refused
     call(bot, "POST", f"/v1/plays/{grant['play_id']}/end", {"session_id": session, "lease_epoch": grant["lease_epoch"]})
     return row, done if not refused and row["flac"] else None
 
 
-def start(bot, queries, session, rows):
-    deadline = time.monotonic() + BUDGET_SECS
+def start(bot, queries, session, rows, deadline):
     for query in queries:
         if time.monotonic() > deadline:
             rows.append({"query": query, "skipped": "time budget"})
@@ -175,7 +181,7 @@ def start(bot, queries, session, rows):
             if not MBID.fullmatch(mbid):
                 continue
             t0 = time.monotonic()
-            live = call(bot, "POST", "/v1/live-requests", {"mbid": mbid})
+            live = call(bot, "POST", "/v1/live-requests", {"mbid": mbid}, timeout=LIVE_TIMEOUT_SECS)
             row.update({"mbid": mbid, "title": track.get("title"), "artist": track.get("artist"),
                         "live_status": live.status, "live": (live.json() or {}).get("status"),
                         "live_ms": round((time.monotonic() - t0) * 1000)})
@@ -187,8 +193,11 @@ def start(bot, queries, session, rows):
                 break
 
 
-def verify(bot, mbids, session, rows):
+def verify(bot, mbids, session, rows, deadline):
     for mbid in mbids:
+        if time.monotonic() > deadline:
+            rows.append({"mbid": mbid, "skipped": "time budget"})
+            continue
         track = call(bot, "GET", f"/v1/tracks/{mbid}")
         played, usable_at = play(bot, mbid, session)
         rows.append({"mbid": mbid, "track_status": track.status, "title": (track.json() or {}).get("title"),
@@ -214,13 +223,14 @@ def main():
             sys.exit("mbids must be recording MBIDs")
     if not items:
         sys.exit("nothing to probe")
-    user_id, key_id, key = issue_key(seed, f"live-play-probe-{int(time.time())}")
+    user_id, key_id, key, label = issue_key(seed, f"live-play-probe-{int(time.time())}")
+    deadline = time.monotonic() + BUDGET_SECS
     session, rows, report = secrets.token_hex(32), [], {"mode": mode}
     try:
         if mode == "start":
-            start(key, items, session, rows)
+            start(key, items, session, rows, deadline)
         else:
-            report.update(verify(key, items, session, rows))
+            report.update(verify(key, items, session, rows, deadline))
     except Exception as err:  # the type only: exception text could carry a URL or header
         report["error"] = type(err).__name__
     finally:
@@ -232,7 +242,7 @@ def main():
         report["rows"] = rows
         with open(out, "w") as fh:
             json.dump(report, fh, indent=2)
-        revoke_key(seed, user_id, key_id)
+        revoke_key(seed, user_id, key_id, label)
 
 
 if __name__ == "__main__":
