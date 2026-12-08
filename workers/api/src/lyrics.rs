@@ -160,7 +160,7 @@ mod provider {
             ];
             names
                 .into_iter()
-                .all(|(expected, actual)| expected.to_lowercase() == actual.trim().to_lowercase())
+                .all(|(expected, actual)| same_name(expected, actual))
                 && (1.0..=3600.0).contains(&record.duration)
                 && (f64::from(self.duration_ms) - record.duration * 1000.0).abs() <= 2000.0
         }
@@ -176,6 +176,21 @@ mod provider {
                 (Some(record), None) => record.lyrics(),
                 _ => Ok(None),
             }
+        }
+    }
+
+    // MusicBrainz writes `’` and keeps a trailing `?` where LRCLIB often has `'` or nothing,
+    // so names compare by their letters and digits when they have any.
+    fn same_name(expected: &str, actual: &str) -> bool {
+        let fold = |name: &str| -> String {
+            name.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        match fold(expected) {
+            folded if folded.is_empty() => expected.to_lowercase() == actual.trim().to_lowercase(),
+            folded => folded == fold(actual),
         }
     }
 
@@ -359,6 +374,12 @@ mod provider {
             assert!(search(vec![wrong.clone()]).is_none());
             assert!(search(vec![wrong, record()]).is_some());
             assert!(search(vec![record(), record()]).is_none());
+            let mut spelled = record();
+            spelled["trackName"] = serde_json::json!("A and B");
+            assert!(search(vec![spelled.clone()]).is_none());
+            spelled["trackName"] = serde_json::json!("A B");
+            spelled["albumName"] = serde_json::json!("Example Album?");
+            assert!(search(vec![spelled]).is_some());
             assert_eq!(TRACK.key().len(), 64);
         }
 

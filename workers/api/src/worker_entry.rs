@@ -7856,10 +7856,21 @@ impl Store for PgStore {
                     else {
                         return Ok(Lookup::Missing);
                     };
-                    rows.into_iter().next()
+                    match rows.into_iter().next() {
+                        Some(entry) => Some(entry),
+                        None => {
+                            crate::private_library::recording_entry(&*db, user_id, policy, id)
+                                .await?
+                        }
+                    }
                 } else {
                     None
                 };
+                // A recording MBID names a publication, whose track id keys the cache and takedowns.
+                let key_id = private
+                    .as_ref()
+                    .map_or(id, |entry| entry.id.as_str())
+                    .to_owned();
                 let track = if let Some(entry) = private {
                     let pair = entry
                         .release_mbid
@@ -7885,14 +7896,14 @@ impl Store for PgStore {
                 };
                 let signature = track.as_ref().and_then(Signature::new);
                 let key = signature.as_ref().map(Signature::key).unwrap_or_default();
-                if let Some(cached) = lyrics_store::read(&*db, id, &key).await? {
+                if let Some(cached) = lyrics_store::read(&*db, &key_id, &key).await? {
                     return Ok(cached);
                 }
                 let Some(signature) = signature else {
                     return Ok(Lookup::Missing);
                 };
                 with_deadline(
-                    lyrics_store::fill(&mut *db, id, &key, &signature),
+                    lyrics_store::fill(&mut *db, &key_id, &key, &signature),
                     5_500,
                     StoreError,
                 )
