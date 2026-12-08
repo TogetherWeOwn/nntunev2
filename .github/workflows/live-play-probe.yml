@@ -1,0 +1,57 @@
+name: live-play-probe
+
+# Runs the music bot's live-play API calls against production with a
+# temporary key on the bot's service account, revoked before the job ends
+# (scripts/live_play_probe.py). `start` plays recordings the library doesn't
+# have yet and times them; `verify` replays them from the library later.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: start (live plays) or verify (library plays of earlier MBIDs)
+        required: true
+        type: choice
+        options: [start, verify]
+      queries:
+        description: start only; searches separated by ';'
+        required: false
+        type: string
+      mbids:
+        description: verify only; recording MBIDs separated by ','
+        required: false
+        type: string
+concurrency:
+  group: live-play-probe
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: Live-play probe (${{ inputs.mode }})
+    if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Probe
+        env:
+          REQUEST_SEED_KEY: ${{ secrets.PRODUCTION_REQUEST_SEED_KEY }}
+          PROBE_QUERIES: ${{ inputs.queries }}
+          PROBE_MBIDS: ${{ inputs.mbids }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -uo pipefail
+          python3 -I scripts/live_play_probe.py "$MODE" "$RUNNER_TEMP/report.json"
+          status=$?
+          if [ -f "$RUNNER_TEMP/report.json" ]; then
+            cat "$RUNNER_TEMP/report.json"
+            { echo '```json'; cat "$RUNNER_TEMP/report.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Revoke any probe key left behind
+        if: always()
+        env:
+          REQUEST_SEED_KEY: ${{ secrets.PRODUCTION_REQUEST_SEED_KEY }}
+        run: python3 -I scripts/live_play_probe.py sweep
