@@ -32,6 +32,8 @@ async function openPlayer(page: Page): Promise<void> {
 		}
 	});
 	await page.goto('/demo/player');
+	// The queue renders on the server; a click before hydration is dropped.
+	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 }
 
