@@ -11999,10 +11999,10 @@ mod tests {
         assert_snapshot_refusal(refused);
         assert!(!txt.contains("Canary") && !txt.contains("release"));
 
-        let tracks: Vec<_> = (0..300)
+        let tracks: Vec<_> = (0..800)
             .map(|i| TrackDbRow {
                 recording_mbid: format!("rec-{i}"),
-                title: format!("Canary Track <&>\" {}", "x".repeat(600)),
+                title: format!("Canary Track <&>\" {}", "x".repeat(1000)),
                 track_no: Some((i + 1) as i16),
                 ..base.clone()
             })
