@@ -95,7 +95,7 @@ pub(crate) use provider::Signature;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
-    use crate::catalogue::TrackDbRow;
+    use crate::catalogue::{TrackDbRow, VARIOUS_ARTISTS_MBID};
     use nntune_music_source::transport::{HttpRequest, Method};
     use url::Url;
 
@@ -118,9 +118,11 @@ mod provider {
                 album: row.release_title.trim(),
                 duration_ms: row.duration_ms?,
             };
+            let compilation = row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID);
             ([signature.title, signature.artist]
                 .iter()
                 .all(|name| !name.is_empty())
+                && (compilation || !signature.album.is_empty())
                 && [signature.title, signature.artist, signature.album]
                     .iter()
                     .all(|name| name.len() <= 1024 && !name.contains('\0'))
@@ -134,7 +136,11 @@ mod provider {
             mut row: TrackDbRow,
             credited: Option<String>,
         ) -> TrackDbRow {
-            if let Some(artist) = credited.filter(|name| !name.trim().is_empty()) {
+            // The credit query falls back to the compilation's own artist when it finds no one else.
+            let own = row.artist_name.clone();
+            if let Some(artist) = credited
+                .filter(|name| !name.trim().is_empty() && own.as_deref() != Some(name.as_str()))
+            {
                 row.artist_name = Some(artist);
                 row.release_title.clear();
             }
@@ -434,9 +440,15 @@ mod provider {
             let mut wrong_artist = other_album.clone();
             wrong_artist["artistName"] = serde_json::json!("South");
             assert!(decode(&signature, &wrong_artist).is_none());
-            let unresolved = Signature::for_recording_credit(row, None);
-            assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
-            assert_eq!(unresolved.release_title, "Hits 2012");
+            for credit in [None, Some("Various Artists".to_owned())] {
+                let unresolved = Signature::for_recording_credit(row.clone(), credit);
+                assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
+                assert_eq!(unresolved.release_title, "Hits 2012");
+            }
+            let mut blank = row;
+            blank.artist_mbid = Some("a".into());
+            blank.release_title = " ".into();
+            assert!(Signature::new(&blank).is_none());
         }
 
         #[test]
