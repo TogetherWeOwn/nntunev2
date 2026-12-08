@@ -88,8 +88,8 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 	input.addEventListener('blur', close);
 
 	return {
-		/** Call after every edit. No debounce: each wait would add to the last key's latency, and
-		 * the open list stays up (it matched a prefix of this text) until the new rows replace it. */
+		/** Call after every edit. No debounce: a wait would add to the last key's latency. The open
+		 * list stays up until the new rows replace it. */
 		schedule() {
 			const q = input.value.trim().replace(/\s+/g, ' ');
 			if ([...q].length < 2) return close();
