@@ -4,8 +4,6 @@ import { ApiClient } from '#lib/api/client.js';
 import type { CatalogueSuggestion } from '#lib/catalogue/client.js';
 import { captureAuthFence } from '#lib/auth-fence.js';
 
-const DEBOUNCE_MS = 100;
-
 const href = (item: CatalogueSuggestion) =>
 	item.kind !== 'track' ? `/${item.kind}/${item.mbid}`
 		: item.album_mbid ? `/album/${item.album_mbid}` : `/search?${new URLSearchParams({ q: item.title })}`;
@@ -15,7 +13,6 @@ const href = (item: CatalogueSuggestion) =>
 export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, status: HTMLElement, onpick?: () => void) {
 	let items: CatalogueSuggestion[] = [];
 	let active = -1;
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	let request: AbortController | undefined;
 
 	const mark = (index: number) => {
@@ -31,7 +28,6 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 		mark(-1);
 	};
 	const close = () => {
-		clearTimeout(timer);
 		request?.abort();
 		show(false);
 		// Rows belong to the text they were fetched for; ArrowDown must not bring them back.
@@ -92,12 +88,14 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 	input.addEventListener('blur', close);
 
 	return {
-		/** Call after every edit: fetch suggestions for the current text once typing pauses. */
+		/** Call after every edit. No debounce: a wait would add to the last key's latency. The open
+		 * list stays up until the new rows replace it. */
 		schedule() {
-			close();
 			const q = input.value.trim().replace(/\s+/g, ' ');
-			if ([...q].length < 2) return;
-			timer = setTimeout(() => load(q, (request = new AbortController()).signal), DEBOUNCE_MS);
+			if ([...q].length < 2) return close();
+			request?.abort();
+			mark(-1);
+			void load(q, (request = new AbortController()).signal);
 		},
 		destroy() {
 			close();
