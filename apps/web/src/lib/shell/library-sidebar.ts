@@ -65,7 +65,7 @@ export const savedHref = (item: SavedItem) => `/${item.kind}/${encodeURIComponen
 
 export function savedSubtitle({ kind, subtitle }: SavedItem): string {
 	const type = FILTER_LABELS[kind].slice(0, -1);
-	return kind === 'artist' || !subtitle ? type : `${type}, ${subtitle}`;
+	return kind === 'artist' || !subtitle || subtitle === type ? type : `${type}, ${subtitle}`;
 }
 
 export const likedSubtitle = (count?: number) => (count === undefined ? 'Playlist' : `Playlist, ${count} ${count === 1 ? 'song' : 'songs'}`);
