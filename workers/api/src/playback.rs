@@ -354,6 +354,14 @@ pub fn choose_lease_slot(
     held(&live)
 }
 
+/// Whether `play_id` at `epoch` still holds a live slot: a replaced, ended
+/// or lapsed play does not.
+pub fn lease_holds(slots: &[SlotRow], play_id: &str, epoch: u64, now: u64) -> bool {
+    slots
+        .iter()
+        .any(|(_, row)| row.play_id == play_id && row.epoch == epoch && row.is_live(now))
+}
+
 /// The row a heartbeat or end for `play_id` is judged against: the slot
 /// holding that play, else any other slot (so a reused slot reads
 /// `superseded`), else `None` (`expired`). Play ids are unique per
@@ -700,5 +708,29 @@ mod tests {
         assert_eq!(holder_row(rows.clone(), "p1").unwrap().play_id, "p1");
         assert_eq!(holder_row(rows, "gone").unwrap().play_id, "p0");
         assert_eq!(holder_row(Vec::new(), "p0"), None);
+    }
+    #[test]
+    fn a_replaced_ended_or_lapsed_play_no_longer_holds_a_slot() {
+        let held = |play: &str, epoch: u64, slots: &[SlotRow], now: u64| {
+            lease_holds(slots, play, epoch, now)
+        };
+        let live = LeaseRow {
+            play_id: "play-7".into(),
+            epoch: 2,
+            expires_at: NOW + 600,
+            continuation_deadline: NOW + 600,
+            ..lease()
+        };
+        let slots = vec![(0, live.clone())];
+        assert!(held("play-7", 2, &slots, NOW));
+        assert!(!held("play-7", 1, &slots, NOW), "another epoch");
+        assert!(!held("play-8", 2, &slots, NOW), "a replaced play");
+        assert!(!held("play-7", 2, &slots, NOW + 600), "a lapsed window");
+        let ended = LeaseRow {
+            expires_at: 0,
+            ..live
+        };
+        assert!(!held("play-7", 2, &[(0, ended)], NOW), "an ended play");
+        assert!(!held("play-7", 2, &[], NOW));
     }
 }

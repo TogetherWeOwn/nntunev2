@@ -933,6 +933,25 @@ pub trait Store {
         async { Ok(crate::private_playback::browser::ServiceOpen::NotService) }
     }
 
+    /// Start a service account's play of a track its open live request is
+    /// still downloading: the fallback when the private library has no row.
+    fn open_live_playback(
+        &self,
+        _user_id: &str,
+        _track_id: &str,
+        _session_id: &str,
+        _config: &Config,
+    ) -> impl Future<
+        Output = Result<
+            crate::private_playback::browser::ServiceOpen<
+                crate::private_playback::live::LiveReceipt,
+            >,
+            StoreError,
+        >,
+    > {
+        async { Ok(crate::private_playback::browser::ServiceOpen::NotService) }
+    }
+
     /// Find the committed catalogue receipt for this member and exact media path.
     fn browser_playback_receipt(
         &self,
@@ -7943,6 +7962,48 @@ where
         .await;
     let error =
         |error: crate::api_error::ApiError| json_response(error.status, serde_json::json!(error));
+    if matches!(opened, Ok(ServiceOpen::Refused)) {
+        let live = ctx
+            .store
+            .open_live_playback(user_id, &body.track_id, &body.session_id, ctx.cfg)
+            .await;
+        match live {
+            Ok(ServiceOpen::Opened(live)) => {
+                let mut response = json_response(
+                    200,
+                    serde_json::json!({
+                        "grant": live.grant.token,
+                        "play_id": live.lease.play_id,
+                        "lease_epoch": live.lease.epoch,
+                        "expires_at": live.grant.exp_unix,
+                        "lease_expires_at": live.lease.expires_at,
+                        "heartbeat_interval_secs": null,
+                        "stream_url": ctx.cfg.stream_url(&live.lease.track_id),
+                    }),
+                );
+                response
+                    .extra_headers
+                    .push(("cache-control".into(), "private, no-store".into()));
+                return Some(response);
+            }
+            Ok(ServiceOpen::Held {
+                max_streams,
+                retry_after_secs,
+            }) => {
+                return Some(plan_limit_refusal(
+                    crate::plan_limits::deny_concurrent_lease(
+                        &crate::plan_limits::PlanCaps {
+                            stream_seconds_month: 0,
+                            max_concurrent_streams: max_streams,
+                        },
+                        retry_after_secs,
+                    ),
+                ))
+            }
+            Err(_) => return Some(unavailable()),
+            Ok(_) => {}
+        }
+    }
     Some(match opened {
         Ok(ServiceOpen::NotService) => return None,
         Ok(ServiceOpen::Opened(receipt)) if receipt.user_id == user_id => {
@@ -11218,6 +11279,14 @@ pub(crate) mod tests {
             >,
         >,
         service_open_calls: RefCell<Vec<ServiceOpenCall>>,
+        live_opens: RefCell<
+            Vec<
+                crate::private_playback::browser::ServiceOpen<
+                    crate::private_playback::live::LiveReceipt,
+                >,
+            >,
+        >,
+        live_open_calls: RefCell<Vec<(String, String, String)>>,
         /// Stored play windows by idempotency key, mirroring the
         /// monotonic upsert (see `record_play_window`).
         play_windows: RefCell<HashMap<String, crate::ledger::PlayWindow>>,
@@ -11613,6 +11682,29 @@ pub(crate) mod tests {
             (!queue.is_empty())
                 .then(|| queue.remove(0))
                 .ok_or(StoreError)
+        }
+
+        async fn open_live_playback(
+            &self,
+            user: &str,
+            track: &str,
+            session: &str,
+            _: &Config,
+        ) -> Result<
+            crate::private_playback::browser::ServiceOpen<
+                crate::private_playback::live::LiveReceipt,
+            >,
+            StoreError,
+        > {
+            self.live_open_calls
+                .borrow_mut()
+                .push((user.into(), track.into(), session.into()));
+            let mut queue = self.live_opens.borrow_mut();
+            Ok(if queue.is_empty() {
+                crate::private_playback::browser::ServiceOpen::NotService
+            } else {
+                queue.remove(0)
+            })
         }
 
         async fn admin_invite_tree(
@@ -22533,6 +22625,7 @@ pub(crate) mod tests {
 
     include!("../tests/fixtures/private_media_relay.rs");
     include!("../tests/fixtures/service_key_playback.rs");
+    include!("../tests/fixtures/live_play.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");

@@ -150,6 +150,8 @@ pub(crate) fn verify_grant_signature(secret: &[u8], signed: &str, signature: &st
 
 #[path = "private_browser_receipt.rs"]
 pub mod browser;
+#[path = "private_live_play.rs"]
+pub mod live;
 
 impl PrivatePlayback<'_> {
     /// Start one new private play with a live signed cookie and current
