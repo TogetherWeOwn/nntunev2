@@ -9,8 +9,8 @@
 //! candidates are the first few editions of each album group: every edition of
 //! a prolific artist would crowd a published album out, but editions share only
 //! some recordings, so one is not enough. Candidates carry no titles; only the
-//! ten shown are read from `mb_recording`, because joining all of them there is
-//! most of a first visit's time.
+//! ten shown are read from `mb_recording` and `mb_release`, because joining all
+//! of them there is most of a first visit's time.
 
 use std::collections::{HashMap, HashSet};
 
