@@ -391,17 +391,8 @@ async fn cover(bucket: &Bucket, kind: &str, mbid: &str, size: &str) -> Result<Op
     let url = Url::parse(&format!(
         "https://coverartarchive.org/{kind}/{mbid}/front{suffix}"
     ))?;
-    let t0 = Date::now().as_millis();
     throttle(bucket, "cover-art-archive", COVER_LANES).await?;
-    let t1 = Date::now().as_millis();
     let fetched = download(url, Source::Cover, MAX_IMAGE_BYTES).await;
-    let t2 = Date::now().as_millis();
-    worker::console_log!(
-        "art_fill_probe kind={kind} size={size} wait_ms={} fetch_ms={} found={}",
-        t1 - t0,
-        t2 - t1,
-        matches!(fetched, Ok(Some(_)))
-    );
     Ok(fetched?.map(|(bytes, location)| Image {
         bytes,
         credit: None,
