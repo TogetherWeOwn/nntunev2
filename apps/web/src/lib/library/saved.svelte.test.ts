@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AUTH_GENERATION_KEY } from '../auth-fence.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
 import {
 	invalidateLibraryCache,
@@ -8,6 +9,9 @@ import {
 	type SnapshotStorage
 } from './cache.js';
 import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
+import { ensureLibraryScope } from './scope.js';
+
+vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined) }));
 
 function memoryStorage(): SnapshotStorage & { map: Map<string, string> } {
 	const map = new Map<string, string>();
@@ -100,6 +104,22 @@ describe('saved items', () => {
 		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-b');
 		saved.sync();
 		expect(saved.items).toEqual([]);
+	});
+
+	it('does not carry unsaved changes into a context made under another auth generation', async () => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		local.setItem(AUTH_GENERATION_KEY, 'generation-a');
+		vi.mocked(ensureLibraryScope).mockResolvedValueOnce('generation-a');
+		saved.upsert(album('1'));
+		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalled());
+		await Promise.resolve();
+
+		local.setItem(AUTH_GENERATION_KEY, 'generation-b');
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-b');
+		saved.sync();
+		expect(saved.items).toEqual([]);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.account-b`)).toBeNull();
 	});
 
 	it('is purged at the auth boundary and on a local auth transition', async () => {
