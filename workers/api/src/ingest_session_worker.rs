@@ -301,6 +301,7 @@ async fn operate(
                 .await
                 .map_err(|error| match error {
                     CompletionError::Upload(error) => upload(error),
+                    CompletionError::Publish(_) => upload(UploadError::Unconfirmed),
                     CompletionError::Authentication | CompletionError::InvalidMedia => {
                         INVALID_MEDIA
                     }

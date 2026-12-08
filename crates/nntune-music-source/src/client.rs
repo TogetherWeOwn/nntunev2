@@ -1,8 +1,11 @@
 //! HTTP client core: request building, bounded retries and status mapping.
 //! The [`crate::MusicSource`] operations live in `client_ops`.
 
+use std::cell::RefCell;
+
 use serde::de::DeserializeOwned;
 
+use crate::link::WireFileList;
 use crate::{
     HttpRequest, HttpResponse, HttpTransport, Method, MusicSourceConfig, MusicSourceError,
     TransportError,
@@ -20,11 +23,19 @@ const BACKOFF_CAP_MS: u32 = 4_000;
 pub struct HttpMusicSource<T> {
     config: MusicSourceConfig,
     transport: T,
+    /// The last file listing, reused for that job's other files while its
+    /// grants last: the source key allows only so many requests a minute.
+    pub(crate) listing: RefCell<Option<WireFileList>>,
 }
 
 impl<T: HttpTransport> HttpMusicSource<T> {
     pub fn new(config: MusicSourceConfig, transport: T) -> Self {
-        Self { config, transport }
+        let listing = RefCell::new(None);
+        Self {
+            config,
+            transport,
+            listing,
+        }
     }
 
     pub fn config(&self) -> &MusicSourceConfig {

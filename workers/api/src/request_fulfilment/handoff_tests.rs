@@ -61,6 +61,7 @@ impl Regrant for FakeRegrant {
 #[derive(Default)]
 struct FakeSink {
     accepted: RefCell<Vec<(String, VerifiedFile, Vec<u8>)>>,
+    playing: RefCell<Option<String>>,
 }
 
 impl IngestSink for FakeSink {
@@ -87,6 +88,9 @@ impl IngestSink for FakeSink {
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
         let known = self.accepted.borrow().iter().any(|(t, ..)| t == ticket);
         Ok(known.then_some(IngestStatus::Pending))
+    }
+    async fn serving(&self, _file: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
+        Ok(self.playing.borrow().clone())
     }
     async fn adopt_twin(
         &self,
@@ -188,6 +192,17 @@ fn submit_verifies_then_streams_into_the_sink_once_per_request_file() {
         ),
         (true, 3, 2),
         "the same bytes publish under the sibling's own ticket after one verify pass"
+    );
+    h.sink.playing.replace(Some("rf-serving".into()));
+    let other_master = pulled("r-3", "f-9", Some(3), None);
+    assert_eq!(
+        block_on(h.submit(&other_master)).as_deref(),
+        Ok("rf-serving")
+    );
+    assert_eq!(
+        opened(),
+        3,
+        "a track that already plays is never downloaded"
     );
 
     let tickets = [("r-1", "f-2"), ("r-2", "f-1"), ("r-1f", "-1")].map(|(r, f)| {

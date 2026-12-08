@@ -190,7 +190,10 @@ impl FulfilmentStore for MemoryStore {
 
     async fn jobs_pulling(&self) -> Result<u32, StoreError> {
         let js = self.jobs.borrow();
-        let pulling = |j: &&FulfilmentJob| matches!(j.state, State::Pulling { .. });
+        let pulling = |j: &&FulfilmentJob| {
+            matches!(j.state, State::Pulling { .. })
+                && j.last_error.as_deref() != Some(super::DIGEST_RESERVED)
+        };
         Ok(js.values().filter(pulling).count() as u32)
     }
 

@@ -362,6 +362,11 @@ impl IngestSink for MirrorIngest<'_> {
         self.sink.status(ticket).await
     }
 
+    async fn serving(&self, file: SinkFile<'_>) -> Result<Option<String>, HandoffError> {
+        let tags = self.mirror.fulfilment_tags(file).await?;
+        self.sink.serving(&tags).await
+    }
+
     async fn adopt_twin(
         &self,
         ticket: &str,
