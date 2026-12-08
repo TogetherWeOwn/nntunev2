@@ -9,15 +9,19 @@ export const playId = (track: CatalogueTrack) => track.track_id ?? track.mbid;
 export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number): Promise<void> {
 	const start = tracks[startIndex];
 	if (!start?.available) return;
-	const playable = tracks.filter((track) => track.available);
+	await playQueue(player, tracks.filter((track) => track.available).map(queuedTrack), playId(start));
+}
+
+/** Queues these tracks after the current one and plays `startId`. */
+export async function playQueue(player: ReturnType<typeof getAppPlayer>, playable: readonly Track[], startId: string): Promise<void> {
 	const { queue, media } = player;
-	queue.adoptCatalogueTracks(playable.map(playId));
+	queue.adoptCatalogueTracks(playable.map((track) => track.id));
 	const current = queue.snapshot;
-	const chosen = new Set(playable.map(playId));
+	const chosen = new Set(playable.map((track) => track.id));
 	const boundary = current.tracks.slice(current.currentIndex + 1).find((track) => !chosen.has(track.id));
-	const base = insertTracks(current, playable.map(queuedTrack), boundary?.id ?? null);
-	const evidence = queue.sourceForQueuedPlay(playId(start));
-	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === playId(start)), evidence);
+	const base = insertTracks(current, playable, boundary?.id ?? null);
+	const evidence = queue.sourceForQueuedPlay(startId);
+	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === startId), evidence);
 }
 
 function queuedTrack(track: CatalogueTrack): Track {
