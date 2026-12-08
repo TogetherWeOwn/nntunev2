@@ -16,7 +16,7 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::release_art_path,
+    catalogue::{release_art_path, Playable},
     catalogue_search::{album, artist, AlbumHit, ArtistHit, TrackHit},
     postgres::PgQuery,
 };
@@ -68,11 +68,9 @@ pub struct ArtistPage {
 
 impl ArtistPage {
     /// Playable tracks first, then the rest in release order, up to ten.
-    fn top_tracks(&self, available: &HashSet<String>) -> Vec<TrackHit> {
+    fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
-        tracks
-            .iter_mut()
-            .for_each(|t| t.available = available.contains(&t.mbid));
+        tracks.iter_mut().for_each(|t| t.set_playable(available));
         tracks.sort_by_key(|t| !t.available);
         tracks.truncate(TOP_TRACKS);
         tracks
@@ -97,6 +95,8 @@ pub struct AlbumTrack {
     pub artist_mbid: Option<String>,
     pub release_mbid: String,
     pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<String>,
 }
 
 /// An album with the tracks of up to 20 of its releases, earliest first.
@@ -109,10 +109,11 @@ pub struct AlbumPage {
 impl AlbumPage {
     /// Keep the tracks of one representative release: the earliest with a
     /// playable recording, else the earliest.
-    fn resolve(mut self, available: &HashSet<String>) -> Self {
-        self.tracks
-            .iter_mut()
-            .for_each(|t| t.available = available.contains(&t.mbid));
+    fn resolve(mut self, available: &Playable) -> Self {
+        for t in &mut self.tracks {
+            t.available = available.contains_key(&t.mbid);
+            t.track_id = available.get(&t.mbid).cloned().flatten();
+        }
         let pick = self
             .tracks
             .iter()
@@ -149,7 +150,7 @@ impl Page {
         mbids
     }
 
-    pub fn render(self, available: &HashSet<String>) -> serde_json::Value {
+    pub fn render(self, available: &Playable) -> serde_json::Value {
         match self {
             Self::Artist(page) => serde_json::json!({
                 "top_tracks": page.top_tracks(available),
@@ -203,6 +204,7 @@ async fn artist_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<ArtistPage
             duration_ms: row.try_get("duration_ms")?,
             release_mbid: Some(release_mbid),
             available: false,
+            track_id: None,
         });
     }
     let albums = albums.iter().map(album).collect::<Result<_, _>>()?;
@@ -238,6 +240,7 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
                 artist_mbid: artist_mbid.clone(),
                 release_mbid: row.try_get("release_mbid")?,
                 available: false,
+                track_id: None,
             })
         })
         .collect::<Result<_, Error>>()?;

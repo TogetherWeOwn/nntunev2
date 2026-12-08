@@ -14,6 +14,8 @@ export type CatalogueTrack = {
 	medium_no: number | null; track_no: number | null; art_url: string | null;
 	/** True when the member can play it; false means show Request instead. */
 	available: boolean;
+	/** The track id playback opens, when the API plays by track; otherwise play by `mbid`. */
+	track_id?: string;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
@@ -57,11 +59,12 @@ function album(row: Json): CatalogueAlbum | null {
 function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
-	const release_mbid = id(row.release_mbid);
+	const release_mbid = id(row.release_mbid), track_id = id(row.track_id);
 	return {
 		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
 		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
-		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available
+		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
+		...(track_id && { track_id })
 	};
 }
 

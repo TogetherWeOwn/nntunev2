@@ -425,13 +425,26 @@ where
         Ok(states) => states,
         Err(_) => return internal(),
     };
+    // Playable, not merely held: the page and this list must agree.
+    let recordings: Vec<&str> = targets[1..].iter().map(|(_, mbid)| mbid.as_str()).collect();
+    let playable = match available_recordings(ctx.store, ctx.cfg, &user_id, None, &recordings).await
+    {
+        Ok(playable) => playable,
+        Err(_) => return internal(),
+    };
+    let all_playable =
+        !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains_key(*mbid));
     let state_of = |kind: TargetKind, mbid: &str| {
         states
             .iter()
             .find(|state| state.kind == kind.as_str() && state.mbid == mbid)
             .map(|state| {
+                let available = match kind {
+                    TargetKind::Recording => playable.contains_key(mbid),
+                    TargetKind::Release => state.available || all_playable,
+                };
                 serde_json::json!({
-                    "available": state.available,
+                    "available": available,
                     "request_id": state.request_id,
                     "request_status": state.request_status,
                     "supporting": state.supporting,

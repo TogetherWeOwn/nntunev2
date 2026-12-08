@@ -105,6 +105,15 @@ pub struct TrackHit {
     pub duration_ms: Option<i32>,
     pub art_url: Option<String>,
     pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<String>,
+}
+
+impl TrackHit {
+    pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
+        self.available = playable.contains_key(&self.mbid);
+        self.track_id = playable.get(&self.mbid).cloned().flatten();
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -178,6 +187,7 @@ fn track(row: &Row) -> Result<TrackHit, Error> {
         year: row.try_get("year")?,
         duration_ms: row.try_get("duration_ms")?,
         available: false,
+        track_id: None,
     })
 }
 

@@ -5327,6 +5327,33 @@ impl Store for PgStore {
         .ok()
     }
 
+    async fn browser_playable_tracks(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+        recordings: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        use private_browser_worker::Settings;
+        Self::bounded(
+            async {
+                let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
+                    return Ok(Default::default());
+                };
+                let db = self.connect().await?;
+                crate::private_catalogue_playable::playable_tracks(
+                    &db,
+                    user_id,
+                    policy,
+                    settings.scope(),
+                    recordings,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn open_browser_playback(
         &self,
         claims: &crate::session::SessionClaims,

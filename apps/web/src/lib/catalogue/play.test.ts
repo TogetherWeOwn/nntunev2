@@ -4,9 +4,9 @@ import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import { playTracks } from './play.js';
 
-const row = (mbid: string, available: boolean): CatalogueTrack => ({
+const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrack => ({
 	mbid, title: `T ${mbid}`, artist: 'A', artist_mbid: null, release_mbid: null, release: 'R', year: null, duration_ms: null,
-	medium_no: null, track_no: null, art_url: null, available
+	medium_no: null, track_no: null, art_url: null, available, ...(track_id && { track_id })
 });
 
 describe('playTracks', () => {
@@ -19,6 +19,16 @@ describe('playTracks', () => {
 		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['old', 'a', 'c']);
 		expect(index).toBe(2);
 		expect(queue.hasLibraryTrack('c')).toBe(true);
+	});
+
+	it('queues and plays the published track id when the API gives one', async () => {
+		const queue = createQueueController(createQueue([]));
+		const playSelected = vi.fn().mockResolvedValue(undefined);
+		await playTracks({ queue, media: { playSelected } } as never, [row('a', true, 'track-a'), row('b', true)], 0);
+		const [base, index] = playSelected.mock.calls[0];
+		expect(base.tracks.map((track: { id: string }) => track.id)).toEqual(['track-a', 'b']);
+		expect(index).toBe(0);
+		expect(queue.hasLibraryTrack('track-a')).toBe(true);
 	});
 
 	it('ignores an unavailable start row', async () => {

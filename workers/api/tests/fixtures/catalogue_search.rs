@@ -21,6 +21,7 @@ fn search_marks_what_each_caller_can_play() {
         duration_ms: None,
         art_url: None,
         available: false,
+        track_id: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OWNED), hit(SERVICE_ONLY)],

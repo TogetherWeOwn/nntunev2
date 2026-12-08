@@ -88,7 +88,7 @@ where
             &[&mbid],
         )
         .await
-        .map(|held| held.contains(&mbid))
+        .map(|held| held.contains_key(&mbid))
     };
     match playable().await {
         Ok(true) => return answer("available", Some(track(&target, None, None))),
