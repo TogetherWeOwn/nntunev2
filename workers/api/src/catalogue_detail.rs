@@ -67,27 +67,6 @@ const GROUP_TRACKS_SQL: &str = "WITH rel AS MATERIALIZED (SELECT mbid, year FROM
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      ORDER BY rel.year ASC NULLS LAST, rel.mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1500";
 
-#[cfg(target_arch = "wasm32")]
-fn probe_now() -> f64 {
-    worker::js_sys::Date::now()
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn probe_now() -> f64 {
-    0.0
-}
-fn probe_log(t0: f64, t1: f64, t2: f64, albums: usize, tracks: usize) {
-    #[cfg(target_arch = "wasm32")]
-    worker::console_log!(
-        "artist_page_probe albums_ms={} tracks_ms={} albums_rows={} track_rows={}",
-        t1 - t0,
-        t2 - t1,
-        albums,
-        tracks
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = (t0, t1, t2, albums, tracks);
-}
-
 /// An artist with their albums and the tracks `top_tracks` ranks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistPage {
@@ -267,12 +246,8 @@ async fn artist_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<ArtistPage
         return Ok(None);
     };
     let artist = artist(row)?;
-    let t0 = probe_now();
     let albums = db.query_typed(ARTIST_ALBUMS_SQL, &[param(mbid)]).await?;
-    let t1 = probe_now();
     let tracks = db.query_typed(ARTIST_TRACKS_SQL, &[param(mbid)]).await?;
-    let t2 = probe_now();
-    probe_log(t0, t1, t2, albums.len(), tracks.len());
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
     for row in &tracks {
