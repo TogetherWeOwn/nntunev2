@@ -385,7 +385,19 @@ impl<'a> ProgrammaticSink<'a> {
         {
             return Err(refuse("fulfilment_staging_fixture_required"));
         }
-        self.upload(ticket, tags, verified, body).await
+        self.upload(ticket, tags, verified, body).await?;
+        self.prewarm_art(&tags.release).await;
+        Ok(())
+    }
+
+    /// Fills the release's covers into R2 so the first listener does not wait
+    /// on Cover Art Archive. The MusicBrainz Worker accepts and returns at once,
+    /// and a failure costs only that first wait.
+    async fn prewarm_art(&self, release: &str) {
+        if let Ok(art) = self.env.service("ART_MB") {
+            let url = format!("https://nntune-mb/internal/art/release/{release}?warm=1");
+            let _ = art.fetch(url, None).await;
+        }
     }
 
     pub(super) async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
