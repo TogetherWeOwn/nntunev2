@@ -611,13 +611,15 @@ Rollback is a forward migration dropping the index.
 
 0081 creates `mb_search_track_next`, the replacement for `mb_search_track`
 that also holds recordings whose canonical release is outside a popular
-release group (about 12% more rows). It copies `mb_search_track`'s `SELECT`
+release group: 1.51M rows against 1.36M, and its SELECT took 4 min 18 s
+read-only on the Rank 157 mirror (0077's track view took 117 s). A failed
+build rolls back the whole `mb_refresh_search()` call. It copies the old view's `SELECT`
 grants and adds itself to `mb_refresh_search()`, so no grant step follows the
 apply. Apply it through the protected mirror modes like `0065`; creating an
 empty view blocks nothing. The next job refresh populates it; to do that
 sooner, age the replay job's `search-views.refreshed` stamp past a day. Only
 once it is populated, apply the swap migration that renames it to
-`mb_search_track`. Rollback is a forward migration dropping the view and
+`mb_search_track` and drops `_next` from `mb_refresh_search()` in the same file. Rollback is a forward migration dropping the view and
 restoring the 0077 function.
 
 ## Dormant CC0 export refresh
