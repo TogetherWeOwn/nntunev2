@@ -71,7 +71,7 @@ struct PlanFeatureBody {
     expected_revision: u64,
 }
 
-fn coded(code: &str, message: &str) -> Response {
+pub(super) fn coded(code: &str, message: &str) -> Response {
     let error = crate::api_error::ApiError::by_code(code, message);
     json_response(error.status, serde_json::json!(error))
 }
@@ -200,7 +200,7 @@ where
 
 /// Eligible member with a parsed JSON object body and a rate slot claimed
 /// under the deletion fence (a fenced account claims none).
-async fn eligible_post<S, M, D, N, T>(
+pub(super) async fn eligible_post<S, M, D, N, T>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     scope: &str,

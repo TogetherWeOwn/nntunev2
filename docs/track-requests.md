@@ -174,6 +174,20 @@ Subsonic, so add `"user_id"` of a service account to issue or revoke a key that 
 writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
 and never prints it. Issue the new key, prove it, then revoke the old one.
 
+### Live requests
+
+`POST /v1/live-requests` with `{"mbid"}` (a recording) is the bot's "play it
+now": a service-account key with `requests:write` only; any other caller gets
+the unknown-path 404. It answers `{"status":"available","track"}` when the
+track is already playable for the account, `{"status":"not_available"}` when
+no source candidate is confirmed to be that recording (nothing is fetched or
+charged), and otherwise `{"status":"live","request_id","track"}` after
+starting one single-track fetch at the highest priority. The request is
+charged like any other (a repeat or a join costs what ADR 0018 says), and the
+normal callback, pull and ingest finish it, so the next play comes from the
+library. A source that is down gives 503 and the request it made is declined
+and refunded.
+
 ## Fulfilment
 
 An open request is fulfilled when a shared library ledger row (`library`

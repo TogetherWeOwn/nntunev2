@@ -107,8 +107,8 @@ eligible tracks in the caller's library. Playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
 `POST /v1/plays/{play_id}/end` require `stream:read` (ADR 0017);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires
-`ingest:submit`; `POST /v1/track-requests` and `GET /v1/me/track-requests`
-require `requests:write`. Every other operation, including an unlisted method on a
+`ingest:submit`; `POST /v1/track-requests`, `POST /v1/live-requests` and
+`GET /v1/me/track-requests` require `requests:write`. Every other operation, including an unlisted method on a
 listed route, is denied to bearer keys and must use session auth. In
 particular, `/v1/me`, `/v1/indexers`,
 `GET /v1/operations/{operation_id}`, library membership writes,

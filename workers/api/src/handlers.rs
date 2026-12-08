@@ -6179,6 +6179,9 @@ mod track_requests_http;
 #[path = "service_credentials_http.rs"]
 mod service_credentials_http;
 
+#[path = "live_requests_http.rs"]
+mod live_requests_http;
+
 #[allow(dead_code)] // Prepared, with no production route or caller.
 #[path = "listen_history_receiver.rs"]
 mod listen_history_receiver;
@@ -10875,6 +10878,10 @@ where
             })
             .await
         }
+        ("POST", live_requests_http::PATH) if ctx.cfg.track_requests => {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            heap_route(|| live_requests_http::create(ctx, req, bearer)).await
+        }
         ("POST", requests::SEED_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::seed(ctx, req)).await
         }
@@ -11273,6 +11280,12 @@ pub(crate) mod tests {
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
+        /// Live requests: the strict match and start outcomes to answer, the
+        /// request ids a start was sent for and the ones declined.
+        live_match: RefCell<Option<crate::request_fulfilment::LiveMatch>>,
+        live_start: RefCell<Option<crate::request_fulfilment::LiveStart>>,
+        live_started: RefCell<Vec<String>>,
+        live_declined: RefCell<Vec<String>>,
         service_accounts: RefCell<HashSet<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
@@ -14197,6 +14210,31 @@ pub(crate) mod tests {
                 },
                 tracks,
             )))
+        }
+        async fn live_match(
+            &self,
+            _mbid: &str,
+            _now: i64,
+        ) -> Result<crate::request_fulfilment::LiveMatch, StoreError> {
+            self.live_match.borrow().clone().ok_or(StoreError)
+        }
+        async fn live_start(
+            &self,
+            request_id: &str,
+            _mbid: &str,
+            _chosen: &crate::request_fulfilment::Chosen,
+            _now: i64,
+        ) -> Result<crate::request_fulfilment::LiveStart, StoreError> {
+            self.live_started.borrow_mut().push(request_id.to_string());
+            self.live_start.borrow().ok_or(StoreError)
+        }
+        async fn decline_live_request(
+            &self,
+            request_id: &str,
+            _now: u64,
+        ) -> Result<(), StoreError> {
+            self.live_declined.borrow_mut().push(request_id.to_string());
+            Ok(())
         }
         async fn track_request_target(
             &self,
