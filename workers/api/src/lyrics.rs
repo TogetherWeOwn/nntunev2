@@ -95,6 +95,7 @@ pub(crate) use provider::Signature;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
+    use crate::catalogue::TrackDbRow;
     use nntune_music_source::transport::{HttpRequest, Method};
     use url::Url;
 
@@ -110,7 +111,6 @@ mod provider {
     }
 
     impl<'a> Signature<'a> {
-        #[cfg(target_arch = "wasm32")]
         pub(crate) fn new(row: &'a crate::catalogue::TrackDbRow) -> Option<Self> {
             let signature = Self {
                 title: row.title.trim(),
@@ -118,11 +118,27 @@ mod provider {
                 album: row.release_title.trim(),
                 duration_ms: row.duration_ms?,
             };
-            ([signature.title, signature.artist, signature.album]
+            ([signature.title, signature.artist]
                 .iter()
-                .all(|name| !name.is_empty() && name.len() <= 1024 && !name.contains('\0'))
+                .all(|name| !name.is_empty())
+                && [signature.title, signature.artist, signature.album]
+                    .iter()
+                    .all(|name| name.len() <= 1024 && !name.contains('\0'))
                 && (1000..=3_600_000).contains(&signature.duration_ms))
             .then_some(signature)
+        }
+
+        /// A compilation's own album says nothing about the song, so its row
+        /// carries the recording's credited artist and no album.
+        pub(crate) fn for_recording_credit(
+            mut row: TrackDbRow,
+            credited: Option<String>,
+        ) -> TrackDbRow {
+            if let Some(artist) = credited.filter(|name| !name.trim().is_empty()) {
+                row.artist_name = Some(artist);
+                row.release_title.clear();
+            }
+            row
         }
 
         pub(crate) fn key(&self) -> String {
@@ -136,8 +152,10 @@ mod provider {
             url.set_path(path);
             url.query_pairs_mut()
                 .append_pair("track_name", self.title)
-                .append_pair("artist_name", self.artist)
-                .append_pair("album_name", self.album);
+                .append_pair("artist_name", self.artist);
+            if !self.album.is_empty() {
+                url.query_pairs_mut().append_pair("album_name", self.album);
+            }
             if !search {
                 url.query_pairs_mut().append_pair(
                     "duration",
@@ -160,7 +178,7 @@ mod provider {
             ];
             names
                 .into_iter()
-                .all(|(expected, actual)| same_name(expected, actual))
+                .all(|(expected, actual)| expected.is_empty() || same_name(expected, actual))
                 && (1.0..=3600.0).contains(&record.duration)
                 && (f64::from(self.duration_ms) - record.duration * 1000.0).abs() <= 2000.0
         }
@@ -381,6 +399,44 @@ mod provider {
             spelled["albumName"] = serde_json::json!("Example Album?");
             assert!(search(vec![spelled]).is_some());
             assert_eq!(TRACK.key().len(), 64);
+        }
+
+        #[test]
+        fn compilation_rows_look_up_the_credited_artist_in_any_album() {
+            let row = TrackDbRow {
+                release_mbid: "r".into(),
+                recording_mbid: "m".into(),
+                title: "A & B".into(),
+                duration_ms: Some(61_250),
+                medium_no: None,
+                track_no: None,
+                release_title: "Hits 2012".into(),
+                artist_mbid: Some(crate::catalogue::VARIOUS_ARTISTS_MBID.into()),
+                artist_name: Some("Various Artists".into()),
+            };
+            let credited = Signature::for_recording_credit(row.clone(), Some("North".into()));
+            let signature = Signature::new(&credited).unwrap();
+            let url = Url::parse(&signature.request(false).url).unwrap();
+            assert_eq!(
+                url.query_pairs()
+                    .map(|(key, _)| key.into_owned())
+                    .collect::<Vec<_>>(),
+                ["track_name", "artist_name", "duration"]
+            );
+            let mut other_album = record();
+            other_album["albumName"] = serde_json::json!("Some Other Album");
+            let decode = |signature: &Signature, record: &serde_json::Value| {
+                signature
+                    .decode(false, &serde_json::to_vec(record).unwrap())
+                    .unwrap()
+            };
+            assert!(decode(&signature, &other_album).is_some());
+            let mut wrong_artist = other_album.clone();
+            wrong_artist["artistName"] = serde_json::json!("South");
+            assert!(decode(&signature, &wrong_artist).is_none());
+            let unresolved = Signature::for_recording_credit(row, None);
+            assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
+            assert_eq!(unresolved.release_title, "Hits 2012");
         }
 
         #[test]
