@@ -169,6 +169,10 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
     {
         let source = Source::new(case.fault);
         source.pipelined.set(pipelined);
+        // `Displaced` answers live once, then denies. Serial mode asks again
+        // after the first part's read and refuses it. Pipelined mode's one
+        // check was sent after resolve and answered live, so that part goes out.
+        let late = pipelined && case.fault == Fault::Displaced;
         let track = if case.fault == Fault::WrongTrack {
             "other"
         } else {
@@ -211,20 +215,22 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
         .await;
         assert_eq!(
             outcome.map_or_else(|error| error.status, |()| status),
-            case.status,
+            if late { 200 } else { case.status },
             "{:?} pipelined={pipelined}",
             case.fault
         );
         assert_eq!(
             status,
-            if case.fault == Fault::ExpiredAtWrite {
+            if late {
+                200
+            } else if case.fault == Fault::ExpiredAtWrite {
                 0
             } else {
                 case.response_status()
             }
         );
         assert_eq!(aborted.get(), case.fault == Fault::Writer);
-        let slice = case.delivered;
+        let slice = if late { 0..FLAC.len() } else { case.delivered };
         assert_eq!(output.into_inner(), FLAC[slice.clone()]);
         assert_eq!(
             report.map(|r| r.start as usize..r.end as usize),
@@ -299,38 +305,57 @@ impl PrivateSource for TracedSource {
 }
 
 #[tokio::test]
-async fn pipelined_unsatisfiable_range_rechecks_the_lease_after_resolve() {
-    // Displaced: the overlapped first check passes and the next one fails.
-    let source = Source::new(Fault::Displaced);
-    source.pipelined.set(true);
-    let req = PlayRouteRequest {
-        track_id: "track".into(),
-        token: Some(TOKEN.into()),
-        range: Some("bytes=-0".into()),
-        trace_id: None,
-    };
-    let mut started = false;
-    let outcome = serve::<_, Writer<'_>>(
-        &req,
-        b"test only, not a deployed secret",
-        Some(&source),
-        || source.time(),
-        |_| {
-            started = true;
-            Ok(None)
-        },
-        |_| panic!("nothing is delivered"),
-    )
-    .await;
-    assert_eq!(outcome.map_err(|error| error.status), Err(404));
-    assert!(!started, "no 416 discloses the length after displacement");
+async fn pipelined_first_byte_sends_one_lease_check_after_resolve_beside_storage() {
+    let serial: &[&str] = &[
+        "resolve>", "resolve<", "lease>", "lease<", "media>", "media<", "page>", "page<", "lease>",
+        "lease<", "start",
+    ];
+    let pipelined: &[&str] = &[
+        "resolve>", "resolve<", "media>", "page>", "lease>", "media<", "page<", "lease<", "start",
+    ];
+    for (mode, expected) in [(false, serial), (true, pipelined)] {
+        let source = TracedSource {
+            inner: Source::new(Fault::None),
+            events: RefCell::default(),
+            media_fails: false,
+            recheck_unavailable: false,
+        };
+        source.inner.pipelined.set(mode);
+        let req = PlayRouteRequest {
+            track_id: "track".into(),
+            token: Some(TOKEN.into()),
+            range: None,
+            trace_id: None,
+        };
+        let output = RefCell::new(Vec::new());
+        let aborted = Cell::new(false);
+        serve(
+            &req,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || source.inner.time(),
+            |_| {
+                source.events.borrow_mut().push("start".into());
+                Ok(Some(Writer {
+                    output: &output,
+                    fault: Fault::None,
+                    aborted: &aborted,
+                    closed: None,
+                    revoke_on_write: None,
+                }))
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(*source.events.borrow(), expected, "pipelined={mode}");
+    }
 }
 
 #[tokio::test]
-async fn pipelined_media_failure_after_displacement_returns_not_found() {
-    // Displaced: the overlapped first check passes and the next one fails.
+async fn pipelined_media_failure_under_a_denied_lease_returns_not_found() {
     let source = TracedSource {
-        inner: Source::new(Fault::Displaced),
+        inner: Source::new(Fault::LeaseLost),
         events: RefCell::default(),
         media_fails: true,
         recheck_unavailable: false,
@@ -812,62 +837,67 @@ async fn final_frame_verification_failure_preserves_acknowledged_delivery() {
 #[tokio::test]
 async fn browser_stream_aborts_at_the_next_chunk_after_lease_revocation() {
     let key = b"test only, not a deployed secret";
-    let source = Source::browser();
-    let request = PlayRouteRequest {
-        track_id: "track".into(),
-        token: Some(BROWSER_TOKEN.into()),
-        range: Some("bytes=65535-65536".into()),
-        trace_id: None,
-    };
-    let output = RefCell::new(Vec::new());
-    let aborted = Cell::new(false);
-    let mut delivered = Vec::new();
-    let result = serve(
-        &request,
-        key,
-        Some(&source),
-        || source.time(),
-        |head| {
-            assert_eq!(head.status, 206);
-            assert_eq!(head.len, 2);
-            assert_eq!(
-                head.content_range.as_deref(),
-                Some("bytes 65535-65536/65537")
-            );
-            // The sink accepts the final byte of the first chunk, then
-            // the lease is lost before the second chunk can be delivered.
-            Ok(Some(Writer {
-                output: &output,
-                fault: Fault::None,
-                aborted: &aborted,
-                closed: None,
-                revoke_on_write: Some(&source.revoked),
-            }))
-        },
-        |interval| delivered.push(interval),
-    )
-    .await;
-    assert_eq!(result.unwrap_err().status, 404);
-    assert!(aborted.get());
-    assert_eq!(output.into_inner(), b"Y");
-    assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].start..delivered[0].end, 65_535..65_536);
+    for pipelined in [false, true] {
+        let source = Source::browser();
+        source.pipelined.set(pipelined);
+        let request = PlayRouteRequest {
+            track_id: "track".into(),
+            token: Some(BROWSER_TOKEN.into()),
+            range: Some("bytes=65535-65536".into()),
+            trace_id: None,
+        };
+        let output = RefCell::new(Vec::new());
+        let aborted = Cell::new(false);
+        let mut delivered = Vec::new();
+        let result = serve(
+            &request,
+            key,
+            Some(&source),
+            || source.time(),
+            |head| {
+                assert_eq!(head.status, 206);
+                assert_eq!(head.len, 2);
+                assert_eq!(
+                    head.content_range.as_deref(),
+                    Some("bytes 65535-65536/65537")
+                );
+                // The sink accepts the final byte of the first chunk, then
+                // the lease is lost before the second chunk can be delivered.
+                Ok(Some(Writer {
+                    output: &output,
+                    fault: Fault::None,
+                    aborted: &aborted,
+                    closed: None,
+                    revoke_on_write: Some(&source.revoked),
+                }))
+            },
+            |interval| delivered.push(interval),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().status, 404);
+        assert!(aborted.get());
+        assert_eq!(output.into_inner(), b"Y");
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].start..delivered[0].end, 65_535..65_536);
 
-    let replay = serve::<_, Writer<'_>>(
-        &request,
-        key,
-        Some(&source),
-        || source.time(),
-        |_| panic!("a revoked bearer started a response"),
-        |_| panic!("a refused response recorded delivery"),
-    )
-    .await;
-    assert_eq!(replay.unwrap_err().status, 404);
+        let replay = serve::<_, Writer<'_>>(
+            &request,
+            key,
+            Some(&source),
+            || source.time(),
+            |_| panic!("a revoked bearer started a response"),
+            |_| panic!("a refused response recorded delivery"),
+        )
+        .await;
+        assert_eq!(replay.unwrap_err().status, 404);
+    }
 }
 
-/// The first two lease checks answer at once; later ones wait for `answer`.
+/// The first `immediate` lease checks answer live at once; later ones wait
+/// for `answer`.
 struct HeldLease {
     inner: Source,
+    immediate: usize,
     checks: Cell<usize>,
     answer: Cell<Option<bool>>,
 }
@@ -880,10 +910,14 @@ impl PrivateSource for HeldLease {
     }
 
     async fn lease_live(&self, _: &Grant) -> bool {
-        if self.checks.replace(self.checks.get() + 1) < 2 {
+        if self.checks.replace(self.checks.get() + 1) < self.immediate {
             return true;
         }
         std::future::poll_fn(|_| self.answer.get().map_or(Poll::Pending, Poll::Ready)).await
+    }
+
+    fn pipelined(&self) -> bool {
+        self.inner.pipelined()
     }
 
     async fn media(&self, get: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>> {
@@ -902,6 +936,70 @@ impl PrivateSource for HeldLease {
 }
 
 #[tokio::test]
+async fn pipelined_response_waits_for_the_lease_check_to_answer_live() {
+    for (range, live, expired, expected) in [
+        (None, false, false, Err(404)),
+        (None, true, true, Err(502)),
+        (None, true, false, Ok(200)),
+        (Some("bytes=-0"), false, false, Err(404)),
+        (Some("bytes=-0"), true, false, Ok(416)),
+    ] {
+        let source = HeldLease {
+            inner: Source::new(Fault::None),
+            immediate: 0,
+            checks: Cell::new(0),
+            answer: Cell::new(None),
+        };
+        source.inner.pipelined.set(true);
+        let request = PlayRouteRequest {
+            track_id: "track".into(),
+            token: Some(TOKEN.into()),
+            range: range.map(str::to_owned),
+            trace_id: None,
+        };
+        let clock = Cell::new(now());
+        let status = Cell::new(None);
+        let output = RefCell::new(Vec::new());
+        let aborted = Cell::new(false);
+        let mut play = Box::pin(serve(
+            &request,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || clock.get(),
+            |head| {
+                status.set(Some(head.status));
+                Ok((head.status != 416).then_some(Writer {
+                    output: &output,
+                    fault: Fault::None,
+                    aborted: &aborted,
+                    closed: None,
+                    revoke_on_write: None,
+                }))
+            },
+            |_| {},
+        ));
+        assert!(futures_util::poll!(&mut play).is_pending());
+        // Storage was read while the check was unanswered; nothing went out.
+        assert_eq!(source.inner.page_reads.get(), usize::from(range.is_none()));
+        assert_eq!(status.get(), None);
+
+        if expired {
+            clock.set(source.inner.fixture_until());
+        }
+        source.answer.set(Some(live));
+        let Poll::Ready(outcome) = futures_util::poll!(&mut play) else {
+            panic!("an answered check releases the response");
+        };
+        let outcome = outcome
+            .map(|()| status.get().unwrap())
+            .map_err(|error| error.status);
+        assert_eq!(outcome, expected, "{range:?} live={live} expired={expired}");
+        assert_eq!(status.get(), expected.ok());
+        assert_eq!(output.borrow().is_empty(), expected != Ok(200));
+    }
+}
+
+#[tokio::test]
 async fn a_pending_lease_check_does_not_hold_delivery_and_its_denial_stops_a_blocked_write() {
     let request = PlayRouteRequest {
         track_id: "track".into(),
@@ -912,6 +1010,7 @@ async fn a_pending_lease_check_does_not_hold_delivery_and_its_denial_stops_a_blo
     for denied in [false, true] {
         let source = HeldLease {
             inner: Source::browser(),
+            immediate: 2,
             checks: Cell::new(0),
             answer: Cell::new(None),
         };
@@ -1211,7 +1310,7 @@ async fn operator_source_stays_closed_until_verified_encryption_outputs_and_reop
 #[tokio::test]
 async fn pipelined_media_failure_keeps_502_when_the_lease_recheck_is_unavailable() {
     let source = TracedSource {
-        inner: Source::new(Fault::Displaced),
+        inner: Source::new(Fault::LeaseLost),
         events: RefCell::default(),
         media_fails: true,
         recheck_unavailable: true,

@@ -53,8 +53,9 @@ pub trait PrivateSource {
         Some(self.lease_live(grant).await)
     }
     /// Overlap independent round trips before the first byte: the first
-    /// lease check with resolve and the first sidecar page with the media
-    /// GET. The first part's own lease check still runs after its read.
+    /// sidecar page and the first byte's one lease check with the media GET.
+    /// That check is sent after resolve and the response waits for it, so its
+    /// answer can be one storage read old when the first byte goes out.
     fn pipelined(&self) -> bool {
         false
     }
@@ -122,26 +123,14 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     }
     let source = source.ok_or_else(ApiError::not_found)?;
     let pipelined = source.pipelined();
-    let resolved = if pipelined {
-        let lease = async {
-            match source.lease_live(&grant).await {
-                true => Ok(()),
-                false => Err(ApiError::not_found()),
-            }
-        };
-        let resolve = async { source.resolve(&grant).await.ok_or_else(ApiError::not_found) };
-        try_join(resolve, lease).await?.0
-    } else {
-        source
-            .resolve(&grant)
-            .await
-            .ok_or_else(ApiError::not_found)?
-    };
     let CatalogueMedia {
         reference,
         mut pins,
         media,
-    } = resolved;
+    } = source
+        .resolve(&grant)
+        .await
+        .ok_or_else(ApiError::not_found)?;
     pins.usable_until = pins.usable_until.min(cutoff);
     let until = pins.usable_until;
     let len = pins.plaintext_len;
@@ -173,8 +162,7 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             Some(range::content_range_value(slice, len)),
         ),
         RangeOutcome::Unsatisfiable => {
-            // The overlapped lease check may predate resolve; a 416 discloses
-            // the length, so confirm the lease after resolve first.
+            // A 416 discloses the length, so confirm the lease after resolve.
             if pipelined && !source.lease_live(&grant).await {
                 return Err(ApiError::not_found());
             }
@@ -234,7 +222,7 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             None => Ok(None),
         }
     };
-    // The overlapped lease check may predate resolve. Before the response
+    // Pipelined mode reads storage before any lease answer. Until the response
     // starts, a failure under an authoritatively denied lease answers 404 as
     // the serial path would; an unavailable recheck keeps the original error.
     let displaced = async |error: ApiError| {
@@ -244,10 +232,19 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
             error
         }
     };
-    let (mut play, mut cached) = match try_join(open, prefetch).await {
-        Ok(opened) => opened,
-        Err(error) => return Err(displaced(error).await),
+    // Serial mode leaves this to the first part, after its read.
+    let early_check = async {
+        Ok(if pipelined {
+            Some(source.lease_live(&grant).await)
+        } else {
+            None
+        })
     };
+    let ((mut play, mut cached), mut early_live) =
+        match try_join(try_join(open, prefetch), early_check).await {
+            Ok(opened) => opened,
+            Err(error) => return Err(displaced(error).await),
+        };
     let mut start = Some(|| {
         start(ResponseRange {
             status,
@@ -300,8 +297,14 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
                         .ok_or_else(unavailable)
                 };
                 let part = open.await?;
-                if !started && !source.lease_live(&grant).await {
-                    return Err(ApiError::not_found());
+                if !started {
+                    let live = match early_live.take() {
+                        Some(live) => live,
+                        None => source.lease_live(&grant).await,
+                    };
+                    if !live {
+                        return Err(ApiError::not_found());
+                    }
                 }
                 if now() >= until {
                     return Err(unavailable());
