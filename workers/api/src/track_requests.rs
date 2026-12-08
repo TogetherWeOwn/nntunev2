@@ -1392,8 +1392,14 @@ pub async fn release_on(
     Ok(Some((release_hit(&release)?, tracks)))
 }
 
-const RECORDING_TARGET_SQL: &str = "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
-     LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
+// A recording's home release can be a compilation, so its artist comes from the earliest
+// release not credited to Various Artists, preferring the home release.
+const RECORDING_TARGET_SQL: &str = "SELECT rec.title, coalesce((SELECT ta.name FROM mb_track t \
+     JOIN mb_release tr ON tr.mbid = t.release_mbid JOIN mb_artist ta ON ta.mbid = tr.artist_mbid \
+     WHERE t.recording_mbid = rec.mbid \
+     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'::uuid \
+     ORDER BY tr.mbid = rec.release_mbid DESC, tr.year NULLS LAST, tr.mbid LIMIT 1), a.name) AS artist_name \
+     FROM mb_recording rec LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
 
 /// Resolve a target's display text from the mirror; `None` when unknown.
