@@ -79,20 +79,35 @@ where
         Ok(None) => return not_found(),
         Err(_) => return internal(),
     };
+    // `Some(row)` when the service library holds it: that row has the album and length.
     let playable = || async {
-        available_recordings(
-            ctx.store,
-            ctx.cfg,
-            &user_id,
-            Some((&user_id, credential)),
-            &[&mbid],
-        )
-        .await
-        .map(|held| held.contains_key(&mbid))
+        let bearer = Some((user_id.as_str(), credential));
+        let query = crate::private_library::ServiceTrackQuery {
+            recordings: Some(&[&mbid]),
+            cursor: None,
+            limit: None,
+        };
+        if let Some(page) = catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await? {
+            return Ok(page
+                .rows
+                .into_iter()
+                .find(|row| row.recording_mbid == mbid)
+                .map(Some));
+        }
+        available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &[&mbid])
+            .await
+            .map(|held| held.contains_key(&mbid).then_some(None))
+    };
+    let held = |row: Option<crate::catalogue::TrackDbRow>| {
+        let (album, duration) = row.map_or((None, None), |row| {
+            let duration = row.duration_ms.and_then(|ms| u32::try_from(ms).ok());
+            (Some(row.release_title), duration)
+        });
+        answer("available", Some(track(&target, album, duration)))
     };
     match playable().await {
-        Ok(true) => return answer("available", Some(track(&target, None, None))),
-        Ok(false) => {}
+        Ok(Some(row)) => return held(row),
+        Ok(None) => {}
         Err(_) => return unavailable(),
     }
     match ctx.store.admit_service_recording(&user_id, &mbid).await {
@@ -100,8 +115,8 @@ where
         // play read's own answer makes it `available`.
         Ok(Admission::Admitted) => {
             return match playable().await {
-                Ok(true) => answer("available", Some(track(&target, None, None))),
-                Ok(false) => answer("not_available", None),
+                Ok(Some(row)) => held(row),
+                Ok(None) => answer("not_available", None),
                 Err(_) => unavailable(),
             }
         }
