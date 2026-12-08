@@ -242,8 +242,6 @@ jobs:
         working-directory: apps/web
         env:
           BUILD_SHA: ${{ github.sha }}
-          # The API still enforces who may play; this only lets the page ask.
-          PUBLIC_BROWSER_PLAYBACK: '1'
         run: pnpm build
 
       - name: Apply and verify production query redaction
@@ -273,7 +271,9 @@ jobs:
           secrets_file="$RUNNER_TEMP/web-secrets.json"
           trap 'rm -f -- "$secrets_file"' EXIT
           (umask 077; RUM_TOKEN="${RUM_TOKEN:-off}" jq -n '{CF_WEB_ANALYTICS_TOKEN: env.RUM_TOKEN}' > "$secrets_file")
+          # Public runtime var (served in /_app/env.js); the API still enforces who may play.
           npx wrangler versions upload --env production --secrets-file "$secrets_file" \
+            --var PUBLIC_BROWSER_PLAYBACK:1 \
             --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
           version="$(sed -n 's/^Worker Version ID: //p' "$RUNNER_TEMP/web-upload.log" | tail -n 1)"
           [[ "$version" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
