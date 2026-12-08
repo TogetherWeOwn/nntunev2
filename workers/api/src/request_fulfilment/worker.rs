@@ -9,9 +9,10 @@ use nntune_music_source::{
 use super::matching::match_target;
 use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SECS};
 use super::{
-    Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob as Job,
-    FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror,
-    PulledFile, State, StoreError, Target, TargetKind, DIGEST_RESERVED,
+    is_follow_up, Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
+    FulfilmentJob as Job, FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff,
+    IngestStatus, Mirror, Origin, PulledFile, State, StoreError, Target, TargetKind,
+    DIGEST_RESERVED,
 };
 use nntune_music_source::MusicSourceError as E;
 
@@ -169,15 +170,29 @@ async fn step<D: FulfilmentDeps>(
     let settings = deps.settings();
     Ok(match job.state.clone() {
         State::Queued => transition(job, State::Matching, now, now),
-        State::Matching => match_target(deps, job, now).await?,
+        State::Matching => {
+            let next = match_target(deps, job, now).await?;
+            match &next.state {
+                // A follow-up has no reviewer, so what review would say is why
+                // it cannot be fetched.
+                State::NeedsReview { reasons, .. } if is_follow_up(&next) => {
+                    let reasons = reasons.join(",");
+                    fail(next, &reasons, now)
+                }
+                _ => next,
+            }
+        }
         State::Fetching {
             scope,
             chosen,
             slot_reserved: false,
             source_job_id: None,
         } => {
+            // Requested work goes first: auto jobs yield the slot to any job above them.
             if deps.store().source_slots_held().await? >= settings.max_simultaneous
                 || deps.store().jobs_pulling().await? >= MAX_PULLING
+                || (job.origin == Origin::AutoPopular
+                    && deps.store().jobs_waiting_above(job.priority).await? > 0)
             {
                 return Ok(wait(job, None, "waiting_for_slot", now));
             }

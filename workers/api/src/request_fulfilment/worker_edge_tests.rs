@@ -87,6 +87,40 @@ fn auto_popular_jobs_never_widen_or_notify() {
 }
 
 #[test]
+fn a_follow_up_waits_behind_requested_work_and_records_why_it_cannot_be_fetched() {
+    let mut d = deps(isrc_match());
+    let missing = with_recording(&mut d, REC2, 2);
+    let wanted = follow_up(&missing.mbid, 0);
+    block_on(d.store.insert(&wanted)).unwrap();
+    // A member job that is not due yet, so it cannot take the free slot first.
+    enqueue(&d, "r1", recording());
+    let mut member = d.store.job("r1").unwrap();
+    member.due_at = POLL_SECS;
+    assert_eq!(block_on(d.store.save(&member, 0)), Ok(true));
+    block_on(run_tick(&d, 0)).unwrap();
+    assert!(started_kinds(&d).is_empty());
+    let waiting = d.store.job(&wanted.request_id).unwrap();
+    assert_eq!(waiting.last_error.as_deref(), Some("waiting_for_slot"));
+
+    // No candidate: no reviewer exists, so the job fails with the reason.
+    let unmatched = follow_up(REC3, 0);
+    let hints = d.mirror.hints[REC].clone();
+    d.mirror.hints.insert(
+        REC3.into(),
+        TargetHints {
+            isrcs: vec![],
+            ..hints
+        },
+    );
+    block_on(d.store.insert(&unmatched)).unwrap();
+    block_on(run_tick(&d, 0)).unwrap();
+    let reason = "no_source_candidates".to_string();
+    let state = d.store.job(&unmatched.request_id).unwrap().state;
+    assert_eq!(state, State::Failed { reason });
+    assert!(d.store.fulfilled().is_empty() && d.store.notices().is_empty());
+}
+
+#[test]
 fn a_start_is_never_resent_once_its_outcome_is_unknown() {
     let mut d = deps(isrc_match());
     d.settings.max_attempts = 1;

@@ -337,6 +337,10 @@ pub async fn billing_schedule(
 ) {
     #[cfg(feature = "encrypted-upload-caller")]
     if event.cron() == request_fulfilment::runtime::CRON {
+        // Before the tick, which then starts any follow-up the check queued.
+        if request_fulfilment::ready_check::on_the_hour(event.schedule()) {
+            request_fulfilment::ready_check::run(&env).await;
+        }
         if let Err(code) = request_fulfilment::runtime::run(&env).await {
             worker::console_error!("request fulfilment cron: {}", code);
         }

@@ -50,6 +50,8 @@ mod pull_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod ready_check;
 mod regrant;
 mod review;
 #[cfg(test)]
@@ -342,7 +344,8 @@ pub struct FulfilmentJob {
     pub last_error: Option<String>,
 }
 
-/// Who asked for a job. Auto-popular jobs have no `track_requests` row.
+/// Who asked for a job. Auto-popular jobs, and [`follow_up`]s, which share the
+/// origin, have no `track_requests` row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Origin {
@@ -380,6 +383,37 @@ pub fn auto_popular_request_id(target: &Target) -> String {
         TargetKind::Release => "release",
     };
     format!("auto-popular.{kind}.{}", target.mbid.to_ascii_lowercase())
+}
+
+const FOLLOW_UP: &str = "follow-up.";
+
+/// The job that fetches one recording a ready request is still missing. It
+/// has the auto origin (no `track_requests` row, so no charge) and priority.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+fn follow_up(recording_mbid: &str, now: i64) -> FulfilmentJob {
+    let mbid = recording_mbid.to_ascii_lowercase();
+    FulfilmentJob {
+        request_id: format!("{FOLLOW_UP}recording.{mbid}"),
+        target: Target {
+            kind: TargetKind::Recording,
+            mbid,
+        },
+        origin: Origin::AutoPopular,
+        priority: Origin::AutoPopular.priority(),
+        state: State::Queued,
+        attempts: 0,
+        due_at: now,
+        created_at: now,
+        updated_at: now,
+        version: 0,
+        last_error: None,
+    }
+}
+
+/// A member who asks for the recording joins the job and makes it theirs, so it
+/// stops being a follow-up.
+fn is_follow_up(job: &FulfilmentJob) -> bool {
+    job.origin == Origin::AutoPopular && job.request_id.starts_with(FOLLOW_UP)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,6 +463,8 @@ pub trait FulfilmentStore {
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
     /// Jobs whose finished source files are still being pulled.
     async fn jobs_pulling(&self) -> Result<u32, StoreError>;
+    /// Jobs above `priority` that the tick runs and that still need a source slot.
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError>;
     async fn find_by_source_job(
         &self,
         source_job_id: &str,

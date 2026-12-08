@@ -3,7 +3,9 @@
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
-use super::{FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, LIVE_PRIORITY};
+use super::{
+    FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, FOLLOW_UP, LIVE_PRIORITY,
+};
 use crate::popular_feed_run::RunLock;
 use crate::postgres::{PgConnect, PgQuery};
 
@@ -73,6 +75,15 @@ const OWNER_REQUEST: &str = "fulfilment_jobs.origin = 'human' AND EXISTS ( \
       AND r.target_mbid = lower(fulfilment_jobs.target_mbid) \
       AND NOT EXISTS (SELECT FROM track_request_supporters other \
                      WHERE other.request_id = r.id AND other.user_id <> $2))";
+
+/// What a store scoped to owner `$2` runs. Live jobs and ready-request
+/// follow-ups run for anyone.
+fn in_scope() -> String {
+    format!(
+        "($2::text IS NULL OR priority >= {LIVE_PRIORITY} OR request_id LIKE '{FOLLOW_UP}%' \
+          OR ({OWNER_REQUEST}))"
+    )
+}
 
 pub(crate) type OwnerProgress = std::collections::HashMap<String, serde_json::Value>;
 
@@ -303,9 +314,10 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND state NOT IN ('needs_review', 'playable', 'failed') \
-                   AND ($2::text IS NULL OR priority >= {LIVE_PRIORITY} OR ({OWNER_REQUEST})) \
+                   AND {} \
                    ORDER BY (holds_slot OR state IN ('pulling', 'ingesting')) DESC, priority DESC, due_at, \
-                     created_at, request_id LIMIT $3"
+                     created_at, request_id LIMIT $3",
+            in_scope()
         );
         let limit = db(i64::try_from(limit))?;
         let client = self.client.lock().await;
@@ -344,11 +356,23 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         self.count(sql, &[]).await
     }
 
+    async fn jobs_waiting_above(&self, priority: i16) -> Result<u32, StoreError> {
+        let sql = format!(
+            "SELECT count(*) FROM fulfilment_jobs WHERE priority > $1 \
+             AND (state IN ('queued', 'matching') OR (state = 'fetching' AND NOT holds_slot)) \
+             AND {}",
+            in_scope()
+        );
+        self.count(&sql, &[(&priority, Type::INT2), (&self.owner, Type::TEXT)])
+            .await
+    }
+
     async fn find_by_source_job(&self, id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         if let Some(owner) = &self.owner {
             let sql = format!(
                 "SELECT job::text FROM fulfilment_jobs WHERE source_job_id = $1 \
-                 AND (priority >= {LIVE_PRIORITY} OR {OWNER_REQUEST}) ORDER BY request_id LIMIT 1"
+                 AND {} ORDER BY request_id LIMIT 1",
+                in_scope()
             );
             let client = self.client.lock().await;
             return Ok(jobs(

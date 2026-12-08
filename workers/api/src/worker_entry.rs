@@ -11051,6 +11051,28 @@ pub(crate) async fn connect_fulfilment_app(env: &Env) -> Result<PgClient, StoreE
     fulfilment_store(env)?.connect_owned().await
 }
 
+/// What the album page marks playable for the owner, who is always in the
+/// listening cohort, so it is what any member in it can play.
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn owner_playable(
+    env: &Env,
+    db: &impl crate::postgres::PgQuery,
+    recordings: &[&str],
+) -> Result<crate::catalogue::Playable, StoreError> {
+    let cohort = env_string_raw(env, "PRIVATE_LISTENING_COHORT").ok_or(StoreError)?;
+    let policy = crate::private_listening::PrivateListening::parse(&cohort).ok_or(StoreError)?;
+    let settings = private_browser_worker::Settings::load(env).ok_or(StoreError)?;
+    let found = crate::private_catalogue_playable::playable_tracks(
+        db,
+        &policy.owner_user_id,
+        &policy,
+        settings.scope(),
+        recordings,
+    )
+    .await?;
+    Ok(found.into_iter().map(|(m, id)| (m, Some(id))).collect())
+}
+
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient), StoreError> {
     let store = fulfilment_store(env)?;
