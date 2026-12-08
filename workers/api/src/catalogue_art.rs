@@ -138,6 +138,16 @@ fn image_response(body: ResponseBody, mime: &str, cache: &str) -> WorkerResult<R
     Ok(response)
 }
 
+const FILL_RETRIES: usize = 2;
+
+/// Neither an image nor a confirmed "no cover": throttled, timed out or failed.
+fn retryable(upstream: &WorkerResult<Response>) -> bool {
+    match upstream {
+        Ok(reply) => image_type(reply).is_none() && reply.status_code() != 404,
+        Err(_) => true,
+    }
+}
+
 fn placeholder(cache: &str) -> WorkerResult<Response> {
     image_response(
         ResponseBody::Body(PLACEHOLDER_IMAGE.to_vec()),
@@ -196,7 +206,17 @@ async fn fill(
     size: &str,
     origin: &str,
 ) -> WorkerResult<(Response, bool)> {
-    let upstream = fetch(env, target, size, "").await;
+    let mut upstream = fetch(env, target, size, "").await;
+    // A burst of cold covers queues at the Cover Art Archive pacing, and the
+    // MusicBrainz Worker answers 429 after its wait. Ask again rather than
+    // leave a placeholder that the page keeps for a cover that exists.
+    for _ in 0..FILL_RETRIES {
+        if !retryable(&upstream) {
+            break;
+        }
+        worker::Delay::from(std::time::Duration::from_millis(1_500)).await;
+        upstream = fetch(env, target, size, "").await;
+    }
     if let Some(mime) = upstream.as_ref().ok().and_then(image_type) {
         let mut image = upstream?;
         let bytes = image.bytes().await?;
