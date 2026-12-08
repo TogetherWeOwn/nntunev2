@@ -9,10 +9,10 @@
 	import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
-
-	const appearanceControl = getShellAppearance()?.();
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
+
+	const appearanceControl = getShellAppearance()?.();
 
 	// Attribution rendering is a pure function of the shipped inventory:
 	// no fetch, loading skeleton or router state. The only failure mode is a
