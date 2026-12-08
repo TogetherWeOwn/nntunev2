@@ -2,12 +2,15 @@
 """Production probe of the music bot's live-play API path.
 
 `start` issues a temporary key on the bot's service account, then for each
-query takes the first catalogue recording the account can't play yet and
-times the bot's calls: POST /v1/live-requests, POST /v1/plays, then the first
-4 MiB range read the player decodes from. `verify` checks that the same
-recordings now play from the library. The key is revoked on every exit.
-Nothing secret or member-identifying is printed: recording MBIDs, titles and
-timings only.
+query takes the first catalogue recordings the account can't play yet and
+times the bot's NNTune calls: POST /v1/live-requests, POST /v1/plays, then
+the player's first 4 MiB range read, accepted only on the bot's own rules
+(206, exact range, full body, retries within 15 s). `verify` checks that the
+same recordings now play from the library. The key is revoked on every exit;
+a failed revoke fails the run. The timings cover the API path only (no
+search, gateway, decode or voice), so they are named `api_*` and are not the
+bot's own play_to_audio_ms. Nothing secret or member-identifying is printed:
+recording MBIDs, titles, request states and timings only.
 """
 import json
 import os
@@ -22,45 +25,46 @@ import urllib.request
 
 ORIGIN = os.environ.get("NNTUNE_ORIGIN", "https://nntune.com")
 RANGE = 4 * 1024 * 1024
+RANGE_BUDGET_SECS = 15  # the bot's per-range retry budget
 AGENT = "nntune-live-play-probe"
 MAX_ITEMS = 8
 BUDGET_SECS = 600  # stop starting work well inside the job's 15-minute limit
 MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-class Empty:
-    def read(self, *_):
-        return b""
+class Reply:
+    def __init__(self, status, headers=None, body=b"", first_byte_at=None):
+        self.status, self.headers, self.body, self.first_byte_at = status, headers or {}, body, first_byte_at
 
-
-class Http:
-    def __init__(self, bearer):
-        self.bearer = bearer
-
-    def call(self, method, url, body=None, headers=None):
-        data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(url if url.startswith("https://") else ORIGIN + url, data=data, method=method)
-        req.add_header("user-agent", AGENT)
-        req.add_header("authorization", f"Bearer {self.bearer}")
-        if data is not None:
-            req.add_header("content-type", "application/json")
-        for name, value in (headers or {}).items():
-            req.add_header(name, value)
+    def json(self):
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return resp.status, dict(resp.headers), resp
-        except urllib.error.HTTPError as err:
-            return err.code, dict(err.headers), err
-        except (urllib.error.URLError, TimeoutError, OSError):
-            return 0, {}, Empty()
-
-    def json(self, method, path, body=None):
-        status, _, resp = self.call(method, path, body)
-        raw = resp.read()
-        try:
-            return status, json.loads(raw) if raw else None
+            return json.loads(self.body) if self.body else None
         except ValueError:
-            return status, None
+            return None
+
+    def header(self, name):
+        return next((v for k, v in self.headers.items() if k.lower() == name), None)
+
+
+def call(bearer, method, url, body=None, headers=None):
+    """One request, fully read inside the connection. Network errors are status 0."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url if url.startswith("https://") else ORIGIN + url, data=data, method=method)
+    req.add_header("user-agent", AGENT)
+    req.add_header("authorization", f"Bearer {bearer}")
+    if data is not None:
+        req.add_header("content-type", "application/json")
+    for name, value in (headers or {}).items():
+        req.add_header(name, value)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            first = resp.read(1)
+            at = time.monotonic()
+            return Reply(resp.status, dict(resp.headers), first + resp.read(), at)
+    except urllib.error.HTTPError as err:
+        return Reply(err.code, dict(err.headers), err.read())
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return Reply(0)
 
 
 def mask(value):
@@ -68,34 +72,35 @@ def mask(value):
 
 
 def issue_key(seed, label):
-    admin = Http(seed)
-    status, listed = admin.json("GET", "/v1/internal/service-credentials")
-    if status != 200 or not listed or len(listed.get("accounts", [])) != 1:
-        sys.exit(f"expected exactly one service account, got status {status}")
-    user_id = listed["accounts"][0]["user_id"]
+    listed = call(seed, "GET", "/v1/internal/service-credentials")
+    accounts = (listed.json() or {}).get("accounts", [])
+    if listed.status != 200 or len(accounts) != 1:
+        sys.exit(f"expected exactly one service account, got HTTP {listed.status} with {len(accounts)}")
+    user_id = accounts[0]["user_id"]
     mask(user_id)
-    status, issued = admin.json("POST", "/v1/internal/service-credentials", {"user_id": user_id, "label": label})
-    if status != 201 or not issued:
-        revoke_labelled(admin, user_id, label)
-        sys.exit(f"key issue refused: {status}")
-    mask(issued["secret"])
-    return admin, user_id, issued["id"], issued["secret"]
+    issued = call(seed, "POST", "/v1/internal/service-credentials", {"user_id": user_id, "label": label})
+    key = issued.json() or {}
+    if issued.status != 201 or "secret" not in key or "id" not in key:
+        revoke_labelled(seed, user_id, label)
+        sys.exit(f"key issue refused: HTTP {issued.status}")
+    mask(key["secret"])
+    return user_id, key["id"], key["secret"]
 
 
-def revoke_key(admin, user_id, key_id):
-    status, _ = admin.json("POST", "/v1/internal/service-credentials/revoke", {"user_id": user_id, "id": key_id})
-    if status not in (200, 204):
-        sys.exit(f"probe key NOT revoked: HTTP {status}; revoke it by its label")
+def revoke_key(seed, user_id, key_id):
+    reply = call(seed, "POST", "/v1/internal/service-credentials/revoke", {"user_id": user_id, "id": key_id})
+    if reply.status not in (200, 204):
+        sys.exit(f"probe key NOT revoked (HTTP {reply.status}); revoke it by its label")
     print("probe key revoked")
 
 
-def revoke_labelled(admin, user_id, label):
+def revoke_labelled(seed, user_id, label):
     """A timed-out issue may still have stored a key; find it by its unique label."""
-    _, listed = admin.json("GET", "/v1/internal/service-credentials")
-    for account in (listed or {}).get("accounts", []):
+    listed = call(seed, "GET", "/v1/internal/service-credentials").json() or {}
+    for account in listed.get("accounts", []):
         for cred in account.get("credentials", []):
             if cred.get("label") == label and not cred.get("revoked_at"):
-                revoke_key(admin, user_id, cred["id"])
+                revoke_key(seed, user_id, cred["id"])
 
 
 def flac_info(head):
@@ -108,95 +113,126 @@ def flac_info(head):
     return f"{rate} Hz/{bits}-bit/{channels}ch"
 
 
+def first_range(grant, url):
+    """The player's first read: retried like the bot, accepted only on its rules."""
+    deadline, attempts = time.monotonic() + RANGE_BUDGET_SECS, 0
+    while True:
+        attempts += 1
+        reply = call(grant, "GET", url, headers={"range": f"bytes=0-{RANGE - 1}"})
+        if reply.status in (0, 408, 429) or reply.status >= 500:
+            try:
+                wait = float(reply.header("retry-after") or 0.1 * attempts)
+            except ValueError:
+                wait = 0.1 * attempts
+            if time.monotonic() + wait < deadline:
+                time.sleep(wait)
+                continue
+            return reply, attempts, f"gave up after HTTP {reply.status}"
+        match = re.fullmatch(r"bytes 0-(\d+)/(\d+)", reply.header("content-range") or "")
+        if reply.status != 206 or not match:
+            return reply, attempts, f"HTTP {reply.status} without a 0- range"
+        end, total = int(match[1]), int(match[2])
+        if end != min(RANGE, total) - 1 or len(reply.body) != end + 1:
+            return reply, attempts, "short or wrong range"
+        return reply, attempts, None
+
+
 def play(bot, mbid, session):
-    """One player start: grant, first range, end. Returns (row fields, grant kind)."""
+    """One player start; returns fields plus the time the first range was usable."""
+    started = time.monotonic()
+    issued = call(bot, "POST", "/v1/plays", {"track_id": mbid, "session_id": session})
+    grant = issued.json() or {}
+    if issued.status != 200 or not {"grant", "stream_url", "play_id", "lease_epoch"} <= grant.keys():
+        return {"plays_status": issued.status}, None
+    mask(grant["grant"])
+    plays_ms = round((time.monotonic() - started) * 1000)
     t = time.monotonic()
-    status, issued = bot.json("POST", "/v1/plays", {"track_id": mbid, "session_id": session})
-    if status != 200 or not issued:
-        return {"plays_status": status}, None
-    mask(issued["grant"])
-    plays_ms = round((time.monotonic() - t) * 1000)
-    t = time.monotonic()
-    status, headers, resp = Http(issued["grant"]).call("GET", issued["stream_url"], headers={"range": f"bytes=0-{RANGE - 1}"})
-    first = resp.read(1)
-    ttfb_ms = round((time.monotonic() - t) * 1000)
-    body = first + resp.read()
+    reply, attempts, refused = first_range(grant["grant"], grant["stream_url"])
     done = time.monotonic()
-    range_ms = round((done - t) * 1000)
-    total = (headers.get("Content-Range") or headers.get("content-range") or "").rpartition("/")[2]
-    bot.json("POST", f"/v1/plays/{issued['play_id']}/end",
-             {"session_id": session, "lease_epoch": issued["lease_epoch"]})
-    row = {"plays_ms": plays_ms, "range_status": status, "ttfb_ms": ttfb_ms, "first_range_ms": range_ms,
-           "bytes": len(body), "total": total, "flac": flac_info(body), "done": done}
-    return row, issued["grant"].split(".", 1)[0]
+    row = {"plays_ms": plays_ms, "grant": grant["grant"].split(".", 1)[0], "range_status": reply.status,
+           "range_attempts": attempts, "range_ms": round((done - t) * 1000),
+           "total": (reply.header("content-range") or "").rpartition("/")[2], "flac": flac_info(reply.body)}
+    if reply.first_byte_at:
+        row["ttfb_ms"] = round((reply.first_byte_at - t) * 1000)
+    if refused:
+        row["refused"] = refused
+    call(bot, "POST", f"/v1/plays/{grant['play_id']}/end", {"session_id": session, "lease_epoch": grant["lease_epoch"]})
+    return row, done if not refused and row["flac"] else None
 
 
-def start(bot, queries, session):
-    rows, deadline = [], time.monotonic() + BUDGET_SECS
+def start(bot, queries, session, rows):
+    deadline = time.monotonic() + BUDGET_SECS
     for query in queries:
         if time.monotonic() > deadline:
             rows.append({"query": query, "skipped": "time budget"})
             continue
-        status, found = bot.json("GET", "/v1/search?" + urllib.parse.urlencode({"q": query, "type": "track", "limit": "10"}))
-        candidates = [t for t in (found or {}).get("tracks", []) if t.get("available") is False][:3]
-        row = {"query": query, "search_status": status}
-        for track in candidates:
-            mbid = track["mbid"].lower()
-            t0 = time.monotonic()
-            status, live = bot.json("POST", "/v1/live-requests", {"mbid": mbid})
-            live_ms = round((time.monotonic() - t0) * 1000)
-            row.update({"mbid": mbid, "title": track.get("title"), "artist": track.get("artist"),
-                        "live_status": status, "live": (live or {}).get("status"), "live_ms": live_ms})
-            if row["live"] == "live":
-                played, kind = play(bot, mbid, session)
-                done = played.pop("done", None)
-                row.update(played, grant=kind)
-                if done is not None and played.get("flac"):
-                    row["play_to_audio_ms"] = round((done - t0) * 1000)
-                break
+        found = call(bot, "GET", "/v1/search?" + urllib.parse.urlencode({"q": query, "type": "track", "limit": "10"}))
+        candidates = [t for t in (found.json() or {}).get("tracks", []) if t.get("available") is False][:3]
+        row = {"query": query, "search_status": found.status, "candidates": len(candidates)}
         rows.append(row)
-    return rows
+        for track in candidates:
+            mbid = str(track.get("mbid", "")).lower()
+            if not MBID.fullmatch(mbid):
+                continue
+            t0 = time.monotonic()
+            live = call(bot, "POST", "/v1/live-requests", {"mbid": mbid})
+            row.update({"mbid": mbid, "title": track.get("title"), "artist": track.get("artist"),
+                        "live_status": live.status, "live": (live.json() or {}).get("status"),
+                        "live_ms": round((time.monotonic() - t0) * 1000)})
+            if row["live"] == "live":
+                played, usable_at = play(bot, mbid, session)
+                row.update(played)
+                if usable_at:
+                    row["api_live_to_first_range_ms"] = round((usable_at - t0) * 1000)
+                break
 
 
-def verify(bot, mbids, session):
-    rows = []
+def verify(bot, mbids, session, rows):
     for mbid in mbids:
-        status, track = bot.json("GET", f"/v1/tracks/{mbid}")
-        played, kind = play(bot, mbid, session)
-        played.pop("done", None)
-        rows.append({"mbid": mbid, "track_status": status, "title": (track or {}).get("title"), **played, "grant": kind})
-    status, requests = bot.json("GET", "/v1/me/track-requests")
-    asked = {r.get("target_mbid") or r.get("mbid"): r for r in (requests or {}).get("requests", [])}
+        track = call(bot, "GET", f"/v1/tracks/{mbid}")
+        played, usable_at = play(bot, mbid, session)
+        rows.append({"mbid": mbid, "track_status": track.status, "title": (track.json() or {}).get("title"),
+                     "playable": usable_at is not None, **played})
+    mine = call(bot, "GET", "/v1/me/track-requests")
+    body = mine.json() or {}
+    asked = {r.get("mbid"): r for r in body.get("requests", [])}
     for row in rows:
         req = asked.get(row["mbid"]) or {}
-        row["request"] = {k: req.get(k) for k in ("status", "progress", "charged", "created_at") if k in req}
-    return rows, {"requests_status": status, "quota": {k: v for k, v in (requests or {}).items() if k != "requests"}}
+        row["request"] = {k: req.get(k) for k in ("status", "progress", "fulfilment", "created_at", "resolved_at")
+                          if k in req}
+    return {"requests_status": mine.status, "quota": body.get("quota")}
 
 
 def main():
-    mode = sys.argv[1]
+    mode, out = sys.argv[1], sys.argv[2]
     seed = os.environ["REQUEST_SEED_KEY"]
-    admin, user_id, key_id, key = issue_key(seed, f"live-play-probe-{int(time.time())}")
-    session = secrets.token_hex(32)
+    if mode == "start":
+        items = [q.strip() for q in os.environ.get("PROBE_QUERIES", "").split(";") if q.strip()][:MAX_ITEMS]
+    else:
+        items = [m.strip().lower() for m in os.environ.get("PROBE_MBIDS", "").split(",") if m.strip()][:MAX_ITEMS]
+        if not all(MBID.fullmatch(m) for m in items):
+            sys.exit("mbids must be recording MBIDs")
+    if not items:
+        sys.exit("nothing to probe")
+    user_id, key_id, key = issue_key(seed, f"live-play-probe-{int(time.time())}")
+    session, rows, report = secrets.token_hex(32), [], {"mode": mode}
     try:
-        bot = Http(key)
         if mode == "start":
-            queries = [q.strip() for q in os.environ["PROBE_QUERIES"].split(";") if q.strip()][:MAX_ITEMS]
-            rows = start(bot, queries, session)
-            audio = [r["play_to_audio_ms"] for r in rows if "play_to_audio_ms" in r]
-            summary = {"n": len(audio), "p50_ms": statistics.median(audio) if audio else None,
-                       "max_ms": max(audio) if audio else None}
-            report = {"mode": mode, "summary": summary, "rows": rows}
+            start(key, items, session, rows)
         else:
-            mbids = [m.strip().lower() for m in os.environ["PROBE_MBIDS"].split(",") if m.strip()][:MAX_ITEMS]
-            if not all(MBID.fullmatch(m) for m in mbids):
-                sys.exit("mbids must be recording MBIDs")
-            rows, extra = verify(bot, mbids, session)
-            report = {"mode": mode, "rows": rows, **extra}
+            report.update(verify(key, items, session, rows))
+    except Exception as err:  # the type only: exception text could carry a URL or header
+        report["error"] = type(err).__name__
     finally:
-        revoke_key(admin, user_id, key_id)
-    with open(sys.argv[2], "w") as out:
-        json.dump(report, out, indent=2)
+        timed = [r["api_live_to_first_range_ms"] for r in rows if "api_live_to_first_range_ms" in r]
+        if mode == "start":
+            report.update({"attempted": len(rows), "played": len(timed),
+                           "api_live_to_first_range_p50_ms": statistics.median(timed) if timed else None,
+                           "api_live_to_first_range_max_ms": max(timed) if timed else None})
+        report["rows"] = rows
+        with open(out, "w") as fh:
+            json.dump(report, fh, indent=2)
+        revoke_key(seed, user_id, key_id)
 
 
 if __name__ == "__main__":
