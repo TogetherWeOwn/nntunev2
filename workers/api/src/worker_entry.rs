@@ -3165,6 +3165,8 @@ fn catalogue_library_track_from_row(
         recording_mbid: row.try_get("recording_mbid").map_err(|_| StoreError)?,
         medium_no: row.try_get("medium_no").map_err(|_| StoreError)?,
         track_no: row.try_get("track_no").map_err(|_| StoreError)?,
+        artist_mbid: row.try_get("artist_mbid").map_err(|_| StoreError)?,
+        artist_name: row.try_get("artist_name").map_err(|_| StoreError)?,
     })
 }
 
