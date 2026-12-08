@@ -14,8 +14,11 @@ export const test = base.extend<{ journey: Journey }>({
   journey: async ({ page }, use, testInfo) => {
     const calls: Call[] = [];
     const timings: { step: string; ms: number; calls: Call[] }[] = [];
+    const brokenImages: { path: string; status: number | 'failed' }[] = [];
+    page.on('requestfailed', (request) => { if (request.resourceType() === 'image') brokenImages.push({ path: new URL(request.url()).pathname, status: 'failed' }); });
     page.on('response', (response) => {
       const { pathname } = new URL(response.url());
+      if (response.request().resourceType() === 'image' && response.status() >= 400) brokenImages.push({ path: pathname, status: response.status() });
       if (!pathname.startsWith('/v1/') || response.request().resourceType() !== 'fetch') return;
       const headers = response.headers();
       calls.push({ path: pathname, status: response.status(), requestId: headers['x-request-id'] ?? null, traceId: headers['x-trace-id'] ?? null });
@@ -34,6 +37,7 @@ export const test = base.extend<{ journey: Journey }>({
       })
     });
     await attach('timings', timings);
+    if (brokenImages.length) await attach('broken-image-requests', brokenImages);
   }
 });
 
@@ -66,11 +70,17 @@ export async function playLover(page: Page): Promise<string> {
   return label.replace(/^\d+\. Play /, '');
 }
 
-/** Every image is a real cover (decoded, not the placeholder fallback). */
-export async function expectCovers(images: Locator) {
+/** Every image is a real cover (decoded, not the placeholder fallback); failing images are attached by URL path. */
+export async function expectCovers(journey: Journey, name: string, images: Locator) {
+  const failing = () => images.evaluateAll((all) => all.filter((img) => !((img as HTMLImageElement).naturalWidth > 0 && img.getAttribute('data-fallback') !== 'true'))
+    .map((img) => ({ src: new URL((img as HTMLImageElement).currentSrc || (img as HTMLImageElement).src, location.href).pathname.slice(0, 200), alt: img.getAttribute('alt'), fallback: img.getAttribute('data-fallback'), naturalWidth: (img as HTMLImageElement).naturalWidth })));
   await expect.poll(() => images.count()).toBeGreaterThan(0);
-  await expect.poll(() => images.evaluateAll((all) =>
-    all.filter((img) => !((img as HTMLImageElement).naturalWidth > 0 && img.getAttribute('data-fallback') !== 'true')).length)).toBe(0);
+  try {
+    await expect.poll(async () => (await failing()).length).toBe(0);
+  } catch (error) {
+    await journey.attach(`failing-covers-${name}`, await failing());
+    throw error;
+  }
 }
 
 export const fulfilledAlbums = (): string[] => {

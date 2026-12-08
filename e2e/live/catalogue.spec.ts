@@ -25,12 +25,15 @@ liveSuite('live catalogue', () => {
   });
 
   test('autocomplete: suggestions within 300 ms of the last keystroke', async ({ page, journey }) => {
-    await page.goto('/search');
-    await journey.step('type "tayl"', async () => {
-      await page.locator('input[name="q"]').click();
-      await page.locator('input[name="q"]').pressSequentially('tayl');
+    await page.goto('/home');
+    await journey.step('type "tayl" in the top bar', async () => {
+      const box = page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search' });
+      await box.click();
+      await box.pressSequentially('tayl');
       const typed = Date.now();
-      const options = page.locator('[role="listbox"] [role="option"]');
+      const controls = await box.getAttribute('aria-controls');
+      const listbox = controls ? page.locator(`[id="${controls}"]`) : page.getByRole('listbox');
+      const options = listbox.getByRole('option');
       await expect(options.first()).toBeVisible({ timeout: 300 });
       await journey.attach('autocomplete-ms', { afterLastKeystroke: Date.now() - typed });
       await expect(options.first()).toContainText('Taylor Swift');
@@ -61,11 +64,11 @@ liveSuite('live catalogue', () => {
   test('covers: album hero and search tiles load real images', async ({ page, journey }) => {
     await journey.step('album hero', async () => {
       await page.goto(LOVER);
-      await expectCovers(page.locator('main img[alt="Lover cover"]'));
+      await expectCovers(journey, 'album-hero', page.locator('main img[alt="Lover cover"]'));
     });
     await journey.step('search tiles', async () => {
       await page.goto(results('taylor', 'albums'));
-      await expectCovers(page.locator('main article img[data-testid="track-artwork"]'));
+      await expectCovers(journey, 'search-tiles', page.locator('main article img[data-testid="track-artwork"]'));
     });
   });
 

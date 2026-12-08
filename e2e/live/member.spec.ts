@@ -46,9 +46,14 @@ liveSuite('live member', () => {
         await save.click();
         await expect(save).toHaveAttribute('aria-pressed', 'true');
       });
-      await journey.step('in /library', async () => {
-        await page.goto('/library');
-        await expect(page.locator('main article a.title[href="/album/30e9785b-7b50-4d29-b3d1-96fb55e3397f"]')).toBeVisible();
+      const card = page.locator('main article a.title[href="/album/30e9785b-7b50-4d29-b3d1-96fb55e3397f"]');
+      await journey.step('in /library (in-app navigation)', async () => {
+        await navigate(page, '/library');
+        await expect(card).toBeVisible();
+      });
+      await journey.step('in /library after a full reload', async () => {
+        await page.reload();
+        await expect(card).toBeVisible();
       });
     } finally {
       if (!wasSaved) {
@@ -76,14 +81,25 @@ liveSuite('live member', () => {
         await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
         id = page.url().split('/').pop() ?? '';
       });
+      await journey.step('listed in /library (in-app navigation)', async () => {
+        await navigate(page, '/library');
+        await expect(page.locator(`main a[href="/playlist/${id}"]`).first()).toBeVisible();
+        await navigate(page, `/playlist/${id}`);
+        await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+      });
+      await journey.step('still there after a full reload', async () => {
+        await page.reload();
+        await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+      });
       // No add-to-playlist control ships yet (the track menu entry is disabled), so only record whether one exists.
       await journey.step('add a Lover track', async () => {
-        await page.goto(LOVER);
+        await navigate(page, LOVER);
+        await expect(page.getByRole('button', { name: 'Save to library' })).toBeVisible();
         const add = page.getByRole('button', { name: /add to playlist/i }).or(page.getByRole('menuitem', { name: /add to playlist/i }));
         test.info().annotations.push({ type: 'add-to-playlist', description: (await add.count()) ? 'control present, not driven' : 'no control in the UI yet' });
       });
       await journey.step('delete', async () => {
-        await page.goto(`/playlist/${id}`);
+        await navigate(page, `/playlist/${id}`);
         await remove();
         await expect(page.getByRole('heading', { name: 'We couldn’t find that playlist' })).toBeVisible();
       });

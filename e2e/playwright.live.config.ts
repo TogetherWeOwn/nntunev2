@@ -10,7 +10,7 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
-  reporter: [['list'], ['json', { outputFile: process.env.NNTUNE_LIVE_REPORT ?? 'live-report.json' }]],
+  reporter: [['line'], ['json', { outputFile: process.env.NNTUNE_LIVE_REPORT ?? 'live-report.json' }]],
   use: {
     baseURL: process.env.NNTUNE_LIVE_BASE ?? 'https://nntune.com',
     storageState: process.env.NNTUNE_LIVE_STATE,
