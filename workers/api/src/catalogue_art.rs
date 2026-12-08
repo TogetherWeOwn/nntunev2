@@ -81,44 +81,17 @@ fn selection(url: &url::Url, target: Target<'_>) -> Option<(&'static str, bool)>
     Some((size.unwrap_or("500"), credit))
 }
 
-pub(super) async fn member_releases(
-    store: &PgStore,
-    user: &str,
-    policy: Option<&crate::private_listening::PrivateListening>,
-    private_only: bool,
-) -> Result<Vec<String>, StoreError> {
-    let db = store.connect().await?;
-    let mut releases = if let Some(policy) = policy {
-        crate::private_library::art_releases(&db, user, policy).await?
-    } else {
-        Vec::new()
-    };
-    if !private_only {
-        let rows = db
-            .query_typed(
-                crate::catalogue::catalogue_member_releases_statement(),
-                &[(&user, Type::TEXT)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-        for row in rows {
-            let raw: String = row.try_get(0).map_err(|_| StoreError)?;
-            releases.extend(crate::catalogue::enrichment_key(&raw));
-        }
-    }
-    Ok(releases)
-}
-
+/// Subsonic cover art is limited to the private library the key can play.
 async fn authorized_target(
     store: &PgStore,
     user: &str,
-    policy: Option<&crate::private_listening::PrivateListening>,
+    policy: &crate::private_listening::PrivateListening,
     target: Target<'_>,
-    private_only: bool,
 ) -> Result<bool, StoreError> {
     let id = target.mbid.to_ascii_lowercase();
     PgStore::bounded(async {
-        let releases = member_releases(store, user, policy, private_only).await?;
+        let db = store.connect().await?;
+        let releases = crate::private_library::art_releases(&db, user, policy).await?;
         if releases.is_empty() || (target.kind == Kind::Release && !releases.contains(&id)) {
             return Ok(false);
         }
@@ -238,19 +211,12 @@ where
     let Some((size, credit)) = selection(&worker_req.url()?, target) else {
         return refuse(handlers::invalid_request());
     };
-    let user = match handlers::catalogue_art_caller(ctx, req).await {
-        Ok(user) => user,
-        Err(error) => return refuse(error),
-    };
-    let policy = ctx.cfg.private_listening.as_ref();
-    // Album pages cover the whole catalogue, so group art is not member-scoped.
-    if target.kind != Kind::Group {
-        match authorized_target(ctx.store, &user, policy, target, false).await {
-            Ok(true) => {}
-            Ok(false) => return refuse(handlers::not_found()),
-            Err(_) => return refuse(handlers::unavailable()),
-        }
+    if let Err(error) = handlers::catalogue_art_caller(ctx, req).await {
+        return refuse(error);
     }
+    // Members browse the whole catalogue, so every artwork route serves any
+    // valid MBID. Images are public CAA and Commons files, and the caller is
+    // already authenticated.
     let mode = if credit { "&credit=1" } else { "" };
     let upstream = fetch(env, target, size, mode).await;
     let mut response = if credit {
@@ -260,6 +226,9 @@ where
             _ => return refuse(handlers::unavailable()),
         }
     } else {
+        // Only a clean "no image" is worth a minute of cache. A throttled or
+        // failed lookup must not leave a placeholder behind for the browser.
+        let missing = matches!(&upstream, Ok(reply) if reply.status_code() == 404);
         let (mut image, location) = match upstream.ok().filter(|image| image_type(image).is_some())
         {
             Some(image) => (
@@ -267,7 +236,11 @@ where
                 public_art_url(&origin, target.service_path(), target.mbid, size),
             ),
             None => (
-                placeholder("private, max-age=60")?,
+                placeholder(if missing {
+                    "private, max-age=60"
+                } else {
+                    "private, no-store"
+                })?,
                 format!("{origin}{ART_PLACEHOLDER}"),
             ),
         };
@@ -313,7 +286,7 @@ pub(super) async fn subsonic(
         _ => return refuse(code::GENERIC, "Invalid cover art size."),
     };
     let target = Target { kind, mbid };
-    match authorized_target(store, user, Some(policy), target, true).await {
+    match authorized_target(store, user, policy, target).await {
         Ok(true) => {}
         Ok(false) => return refuse(code::NOT_FOUND, "Cover art not found."),
         Err(_) => return refuse(code::GENERIC, "Cover art unavailable."),

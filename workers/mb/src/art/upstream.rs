@@ -10,7 +10,12 @@ use worker::{
 const USER_AGENT: &str = "nntune/2 ( https://nntune.com )";
 const MAX_IMAGE_BYTES: usize = 2_000_000;
 const MAX_JSON_BYTES: usize = 65_536;
-const MIN_INTERVAL_MS: u64 = 1_250;
+/// Spacing between requests to one origin. Cover Art Archive serves static
+/// files; the Wikimedia APIs ask for a steady, identified, serial client.
+const COVER_INTERVAL_MS: u64 = 150;
+const WIKI_INTERVAL_MS: u64 = 400;
+/// The longest one request waits for its slot before answering 429.
+const MAX_WAIT_MS: u64 = 12_000;
 
 fn unavailable() -> Error {
     Error::RustError("art source unavailable".into())
@@ -20,24 +25,36 @@ fn rate_limited() -> Error {
     Error::RateLimitExceeded("art source cooling down".into())
 }
 
-/// R2 conditional writes limit origin requests across Worker isolates.
-async fn throttle(bucket: &Bucket, origin: &str) -> Result<()> {
+/// Waits for the next free slot of an origin instead of refusing, so a page
+/// of images loads in a few seconds rather than one image per interval. R2
+/// conditional writes keep the spacing across Worker isolates.
+async fn throttle(bucket: &Bucket, origin: &str, interval_ms: u64) -> Result<()> {
     let key = format!("art/v1/rate/{origin}");
-    let now = Date::now().as_millis();
-    let previous = bucket.head(&key).await?;
-    if previous
-        .as_ref()
-        .is_some_and(|object| now.saturating_sub(object.uploaded().as_millis()) < MIN_INTERVAL_MS)
-    {
-        return Err(rate_limited());
+    let started = Date::now().as_millis();
+    loop {
+        let now = Date::now().as_millis();
+        let previous = bucket.head(&key).await?;
+        let free_at = previous
+            .as_ref()
+            .map_or(0, |object| object.uploaded().as_millis() + interval_ms);
+        // Spread the waiters so they do not all wake on the same millisecond.
+        let wait = free_at.saturating_sub(now) + (worker::js_sys::Math::random() * 100.0) as u64;
+        if now.saturating_sub(started) + wait > MAX_WAIT_MS {
+            return Err(rate_limited());
+        }
+        if free_at > now {
+            Delay::from(std::time::Duration::from_millis(wait)).await;
+            continue;
+        }
+        let taken = bucket
+            .put(&key, now.to_string())
+            .only_if(only_replace(previous.as_ref()))
+            .execute()
+            .await?;
+        if taken.is_some() {
+            return Ok(());
+        }
     }
-    bucket
-        .put(key, now.to_string())
-        .only_if(only_replace(previous.as_ref()))
-        .execute()
-        .await?
-        .ok_or_else(rate_limited)?;
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -192,7 +209,7 @@ async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Optio
     url.query_pairs_mut()
         .append_pair("query", &query)
         .append_pair("format", "json");
-    throttle(bucket, "wikidata").await?;
+    throttle(bucket, "wikidata", WIKI_INTERVAL_MS).await?;
     let result = json(url, Source::Wikidata).await?;
     let rows = result["results"]["bindings"]
         .as_array()
@@ -261,7 +278,7 @@ async fn artist(env: &Env, bucket: &Bucket, mbid: &str, size: &str) -> Result<Op
         ("iiextmetadatafilter", "License|LicenseShortName|Artist"),
         ("titles", &format!("File:{filename}")),
     ]);
-    throttle(bucket, "commons").await?;
+    throttle(bucket, "commons", WIKI_INTERVAL_MS).await?;
     let result = json(url, Source::Commons).await?;
     let pages = result["query"]["pages"]
         .as_array()
@@ -305,7 +322,7 @@ pub async fn load(
     let url = Url::parse(&format!(
         "https://coverartarchive.org/{kind}/{mbid}/front{suffix}"
     ))?;
-    throttle(bucket, "cover-art-archive").await?;
+    throttle(bucket, "cover-art-archive", COVER_INTERVAL_MS).await?;
     Ok(download(url, Source::Cover, MAX_IMAGE_BYTES)
         .await?
         .map(|(bytes, location)| Image {
