@@ -1884,10 +1884,51 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
+        let page = crate::private_library::page(db, user_id, policy, max_title_bytes, None).await;
+        self.finish_private_page(page).await
+    }
+
+    async fn query_private_access(
+        &self,
+        db: &PgClient,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<Option<handlers::PrivateAccessSession>, StoreError> {
+        const SQL: &str = concat!(
+            "SELECT id, user_id, created_at, expires_at, rotation_counter, revoked, ",
+            "CASE WHEN user_id = $1 AND NOT revoked THEN (",
+            include_str!("private_listening_access.sql"),
+            ") ELSE false END AS allowed FROM public.sessions WHERE id = $4",
+        );
+        let row = db
+            .query_typed_opt(
+                SQL,
+                &[
+                    (&signed_user_id, Type::TEXT),
+                    (&policy.owner_user_id, Type::TEXT),
+                    (&policy.invite_ids, Type::INT8_ARRAY),
+                    (&id, Type::TEXT),
+                ],
+            )
+            .await
+            .map_err(|_| self.statement_failed("api.db.statement_failed.private_listening"))?;
+        row.as_ref()
+            .map(|row| {
+                Ok(handlers::PrivateAccessSession {
+                    record: session_record_from_row(row)?,
+                    allowed: row.try_get("allowed").map_err(|_| StoreError),
+                })
+            })
+            .transpose()
+    }
+
+    async fn finish_private_page(
+        &self,
+        page: Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError>,
+    ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
         let Some(mut entries) =
-            crate::private_library::page(db, user_id, policy, max_title_bytes, None)
-                .await
-                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+            page.map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
         else {
             return Ok(None);
         };
@@ -3104,6 +3145,17 @@ fn catalogue_library_release_from_row(
         artist_mbid: row.try_get("artist_mbid").map_err(|_| StoreError)?,
         artist_name: row.try_get("artist_name").map_err(|_| StoreError)?,
     })
+}
+
+const SESSION_BY_ID_SQL: &str = "SELECT id, user_id, created_at, expires_at, \
+     rotation_counter, revoked FROM sessions WHERE id = $1";
+
+/// `query_opt`'s rule: more than one row is an error.
+fn one_session(rows: &[tokio_postgres::Row]) -> Result<Option<SessionRecord>, StoreError> {
+    if rows.len() > 1 {
+        return Err(StoreError);
+    }
+    rows.first().map(session_record_from_row).transpose()
 }
 
 fn session_record_from_row(row: &tokio_postgres::Row) -> Result<SessionRecord, StoreError> {
@@ -6631,18 +6683,39 @@ impl Store for PgStore {
                 // request runs this lookup through Hyperdrive, where a
                 // named `sN` statement can fail on a pooled backend.
                 let rows = client
-                    .query_typed(
-                        "SELECT id, user_id, created_at, expires_at, rotation_counter, revoked \
-                 FROM sessions WHERE id = $1",
-                        &[(&id, Type::TEXT)],
-                    )
+                    .query_typed(SESSION_BY_ID_SQL, &[(&id, Type::TEXT)])
                     .await
                     .map_err(|_| StoreError)?;
-                // `query_opt`'s rule: more than one row is an error.
-                if rows.len() > 1 {
-                    return Err(StoreError);
-                }
-                rows.first().map(session_record_from_row).transpose()
+                one_session(&rows)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn session_with_private_library(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<Option<handlers::PrivateLibrarySession>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let (session, page) = futures_util::future::join(
+                    client.query_typed(SESSION_BY_ID_SQL, &[(&id, Type::TEXT)]),
+                    crate::private_library::page(&*client, signed_user_id, policy, None, None),
+                )
+                .await;
+                let Some(record) = one_session(&session.map_err(|_| StoreError)?)? else {
+                    return Ok(None);
+                };
+                let library = if record.revoked || record.user_id != signed_user_id {
+                    Ok(None)
+                } else {
+                    self.finish_private_page(page).await
+                };
+                Ok(Some(handlers::PrivateLibrarySession { record, library }))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -6655,37 +6728,38 @@ impl Store for PgStore {
         signed_user_id: &str,
         policy: &crate::private_listening::PrivateListening,
     ) -> Result<Option<handlers::PrivateAccessSession>, StoreError> {
-        const SQL: &str = concat!(
-            "SELECT id, user_id, created_at, expires_at, rotation_counter, revoked, ",
-            "CASE WHEN user_id = $1 AND NOT revoked THEN (",
-            include_str!("private_listening_access.sql"),
-            ") ELSE false END AS allowed FROM public.sessions WHERE id = $4",
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                self.query_private_access(&client, id, signed_user_id, policy)
+                    .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn session_with_track_membership(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<Option<(handlers::PrivateAccessSession, bool)>, StoreError> {
+        let any_pair = format!(
+            "SELECT EXISTS ({})",
+            crate::catalogue::catalogue_member_track_pairs_statement()
         );
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                let row = client
-                    .query_typed_opt(
-                        SQL,
-                        &[
-                            (&signed_user_id, Type::TEXT),
-                            (&policy.owner_user_id, Type::TEXT),
-                            (&policy.invite_ids, Type::INT8_ARRAY),
-                            (&id, Type::TEXT),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.private_listening")
-                    })?;
-                row.as_ref()
-                    .map(|row| {
-                        Ok(handlers::PrivateAccessSession {
-                            record: session_record_from_row(row)?,
-                            allowed: row.try_get("allowed").map_err(|_| StoreError),
-                        })
-                    })
-                    .transpose()
+                let (access, member) = futures_util::future::join(
+                    self.query_private_access(&client, id, signed_user_id, policy),
+                    client.query_typed_one(&any_pair, &[(&signed_user_id, Type::TEXT)]),
+                )
+                .await;
+                // A failed check reads the list, which reports the failure.
+                let member = member.and_then(|row| row.try_get(0)).unwrap_or(true);
+                Ok(access?.map(|access| (access, member)))
             },
             TOTAL_TIMEOUT_MS,
         )
