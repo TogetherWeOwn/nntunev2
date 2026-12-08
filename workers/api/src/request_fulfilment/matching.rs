@@ -1,5 +1,6 @@
 //! Source search and MusicBrainz confirmation for one queued job.
 
+use futures_util::future::join_all;
 use nntune_music_source::{Isrc, MatchOutcome, MusicSource, ReviewReason, SearchQuery, Upc};
 
 use super::deps::MatchDeps;
@@ -36,22 +37,29 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
-        for track in found {
+        let album_requested = job.target.kind == TargetKind::Release
+            || (settings.fetch_full_album && job.origin == Origin::Human);
+        // Each track's mirror verdict stands alone, so they are asked at once over the one
+        // connection; the walk below still decides in search order.
+        let target = &job.target;
+        let outcomes = join_all(found.iter().map(|track| async move {
+            let album = if album_requested && track.album_source_id.is_some() {
+                d.mirror().album_at(target, track).await?
+            } else {
+                None
+            };
+            match album {
+                Some(outcome) => Ok(outcome),
+                None => d.mirror().match_track(track).await,
+            }
+        }))
+        .await;
+        for (track, outcome) in found.into_iter().zip(outcomes) {
             let candidate = Candidate::from(&track);
             if candidates.contains(&candidate) {
                 continue;
             }
-            let album_requested = job.target.kind == TargetKind::Release
-                || (settings.fetch_full_album && job.origin == Origin::Human);
-            let album = if album_requested && track.album_source_id.is_some() {
-                d.mirror().album_at(&job.target, &track).await?
-            } else {
-                None
-            };
-            let outcome = match album {
-                Some(outcome) => outcome,
-                None => d.mirror().match_track(&track).await?,
-            };
+            let outcome = outcome?;
             let mut chosen = confirmed(&job.target, &candidate, &outcome);
             if chosen.is_none()
                 && shared_isrc(&outcome)
