@@ -604,7 +604,7 @@ also has autovacuum visit `mb_release` after 1% change, which keeps those scans
 off the heap. Apply it through the protected mirror modes like `0065`; the plain
 `CREATE INDEX` takes a lock that blocks replay writes, not reads, and the
 replay timer is already stopped for the apply. About 460 MB. The narrow
-`mb_release_artist_idx` stays, so no other plan changes; dropping it saves 90 MB later.
+`mb_release_artist_idx` stays, which avoids regressions elsewhere; dropping it saves 90 MB later. If the artist page plan still reads the table after the apply, `VACUUM` `mb_release` outside the runner.
 Rollback is a forward migration dropping the index.
 
 ## Dormant CC0 export refresh
