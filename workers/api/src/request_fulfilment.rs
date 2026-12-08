@@ -57,6 +57,7 @@ pub(crate) mod runtime;
 pub(crate) mod runtime_ingest;
 mod scheduled;
 mod seams;
+mod service_admission;
 mod transitions;
 mod worker;
 mod worker_download;

@@ -15,6 +15,22 @@ GRANT EXECUTE ON FUNCTION public.lock_storage_digest_winner(uuid, uuid, bytea, b
     public.attach_storage_digest_reference(uuid, uuid, bytea, bigint, uuid, uuid, uuid, uuid, timestamptz)
     TO __FULFILMENT_ROLE__;
 
+-- Admit a published track to the service accounts that requested it.
+GRANT SELECT (id, target_kind, target_mbid, status) ON public.track_requests TO __FULFILMENT_ROLE__;
+GRANT SELECT (request_id, user_id) ON public.track_request_supporters TO __FULFILMENT_ROLE__;
+GRANT SELECT (user_id) ON public.service_accounts TO __FULFILMENT_ROLE__;
+GRANT SELECT (email, invite_code_hash) ON public.users TO __FULFILMENT_ROLE__;
+GRANT SELECT (id, kind, email, code_hash, used, redeemed_at, expires_at, revoked_at, issued_by, redeemed_by)
+    ON public.invite_codes TO __FULFILMENT_ROLE__;
+DO $admissions$
+BEGIN
+    IF to_regclass('public.private_library_admissions') IS NOT NULL THEN
+        GRANT SELECT, INSERT, UPDATE (accepted_seq, object_id) ON public.private_library_admissions
+            TO __FULFILMENT_ROLE__;
+    END IF;
+END
+$admissions$;
+
 -- PostgreSQL needs UPDATE privilege for a row lock. Allow locking only.
 CREATE OR REPLACE FUNCTION public.reject_request_fulfilment_update() RETURNS trigger
     LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $guard$

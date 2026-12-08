@@ -469,3 +469,96 @@ async fn member_admission_orders_by_live_requesters_then_age_within_the_budget()
     assert!(admitted(8, 1, NOW + 1).await.is_empty());
     assert_eq!(admitted(8, 1, NOW + 3600).await, ["b1"]);
 }
+
+#[tokio::test]
+async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_it() {
+    use super::service_admission::admit_requesters;
+    use crate::private_listening::PrivateListening;
+
+    let client = connect_to("nntune_admission_ci").await;
+    let mut writer = connect_to("nntune_admission_ci").await;
+    let (owner, bot, plain) = ("adm-owner", "adm-bot", "adm-plain");
+    let (mbid, track) = (REC, "a0a00000-0000-4000-8000-0000000000a1");
+    client
+        .batch_execute(&format!(
+            "{schema}
+             CREATE TABLE public.catalogue_s3_sources (track_id UUID, source_job_id TEXT,
+               accepted_seq BIGINT, object_id UUID);
+             INSERT INTO users (id, email, created_at, role, invite_code_hash) VALUES
+               ('{owner}', 'adm-owner@example.test', 1, 'admin', NULL),
+               ('{bot}', 'adm-bot@example.test', 1, 'member', 'h-bot'),
+               ('{plain}', 'adm-plain@example.test', 1, 'member', 'h-plain');
+             INSERT INTO service_accounts (user_id, created_at) VALUES ('{bot}', 1);
+             INSERT INTO invite_codes (id, code_hash, used, created_at, issued_by, kind, email,
+                 expires_at, redeemed_by, redeemed_at) VALUES
+               (701, 'h-bot', TRUE, 1, '{owner}', 'admin', 'adm-bot@example.test', 100, '{bot}', 2),
+               (702, 'h-plain', TRUE, 1, '{owner}', 'admin', 'adm-plain@example.test', 100, '{plain}', 2);
+             INSERT INTO tracks (id, mbid, release_id, title, medium_no, track_no)
+               VALUES ('{track}', '{mbid}', gen_random_uuid(), 'Song', 1, 1);
+             INSERT INTO catalogue_s3_sources VALUES
+               ('{track}', 'ticket-1', 1, 'a0a00000-0000-4000-8000-0000000000b1');
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('adm-request', 'recording', '{mbid}', 'Song', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('adm-request', '{bot}', 1), ('adm-request', '{plain}', 2);",
+            schema = include_str!("../private_library_schema.sql"),
+        ))
+        .await
+        .unwrap();
+    let policy = |owner: &str, invites: &str| {
+        PrivateListening::parse(&format!(
+            r#"{{"owner_user_id":"{owner}","invite_ids":{invites},"expires_at":4000000000}}"#
+        ))
+        .unwrap()
+    };
+    let ticket = (track, "ticket-1");
+    let admissions = "SELECT recipient_id FROM private_library_admissions ORDER BY 1";
+    let mut admit = async |policy: Option<&PrivateListening>, who: &str, ticket| {
+        let mut tx = writer.transaction().await.unwrap();
+        let count = admit_requesters(&mut tx, policy, who, ticket).await;
+        tx.commit().await.unwrap();
+        count
+    };
+
+    let all = policy(owner, "[701, 702]");
+    assert_eq!(
+        admit(Some(&policy("someone-else", "[701]")), owner, ticket).await,
+        0
+    );
+    assert_eq!(admit(Some(&all), "someone-else", ticket).await, 0);
+    assert_eq!(admit(None, owner, ticket).await, 0);
+    assert_eq!(admit(Some(&all), owner, (track, "other-ticket")).await, 0);
+    assert_eq!(admit(Some(&policy(owner, "[702]")), owner, ticket).await, 0);
+    assert_eq!(admit(Some(&all), owner, ticket).await, 1);
+    assert_eq!(text(&client, admissions).await, bot);
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "replay changes nothing"
+    );
+
+    client
+        .batch_execute(
+            "DELETE FROM private_library_admissions;
+             UPDATE invite_codes SET revoked_at = 3 WHERE id = 701;",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "a revoked invite admits nothing"
+    );
+    client
+        .batch_execute(
+            "UPDATE invite_codes SET revoked_at = NULL WHERE id = 701;
+             UPDATE track_requests SET status = 'declined', resolved_at = 3;",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(Some(&all), owner, ticket).await,
+        0,
+        "a closed request admits nothing"
+    );
+}

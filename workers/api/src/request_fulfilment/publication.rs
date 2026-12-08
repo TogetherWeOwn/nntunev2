@@ -6,8 +6,10 @@ use nntune_ingest::{
 };
 use tokio_postgres::{types::Type, Client, Transaction};
 
+use super::service_admission::admit_requesters;
 use crate::{
     ingest_session_caller::{PreparedUpload, UploadError},
+    private_listening::PrivateListening,
     storage_digest_read::uuid_text,
 };
 
@@ -39,7 +41,7 @@ pub(crate) async fn publish(
     track: TrackRow<'_>,
     prepared: &PreparedUpload<'_>,
     verified: &VerifiedCompletedReadback<'_, '_>,
-    retain_until: i64,
+    (retain_until, policy): (i64, Option<&PrivateListening>),
 ) -> Result<(), UploadError> {
     use UploadError::{Refused, Unconfirmed};
     let owner = prepared.scope.principal;
@@ -91,6 +93,7 @@ pub(crate) async fn publish(
     let track = stage_with_duration(tx, &occurrence, &receipt, Some(duration))
         .await
         .map_err(|_| Unconfirmed)?;
+    admit_requesters(tx, policy, owner, (&track, ticket)).await;
     let attached: bool = tx
         .query_typed_one(
             include_str!("../handlers/private_trial/reference.sql"),

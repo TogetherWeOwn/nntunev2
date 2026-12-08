@@ -26,6 +26,7 @@ use crate::{
     ingest_session_request::Request,
     ingest_session_stage_policy::worker::{database_target, secret, StageRuntime},
     ingest_session_upload::load_upload,
+    private_listening::PrivateListening,
     storage_digest_read::uuid_text,
     worker_entry::{now_millis, with_deadline},
 };
@@ -46,6 +47,7 @@ pub(super) struct ProgrammaticSink<'a> {
     reader: Client,
     writer: Mutex<Client>,
     bucket: String,
+    cohort: Option<PrivateListening>,
     fixture_only: bool,
 }
 
@@ -128,6 +130,10 @@ impl<'a> ProgrammaticSink<'a> {
             reader,
             writer: Mutex::new(writer),
             bucket,
+            cohort: env
+                .var("PRIVATE_LISTENING_COHORT")
+                .ok()
+                .and_then(|raw| PrivateListening::parse(&raw.to_string())),
             fixture_only: !env
                 .var("REQUEST_FULFILMENT_SOURCE_AUDIO")
                 .ok()
@@ -323,7 +329,7 @@ impl<'a> ProgrammaticSink<'a> {
                         tags.track_row(),
                         prepared,
                         verified,
-                        retain_until,
+                        (retain_until, self.cohort.as_ref()),
                     )
                     .await
                 },
