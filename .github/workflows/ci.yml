@@ -339,7 +339,7 @@ jobs:
       - name: Structural-test the CC0 fixture secret wiring
         run: python3 .github/scripts/test_ci_fixture_secrets.py
       - name: Test staging apply and offline account-export boundaries
-        run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py
+        run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py && python3 scripts/test_cf_health_check.py
       - name: Test the offline staging observer and private trial capacity readback
         run: python3 -I .github/scripts/test_subsonic_staging_observer.py && python3 -I scripts/test_staging_trial_c0_readback.py
       - name: Test Subsonic staging off-and-drained verifier and adapter offline
