@@ -6,9 +6,10 @@ query takes the first catalogue recordings the account can't play yet and
 times the bot's NNTune calls: POST /v1/live-requests, POST /v1/plays, then
 the player's first 4 MiB range read, accepted only on the bot's own rules
 (206, exact range, full body, retries within 15 s). `verify` checks that the
-same recordings now play from the library. `lyrics` plays nothing: for each
-query it takes the first track the account can play, as the bot does, and
-reads its lyrics. The key is revoked on every exit;
+same recordings now play from the library. `lyrics` follows the bot's /play
+then lyrics: for each query it takes the first track the account can play, or
+else asks for the first hit live (which admits a library track at no charge),
+and reads its lyrics. The key is revoked on every exit;
 a failed revoke fails the run. The timings cover the API path only (no
 search, gateway, decode or voice), so they are named `api_*` and are not the
 bot's own play_to_audio_ms. Nothing secret or member-identifying is printed:
@@ -237,11 +238,16 @@ def lyrics(bot, queries, rows, deadline):
             rows.append({"query": query, "skipped": "time budget"})
             continue
         found = call(bot, "GET", "/v1/search?" + urllib.parse.urlencode({"q": query, "type": "track", "limit": "10"}))
-        track = next((t for t in (found.json() or {}).get("tracks", []) if t.get("available") is True), None)
+        tracks = (found.json() or {}).get("tracks", [])
+        track = next((t for t in tracks if t.get("available") is True), tracks[0] if tracks else None)
         row = {"query": query, "search_status": found.status}
         rows.append(row)
         mbid = str((track or {}).get("mbid", "")).lower()
         if MBID.fullmatch(mbid):
+            if track.get("available") is False:
+                live = call(bot, "POST", "/v1/live-requests", {"mbid": mbid}, timeout=LIVE_TIMEOUT_SECS)
+                said = live.json()
+                row["live"] = said.get("status") if isinstance(said, dict) else live.status
             reply = call(bot, "GET", f"/v1/tracks/{mbid}/lyrics")
             body = reply.json()
             row.update({"mbid": mbid, "title": track.get("title"), "artist": track.get("artist"),
