@@ -235,6 +235,32 @@ fn a_pull_past_its_deadline_fails_retryably_and_stops_counting() {
 }
 
 #[test]
+fn a_stalled_file_times_out_keeps_issued_tickets_and_fails_after_its_attempts() {
+    let mut d = album_deps();
+    d.ingest.stalled = vec!["f2".into()];
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    let State::Pulling { files, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    let tickets: Vec<_> = files.iter().map(|f| f.ticket.is_some()).collect();
+    assert_eq!(tickets, [true, false]);
+    let error = job.last_error.as_deref();
+    assert_eq!((job.attempts, error), (1, Some("pull_timed_out")));
+    for _ in 1..d.settings.max_attempts {
+        let due = d.store.job("r1").unwrap().due_at;
+        block_on(run_tick(&d, due)).unwrap();
+    }
+    let reason = "pull_timed_out".to_string();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+    assert_eq!(block_on(d.store.jobs_pulling()), Ok(0));
+    assert_eq!(d.ingest.submitted.borrow().len(), 1);
+}
+
+#[test]
 fn the_next_source_job_starts_while_one_album_is_pulled_but_not_behind_two() {
     let mut d = deps(isrc_match());
     let second = with_recording(&mut d, REC2, 2);
