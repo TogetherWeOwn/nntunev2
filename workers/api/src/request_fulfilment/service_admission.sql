@@ -8,7 +8,7 @@ JOIN public.track_request_supporters q ON q.request_id = r.id
 JOIN public.service_accounts sa ON sa.user_id = q.user_id
 JOIN public.users u ON u.id = sa.user_id AND u.deleting_at IS NULL
 JOIN public.invite_codes i ON i.id = ANY ($3::bigint[]) AND i.redeemed_by = u.id AND i.issued_by = $2
-  AND i.kind = 'admin' AND i.email = u.email AND i.code_hash = u.invite_code_hash
+  AND i.kind = 'admin'
   AND i.used AND i.redeemed_at < i.expires_at AND i.revoked_at IS NULL
 WHERE s.track_id = $1::text::uuid AND s.source_job_id = $4 AND s.accepted_seq > 0
   AND extract(epoch FROM clock_timestamp()) < $5

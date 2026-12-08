@@ -19,8 +19,7 @@ GRANT EXECUTE ON FUNCTION public.lock_storage_digest_winner(uuid, uuid, bytea, b
 GRANT SELECT (id, target_kind, target_mbid, status) ON public.track_requests TO __FULFILMENT_ROLE__;
 GRANT SELECT (request_id, user_id) ON public.track_request_supporters TO __FULFILMENT_ROLE__;
 GRANT SELECT (user_id) ON public.service_accounts TO __FULFILMENT_ROLE__;
-GRANT SELECT (email, invite_code_hash) ON public.users TO __FULFILMENT_ROLE__;
-GRANT SELECT (id, kind, email, code_hash, used, redeemed_at, expires_at, revoked_at, issued_by, redeemed_by)
+GRANT SELECT (id, kind, used, redeemed_at, expires_at, revoked_at, issued_by, redeemed_by)
     ON public.invite_codes TO __FULFILMENT_ROLE__;
 DO $admissions$
 BEGIN

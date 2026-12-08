@@ -57,6 +57,10 @@ pub(crate) mod runtime;
 pub(crate) mod runtime_ingest;
 mod scheduled;
 mod seams;
+#[cfg(any(
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller"),
+    all(test, feature = "postgres-tests")
+))]
 mod service_admission;
 mod transitions;
 mod worker;
