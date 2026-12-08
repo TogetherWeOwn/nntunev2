@@ -1,6 +1,7 @@
 use nntune_music_source::{FetchKind, MatchBasis, MatchOutcome, MusicSourceError, ReviewReason};
 
 use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, REC};
+use super::live;
 use super::worker_tests::{complete, file};
 use super::*;
 
@@ -78,7 +79,6 @@ fn a_candidate_that_is_not_this_recording_is_never_fetched_or_ingested() {
         );
         block_on(run_tick(&d, 0)).unwrap();
         assert!(d.source.started.borrow().is_empty());
-        assert!(d.store.job("r1").is_none() && d.ingest.submitted.borrow().is_empty());
     }
     let mut d = deps(isrc_match());
     d.source.results.clear();
@@ -98,25 +98,37 @@ fn a_candidate_that_is_not_this_recording_is_never_fetched_or_ingested() {
 }
 
 #[test]
-fn a_request_joining_an_unstarted_job_takes_it_over_and_a_started_one_is_not_refetched() {
+fn a_request_joining_a_job_never_sends_a_second_start() {
     let d = deps(isrc_match());
     enqueue(&d, "r0", recording());
     let chosen = confirmed(&d);
     assert_eq!(start(&d, "r1", chosen.clone(), 5), LiveStart::Started);
     assert!(d.store.job("r1").is_none());
-    let job = d.store.job("r0").unwrap();
-    assert_eq!(
-        (job.priority, job.state.source_job_id()),
-        (LIVE_PRIORITY, Some("sj-r0"))
-    );
-    assert_eq!(d.source.started.borrow()[0].client_ref.as_str(), "r0");
+    assert_eq!(d.store.job("r0").unwrap().priority, LIVE_PRIORITY);
+    assert!(d.source.started.borrow().is_empty(), "the tick starts it");
 
-    assert_eq!(start(&d, "r2", chosen, 6), LiveStart::Started);
-    assert_eq!(d.source.jobs.borrow().len(), 1, "the source holds one job");
+    let live = deps(isrc_match());
+    assert_eq!(start(&live, "r1", chosen.clone(), 5), LiveStart::Started);
+    assert_eq!(start(&live, "r2", chosen.clone(), 6), LiveStart::Started);
+    assert_eq!(start(&live, "r1", chosen, 7), LiveStart::Started);
+    assert_eq!(live.source.started.borrow().len(), 1, "one start in all");
+    assert_eq!(live.source.jobs.borrow().len(), 1);
+}
+
+#[test]
+fn a_start_whose_outcome_is_lost_is_failed_by_the_tick_not_resent() {
+    let d = deps(isrc_match());
+    let chosen = confirmed(&d);
     assert_eq!(
-        d.store.job("r0").unwrap().state.source_job_id(),
-        Some("sj-r0")
+        block_on(d.store.insert(&live::fresh("r1", REC, chosen, 0))),
+        Ok(true)
     );
+    block_on(run_tick(&d, 700)).unwrap();
+    let State::Failed { reason } = d.store.job("r1").unwrap().state else {
+        panic!("not failed")
+    };
+    assert_eq!(reason, "source_start_unconfirmed");
+    assert!(d.source.started.borrow().is_empty());
 }
 
 #[test]

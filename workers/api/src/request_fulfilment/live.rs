@@ -14,9 +14,11 @@ use super::{
 /// Priority of a live job; human requests are 100. The play side reads it
 /// to recognise a live job.
 pub const LIVE_PRIORITY: i16 = 1000;
-/// The tick leaves a job we are still starting alone for this long, then
-/// starts an ordinary fetch itself.
+/// A job we are starting is left alone by the tick for this long.
 const START_GUARD_SECS: i64 = 600;
+/// The worker's marker for a start about to be sent: a tick finding it
+/// unclaimed fails the job instead of resending a start of unknown outcome.
+const START_SENT: &str = "source_start_sent";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveMatch {
@@ -89,9 +91,16 @@ fn request(client_ref: &str, chosen: &Chosen, callback: Option<String>) -> Optio
     })
 }
 
-/// Starts the live fetch for `request_id`'s job: a new job, or the one the
-/// target already has (the request joins it). A job already fetching is
-/// asked to go live again, which the source answers with the same job.
+pub(super) fn fresh(request_id: &str, mbid: &str, chosen: Chosen, now: i64) -> FulfilmentJob {
+    let mut fresh = job(request_id, mbid, fetching(chosen, None), now);
+    fresh.due_at = now + START_GUARD_SECS;
+    fresh.last_error = Some(START_SENT.to_owned());
+    fresh
+}
+
+/// Starts the live fetch for `request_id`: a fresh job is stored already
+/// marked as being started, so no other path can send a second start. A request that
+/// joins a job already there never sends; it only raises that job's priority.
 pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     source: &S,
     store: &F,
@@ -101,40 +110,41 @@ pub async fn start_live<S: MusicSource, F: FulfilmentStore>(
     chosen: Chosen,
     now: i64,
 ) -> Result<LiveStart, StoreError> {
-    let mut fresh = job(request_id, mbid, fetching(chosen.clone(), None), now);
-    fresh.due_at = now + START_GUARD_SECS;
-    store.insert(&fresh).await?;
-    let mut job = store.job_for_request(request_id).await?.ok_or(StoreError)?;
-    let chosen = match job.state.clone() {
-        State::Fetching {
-            chosen: running,
-            source_job_id: Some(id),
-            ..
-        } => return promote(source, store, callback, job, &running, &id).await,
-        State::Pulling { .. } | State::Ingesting { .. } => return Ok(LiveStart::Started),
-        State::Failed { .. } | State::NeedsReview { .. } | State::Playable => {
-            return Ok(LiveStart::NotAvailable)
-        }
-        State::Fetching {
-            chosen: held,
-            slot_reserved: true,
-            ..
-        } => held,
-        _ => {
-            let version = job.version;
-            let due = now + START_GUARD_SECS;
-            job = transition(job, fetching(chosen.clone(), None), due, now);
-            if !store.save(&job, version).await? {
-                return Err(StoreError);
-            }
-            job.version = version + 1;
-            chosen
-        }
-    };
-    begin(source, store, callback, job, chosen, now).await
+    let created = store
+        .insert(&fresh(request_id, mbid, chosen.clone(), now))
+        .await?;
+    let held = store.job_for_request(request_id).await?.ok_or(StoreError)?;
+    if !held.target.mbid.eq_ignore_ascii_case(mbid) || held.target.kind != TargetKind::Recording {
+        return Err(StoreError);
+    }
+    if !created || held.request_id != request_id {
+        return join(store, held).await;
+    }
+    begin(source, store, callback, held, chosen, now).await
 }
 
-/// Sends the one live start for a job we hold, and records the source job.
+/// A job someone else holds: still running is as good as started, and a
+/// finished or failed one has nothing to wait for.
+async fn join<F: FulfilmentStore>(
+    store: &F,
+    mut job: FulfilmentJob,
+) -> Result<LiveStart, StoreError> {
+    if matches!(
+        job.state,
+        State::Failed { .. } | State::NeedsReview { .. } | State::Playable
+    ) {
+        return Ok(LiveStart::NotAvailable);
+    }
+    if job.priority < LIVE_PRIORITY {
+        let version = job.version;
+        job.priority = LIVE_PRIORITY;
+        store.save(&job, version).await?;
+    }
+    Ok(LiveStart::Started)
+}
+
+/// Sends the one live start for the job this call created and records the
+/// source job. A start whose outcome is lost is failed by the tick, never resent.
 async fn begin<S: MusicSource, F: FulfilmentStore>(
     source: &S,
     store: &F,
@@ -164,26 +174,4 @@ async fn begin<S: MusicSource, F: FulfilmentStore>(
         true => Ok(outcome),
         false => Err(StoreError),
     }
-}
-
-async fn promote<S: MusicSource, F: FulfilmentStore>(
-    source: &S,
-    store: &F,
-    callback: Option<String>,
-    mut job: FulfilmentJob,
-    chosen: &Chosen,
-    running: &str,
-) -> Result<LiveStart, StoreError> {
-    let Some(live) = request(&job.request_id, chosen, callback) else {
-        return Ok(LiveStart::SourceDown);
-    };
-    let Ok(found) = source.start_fetch(&live).await else {
-        return Ok(LiveStart::SourceDown);
-    };
-    if found.job_id.as_str() == running && job.priority < LIVE_PRIORITY {
-        let version = job.version;
-        job.priority = LIVE_PRIORITY;
-        store.save(&job, version).await?;
-    }
-    Ok(LiveStart::Started)
 }
