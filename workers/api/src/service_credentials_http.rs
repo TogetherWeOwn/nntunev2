@@ -182,12 +182,38 @@ where
 #[serde(deny_unknown_fields)]
 struct SubsonicIssueBody {
     label: String,
+    user_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubsonicRevokeBody {
     id: String,
+    user_id: Option<String>,
+}
+
+/// The account a Subsonic key belongs to: the owner, or a named service
+/// account. The owner never plays through Subsonic, so a service account
+/// is the only way to check `stream` live.
+async fn subsonic_target<'a, S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    owner: &'a str,
+    user_id: Option<&'a str>,
+) -> Result<&'a str, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let Some(user_id) = user_id else {
+        return Ok(owner);
+    };
+    match ctx.store.is_service_account(user_id).await {
+        Ok(true) => Ok(user_id),
+        Ok(false) => Err(not_found()),
+        Err(_) => Err(internal()),
+    }
 }
 
 /// `POST /v1/internal/subsonic-credentials` — an apiKey for the configured
@@ -210,8 +236,12 @@ where
     let Some(index) = ctx.cfg.subsonic_index.as_ref() else {
         return unavailable();
     };
+    let target = match subsonic_target(ctx, owner, body.user_id.as_deref()).await {
+        Ok(target) => target,
+        Err(resp) => return resp,
+    };
     let issued = match crate::subsonic_lifecycle::issue(
-        owner,
+        target,
         &body.label,
         crate::subsonic_auth::AuthMode::ApiKey,
         ctx.now,
@@ -269,9 +299,13 @@ where
     let Some(body) = object_body::<SubsonicRevokeBody>(req) else {
         return validation_failed("invalid request");
     };
+    let target = match subsonic_target(ctx, owner, body.user_id.as_deref()).await {
+        Ok(target) => target,
+        Err(resp) => return resp,
+    };
     match ctx
         .store
-        .revoke_subsonic_credential(&body.id, owner, ctx.now)
+        .revoke_subsonic_credential(&body.id, target, ctx.now)
         .await
     {
         Ok(true) => {
