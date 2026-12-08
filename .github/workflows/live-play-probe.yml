@@ -3,17 +3,18 @@ name: live-play-probe
 # Runs the music bot's live-play API calls against production with a
 # temporary key on the bot's service account, revoked before the job ends
 # (scripts/live_play_probe.py). `start` plays recordings the library doesn't
-# have yet and times them; `verify` replays them from the library later.
+# have yet and times them; `verify` replays them from the library later;
+# `lyrics` reads the lyrics of the first playable track for each query.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: start (live plays) or verify (library plays of earlier MBIDs)
+        description: start (live plays), verify (library plays of earlier MBIDs) or lyrics
         required: true
         type: choice
-        options: [start, verify]
+        options: [start, verify, lyrics]
       queries:
-        description: start only; searches separated by ';'
+        description: start and lyrics; searches separated by ';'
         required: false
         type: string
       mbids:

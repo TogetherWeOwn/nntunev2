@@ -6,7 +6,9 @@ query takes the first catalogue recordings the account can't play yet and
 times the bot's NNTune calls: POST /v1/live-requests, POST /v1/plays, then
 the player's first 4 MiB range read, accepted only on the bot's own rules
 (206, exact range, full body, retries within 15 s). `verify` checks that the
-same recordings now play from the library. The key is revoked on every exit;
+same recordings now play from the library. `lyrics` plays nothing: for each
+query it takes the first track the account can play, as the bot does, and
+reads its lyrics. The key is revoked on every exit;
 a failed revoke fails the run. The timings cover the API path only (no
 search, gateway, decode or voice), so they are named `api_*` and are not the
 bot's own play_to_audio_ms. Nothing secret or member-identifying is printed:
@@ -229,12 +231,30 @@ def verify(bot, mbids, session, rows, deadline):
     return {"requests_status": mine.status, "quota": body.get("quota")}
 
 
+def lyrics(bot, queries, rows, deadline):
+    for query in queries:
+        if time.monotonic() > deadline:
+            rows.append({"query": query, "skipped": "time budget"})
+            continue
+        found = call(bot, "GET", "/v1/search?" + urllib.parse.urlencode({"q": query, "type": "track", "limit": "10"}))
+        track = next((t for t in (found.json() or {}).get("tracks", []) if t.get("available") is True), None)
+        row = {"query": query, "search_status": found.status}
+        rows.append(row)
+        mbid = str((track or {}).get("mbid", "")).lower()
+        if MBID.fullmatch(mbid):
+            reply = call(bot, "GET", f"/v1/tracks/{mbid}/lyrics")
+            body = reply.json()
+            row.update({"mbid": mbid, "title": track.get("title"), "artist": track.get("artist"),
+                        "lyrics_status": reply.status,
+                        "lyrics_fields": sorted(body) if isinstance(body, dict) else None})
+
+
 def main():
     mode, seed = sys.argv[1], os.environ["REQUEST_SEED_KEY"]
     if mode == "sweep":
         return sweep(seed)
     out = sys.argv[2]
-    if mode == "start":
+    if mode in ("start", "lyrics"):
         items = [q.strip() for q in os.environ.get("PROBE_QUERIES", "").split(";") if q.strip()][:MAX_ITEMS]
     else:
         items = [m.strip().lower() for m in os.environ.get("PROBE_MBIDS", "").split(",") if m.strip()][:MAX_ITEMS]
@@ -250,6 +270,8 @@ def main():
             # A recording nobody requested and no library holds should be refused (403), not 503.
             report["control"] = play(key, str(uuid.uuid4()), session)[0]
             start(key, items, session, rows, deadline)
+        elif mode == "lyrics":
+            lyrics(key, items, rows, deadline)
         else:
             report.update(verify(key, items, session, rows, deadline))
     except Exception as err:  # the type only: exception text could carry a URL or header
