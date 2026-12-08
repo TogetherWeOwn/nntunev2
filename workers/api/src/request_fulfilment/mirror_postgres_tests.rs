@@ -13,11 +13,6 @@ const OTHER: &str = "a1a1a1a1-0000-4000-8000-000000000004";
 const ISRC: &str = "USAAA8700001";
 
 async fn mirror() -> PgMirror<tokio_postgres::Client> {
-    mirror_with("").await
-}
-
-/// The fixture mirror plus `extra` SQL run on the same connection.
-async fn mirror_with(extra: &str) -> PgMirror<tokio_postgres::Client> {
     let client = super::postgres_tests::connect().await;
     client
         .batch_execute(&format!(
@@ -29,8 +24,7 @@ async fn mirror_with(extra: &str) -> PgMirror<tokio_postgres::Client> {
                ('{OTHER}', '{RELEASE}', 'Another Fixture', 100000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{RELEASE}', '{REC}', 1, 1), ('{RELEASE}', '{OTHER}', 1, 2);
-             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}'), ('{OTHER}', 'USAAA8700002');
-             {extra}"
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}'), ('{OTHER}', 'USAAA8700002');"
         ))
         .await
         .unwrap();
@@ -135,10 +129,14 @@ async fn an_album_matches_a_sibling_edition_of_the_release_group() {
     const PHYSICAL: &str = "c3c3c3c3-0000-4000-8000-000000000002";
     const DIGITAL: &str = "c3c3c3c3-0000-4000-8000-000000000003";
     const SONG: &str = "c3c3c3c3-0000-4000-8000-000000000004";
+    const ARTIST: &str = "c3c3c3c3-0000-4000-8000-000000000006";
     const NO_ISRC: &str = "c3c3c3c3-0000-4000-8000-000000000005";
     const DIGITAL_ISRC: &str = "USCCC8700001";
-    let mirror = mirror_with(&format!(
-        "INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Short n\u{2019} Sweet');
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Two');
+             INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Short n\u{2019} Sweet');
              INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid) VALUES \
                ('{PHYSICAL}', '{ARTIST}', 'Short n\u{2019} Sweet', '{GROUP}'), \
                ('{DIGITAL}', '{ARTIST}', 'Short n\u{2019} Sweet', '{GROUP}');
@@ -148,7 +146,9 @@ async fn an_album_matches_a_sibling_edition_of_the_release_group() {
                ('{PHYSICAL}', '{NO_ISRC}', 1, 1), ('{DIGITAL}', '{SONG}', 1, 1);
              INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{SONG}', '{DIGITAL_ISRC}');"
     ))
-    .await;
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
     let mut source = track("s-9", 1);
     (source.isrc, source.disc_number, source.track_number) =
         (Some(Isrc::parse(DIGITAL_ISRC).unwrap()), Some(1), Some(1));
