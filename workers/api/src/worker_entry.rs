@@ -4939,6 +4939,10 @@ async fn admin_write_invite_window_on(
 }
 
 impl Store for PgStore {
+    fn trace_id(&self) -> &str {
+        &self.trace_id
+    }
+
     #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
     fn webhook_ack_control(&self) -> bool {
         self.env.is_none()

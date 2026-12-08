@@ -5,6 +5,7 @@
 use super::track_requests_http::{coded, eligible_post};
 use super::*;
 use crate::request_fulfilment::{Admission, LiveMatch, LiveStart};
+use crate::slow_steps::{mark, timed, Steps};
 use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget, TargetKind};
 
 pub(super) const PATH: &str = "/v1/live-requests";
@@ -62,6 +63,8 @@ where
     N: AsyncDns,
 {
     let started = clock_ms();
+    let steps = Steps::new(ctx.store.trace_id(), "live_request");
+    let steps = Some(&steps);
     let Some((_, credential)) = bearer else {
         return not_found();
     };
@@ -85,10 +88,13 @@ where
         return validation_failed("mbid must be a MusicBrainz id");
     }
     let mbid = body.mbid.to_ascii_lowercase();
-    let target = match ctx
-        .store
-        .track_request_target(TargetKind::Recording, &mbid)
-        .await
+    mark(steps, "eligible_ms");
+    let target = match timed(
+        steps,
+        "target_ms",
+        ctx.store.track_request_target(TargetKind::Recording, &mbid),
+    )
+    .await
     {
         Ok(Some(target)) => target,
         Ok(None) => return not_found(),
@@ -123,12 +129,13 @@ where
     };
     // `Err` is the answer when the account can already have the track.
     let checks = async {
-        match playable().await {
+        match timed(steps, "playable_ms", playable()).await {
             Ok(Some(row)) => return Err(held(row)),
             Ok(None) => {}
             Err(_) => return Err(unavailable()),
         }
-        match ctx.store.admit_service_recording(&user_id, &mbid).await {
+        let admission = ctx.store.admit_service_recording(&user_id, &mbid);
+        match timed(steps, "admission_ms", admission).await {
             // An admitted file can still be quarantined or out of scope; only the
             // play read's own answer makes it `available`.
             Ok(Admission::Admitted) => Err(match playable().await {
@@ -143,7 +150,7 @@ where
     };
     let now = i64::try_from(ctx.now).unwrap_or(i64::MAX);
     // The source match only reads, so it runs alongside the checks and is dropped if they answer.
-    let matching = async { Ok(ctx.store.live_match(&mbid, now).await) };
+    let matching = async { Ok(timed(steps, "match_ms", ctx.store.live_match(&mbid, now)).await) };
     let matched = match futures_util::future::try_join(checks, matching).await {
         Ok(((), matched)) => matched,
         Err(answered) => return answered,
@@ -162,8 +169,8 @@ where
     let month = tr::month_window(ctx.now);
     let charged = ctx
         .store
-        .create_track_request(&user_id, &target, allowance, month, ctx.now, &new_id)
-        .await;
+        .create_track_request(&user_id, &target, allowance, month, ctx.now, &new_id);
+    let charged = timed(steps, "charged_ms", charged).await;
     let (request_id, created) = match charged {
         Ok(CreateOutcome::Created(id)) => (id, true),
         Ok(CreateOutcome::Joined(id) | CreateOutcome::AlreadySupporting(id)) => (id, false),
@@ -184,7 +191,8 @@ where
         }
         return unavailable();
     }
-    match ctx.store.live_start(&request_id, &mbid, &chosen, now).await {
+    let start = ctx.store.live_start(&request_id, &mbid, &chosen, now);
+    match timed(steps, "started_ms", start).await {
         Ok(LiveStart::Started) => {
             let (album, duration) = (chosen.candidate.album, chosen.candidate.duration_ms);
             json_response(
