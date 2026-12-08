@@ -28,8 +28,8 @@ Environment variable or dispatch to set. While it is `true` every production dep
 2. renders `ART_ENABLED`, `ART_PUBLIC_ORIGIN` and the `ART_MB` service binding into the API;
 3. routes `stream.nntune.com/v1/art/*` to the API and checks it answers an image.
 
-Setting it `false` renders none of these, and the next deploy withdraws `ART_MB`. The route on the Stream host stays until
-`ci/production-feature-arm.mjs art-route:off` removes it. A deploy does not roll back on its
+Setting it `false` renders none of these, and the next deploy withdraws `ART_ENABLED`, `ART_PUBLIC_ORIGIN` and `ART_MB` (the live-var check allows exactly those two vars to go). The route on the Stream host stays until
+`node ci/production-feature-arm.mjs art-route:off` removes it. A deploy does not roll back on its
 own; fix forward or revert on `main`.
 
 ## Takedown
