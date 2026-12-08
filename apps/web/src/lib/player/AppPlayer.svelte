@@ -20,7 +20,7 @@
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
-		children: Snippet<[hasTrack: boolean]>;
+		children: Snippet;
 		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
 		mode?: 'inline' | 'sticky' | 'expanded';
@@ -100,7 +100,7 @@
 	{#if controls}<controls.VolumeControls {...$sound} {part} compact={sticky} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />{/if}
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
-{@render children(currentTrack !== null)}
+{@render children()}
 {#snippet favoriteAction(statusOnly: boolean, compact = false)}
 	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} {compact} />{/if}
 {/snippet}
@@ -142,19 +142,16 @@
 {/if}
 
 <style>
-	.nt-track-entry { display: none; }
-	@media (max-width: 799px) {
-		.nt-track-entry {
-			position: fixed;
-			inset: auto 0 var(--nt-tabbar-h);
-			z-index: var(--nt-z-player);
-			display: flex;
-			align-items: center;
-			max-inline-size: none;
-			block-size: var(--nt-active-player-h);
-			background: var(--nt-bg-raised);
-			border-block-start: 1px solid var(--nt-border);
-		}
-		.nt-track-entry a { color: var(--nt-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.nt-track-entry {
+		position: fixed;
+		inset: auto 0 var(--nt-tabbar-h);
+		z-index: var(--nt-z-player);
+		display: flex;
+		align-items: center;
+		max-inline-size: none;
+		block-size: var(--nt-active-player-h);
+		background: var(--nt-bg-raised);
+		border-block-start: 1px solid var(--nt-border);
 	}
+	.nt-track-entry a { color: var(--nt-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

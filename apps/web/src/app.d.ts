@@ -8,6 +8,7 @@ declare global {
 		interface PageState {
 			libraryShareOwner?: string;
 			nowPlayingFromMini?: true;
+			showLyrics?: true;
 		}
 	}
 }
