@@ -44,12 +44,10 @@ test.skip(
   'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',
 );
 
-// Queue hooks on /library, mirroring the demo player testids
-// (`apps/web/tests/player-queue.spec.ts`: queue-item with data-track-id,
-// now-playing, player-next). A missing hook fails by name below.
+// Queue panel hooks (queue-item with data-track-id, now-playing). A missing
+// hook fails by name below.
 const QUEUE_ITEM = 'queue-item';
 const NOW_PLAYING = 'now-playing';
-const PLAYER_NEXT = 'player-next';
 
 // TWO-1635: user NZB ingest retired (TWO-1630). Both legs below carry this
 // skip; the journey gate allow-lists each parked title by name
@@ -164,7 +162,7 @@ test.describe.serial('player queue follows library-selection order', () => {
     expect(library.ok(), `library listing failed: HTTP ${library.status()}`).toBe(true);
     const parsed: unknown = JSON.parse(libraryBody) as unknown;
     const apiItems = (Array.isArray(parsed) ? parsed : (parsed as { items?: unknown }).items) as
-      | Array<{ id?: string }>
+      | Array<{ id?: string; title?: string }>
       | undefined;
     const apiIds = Array.isArray(apiItems)
       ? apiItems.map((item) => item?.id).filter((id): id is string => typeof id === 'string')
@@ -205,8 +203,11 @@ test.describe.serial('player queue follows library-selection order', () => {
     // Queue the ingested tracks in library-selection order (user gestures
     // only; nothing here calls play() programmatically).
     for (let index = 0; index < selectionOrder.length; index += 1) {
-      await rows.nth(index).click();
+      await rows.nth(index).getByTestId(TESTIDS.trackMore).click();
+      await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
     }
+    const playerBar = page.getByRole('region', { name: 'Player', exact: true });
+    await playerBar.getByRole('button', { name: 'Queue', exact: true }).click();
 
     // The queue must converge on exactly the selection order. The poll value
     // is the named verdict (or null): a missing queue or any divergence keeps
@@ -227,15 +228,13 @@ test.describe.serial('player queue follows library-selection order', () => {
         timeout: 15_000,
         message:
           'player queue did not converge on library-selection order ' +
-          '(missing queue-item/now-playing/player-next hooks or a divergent order)',
+          '(missing queue-item/now-playing hooks or a divergent order)',
       })
       .toBeNull();
 
-    // Advancing the queue must surface the second selected track. Titles are
-    // read from the rendered rows (text before the " — artist" suffix).
-    const secondRowText = (await rows.nth(1).innerText().catch(() => '')).trim();
-    const secondTitle = secondRowText.split('—')[0]?.trim() || selectionOrder[1]!;
-    await page.getByTestId(PLAYER_NEXT).click();
+    // Advancing the queue must surface the second selected track.
+    const secondTitle = apiItems?.find((item) => item.id === selectionOrder[1])?.title || selectionOrder[1]!;
+    await playerBar.getByRole('button', { name: 'Next track', exact: true }).click();
     await expect(
       page.getByTestId(NOW_PLAYING),
       `advancing the queue must surface the second selected track (${NOW_PLAYING} naming it)`,

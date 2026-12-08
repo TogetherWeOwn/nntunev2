@@ -388,7 +388,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
       .then(() => true)
       .catch(() => false);
     if (playerVisible) {
-      await page.getByTestId(TESTIDS.libraryItem).first().click().catch(() => {});
+      await page.getByTestId(TESTIDS.libraryItem).first().getByRole('button', { name: /^Play / }).click().catch(() => {});
       await page.waitForTimeout(2_000);
     }
 
@@ -404,7 +404,6 @@ test.describe.serial('ingest → play → meter → browser', () => {
     expect(metaRes.ok(), `usage read failed: HTTP ${metaRes.status()}`).toBe(true);
     const meta = extractPlanMeta(JSON.parse(metaBody));
     expect(meta.used).toBeLessThanOrEqual(meta.limit);
-    await expect(page.getByTestId(TESTIDS.usageMeter).first()).toBeVisible({ timeout: 15_000 });
   });
 
   test('ingested audio actually plays in the browser', async ({ page, request }) => {
@@ -440,10 +439,10 @@ test.describe.serial('ingest → play → meter → browser', () => {
       timeout: 60_000,
     });
 
-    // User gesture #1: selecting the staged synthetic track in the library.
-    // A player may start on selection or only load the track; both are
+    // User gesture #1: the staged synthetic track's row Play button.
+    // A player may start on it or only load the track; both are
     // handled below, but nothing here calls play() programmatically.
-    await item.click();
+    await item.getByRole('button', { name: /^Play / }).click();
     const audio = page.getByTestId(TESTIDS.audioPlayer);
     await expect(audio, 'selecting the library track did not show the audio player').toBeVisible({
       timeout: 15_000,
@@ -600,7 +599,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
       firstTrack,
       'ingested track missing from library — ingest spec must run first',
     ).toBeVisible({ timeout: 60_000 });
-    await firstTrack.click();
+    await firstTrack.getByRole('button', { name: /^Play / }).click();
 
     const player = page.getByTestId(TESTIDS.audioPlayer);
     await expect(
@@ -831,7 +830,7 @@ test.describe.serial('ingest → play → meter → browser', () => {
       item,
       'ingested track missing from library — ingest spec must run first',
     ).toBeVisible({ timeout: 60_000 });
-    await item.click();
+    await item.getByRole('button', { name: /^Play / }).click();
     const audio = page.getByTestId(TESTIDS.audioPlayer);
     await expect(
       audio,

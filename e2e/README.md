@@ -65,49 +65,18 @@ the activation checklist is accurate:
   This is a source-level route contract, not proof that conditional markup is
   reachable or visible at runtime; the smoke separately checks selected hooks
   in rendered pages. `/signup`'s real submission, ingest/library/stream/usage
-  endpoints, and usage-meter enforcement still depend on their venture
+  endpoints, and usage enforcement still depend on their venture
   slices; the journey specs expose those missing backend behaviors directly.
 
 ## Track interaction hooks
 
-Track menus and selection add hooks without renaming the existing library,
-queue, audio or metering contracts. `helpers/contract.ts` registers
-`track-more`, `favorite-more` and `track-selection-toolbar` on the library, and
-`queue-more`, `queue-drop-target` and `queue-selection-toolbar` on the shared
-queue panel. `track-context-menu` belongs to the shared top-layer menu;
-only an open menu renders it. Scope row actions by the existing stable
-`data-id` (library) or `data-track-id` (queue), never by row position.
-The queue selection toolbar renders only while tracks are selected.
-
-`apps/web/src/lib/contract.test.ts` checks both route and shared-component
-sources for these declarations. Browser coverage lives in
-`apps/web/tests/track-interactions.spec.ts`; it complements rather than
-replaces the existing range-selection and playback journey suites.
-
-Queue insertion/reordering and Select remain metadata-only. The separate
-Play now menu action is an explicit transport gesture: it hydrates only the
-selected track, attempts playback once, and reports blocked or streamless
-outcomes without retrying. Batch Play now arranges the whole displayed selection,
-including the old current track when selected. Queue toolbar moves and Play next
-retain queue order even when checkboxes were activated in reverse order.
-Later queue/auth changes invalidate pending playback feedback. Done restores stranded focus to a surviving control rather than the
-page body; group drops resolve insertion boundaries outside the moving IDs.
-Copy link is inline rather than a one-choice submenu. Add to playlist
-lists your playlists plus New playlist, or adds to a new playlist when you
-have none. Touch queue
-grips autoscroll the nearest scrolling pane while held at its edge; drop,
-Escape, hidden-page and unmount cleanup stop the animation.
-Pending long-presses cancel on page blur, hiding, scroll or pointer release
-outside the row; a hidden page also invalidates native drag tokens before
-any later drop. Unit tests cover gesture lifecycle cleanup, and browser
-coverage includes interruption cases plus open-menu/batch-selection axe scans
-at desktop and narrow widths. Those scans reject serious/critical findings;
-they do not replace manual keyboard, touch or assistive-technology review.
-
-These UI changes follow **AGENTS.md — Clean-room, YouTube and MetaBrainz
-guardrails**: original presentation, existing semantic colours, no changes to
-embedded video or catalogue licensing. Offline interaction tests are not
-staging ingest→play→meter acceptance evidence.
+`helpers/contract.ts` registers `library-item`, `library-list` and `track-more`
+on the song table, and `queue-panel` on the demo player. `track-context-menu`
+belongs to the shared top-layer menu; only an open menu renders it. Scope row
+actions by the stable `data-id` (song table) or `data-track-id` (queue), never
+by row position. A row's Play button or a double-click plays it; "Add to queue"
+is in its `track-more` menu. Offline interaction tests are not staging
+ingest→play→meter acceptance evidence.
 
 ## Player contract migration (app-shell redesign, design spec v1)
 
@@ -115,13 +84,11 @@ The custom player bar replaces the native `<audio controls>` timeline this
 suite used to click. The migration is already done on the test side, so the
 player-bar build changes product code only:
 
-- **Kept hooks** (`helpers/contract.ts` `TESTIDS`): `library-item`,
-  `audio-player` (the `<audio>` element — it loses its native `controls`),
-  `usage-meter` (rail footer XOR library page — never two in the DOM at
-  once).
-- **Mapped hooks**: `now-playing` and `player-next` move from the demo/queue
-  UI to the player bar's identity cluster and Next transport; the library
-  page's `library-now-playing` readout retires into `now-playing`.
+- **Kept hooks** (`helpers/contract.ts` `TESTIDS`): `library-item` and
+  `audio-player` (the `<audio>` element — it loses its native `controls`).
+- **Player identity and Next**: `now-playing` is in the queue panel, the
+  player bar's title is `library-now-playing`, and Next is the button named
+  "Next track".
 - **New hooks**: `player-bar`, `player-play-pause`, `player-seek` (a native
   `input[type=range]` with slider semantics and an `aria-valuetext` like
   "1:23 of 3:45"), `player-volume`, plus shell hooks `shell-topbar` (both

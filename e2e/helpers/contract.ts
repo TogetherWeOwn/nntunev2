@@ -29,22 +29,13 @@ export const TESTIDS = {
   libraryStaleBadge: 'library-stale-badge',
   trackContextMenu: 'track-context-menu',
   trackMore: 'track-more',
-  favoriteMore: 'favorite-more',
-  trackSelectionToolbar: 'track-selection-toolbar',
-  queueDropTarget: 'queue-drop-target',
-  queueMore: 'queue-more',
-  queueSelectionToolbar: 'queue-selection-toolbar',
   // Player contract across the app-shell redesign (design spec v1): the
-  // audio element keeps this hook (its native `controls` go away), the
-  // usage meter keeps its hook (rail footer XOR library page, never
-  // both), and the identity/transport hooks below (today in the demo
-  // player) move to the persistent player bar. See helpers/player-ui.ts
-  // and e2e/README.md ("Player contract migration").
+  // audio element keeps this hook (its native `controls` go away) and
+  // `now-playing` sits in the queue panel. See helpers/player-ui.ts and
+  // e2e/README.md ("Player contract migration").
   audioPlayer: 'audio-player',
   playerSeek: 'player-seek',
-  usageMeter: 'usage-meter',
   nowPlaying: 'now-playing',
-  playerNext: 'player-next',
   queuePanel: 'queue-panel',
   planLimitNotice: 'plan-limit-notice',
   // App-shell hooks (design spec v1, W10 build): the top bar exists in both
