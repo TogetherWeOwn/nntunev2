@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     private_library::{
-        art_releases, page, shared_art_releases, shared_page, stage_admission, subsonic_access,
+        art_releases, page, shared_has_release, shared_page, stage_admission, subsonic_access,
         Admission,
     },
     worker_entry::playback_store_for_postgres_test,
@@ -30,6 +30,7 @@ const RECIPIENT: &str = "library-invitee";
 const OTHER_MEMBER: &str = "library-unrelated";
 const JOB: &str = "catalogue-new";
 const MBID: &str = "ab310000-0000-4000-8000-000000000000";
+const OTHER_RELEASE: &str = "ab310000-0000-4000-8000-000000000001";
 
 async fn connect() -> Client {
     connect_fixture(DB).await
@@ -335,21 +336,26 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             [track.as_str()]
         );
-        assert_eq!(
-            shared_art_releases(&writer, user, policy, scope)
+        assert!(
+            shared_has_release(&writer, user, policy, scope, &[MBID.to_owned()])
                 .await
-                .unwrap(),
-            [MBID]
+                .unwrap()
         );
     }
     assert!(shared_page(&writer, "catalogue-other", policy, scope, None, 50)
         .await
         .unwrap()
         .is_none());
-    assert!(shared_art_releases(&writer, "catalogue-other", policy, scope)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        !shared_has_release(&writer, "catalogue-other", policy, scope, &[MBID.to_owned()])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !shared_has_release(&writer, ISSUER, policy, scope, &[OTHER_RELEASE.to_owned()])
+            .await
+            .unwrap()
+    );
     let storage_deadline = SystemTime::now() + Duration::from_secs(120);
     assert!(
         writer

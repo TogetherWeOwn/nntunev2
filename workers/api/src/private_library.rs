@@ -476,21 +476,23 @@ pub(crate) async fn shared_page(
     entries(&rows)
 }
 
-/// The releases of the shared catalogue's playable tracks.
-pub(crate) async fn shared_art_releases(
+/// Whether the shared catalogue has a playable track on any of `releases`.
+pub(crate) async fn shared_has_release(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
-) -> Result<Vec<String>, StoreError> {
+    releases: &[String],
+) -> Result<bool, StoreError> {
     let publication = scope.publication;
     let expires = i64::try_from(policy.expires_at).map_err(|_| StoreError)?;
-    db.query_typed(
+    db.query_typed_one(
         concat!(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
-            ") SELECT DISTINCT t.release_id::text ",
+            ") SELECT EXISTS (SELECT 1 ",
             include_str!("private_library_shared.sql"),
+            " AND t.release_id = ANY($8::text[]::uuid[]))",
         ),
         &[
             (&user, Type::TEXT),
@@ -500,7 +502,7 @@ pub(crate) async fn shared_art_releases(
             (&uuid_text(publication.environment), Type::TEXT),
             (&uuid_text(publication.library), Type::TEXT),
             (&uuid_text(scope.root_version), Type::TEXT),
-            (&None::<i64>, Type::INT8),
+            (&releases, Type::TEXT_ARRAY),
             (&None::<i32>, Type::INT4),
             (&uuid_text(publication.provider_configuration), Type::TEXT),
             (&publication.bucket, Type::TEXT),
@@ -508,7 +510,6 @@ pub(crate) async fn shared_art_releases(
     )
     .await
     .map_err(|_| StoreError)?
-    .iter()
-    .map(|row| row.try_get(0).map_err(|_| StoreError))
-    .collect()
+    .try_get(0)
+    .map_err(|_| StoreError)
 }
