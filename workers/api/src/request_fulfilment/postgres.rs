@@ -79,7 +79,7 @@ pub(crate) type OwnerProgress = std::collections::HashMap<String, serde_json::Va
 const RETRYABLE: &str = "NOT holds_slot AND (state = 'needs_review' OR
     (state = 'failed' AND job->'state'->>'reason' IN ('source_job_failed',
      'target_not_in_mirror', 'album_tracklist_mismatch', 'too_many_files',
-     'target_file_missing', 'rejected_in_review')))";
+     'target_file_missing', 'pull_overdue', 'rejected_in_review')))";
 
 pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerProgress> {
     let sql = format!(

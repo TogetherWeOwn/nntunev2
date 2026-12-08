@@ -183,20 +183,22 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
 }
 
 #[test]
-fn a_long_album_pulls_in_batches_and_an_oversized_one_fails() {
+fn a_long_album_pulls_a_few_files_per_tick_and_an_oversized_one_fails() {
     let d = album_deps();
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
     let files = (1..=100).map(|n| file(&format!("f{n}"), 1 + u32::from(n > 1)));
     complete(&d, "r1", files.collect());
-    // One poll then seven steps of eight files fill this tick's eight steps.
+    // One poll, then four files: a tick stays far inside its database connection.
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     let job = d.store.job("r1").unwrap();
     let State::Pulling { files, .. } = &job.state else {
         panic!("{job:?}")
     };
-    assert_eq!(files.iter().filter(|f| f.ticket.is_some()).count(), 56);
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(files.iter().filter(|f| f.ticket.is_some()).count(), 4);
+    for _ in 0..30 {
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+    }
     assert_eq!(d.ingest.submitted.borrow().len(), 100);
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
     let d = album_deps();
@@ -207,6 +209,27 @@ fn a_long_album_pulls_in_batches_and_an_oversized_one_fails() {
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     let reason = "too_many_files".to_string();
     assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
+}
+
+#[test]
+fn a_pull_past_its_deadline_fails_retryably_and_frees_the_slot() {
+    let d = album_deps();
+    let expired = MusicSourceError::BadResponse("signed link expired");
+    d.source
+        .link_errors
+        .borrow_mut()
+        .insert("f1".into(), expired);
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert_eq!(job.state.as_str(), "pulling");
+    assert_eq!(block_on(d.store.source_slots_held()), Ok(1));
+    block_on(run_tick(&d, job.updated_at + 3600)).unwrap();
+    let reason = "pull_overdue".to_string();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+    assert_eq!(block_on(d.store.source_slots_held()), Ok(0));
 }
 
 #[test]

@@ -14,13 +14,19 @@ use super::{
 };
 use nntune_music_source::MusicSourceError as E;
 
-const MAX_STEPS_PER_JOB: usize = 8;
+const MAX_STEPS_PER_JOB: usize = 16;
 /// Saved just before a start is sent; a later tick finding it fails the job
 /// rather than resend a start whose outcome is unknown.
 const START_SENT: &str = "source_start_sent";
 const TICK_BATCH: usize = 16;
-/// Files linked and handed off per step; most files one source job may list.
-const PULL_BATCH: usize = 8;
+/// One file per step, so each is saved before the next starts, and at most
+/// this many files per tick: a tick that outlives its database connection
+/// (about ten minutes) loses its work and its lease release.
+const PULL_BATCH: usize = 1;
+const PULLS_PER_TICK: usize = 4;
+/// How long a pull may take from its `updated_at`; past it the job fails
+/// (retryable) so its source slot is freed.
+const PULL_DEADLINE_SECS: i64 = 3600;
 const MAX_JOB_FILES: usize = 100;
 /// How long a fetch or ingest may run, from its `updated_at` (state entry).
 const DEADLINE_SECS: i64 = 2 * 86_400;
@@ -37,11 +43,18 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
     if !deps.settings().enabled {
         return Ok(report);
     }
+    let mut pulls = 0;
     for mut job in deps.store().due(now, TICK_BATCH).await? {
         let mut claimed = false;
         for _ in 0..MAX_STEPS_PER_JOB {
             if !job.state.is_workable() || job.due_at > now {
                 break;
+            }
+            if matches!(job.state, State::Pulling { .. }) {
+                if pulls == PULLS_PER_TICK {
+                    break;
+                }
+                pulls += 1;
             }
             let expected = job.version;
             let next = step(deps, job.clone(), claimed, now).await?;
@@ -228,6 +241,9 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
             chosen,
             mut files,
         } => {
+            if now - job.updated_at >= PULL_DEADLINE_SECS {
+                return Ok(fail(job, "pull_overdue", now));
+            }
             let Ok(job_id) = JobId::parse(&source_job_id) else {
                 return Ok(fail(job, "invalid_source_id", now));
             };

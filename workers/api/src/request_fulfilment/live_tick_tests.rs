@@ -13,7 +13,9 @@ use super::fixtures::{block_on, recording, REC};
 use super::live_stub_tests::{pulled, Wire, BASE, KEY, T0};
 use super::memory::{MemoryMirror, MemoryStore};
 use super::*;
-use crate::popular_feed_run::{RunLock, RUN_LEASE_SECS};
+use crate::popular_feed_run::RunLock;
+
+use super::scheduled::TICK_LEASE_SECS;
 
 /// [`WorkerDownload`]'s contract over the stub: only a `200` opens.
 struct StubDownload(Wire);
@@ -214,7 +216,7 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state, State::Playable);
     let playable_version = job.version;
-    let (start, until) = (T0 as i64, T0 as i64 + RUN_LEASE_SECS);
+    let (start, until) = (T0 as i64, T0 as i64 + TICK_LEASE_SECS);
     let second = (start + POLL_SECS, until + POLL_SECS);
     let want = [
         format!("acquire t-1 {start}..{until} after [], queued v{queued_version}"),
@@ -320,7 +322,7 @@ fn a_store_read_failure_during_a_tick_still_releases_the_lease() {
         block_on(run_tick_scheduled(&d, &lease, "t-1")),
         Err(StoreError)
     );
-    let (start, end) = (T0 as i64, T0 as i64 + RUN_LEASE_SECS);
+    let (start, end) = (T0 as i64, T0 as i64 + TICK_LEASE_SECS);
     let version = d.store.job("r1").unwrap().version;
     let want = [
         format!("acquire t-1 {start}..{end} after [], queued v{version}"),
