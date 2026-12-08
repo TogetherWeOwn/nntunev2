@@ -168,7 +168,11 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         let cache = worker::Cache::default();
         let key = format!("{origin}{path}");
         match cache.get(key.as_str(), false).await {
-            Ok(Some(hit)) => hit,
+            // A cache hit has immutable headers, and the request wrapper adds its own.
+            Ok(Some(hit)) => {
+                let headers = hit.headers().clone();
+                hit.with_headers(headers)
+            }
             _ => {
                 let (mut response, keep) = fill(env, target, size, &origin).await?;
                 if keep {
