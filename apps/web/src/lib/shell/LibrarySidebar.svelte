@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
 	import Icon from '../design/Icon.svelte';
 	import CreatePlaylistDialog, { openCreatePlaylist } from '../library/CreatePlaylistDialog.svelte';
 	import { browserStorage, LIBRARY_SAVED_KEY } from '../library/cache.js';
@@ -8,6 +9,7 @@
 	import { readOpened, recordOpened, type Opened } from '../library/opened.js';
 	import { saved, type SavedKind } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
+	import { matchesBoundary } from './public-routes.js';
 	import {
 		arrangeSaved,
 		FILTER_LABELS,
@@ -101,7 +103,7 @@
 <CreatePlaylistDialog />
 <div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
 	<div class="head">
-		<a class="title" href="/library" aria-label="Your Library overview">
+		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>
 			<Icon name="library" size={22} /><span>Your Library</span>
 		</a>
 		<div class="menu-root">

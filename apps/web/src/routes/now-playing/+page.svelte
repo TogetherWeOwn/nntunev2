@@ -14,6 +14,7 @@
 
 	// A loader can supply verified local cues for the current queue entry.
 	let { lyrics = null }: { lyrics?: TrackLyrics | null } = $props();
+	const openLyrics = page.state.showLyrics === true;
 
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
@@ -187,7 +188,7 @@
 						</div>
 					{/if}
 					{#key track.id}
-						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true} />
+						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={openLyrics} />
 					{/key}
 					<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
 				</div>
