@@ -924,6 +924,20 @@ fn seed_key_issues_and_revokes_an_owner_subsonic_key() {
     let gone = service_call(&h, Some(SEED_KEY), "POST", "/v1/internal/subsonic-credentials/revoke", json!({"id": id}));
     assert_eq!(gone.status, 200, "{}", gone.body);
     assert!(h.store.subsonic_credentials.borrow()[&id].1.revoked_at.is_some());
+
+    let named = |user_id: &str| json!({"label": "smoke", "user_id": user_id});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1")).status, 404);
+    seed_user(&h, "bot1", "bot@example.com");
+    h.store.service_accounts.borrow_mut().insert("bot1".into());
+    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1"));
+    assert_eq!(made.status, 201, "{}", made.body);
+    let id = body(&made)["id"].as_str().unwrap().to_string();
+    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "bot1");
+    let revoke = "/v1/internal/subsonic-credentials/revoke";
+    let wrong = json!({"id": id, "user_id": "admin1"});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, wrong).status, 404);
+    let gone = json!({"id": id, "user_id": "bot1"});
+    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, gone).status, 200);
 }
 
 #[test]
