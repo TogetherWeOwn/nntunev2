@@ -547,6 +547,35 @@ scans both link tables, and a replay packet deleting tens of urls exceeds the
 reads, and took under 10 s on a restored copy. Rollback is a forward migration
 dropping both indexes.
 
+## Search views (0077)
+
+0077 creates `mb_search_artist`, `mb_search_album` and `mb_search_track`: the
+artists, release groups and recordings the search ranks, each with its release
+count as popularity (see the migration for the cut-offs), plus the
+`mb_refresh_search()` function. On the Rank 157 mirror they hold 371k, 701k and
+1.36M rows (about 770 MB with indexes). The views are created `WITH NO DATA`
+because the tracked runner's 90 s statement limit is shorter than the build.
+The first `mb_refresh_search()` populates them (the three SELECTs took 80 s,
+47 s and 117 s read-only, plus index builds); later calls refresh `CONCURRENTLY`. Do not deploy an API
+that reads them before that first refresh.
+
+The replay and refresh jobs call `mb_refresh_search()` through
+`refresh.refresh_search_views`, at most once a day (stamp file
+`search-views.refreshed` in each job's own work directory), so the first
+scheduled run after the migration also populates the views. Order: apply 0077
+and its grants, then reinstall the host job code; job code that calls the
+function before then fails every run at the refresh step after publishing. The function is `SECURITY
+DEFINER` because the replay role must not own `mb_*` objects (`runtime_role`
+refuses it). Its `search_path` is `pg_catalog, pg_temp` so a caller's temporary
+objects cannot shadow what it reads. In the same session that applies 0077, as
+the migrator, grant `EXECUTE ON FUNCTION public.mb_refresh_search()` to every
+role the replay and refresh jobs connect as (otherwise their next run fails at
+the refresh step with `42501`), and
+`GRANT SELECT ON public.mb_search_artist, public.mb_search_album, public.mb_search_track TO <reader role>;`
+because no mirror default privileges cover new relations. Apply it through the
+protected mirror modes like `0065`; creating empty views blocks nothing.
+Rollback is a forward migration dropping the function and the views.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
