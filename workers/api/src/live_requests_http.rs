@@ -138,7 +138,7 @@ where
         match timed(steps, "admission_ms", admission).await {
             // An admitted file can still be quarantined or out of scope; only the
             // play read's own answer makes it `available`.
-            Ok(Admission::Admitted) => Err(match playable().await {
+            Ok(Admission::Admitted) => Err(match timed(steps, "rechecked_ms", playable()).await {
                 Ok(Some(row)) => held(row),
                 Ok(None) => answer("not_available", None),
                 Err(_) => unavailable(),
