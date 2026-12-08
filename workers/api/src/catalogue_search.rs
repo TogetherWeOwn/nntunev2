@@ -1,8 +1,10 @@
-//! `GET /v1/search`: trigram search over the whole MusicBrainz mirror.
+//! `GET /v1/search`: popularity-ranked search over the MusicBrainz mirror.
 //!
-//! Albums are release groups reached through `mb_release.title` (no index
-//! on `mb_release_group.name`); tracks carry the artist of their canonical
-//! release (`mb_recording_artist` is empty). The handler adds `available`.
+//! Hits come from the `mb_search_*` views (migration 0077), scored by trigram
+//! similarity of the title and "title artist" text plus the log of the
+//! entity's release count. Entities below the views' release-count cut-offs
+//! are not searchable: the whole-mirror trigram search that once filled short
+//! pages took seconds. The handler adds `available`.
 
 use serde::Serialize;
 use tokio_postgres::{types::Type, Error, Row};
@@ -10,30 +12,9 @@ use tokio_postgres::{types::Type, Error, Row};
 use crate::{catalogue::release_art_path, handlers::StoreError, postgres::PgQuery};
 
 const SEARCH_MAX_LIMIT: usize = 25;
-/// `pg_trgm.similarity_threshold` floors as in `workers/mb`: a floor that fills
-/// the page is exact, and higher floors let the GIN index skip rechecks.
-const SEARCH_FLOORS: [&str; 4] = ["0.7", "0.5", "0.4", "0.3"];
-
-const ARTISTS_SQL: &str = "SELECT mbid::text AS mbid, name, type, country::text AS country \
-     FROM mb_artist WHERE name % $1 \
-     ORDER BY similarity(name, $1) DESC, name ASC, mbid ASC LIMIT $2";
-const ALBUMS_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
-     h.year, g.artist_mbid::text AS artist_mbid, a.name AS artist \
-     FROM (SELECT r.release_group_mbid AS gid, max(similarity(r.title, $1)) AS score, \
-       min(r.year) AS year FROM mb_release r \
-       WHERE r.title % $1 AND r.release_group_mbid IS NOT NULL \
-       GROUP BY r.release_group_mbid ORDER BY score DESC, gid ASC LIMIT $2) h \
-     JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
-     ORDER BY h.score DESC, g.name ASC, g.mbid ASC";
-const TRACKS_SQL: &str =
-    "SELECT h.mbid::text AS mbid, h.title, rel.artist_mbid::text AS artist_mbid, \
-     a.name AS artist, h.release_mbid::text AS release_mbid, rel.title AS release_title, \
-     rel.year, h.duration_ms \
-     FROM (SELECT mbid, title, release_mbid, duration_ms, similarity(title, $1) AS score \
-       FROM mb_recording WHERE title % $1 ORDER BY score DESC, title ASC, mbid ASC LIMIT $2) h \
-     LEFT JOIN mb_release rel ON rel.mbid = h.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = rel.artist_mbid \
-     ORDER BY h.score DESC, h.title ASC, h.mbid ASC";
+const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
+const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
+const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
@@ -123,33 +104,45 @@ pub struct SearchResults {
     pub tracks: Vec<TrackHit>,
 }
 
-/// Run `statement` at each floor until one fills the page, else take the last
-/// floor's page. The floor is transaction-local (`set_config(.., true)`).
-async fn tiered<T>(
+/// `q` lowered, with punctuation as LIKE `_`: MusicBrainz stores "Anti‐Hero"
+/// with U+2010 and "n’" with U+2019, so a typed "anti-hero" or "n'" must match.
+/// Leading punctuation is dropped: a pattern opening with `_` scans every row.
+pub(crate) fn like_pattern(q: &str) -> String {
+    q.trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+async fn run<T>(
     db: &impl PgQuery,
     statement: &str,
     query: &SearchQuery,
     hit: fn(&Row) -> Result<T, Error>,
 ) -> Result<Vec<T>, StoreError> {
     let bound = i64::try_from(query.limit).map_err(|_| StoreError)?;
-    let mut rows = Vec::new();
-    for floor in SEARCH_FLOORS {
-        let set = "SELECT set_config('pg_trgm.similarity_threshold', $1, true)";
-        db.query_typed(set, &[(&floor, Type::TEXT)])
-            .await
-            .map_err(|_| StoreError)?;
-        rows = db
-            .query_typed(statement, &[(&query.q, Type::TEXT), (&bound, Type::INT8)])
-            .await
-            .map_err(|_| StoreError)?;
-        if rows.len() >= query.limit {
-            break;
-        }
-    }
-    rows.iter()
-        .map(hit)
-        .collect::<Result<_, _>>()
-        .map_err(|_| StoreError)
+    let pattern = like_pattern(&query.q);
+    db.query_typed(
+        statement,
+        &[
+            (&query.q, Type::TEXT),
+            (&bound, Type::INT8),
+            (&pattern, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .iter()
+    .map(hit)
+    .collect::<Result<_, _>>()
+    .map_err(|_| StoreError)
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {
@@ -191,20 +184,48 @@ fn track(row: &Row) -> Result<TrackHit, Error> {
     })
 }
 
-/// Search the kinds `query` asks for on one mirror transaction.
+async fn word_floor(db: &impl PgQuery, floor: &str) -> Result<(), StoreError> {
+    let set = "SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)";
+    db.query_typed(set, &[(&floor, Type::TEXT)])
+        .await
+        .map(drop)
+        .map_err(|_| StoreError)
+}
+
+/// Search the kinds `query` asks for on one mirror transaction. Several words
+/// try a high `<%` floor first: at the 0.6 default "love me" scored 14k albums
+/// and 40k tracks (1.3 s). A short page retries at the default.
 pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
 ) -> Result<SearchResults, StoreError> {
+    if !query.q.chars().any(char::is_alphanumeric) {
+        return Ok(SearchResults::default());
+    }
+    let several = query.q.contains(' ');
+    if several {
+        word_floor(db, "0.8").await?;
+    }
     let mut results = SearchResults::default();
     if query.artists {
-        results.artists = tiered(db, ARTISTS_SQL, query, artist).await?;
+        results.artists = run(db, ARTISTS_SQL, query, artist).await?;
     }
     if query.albums {
-        results.albums = tiered(db, ALBUMS_SQL, query, album).await?;
+        results.albums = run(db, ALBUMS_SQL, query, album).await?;
     }
     if query.tracks {
-        results.tracks = tiered(db, TRACKS_SQL, query, track).await?;
+        results.tracks = run(db, TRACKS_SQL, query, track).await?;
+    }
+    let short_albums = query.albums && results.albums.len() < query.limit;
+    let short_tracks = query.tracks && results.tracks.len() < query.limit;
+    if several && (short_albums || short_tracks) {
+        word_floor(db, "0.6").await?;
+        if short_albums {
+            results.albums = run(db, ALBUMS_SQL, query, album).await?;
+        }
+        if short_tracks {
+            results.tracks = run(db, TRACKS_SQL, query, track).await?;
+        }
     }
     Ok(results)
 }
