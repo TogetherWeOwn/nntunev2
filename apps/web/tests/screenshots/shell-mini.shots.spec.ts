@@ -31,7 +31,7 @@ test('phone mini player and full-screen player', async ({ page }) => {
 	await visit(page, '/home');
 	await shoot('mini-idle-home');
 	const primary = page.getByRole('navigation', { name: 'Primary', exact: true });
-	await page.goto('/library/tracks?view=albums');
+	await page.goto('/library/tracks');
 	await prepareApprovedDesignPlayback(page);
 	await shoot('mini-library');
 	await visit(page, '/home');

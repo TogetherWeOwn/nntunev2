@@ -47,11 +47,15 @@ test('library sidebar', async ({ page }) => {
 	await page.getByRole('button', { name: 'Filter albums' }).click();
 	await shoot('library-sidebar-chip-desktop');
 	await page.getByRole('button', { name: 'Clear filter' }).click();
-	await page.getByRole('button', { name: 'Compact list' }).click();
+	const viewAs = async (view: string) => {
+		await page.getByRole('button', { name: /View as/ }).click();
+		await page.getByRole('menuitemradio', { name: view, exact: true }).click();
+	};
+	await viewAs('Compact');
 	await page.getByRole('button', { name: /Sort by/ }).click();
 	await shoot('library-sidebar-compact-menu-desktop');
 	await page.getByRole('menuitemradio', { name: 'Creator' }).click();
-	await page.getByRole('button', { name: 'Compact list' }).click();
+	await viewAs('List');
 	await page.getByRole('button', { name: 'Create' }).click();
 	await shoot('library-sidebar-create-desktop');
 	await page.keyboard.press('Escape');

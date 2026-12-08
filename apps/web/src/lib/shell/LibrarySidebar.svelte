@@ -227,7 +227,10 @@
 	.tool:hover { color: var(--nt-fg); }
 	.tool.icon { padding: 0; inline-size: var(--nt-control-sm); justify-content: center; }
 	.sr { position: absolute; clip-path: inset(50%); }
-	.tools { justify-content: flex-start; }
+	.tools { position: relative; justify-content: flex-start; }
+	/* Anchored to the row: a menu anchored to its own button can leave the screen. */
+	.tools .menu-root { position: static; }
+	.tools .menu.end { inset-inline-end: var(--nt-space-px-8); }
 	.tools > .tool.icon { margin-inline-end: auto; }
 	.find { display: flex; flex: 1; align-items: center; gap: var(--nt-space-px-8); min-inline-size: 0; padding-inline: var(--nt-space-px-8); border-radius: var(--nt-radius-sm); background: var(--nt-shell-elevated); color: var(--nt-fg-muted); }
 	.find input { flex: 1; min-inline-size: 0; min-block-size: var(--nt-control-sm); padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); outline: none; }

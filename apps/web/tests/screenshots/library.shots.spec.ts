@@ -60,12 +60,11 @@ test('Your Library lists Liked Songs and saved items, filters by type and sorts'
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
 
-test('the track tools stay reachable and an empty library has one action', async ({ page, origin }) => {
+test('an empty library has one action', async ({ page, origin }) => {
 	await open(page, origin, []);
-	await expect(page.getByRole('navigation', { name: 'Track tools' }).getByRole('link', { name: 'All tracks' })).toHaveAttribute('href', '/library/tracks');
-	await expect(page.getByRole('link', { name: 'Search the catalogue' })).toHaveAttribute('href', '/search');
+	await expect(page.getByRole('link', { name: 'Find music' })).toHaveAttribute('href', '/search');
 	await page.getByRole('button', { name: 'Albums' }).click();
-	await expect(page.getByRole('link', { name: 'Search the catalogue' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Find music' })).toBeVisible();
 });
 
 for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
@@ -85,7 +84,7 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await page.getByRole('button', { name: 'List', exact: true }).click();
 		await page.screenshot({ path: `${shotDir}/library-list-${name}.png`, fullPage: true });
 		await open(page, origin, []);
-		await expect(page.getByRole('link', { name: 'Search the catalogue' })).toBeVisible();
+		await expect(page.getByRole('link', { name: 'Find music' })).toBeVisible();
 		await page.screenshot({ path: `${shotDir}/library-empty-${name}.png`, fullPage: true });
 		await context.close();
 	});

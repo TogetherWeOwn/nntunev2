@@ -69,10 +69,10 @@
 			<li>
 				{#if entry.key === 'liked'}
 					{#if layout === 'grid'}
-						<a class="liked-card" href={entry.href}>
+						<div class="liked-card">
 							<span class="heart-tile"><Icon name="heart-filled" size={48} /></span>
-							<strong>{entry.title}</strong><span class="line">{entry.lines[0]}</span>
-						</a>
+							<a href={entry.href}>{entry.title}</a><span class="line">{entry.lines[0]}</span>
+						</div>
 					{:else}
 						<span class="thumb heart-tile"><Icon name="heart-filled" size={24} /></span>
 						<a href={entry.href}>{entry.title}</a>
@@ -105,7 +105,8 @@
 	.chips button[aria-pressed='true'] { background: var(--nt-fg); color: var(--nt-bg); }
 	ul { margin: 0; padding: 0; list-style: none; }
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); }
-	.grid :global(.card) { inline-size: auto; }
+	.grid :global(.card) { grid-template-columns: minmax(0, 1fr); inline-size: auto; }
+	.grid :global(.card .image) { display: block; }
 	.grid :global(.line) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.list li { position: relative; display: grid; grid-template-columns: 3rem 1fr; column-gap: var(--nt-space-px-12); align-items: center; padding: var(--nt-space-px-8); border-radius: var(--nt-radius-pane); }
 	.list li:hover, .list li:focus-within { background: var(--nt-surface-hover); }
@@ -115,8 +116,10 @@
 	.list a::after { content: ''; position: absolute; inset: 0; }
 	.list span { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.heart-tile { display: grid; place-items: center; background: linear-gradient(135deg, #5b3df5, var(--nt-accent)); color: #fff; }
-	.liked-card { position: relative; display: grid; align-content: start; gap: var(--nt-space-px-4); inline-size: auto; padding: var(--nt-space-px-12); border-radius: var(--nt-radius-pane); color: var(--nt-fg); text-decoration: none; }
-	.liked-card:hover { background: var(--nt-surface-hover); }
+	.liked-card { position: relative; display: grid; align-content: start; gap: var(--nt-space-px-4); padding: var(--nt-space-px-12); border-radius: var(--nt-radius-pane); }
+	.liked-card:hover, .liked-card:focus-within { background: var(--nt-surface-hover); }
+	.liked-card a { color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; }
+	.liked-card a::after { content: ''; position: absolute; inset: 0; }
 	.liked-card .heart-tile { margin-block-end: var(--nt-space-px-8); aspect-ratio: 1; border-radius: var(--nt-radius-pane); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
 	.liked-card .line { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 </style>
