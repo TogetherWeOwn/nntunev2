@@ -2588,12 +2588,11 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
-    /// Title and length of the given recordings from the mirror.
-    fn catalogue_recordings(
+    /// Titles of the given (recording, release) pairs from the mirror.
+    fn catalogue_titles(
         &self,
-        _mbids: &[String],
-    ) -> impl Future<Output = Result<std::collections::HashMap<String, (String, Option<i32>)>, StoreError>>
-    {
+        _wanted: &[String],
+    ) -> impl Future<Output = Result<crate::catalogue_detail::Titles, StoreError>> {
         async { Ok(Default::default()) }
     }
     fn service_catalogue_tracks(
@@ -6297,7 +6296,7 @@ where
     let titles = if untitled.is_empty() {
         Default::default()
     } else {
-        match ctx.store.catalogue_recordings(&untitled).await {
+        match ctx.store.catalogue_titles(&untitled).await {
             Ok(titles) => titles,
             Err(_) => return unavailable(),
         }
