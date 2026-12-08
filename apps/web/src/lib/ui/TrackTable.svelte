@@ -42,6 +42,7 @@
 	const hasAlbum = $derived(rows.some((row) => row.album));
 	const hasDate = $derived(rows.some((row) => row.addedAt !== undefined));
 	let selectedKey = $state<string | null>(null);
+	const tabKey = $derived(rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key);
 	let list = $state<HTMLOListElement>();
 	let menu = $state.raw<MenuRequest | null>(null);
 	let pointer = 'mouse';
@@ -108,9 +109,10 @@
 			{@const current = row.playable && row.id === playingId}
 			{@const heart = likes?.(row)}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
-			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key}
+			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key} class:request={!row.playable && request}
 				class:highlighted={row.id === highlightId} data-highlighted={row.id === highlightId ? '' : undefined} data-id={row.id} data-testid={itemTestId}
-				aria-current={current ? 'true' : undefined} tabindex={index === 0 || selectedKey === row.key ? 0 : -1}
+				aria-current={current ? 'true' : undefined} tabindex={row.key === tabKey ? 0 : -1}
+				onfocus={() => (selectedKey = row.key)}
 				use:contextMenu={(invoker, point) => openMenu(row, invoker, point)}
 				onpointerdown={(event) => (pointer = event.pointerType)}
 				onclick={(event) => rowClick(event, row)}
@@ -214,7 +216,8 @@
 		.songs { --cols: minmax(0, 1fr) 2.5rem; }
 		.head { display: none; }
 		.row { padding-inline: var(--nt-space-px-8); }
-		.index, .heart-cell, .duration { display: none; }
+		.index, .heart-cell, .row:not(.request) .duration { display: none; }
+		.row.request { grid-template-columns: minmax(0, 1fr) auto 2.5rem; }
 		.row button.more { opacity: 1; }
 	}
 	@media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }

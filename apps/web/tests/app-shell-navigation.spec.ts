@@ -170,6 +170,10 @@ async function expectCurrentDestination(
 			currentMarkers(page),
 			`expected no Primary-nav marker on ${path}: Your Library is its own pane on desktop.`
 		).toHaveCount(0, { timeout: PRESENCE_TIMEOUT });
+		await expect(
+			libraryDestinationLink(page),
+			`expected the Your Library pane title marked aria-current="page" on ${path}.`
+		).toHaveAttribute('aria-current', 'page', { timeout: PRESENCE_TIMEOUT });
 		return;
 	}
 	const link = expected === 'Home' ? homeDestinationLink(page) : searchDestinationLink(page);
