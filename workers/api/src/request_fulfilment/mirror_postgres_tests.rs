@@ -125,12 +125,12 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
 /// punctuation still names the album.
 #[tokio::test]
 async fn an_album_matches_a_sibling_edition_of_the_release_group() {
-    const GROUP: &str = "c3c3c3c3-0000-4000-8000-000000000001";
-    const PHYSICAL: &str = "c3c3c3c3-0000-4000-8000-000000000002";
-    const DIGITAL: &str = "c3c3c3c3-0000-4000-8000-000000000003";
-    const SONG: &str = "c3c3c3c3-0000-4000-8000-000000000004";
-    const ARTIST: &str = "c3c3c3c3-0000-4000-8000-000000000006";
-    const NO_ISRC: &str = "c3c3c3c3-0000-4000-8000-000000000005";
+    const GROUP: &str = "f6f6f6f6-0000-4000-8000-000000000001";
+    const PHYSICAL: &str = "f6f6f6f6-0000-4000-8000-000000000002";
+    const DIGITAL: &str = "f6f6f6f6-0000-4000-8000-000000000003";
+    const SONG: &str = "f6f6f6f6-0000-4000-8000-000000000004";
+    const ARTIST: &str = "f6f6f6f6-0000-4000-8000-000000000006";
+    const NO_ISRC: &str = "f6f6f6f6-0000-4000-8000-000000000005";
     const DIGITAL_ISRC: &str = "USCCC8700001";
     let client = super::postgres_tests::connect().await;
     client
