@@ -2603,11 +2603,11 @@ impl PgStore {
                     .map(catalogue_track_from_row)
                     .collect::<Result<_, _>>()?;
                 tx.commit().await.map_err(|_| StoreError)?;
-                Ok((
-                    artist_rows,
-                    release_rows,
-                    crate::catalogue::retain_member_track_occurrences(track_rows, &member_pairs),
-                ))
+                let track_rows =
+                    crate::catalogue::retain_member_track_occurrences(track_rows, &member_pairs);
+                let mut artist_rows = artist_rows;
+                crate::catalogue::add_track_artists(&mut artist_rows, &track_rows);
+                Ok((artist_rows, release_rows, track_rows))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -3292,6 +3292,8 @@ fn catalogue_release_track_from_row(
         duration_ms: row.try_get("duration_ms").map_err(|_| StoreError)?,
         medium_no: row.try_get("medium_no").map_err(|_| StoreError)?,
         track_no: row.try_get("track_no").map_err(|_| StoreError)?,
+        artist_mbid: row.try_get("artist_mbid").map_err(|_| StoreError)?,
+        artist_name: row.try_get("artist_name").map_err(|_| StoreError)?,
     })
 }
 

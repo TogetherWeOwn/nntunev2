@@ -33156,6 +33156,8 @@ pub(crate) mod tests {
             release_title: Some("Catalogue Fixture".to_string()),
             artist_mbid: Some(CAT_ARTIST.to_string()),
             artist_name: Some("Fixture Artist".to_string()),
+            album_artist_mbid: None,
+            album_artist_name: None,
         }
     }
 
@@ -33174,6 +33176,8 @@ pub(crate) mod tests {
             release_title: None,
             artist_mbid: None,
             artist_name: None,
+            album_artist_mbid: None,
+            album_artist_name: None,
         }
     }
 
@@ -33503,6 +33507,8 @@ pub(crate) mod tests {
                 duration_ms: Some(200_000),
                 medium_no: Some(1),
                 track_no: Some(1),
+                artist_mbid: None,
+                artist_name: None,
             }],
         );
     }
@@ -34151,6 +34157,8 @@ pub(crate) mod tests {
                 duration_ms: Some(180_000),
                 medium_no: Some(1),
                 track_no: Some(1),
+                artist_mbid: None,
+                artist_name: None,
             }],
         );
         let unowned = h.call_full(

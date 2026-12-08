@@ -191,6 +191,9 @@ pub struct ReleaseTrackDbRow {
     pub duration_ms: Option<i32>,
     pub medium_no: Option<i16>,
     pub track_no: Option<i16>,
+    /// The track's own artist; `None` takes the release's.
+    pub artist_mbid: Option<String>,
+    pub artist_name: Option<String>,
 }
 
 /// One app-side library page row (see [`library_page_statement`]): the
@@ -263,6 +266,9 @@ pub struct LibraryDbRow {
     pub release_title: Option<String>,
     pub artist_mbid: Option<String>,
     pub artist_name: Option<String>,
+    /// The release's artist when the track names another, as on a compilation.
+    pub album_artist_mbid: Option<String>,
+    pub album_artist_name: Option<String>,
 }
 
 /// Caller-visible artist. Mirrors the mirror worker's `Artist` shape
@@ -339,6 +345,11 @@ pub struct LibraryEntry {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub artist_mbid: Option<String>,
+    /// The release's artist when `artist` names the track's own, as on a compilation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_artist_mbid: Option<String>,
     pub release: Option<String>,
     pub duration_ms: Option<i32>,
     pub track_no: Option<i16>,
@@ -400,6 +411,24 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
     }
 }
 
+/// Add the artists `tracks` name that `artists` lacks: a compilation's tracks name performers who
+/// own no member release, and a client following a song's artist must find them.
+pub fn add_track_artists(artists: &mut Vec<ArtistDbRow>, tracks: &[TrackDbRow]) {
+    for track in tracks {
+        if let (Some(id), Some(name)) = (&track.artist_mbid, &track.artist_name) {
+            if !artists.iter().any(|artist| &artist.mbid == id) {
+                artists.push(ArtistDbRow {
+                    mbid: id.clone(),
+                    name: name.clone(),
+                    sort_name: name.clone(),
+                    artist_type: None,
+                    country: None,
+                });
+            }
+        }
+    }
+}
+
 /// Map one joined library row to its entry. The `recording_mbids` array and
 /// `release_mbid` mirror the ingest write verbatim (the M1 contract reads
 /// them off `items[0]`); enrichment degrades to `None` per field, never to
@@ -420,6 +449,8 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
         title: row.recording_title.clone(),
         artist: row.artist_name.clone(),
         artist_mbid: row.artist_mbid.clone(),
+        album_artist: row.album_artist_name.clone(),
+        album_artist_mbid: row.album_artist_mbid.clone(),
         release: row.release_title.clone(),
         duration_ms: row.duration_ms,
         track_no: row.track_no,
@@ -452,8 +483,15 @@ pub fn assemble_release_detail(
                 title: track.title.clone(),
                 release_mbid: release.mbid.clone(),
                 release: release.title.clone(),
-                artist_mbid: release.artist_mbid.clone(),
-                artist: release.artist_name.clone(),
+                artist_mbid: track
+                    .artist_mbid
+                    .clone()
+                    .or_else(|| release.artist_mbid.clone()),
+                artist: track
+                    .artist_mbid
+                    .as_ref()
+                    .map_or(&release.artist_name, |_| &track.artist_name)
+                    .clone(),
                 duration_ms: track.duration_ms,
                 track_no: track.track_no,
                 medium_no: track.medium_no,
@@ -555,14 +593,18 @@ pub fn assemble_library_rows(
                 (Some(release), Some(recording)) => take_track_hit(&row.job_id, release, recording),
                 _ => None,
             };
-            let (artist_mbid, artist_name) = match track_hit.filter(|hit| hit.artist_mbid.is_some())
-            {
-                Some(hit) => (hit.artist_mbid.clone(), hit.artist_name.clone()),
-                None => (
-                    release_hit.and_then(|hit| hit.artist_mbid.clone()),
-                    release_hit.and_then(|hit| hit.artist_name.clone()),
-                ),
-            };
+            let release_artist = (
+                release_hit.and_then(|hit| hit.artist_mbid.clone()),
+                release_hit.and_then(|hit| hit.artist_name.clone()),
+            );
+            let ((artist_mbid, artist_name), (album_artist_mbid, album_artist_name)) =
+                match track_hit.filter(|hit| hit.artist_mbid.is_some()) {
+                    Some(hit) if hit.artist_mbid != release_artist.0 => (
+                        (hit.artist_mbid.clone(), hit.artist_name.clone()),
+                        release_artist,
+                    ),
+                    _ => (release_artist, (None, None)),
+                };
             LibraryDbRow {
                 job_id: row.job_id.clone(),
                 release_mbid: row.release_mbid.clone(),
@@ -577,6 +619,8 @@ pub fn assemble_library_rows(
                 release_title: release_hit.and_then(|hit| hit.title.clone()),
                 artist_mbid,
                 artist_name,
+                album_artist_mbid,
+                album_artist_name,
             }
         })
         .collect()
@@ -940,11 +984,15 @@ pub fn release_read_statement() -> &'static str {
 /// `RELEASE_RECORDINGS_SQL` idiom. Parameters: release MBID ($1), row
 /// bound ($2, [`CATALOGUE_RELEASE_TRACKS_MAX`]).
 pub fn release_tracks_statement() -> &'static str {
-    "SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, \
-     t.medium_no, t.track_no \
+    concat!(
+        "SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, \
+     t.medium_no, t.track_no, ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     WHERE t.release_mbid = $1::text::uuid \
+     JOIN mb_release r ON r.mbid = t.release_mbid",
+        recording_artist_join!(),
+        "WHERE t.release_mbid = $1::text::uuid \
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2"
+    )
 }
 
 /// The first mirror occurrence of one recording, in [`tracks_list_statement`]'s
@@ -1191,6 +1239,8 @@ mod tests {
             release_title: Some("Power, Corruption & Lies".to_string()),
             artist_mbid: Some("artist-artist-artist-artist-artist00".to_string()),
             artist_name: Some("New Order".to_string()),
+            album_artist_mbid: None,
+            album_artist_name: None,
         }
     }
 
@@ -1284,6 +1334,8 @@ mod tests {
             release_title: None,
             artist_mbid: None,
             artist_name: None,
+            album_artist_mbid: None,
+            album_artist_name: None,
         };
         let entry = library_entry(&row);
         // Non-empty id keeps the M1 item filter; the empty array is the
@@ -1327,6 +1379,8 @@ mod tests {
             duration_ms: Some(420_000),
             medium_no: Some(1),
             track_no: Some(3),
+            artist_mbid: None,
+            artist_name: None,
         }];
         let available = Playable::from([(GOOD_MBID.to_string(), Some("track-1".to_string()))]);
         let detail = assemble_release_detail(&release, &tracks, &available);
@@ -1478,7 +1532,7 @@ mod tests {
             "track list must cast exactly its member pair columns"
         );
         assert_eq!(
-            release_tracks_statement().matches("::uuid").count(),
+            release_tracks_statement().matches("::text::uuid").count(),
             1,
             "release tracks must cast exactly its release input"
         );

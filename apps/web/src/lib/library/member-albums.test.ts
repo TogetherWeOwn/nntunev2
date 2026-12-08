@@ -26,3 +26,8 @@ test('groups older tracks using canonical album and artist metadata', () => {
 		['separate']
 	]);
 });
+
+test('names a compilation by its release artist, not a track performer', () => {
+	const tracks = [{ id: 'kicks', release: 'Now Hits', artist: 'Foster the People', album_artist: 'Various Artists', release_mbid: 'abc' }];
+	expect(memberAlbums(tracks)[0].artist).toBe('Various Artists');
+});

@@ -96,16 +96,18 @@ pub(crate) fn private_catalogue(
         };
         let artist_id = entry.artist_mbid.unwrap_or_else(|| ARTIST_ID.into());
         let artist = entry.artist.unwrap_or_else(|| ARTIST.into());
+        let album_artist_id = entry.album_artist_mbid.unwrap_or_else(|| artist_id.clone());
+        let album_artist = entry.album_artist.unwrap_or_else(|| artist.clone());
         let album = entry.release.unwrap_or_else(|| ALBUM.into());
-        artists
-            .entry(artist_id.clone())
-            .or_insert_with(|| ArtistDbRow {
-                mbid: artist_id.clone(),
-                name: artist.clone(),
-                sort_name: artist.clone(),
+        for (id, name) in [(&artist_id, &artist), (&album_artist_id, &album_artist)] {
+            artists.entry(id.clone()).or_insert_with(|| ArtistDbRow {
+                mbid: id.clone(),
+                name: name.clone(),
+                sort_name: name.clone(),
                 artist_type: None,
                 country: None,
             });
+        }
         releases
             .entry(release.clone())
             .or_insert_with(|| ReleaseDbRow {
@@ -113,8 +115,8 @@ pub(crate) fn private_catalogue(
                 title: album.clone(),
                 release_type: None,
                 year: None,
-                artist_mbid: Some(artist_id.clone()),
-                artist_name: Some(artist.clone()),
+                artist_mbid: Some(album_artist_id),
+                artist_name: Some(album_artist),
             });
         tracks.push(TrackDbRow {
             release_mbid: release,

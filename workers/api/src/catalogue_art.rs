@@ -633,7 +633,11 @@ async fn name_compilation_performers(
     let hits: Vec<_> = rows
         .iter()
         .filter_map(|row| super::catalogue_library_track_from_row(row).ok())
-        .filter(|hit| hit.artist_mbid.is_some())
+        .filter(|hit| {
+            hit.artist_mbid
+                .as_deref()
+                .is_some_and(|id| id != crate::catalogue::VARIOUS_ARTISTS_MBID)
+        })
         .collect();
     for entry in entries.iter_mut().filter(|entry| various(entry)) {
         let release = entry.release_mbid.as_deref().and_then(key);
@@ -645,8 +649,9 @@ async fn name_compilation_performers(
                     .any(|id| key(id).as_ref() == Some(&hit.recording_mbid))
         });
         if let Some(hit) = hit {
-            entry.artist_mbid.clone_from(&hit.artist_mbid);
-            entry.artist.clone_from(&hit.artist_name);
+            entry.album_artist_mbid =
+                std::mem::replace(&mut entry.artist_mbid, hit.artist_mbid.clone());
+            entry.album_artist = std::mem::replace(&mut entry.artist, hit.artist_name.clone());
         }
     }
 }
