@@ -11,10 +11,10 @@
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { onMount } from 'svelte';
-
-	const appearanceControl = getShellAppearance()?.();
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
+
+	const appearanceControl = getShellAppearance()?.();
 
 	let settled = $state(false);
 	let saveFailed = $state(false);
