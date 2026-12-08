@@ -10790,6 +10790,9 @@ where
         ("GET", requests::SEED_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::seed_status(ctx, req)).await
         }
+        ("POST", requests::SEED_RETRY_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::seed_retry(ctx, req)).await
+        }
         ("GET", service_credentials_http::PATH) if ctx.cfg.track_requests => {
             heap_route(|| service_credentials_http::list(ctx, req)).await
         }
@@ -11048,6 +11051,8 @@ pub(crate) mod tests {
         subsonic_credentials:
             RefCell<HashMap<String, (String, crate::subsonic_lifecycle::ListedCredential)>>,
         fail_subsonic_write: RefCell<bool>,
+        /// `(owner, id, version)` of each fulfilment retry the store accepted.
+        fulfilment_retries: RefCell<Vec<(String, String, u64)>>,
         revoke_session_before_mint: RefCell<bool>,
         fail_bulk_revoke: RefCell<bool>,
         /// Users with `legacy_vault_established` set.
@@ -13512,6 +13517,21 @@ pub(crate) mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
+        async fn retry_owner_request(
+            &self,
+            owner: &str,
+            id: &str,
+            version: u64,
+            _now: u64,
+        ) -> Result<bool, StoreError> {
+            let stale = version != 7;
+            if !stale {
+                let retry = (owner.to_owned(), id.to_owned(), version);
+                self.fulfilment_retries.borrow_mut().push(retry);
+            }
+            Ok(!stale)
+        }
+
         async fn is_service_account(&self, user_id: &str) -> Result<bool, StoreError> {
             Ok(self.service_accounts.borrow().contains(user_id))
         }

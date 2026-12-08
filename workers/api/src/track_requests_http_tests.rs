@@ -941,6 +941,27 @@ fn seed_key_issues_and_revokes_an_owner_subsonic_key() {
 }
 
 #[test]
+fn seed_key_retries_an_owner_request_at_its_listed_version() {
+    const RETRY: &str = "/v1/internal/track-requests/retry";
+    let mut h = enabled();
+    seed_admin(&h, "admin1", "admin@example.com");
+    h.config.track_requests_owner = Some("admin1".into());
+    h.config.track_requests_seed_key = Some(SEED_KEY.into());
+    let id = "TBai9OqowJvdwANTzLjAIg";
+    let ask = |key, version| {
+        let body = json!({"id": id, "expected_version": version});
+        service_call(&h, key, "POST", RETRY, body)
+    };
+    assert_eq!(ask(None, 7).status, 404);
+    assert_eq!(ask(Some("wrong"), 7).status, 404);
+    assert!(h.store.fulfilment_retries.borrow().is_empty());
+    assert_eq!(ask(Some(SEED_KEY), 8).status, 409);
+    assert_eq!(ask(Some(SEED_KEY), 7).status, 200);
+    let retries = h.store.fulfilment_retries.borrow();
+    assert_eq!(*retries, [("admin1".to_string(), id.to_string(), 7)]);
+}
+
+#[test]
 fn seed_route_refuses_a_non_admin_owner_and_is_rate_limited() {
     let mut h = enabled();
     seed_user(&h, "member1", "member@example.com");
