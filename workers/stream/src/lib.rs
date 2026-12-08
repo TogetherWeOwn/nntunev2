@@ -52,6 +52,7 @@ pub mod choose;
 pub mod delivered;
 pub mod enrolled_playback;
 pub mod grant;
+pub mod live_play;
 pub mod loader;
 pub mod meter;
 pub mod meter_sink;

@@ -5385,6 +5385,42 @@ impl Store for PgStore {
         .await
     }
 
+    async fn open_live_playback(
+        &self,
+        user_id: &str,
+        track_id: &str,
+        session_id: &str,
+        cfg: &Config,
+    ) -> Result<
+        crate::private_playback::browser::ServiceOpen<crate::private_playback::live::LiveReceipt>,
+        StoreError,
+    > {
+        use crate::private_playback::browser::ServiceOpen;
+        use private_browser_worker::service;
+        if !cfg.headless_playback {
+            return Ok(ServiceOpen::NotService);
+        }
+        Self::bounded(
+            async {
+                let Some(service) = service(cfg) else {
+                    return Ok(ServiceOpen::NotService);
+                };
+                let mut db = self.connect().await?;
+                service
+                    .open_live_key(
+                        &mut db,
+                        user_id,
+                        track_id,
+                        session_id,
+                        private_browser_worker::now,
+                    )
+                    .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn browser_playback_receipt(
         &self,
         claims: &crate::session::SessionClaims,
@@ -11019,6 +11055,26 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         let result =
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
         return finish_early(result, "/v1/{catalogue}/artwork");
+    }
+    if request.path == crate::live_play_relay::RELAY_PATH {
+        let lease_held = async |grant: &crate::play_grant::LiveGrant| {
+            if !config.headless_playback {
+                return Some(false);
+            }
+            let check = async {
+                let db = ctx.store.connect().await?;
+                let slots = query_playback_lease_slots(&db, &grant.user_id).await?;
+                Ok::<_, StoreError>(crate::playback::lease_holds(
+                    &slots,
+                    &grant.play_id,
+                    grant.lease_epoch,
+                    ctx.now,
+                ))
+            };
+            with_deadline(check, 4_500, StoreError).await.ok()
+        };
+        let result = boxed(crate::live_play_relay::relay(&req, &env, lease_held)).await;
+        return finish_early(result, crate::live_play_relay::RELAY_PATH);
     }
     let served_method = request.method.clone();
     let served_path = served_display_path(&request.path);

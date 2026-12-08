@@ -170,3 +170,16 @@ never match.
   resolving. A new `session_id` takes a free stream, or gets `429` with
   `Retry-After` while every stream is live.
 - A track the account was not granted answers `403`.
+- **Live plays.** A start for a track the account has no private-library row
+  for, but an open live request is still fetching or being pulled into NNTune
+  (a request this account supports, started at the music source), gets a live
+  grant instead: `stream_url` is the same `GET /play/{track_id}`, and the
+  bytes are the source's own, read while it downloads. Seeks work as above
+  with single `bytes=` ranges, and `Content-Range` keeps one total for the
+  life of the play. The lease, window, concurrency, `session_id` replacement
+  and end are those of a private-library play (no heartbeat). Every read
+  re-checks the lease, so a replaced, ended or lapsed play gets no further
+  range read; a revoked key's live play ends with its window (at most 900 s)
+  or its end call. A track with no open live request still answers `403`. A
+  source that stalls or fails answers `502` with `Retry-After`, or `404` once
+  the download is gone.

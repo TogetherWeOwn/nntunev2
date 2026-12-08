@@ -198,6 +198,9 @@ async fn play_fetch(
         return crate::enrolled_playback::route::worker::serve(req, env, ctx, request, secret)
             .await;
     }
+    if token.starts_with("v5.") {
+        return crate::live_play::serve(&req, &env, track_id, token, &secret, trace_id).await;
+    }
     let now_unix = Date::now().as_millis() / 1000;
     let play = match r2_play::authorize(token, track_id, secret.as_bytes(), now_unix) {
         Ok(play) => play,
