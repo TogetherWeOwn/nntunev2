@@ -12112,6 +12112,29 @@ mod tests {
     }
 
     #[test]
+    fn art_advertising_names_the_artist_image_and_skips_sub_resources() {
+        let artist = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let mut detail = serde_json::json!({"artist": {"mbid": artist}, "albums": []});
+        catalogue_art::advertise(
+            "https://art.example",
+            &format!("/v1/artists/{artist}"),
+            &mut detail,
+        );
+        assert_eq!(
+            detail["artist"]["image_url"],
+            format!("https://art.example/v1/art/artist/{artist}/500").as_str()
+        );
+        let lyrics = serde_json::json!({"trackId": artist, "lines": []});
+        let mut body = lyrics.clone();
+        catalogue_art::advertise(
+            "https://art.example",
+            &format!("/v1/tracks/{artist}/lyrics"),
+            &mut body,
+        );
+        assert_eq!(body, lyrics);
+    }
+
+    #[test]
     fn art_advertising_rewrites_the_paged_tracks_envelope() {
         let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});

@@ -335,14 +335,17 @@ pub(super) async fn subsonic(
 }
 
 fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    // A detail read is one segment: `/v1/tracks/{id}/lyrics` and the like carry no cover.
+    let detail = |prefix: &str| path.strip_prefix(prefix).filter(|id| !id.contains('/'));
     match path {
         "/v1/artists" => Some(("artist", "mbid", "image_url")),
         "/v1/releases" => Some(("release", "mbid", "art_url")),
-        detail if detail.starts_with("/v1/releases/") => Some(("release", "mbid", "art_url")),
         "/v1/tracks" | "/v1/library" | "/api/library" => {
             Some(("release", "release_mbid", "art_url"))
         }
-        track if track.starts_with("/v1/tracks/") => Some(("release", "release_mbid", "art_url")),
+        _ if detail("/v1/artists/").is_some() => Some(("artist", "mbid", "image_url")),
+        _ if detail("/v1/releases/").is_some() => Some(("release", "mbid", "art_url")),
+        _ if detail("/v1/tracks/").is_some() => Some(("release", "release_mbid", "art_url")),
         _ => None,
     }
 }
@@ -360,7 +363,7 @@ pub(super) fn advertise(origin: &str, path: &str, body: &mut serde_json::Value) 
             .map(Vec::as_mut_slice)
             .unwrap_or_default(),
         detail => detail
-            .get_mut("release")
+            .get_mut(kind)
             .map(std::slice::from_mut)
             .unwrap_or_default(),
     };
