@@ -1,6 +1,8 @@
--- Every track browser play would open: a validated published object in the
--- one shared catalogue. No per-member admission. Joins and pins as in
--- private_catalogue_read.sql.
+-- The one definition of "playable": every track browser play would open, a
+-- validated published object in the shared catalogue. No per-member admission.
+-- Subsonic lists only these (shared_page, shared_has_release in
+-- private_library.rs); reuse it wherever a list must hold only playable tracks.
+-- Joins and pins as in private_catalogue_read.sql.
 FROM public.catalogue_s3_sources s
 JOIN public.tracks t ON t.id = s.track_id
 JOIN public.storage_validated_digest_winners w USING (object_id)
