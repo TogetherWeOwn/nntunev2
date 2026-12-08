@@ -3,7 +3,8 @@
 //!
 //! Every lookup is a primary-key or `mb_release` index read (`artist_mbid`,
 //! `release_group_mbid`); `mb_release_group` has no artist index, so an
-//! artist's albums are found through their releases. MusicBrainz has no
+//! artist's albums are found through their releases, newest 200 groups first,
+//! so a prolific artist's older groups are not each read from the group table. MusicBrainz has no
 //! popularity data: top tracks are the ones the caller can already play,
 //! then the recordings of the artist's earliest Album-type releases. The
 //! candidates are the first few editions of each album group: every edition of
@@ -33,9 +34,10 @@ const ARTIST_SQL: &str = "SELECT mbid::text AS mbid, name, type, country::text A
 const ARTIST_ALBUMS_SQL: &str =
     "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
      h.year, g.artist_mbid::text AS artist_mbid, a.name AS artist \
-     FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year FROM mb_release r \
-       WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
-       GROUP BY r.release_group_mbid) h \
+     FROM (SELECT release_group_mbid AS gid, min(year) AS year FROM mb_release \
+       WHERE artist_mbid = $1::text::uuid AND release_group_mbid IS NOT NULL \
+       GROUP BY release_group_mbid ORDER BY min(year) DESC NULLS LAST, release_group_mbid \
+       LIMIT 200) h \
      JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.\"type\" IS NOT NULL \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 100";
