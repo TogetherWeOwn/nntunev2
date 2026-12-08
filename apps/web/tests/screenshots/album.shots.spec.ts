@@ -14,7 +14,8 @@ const test = base.extend<object, { origin: string }>({
 			mode: 'browser-fixtures',
 			root: `${webRoot}tests/fixtures/album/`,
 			publicDir: `${webRoot}static`,
-			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts` } },
+			resolve: { alias: { '#lib': `${webRoot}src/lib`, '$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`,
+				'$app/navigation': `${webRoot}tests/fixtures/playlist/navigation.ts`, '$app/state': `${webRoot}tests/fixtures/artist-page/state.ts` } },
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
 			server: { host: '127.0.0.1', port: 0, fs: { allow: [webRoot] } }
 		}, use);
