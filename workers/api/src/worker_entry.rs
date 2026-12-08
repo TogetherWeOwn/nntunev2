@@ -64,11 +64,11 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 /// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
-/// TWO Music abandons a live request after 8 s. The match is its slowest and most
+/// TWO Music abandons a live request after 15 s. The match is its slowest and most
 /// variable step; the cutoffs in `live_requests_http` refuse to charge once too little
 /// of that wait is left.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-const LIVE_MATCH_TIMEOUT_MS: u64 = 5_500;
+const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
 
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.

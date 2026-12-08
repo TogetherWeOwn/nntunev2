@@ -9,11 +9,11 @@ use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget,
 
 pub(super) const PATH: &str = "/v1/live-requests";
 const LIVE_REQUESTS_PER_MINUTE: u64 = 30;
-/// TWO Music abandons a live request after 8 s, counted from before the bearer check,
+/// TWO Music abandons a live request after 15 s, counted from before the bearer check,
 /// which this clock misses. Past the first cutoff a request is not charged; past the second,
 /// after a slow charge, the request it made is declined before the source start.
-const CHARGE_CUTOFF_MS: f64 = 6_000.0;
-const START_CUTOFF_MS: f64 = 7_000.0;
+const CHARGE_CUTOFF_MS: f64 = 12_000.0;
+const START_CUTOFF_MS: f64 = 13_000.0;
 
 #[cfg(target_arch = "wasm32")]
 fn clock_ms() -> f64 {
