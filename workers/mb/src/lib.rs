@@ -3103,7 +3103,7 @@ async fn dispatch(
         if let Some(accepted) = art::prewarm(&req, &env, ctx, target)? {
             return Ok(accepted);
         }
-        return match art::serve(&req, &env, target).await {
+        return match art::serve(&req, &env, Some(ctx), target).await {
             Ok(response) => Ok(response),
             Err(_) => art::status(503, "private, no-store"),
         };
