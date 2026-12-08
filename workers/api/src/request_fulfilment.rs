@@ -287,7 +287,8 @@ impl State {
         )
     }
 
-    /// Whether this job occupies one of the simultaneous source slots.
+    /// Whether this job occupies one of the simultaneous source slots: only
+    /// while the source may still be working, not while its files are pulled.
     pub fn holds_source_slot(&self) -> bool {
         matches!(
             self,
@@ -297,7 +298,7 @@ impl State {
             } | Self::Fetching {
                 source_job_id: Some(_),
                 ..
-            } | Self::Pulling { .. }
+            }
         )
     }
 
@@ -408,8 +409,8 @@ pub trait FulfilmentStore {
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     /// The job serving this request, which may be another request's job it joined.
     async fn job_for_request(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
-    /// Workable jobs with `due_at <= now`: slot holders and ingests first (so
-    /// jobs waiting for a slot cannot starve its holder), then by `priority`
+    /// Workable jobs with `due_at <= now`: slot holders, pulls and ingests first
+    /// (so jobs waiting for a slot cannot starve them), then by `priority`
     /// descending, then `due_at`, then `created_at`.
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
     /// Any job on this target, in any state and of any origin.
@@ -424,6 +425,8 @@ pub trait FulfilmentStore {
     /// Ticks never overlap (the cron holds one tick lock), which makes the
     /// count and the reserving save in the same tick atomic.
     async fn source_slots_held(&self) -> Result<u32, StoreError>;
+    /// Jobs whose finished source files are still being pulled.
+    async fn jobs_pulling(&self) -> Result<u32, StoreError>;
     async fn find_by_source_job(
         &self,
         source_job_id: &str,
