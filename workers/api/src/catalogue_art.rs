@@ -513,19 +513,16 @@ pub(super) async fn decorate(
     response.body = body.to_string();
 }
 
-pub(super) async fn enrich_private_entries(
+/// The mirror's names for `ids`; empty when the mirror cannot answer.
+async fn mirror_releases(
     store: &PgStore,
-    entries: &mut [crate::catalogue::LibraryEntry],
-) {
-    let ids: Vec<_> = entries
-        .iter()
-        .filter_map(|row| row.release_mbid.clone())
-        .collect();
+    ids: &[String],
+) -> Vec<crate::catalogue::LibraryReleaseHit> {
     if ids.is_empty() {
-        return;
+        return Vec::new();
     }
     let Ok(db) = store.connect_mirror().await else {
-        return;
+        return Vec::new();
     };
     let Ok(rows) = db
         .query_typed(
@@ -534,14 +531,42 @@ pub(super) async fn enrich_private_entries(
         )
         .await
     else {
-        return;
+        return Vec::new();
     };
-    let releases: HashMap<_, _> = rows
+    rows.iter()
+        .filter_map(|row| catalogue_library_release_from_row(row).ok())
+        .collect()
+}
+
+pub(super) async fn enrich_private_entries(
+    store: &PgStore,
+    entries: &mut [crate::catalogue::LibraryEntry],
+) {
+    let mut ids: Vec<String> = entries
         .iter()
-        .filter_map(|row| {
-            let hit = catalogue_library_release_from_row(row).ok()?;
-            Some((hit.release_mbid.clone(), hit))
-        })
+        .filter_map(|row| row.release_mbid.clone())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    // One entry per release: a cached set would describe a member's library.
+    let env = store.env.as_ref();
+    let key = |id: &str| catalogue_cache::key(env, &format!("release/{id}"));
+    let cached = futures_util::future::join_all(ids.iter().map(|id| async move {
+        catalogue_cache::get::<crate::catalogue::LibraryReleaseHit>(key(id).as_deref()).await
+    }))
+    .await;
+    let mut hits: Vec<_> = cached.into_iter().flatten().collect();
+    ids.retain(|id| !hits.iter().any(|hit| hit.release_mbid == *id));
+    let read = mirror_releases(store, &ids).await;
+    futures_util::future::join_all(read.iter().map(|hit| async move {
+        let ttl = catalogue_cache::LOOKUP_TTL_SECS;
+        catalogue_cache::put(key(&hit.release_mbid).as_deref(), ttl, hit).await;
+    }))
+    .await;
+    hits.extend(read);
+    let releases: HashMap<_, _> = hits
+        .into_iter()
+        .map(|hit| (hit.release_mbid.clone(), hit))
         .collect();
     for entry in entries {
         if let Some(hit) = entry.release_mbid.as_ref().and_then(|id| releases.get(id)) {

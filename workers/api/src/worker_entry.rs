@@ -68,33 +68,12 @@ const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
 mod suggest_cache {
-    use crate::catalogue_suggest::Suggestion;
-
     pub(super) const BUDGET_MS: u64 = 2_000;
-    const TTL_SECONDS: u32 = 60;
+    pub(super) const TTL_SECONDS: u32 = 60;
 
     pub(super) fn key(q: &str) -> String {
         let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
         format!("https://suggest.cache.invalid/v1/search/suggest?q={q}")
-    }
-
-    pub(super) async fn get(key: &str) -> Option<Vec<Suggestion>> {
-        let mut hit = worker::Cache::default().get(key, false).await.ok()??;
-        hit.json().await.ok()
-    }
-
-    pub(super) async fn put(key: &str, found: &[Suggestion]) {
-        let Ok(mut response) = worker::Response::from_json(&found) else {
-            return;
-        };
-        let cache_control = format!("public, max-age={TTL_SECONDS}");
-        if response
-            .headers_mut()
-            .set("Cache-Control", &cache_control)
-            .is_ok()
-        {
-            let _ = worker::Cache::default().put(key, response).await;
-        }
     }
 }
 
@@ -7671,17 +7650,32 @@ impl Store for PgStore {
     ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
         Self::bounded(
             async {
+                let path = format!("search/{}", query.cache_key());
+                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                if let Some(found) = catalogue_cache::get(key.as_deref()).await {
+                    return Ok(found);
+                }
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
                 let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::catalogue_search::search_mirror(&tx, query)
-                    .await
-                    .inspect_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_search");
-                    })
+                let search = async {
+                    crate::catalogue_search::search_mirror(&tx, query)
+                        .await
+                        .inspect_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_search");
+                        })
+                };
+                // Polled in order, so the timeout is sent ahead of the searches.
+                let timeout = async {
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)
+                };
+                let (_, found) = futures_util::future::try_join(timeout, search).await?;
+                drop(tx);
+                let ttl = catalogue_cache::SEARCH_TTL_SECS;
+                catalogue_cache::put(key.as_deref(), ttl, &found).await;
+                Ok(found)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7697,7 +7691,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let key = suggest_cache::key(&query.q);
-                if let Some(hit) = suggest_cache::get(&key).await {
+                if let Some(hit) = catalogue_cache::get(Some(&key)).await {
                     return Ok(hit);
                 }
                 self.require_mirror()?;
@@ -7711,7 +7705,7 @@ impl Store for PgStore {
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_suggest");
                     })?;
-                suggest_cache::put(&key, &found).await;
+                catalogue_cache::put(Some(&key), suggest_cache::TTL_SECONDS, &found).await;
                 Ok(found)
             },
             suggest_cache::BUDGET_MS,
@@ -7983,6 +7977,11 @@ impl Store for PgStore {
     ) -> Result<Option<crate::catalogue::TrackDbRow>, StoreError> {
         Self::bounded(
             async {
+                let path = format!("recording/{}", recording_mbid.to_ascii_lowercase());
+                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                if let Some(row) = catalogue_cache::get(key.as_deref()).await {
+                    return Ok(Some(row));
+                }
                 self.require_mirror()?;
                 let mirror = self.connect_mirror().await?;
                 let rows = mirror
@@ -7994,7 +7993,13 @@ impl Store for PgStore {
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_tracks")
                     })?;
-                rows.first().map(catalogue_track_from_row).transpose()
+                let row = rows.first().map(catalogue_track_from_row).transpose()?;
+                // An unknown recording is not kept.
+                if let Some(row) = &row {
+                    let ttl = catalogue_cache::LOOKUP_TTL_SECS;
+                    catalogue_cache::put(key.as_deref(), ttl, row).await;
+                }
+                Ok(row)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -11174,6 +11179,8 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 
 #[path = "catalogue_art.rs"]
 mod catalogue_art;
+#[path = "catalogue_cache.rs"]
+mod catalogue_cache;
 
 /// Box a large branch behind `dyn Future` so its state machine compiles as a
 /// separate Wasm function. V8 compiles Wasm lazily per function, so a cold

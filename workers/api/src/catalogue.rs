@@ -75,7 +75,7 @@
 //!   after [`is_catalogue_mbid`] rejects it, so malformed and unknown ids
 //!   are indistinguishable (no oracle).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Maximum rows one catalogue collection page returns. The Worker MUST bind
 /// this as the list `LIMIT` (`$1`/`$2`); a single response can never grow
@@ -168,7 +168,7 @@ pub struct ReleaseWithGroup {
 
 /// One `mb_track` occurrence (joined through to the artist) as the store
 /// returns it. Feeds [`track_response`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackDbRow {
     pub release_mbid: String,
     pub recording_mbid: String,
@@ -233,7 +233,7 @@ pub struct LibraryTrackHit {
 /// One mirror release hit for library assembly: the release title with its
 /// artist. Both page branches carry release MBIDs (an unmatched upload may
 /// still name a release), so every page release resolves here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryReleaseHit {
     pub release_mbid: String,
     pub title: Option<String>,

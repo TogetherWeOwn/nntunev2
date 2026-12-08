@@ -168,6 +168,10 @@ Implemented edge headers (verified in code):
   `mb:search:<kind>:<normalized q>:<limit>:<offset>` with a matching 5 min TTL.
 - MusicBrainz failures (400/404/500): `no-store`, written to neither
   cache. A successful search with zero hits counts as a success.
+- API mirror reads (`workers/api/src/catalogue_cache.rs`): search results for
+  5 min, and recording and release names for 24 h, in the edge Cache API only.
+  Entries are keyed by query or MBID and release build, never by member.
+  Availability and library membership are read fresh on every request.
 
 Sources: `workers/mb/src/lib.rs` (`LOOKUP_CACHE_TTL_S`, `SEARCH_CACHE_TTL_S`,
 `lookup_cache_key`, `search_paged_cache_key`, `cache_control`, `json_headers`,
