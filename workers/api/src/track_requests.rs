@@ -919,6 +919,25 @@ pub async fn create_on(
     Ok(outcome)
 }
 
+/// Declines `request_id` while it is open with exactly one supporter, which
+/// refunds that supporter's unit.
+pub async fn decline_sole_on(
+    client: &impl PgQuery,
+    request_id: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    client
+        .execute_typed(
+            "UPDATE track_requests SET status = 'declined', resolved_at = $2, resolved_by = NULL, \
+               revision = revision + 1 WHERE id = $1 AND status = 'open' \
+               AND (SELECT count(*) FROM track_request_supporters WHERE request_id = $1) = 1",
+            &[(&request_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+        )
+        .await
+        .map(drop)
+        .map_err(|_| StoreError)
+}
+
 const TARGET_STATES_SQL: &str = "WITH wanted AS (\
        SELECT * FROM unnest($2::text[], $3::text[]) AS w (mbid, kind)), \
      lib AS MATERIALIZED (\

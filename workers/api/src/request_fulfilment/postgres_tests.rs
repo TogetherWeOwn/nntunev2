@@ -402,6 +402,92 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         .await,
         "open"
     );
+
+    let live_mbid = "a0a00000-0000-4000-8000-000000000004";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role) VALUES
+               ('rf-bot', 'rf-bot@example.test', 1, 'member');
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('rf-live-request', 'recording', '{live_mbid}', 'Live track', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-live-request', 'rf-bot', 1), ('rf-live-request', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    let mut live = job("rf-live-request", "recording", live_mbid, Origin::Human);
+    live.priority = super::LIVE_PRIORITY;
+    live.state = fetching(Some("sj-live-scope"));
+    live.due_at = NOW + 60;
+    assert!(scoped.insert(&live).await.unwrap());
+    assert!(wake(&scoped, "sj-live-scope", NOW).await.unwrap());
+    let due = scoped.due(NOW, 16).await.unwrap();
+    assert!(due.iter().any(|j| j.request_id == "rf-live-request"));
+    let seen = scoped.job_for_request("rf-live-request").await.unwrap();
+    assert_eq!(seen.unwrap().priority, super::LIVE_PRIORITY);
+    assert!(scoped
+        .job_for_request("no-such-request")
+        .await
+        .unwrap()
+        .is_none());
+    let mut done = scoped.get("rf-live-request").await.unwrap().unwrap();
+    done.state = State::Playable;
+    assert!(scoped.save(&done, done.version).await.unwrap());
+    let status = "SELECT status FROM track_requests WHERE id = 'rf-live-request'";
+    assert_eq!(text(&observer, status).await, "fulfilled");
+
+    let shared = "a0a00000-0000-4000-8000-000000000005";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+               ('rf-sole', 'recording', '{shared}', 'Sole', 1),
+               ('rf-shared', 'recording', 'a0a00000-0000-4000-8000-000000000006', 'Shared', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-sole', 'rf-bot', 1), ('rf-shared', 'rf-bot', 1), ('rf-shared', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    for id in ["rf-sole", "rf-shared"] {
+        crate::track_requests::decline_sole_on(&observer, id, NOW as u64)
+            .await
+            .unwrap();
+    }
+    let state = |id| format!("SELECT status FROM track_requests WHERE id = '{id}'");
+    assert_eq!(text(&observer, &state("rf-sole")).await, "declined");
+    assert_eq!(text(&observer, &state("rf-shared")).await, "open");
+
+    use super::fixtures::{deps, isrc_match, REC as FIXTURE_REC};
+    use super::{match_live, start_live, LiveMatch, LiveStart};
+    let source = deps(isrc_match());
+    let LiveMatch::Confirmed(chosen) = match_live(&source, FIXTURE_REC, 0).await.unwrap() else {
+        panic!("not confirmed");
+    };
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at)
+               VALUES ('rf-live-join', 'recording', '{FIXTURE_REC}', 'Joined', 1);
+             INSERT INTO track_request_supporters VALUES
+               ('rf-live-join', 'rf-bot', 1), ('rf-live-join', 'rf-private-member', 2);"
+        ))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let started = start_live(
+            &source.source,
+            &all,
+            None,
+            "rf-live-join",
+            FIXTURE_REC,
+            *chosen.clone(),
+            NOW,
+        );
+        assert_eq!(started.await.unwrap(), LiveStart::Started);
+    }
+    assert_eq!(source.source.started.borrow().len(), 1, "one start in all");
+    let joined = all.get("rf-live-join").await.unwrap().unwrap();
+    assert_eq!(joined.priority, super::LIVE_PRIORITY);
+    assert!(joined.state.source_job_id().is_some());
+    assert!(!scoped.due(NOW + 3600, 16).await.unwrap().is_empty());
 }
 
 #[tokio::test]

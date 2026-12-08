@@ -3,7 +3,7 @@
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
-use super::{FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target};
+use super::{FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target, LIVE_PRIORITY};
 use crate::popular_feed_run::RunLock;
 use crate::postgres::{PgConnect, PgQuery};
 
@@ -225,7 +225,7 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
        AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
-       AND ($3::text IS NULL OR (EXISTS (SELECT FROM track_request_supporters s \
+       AND ($3::text IS NULL OR j.priority >= $4 OR (EXISTS (SELECT FROM track_request_supporters s \
            WHERE s.request_id = r.id AND s.user_id = $3) AND NOT EXISTS (SELECT \
            FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
      RETURNING r.id";
@@ -303,7 +303,7 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         let sql = format!(
             "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND state NOT IN ('needs_review', 'playable', 'failed') \
-                   AND ($2::text IS NULL OR ({OWNER_REQUEST})) \
+                   AND ($2::text IS NULL OR priority >= {LIVE_PRIORITY} OR ({OWNER_REQUEST})) \
                    ORDER BY (holds_slot OR state = 'ingesting') DESC, priority DESC, due_at, \
                      created_at, request_id LIMIT $3"
         );
@@ -343,7 +343,7 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         if let Some(owner) = &self.owner {
             let sql = format!(
                 "SELECT job::text FROM fulfilment_jobs WHERE source_job_id = $1 \
-                 AND {OWNER_REQUEST} ORDER BY request_id LIMIT 1"
+                 AND (priority >= {LIVE_PRIORITY} OR {OWNER_REQUEST}) ORDER BY request_id LIMIT 1"
             );
             let client = self.client.lock().await;
             return Ok(jobs(
@@ -383,10 +383,11 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             return Err(StoreError);
         }
         if job.state == State::Playable && current.state != State::Playable {
-            let params: [Param<'_>; 3] = [
+            let params: [Param<'_>; 4] = [
                 (&job.request_id, Type::TEXT),
                 (&job.updated_at, Type::INT8),
                 (&self.owner, Type::TEXT),
+                (&LIVE_PRIORITY, Type::INT2),
             ];
             let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
             let marked: Vec<String> = rows
