@@ -6,7 +6,7 @@
 	import { staleLabel } from '#lib/library/cache.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import { rowsFromLibrary } from '#lib/library/library-rows.js';
-	import { addRowsToQueue, copyRowLink, playRows, queuedRow } from '#lib/library/play-rows.js';
+	import { addRowsToQueue, copyRowLink, playableRow, playRows } from '#lib/library/play-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { addTrack, currentTrack, selectTrack } from '#lib/player/queue.js';
@@ -75,7 +75,7 @@
 		if (!row || !player.queue.hasLibraryTrack(row.id) || !inputIsCurrent()) return;
 		highlightId = row.id;
 		player.media.clearShareSeek();
-		const appended = addTrack(player.queue.snapshot, queuedRow(row));
+		const appended = addTrack(player.queue.snapshot, playableRow(player, row));
 		if (!player.replaceQueue(selectTrack(appended, appended.tracks.findIndex((track) => track.id === row.id)))) return;
 		const trySeek = player.media.captureShareSeek(intent, target, inputIsCurrent);
 		if (trySeek) void tick().then(trySeek);
@@ -116,8 +116,8 @@
 	{:else if !ready && rows.length === 0}
 		<section class="notice">
 			<p class="notice" role="alert">{status}</p>
-			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>
-			{:else}<button type="button" class="pill" onclick={() => void listing.refresh()}>Retry</button>{/if}
+			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>{/if}
+			<button type="button" class="pill" onclick={() => void listing.refresh()}>Retry</button>
 		</section>
 	{:else if rows.length === 0}
 		<EmptyState icon="list-music" title="Nothing new yet" hint="New songs show up here as soon as they can play." action={{ label: 'Find songs', href: '/search' }} />
@@ -149,7 +149,7 @@
 				rows={shown} label="New on NNTune" {view} {playingId} {playing} {highlightId}
 				listTestId="library-list" itemTestId="library-item"
 				onplay={(row) => void playRows(player, shown, row.id)}
-				onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(row)}
+				onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
 				likes={(row) => (row.likeTargetId ? likes?.controls(row.id) : undefined)} />
 		{/if}
 	{/if}

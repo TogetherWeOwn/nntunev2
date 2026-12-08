@@ -59,8 +59,8 @@
 	{#if status}
 		<section class="notice" role="alert">
 			<p>{status}</p>
-			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>
-			{:else}<button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button>{/if}
+			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>{/if}
+			<button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button>
 		</section>
 	{:else if !ready}
 		<p role="status" class="notice">Loading your Liked Songs…</p>
@@ -84,7 +84,7 @@
 				<TrackTable
 					rows={shown} label="Liked Songs" {view} {playingId} {playing}
 					onplay={(row) => void playRows(player, shown, row.id)}
-					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(row)}
+					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
 					likes={(row) => likes?.controls(row.id)} />
 			{/if}
 		{/if}

@@ -53,7 +53,7 @@ export async function openNowPlaying(page: Page, enabled = false) {
 		};
 	});
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune', exact: true }).click();
 	const decoder = await page.waitForSelector('audio[data-testid="audio-player"]');
 	await expect.poll(() => decoder.evaluate((node) => !node.paused && node.currentTime > 0.2)).toBe(true);
 	await page.evaluate((fixture) => {
