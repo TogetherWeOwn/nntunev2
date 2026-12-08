@@ -411,3 +411,8 @@ sha256 = "a7f363067a27304c45df022f1f8ce3542dc42b3cf281481b8b7ebfc506c3c512"
 file = "0081_mb_search_track_next.sql"
 target = "mirror"
 sha256 = "fed5901736a46f6254b04d6a545ed73233d2d6b80bb0638d0064e56a7ea861dd"
+
+[[migration]]
+file = "0082_hide_owner_probe_plays.sql"
+target = "app"
+sha256 = "78e0ae5b2725a5e57b59ed35144273cfe994a72e681b8509e7b8549610e00bd5"
