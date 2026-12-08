@@ -21,6 +21,11 @@ const COVER_LANES: u64 = 24;
 const WIKI_LANES: u64 = 2;
 /// How many lanes one look at the rate limit reads.
 const LANES_PER_LOOK: u64 = 6;
+/// A cover fetch that has not finished by then is dropped and asked again by
+/// the API: a hung connection should cost a short wait, not eight seconds three
+/// times. The Wikimedia lookups keep the longer limit.
+const COVER_DEADLINE_S: u64 = 5;
+const DOWNLOAD_DEADLINE_S: u64 = 8;
 /// The longest one request waits for its slot before answering 429.
 const MAX_WAIT_MS: u64 = 12_000;
 
@@ -171,7 +176,11 @@ async fn download(url: Url, source: Source, cap: usize) -> Result<Option<(Vec<u8
         }
         Err(unavailable())
     };
-    let deadline = Delay::from(std::time::Duration::from_secs(8));
+    let limit = match source {
+        Source::Cover => COVER_DEADLINE_S,
+        _ => DOWNLOAD_DEADLINE_S,
+    };
+    let deadline = Delay::from(std::time::Duration::from_secs(limit));
     let outcome = futures_util::future::select(fetch.boxed_local(), deadline).await;
     controller.abort();
     match outcome {
