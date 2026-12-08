@@ -356,10 +356,13 @@ impl IngestSink for MirrorIngest<'_> {
         self.sink.status(ticket).await
     }
 
-    async fn published_twin(
+    async fn adopt_twin(
         &self,
+        ticket: &str,
+        file: SinkFile<'_>,
         verified: &VerifiedFile,
-    ) -> Result<Option<String>, HandoffError> {
-        self.sink.published_twin(verified).await
+    ) -> Result<bool, HandoffError> {
+        let tags = self.mirror.fulfilment_tags(file).await?;
+        self.sink.adopt_twin(ticket, &tags, verified).await
     }
 }

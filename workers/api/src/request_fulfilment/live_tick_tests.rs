@@ -66,8 +66,13 @@ impl IngestSink for KeepSink {
             }
         }))
     }
-    async fn published_twin(&self, _: &VerifiedFile) -> Result<Option<String>, HandoffError> {
-        Ok(None)
+    async fn adopt_twin(
+        &self,
+        _: &str,
+        _: SinkFile<'_>,
+        _: &VerifiedFile,
+    ) -> Result<bool, HandoffError> {
+        Ok(false)
     }
 }
 

@@ -2,9 +2,12 @@ use nntune_core::s3_locator::{S3Binding, S3Locator};
 use nntune_ingest::{
     catalogue_publication::{stage_with_duration, PublishedObject, VerifiedOccurrence},
     multipart::readback_inventory::VerifiedCompletedReadback,
-    track_writers::TrackRow,
+    track_writers::{validate_track_row, TrackRow},
 };
-use tokio_postgres::{types::Type, Client, Transaction};
+use tokio_postgres::{
+    types::{ToSql, Type},
+    Client, Transaction,
+};
 
 use super::{service_admission::admit_requesters, VerifiedFile};
 use crate::{
@@ -48,21 +51,29 @@ pub(crate) async fn published(
         .map_err(|_| UploadError::Unconfirmed)
 }
 
-/// The ticket that published `verified`'s bytes in the scope, if any.
-pub(crate) async fn published_twin(
-    writer: &Client,
+/// Publishes `track` under `ticket` against an object that already holds
+/// `verified`'s bytes, as [`publish`] would after an upload. The library
+/// keeps one object per digest, so a sibling edition's identical file can
+/// only be published this way. `false` when no such object exists.
+pub(crate) async fn adopt_twin(
+    tx: &mut Transaction<'_>,
+    ticket: &str,
+    track: TrackRow<'_>,
     verified: &VerifiedFile,
-    owner: &str,
-    environment: [u8; 16],
-    library: [u8; 16],
-) -> Result<Option<String>, UploadError> {
+    (owner, environment, library): (&str, [u8; 16], [u8; 16]),
+    (retain_until, policy): (i64, Option<&PrivateListening>),
+) -> Result<bool, UploadError> {
+    use UploadError::{Refused, Unconfirmed};
+    validate_track_row(&track).map_err(|_| Refused)?;
     let (environment, library) = (uuid_text(environment), uuid_text(library));
-    let bytes = i64::try_from(verified.bytes).map_err(|_| UploadError::Refused)?;
-    let row = writer
+    let bytes = i64::try_from(verified.bytes).map_err(|_| Refused)?;
+    let twin = tx
         .query_typed_opt(
             &format!(
-                "SELECT j.id {PUBLISHED} AND w.plaintext_sha256 = decode($4, 'hex')
-                   AND w.plaintext_bytes = $5 ORDER BY j.id LIMIT 1"
+                "SELECT w.object_id::text,
+                   (SELECT t.duration_ms FROM public.tracks t WHERE t.id = s.track_id)
+                 {PUBLISHED} AND w.plaintext_sha256 = decode($4, 'hex')
+                   AND w.plaintext_bytes = $5 ORDER BY j.id LIMIT 1 FOR SHARE OF w"
             ),
             &[
                 (&owner, Type::TEXT),
@@ -73,9 +84,89 @@ pub(crate) async fn published_twin(
             ],
         )
         .await
-        .map_err(|_| UploadError::Unconfirmed)?;
-    row.map(|row| row.try_get(0).map_err(|_| UploadError::Unconfirmed))
-        .transpose()
+        .map_err(|_| Unconfirmed)?;
+    let Some(twin) = twin else {
+        return Ok(false);
+    };
+    let (object, duration): (String, Option<i32>) = (
+        twin.try_get(0).map_err(|_| Unconfirmed)?,
+        twin.try_get(1).map_err(|_| Unconfirmed)?,
+    );
+    let seq: i64 = tx
+        .query_typed_opt(
+            "WITH owner AS MATERIALIZED (SELECT id FROM public.users
+               WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL FOR SHARE)
+             INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
+             SELECT $1, id, $1, 'done' FROM owner RETURNING accepted_seq",
+            &[(&ticket, Type::TEXT), (&owner, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        .ok_or(Refused)?
+        .try_get(0)
+        .map_err(|_| Unconfirmed)?;
+    let identity: [(&(dyn ToSql + Sync), Type); 5] = [
+        (&track.release_id, Type::TEXT),
+        (&track.medium_no, Type::INT4),
+        (&track.track_no, Type::INT4),
+        (&track.mbid, Type::TEXT),
+        (&duration, Type::INT4),
+    ];
+    tx.execute_typed(
+        "INSERT INTO public.tracks (release_id, medium_no, track_no, mbid, duration_ms, title)
+         VALUES ($1::text::uuid, $2, $3, $4::text::uuid, $5, $6)
+         ON CONFLICT (release_id, medium_no, track_no) DO NOTHING",
+        &[
+            identity[0].clone(),
+            identity[1].clone(),
+            identity[2].clone(),
+            identity[3].clone(),
+            identity[4].clone(),
+            (&track.title, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| Unconfirmed)?;
+    let track_id: String = tx
+        .query_typed_opt(
+            "SELECT id::text FROM public.tracks
+             WHERE release_id = $1::text::uuid AND medium_no = $2 AND track_no = $3
+               AND mbid = $4::text::uuid AND ($5::integer IS NULL OR duration_ms = $5)
+             FOR NO KEY UPDATE",
+            &identity,
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        .ok_or(Refused)?
+        .try_get(0)
+        .map_err(|_| Unconfirmed)?;
+    tx.query_typed_opt(
+        "INSERT INTO public.catalogue_s3_sources AS current (track_id, source_job_id, accepted_seq, object_id)
+         VALUES ($1::text::uuid, $2, $3, $4::text::uuid)
+         ON CONFLICT (track_id) DO UPDATE
+             SET source_job_id = EXCLUDED.source_job_id,
+                 accepted_seq = EXCLUDED.accepted_seq,
+                 object_id = EXCLUDED.object_id
+         WHERE current.accepted_seq < EXCLUDED.accepted_seq AND EXISTS (
+             SELECT FROM public.storage_validated_digest_winners prior
+             WHERE prior.object_id = current.object_id
+               AND (prior.environment_id, prior.library_id) = ($5::text::uuid, $6::text::uuid))
+         RETURNING 1",
+        &[
+            (&track_id, Type::TEXT),
+            (&ticket, Type::TEXT),
+            (&seq, Type::INT8),
+            (&object, Type::TEXT),
+            (&environment, Type::TEXT),
+            (&library, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| Unconfirmed)?
+    .ok_or(Refused)?;
+    admit_requesters(tx, policy, owner, (&track_id, ticket)).await;
+    attach_reference(tx, &track_id, retain_until).await?;
+    Ok(true)
 }
 
 pub(crate) async fn publish(
@@ -137,17 +228,22 @@ pub(crate) async fn publish(
         .await
         .map_err(|_| Unconfirmed)?;
     admit_requesters(tx, policy, owner, (&track, ticket)).await;
+    attach_reference(tx, &track, retain_until).await
+}
+
+async fn attach_reference(
+    tx: &mut Transaction<'_>,
+    track: &str,
+    retain_until: i64,
+) -> Result<(), UploadError> {
     let attached: bool = tx
         .query_typed_one(
             include_str!("../handlers/private_trial/reference.sql"),
             &[(&track, Type::TEXT), (&retain_until, Type::INT8)],
         )
         .await
-        .map_err(|_| Unconfirmed)?
+        .map_err(|_| UploadError::Unconfirmed)?
         .try_get(0)
-        .map_err(|_| Unconfirmed)?;
-    if !attached {
-        return Err(Refused);
-    }
-    Ok(())
+        .map_err(|_| UploadError::Unconfirmed)?;
+    attached.then_some(()).ok_or(UploadError::Refused)
 }

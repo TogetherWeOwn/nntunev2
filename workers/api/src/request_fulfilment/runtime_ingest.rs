@@ -9,7 +9,7 @@ use nntune_core::{
     origin_sealer::{OriginSealer, SealedChunk},
 };
 use nntune_ingest::{
-    multipart::{resume_checkpoint::ResumeBinding, Plan, UploadPart},
+    multipart::{resume_checkpoint::ResumeBinding, session_upload::begin, Plan, UploadPart},
     track_writers::TrackRow,
 };
 use sha2::{Digest, Sha256};
@@ -403,21 +403,31 @@ impl<'a> ProgrammaticSink<'a> {
         .map_err(upload_error)
     }
 
-    pub(super) async fn published_twin(
+    pub(super) async fn adopt_twin(
         &self,
+        ticket: &str,
+        tags: &Tags,
         verified: &VerifiedFile,
-    ) -> Result<Option<String>, HandoffError> {
-        let writer = self.writer().await;
+    ) -> Result<bool, HandoffError> {
+        let retain_until = i64::try_from(clock() + RETAIN_SECS).map_err(|_| INGEST_UNAVAILABLE)?;
         let scope = self.runtime.scope();
-        publication::published_twin(
-            &writer,
+        let mut writer = self.writer().await;
+        let mut tx = begin(&mut writer).await.map_err(|_| INGEST_UNAVAILABLE)?;
+        let adopted = publication::adopt_twin(
+            &mut tx,
+            ticket,
+            tags.track_row(),
             verified,
-            &self.owner,
-            scope.environment,
-            scope.library,
+            (&self.owner, scope.environment, scope.library),
+            (retain_until, self.cohort.as_ref()),
         )
         .await
-        .map_err(upload_error)
+        .map_err(upload_error)?;
+        if adopted {
+            // A lost commit reply is reconciled via status(ticket).
+            tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
+        }
+        Ok(adopted)
     }
 }
 
