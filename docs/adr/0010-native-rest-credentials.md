@@ -103,7 +103,7 @@ for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 it `available` only for the caller's own or shared member occurrences (ADR
 0006; ids the mirror lacks are 404). `GET
 /v1/tracks/{track_id}/lyrics` also requires `library:read` and serves only
-eligible tracks in the caller's library. Playlist create/edit/delete require
+eligible tracks in the caller's library, named by track id or recording MBID. Playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
 `POST /v1/plays/{play_id}/end` require `stream:read` (ADR 0017);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires

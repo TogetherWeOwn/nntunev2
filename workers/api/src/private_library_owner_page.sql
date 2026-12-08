@@ -8,7 +8,7 @@ JOIN public.storage_validated_digest_references r
 JOIN public.storage_library_namespaces n
   ON (n.id, n.environment_id) = (w.library_id, w.environment_id)
 WHERE (SELECT allowed FROM access) AND $1 = $2 AND j.user_id = $1 AND j.status = 'done'
-  AND s.accepted_seq > 0 AND ($7::text IS NULL OR s.track_id = $7::text::uuid)
+  AND s.accepted_seq > 0 AND ($7::text IS NULL OR $7::text::uuid IN (s.track_id, t.mbid))
   AND (w.environment_id, w.library_id) = ($4::text::uuid, $5::text::uuid)
   AND n.owner_id IS NULL AND extract(epoch FROM statement_timestamp()) < $6
   AND NOT w.quarantined AND w.deleting_at IS NULL
