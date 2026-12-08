@@ -9,10 +9,13 @@ const WITHOUT_PLAYER = ['/home', '/account', '/admin', '/settings', '/requests',
 export const load: LayoutLoad = async ({ route, url }) => {
 	// These routes need the context on first render, including SSR.
 	const id = route.id;
-	const needsPlayer = id !== null && !isPublicPath(id) && !WITHOUT_PLAYER.some((base) => matchesBoundary(id, base));
-	return {
-		// The member rail loads with the member shell, so public routes never carry it.
-		shellSidebar: isPublicPath(id ?? url.pathname) ? null : (await import('#lib/shell/LibrarySidebar.svelte')).default,
-		shellPlayer: needsPlayer ? (await import('#lib/player/AppPlayer.svelte')).default : null
-	};
+	const member = !isPublicPath(id ?? url.pathname);
+	const needsPlayer = id !== null && member && !WITHOUT_PLAYER.some((base) => matchesBoundary(id, base));
+	// Member chrome (rail and search box) loads with the member shell, so public routes never carry it.
+	const [sidebar, search, player] = await Promise.all([
+		member ? import('#lib/shell/LibrarySidebar.svelte') : null,
+		member ? import('#lib/search/TopBarSearch.svelte') : null,
+		needsPlayer ? import('#lib/player/AppPlayer.svelte') : null
+	]);
+	return { shellSidebar: sidebar?.default ?? null, shellSearch: search?.default ?? null, shellPlayer: player?.default ?? null };
 };

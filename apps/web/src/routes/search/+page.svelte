@@ -20,6 +20,7 @@
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
+	import SearchBox from '#lib/search/SearchBox.svelte';
 
 	const tabs: { id: Tab; label: string; api?: 'track' | 'artist' | 'album' }[] = [
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
@@ -142,8 +143,8 @@
 
 	<form role="search" aria-label="Search the catalogue" onsubmit={(event) => { event.preventDefault(); commit(true); }}>
 		<Icon name="search" size={20} />
-		<input name="q" type="search" aria-label="Search songs, artists and albums" placeholder="What do you want to play?" maxlength={QUERY_MAX}
-			autocomplete="off" bind:value={draft} oninput={typing} />
+		<SearchBox bind:value={draft} label="Search songs, artists and albums" placeholder="What do you want to play?" maxlength={QUERY_MAX}
+			oninput={typing} onpick={() => { clearTimeout(timer); timer = undefined; }} />
 	</form>
 
 	<p role="status" aria-atomic="true" class="nt-visually-hidden">{status}</p>
@@ -174,6 +175,10 @@
 				</div>
 			{/if}
 		</div>
+	{:else if query && query.length < QUERY_MIN}
+		<p class="notice">Keep typing: search needs at least 2 characters.</p>
+	{:else if query}
+		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
 	{:else if !query}
 		{#if recents.length}
 			<div class="recents" role="group" aria-labelledby="recent-searches">
@@ -212,10 +217,10 @@
 <style>
 	.search { display: grid; gap: var(--nt-space-px-24); align-content: start; }
 	.search > :global(*) { margin-block: 0; }
-	form { display: flex; align-items: center; gap: var(--nt-space-px-12); max-inline-size: 30rem; padding-inline: var(--nt-space-px-16); border: 1px solid transparent; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg-muted); }
+	form { position: relative; display: flex; align-items: center; gap: var(--nt-space-px-12); max-inline-size: 30rem; padding-inline: var(--nt-space-px-16); border: 1px solid transparent; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg-muted); }
 	form:hover { background: var(--nt-surface-tint-hover); }
 	form:focus-within { border-color: var(--nt-fg); }
-	.search form input { flex: 1; min-inline-size: 0; min-block-size: var(--nt-control); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--nt-fg); font: inherit; outline: none; }
+	.search form :global(input) { flex: 1; min-inline-size: 0; min-block-size: var(--nt-control); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--nt-fg); font: inherit; outline: none; }
 	.chips { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
 	.chips a { display: inline-grid; align-items: center; min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); font-size: var(--nt-text-sm); text-decoration: none; }
 	.chips a:hover { background: var(--nt-surface-tint-hover); }

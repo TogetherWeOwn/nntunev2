@@ -9,7 +9,7 @@ test('typing searches after a pause, keeps the field, and chips pick the type', 
 	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search') searches.push(new URL(request.url()).search); });
 	await page.goto('/search');
 	const main = page.getByRole('main');
-	const field = main.getByRole('searchbox', { name: 'Search songs, artists and albums' });
+	const field = main.getByRole('combobox', { name: 'Search songs, artists and albums' });
 	await expect(main.getByRole('heading', { name: 'Albums in your library' })).toBeVisible();
 	await expect(main.getByRole('link', { name: artists[0].name })).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
 
@@ -23,6 +23,7 @@ test('typing searches after a pause, keeps the field, and chips pick the type', 
 	await expect(main.getByRole('link', { name: 'Low Tide' })).toHaveAttribute('href', `/album/${albums[5].mbid}`);
 	await expect(main.getByRole('list', { name: 'Songs' }).getByRole('listitem')).toHaveCount(4);
 
+	await field.press('Escape');
 	await main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Songs' }).click();
 	await expect(page).toHaveURL('/search?q=Fjord&type=songs');
 	await expect(main.getByRole('link', { name: 'Songs' })).toHaveAttribute('aria-current', 'page');
@@ -33,6 +34,28 @@ test('typing searches after a pause, keeps the field, and chips pick the type', 
 
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+});
+
+test('typeahead lists artists first, works by keyboard, and Enter without a pick runs the search', async ({ page }) => {
+	await installSearchMocks(page);
+	await page.goto('/search');
+	const field = page.getByRole('main').getByRole('combobox', { name: 'Search songs, artists and albums' });
+	const listbox = page.getByRole('listbox', { name: /suggestions/ }).last();
+	await expect(field).toHaveAttribute('aria-expanded', 'false');
+	await field.pressSequentially('fjo');
+	await expect(field).toHaveAttribute('aria-expanded', 'true');
+	await expect(field).toHaveAttribute('aria-controls', (await listbox.getAttribute('id')) ?? '');
+	await expect(listbox.getByRole('option').first()).toHaveText(/Fjord Ensemble\s*Artist/);
+	await field.press('Escape');
+	await expect(field).toHaveAttribute('aria-expanded', 'false');
+	await field.press('ArrowDown');
+	await expect(field).toHaveAttribute('aria-expanded', 'false');
+	await field.pressSequentially('r');
+	await expect(field).toHaveAttribute('aria-expanded', 'true');
+	await field.press('ArrowDown');
+	await expect(field).toHaveAttribute('aria-activedescendant', /-0$/);
+	await field.press('Enter');
+	await expect(page).toHaveURL(`/artist/${artists[2].mbid}`);
 });
 
 test('recent searches are device-local, clearable, and a miss says so', async ({ page }) => {

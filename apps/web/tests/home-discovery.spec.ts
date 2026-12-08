@@ -99,7 +99,7 @@ test('Home previews catalogue rows as cards in order and links to Search', async
 	const topBarSearch = page
 		.getByTestId('shell-topbar')
 		.getByRole('search', { name: 'Top bar', exact: true });
-	const field = main.getByRole('searchbox', { name: 'Search songs, artists and albums' });
+	const field = main.getByRole('combobox', { name: 'Search songs, artists and albums' });
 	await expect(page.getByRole('search')).toHaveCount(2);
 	await expect(topBarSearch).toBeVisible();
 	await expect(field).toBeVisible();
@@ -107,7 +107,7 @@ test('Home previews catalogue rows as cards in order and links to Search', async
 		'href', '/search?q=Charlie'
 	);
 
-	const topBarField = topBarSearch.getByRole('searchbox', { name: 'Search', exact: true });
+	const topBarField = topBarSearch.getByRole('combobox', { name: 'Search', exact: true });
 	await topBarField.fill('Example Artist');
 	await topBarField.press('Enter');
 	await expect(page).toHaveURL('/search?q=Example%20Artist');
