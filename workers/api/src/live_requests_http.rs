@@ -9,9 +9,11 @@ use crate::track_requests::{self as tr, Allowance, CreateOutcome, RequestTarget,
 
 pub(super) const PATH: &str = "/v1/live-requests";
 const LIVE_REQUESTS_PER_MINUTE: u64 = 30;
-/// TWO Music abandons a live request after 8 s. The source start and the reply still
-/// follow the charge, so a request this old answers 503 instead of charging.
-const CHARGE_CUTOFF_MS: f64 = 6_300.0;
+/// TWO Music abandons a live request after 8 s, counted from before the bearer check
+/// this clock misses. Past the first cutoff a request is not charged; past the second,
+/// after a slow charge, the request it made is declined before the source start.
+const CHARGE_CUTOFF_MS: f64 = 6_000.0;
+const START_CUTOFF_MS: f64 = 7_000.0;
 
 #[cfg(target_arch = "wasm32")]
 fn clock_ms() -> f64 {
@@ -169,6 +171,12 @@ where
         }
         Err(_) => return internal(),
     };
+    if clock_ms() - started > START_CUTOFF_MS {
+        if created {
+            let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
+        }
+        return unavailable();
+    }
     match ctx.store.live_start(&request_id, &mbid, &chosen, now).await {
         Ok(LiveStart::Started) => {
             let (album, duration) = (chosen.candidate.album, chosen.candidate.duration_ms);
