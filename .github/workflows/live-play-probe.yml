@@ -43,8 +43,8 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           set -uo pipefail
-          python3 -I scripts/live_play_probe.py "$MODE" "$RUNNER_TEMP/report.json"
-          status=$?
+          status=0
+          python3 -I scripts/live_play_probe.py "$MODE" "$RUNNER_TEMP/report.json" || status=$?
           if [ -f "$RUNNER_TEMP/report.json" ]; then
             cat "$RUNNER_TEMP/report.json"
             { echo '```json'; cat "$RUNNER_TEMP/report.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
