@@ -182,10 +182,13 @@ Each run, and a final step that runs even on cancel, also revokes any
 ### Live requests
 
 `POST /v1/live-requests` with `{"mbid"}` (a recording) is the bot's "play it
-now": a service-account key with `requests:write` only; any other caller gets
-the unknown-path 404. It answers `{"status":"available","track"}` when the
-track is already playable for the account, `{"status":"not_available"}` when
-no source candidate is confirmed to be that recording (nothing is fetched or
+now": a service-account key with `requests:write` only; a member or session gets the
+unknown-path 404 and a key without that scope 403. It answers `{"status":"available","track"}` when the
+track is already playable for the account, or is published to the shared
+library and so is admitted to the account on the spot (never fetched a second
+time or charged), `{"status":"not_available"}` when
+no source candidate is confirmed to be that recording or the shared library
+holds it in a way the account cannot be given (nothing is fetched or
 charged), and otherwise `{"status":"live","request_id","track"}` after
 starting one single-track fetch at the highest priority. The request is
 charged like any other (a repeat or a join costs what ADR 0018 says), and the

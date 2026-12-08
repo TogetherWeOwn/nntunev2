@@ -84,39 +84,48 @@ const INGEST_UNAVAILABLE: HandoffError = HandoffError {
     retryable: true,
 };
 
+/// The fulfilment writer, checked against the production catalogue.
+pub(super) async fn connect_writer(
+    env: &Env,
+) -> Result<(StageRuntime, Client, String), &'static str> {
+    let config_error = "fulfilment_ingest_unconfigured";
+    let target = database_target(env).ok_or(config_error)?;
+    let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
+    let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
+    let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
+        .await
+        .map_err(|_| config_error)?;
+    if target == &PRODUCTION_TARGET {
+        let scope = runtime.scope();
+        with_deadline(
+            async {
+                writer
+                    .query_typed_opt(
+                        OWNERLESS_CATALOGUE_SQL,
+                        &[
+                            (&uuid_text(scope.environment), Type::TEXT),
+                            (&uuid_text(scope.library), Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| config_error)?
+                    .ok_or(config_error)
+            },
+            AUTHORITY_TIMEOUT_MS,
+            config_error,
+        )
+        .await?;
+    }
+    Ok((runtime, writer, bucket))
+}
+
 impl<'a> ProgrammaticSink<'a> {
     pub(super) async fn connect(env: &'a Env, owner: &str) -> Result<Self, &'static str> {
         let config_error = "fulfilment_ingest_unconfigured";
-        let target = database_target(env).ok_or(config_error)?;
-        let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
+        let (runtime, writer, bucket) = connect_writer(env).await?;
         let bearer = secret(env, "REQUEST_FULFILMENT_INGEST_BEARER").ok_or(config_error)?;
         let credential = runtime.credential(&bearer).ok_or(config_error)?.to_owned();
         let root = StageRuntime::root(env).ok_or(config_error)?;
-        let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
-        let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
-            .await
-            .map_err(|_| config_error)?;
-        if target == &PRODUCTION_TARGET {
-            let scope = runtime.scope();
-            with_deadline(
-                async {
-                    writer
-                        .query_typed_opt(
-                            OWNERLESS_CATALOGUE_SQL,
-                            &[
-                                (&uuid_text(scope.environment), Type::TEXT),
-                                (&uuid_text(scope.library), Type::TEXT),
-                            ],
-                        )
-                        .await
-                        .map_err(|_| config_error)?
-                        .ok_or(config_error)
-                },
-                AUTHORITY_TIMEOUT_MS,
-                config_error,
-            )
-            .await?;
-        }
         let reader = StageRuntime::connect_reader(env)
             .await
             .map_err(|_| config_error)?;

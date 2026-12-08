@@ -29,6 +29,19 @@ pub enum LiveMatch {
     SourceDown,
 }
 
+/// Whether a recording already published to the shared library is, or now is,
+/// in a service account's library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// Published and in the account's library.
+    Admitted,
+    /// Published, but this account cannot be given it; fetching it again
+    /// would only download a track the library already has.
+    Unadmittable,
+    /// Nothing published for this recording.
+    Unpublished,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveStart {
     Started,

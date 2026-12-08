@@ -83,7 +83,7 @@ pub use deps::MemoryDeps;
 
 pub use deps::MatchDeps;
 pub use handoff::{ticket_for, Download, IngestSink, Regrant, SinkFile, SourceHandoff};
-pub use live::{match_live, start_live, LiveMatch, LiveStart, LIVE_PRIORITY};
+pub use live::{match_live, start_live, Admission, LiveMatch, LiveStart, LIVE_PRIORITY};
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;

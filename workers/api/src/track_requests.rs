@@ -919,6 +919,20 @@ pub async fn create_on(
     Ok(outcome)
 }
 
+/// Whether the shared library already holds a published track for the recording.
+pub async fn published_recording_on(client: &impl PgQuery, mbid: &str) -> Result<bool, StoreError> {
+    let row = client
+        .query_typed_one(
+            "SELECT EXISTS (SELECT 1 FROM public.tracks t \
+               JOIN public.catalogue_s3_sources s ON s.track_id = t.id AND s.accepted_seq > 0 \
+               WHERE t.mbid = $1::text::uuid) AS published",
+            &[(&mbid, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    get(&row, "published")
+}
+
 /// Declines `request_id` while it is open with exactly one supporter, which
 /// refunds that supporter's unit.
 pub async fn decline_sole_on(
