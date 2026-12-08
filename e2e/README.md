@@ -313,6 +313,18 @@ How the suite uses them:
   closes in a `finally`, and counts-only evidence (peak connections, bytes
   fetched) attaches to the run for the PR evidence comment.
 
+## Live signed-in suite
+
+`live/` holds signed-in journeys (login, search, autocomplete, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, through Boat, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, request and create playlists; it never touches passkey, billing or account settings.
+
+```sh
+NNTUNE_LIVE_STATE=/path/to/state.json npm run e2e:live
+```
+
+Optional: `NNTUNE_LIVE_BASE` (default `https://nntune.com`), `NNTUNE_LIVE_REPORT` (JSON report, default `live-report.json`), `NNTUNE_LIVE_HEADED=1` with `NNTUNE_LIVE_SLOWMO=<ms>`, `NNTUNE_LIVE_FULFILLED` (JSON array of release MBIDs for the every-fulfilled-album journey) and `NNTUNE_LIVE_REQUEST_QUERY` (search used to find a song to request). Each test attaches its step timings with the `x-request-id` and `x-trace-id` of the API calls it made.
+
+The session is a real member's: traces, screenshots and video are off, and the state file, report and `test-results/` stay on the ops host. Never commit them or upload them to CI.
+
 ## CI
 
 The `e2e-lint` job in `ci.yml` typechecks the harness and runs its offline self-tests. There is no
