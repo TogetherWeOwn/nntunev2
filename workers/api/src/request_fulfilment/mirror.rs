@@ -46,6 +46,11 @@ pub(super) const RELEASE_HINTS_SQL: &str = "SELECT r.title, a.name AS artist_nam
      ) AS isrcs FROM mb_release r
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE r.mbid = $1::text::uuid";
 
+/// One row when recording `$1` carries ISRC `$2` and both lengths are within `$4` of each other.
+const TARGET_CARRIES_SQL: &str = "SELECT 1 FROM mb_recording_isrc i \
+     JOIN mb_recording rec ON rec.mbid = i.recording_mbid \
+     WHERE rec.mbid = $1::text::uuid AND i.isrc = $2 AND abs(rec.duration_ms - $3) <= $4";
+
 /// The recordings carrying ISRC `$1`, at most `$2 + 1`.
 pub(super) fn isrc_sql() -> String {
     let isrcs = isrcs("rec.mbid", "$1");
@@ -322,6 +327,30 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             recordings_for_artist_title: by_text,
         };
         Ok(judge(track, &evidence, [isrc_cut, text_cut]))
+    }
+
+    async fn target_carries(&self, target: &Target, track: &SourceTrack) -> Res<bool> {
+        let mbid = target.mbid.to_ascii_lowercase();
+        let (true, Some(isrc), Some(duration)) = (
+            target.kind == TargetKind::Recording && is_catalogue_mbid(&mbid),
+            track.isrc.as_ref(),
+            track.duration_ms,
+        ) else {
+            return Ok(false);
+        };
+        let tolerance = i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS);
+        let rows = self
+            .rows(
+                TARGET_CARRIES_SQL,
+                &[
+                    (&mbid, Type::TEXT),
+                    (&isrc.as_str(), Type::TEXT),
+                    (&i64::from(duration), Type::INT8),
+                    (&tolerance, Type::INT8),
+                ],
+            )
+            .await?;
+        Ok(!rows.is_empty())
     }
 
     async fn album_at(&self, target: &Target, track: &SourceTrack) -> Res<Option<MatchOutcome>> {

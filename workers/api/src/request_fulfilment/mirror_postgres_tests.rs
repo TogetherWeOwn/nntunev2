@@ -88,6 +88,13 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         reasons: vec![ReviewReason::NoCandidate],
     };
     assert_eq!(mirror.match_track(&unknown).await.unwrap(), none);
+    let rec = target(TargetKind::Recording, REC);
+    assert!(mirror.target_carries(&rec, &by_isrc).await.unwrap());
+    let other = target(TargetKind::Recording, OTHER);
+    assert!(!mirror.target_carries(&other, &by_isrc).await.unwrap());
+    by_isrc.duration_ms = Some(370_000);
+    assert!(!mirror.target_carries(&rec, &by_isrc).await.unwrap());
+    by_isrc.duration_ms = Some(358_000);
     by_isrc.album = Some("Fixture Album".into());
     let release = target(TargetKind::Release, RELEASE);
     assert!(matches!(mirror.album_at(&release, &by_isrc).await.unwrap(),

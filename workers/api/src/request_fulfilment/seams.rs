@@ -34,6 +34,12 @@ pub trait Mirror {
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(None)
     }
+    /// Whether the requested recording itself carries the track's ISRC with a
+    /// length within the ISRC tolerance, so a shared ISRC cannot mean another
+    /// recording was asked for. Unknown lengths never confirm.
+    async fn target_carries(&self, _: &Target, _: &SourceTrack) -> Result<bool, StoreError> {
+        Ok(false)
+    }
     /// The requested release, or another release of its group, whose whole
     /// tracklist the files carry (position and ISRC), preferring the
     /// requested one. Only the requested release may match a fetch with
