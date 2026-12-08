@@ -95,18 +95,19 @@ pub(crate) use provider::Signature;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
-    use crate::catalogue::{TrackDbRow, VARIOUS_ARTISTS_MBID};
+    use crate::catalogue::TrackDbRow;
     use nntune_music_source::transport::{HttpRequest, Method};
     use url::Url;
 
     const MAX_TEXT: usize = 64 * 1024;
     const MAX_LINES: usize = 1024;
 
+    // No album: LRCLIB's get filters by it, so a copy on a compilation would miss the
+    // album copy that title, artist and length already pin.
     #[derive(Serialize)]
     pub(crate) struct Signature<'a> {
         title: &'a str,
         artist: &'a str,
-        album: &'a str,
         duration_ms: i32,
     }
 
@@ -115,23 +116,17 @@ mod provider {
             let signature = Self {
                 title: row.title.trim(),
                 artist: row.artist_name.as_deref()?.trim(),
-                album: row.release_title.trim(),
                 duration_ms: row.duration_ms?,
             };
-            let compilation = row.artist_mbid.as_deref() == Some(VARIOUS_ARTISTS_MBID);
             ([signature.title, signature.artist]
                 .iter()
-                .all(|name| !name.is_empty())
-                && (compilation || !signature.album.is_empty())
-                && [signature.title, signature.artist, signature.album]
-                    .iter()
-                    .all(|name| name.len() <= 1024 && !name.contains('\0'))
+                .all(|name| !name.is_empty() && name.len() <= 1024 && !name.contains('\0'))
                 && (1000..=3_600_000).contains(&signature.duration_ms))
             .then_some(signature)
         }
 
-        /// A compilation's own album says nothing about the song, so its row
-        /// carries the recording's credited artist and no album.
+        /// A row on a compilation that still names Various Artists looks up the recording's
+        /// credited artist instead.
         pub(crate) fn for_recording_credit(
             mut row: TrackDbRow,
             credited: Option<String>,
@@ -142,7 +137,6 @@ mod provider {
                 .filter(|name| !name.trim().is_empty() && own.as_deref() != Some(name.as_str()))
             {
                 row.artist_name = Some(artist);
-                row.release_title.clear();
             }
             row
         }
@@ -159,9 +153,6 @@ mod provider {
             url.query_pairs_mut()
                 .append_pair("track_name", self.title)
                 .append_pair("artist_name", self.artist);
-            if !self.album.is_empty() {
-                url.query_pairs_mut().append_pair("album_name", self.album);
-            }
             if !search {
                 url.query_pairs_mut().append_pair(
                     "duration",
@@ -176,8 +167,6 @@ mod provider {
             }
         }
 
-        // The album only steers LRCLIB's lookup: a copy on a compilation files under another
-        // album there, and title, artist and length already pin the recording.
         fn matches(&self, record: &Record) -> bool {
             let names = [
                 (self.title, &record.track_name),
@@ -346,7 +335,6 @@ mod provider {
         const TRACK: Signature<'static> = Signature {
             title: "A & B",
             artist: "North",
-            album: "Example Album",
             duration_ms: 61_250,
         };
 
@@ -365,11 +353,7 @@ mod provider {
             assert!(request.body.is_none());
             let url = Url::parse(&request.url).unwrap();
             assert_eq!(url.path(), "/api/get");
-            let tracks = [
-                ("track_name", "A & B"),
-                ("artist_name", "North"),
-                ("album_name", "Example Album"),
-            ];
+            let tracks = [("track_name", "A & B"), ("artist_name", "North")];
             let mut exact = tracks.to_vec();
             exact.push(("duration", "61.25"));
             let expected = exact
@@ -443,11 +427,9 @@ mod provider {
             for credit in [None, Some("Various Artists".to_owned())] {
                 let unresolved = Signature::for_recording_credit(row.clone(), credit);
                 assert_eq!(unresolved.artist_name.as_deref(), Some("Various Artists"));
-                assert_eq!(unresolved.release_title, "Hits 2012");
             }
             let mut blank = row;
-            blank.artist_mbid = Some("a".into());
-            blank.release_title = " ".into();
+            blank.artist_name = Some(" ".into());
             assert!(Signature::new(&blank).is_none());
         }
 
