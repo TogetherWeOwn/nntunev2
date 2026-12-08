@@ -593,65 +593,30 @@ pub(super) async fn enrich_private_entries(
             entry.artist_mbid.clone_from(&hit.artist_mbid);
             entry.artist.clone_from(&hit.artist_name);
             entry.release.clone_from(&hit.title);
-        }
-    }
-    name_compilation_performers(store, entries).await;
-}
-
-/// A compilation's tracks name their own performers, not Various Artists.
-async fn name_compilation_performers(
-    store: &PgStore,
-    entries: &mut [crate::catalogue::LibraryEntry],
-) {
-    let various = |entry: &crate::catalogue::LibraryEntry| {
-        entry.artist_mbid.as_deref() == Some(crate::catalogue::VARIOUS_ARTISTS_MBID)
-    };
-    let key = |id: &str| crate::catalogue::enrichment_key(id);
-    let (mut releases, mut recordings) = (Vec::new(), Vec::new());
-    for entry in entries.iter().filter(|entry| various(entry)) {
-        releases.extend(entry.release_mbid.as_deref().and_then(key));
-        recordings.extend(entry.recording_mbids.iter().filter_map(|id| key(id)));
-    }
-    if releases.is_empty() || recordings.is_empty() {
-        return;
-    }
-    let Ok(db) = store.connect_mirror().await else {
-        return;
-    };
-    let Ok(rows) = db
-        .query_typed(
-            crate::catalogue::library_track_artists_statement(),
-            &[
-                (&releases, Type::TEXT_ARRAY),
-                (&recordings, Type::TEXT_ARRAY),
-            ],
-        )
-        .await
-    else {
-        return;
-    };
-    let hits: Vec<_> = rows
-        .iter()
-        .filter_map(|row| super::catalogue_library_track_from_row(row).ok())
-        .filter(|hit| {
-            hit.artist_mbid
+            let performers = hit
+                .performers
                 .as_deref()
-                .is_some_and(|id| id != crate::catalogue::VARIOUS_ARTISTS_MBID)
-        })
-        .collect();
-    for entry in entries.iter_mut().filter(|entry| various(entry)) {
-        let release = entry.release_mbid.as_deref().and_then(key);
-        let hit = hits.iter().find(|hit| {
-            Some(&hit.release_mbid) == release.as_ref()
-                && entry
-                    .recording_mbids
-                    .iter()
-                    .any(|id| key(id).as_ref() == Some(&hit.recording_mbid))
-        });
-        if let Some(hit) = hit {
-            entry.album_artist_mbid =
-                std::mem::replace(&mut entry.artist_mbid, hit.artist_mbid.clone());
-            entry.album_artist = std::mem::replace(&mut entry.artist, hit.artist_name.clone());
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+            let performer = performers.as_ref().and_then(|list| {
+                list.as_array()?.iter().find_map(|row| {
+                    let [recording, id, name] = row.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    entry
+                        .recording_mbids
+                        .iter()
+                        .any(|mbid| {
+                            recording
+                                .as_str()
+                                .is_some_and(|r| r.eq_ignore_ascii_case(mbid))
+                        })
+                        .then(|| Some((id.as_str()?.to_owned(), name.as_str()?.to_owned())))?
+                })
+            });
+            if let Some((id, name)) = performer {
+                entry.album_artist_mbid = entry.artist_mbid.replace(id);
+                entry.album_artist = entry.artist.replace(name);
+            }
         }
     }
 }

@@ -6207,7 +6207,7 @@ where
             .for_each(|t| t.set_playable(&available)),
         Err(_) => return unavailable(),
     }
-    found.tracks.sort_by_key(|t| !t.available);
+    found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
         "artists": found.artists,

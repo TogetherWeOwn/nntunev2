@@ -1392,12 +1392,15 @@ pub async fn release_on(
     Ok(Some((release_hit(&release)?, tracks)))
 }
 
-const RECORDING_TARGET_SQL: &str = concat!(
-    "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
-     LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
-    crate::catalogue::recording_artist_join!(),
-    "WHERE rec.mbid = $1::text::uuid"
-);
+fn recording_target_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    crate::catalogue::with_artist_join(
+        &SQL,
+        "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
+         LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
+        "WHERE rec.mbid = $1::text::uuid",
+    )
+}
 
 /// Resolve a target's display text from the mirror; `None` when unknown.
 pub async fn resolve_target_on(
@@ -1409,7 +1412,7 @@ pub async fn resolve_target_on(
         return Ok(None);
     }
     let sql = match kind {
-        TargetKind::Recording => RECORDING_TARGET_SQL,
+        TargetKind::Recording => recording_target_sql(),
         TargetKind::Release => RELEASE_SQL,
     };
     let Some(row) = mirror
