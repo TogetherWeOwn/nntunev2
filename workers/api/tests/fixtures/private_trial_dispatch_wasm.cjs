@@ -34,7 +34,14 @@ test('public artwork fills from the artwork service once, then serves from the e
   const edge = new Map();
   globalThis.caches = {
     default: {
-      match: async (key) => edge.get(String(key))?.clone(),
+      // The Cache API hands back responses whose headers cannot be changed.
+      match: async (key) => {
+        const hit = edge.get(String(key))?.clone();
+        const frozen = () => { throw new TypeError("Can't modify immutable headers."); };
+        return hit && Object.defineProperties(hit, {
+          headers: { value: Object.assign(hit.headers, { set: frozen, append: frozen, delete: frozen }) },
+        });
+      },
       put: async (key, response) => { edge.set(String(key), response); },
     },
   };
@@ -60,6 +67,8 @@ test('public artwork fills from the artwork service once, then serves from the e
   assert.equal(await hit.text(), 'cached cover bytes');
   assert.match(hit.headers.get('cache-control'), /s-maxage=2592000/);
   const again = await dispatch(image(`release/${id}/500`), env);
+  assert.equal(again.status, 200);
+  assert.ok(again.headers.get('x-trace-id'), 'an edge hit still carries the request reference');
   assert.equal(await again.text(), 'cached cover bytes');
   const miss = await dispatch(image(`artist/${id}/500`), env);
   const placeholderUrl = `${root}/v1/art/placeholder`;
