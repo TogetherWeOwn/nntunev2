@@ -5,9 +5,10 @@ use crate::{
     private_catalogue_read::{lookup_scoped, PublicationScope},
     storage_digest_read::DigestReadTarget,
     worker_entry::{
-        acquire_chosen_lease_slot, acquire_sole_playback_lease_with_expiry, classify_play_privacy,
+        acquire_browser_lease, acquire_chosen_lease_slot, live_extra_slot_lapse,
         lock_playback_account, mark_private_play, playback_lease_from_row, playback_privacy_mark,
-        query_playback_lease_row, query_playback_lease_slots, seal_lapsed_leases,
+        private_session_active, query_playback_lease_row, query_playback_lease_slots,
+        seal_lapsed_leases,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -102,31 +103,30 @@ impl PlaybackCaller {
     }
 }
 
+/// Slot zero and its receipt in one statement. The receipt is read only
+/// when the play is a browser play.
 async fn current(
     db: &impl PgQuery,
     user: &str,
 ) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
-    let Some(lease) = query_playback_lease_row(db, user).await? else {
+    let Some(row) = db
+        .query_typed_opt(
+            "SELECT session_id, track_id, play_id, epoch, expires_at, \
+                    COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, \
+                             expires_at) AS continuation_deadline, browser_receipt::text AS receipt \
+             FROM public.playback_leases WHERE user_id = $1",
+            &[(&user, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+    else {
         return Ok(None);
     };
+    let lease = playback_lease_from_row(&row)?;
     if !is_browser_play(&lease.play_id) {
         return Ok(None);
     }
-    let row = db
-        .query_typed_opt(
-            "SELECT browser_receipt::text FROM public.playback_leases WHERE user_id = $1 AND play_id = $2 AND epoch = $3",
-            &[
-                (&user, Type::TEXT),
-                (&lease.play_id, Type::TEXT),
-                (&i64::try_from(lease.epoch).map_err(|_| StoreError)?, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let raw: Option<&str> = row.try_get(0).map_err(|_| StoreError)?;
+    let raw = row.try_get("receipt").map_err(|_| StoreError)?;
     matching_pins(lease, raw)
 }
 
@@ -283,6 +283,43 @@ fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError>
         .and_then(NonZeroU64::new))
 }
 
+/// A receipt's three independent reads: caller authorization, the privacy
+/// mark and the pinned publication.
+type ReceiptReads = (
+    Result<bool, StoreError>,
+    Result<bool, StoreError>,
+    Result<Option<(ResolvedMusic, tokio_postgres::Row)>, StoreError>,
+);
+
+/// Pipelined on one connection, so a caller may send them in the same flight
+/// as the lease write they check. The receipt needs all three, and
+/// authorization is read first.
+#[allow(clippy::too_many_arguments)]
+async fn receipt_reads(
+    db: &impl PgQuery,
+    caller: &PlaybackCaller,
+    policy: &PrivateListening,
+    user: &str,
+    track: &str,
+    play: &str,
+    pins: &ReceiptPins,
+    scope: BrowserScope<'_>,
+) -> Result<ReceiptReads, StoreError> {
+    let key = derive_play_idempotency_key(user, track, play).map_err(|_| StoreError)?;
+    Ok(futures_util::future::join3(
+        caller.authorized(db, policy, user, track),
+        playback_privacy_mark(db, user, &key),
+        lookup_scoped(
+            db,
+            track,
+            scope.publication,
+            Some((pins.accepted_seq, &pins.version)),
+            None,
+        ),
+    )
+    .await)
+}
+
 impl PrivatePlayback<'_> {
     #[allow(clippy::too_many_arguments)]
     async fn receipt_for(
@@ -295,26 +332,39 @@ impl PrivatePlayback<'_> {
         scope: BrowserScope<'_>,
         now: u64,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let Some(policy) = self.receipt_policy(caller, user, &lease, pins, now) else {
+        let Some(policy) = self.receipt_policy(
+            caller,
+            user,
+            lease.expires_at,
+            lease.continuation_deadline,
+            pins,
+            now,
+        ) else {
             return Ok(None);
         };
-        let key = derive_play_idempotency_key(user, &lease.track_id, &lease.play_id)
-            .map_err(|_| StoreError)?;
-        // Caller authorization, the privacy mark and the pinned publication
-        // are independent reads, pipelined on the same connection. The
-        // receipt needs all three, and authorization is checked first.
-        let (authorized, private, publication) = futures_util::future::join3(
-            caller.authorized(db, policy, user, &lease.track_id),
-            playback_privacy_mark(db, user, &key),
-            lookup_scoped(
-                db,
-                &lease.track_id,
-                scope.publication,
-                Some((pins.accepted_seq, &pins.version)),
-                None,
-            ),
+        let reads = receipt_reads(
+            db,
+            caller,
+            policy,
+            user,
+            &lease.track_id,
+            &lease.play_id,
+            pins,
+            scope,
         )
-        .await;
+        .await?;
+        self.receipt_from_reads(caller, user, lease, pins, scope, reads)
+    }
+
+    fn receipt_from_reads(
+        &self,
+        caller: &PlaybackCaller,
+        user: &str,
+        lease: LeaseRow,
+        pins: &ReceiptPins,
+        scope: BrowserScope<'_>,
+        (authorized, private, publication): ReceiptReads,
+    ) -> Result<Option<PrivateReceipt>, StoreError> {
         if !authorized? {
             return Ok(None);
         }
@@ -326,17 +376,17 @@ impl PrivatePlayback<'_> {
         &self,
         caller: &PlaybackCaller,
         user: &str,
-        lease: &LeaseRow,
+        exp: u64,
+        continuation_deadline: u64,
         pins: &ReceiptPins,
         now: u64,
     ) -> Option<&PrivateListening> {
-        let exp = lease.expires_at;
         let policy = self.policy.filter(|policy| exp <= policy.expires_at)?;
         if !caller.compatible_with(user, pins)
             || exp <= now
             || exp - now > crate::play_grant::MAX_GRANT_TTL
             || pins.renew_until.is_some_and(|until| exp > until)
-            || exp > lease.continuation_deadline.min(caller.expires_at())
+            || exp > continuation_deadline.min(caller.expires_at())
             || self.grant_secret.len() < MIN_SECRET_BYTES
         {
             return None;
@@ -872,16 +922,46 @@ impl PrivatePlayback<'_> {
                 return Ok(None);
             }
             let tx = db.read_committed().await.map_err(|_| StoreError)?;
-            tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS)
-                .await
-                .map_err(|_| StoreError)?;
-            if !lock_playback_account(&tx, user).await?
-                || !caller.authorized(&tx, policy, user, track).await?
-            {
+            // Each sequential statement costs a Hyperdrive round trip, so the
+            // reads go in one flight on this transaction and the lease write
+            // with its re-checks in a second. Postgres runs a flight in send
+            // order: the account fence first, the lease read before the seal
+            // below can change it. A refusal drops the transaction, rolling
+            // back the seals this flight sent ahead of the decision.
+            let start_i64 = i64::try_from(start).map_err(|_| StoreError)?;
+            let seal_params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+                [(&user, Type::TEXT), (&start_i64, Type::INT8)];
+            let (
+                (timeout, locked, authorized),
+                (current, publication, private),
+                (sealed_zero, sealed_extra, extra_slots_live),
+            ) = futures_util::future::join3(
+                futures_util::future::join3(
+                    tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
+                    lock_playback_account(&tx, user),
+                    caller.authorized(&tx, policy, user, track),
+                ),
+                futures_util::future::join3(
+                    current(&tx, user),
+                    lookup_scoped(&tx, track, scope.publication, None, None),
+                    private_session_active(&tx, user, tab),
+                ),
+                futures_util::future::join3(
+                    tx.execute_typed(playback::playback_lease_seal_statement(), &seal_params),
+                    tx.execute_typed(
+                        playback::playback_lease_slots_seal_statement(),
+                        &seal_params,
+                    ),
+                    live_extra_slot_lapse(&tx, user, start),
+                ),
+            )
+            .await;
+            timeout.map_err(|_| StoreError)?;
+            if !locked? || !authorized? {
                 return Ok(None);
             }
             let mut continuation = None;
-            if let Some((lease, pins)) = current(&tx, user).await? {
+            if let Some((lease, pins)) = current? {
                 if lease.is_live(start)
                     && lease.session_id == *tab
                     && !caller.compatible_with(user, &pins)
@@ -908,15 +988,14 @@ impl PrivatePlayback<'_> {
                 }
             }
             // A rejected continuation never falls through to lease acquisition.
+            let mut marked_new_play = false;
             let mut pins = if let Some(pins) = continuation {
                 pins
             } else {
                 if input.play_id.is_some() {
                     return Ok(None);
                 }
-                let Some((music, row)) =
-                    lookup_scoped(&tx, track, scope.publication, None, None).await?
-                else {
+                let Some((music, row)) = publication? else {
                     return Ok(None);
                 };
                 if music.target.root_version != scope.root_version {
@@ -930,8 +1009,8 @@ impl PrivatePlayback<'_> {
                 };
                 let mut play = random_id::<16>().map_err(|_| StoreError)?;
                 play.insert_str(0, PREFIX);
-                let key =
-                    derive_play_idempotency_key(user, track, &play).map_err(|_| StoreError)?;
+                let private = private?;
+                marked_new_play = private;
                 ReceiptPins {
                     account_session: caller.account_session(user),
                     subsonic_credential: caller.credential().map(str::to_owned),
@@ -948,7 +1027,7 @@ impl PrivatePlayback<'_> {
                     bucket: scope.publication.bucket.into(),
                     version: version.into(),
                     duration_ms,
-                    private: classify_play_privacy(&tx, user, tab, &key, start).await?,
+                    private,
                 }
             };
             // Older receipts remain readable until expiry, but cannot prove
@@ -969,17 +1048,43 @@ impl PrivatePlayback<'_> {
             .min(authorized_until)
             .min(renew_until)
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
-            // Native <audio> has no heartbeat. Bound this immutable grant
-            // and lease to one track's window and the existing v4 TTL cap.
-            let LeaseAcquire::Acquired { epoch } = acquire_sole_playback_lease_with_expiry(
-                &tx, user, tab, track, &pins.play, start, end, end, false,
-            )
-            .await?
+            sealed_zero.map_err(|_| StoreError)?;
+            sealed_extra.map_err(|_| StoreError)?;
+            // An extra slot still live from a multi-stream plan holds the stream.
+            if extra_slots_live?.is_some() {
+                return Ok(None);
+            }
+            pins.expires_at = end;
+            // The receipt is bounded before it is written; the epoch is the
+            // lease write's own.
+            let Some(policy) = self.receipt_policy(&caller, user, end, end, &pins, seconds(now())?)
             else {
                 return Ok(None);
             };
+            let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
+            let key =
+                derive_play_idempotency_key(user, track, &pins.play).map_err(|_| StoreError)?;
+            // Native <audio> has no heartbeat. Bound this immutable grant
+            // and lease to one track's window and the existing v4 TTL cap.
+            // The lease write carries the receipt; its re-checks and the
+            // privacy mark share its flight, and COMMIT follows them.
+            let (marked, acquired, reads) = futures_util::future::join3(
+                async {
+                    if marked_new_play {
+                        mark_private_play(&tx, user, &key, start).await
+                    } else {
+                        Ok(())
+                    }
+                },
+                acquire_browser_lease(&tx, user, tab, track, &pins.play, start, end, &json),
+                receipt_reads(&tx, &caller, policy, user, track, &pins.play, &pins, scope),
+            )
+            .await;
+            marked?;
+            let Some(epoch) = acquired? else {
+                return Ok(None);
+            };
             pins.epoch = epoch;
-            pins.expires_at = end;
             let lease = LeaseRow {
                 session_id: tab.clone(),
                 track_id: track.clone(),
@@ -988,19 +1093,11 @@ impl PrivatePlayback<'_> {
                 expires_at: end,
                 continuation_deadline: end,
             };
-            let Some(receipt) = self
-                .receipt_for(&tx, &caller, user, lease, &pins, scope, seconds(now())?)
-                .await?
+            let Some(receipt) =
+                self.receipt_from_reads(&caller, user, lease, &pins, scope, reads?)?
             else {
                 return Ok(None);
             };
-            let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
-            if tx.execute_typed(
-                "UPDATE public.playback_leases SET browser_receipt = $2::text::jsonb WHERE user_id = $1",
-                &[(&user, Type::TEXT), (&json, Type::TEXT)],
-            ).await.map_err(|_| StoreError)? != 1 {
-                return Err(StoreError);
-            }
             tx.commit().await.map_err(|_| StoreError)?;
             Ok((now() < receipt.music.grant_deadline).then_some(receipt))
         };

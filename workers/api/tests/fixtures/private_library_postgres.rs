@@ -114,7 +114,24 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     let playback_preflight = async |req: &Request, correct_binding: bool| {
         let (claims, _) = ctx.authenticate(req, false).await.unwrap();
         let binding = session_binding(&claims);
-        browser_play_binding(&ctx, &claims, correct_binding.then_some(binding.as_str())).await
+        let (record, access) = store
+            .session_with_browser_play_access(&claims.session_id, &claims.user_id, policy)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.id, claims.session_id);
+        // The combined read answers like the separate one.
+        assert_eq!(
+            access,
+            store.browser_play_access(&claims.user_id, policy).await
+        );
+        browser_play_binding(
+            &ctx,
+            &claims,
+            correct_binding.then_some(binding.as_str()),
+            access,
+        )
+        .await
     };
     for (user, access) in [
         (RECIPIENT, BrowserPlayAccess::Allowed),

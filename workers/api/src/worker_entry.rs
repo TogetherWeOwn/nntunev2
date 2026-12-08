@@ -865,6 +865,63 @@ async fn locked_concurrency_cap(
     }
 }
 
+/// The earliest lapse among the user's live extra slots, if any is live.
+pub(crate) async fn live_extra_slot_lapse(
+    client: &impl PgQuery,
+    user_id: &str,
+    now: u64,
+) -> Result<Option<u64>, StoreError> {
+    let lapse: Option<i64> = client
+        .query_typed_one(
+            crate::playback::playback_lease_slots_live_statement(),
+            &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+        .try_get("lapse")
+        .map_err(|_| StoreError)?;
+    lapse.map(u64_of).transpose()
+}
+
+/// Slot-zero acquire that writes the browser receipt in the same statement.
+/// `None` means another play holds the lease or the deletion fence refused.
+/// Call under the account lock, after the lapsed leases are sealed and the
+/// extra slots are known to be free.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_browser_lease(
+    client: &impl PgQuery,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    expires_at: u64,
+    receipt: &str,
+) -> Result<Option<u64>, StoreError> {
+    let rows = client
+        .query_typed(
+            crate::playback::playback_lease_acquire_with_receipt_statement(),
+            &[
+                (&user_id, Type::TEXT),
+                (&session_id, Type::TEXT),
+                (&track_id, Type::TEXT),
+                (&play_id, Type::TEXT),
+                (&i64_of(expires_at)?, Type::INT8),
+                (&i64_of(now)?, Type::INT8),
+                (&false, Type::BOOL),
+                (&i64_of(expires_at)?, Type::INT8),
+                (&receipt, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [row] => Ok(Some(u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?)),
+        _ => Err(StoreError),
+    }
+}
+
 /// One-lease acquisition (private listening, browser and Subsonic
 /// playback) on slot 0. Call under the account lock: while any extra slot
 /// is still live from an ordinary multi-stream plan, the account already
@@ -882,18 +939,9 @@ pub(crate) async fn acquire_sole_playback_lease_with_expiry(
     takeover: bool,
 ) -> Result<crate::playback::LeaseAcquire, StoreError> {
     seal_lapsed_leases(client, user_id, now).await?;
-    let lapse: Option<i64> = client
-        .query_typed_one(
-            crate::playback::playback_lease_slots_live_statement(),
-            &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
-        )
-        .await
-        .map_err(|_| StoreError)?
-        .try_get("lapse")
-        .map_err(|_| StoreError)?;
-    if let Some(lapse) = lapse {
+    if let Some(lapse) = live_extra_slot_lapse(client, user_id, now).await? {
         return Ok(crate::playback::LeaseAcquire::Held {
-            retry_after_secs: u64_of(lapse)?.saturating_sub(now),
+            retry_after_secs: lapse.saturating_sub(now),
         });
     }
     acquire_playback_lease_with_expiry(
@@ -1176,6 +1224,23 @@ pub(crate) async fn playback_privacy_mark(
     .map_err(|_| StoreError)
 }
 
+/// Whether `tab` is a private session now. A read only: pair it with
+/// [`mark_private_play`] under the account lock.
+pub(crate) async fn private_session_active(
+    db: &impl PgQuery,
+    user: &str,
+    tab: &str,
+) -> Result<bool, StoreError> {
+    db.query_typed_one(
+        crate::preference_rows::private_session_active_statement(),
+        &[(&user, Type::TEXT), (&tab, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .try_get(0)
+    .map_err(|_| StoreError)
+}
+
 /// Call under the account lock and commit only together with the new lease.
 pub(crate) async fn classify_play_privacy(
     db: &impl PgQuery,
@@ -1184,15 +1249,7 @@ pub(crate) async fn classify_play_privacy(
     key: &str,
     now: u64,
 ) -> Result<bool, StoreError> {
-    let private: bool = db
-        .query_typed_one(
-            crate::preference_rows::private_session_active_statement(),
-            &[(&user, Type::TEXT), (&tab, Type::TEXT)],
-        )
-        .await
-        .map_err(|_| StoreError)?
-        .try_get(0)
-        .map_err(|_| StoreError)?;
+    let private = private_session_active(db, user, tab).await?;
     if private {
         mark_private_play(db, user, key, now).await?;
     }
@@ -5358,6 +5415,62 @@ impl Store for PgStore {
         )
         .await
         .ok()
+    }
+
+    async fn session_with_browser_play_access(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<
+        Option<(
+            crate::session::SessionRecord,
+            Option<handlers::BrowserPlayAccess>,
+        )>,
+        StoreError,
+    > {
+        use handlers::BrowserPlayAccess;
+
+        const SQL: &str = concat!(
+            "SELECT id, user_id, created_at, expires_at, rotation_counter, revoked, ",
+            "EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NOT NULL) AS deleting, ",
+            "CASE WHEN user_id = $1 AND NOT revoked THEN (",
+            include_str!("private_listening_access.sql"),
+            ") ELSE false END AS allowed FROM public.sessions WHERE id = $4",
+        );
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_opt(
+                        SQL,
+                        &[
+                            (&signed_user_id, Type::TEXT),
+                            (&policy.owner_user_id, Type::TEXT),
+                            (&policy.invite_ids, Type::INT8_ARRAY),
+                            (&id, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.browser_play_access")
+                    })?;
+                row.as_ref()
+                    .map(|row| {
+                        let deleting: bool = row.try_get("deleting").map_err(|_| StoreError)?;
+                        let allowed: bool = row.try_get("allowed").map_err(|_| StoreError)?;
+                        let access = match (deleting, allowed) {
+                            (true, _) => BrowserPlayAccess::Deleting,
+                            (false, true) => BrowserPlayAccess::Allowed,
+                            (false, false) => BrowserPlayAccess::Denied,
+                        };
+                        Ok((session_record_from_row(row)?, Some(access)))
+                    })
+                    .transpose()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn browser_playable_tracks(
