@@ -2,7 +2,7 @@ WITH published AS (
   SELECT s.track_id, s.accepted_seq, s.object_id
   FROM public.tracks t
   JOIN public.catalogue_s3_sources s ON s.track_id = t.id AND s.accepted_seq > 0
-  WHERE lower(t.mbid::text) = $1
+  WHERE t.mbid = $1::text::uuid
 ), eligible AS (
   SELECT i.id AS invite_id, u.id AS recipient_id, p.track_id, p.accepted_seq, p.object_id
   FROM published p

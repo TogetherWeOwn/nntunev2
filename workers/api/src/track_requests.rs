@@ -925,7 +925,7 @@ pub async fn published_recording_on(client: &impl PgQuery, mbid: &str) -> Result
         .query_typed_one(
             "SELECT EXISTS (SELECT 1 FROM public.tracks t \
                JOIN public.catalogue_s3_sources s ON s.track_id = t.id AND s.accepted_seq > 0 \
-               WHERE lower(t.mbid::text) = $1) AS published",
+               WHERE t.mbid = $1::text::uuid) AS published",
             &[(&mbid, Type::TEXT)],
         )
         .await

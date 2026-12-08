@@ -79,23 +79,32 @@ where
         Ok(None) => return not_found(),
         Err(_) => return internal(),
     };
-    let held = available_recordings(
-        ctx.store,
-        ctx.cfg,
-        &user_id,
-        Some((&user_id, credential)),
-        &[&mbid],
-    )
-    .await;
-    match held {
-        Ok(held) if held.contains(&mbid) => {
-            return answer("available", Some(track(&target, None, None)))
-        }
-        Ok(_) => {}
+    let playable = || async {
+        available_recordings(
+            ctx.store,
+            ctx.cfg,
+            &user_id,
+            Some((&user_id, credential)),
+            &[&mbid],
+        )
+        .await
+        .map(|held| held.contains(&mbid))
+    };
+    match playable().await {
+        Ok(true) => return answer("available", Some(track(&target, None, None))),
+        Ok(false) => {}
         Err(_) => return unavailable(),
     }
     match ctx.store.admit_service_recording(&user_id, &mbid).await {
-        Ok(Admission::Admitted) => return answer("available", Some(track(&target, None, None))),
+        // An admitted file can still be quarantined or out of scope; only the
+        // play read's own answer makes it `available`.
+        Ok(Admission::Admitted) => {
+            return match playable().await {
+                Ok(true) => answer("available", Some(track(&target, None, None))),
+                Ok(false) => answer("not_available", None),
+                Err(_) => unavailable(),
+            }
+        }
         Ok(Admission::Unadmittable) => return answer("not_available", None),
         Ok(Admission::Unpublished) => {}
         Err(_) => return unavailable(),
@@ -139,17 +148,15 @@ where
                 }),
             )
         }
-        Ok(LiveStart::NotAvailable) => {
+        refused => {
             if created {
                 let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
             }
-            answer("not_available", None)
-        }
-        Ok(LiveStart::SourceDown) | Err(_) => {
-            if created {
-                let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
+            if matches!(refused, Ok(LiveStart::NotAvailable)) {
+                answer("not_available", None)
+            } else {
+                unavailable()
             }
-            unavailable()
         }
     }
 }

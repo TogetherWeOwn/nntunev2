@@ -11296,6 +11296,8 @@ pub(crate) mod tests {
         live_started: RefCell<Vec<String>>,
         live_declined: RefCell<Vec<String>>,
         live_admission: RefCell<Option<crate::request_fulfilment::Admission>>,
+        /// An admission lands on a file the play read still refuses (quarantine).
+        live_admitted_unplayable: Cell<bool>,
         service_accounts: RefCell<HashSet<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
@@ -14230,13 +14232,20 @@ pub(crate) mod tests {
         }
         async fn admit_service_recording(
             &self,
-            _account: &str,
-            _mbid: &str,
+            account: &str,
+            mbid: &str,
         ) -> Result<crate::request_fulfilment::Admission, StoreError> {
-            Ok(self
+            use crate::request_fulfilment::Admission;
+            let admission = self
                 .live_admission
                 .borrow()
-                .unwrap_or(crate::request_fulfilment::Admission::Unpublished))
+                .unwrap_or(Admission::Unpublished);
+            if admission == Admission::Admitted && !self.live_admitted_unplayable.get() {
+                self.track_own_audio
+                    .borrow_mut()
+                    .insert((account.into(), mbid.into()));
+            }
+            Ok(admission)
         }
         async fn live_start(
             &self,

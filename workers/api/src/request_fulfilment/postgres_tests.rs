@@ -680,10 +680,9 @@ async fn a_published_track_is_admitted_only_to_service_accounts_that_asked_for_i
     assert_eq!(text(&client, admissions).await, bot);
     assert_eq!(
         admit_mbid(Some(&all), bot, &mbid.to_uppercase()).await,
-        Admission::Unpublished,
-        "the caller lowercases the recording id"
+        Admission::Admitted,
+        "admitting again is a no-op, whatever the id's case"
     );
-    assert_eq!(admit_mbid(Some(&all), bot, mbid).await, Admission::Admitted);
     client
         .batch_execute("UPDATE invite_codes SET revoked_at = 3 WHERE id = 701")
         .await
