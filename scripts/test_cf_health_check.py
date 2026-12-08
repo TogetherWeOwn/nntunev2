@@ -6,8 +6,9 @@ import unittest
 import cf_health_check as cf
 
 
-def edge(cache, status, count):
-    return {"count": count, "dimensions": {"cacheStatus": cache, "edgeResponseStatus": status}}
+def edge(cache, status, count, source):
+    return {"count": count, "dimensions": {"requestSource": source, "cacheStatus": cache,
+                                           "edgeResponseStatus": status}}
 
 
 def art_api(status, count):
@@ -21,12 +22,14 @@ def worker(name, requests, errors, p50, p95):
 
 
 class CfHealthCheckTests(unittest.TestCase):
-    def test_edge_hit_rate_counts_only_cacheable_statuses(self):
-        edge_report = cf.parse_edge([edge("hit", 200, 6), edge("miss", 200, 2), edge("expired", 500, 2),
-                                     edge("none", 200, 90), edge("dynamic", 404, 10)])
-        self.assertEqual((edge_report["cacheable"], edge_report["cache_hit_rate"]), (10, 0.6))
-        self.assertEqual((edge_report["5xx"], edge_report["requests"]), (2, 110))
-        self.assertIsNone(cf.parse_edge([edge("none", 200, 5)])["cache_hit_rate"])
+    def test_visitor_errors_and_worker_cache_lookups_are_counted_apart(self):
+        visitor, lookup = "eyeball", "edgeWorkerCacheAPI"
+        report = cf.parse_edge([edge("none", 200, 90, visitor), edge("none", 500, 10, visitor),
+                                edge("hit", 200, 6, lookup), edge("miss", 504, 3, lookup),
+                                edge("stale", 504, 1, lookup), edge("none", 204, 4, lookup)])
+        self.assertEqual((report["5xx"], report["requests"]), (10, 100))
+        self.assertEqual((report["cacheable"], report["cache_hit_rate"]), (10, 0.6))
+        self.assertIsNone(cf.parse_edge([edge("none", 200, 5, visitor)])["cache_hit_rate"])
 
     def test_parses_api_art_latency_and_worker_rows(self):
         self.assertEqual(cf.parse_art_api({"calculations": [{"aggregates": [
