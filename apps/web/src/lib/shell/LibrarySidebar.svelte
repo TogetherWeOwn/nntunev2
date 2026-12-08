@@ -32,7 +32,6 @@
 	let searching = $state(false);
 	let opened = $state<Opened>({});
 	let input = $state<HTMLInputElement>();
-	let countedAt = 0;
 	const compact = $derived(prefs.view === 'compact');
 	const grid = $derived(prefs.view === 'grid');
 	const rows = $derived(arrangeSaved(saved.items, filter, prefs.sort, opened, query));
@@ -43,11 +42,6 @@
 		if (external) saved.reload();
 		else saved.sync();
 		opened = readOpened();
-		// Hearts on library pages move the count themselves; elsewhere a slow re-read is enough.
-		if (external || Date.now() - countedAt > 30_000) {
-			countedAt = Date.now();
-			void likedCount.refresh();
-		}
 	}
 
 	// Opening a saved item is what Recents sorts by.

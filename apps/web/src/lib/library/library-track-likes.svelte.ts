@@ -149,6 +149,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 					}
 				};
 				owner = next;
+				likedCount.set(list.items.filter((like) => like.kind === 'track').length);
 				feedback = '';
 			});
 		} catch {

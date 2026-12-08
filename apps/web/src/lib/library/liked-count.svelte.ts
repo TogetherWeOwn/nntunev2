@@ -3,7 +3,7 @@ import { ApiClient } from '../api/client.js';
 import { observeAccountSession } from '../auth-fence.js';
 import { loadLikes } from './likes.js';
 
-/** How many songs the signed-in member has hearted, for the sidebar's Liked Songs row. */
+/** Hearted songs for the Liked Songs rows. The shell only reads it, so no other page costs a request. */
 function createLikedCount() {
 	let count = $state<number>();
 	let abort: AbortController | undefined;
@@ -26,6 +26,7 @@ function createLikedCount() {
 	return {
 		get count() { return count; },
 		refresh,
+		set(songs: number) { count = songs; },
 		/** A heart confirmed on this page moves the count without another read. */
 		adjust(delta: 1 | -1) { if (count !== undefined) count = Math.max(0, count + delta); }
 	};
