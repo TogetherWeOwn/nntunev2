@@ -66,6 +66,9 @@ impl IngestSink for KeepSink {
             }
         }))
     }
+    async fn published_twin(&self, _: &VerifiedFile) -> Result<Option<String>, HandoffError> {
+        Ok(None)
+    }
 }
 
 /// One lease with snapshots of the store at acquisition and release.

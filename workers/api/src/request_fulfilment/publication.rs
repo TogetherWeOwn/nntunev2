@@ -6,12 +6,24 @@ use nntune_ingest::{
 };
 use tokio_postgres::{types::Type, Client, Transaction};
 
-use super::service_admission::admit_requesters;
+use super::{service_admission::admit_requesters, VerifiedFile};
 use crate::{
     ingest_session_caller::{PreparedUpload, UploadError},
     private_listening::PrivateListening,
     storage_digest_read::uuid_text,
 };
+
+/// A retained, unquarantined object published by the owner in the scope.
+const PUBLISHED: &str = "FROM public.ingest_jobs j
+     JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
+     JOIN public.storage_validated_digest_winners w USING (object_id)
+     JOIN public.storage_validated_digest_references r
+       ON (r.environment_id, r.library_id, r.reference_id, r.object_id) =
+          (w.environment_id, w.library_id, s.track_id, w.object_id)
+     WHERE j.user_id = $1 AND j.status = 'done'
+       AND (w.environment_id, w.library_id) = ($2::text::uuid, $3::text::uuid)
+       AND w.retain_until > clock_timestamp()
+       AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()";
 
 pub(crate) async fn published(
     writer: &Client,
@@ -20,19 +32,50 @@ pub(crate) async fn published(
     environment: [u8; 16],
     library: [u8; 16],
 ) -> Result<bool, UploadError> {
-    writer.query_typed_opt(
-            "SELECT 1 FROM public.ingest_jobs j
-             JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
-             JOIN public.storage_validated_digest_winners w USING (object_id)
-             JOIN public.storage_validated_digest_references r
-               ON (r.environment_id, r.library_id, r.reference_id, r.object_id) =
-                  (w.environment_id, w.library_id, s.track_id, w.object_id)
-             WHERE j.id = $1 AND j.user_id = $2 AND j.status = 'done'
-               AND (w.environment_id, w.library_id) = ($3::text::uuid, $4::text::uuid)
-               AND w.retain_until > clock_timestamp()
-               AND NOT w.quarantined AND w.deleting_at IS NULL AND w.delete_until <= clock_timestamp()",
-            &[(&ticket, Type::TEXT), (&owner, Type::TEXT), (&uuid_text(environment), Type::TEXT), (&uuid_text(library), Type::TEXT)],
-        ).await.map(|row| row.is_some()).map_err(|_| UploadError::Unconfirmed)
+    let (environment, library) = (uuid_text(environment), uuid_text(library));
+    writer
+        .query_typed_opt(
+            &format!("SELECT 1 {PUBLISHED} AND j.id = $4"),
+            &[
+                (&owner, Type::TEXT),
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
+                (&ticket, Type::TEXT),
+            ],
+        )
+        .await
+        .map(|row| row.is_some())
+        .map_err(|_| UploadError::Unconfirmed)
+}
+
+/// The ticket that published `verified`'s bytes in the scope, if any.
+pub(crate) async fn published_twin(
+    writer: &Client,
+    verified: &VerifiedFile,
+    owner: &str,
+    environment: [u8; 16],
+    library: [u8; 16],
+) -> Result<Option<String>, UploadError> {
+    let (environment, library) = (uuid_text(environment), uuid_text(library));
+    let bytes = i64::try_from(verified.bytes).map_err(|_| UploadError::Refused)?;
+    let row = writer
+        .query_typed_opt(
+            &format!(
+                "SELECT j.id {PUBLISHED} AND w.plaintext_sha256 = decode($4, 'hex')
+                   AND w.plaintext_bytes = $5 ORDER BY j.id LIMIT 1"
+            ),
+            &[
+                (&owner, Type::TEXT),
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
+                (&verified.sha256, Type::TEXT),
+                (&bytes, Type::INT8),
+            ],
+        )
+        .await
+        .map_err(|_| UploadError::Unconfirmed)?;
+    row.map(|row| row.try_get(0).map_err(|_| UploadError::Unconfirmed))
+        .transpose()
 }
 
 pub(crate) async fn publish(

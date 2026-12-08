@@ -55,6 +55,11 @@ pub trait IngestSink {
     ) -> Result<(), HandoffError>;
     /// `None` for a ticket the sink never accepted.
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError>;
+    /// The ticket that already published these exact bytes, if any. Sibling
+    /// editions share source files, and the library keeps one object per
+    /// digest, so a second upload of them could never publish.
+    async fn published_twin(&self, verified: &VerifiedFile)
+        -> Result<Option<String>, HandoffError>;
 }
 
 /// Stable per (request, file), so a resubmitted file finds its ingest.
@@ -97,6 +102,9 @@ where
         };
         let first = open(&file.link).await?;
         let verified = verify_stream(first, declared, file.file.sha256.as_deref()).await?;
+        if let Some(twin) = self.sink.published_twin(&verified).await? {
+            return Ok(twin);
+        }
         let meta = SinkFile {
             request_id: &file.request_id,
             file: &file.file,

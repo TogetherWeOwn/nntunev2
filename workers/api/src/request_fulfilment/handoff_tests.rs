@@ -88,6 +88,16 @@ impl IngestSink for FakeSink {
         let known = self.accepted.borrow().iter().any(|(t, ..)| t == ticket);
         Ok(known.then_some(IngestStatus::Pending))
     }
+    async fn published_twin(
+        &self,
+        verified: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        let accepted = self.accepted.borrow();
+        Ok(accepted
+            .iter()
+            .find(|(_, v, _)| v == verified)
+            .map(|(t, ..)| t.clone()))
+    }
 }
 
 type Handoff = SourceHandoff<FakeDownload, FakeRegrant, FakeSink, fn() -> u64>;
@@ -160,6 +170,13 @@ fn submit_verifies_then_streams_into_the_sink_once_per_request_file() {
     assert_eq!(opened(), 2, "a known ticket pulls nothing");
     assert_eq!(block_on(h.poll(&ticket)), Ok(IngestStatus::Pending));
     assert_eq!(code(block_on(h.poll("rf-x"))), ("unknown_ticket", false));
+    let sibling = pulled("r-2", "f-1", Some(3), Some(ABC));
+    assert_eq!(block_on(h.submit(&sibling)), Ok(ticket.clone()));
+    assert_eq!(
+        (opened(), h.sink.accepted.borrow().len()),
+        (3, 1),
+        "the same bytes adopt the published ticket after one verify pass"
+    );
 
     let tickets = [("r-1", "f-2"), ("r-2", "f-1"), ("r-1f", "-1")].map(|(r, f)| {
         let t = ticket_for(&pulled(r, f, None, None));

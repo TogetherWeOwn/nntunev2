@@ -402,6 +402,23 @@ impl<'a> ProgrammaticSink<'a> {
         .map(|found| found.then_some(IngestStatus::Playable))
         .map_err(upload_error)
     }
+
+    pub(super) async fn published_twin(
+        &self,
+        verified: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        let writer = self.writer().await;
+        let scope = self.runtime.scope();
+        publication::published_twin(
+            &writer,
+            verified,
+            &self.owner,
+            scope.environment,
+            scope.library,
+        )
+        .await
+        .map_err(upload_error)
+    }
 }
 
 /// Frame arbitrary source chunks for the envelope sealer. The caller must

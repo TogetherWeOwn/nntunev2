@@ -355,4 +355,11 @@ impl IngestSink for MirrorIngest<'_> {
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
         self.sink.status(ticket).await
     }
+
+    async fn published_twin(
+        &self,
+        verified: &VerifiedFile,
+    ) -> Result<Option<String>, HandoffError> {
+        self.sink.published_twin(verified).await
+    }
 }
