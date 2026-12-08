@@ -2508,6 +2508,12 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::catalogue_search::SearchResults, StoreError>> {
         async { Ok(Default::default()) }
     }
+    fn catalogue_suggest(
+        &self,
+        _query: &crate::catalogue_suggest::SuggestQuery,
+    ) -> impl Future<Output = Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
     fn catalogue_page(
         &self,
         _kind: crate::catalogue_detail::Kind,
@@ -5976,6 +5982,44 @@ where
         "artists": found.artists,
         "albums": found.albums,
         "tracks": found.tracks,
+    }))
+}
+
+/// `GET /v1/search/suggest`: up to eight typeahead suggestions; each track
+/// says whether the caller can play it, and playable tracks come first.
+async fn catalogue_suggest<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let Some(parsed) = crate::catalogue_suggest::parse_suggest_query(query) else {
+        return validation_failed("invalid search query");
+    };
+    let Ok(found) = ctx.store.catalogue_suggest(&parsed).await else {
+        return unavailable();
+    };
+    let ids = found
+        .iter()
+        .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
+    let ids: Vec<&str> = ids.map(|s| s.mbid.as_str()).collect();
+    let Ok(available) = available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await
+    else {
+        return unavailable();
+    };
+    catalogue_response(&serde_json::json!({
+        "query": parsed.q,
+        "items": crate::catalogue_suggest::compose(found, &available),
     }))
 }
 
@@ -10322,6 +10366,7 @@ pub fn is_known_path(path: &str) -> bool {
             | "/v1/releases"
             | "/v1/tracks"
             | "/v1/search"
+            | "/v1/search/suggest"
     )
 }
 
@@ -10762,6 +10807,10 @@ where
         {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_page(ctx, req, bearer)).await;
+        }
+        ("GET", _) if bare_path == "/v1/search/suggest" => {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_suggest(ctx, req, bearer, query)).await;
         }
         ("GET", _) if bare_path == "/v1/search" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -11350,6 +11399,7 @@ pub(crate) mod tests {
         track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         search_results: RefCell<crate::catalogue_search::SearchResults>,
+        suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
@@ -13698,6 +13748,12 @@ pub(crate) mod tests {
             _: &crate::catalogue_search::SearchQuery,
         ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
             Ok(self.search_results.borrow().clone())
+        }
+        async fn catalogue_suggest(
+            &self,
+            _: &crate::catalogue_suggest::SuggestQuery,
+        ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
+            Ok(self.suggestions.borrow().clone())
         }
         async fn catalogue_page(
             &self,

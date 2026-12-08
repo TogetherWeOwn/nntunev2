@@ -41,6 +41,7 @@ pub mod catalogue_detail;
 #[path = "../tests/fixtures/catalogue_playback_wasm.rs"]
 mod catalogue_playback_wasm;
 pub mod catalogue_search;
+pub mod catalogue_suggest;
 pub mod credential_session_store;
 mod field_envelope;
 pub mod handlers;

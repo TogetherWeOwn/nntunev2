@@ -65,6 +65,39 @@ const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 /// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 
+/// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
+/// cache is per colo and absent on `workers.dev`, where every call misses.
+mod suggest_cache {
+    use crate::catalogue_suggest::Suggestion;
+
+    pub(super) const BUDGET_MS: u64 = 2_000;
+    const TTL_SECONDS: u32 = 60;
+
+    pub(super) fn key(q: &str) -> String {
+        let q = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
+        format!("https://suggest.cache.invalid/v1/search/suggest?q={q}")
+    }
+
+    pub(super) async fn get(key: &str) -> Option<Vec<Suggestion>> {
+        let mut hit = worker::Cache::default().get(key, false).await.ok()??;
+        hit.json().await.ok()
+    }
+
+    pub(super) async fn put(key: &str, found: &[Suggestion]) {
+        let Ok(mut response) = worker::Response::from_json(&found) else {
+            return;
+        };
+        let cache_control = format!("public, max-age={TTL_SECONDS}");
+        if response
+            .headers_mut()
+            .set("Cache-Control", &cache_control)
+            .is_ok()
+        {
+            let _ = worker::Cache::default().put(key, response).await;
+        }
+    }
+}
+
 // --- Config ---------------------------------------------------------------------------
 
 fn env_string(env: &Env, name: &str) -> Option<String> {
@@ -7468,6 +7501,37 @@ impl Store for PgStore {
         .await
     }
 
+    /// The catalogue part is shared, so it is cached per colo by the
+    /// normalised query; a hit never opens a mirror connection.
+    async fn catalogue_suggest(
+        &self,
+        query: &crate::catalogue_suggest::SuggestQuery,
+    ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
+        Self::bounded(
+            async {
+                let key = suggest_cache::key(&query.q);
+                if let Some(hit) = suggest_cache::get(&key).await {
+                    return Ok(hit);
+                }
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let found = crate::catalogue_suggest::suggest_mirror(&tx, query)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_suggest");
+                    })?;
+                suggest_cache::put(&key, &found).await;
+                Ok(found)
+            },
+            suggest_cache::BUDGET_MS,
+        )
+        .await
+    }
+
     async fn catalogue_page(
         &self,
         kind: crate::catalogue_detail::Kind,
@@ -10735,7 +10799,7 @@ pub(crate) fn route_path(
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
         (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
-        (Method::Get, "/v1/search") => (),
+        (Method::Get, "/v1/search" | "/v1/search/suggest") => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }

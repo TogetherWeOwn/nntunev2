@@ -177,6 +177,13 @@ fn assert_bounded(piece: &str, name: &str) {
             "AUDIT_BUDGET_MS",
             "client.transaction()",
         )
+    } else if name == "catalogue_suggest" {
+        // Typeahead gives up early; the statement timeout matches the race.
+        (
+            "Self::bounded",
+            "suggest_cache::BUDGET_MS",
+            "self.connect()",
+        )
     } else {
         ("Self::bounded", "TOTAL_TIMEOUT_MS", "self.connect()")
     };
