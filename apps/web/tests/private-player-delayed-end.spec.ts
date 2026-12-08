@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type DelayedEndAudio = HTMLAudioElement & {
 	releaseDelayedEnd?: () => Promise<{ retired: boolean; aborted: boolean; delivered: number }>;
@@ -86,7 +87,7 @@ test('a delayed private track end leaves the selected replacement playing until 
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const track of tracks) {
-		await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	}
 	// The fixture learns the media path's session ID when it issues the first grant.
 	const [firstGrant] = await Promise.all([

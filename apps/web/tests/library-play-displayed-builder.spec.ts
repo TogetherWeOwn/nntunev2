@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { syntheticBody } from '../src/lib/player/demoMedia.js';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Builder-owned supplement to the protected play-from-top acceptance bank
@@ -229,7 +230,7 @@ test('same-ID refresh hydrates a bulk slot without replacing its stored title or
 	await expectStoredQueueLabels(page);
 	await expect(page.locator('audio')).toHaveCount(0);
 	reply.items = [{ id: 'same', title: 'Refreshed Title', artist: 'Refreshed Artist', streamUrl: '/__playall-build__/new.mp3' }];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(row(page, 'same')).toContainText('Refreshed Title — Refreshed Artist');
 	await expectStoredQueueLabels(page);
 	await action(page).click();

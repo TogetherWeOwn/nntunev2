@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectRepeat, pageAction } from './helpers/library-page.js';
 
 /**
  * Supplemental Test-Author-owned library repeat acceptance. Keep the original
@@ -208,7 +209,7 @@ test('same-source Library refresh and reorder preserve the native element and it
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ json: [{ ...ITEMS[0], title: refreshedTitle }, ...ITEMS.slice(1)] })
 	);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item').filter({ hasText: refreshedTitle })).toBeVisible();
 	expect(await nativeState()).toEqual({ current: true, time: 37, paused: false });
 
@@ -417,7 +418,7 @@ test('persisted Queue round-trips and corruption of its actual storage key falls
 	await setMode(page, 'queue');
 	await page.reload();
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('queue');
+	await expectRepeat(page, 'queue');
 	await expect(page.getByTestId('repeat-status')).toContainText(/Repeat:\s*Queue/);
 	const entries = await page.evaluate(() => {
 		const entries: { store: 'localStorage' | 'sessionStorage'; key: string; value: string | null }[] = [];
@@ -438,6 +439,6 @@ test('persisted Queue round-trips and corruption of its actual storage key falls
 	}, entry);
 	await page.reload();
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
+	await expectRepeat(page, 'off');
 	await expect(page.getByTestId('repeat-status')).toContainText(/Repeat:\s*Off/);
 });

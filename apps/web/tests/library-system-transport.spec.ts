@@ -4,6 +4,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, serveRangedAudio, test as signedInTest } from './helpers/private-music-fixture.js';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { queueSong } from './helpers/library-page.js';
 
 type Probe = {
 	handlers: Record<string, (() => void) | null>;
@@ -185,8 +186,7 @@ signedInTest('a remounted Library player owns system Play and Pause', async ({ p
 		active: expect.arrayContaining(['play', 'pause', 'seekto'])
 	});
 	const playTrack = async (track: typeof first) => {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`))
-			.locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)));
 		expect((await playQueuedTrack(page, origin, track.title)).status()).toBe(200);
 		await expect(native).toHaveAttribute('src', fixture.mediaPath(track.id));
 		await expect.poll(time).toBeGreaterThan(0.1);

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 const current = 'A'.repeat(43);
 const contextKey = 'nntune.library.auth-context.v1';
@@ -93,7 +94,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 	});
 	await page.goto('/library/tracks');
 	const retry = page.getByRole('button', { name: 'Retry', exact: true });
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	const time = () => page.getByTestId('audio-player').evaluate((el: HTMLAudioElement) => el.currentTime);
 	await expect.poll(time).toBeGreaterThan(0);
 	const filter = page.getByRole('searchbox', { name: 'Filter queue' });
@@ -111,7 +112,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 	await page.getByTestId('favorites-section').getByRole('button', { name: 'Unstar Scoped track', exact: true }).click();
 	await failedSave.evaluate(({ settled }) => settled);
 	failNext = true;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(retry).toBeVisible();
 	await expect(page.getByTestId('library-item')).toHaveCount(0);
 	await expect(filter).toHaveValue('Scoped');
@@ -145,7 +146,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 		};
 	}, favoritesKey);
 	binding = 'E'.repeat(43);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByRole('alert')).toContainText('Your session changed');
 	for (const id of ['queue-item', 'library-item', 'queue-share-fallback', 'audio-player']) await expect(page.getByTestId(id)).toHaveCount(0);
 	await expect(undo).toHaveCount(0);

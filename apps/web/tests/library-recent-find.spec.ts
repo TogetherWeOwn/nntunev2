@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance-owned: the paired build makes this file pass without editing it.
@@ -430,7 +431,7 @@ test('[RF-12] leaving via clear, refresh or navigation records the applied query
 	);
 	await field.fill('gamma');
 	await expectRows(page, ['rec-gamma']);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.locator('[data-testid="library-item"][data-id="rec-gamma"]')).toContainText(
 		'Gamma Tune refreshed'
 	);

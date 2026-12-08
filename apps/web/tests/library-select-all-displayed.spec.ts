@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance: select all displayed library tracks in one action.
@@ -376,7 +377,7 @@ test('[SA-B-06] a successful refresh prunes a select-all and selecting-all again
 	await expect(selectionCount(page)).toContainText('5 selected');
 
 	payload.current = ITEMS.filter((item) => item.id !== 'sa-zulu');
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length - 1);
 	await expect(selectionCount(page)).toContainText('4 selected');
 	await expect(row(page, 'sa-zulu')).toHaveCount(0);

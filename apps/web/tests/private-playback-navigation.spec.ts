@@ -30,7 +30,7 @@ test('invited playback keeps its decoder and grant session across member navigat
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await fixture.signIn();
 	await page.goto(origin + library.path);
-	await page.getByRole('button', { name: 'Play displayed from the top', exact: true }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune', exact: true }).click();
 
 	const bar = page.getByTestId('player-bar');
 	const audio = page.getByTestId(player.audio);

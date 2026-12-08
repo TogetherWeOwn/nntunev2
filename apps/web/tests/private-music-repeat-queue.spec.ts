@@ -2,6 +2,7 @@ import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueClick, queueSong, setRepeat } from './helpers/library-page.js';
 
 test('invited Library Repeat Queue follows the edited order and wraps with a fresh grant', async ({ page, context, origin }) => {
 	test.setTimeout(60_000);
@@ -88,14 +89,13 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 
 	await page.goto(origin + library.path);
 	for (const { id } of catalogue) {
-		await rows.and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect.poll(queueIds).toEqual(catalogue.map(({ id }) => id));
-	await page.getByRole('button', { name: `Move ${wrap.title} up`, exact: true }).click();
-	await expect.poll(queueIds).toEqual(edited.map(({ id }) => id));
+	await queueClick(page.getByRole('button', { name: `Move ${wrap.title} up`, exact: true }));
+	await expect.poll(queueIds).toEqual(edited.map(({ id }) => id).slice(edited.findIndex(({ id }) => id === start.id)));
 	await expect(active).toHaveAttribute(contract.queueId, start.id);
-	await page.getByLabel('Repeat', { exact: true }).selectOption('queue');
-	await expect(page.getByTestId('repeat-status')).toHaveText('Repeat: Queue');
+	await setRepeat(page, 'queue');
 	await expect(audio).toHaveCount(0);
 	expect(grantRequests).toHaveLength(0);
 
@@ -156,7 +156,7 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 			expect(grantStarts[index + 1], 'the new grant request starts after native completion').toBeGreaterThanOrEqual(end.at);
 		}
 		await expectSources(paths);
-		await expect.poll(queueIds).toEqual(edited.map(({ id }) => id));
+		await expect.poll(queueIds).toEqual(edited.map(({ id }) => id).slice(edited.findIndex(({ id }) => id === wrap.id)));
 		expect(grantRequests.map((call) => call.postDataJSON())).toEqual(played.map(({ id }, index) => ({ track_id: id, session_id: tab, ...(index && { auto_advance: true }) })));
 	} finally {
 		for (const release of releaseGrants) release.resolve();

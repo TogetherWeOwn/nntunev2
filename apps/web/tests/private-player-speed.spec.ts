@@ -2,6 +2,7 @@ import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('natural advance keeps the selected speed when the next private track starts playing', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -59,7 +60,7 @@ test('natural advance keeps the selected speed when the next private track start
 	const speed = page.getByRole('combobox', { name: 'Playback speed', exact: true });
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect(active).toHaveAttribute(player.queueId, first.id);
 	const firstGrant = page.waitForRequest(grantUrl);

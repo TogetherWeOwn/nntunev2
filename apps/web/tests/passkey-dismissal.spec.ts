@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test as privateMusicTest } from './helpers/private-music-fixture.js';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance: dismissing the passkey prompt must be told apart from a
@@ -404,7 +405,7 @@ test('private listening invite opens Library and refusal clears it', async ({ pa
 	await expect(page.getByLabel(signup.emailCode, { exact: true })).toHaveCount(0);
 	await fixture.redeem(page);
 	fixture.revoke();
-	await page.getByRole('button', { name: library.refresh, exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByText(library.forbidden, { exact: true })).toBeVisible();
 	await expect(fixture.track(page)).toHaveCount(0);
 });

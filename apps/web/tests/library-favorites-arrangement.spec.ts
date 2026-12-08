@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance-owned: the builder must not edit this file or sibling favorites tests.
@@ -121,7 +122,7 @@ test('[FAVORDER-03] swaps visible stable IDs in complete-array slots without dis
 	// Previously absent IDs become visible in their original complete-array slots.
 	const expanded = [...ITEMS, ...['gone-first', 'gone-between', 'gone-last'].map((id) => ({ id, title: id, artist: '' }))];
 	await page.route('**/api/library', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(expanded) }));
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(6);
 	await expectIds(page, ['gone-first', 'arr-z', 'gone-between', 'arr-m', 'arr-a', 'gone-last']);
 });
@@ -160,7 +161,7 @@ for (const kind of ['getter', 'write'] as const) {
 				status: 200, contentType: 'application/json',
 				body: JSON.stringify(ITEMS.map((item) => item.id === 'arr-a' ? { ...item, artist: 'Refreshed artist' } : item))
 			}));
-			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await pageAction(page, 'Refresh');
 			await expect(page.locator('[data-testid="library-item"][data-id="arr-a"]')).toContainText('Refreshed artist');
 			await expectIds(page, ['arr-m', 'arr-z', 'arr-a']);
 			await page.evaluate((key) => navigator.locks.request(key, () => {}), KEY);
@@ -225,7 +226,7 @@ for (const crossesVisitOnly of [false, true]) {
 		await activate(page, crossesVisitOnly ? 'Bravo Song' : 'Alpha Song', crossesVisitOnly ? 'up' : 'down');
 		await expect(announcement).toHaveText(crossesVisitOnly ? 'Bravo Song moved to 2 of 5' : 'Alpha Song moved to 3 of 4');
 		await page.route('**/api/library', (route) => route.fulfill({ json: [...items, { id: 'hidden', title: 'Hidden Song', artist: '' }] }));
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expectIds(page, crossesVisitOnly ? ['arr-z', 'arr-b', 'hidden', 'arr-a', 'arr-c', 'arr-m'] : ['arr-m', 'hidden', 'arr-z', 'arr-a', 'arr-b']);
 		expect(await stored(page)).toEqual(saved);
 	});
@@ -326,7 +327,7 @@ test('[FAVORDER-09] a refreshed-away favorite has no remaining move action and s
 	await page.route('**/api/library', (route) => route.fulfill({
 		status: 200, contentType: 'application/json', body: JSON.stringify([ITEMS[0], ITEMS[2]])
 	}));
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(2);
 	await expectIds(page, ['arr-z', 'arr-m']);
 	await expect(move(page, 'Alpha Song', 'up')).toHaveCount(0);

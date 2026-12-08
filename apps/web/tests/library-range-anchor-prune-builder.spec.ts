@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Builder-owned supplement: the range-anchor reset when a refresh snapshot
@@ -67,7 +68,7 @@ async function checkedIds(page: Page): Promise<string[]> {
 }
 
 async function refreshLibrary(page: Page, payload: { current: unknown }): Promise<void> {
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(
 		(payload.current as unknown[]).length
 	);
@@ -120,7 +121,7 @@ for (const refusal of [401, 403, 404]) {
 		await expect(page.getByTestId('selection-count')).toHaveText('0 selected');
 
 		status = refusal;
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expect(page.getByTestId('library-item')).toHaveCount(0);
 		const retry = page.getByRole('button', { name: refusal === 404 ? 'Refresh' : 'Retry', exact: true });
 		await expect(retry).toBeVisible();

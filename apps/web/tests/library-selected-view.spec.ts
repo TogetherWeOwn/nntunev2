@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance: review only selected tracks before appending them.
@@ -415,7 +416,7 @@ test('[SV-B-09] a transient refresh keeps the Selected-only view; a successful o
 	await expectDisplayed(page, ['sv-zulu', 'sv-alpha', 'sv-mike']);
 
 	h.state.abort = true;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
 	await expectDisplayed(page, ['sv-zulu', 'sv-alpha', 'sv-mike']);
 	await expect(showControl(page).locator('option:checked')).toHaveText('Selected only');

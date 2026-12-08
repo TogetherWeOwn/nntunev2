@@ -2,6 +2,7 @@ import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type InvitedPage = { page: Page; context: BrowserContext; origin: string };
 
@@ -75,7 +76,7 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 	};
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expectQueue();
 	await play.click();

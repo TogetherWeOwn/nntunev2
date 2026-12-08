@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 test('invited playback advances once after an absolute seek near the end', async ({ page, context, origin }) => {
 	const listener = 'synthetic-listener';
@@ -70,11 +71,11 @@ test('invited playback advances once after an absolute seek near the end', async
 
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await rows.and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect.poll(queueIds).toEqual([first.id, second.id]);
 	await expect(active).toHaveAttribute(contract.queueId, first.id);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
+	await expectRepeat(page, 'off');
 	await expect(audio).toHaveCount(0);
 	expect(grants).toHaveLength(0);
 
@@ -125,7 +126,7 @@ test('invited playback advances once after an absolute seek near the end', async
 	await expect(player.getByTestId('library-now-playing')).toHaveText(second.title);
 	await expect(audio).toHaveAttribute('src', secondPath);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
-	await expect.poll(queueIds).toEqual([first.id, second.id]);
+	await expect.poll(queueIds).toEqual([second.id]);
 
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
 		{ track_id: first.id, session_id: tab }, { track_id: second.id, session_id: tab, auto_advance: true }

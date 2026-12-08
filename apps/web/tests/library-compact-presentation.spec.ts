@@ -42,7 +42,7 @@ async function openStickyQueue(page: Page) {
 	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: libraryAudioUrl('compact-moss') };
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, next] }));
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	const bar = page.getByTestId('player-bar');
 	const title = bar.getByTestId('library-now-playing');
 	await expect(title).toContainText(track.title);

@@ -2,7 +2,8 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
-import { test } from './helpers/private-music-fixture.js';
+import { queuedPlayName, test } from './helpers/private-music-fixture.js';
+import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 test('a refused end-of-track grant leaves the queue paused and the successor selectable', async ({ page, origin }) => {
 	test.setTimeout(45_000);
@@ -41,12 +42,11 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`))
-			.locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect.poll(order).toEqual(tracks.map(({ id }) => id));
 	await expect(active).toHaveAttribute(player.queueId, first.id);
-	await expect(page.getByLabel('Repeat', { exact: true })).toHaveValue('off');
+	await expectRepeat(page, 'off');
 	await expect(audio).toHaveCount(0);
 	expect(grants).toEqual([]);
 
@@ -96,8 +96,7 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	// The next successful request must come from an explicit queue choice.
 	successorUnavailable = false;
 	await rows.and(page.locator(`[${player.queueId}="${second.id}"]`))
-		.getByRole('button', { name: `More actions for ${second.title}`, exact: true }).press('Enter');
-	await page.getByRole('menuitem', { name: 'Play now', exact: true }).press('Enter');
+		.getByRole('button', { name: queuedPlayName(second.title) }).press('Enter');
 	const secondUrl = origin + fixture.mediaPath(second.id);
 	await expect(audio).toHaveJSProperty('currentSrc', secondUrl);
 	await expect.poll(nativeProgress).toBe(true);
@@ -105,7 +104,7 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 	await expect(nowPlaying).toHaveText(second.title);
 	await expect(status).toHaveText('Playing');
 	await expect(announcement).toHaveText(`Playing ${second.title}.`);
-	await expect.poll(order).toEqual(tracks.map(({ id }) => id));
+	await expect.poll(order).toEqual(tracks.map(({ id }) => id).slice(tracks.findIndex(({ id }) => id === second.id)));
 	expect(grants).toEqual([firstRequest, advanceRequest, secondRequest]);
 	expect([...mediaUrls]).toEqual([firstUrl, secondUrl]);
 	await nativeEnd.dispose();

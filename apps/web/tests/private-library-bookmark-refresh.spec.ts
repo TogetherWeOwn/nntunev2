@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, observeMediaSources, test } from './helpers/private-music-fixture.js';
+import { pageAction } from './helpers/library-page.js';
 
 test('the invited Library reopens a same-title track bookmark after refresh', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -80,7 +81,7 @@ test('the invited Library reopens a same-title track bookmark after refresh', as
 	await expect(queue).toHaveCount(0);
 	expect(listings).toBe(1);
 
-	await page.getByRole('button', { name: library.refresh, exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect.poll(rowIds).toEqual([saved.id, other.id]);
 	await expect(titleButtons).toHaveText([title, title]);
 	await expect(queue).toHaveCount(0);

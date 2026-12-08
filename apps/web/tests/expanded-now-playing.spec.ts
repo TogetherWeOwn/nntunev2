@@ -26,7 +26,7 @@ async function serveLibrary(page: Page) {
 async function startPlayback(page: Page) {
 	await serveLibrary(page);
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await expect(page.getByTestId('now-playing')).toContainText(track.title);
 	await expect(page.getByTestId('player-next')).toBeVisible();
 	const decoder = await page.waitForSelector('audio');
@@ -178,7 +178,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 		return route.fulfill({ json: { ...plain, trackId: second.id, plain: 'New track line' } });
 	});
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await miniLink(page).press('Enter');
 	const controls = page.getByTestId('expanded-controls');
 	await controls.getByRole('button', { name: 'Pause', exact: true }).click();

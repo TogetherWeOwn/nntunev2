@@ -299,7 +299,7 @@ const servePlaybackLibrary = (page: Page, multi = false) => page.route('**/api/l
 	route.fulfill({ json: multi ? [playbackFixture, { id: 'moss', title: 'Moss' }] : [playbackFixture] }));
 
 async function startNativePlayback(page: Page) {
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	const player = page.locator(`audio[data-testid="audio-player"][controls=""][src="${playbackFixture.streamUrl}"]`);
 	await expect(player).toBeVisible();
 	const audio = (await player.elementHandle())!;

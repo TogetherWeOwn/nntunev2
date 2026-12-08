@@ -3,6 +3,7 @@ import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { createQueue, type QueueState, type Track } from '../src/lib/player/queue.js';
 import type {} from './fixtures/queue-trim/mount.js';
+import { queueSong } from './helpers/library-page.js';
 
 /**
  * TRIM — protected independent acceptance, paired with
@@ -317,7 +318,7 @@ test('TRIM-B08 background append/refresh never autofocus or resurrect trimmed ro
 	await button(page, KEEP).click();
 	await expect.poll(() => order(page)).toEqual(['trim-mango', 'trim-kiwi']);
 	await button(page, 'Refresh').focus();
-	await libraryRow(page, 'trim-apple').locator('button.nt-library-row').dispatchEvent('click');
+	await queueSong(libraryRow(page, 'trim-apple'));
 	await expect.poll(() => order(page)).toEqual(['trim-mango', 'trim-kiwi', 'trim-apple']);
 	await expect(button(page, 'Refresh')).toBeFocused();
 	await noPlayback(page, calls);

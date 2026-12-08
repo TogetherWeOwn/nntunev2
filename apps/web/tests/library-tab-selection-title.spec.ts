@@ -3,6 +3,7 @@ import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { QueueState, Track } from '../src/lib/player/queue.js';
 import type {} from './fixtures/library-tab-title/mount.js';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * LIBTITLE protected acceptance bank (tests only; ship with the Builder's GREEN
@@ -173,7 +174,7 @@ for (const boundary of ['401', '403', 'auth event'] as const) {
 			})));
 		} else {
 			payload.status = Number(boundary);
-			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await pageAction(page, 'Refresh');
 		}
 		await expect(page.getByRole('alert')).toBeVisible();
 		await expect(page.getByTestId('queue-item')).toHaveCount(0);

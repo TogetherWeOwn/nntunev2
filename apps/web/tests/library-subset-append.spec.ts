@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance: append an explicitly selected subset of library tracks.
@@ -279,7 +280,7 @@ test('[SUB-B-11] a successful refresh prunes IDs the snapshot no longer carries'
 	await expect(selectionCount(page)).toContainText('3 selected');
 
 	payload.current = ITEMS.filter((item) => item.id !== 'row-zulu');
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length - 1);
 
 	await expect(selectionCount(page)).toContainText('2 selected');
@@ -336,7 +337,7 @@ for (const status of [401, 403, 404] as const) {
 				body: JSON.stringify({ error: 'boundary' })
 			})
 		);
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		if (status === 404) {
 			await expect(page.getByTestId('library-list')).toHaveCount(0);
 		} else {
@@ -350,7 +351,7 @@ for (const status of [401, 403, 404] as const) {
 		// recovery control is labeled Refresh (staleAt null); 401/403 land on
 		// the error branch with Retry.
 		if (status === 404) {
-			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await pageAction(page, 'Refresh');
 		} else {
 			await page.getByRole('button', { name: 'Retry' }).click();
 		}

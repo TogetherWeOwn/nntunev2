@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance-owned direction extension. Builder must not edit this file or the
@@ -129,7 +130,7 @@ test('DORD-05 recomputation: refresh retains descending; failure keeps rows, mod
 		{ id: 'fresh-zulu', title: 'Zulu', artist: 'Zulu' },
 		{ id: 'fresh-tie', title: 'Bravo', artist: 'zulu' }
 	];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expectView(page, ['fresh-zulu', 'fresh-tie', 'fresh-alpha', 'fresh-unknown']);
 	await expect(ordering(page).locator('option:checked')).toHaveText('Artist Z–A');
 	// A successful refresh drops queued ids missing from the new snapshot
@@ -141,7 +142,7 @@ test('DORD-05 recomputation: refresh retains descending; failure keeps rows, mod
 	await choose(page, 'Title Z–A');
 	await expectView(page, ['fresh-zulu', 'fresh-unknown', 'fresh-tie', 'fresh-alpha']);
 	reply.status = 503;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
 	await expectView(page, ['fresh-zulu', 'fresh-unknown', 'fresh-tie', 'fresh-alpha']);
 	await expect(ordering(page).locator('option:checked')).toHaveText('Title Z–A');

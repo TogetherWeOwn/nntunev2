@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { queueSong } from './helpers/library-page.js';
 
 const rows = [
 	{ id: 'recording-a', occurrence_key: 'job-a:1', title: 'Echo One', artist: 'First Artist' },
@@ -20,7 +21,7 @@ test('selecting the second occurrence queues its metadata with the recording id'
 	await expect(page.getByTestId('now-playing')).toContainText('Echo Two');
 
 	// Recording-based queue/favorite identity is unchanged by occurrence selection.
-	await page.getByTestId('library-item').first().locator('.nt-library-row').click();
+	await queueSong(page.getByTestId('library-item').first());
 	await expect(queued).toHaveCount(1);
 	await expect(queued).toContainText('Second Artist');
 	await second.getByRole('button', { name: 'Star Echo Two', exact: true }).click();

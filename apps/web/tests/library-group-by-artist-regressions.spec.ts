@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Builder-owned regressions complementing the protected grouped-library and
@@ -205,7 +206,7 @@ for (const status of [401, 403] as const) {
 		// transition can clear the visit-local grouping choice here.
 		reply.status = status;
 		reply.body = { error: 'boundary' };
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expect(page.getByRole('alert')).toBeVisible();
 		await expect(page.getByTestId('library-item')).toHaveCount(0);
 		await expect(groupToggle(page)).toHaveCount(0);

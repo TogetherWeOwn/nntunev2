@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { TESTIDS } from '../../../e2e/helpers/contract';
 import { syntheticBody } from '../src/lib/player/demoMedia.js';
+import { pageAction, queueSong } from './helpers/library-page.js';
 
 const mockInteractionAudio = (page: Page) => page.route('**/interaction-audio/*', (route) =>
 	route.fulfill({ contentType: 'audio/wav', body: Buffer.from(syntheticBody()) }));
@@ -31,7 +32,7 @@ const queueRow = (page: Page, id: string) => page.locator(`[data-testid="queue-i
 const menu = (page: Page) => page.getByTestId(TESTIDS.trackContextMenu);
 
 async function queueAll(page: Page) {
-	for (const item of ITEMS) await libraryRow(page, item.id).locator('.nt-library-row').click();
+	for (const item of ITEMS) await queueSong(libraryRow(page, item.id));
 	await expect(page.getByTestId('queue-item')).toHaveCount(ITEMS.length);
 }
 
@@ -136,8 +137,8 @@ test('native drag inserts into an empty queue, rejects external data and support
 	await seed(page);
 	await libraryRow(page, 'coral').dragTo(page.getByTestId(TESTIDS.queueDropTarget), { sourcePosition: { x: 4, y: 4 } });
 	await expect.poll(() => queueIds(page)).toEqual(['coral']);
-	await libraryRow(page, 'dawn').locator('.nt-library-row').click();
-	await libraryRow(page, 'ember').locator('.nt-library-row').click();
+	await queueSong(libraryRow(page, 'dawn'));
+	await queueSong(libraryRow(page, 'ember'));
 	await queueRow(page, 'ember').getByRole('button', { name: /^Reorder / }).dragTo(queueRow(page, 'coral'), { targetPosition: { x: 4, y: 1 } });
 	await expect.poll(() => queueIds(page)).toEqual(['ember', 'coral', 'dawn']);
 	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
@@ -159,7 +160,7 @@ test('library batch Play now uses displayed order and hydrates only its first tr
 	});
 	await mockInteractionAudio(page);
 	await seed(page, ITEMS.map((item) => ({ ...item, streamUrl: `/interaction-audio/${item.id}` })));
-	await libraryRow(page, 'coral').locator('.nt-library-row').click();
+	await queueSong(libraryRow(page, 'coral'));
 	await libraryRow(page, 'ember').getByRole('checkbox').check();
 	await libraryRow(page, 'dawn').getByRole('checkbox').check();
 	await libraryRow(page, 'ember').getByTestId(TESTIDS.trackMore).click();
@@ -242,7 +243,7 @@ for (const outcome of ['accepted', 'blocked', 'no-stream', 'superseded'] as cons
 		// Menu insertion is metadata-only, even when the library has a stream.
 		await libraryRow(page, 'dawn').getByTestId(TESTIDS.trackMore).click();
 		await menu(page).getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
-		await libraryRow(page, 'coral').locator('.nt-library-row').click();
+		await queueSong(libraryRow(page, 'coral'));
 		await expect(page.locator('audio')).toHaveCount(0);
 		await queueRow(page, 'dawn').getByTestId(TESTIDS.queueMore).click();
 		await menu(page).getByRole('menuitem', { name: 'Play now', exact: true }).click();
@@ -315,7 +316,7 @@ test('library toolbar reserves Play next before Append selected and includes hid
 	await expect(toolbar.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
 	await expect.poll(async () => (await toolbar.getByRole('button').allTextContents()).map((text) => text.trim()).slice(0, 4))
 		.toEqual(['Select all', 'Clear selection', 'Play next', 'Append selected']);
-	await libraryRow(page, 'coral').locator('.nt-library-row').click();
+	await queueSong(libraryRow(page, 'coral'));
 	await libraryRow(page, 'ember').getByRole('checkbox').check();
 	await libraryRow(page, 'dawn').getByRole('checkbox').check();
 	await page.getByLabel('Find in loaded tracks', { exact: true }).fill('Dawn');
@@ -340,12 +341,12 @@ test('library Play now retains queued audio and plays once when refresh omits st
 	await page.route('**/api/library', (route) => route.fulfill({ json: current }));
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(ITEMS.length);
-	await libraryRow(page, 'coral').locator('.nt-library-row').click();
+	await queueSong(libraryRow(page, 'coral'));
 	await expect.poll(() => queueIds(page)).toEqual(['coral']);
 	await expect(page.locator('audio')).toHaveAttribute('src', /\/interaction-audio\/coral$/);
 	const playsBefore = await page.evaluate(() => (window as unknown as { playCalls: number }).playCalls);
 	current = ITEMS;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(ITEMS.length);
 	await expect(queueRow(page, 'coral')).toBeVisible();
 	await libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore).click();

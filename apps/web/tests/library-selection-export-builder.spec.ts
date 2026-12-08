@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 // Supplementary lifecycle regressions; the protected acceptance bank stays unchanged.
 const items = [{ id: 'export-one', title: 'One', artist: 'Artist' }];
@@ -16,7 +17,7 @@ async function open(page: Page) {
 
 async function refresh(page: Page, requests: () => number) {
 	const before = requests();
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect.poll(requests).toBe(before + 1);
 	await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled();
 	await expect(page.getByText('Loading your library…', { exact: true })).toHaveCount(0);

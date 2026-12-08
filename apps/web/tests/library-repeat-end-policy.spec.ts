@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectRepeat } from './helpers/library-page.js';
 
 /**
  * Test-Author owned RED acceptance for LIBREPEAT: advance at end of track with
@@ -377,7 +378,7 @@ test('[LIBREP-01] repeat control is a labeled native select defaulting to Off wi
 	await control.selectOption('queue');
 	await page.reload();
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('queue');
+	await expectRepeat(page, 'queue');
 	await expect(page.getByTestId('repeat-status')).toContainText(/queue/i);
 });
 

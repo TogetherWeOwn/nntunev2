@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance: queue management UI on /library (QUEUE-MANAGE, M2).
@@ -198,7 +199,7 @@ test('edited order and current track survive a background library refresh', asyn
 	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
 
 	// Same-id refresh: the edited queue must come through untouched.
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
 	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');

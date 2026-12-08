@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 // Builder-owned review regressions; the paired acceptance bank stays unchanged.
 const ITEMS = [
@@ -118,7 +119,7 @@ test('[FM-R03] access refusal clears pending confirmation, old feedback and favo
 	await page.getByRole('button', { name: 'Clear local favorites', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
 	h.reply.status = 401;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByRole('alert')).toBeVisible();
 	h.reply.status = 200;
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();

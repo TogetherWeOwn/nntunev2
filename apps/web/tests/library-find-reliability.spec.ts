@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /** Builder-owned regressions supplementing the protected acceptance banks. */
 const ITEMS = [
@@ -46,7 +47,7 @@ for (const status of [401, 403] as const) {
 
 		// No storage event or navigation: only the HTTP-refusal reset can clear this query.
 		reply = { status, body: { error: 'boundary' } };
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expect(page.getByRole('alert')).toBeVisible();
 		await expect(field).toHaveCount(0);
 		await expect(page.getByTestId('library-item')).toHaveCount(0);

@@ -3,6 +3,7 @@ import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { createQueue, type QueueState, type Track } from '../src/lib/player/queue.js';
 import type {} from './fixtures/queue-orientation/mount.js';
+import { pageAction, queueSong } from './helpers/library-page.js';
 
 /**
  * QUEUE-ORIENTATION — protected independent runtime acceptance.
@@ -328,14 +329,14 @@ test.describe('mocked library integration', () => {
 		await expectPosition(page, 'Track 2 of 3', '1 upcoming');
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', MANGO.id);
 		payload.current = [LIBRARY[0], LIBRARY[1], LIBRARY[3]];
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expectPosition(page, 'Track 1 of 2', '1 upcoming');
 		await expect(currentRow(page)).toHaveAttribute('data-track-id', MANGO.id);
 		expect((await queueSnapshot(page)).rows.map((row) => row.id)).toEqual([MANGO.id, APPLE.id]);
 		// Empty library unmounts PlayerQueue (library/+page.svelte empty
 		// branch); assert the pinned page contract, not a missing hook.
 		payload.current = [];
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expect(page.getByTestId('library-item')).toHaveCount(0);
 		await expect(page.getByRole('status').filter({ hasText: /library is empty/i })).toBeVisible();
 		await expect(page.getByTestId('queue-position')).toHaveCount(0);
@@ -344,7 +345,7 @@ test.describe('mocked library integration', () => {
 		// re-mounted panel shows the empty state (assertion-RED without the
 		// feature, GREEN with it).
 		payload.current = [LIBRARY[0]];
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await expect(page.getByTestId('library-item')).toHaveCount(1);
 		await expect(page.getByTestId('queue-item')).toHaveCount(0);
 		await expect(page.getByTestId('queue-position')).toContainText(/queue is empty/i);
@@ -363,7 +364,7 @@ test.describe('mocked library integration', () => {
 			await expect(page.getByTestId('library-item')).toHaveCount(31);
 			// DOM events supply parent state without test-runner scrolling/focusing
 			// every row. Reveal itself below is a genuine keyboard gesture.
-			for (const item of items) await libraryRow(page, item.id).locator('button.nt-library-row').dispatchEvent('click');
+			for (const item of items) await queueSong(libraryRow(page, item.id));
 			await expect(page.getByTestId('queue-item')).toHaveCount(31);
 			for (let index = 0; index < 15; index += 1) await page.getByTestId('player-next').dispatchEvent('click');
 			await expect(currentRow(page)).toHaveAttribute('data-track-id', 'long-15');

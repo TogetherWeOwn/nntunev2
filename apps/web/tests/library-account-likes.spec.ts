@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 const CONTEXT = 'account-likes-fixture';
 const KEY = `nntune.library.favorites.v1.${CONTEXT}`;
@@ -66,7 +67,7 @@ for (const exactJob of [false, true]) {
 		await expect(queueLike).toHaveAttribute('aria-pressed', 'true');
 		await expect(trackRow.getByRole('button', { name: 'Star Coral Horizon', exact: true })).toHaveAttribute('aria-pressed', 'false');
 		const reread = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/me/likes');
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await reread;
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'true');
 		await expect(queueLike).toHaveAttribute('aria-pressed', 'true');

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 const [north, south, east] = ['North', 'South', 'East'].map((name, index) => ({ id: `fav-current-${index}`, title: `${name} Wind`, streamUrl: '/test-audio/north' }));
 const contextKey = 'nntune.library.auth-context.v1', favoritesBase = 'nntune.library.favorites.v1';
 const row = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
@@ -47,7 +48,7 @@ for (const scenario of ['append then Refresh', 'Refresh fails after save', 'Refr
 				await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
 			}
 			await page.route('**/api/library', (route) => refresh.promise.then(() => failed ? route.fulfill({ status: 500 }) : route.fallback()), { times: 1 });
-			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await pageAction(page, 'Refresh');
 			await expect(favorite(page)).toHaveCount(0);
 		} else if (scenario === 'membership round trip') {
 			await queueStar.click(); await star(row(page, north.id)).click();

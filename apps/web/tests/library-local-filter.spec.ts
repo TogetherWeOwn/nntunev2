@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance-owned: the paired build makes this file pass without editing it.
@@ -345,7 +346,7 @@ test('LF-10 refresh: failed refresh keeps the filtered snapshot; retry applies f
 	await field.fill('song');
 	await expectView(page, ['filter-alpha', 'filter-beta', 'filter-delta']);
 	reply.status = 503;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
 	await expect(field, 'query survives a failed refresh').toHaveValue('song');
 	await expectView(page, ['filter-alpha', 'filter-beta', 'filter-delta']);

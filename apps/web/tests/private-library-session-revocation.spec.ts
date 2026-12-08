@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { pageAction } from './helpers/library-page.js';
 
 test('a late successful Library refresh cannot publish tracks after session revocation', async ({ page, browser, origin }) => {
 	const { library } = PRIVATE_MUSIC;
@@ -74,7 +75,7 @@ test('a late successful Library refresh cannot publish tracks after session revo
 			return evidence;
 		}, { id: library.id, testId: library.item, trackId: stale.id });
 
-		await page.getByRole('button', { name: library.refresh, exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await refreshStarted.promise;
 		await expect(page.getByRole('status').filter({ hasText: 'Loading your library…' })).toBeVisible();
 		// Revoke the synthetic server session while the browser still holds its cookie.

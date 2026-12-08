@@ -5,6 +5,7 @@ import { freshTrialPublication, privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from
 import { seekProofFailure, seekViaPlayerUi, waitForPaused } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SNAPSHOT_KEY } from '../src/lib/library/cache.js';
+import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 const uploadedId = '00000000-0000-4000-8000-000000000001';
 const companionId = '00000000-0000-4000-8000-000000000002';
@@ -94,7 +95,7 @@ test('fresh private publication keeps its Library ID as display metadata arrives
 		await expect.poll(readSnapshotItems).toEqual([enrichedTrack, companionTrack]);
 		const order = assertCuratedLibrary([upload.sha256, companion.sha256], [fresh, { trackId: companionId, sha256: companion.sha256 }], await ids());
 		expect(order).toEqual([fresh.trackId, companionId]);
-		for (const id of order) await row(id).locator(PRIVATE_MUSIC.library.select).click();
+		for (const id of order) await queueSong(row(id));
 	} finally {
 		await owner.close();
 	}
@@ -185,7 +186,7 @@ test('invited playback keeps the arranged queue and seek position across Library
 
 	await page.goto(origin + library.path);
 	for (const { id } of catalogue) {
-		await rows.and(page.locator(`[data-id="${id}"]`)).locator(library.select).click();
+		await queueSong(rows.and(page.locator(`[data-id="${id}"]`)));
 	}
 	await page.getByRole('button', { name: 'Move Selected Tone up', exact: true }).click();
 	await page.getByRole('button', { name: 'Select Selected Tone', exact: true }).click();
@@ -355,10 +356,10 @@ test('invited playback grants the next track on natural end and stops at the que
 
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await rows.and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect(active).toHaveAttribute(contract.queueId, first.id);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
+	await expectRepeat(page, 'off');
 	await expect(audio).toHaveCount(0);
 	expect(grants).toHaveLength(0);
 	// Count native play calls even if a replay reuses the grant and is immediately paused.

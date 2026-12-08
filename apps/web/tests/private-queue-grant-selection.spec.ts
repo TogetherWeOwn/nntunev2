@@ -1,7 +1,8 @@
 import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { fixtureCookie, hasFixtureSession, observeMediaSources, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, observeMediaSources, queuedPlayName, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('the newest private queue choice wins while an earlier grant is pending', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -73,13 +74,12 @@ test('the newest private queue choice wins while an earlier grant is pending', a
 	const audio = page.getByTestId(player.audio);
 	const queueIds = () => queue.evaluateAll((rows, attr) => rows.map((row) => row.getAttribute(attr)), player.queueId);
 	const choose = async (title: string) => {
-		await queue.getByRole('button', { name: `More actions for ${title}`, exact: true }).click();
-		await page.getByRole('menuitem', { name: 'Play now', exact: true }).click();
+		await queue.getByRole('button', { name: queuedPlayName(title) }).click();
 	};
 	const requestedGrants = () => grants.map((request) => request.postDataJSON());
 	await page.goto(origin + library.path);
 	for (const { id } of catalogue) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expect.poll(queueIds).toEqual(catalogue.map(({ id }) => id));
 	await expect(selected).toHaveAttribute(player.queueId, initial.id);
@@ -112,7 +112,7 @@ test('the newest private queue choice wins while an earlier grant is pending', a
 		await expect(page.getByTestId('library-now-playing')).toHaveText(latest.title);
 		await expect.poll(() => audio.evaluate((node: HTMLAudioElement, url) =>
 			node.currentSrc === url && !node.paused && !node.error && node.currentTime > 0.2, origin + path)).toBe(true);
-		await expect.poll(queueIds).toEqual(catalogue.map(({ id }) => id));
+		await expect.poll(queueIds).toEqual(catalogue.map(({ id }) => id).slice(catalogue.findIndex(({ id }) => id === latest.id)));
 		expect(requestedGrants()).toEqual([firstGrant, secondGrant]);
 		// Compare both requests on the same browser clock, including the gap after releaseEarlier.
 		const timings = await page.evaluate((url) => performance.getEntriesByName(url, 'resource')

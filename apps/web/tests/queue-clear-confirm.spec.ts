@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * Acceptance: destructive queue clears require explicit in-page confirmation.
@@ -394,7 +395,7 @@ test('QC-B04 trim-upcoming carries the same confirm/cancel contract and keeps th
 	await expectNoPlayback(page, harness);
 
 	// The trimmed arrangement survives a same-id background refresh.
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu']);
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'row-zulu');

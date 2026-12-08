@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 /**
  * BULK acceptance bank — protected; the paired build owns the combined GREEN
@@ -246,7 +247,7 @@ test('BULK-07 refresh preserves surviving current, never auto-adds and bulk uses
 	await rowAction(page, 'bulk-z').click();
 	await sort(page, 'Title A–Z');
 	reply.status = 503;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
 	await expectView(page, TITLE);
 	await expectQueue(page, ['bulk-z'], 'bulk-z');

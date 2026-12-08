@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { setRepeat } from './helpers/library-page.js';
 
 /**
  * Acceptance-owned regressions for destructive queue consent. Keep the original
@@ -221,7 +222,7 @@ for (const newerFilter of [false, true]) {
 		const tracks = ITEMS.slice(0, 2).map((track) => ({ ...track, streamUrl: `/test-audio/${track.id}` }));
 		await library(page, tracks);
 		await enqueue(page, tracks);
-		await page.getByTestId('player-repeat').selectOption('off');
+		await setRepeat(page, 'off');
 		await expect(page.getByTestId('repeat-status')).toContainText(/Repeat:\s*Off/);
 		const audio = page.getByTestId('audio-player');
 		await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.readyState)).toBeGreaterThanOrEqual(2);

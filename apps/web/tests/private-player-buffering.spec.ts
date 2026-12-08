@@ -4,6 +4,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { flacRange, hasFixtureSession, test as privateMusicTest } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const tracks = [
@@ -78,7 +79,7 @@ for (const pauseDuringBuffering of [true, false]) {
 		await fixture.signIn();
 		await page.goto(origin + library.path);
 		for (const { id } of tracks) {
-			await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+			await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 		}
 		await expect(current).toHaveAttribute(player.queueId, selected.id);
 		try {

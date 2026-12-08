@@ -117,7 +117,7 @@ test('history buttons follow app navigation and the player bar switches the righ
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 	await expect(back).toBeDisabled();
 	await expect(forward).toBeDisabled();
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
 	await back.click();
