@@ -454,6 +454,15 @@ pub enum RouteDecision {
     Deny,
 }
 
+/// `/v1/artists/{id}` or `/v1/release-groups/{id}`: one segment; the handler
+/// validates the id.
+pub(crate) fn catalogue_page_id(path: &str) -> Option<&str> {
+    ["/v1/artists/", "/v1/release-groups/"]
+        .iter()
+        .find_map(|prefix| path.strip_prefix(prefix))
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
 /// Match the route shape; the handler validates the target's identity.
 pub(crate) fn like_track_target(path: &str) -> Option<&str> {
     path.strip_prefix("/v1/me/likes/track/")
@@ -510,6 +519,7 @@ pub(crate) fn browser_route<'a>(
     }
 }
 
+pub(crate) const MEMBER_SETTINGS_PATH: &str = "/v1/me/settings";
 pub(crate) const MEMBER_INVITES_PATH: &str = "/v1/me/invites";
 pub(crate) const MEMBER_INVITE_HISTORY_PATH: &str = "/v1/me/invites/history";
 pub(crate) const ADMIN_INVITE_BATCH_PATH: &str = "/v1/admin/invites/batch";
@@ -619,6 +629,7 @@ pub fn scope_for_operation_with(
                     | "/v1/me/likes"
                     | "/v1/me/likes/session"
                     | "/v1/me/history"
+                    | MEMBER_SETTINGS_PATH
                     | MEMBER_INVITES_PATH
                     | MEMBER_INVITE_HISTORY_PATH
             ) {
@@ -744,7 +755,7 @@ pub fn scope_for_operation_with(
             if target_after("/v1/playlists/", path) {
                 return Bearer(Scope::PlaylistsWrite);
             }
-            if path == "/v1/me" {
+            if matches!(path, "/v1/me" | MEMBER_SETTINGS_PATH) {
                 return SessionOnly;
             }
             // Admin writes (migration 0028): one setting key, or one

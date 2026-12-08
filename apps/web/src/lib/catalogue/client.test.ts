@@ -1,6 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
-import { artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readTrack, readTracks, searchCatalogue } from './client.js';
+import { artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readArtist, readTrack, readTracks, searchCatalogue } from './client.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -47,6 +47,22 @@ describe('catalogue client', () => {
 		const signal = new AbortController().signal;
 		await searchCatalogue({ get }, ' a b ', 'album', signal);
 		expect(get).toHaveBeenCalledWith('/v1/search?q=a+b&type=album', undefined, signal);
+	});
+
+	it('asks for playable rows only, and drops any unplayable row the API still sends', async () => {
+		const signal = new AbortController().signal;
+		const rows = [{ mbid: A, title: 'Here', available: true }, { mbid: B, title: 'Gone', available: false }];
+		const get = vi.fn(async (path: string) => path.startsWith('/v1/search') ? { tracks: rows }
+			: path.startsWith('/v1/artists') ? { artist: { mbid: A, name: 'A' }, top_tracks: rows }
+			: { album: { mbid: A, title: 'T' }, tracks: rows });
+		expect((await searchCatalogue({ get } as never, 'x', 'track', signal, 25, true)).tracks).toHaveLength(1);
+		expect((await readArtist({ get } as never, A, signal, true)).top_tracks).toHaveLength(1);
+		expect((await readAlbum({ get } as never, A, signal, true)).tracks).toHaveLength(1);
+		expect(get.mock.calls.map(([path]) => path)).toEqual([
+			'/v1/search?q=x&type=track&limit=25&playable=1', `/v1/artists/${A}?playable=1`, `/v1/release-groups/${A}?playable=1`
+		]);
+		expect((await readAlbum({ get } as never, A, signal)).tracks).toHaveLength(2);
+		expect(get).toHaveBeenLastCalledWith(`/v1/release-groups/${A}`, undefined, signal);
 	});
 
 	it('refuses a malformed MBID before any request', async () => {

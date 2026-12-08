@@ -934,12 +934,13 @@ pub trait Store {
     }
 
     /// Recording MBID to the published track id this caller's browser play
-    /// opens, for each of `recordings` it can play.
+    /// opens, for each of `recordings` it can play, or with `None` for the
+    /// whole catalogue (bounded).
     fn browser_playable_tracks(
         &self,
         _user_id: &str,
         _policy: &crate::private_listening::PrivateListening,
-        _recordings: &[&str],
+        _recordings: Option<&[&str]>,
     ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
         async { Ok(Default::default()) }
     }
@@ -952,6 +953,21 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<browser_playback_relay::BrowserReceipt>, StoreError>>
     {
         async { Ok(None) }
+    }
+
+    /// Whether the member lists songs the catalogue cannot play yet; true
+    /// until they save otherwise.
+    fn show_unavailable(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Ok(true) }
+    }
+
+    fn put_show_unavailable(
+        &self,
+        _user_id: &str,
+        _show: bool,
+        _now: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
     }
 
     /// Start a service account's `stream:read` key play on the private
@@ -2577,12 +2593,14 @@ pub trait Store {
     fn catalogue_search(
         &self,
         _query: &crate::catalogue_search::SearchQuery,
+        _only: Option<&[String]>,
     ) -> impl Future<Output = Result<crate::catalogue_search::SearchResults, StoreError>> {
         async { Ok(Default::default()) }
     }
     fn catalogue_suggest(
         &self,
         _query: &crate::catalogue_suggest::SuggestQuery,
+        _only: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError>> {
         async { Ok(Vec::new()) }
     }
@@ -2590,6 +2608,7 @@ pub trait Store {
         &self,
         _kind: crate::catalogue_detail::Kind,
         _mbid: &str,
+        _only: Option<&[String]>,
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
@@ -6167,7 +6186,7 @@ where
     if !serviced {
         // Same answer the album page gives: what browser play would open.
         let lower = mbid.to_ascii_lowercase();
-        match browser_playable(ctx.store, ctx.cfg, &user_id, &[&lower]).await {
+        match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&[&lower])).await {
             Ok(Some(found)) => {
                 track.track_id = found.get(&lower).cloned().flatten();
                 track.available = track.track_id.is_some();
@@ -6200,17 +6219,28 @@ where
     let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
         return validation_failed("invalid search query");
     };
-    let Ok(mut found) = ctx.store.catalogue_search(&parsed).await else {
+    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
+        Ok(only) => only,
+        Err(_) => return unavailable(),
+    };
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let Ok(mut found) = ctx.store.catalogue_search(&parsed, scope.as_deref()).await else {
         return unavailable();
     };
-    let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
-    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-        Ok(available) => found
-            .tracks
-            .iter_mut()
-            .for_each(|t| t.set_playable(&available)),
-        Err(_) => return unavailable(),
-    }
+    let available = match only {
+        Some(available) => available,
+        None => {
+            let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+                Ok(available) => available,
+                Err(_) => return unavailable(),
+            }
+        }
+    };
+    found
+        .tracks
+        .iter_mut()
+        .for_each(|t| t.set_playable(&available));
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
@@ -6241,16 +6271,26 @@ where
     let Some(parsed) = crate::catalogue_suggest::parse_suggest_query(query) else {
         return validation_failed("invalid search query");
     };
-    let Ok(found) = ctx.store.catalogue_suggest(&parsed).await else {
+    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
+        Ok(only) => only,
+        Err(_) => return unavailable(),
+    };
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let Ok(found) = ctx.store.catalogue_suggest(&parsed, scope.as_deref()).await else {
         return unavailable();
     };
-    let ids = found
-        .iter()
-        .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
-    let ids: Vec<&str> = ids.map(|s| s.mbid.as_str()).collect();
-    let Ok(available) = available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await
-    else {
-        return unavailable();
+    let available = match only {
+        Some(available) => available,
+        None => {
+            let ids = found
+                .iter()
+                .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
+            let ids: Vec<&str> = ids.map(|s| s.mbid.as_str()).collect();
+            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await {
+                Ok(available) => available,
+                Err(_) => return unavailable(),
+            }
+        }
     };
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
@@ -6265,6 +6305,7 @@ async fn catalogue_page<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     bearer: Option<(&str, &str)>,
+    query: &str,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -6277,26 +6318,42 @@ where
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
-    let kind = if req.path.starts_with("/v1/artists/") {
+    let (path, _) = req.path.split_once('?').unwrap_or((&req.path, ""));
+    let kind = if path.starts_with("/v1/artists/") {
         Kind::Artist
     } else {
         Kind::ReleaseGroup
     };
-    let mbid = req.path.rsplit('/').next().unwrap_or_default();
+    let mbid = path.rsplit('/').next().unwrap_or_default();
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
     }
-    let page = match ctx.store.catalogue_page(kind, mbid).await {
+    let wanted = match query {
+        "" => false,
+        "playable=1" => true,
+        _ => return validation_failed("invalid query"),
+    };
+    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, wanted).await {
+        Ok(only) => only,
+        Err(_) => return unavailable(),
+    };
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let page = match ctx.store.catalogue_page(kind, mbid, scope.as_deref()).await {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
-    let recordings = page.recordings();
-    let available =
-        match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
-            Ok(available) => available,
-            Err(_) => return unavailable(),
-        };
+    let playable_only = only.is_some();
+    let available = match only {
+        Some(available) => available,
+        None => {
+            let recordings = page.recordings();
+            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &recordings).await {
+                Ok(available) => available,
+                Err(_) => return unavailable(),
+            }
+        }
+    };
     let untitled = page.untitled(&available);
     let titles = if untitled.is_empty() {
         Default::default()
@@ -6306,7 +6363,24 @@ where
             Err(_) => return unavailable(),
         }
     };
-    catalogue_response(&page.render(&available, &titles))
+    catalogue_response(&page.render(&available, &titles, playable_only))
+}
+
+/// What a `playable=1` read keeps: every recording the caller can play, each
+/// with the track id that play opens. `None` for a read without the flag, and
+/// for a caller whose playable set is not the shared catalogue (a service
+/// key, or browser playback off): they get the whole catalogue as before.
+async fn playable_only(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    bearer: Option<(&str, &str)>,
+    wanted: bool,
+) -> Result<Option<crate::catalogue::Playable>, StoreError> {
+    if !wanted || bearer.is_some() {
+        return Ok(None);
+    }
+    browser_playable(store, cfg, user_id, None).await
 }
 
 /// Which recordings the caller can play, each with the track id that play
@@ -6335,7 +6409,7 @@ pub(crate) async fn available_recordings(
             .map(|row| (row.recording_mbid, None))
             .collect());
     }
-    if let Some(playable) = browser_playable(store, cfg, user_id, mbids).await? {
+    if let Some(playable) = browser_playable(store, cfg, user_id, Some(mbids)).await? {
         return Ok(playable);
     }
     use crate::track_requests::TargetKind::Recording;
@@ -6352,12 +6426,13 @@ pub(crate) async fn available_recordings(
 }
 
 /// Recording to the track id browser play opens, or `None` when browser
-/// playback is off and the library ledger answers instead.
+/// playback is off and the library ledger answers instead. With no `mbids`,
+/// the whole playable catalogue.
 async fn browser_playable(
     store: &impl Store,
     cfg: &Config,
     user_id: &str,
-    mbids: &[&str],
+    mbids: Option<&[&str]>,
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
     let Some(policy) = cfg
         .private_listening
@@ -6366,13 +6441,15 @@ async fn browser_playable(
     else {
         return Ok(None);
     };
-    let valid: Vec<&str> = mbids
-        .iter()
-        .copied()
-        .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
-        .collect();
+    let valid: Option<Vec<&str>> = mbids.map(|mbids| {
+        mbids
+            .iter()
+            .copied()
+            .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
+            .collect()
+    });
     let found = store
-        .browser_playable_tracks(user_id, policy, &valid)
+        .browser_playable_tracks(user_id, policy, valid.as_deref())
         .await?;
     Ok(Some(
         found
@@ -6536,6 +6613,9 @@ where
 
 #[path = "listen_history_controls.rs"]
 mod listen_history_controls;
+
+#[path = "member_settings.rs"]
+mod member_settings;
 
 #[path = "track_requests_http.rs"]
 mod track_requests_http;
@@ -10611,6 +10691,7 @@ pub fn is_known_path(path: &str) -> bool {
             | "/v1/me/history"
             | crate::native_rest::MEMBER_INVITE_HISTORY_PATH
             | "/v1/me/private-session"
+            | member_settings::PATH
             | "/v1/library"
             | "/api/library"
             | "/v1/artists"
@@ -11048,16 +11129,9 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
-        ("GET", path)
-            if ["/v1/artists/", "/v1/release-groups/"]
-                .iter()
-                .any(|prefix| {
-                    path.strip_prefix(prefix)
-                        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-                }) =>
-        {
+        ("GET", _) if crate::native_rest::catalogue_page_id(bare_path).is_some() => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
-            return heap_route(|| catalogue_page(ctx, req, bearer)).await;
+            return heap_route(|| catalogue_page(ctx, req, bearer, query)).await;
         }
         ("GET", _) if bare_path == "/v1/search/suggest" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -11131,6 +11205,8 @@ where
         ("POST", "/v1/session/logout") => heap_route(|| session_logout(ctx, req)).await,
         ("POST", "/v1/session/revoke-all") => heap_route(|| session_revoke_all(ctx, req)).await,
         ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
+        ("GET", member_settings::PATH) => heap_route(|| member_settings::get(ctx, req)).await,
+        ("PUT", member_settings::PATH) => heap_route(|| member_settings::put(ctx, req)).await,
         ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
         ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
         ("GET", _) if bare_path == crate::native_rest::MEMBER_INVITE_HISTORY_PATH => {
@@ -11650,6 +11726,9 @@ pub(crate) mod tests {
         track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         search_results: RefCell<crate::catalogue_search::SearchResults>,
+        /// The `only` each mirror catalogue read was given.
+        catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
+        member_show_unavailable: RefCell<HashMap<String, bool>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
@@ -12063,17 +12142,40 @@ pub(crate) mod tests {
             self.browser_playback_armed.get()
         }
 
+        async fn show_unavailable(&self, user: &str) -> Result<bool, StoreError> {
+            Ok(*self
+                .member_show_unavailable
+                .borrow()
+                .get(user)
+                .unwrap_or(&true))
+        }
+
+        async fn put_show_unavailable(
+            &self,
+            user: &str,
+            show: bool,
+            _: u64,
+        ) -> Result<(), StoreError> {
+            self.member_show_unavailable
+                .borrow_mut()
+                .insert(user.into(), show);
+            Ok(())
+        }
+
         async fn browser_playable_tracks(
             &self,
             _: &str,
             _: &crate::private_listening::PrivateListening,
-            recordings: &[&str],
+            recordings: Option<&[&str]>,
         ) -> Result<HashMap<String, String>, StoreError> {
             let playable = self.browser_playable.borrow();
-            Ok(recordings
-                .iter()
-                .filter_map(|mbid| Some((mbid.to_string(), playable.get(*mbid)?.clone())))
-                .collect())
+            Ok(match recordings {
+                Some(recordings) => recordings
+                    .iter()
+                    .filter_map(|mbid| Some((mbid.to_string(), playable.get(*mbid)?.clone())))
+                    .collect(),
+                None => playable.clone(),
+            })
         }
 
         async fn open_browser_playback(
@@ -14006,20 +14108,32 @@ pub(crate) mod tests {
         async fn catalogue_search(
             &self,
             _: &crate::catalogue_search::SearchQuery,
+            only: Option<&[String]>,
         ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
+            self.catalogue_only
+                .borrow_mut()
+                .push(only.map(<[String]>::to_vec));
             Ok(self.search_results.borrow().clone())
         }
         async fn catalogue_suggest(
             &self,
             _: &crate::catalogue_suggest::SuggestQuery,
+            only: Option<&[String]>,
         ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
+            self.catalogue_only
+                .borrow_mut()
+                .push(only.map(<[String]>::to_vec));
             Ok(self.suggestions.borrow().clone())
         }
         async fn catalogue_page(
             &self,
             _: crate::catalogue_detail::Kind,
             _: &str,
+            only: Option<&[String]>,
         ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
+            self.catalogue_only
+                .borrow_mut()
+                .push(only.map(<[String]>::to_vec));
             Ok(self.detail_page.borrow().clone())
         }
         async fn service_catalogue_tracks(
@@ -23127,6 +23241,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/service_key_catalogue.rs");
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
+    include!("../tests/fixtures/member_settings.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

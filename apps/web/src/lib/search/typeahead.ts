@@ -3,6 +3,7 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import { ApiClient } from '#lib/api/client.js';
 import type { CatalogueSuggestion } from '#lib/catalogue/client.js';
 import { captureAuthFence } from '#lib/auth-fence.js';
+import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
 const href = (item: CatalogueSuggestion) =>
 	item.kind !== 'track' ? `/${item.kind}/${item.mbid}`
@@ -60,8 +61,10 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 			const owner = await captureAuthFence();
 			if (!owner || signal.aborted) return;
 			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-			const { items } = await client.get<{ items?: CatalogueSuggestion[] }>(`/v1/search/suggest?${new URLSearchParams({ q })}`, undefined, signal);
-			if (!signal.aborted) render(Array.isArray(items) ? items.filter((item) => typeof item?.mbid === 'string' && typeof item.title === 'string') : []);
+			const playableOnly = await catalogueVisibility.playableOnly();
+			if (signal.aborted) return;
+			const { items } = await client.get<{ items?: CatalogueSuggestion[] }>(`/v1/search/suggest?${new URLSearchParams({ q, ...(playableOnly && { playable: '1' }) })}`, undefined, signal);
+			if (!signal.aborted) render(Array.isArray(items) ? items.filter((item) => typeof item?.mbid === 'string' && typeof item.title === 'string' && !(playableOnly && item.available === false)) : []);
 		} catch {
 			if (!signal.aborted) close();
 		}
