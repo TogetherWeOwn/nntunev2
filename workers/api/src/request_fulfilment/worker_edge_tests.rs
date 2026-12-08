@@ -140,6 +140,24 @@ fn an_album_fetch_claims_only_the_matched_slot() {
 }
 
 #[test]
+fn an_album_of_a_sibling_edition_is_tagged_to_it_and_drops_extra_files() {
+    const EDITION: &str = "e0e0e0e0-0000-4000-8000-000000000009";
+    let mut d = album_deps();
+    d.mirror.album_edition = Some(AlbumMatch {
+        release_mbid: EDITION.into(),
+        positions: vec![(1, 1)],
+    });
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let sent = d.ingest.submitted.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].release_mbid.as_deref(), Some(EDITION));
+}
+
+#[test]
 fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
     let d = album_deps();
     let expired = MusicSourceError::BadResponse("signed link expired");

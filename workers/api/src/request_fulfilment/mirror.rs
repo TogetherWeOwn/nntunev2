@@ -12,7 +12,7 @@ use nntune_music_source::{
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::Row;
 
-use super::{Mirror, StoreError, Target, TargetHints, TargetKind};
+use super::{AlbumMatch, Mirror, StoreError, Target, TargetHints, TargetKind};
 use crate::catalogue::is_catalogue_mbid;
 use crate::postgres::PgQuery;
 
@@ -142,6 +142,62 @@ pub(super) fn artist_pattern(artist: &str) -> Option<String> {
     }
     selective.then_some(out)
 }
+
+/// Releases sharing `$2`'s release group, itself first, at most 200.
+const GROUP_RELEASES: &str =
+    "SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
+     WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
+       WHERE mbid = $2::text::uuid) ORDER BY s.mbid LIMIT 200)";
+
+/// The source's album at one position, confirmed by the ISRC on that
+/// position's recording. A release target accepts any release of its group
+/// whose title folds equal to the source's (an edition the source calls by
+/// the same name), and answers as the requested release; a recording target
+/// stays on its home release.
+fn album_at_sql() -> String {
+    let key = |col: &str| TITLE_KEY.replace("{}", col);
+    let (release_key, source_key) = (key("r.title"), key("$6"));
+    format!(
+        "WITH group_releases AS ({GROUP_RELEASES}) \
+         SELECT DISTINCT ON (1) CASE WHEN $1 THEN $2 ELSE r.mbid::text END AS release, \
+           rec.mbid::text AS recording \
+         FROM mb_track t JOIN mb_release r ON r.mbid = t.release_mbid \
+         JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+         JOIN mb_recording_isrc i ON i.recording_mbid = rec.mbid AND i.isrc = $5 \
+         WHERE (($1 AND r.mbid IN (SELECT mbid FROM group_releases)) \
+             OR (NOT $1 AND rec.mbid = $2::text::uuid AND rec.release_mbid = r.mbid)) \
+           AND t.medium_no = $3 AND t.track_no = $4 \
+           AND {release_key} <> '' AND {release_key} = {source_key} \
+           AND ($7::int8 IS NULL OR rec.duration_ms IS NULL OR \
+                abs(rec.duration_ms::bigint - $7) <= $8) \
+         ORDER BY 1, rec.mbid LIMIT 2"
+    )
+}
+
+/// `$1` the requested release, `$2` the files as JSON, `$3` their count: the
+/// release of `$1`'s group whose whole tracklist the files carry, with the
+/// positions it covers. The requested release wins, and may be a subset of
+/// the files; any other must equal them.
+const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
+         SELECT $1::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
+           WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
+             WHERE mbid = $1::text::uuid) ORDER BY s.mbid LIMIT 200)), \
+     expected AS MATERIALIZED (SELECT t.release_mbid, t.medium_no, t.track_no, t.recording_mbid \
+         FROM mb_track t JOIN group_releases g ON g.mbid = t.release_mbid \
+         WHERE t.medium_no > 0 AND t.track_no > 0), \
+     hits AS (SELECT DISTINCT e.release_mbid, e.medium_no::int8 AS disc, e.track_no::int8 AS track \
+         FROM expected e \
+         JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text) \
+           ON (e.medium_no, e.track_no) = (f.disc, f.track) \
+         WHERE EXISTS (SELECT FROM mb_recording_isrc i \
+           WHERE i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc)) \
+     SELECT h.release_mbid::text AS release, array_agg(h.disc ORDER BY h.disc, h.track) AS discs, \
+            array_agg(h.track ORDER BY h.disc, h.track) AS tracks \
+     FROM hits h JOIN (SELECT release_mbid, count(*) AS n FROM expected GROUP BY 1) s \
+       USING (release_mbid) \
+     GROUP BY h.release_mbid, s.n \
+     HAVING count(*) = s.n AND (s.n = $3 OR h.release_mbid = $1::text::uuid) \
+     ORDER BY h.release_mbid = $1::text::uuid DESC, h.release_mbid LIMIT 1";
 
 pub struct PgMirror<C> {
     client: C,
@@ -281,18 +337,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let tolerance = i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS);
         let rows = self
             .rows(
-                "SELECT r.mbid::text AS release, rec.mbid::text AS recording
-             FROM mb_track t
-             JOIN mb_release r ON r.mbid = t.release_mbid
-             JOIN mb_recording rec ON rec.mbid = t.recording_mbid
-             JOIN mb_recording_isrc i ON i.recording_mbid = rec.mbid AND i.isrc = $5
-             WHERE (($1 AND r.mbid = $2::text::uuid)
-                 OR (NOT $1 AND rec.mbid = $2::text::uuid AND rec.release_mbid = r.mbid))
-               AND t.medium_no = $3 AND t.track_no = $4
-               AND lower(btrim(r.title)) = lower(btrim($6))
-               AND ($7::int8 IS NULL OR rec.duration_ms IS NULL OR
-                    abs(rec.duration_ms::bigint - $7) <= $8)
-             LIMIT 2",
+                &album_at_sql(),
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
@@ -316,23 +361,14 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         }))
     }
 
-    async fn album_files_match(&self, release: &str, files: &[JobFile]) -> Res<bool> {
+    async fn album_files_match(&self, release: &str, files: &[JobFile]) -> Res<Option<AlbumMatch>> {
         let manifest = serde_json::Value::Array(files.iter().map(|f| serde_json::json!({
             "disc": f.disc_number, "track": f.track_number, "isrc": f.isrc.as_ref().map(|i| i.as_str()),
         })).collect()).to_string();
         let count = files.len() as i64;
         let rows = self
             .rows(
-                "WITH expected AS MATERIALIZED (
-                 SELECT medium_no, track_no, recording_mbid FROM mb_track
-                 WHERE release_mbid = $1::text::uuid AND medium_no > 0 AND track_no > 0
-             )
-             SELECT $3 > 0 AND (SELECT count(*) FROM expected) = $3
-               AND count(DISTINCT (e.medium_no, e.track_no)) = $3 AS matches
-             FROM expected e
-             JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text)
-               ON (e.medium_no, e.track_no) = (f.disc, f.track)
-             JOIN mb_recording_isrc i ON i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc",
+                ALBUM_FILES_SQL,
                 &[
                     (&release, Type::TEXT),
                     (&manifest, Type::TEXT),
@@ -340,7 +376,16 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
                 ],
             )
             .await?;
-        get(rows.first().ok_or(StoreError)?, "matches")
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let (discs, tracks): (Vec<i64>, Vec<i64>) = (get(row, "discs")?, get(row, "tracks")?);
+        let position = |(d, t): (i64, i64)| Some((u32::try_from(d).ok()?, u32::try_from(t).ok()?));
+        let positions = discs.into_iter().zip(tracks).map(position);
+        Ok(Some(AlbumMatch {
+            release_mbid: get(row, "release")?,
+            positions: positions.collect::<Option<_>>().ok_or(StoreError)?,
+        }))
     }
 }
 

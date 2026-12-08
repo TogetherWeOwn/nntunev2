@@ -13,6 +13,11 @@ const OTHER: &str = "a1a1a1a1-0000-4000-8000-000000000004";
 const ISRC: &str = "USAAA8700001";
 
 async fn mirror() -> PgMirror<tokio_postgres::Client> {
+    mirror_with("").await
+}
+
+/// The fixture mirror plus `extra` SQL run on the same connection.
+async fn mirror_with(extra: &str) -> PgMirror<tokio_postgres::Client> {
     let client = super::postgres_tests::connect().await;
     client
         .batch_execute(&format!(
@@ -24,7 +29,8 @@ async fn mirror() -> PgMirror<tokio_postgres::Client> {
                ('{OTHER}', '{RELEASE}', 'Another Fixture', 100000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{RELEASE}', '{REC}', 1, 1), ('{RELEASE}', '{OTHER}', 1, 2);
-             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}'), ('{OTHER}', 'USAAA8700002');"
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}'), ('{OTHER}', 'USAAA8700002');
+             {extra}"
         ))
         .await
         .unwrap();
@@ -98,12 +104,71 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     let matches = async |files: &[JobFile]| mirror.album_files_match(RELEASE, files).await.unwrap();
     let (mut first, mut second) = (file("f1", 1), file("f2", 2));
     first.isrc = Some(Isrc::parse(ISRC).unwrap());
-    assert!(!matches(&[first.clone()]).await);
-    assert!(!matches(&[first.clone(), second.clone()]).await);
+    assert_eq!(matches(&[first.clone()]).await, None);
+    assert_eq!(matches(&[first.clone(), second.clone()]).await, None);
     second.isrc = Some(Isrc::parse("USAAA8700002").unwrap());
-    assert!(matches(&[first.clone(), second.clone()]).await);
+    let album = matches(&[first.clone(), second.clone()]).await.unwrap();
+    assert_eq!(
+        (album.release_mbid.as_str(), album.positions),
+        (RELEASE, vec![(1, 1), (1, 2)])
+    );
+    let mut extra = file("f3", 3);
+    extra.isrc = Some(Isrc::parse("USAAA8700003").unwrap());
+    let album = matches(&[first.clone(), second.clone(), extra])
+        .await
+        .unwrap();
+    assert_eq!(
+        album.positions,
+        vec![(1, 1), (1, 2)],
+        "extra files are not tracks"
+    );
     second.track_number = first.track_number;
-    assert!(!matches(&[first, second]).await);
+    assert_eq!(matches(&[first, second]).await, None);
+}
+
+/// A request for one edition is met by a sibling edition of its release
+/// group that the source's album equals, and a title differing only in
+/// punctuation still names the album.
+#[tokio::test]
+async fn an_album_matches_a_sibling_edition_of_the_release_group() {
+    const GROUP: &str = "c3c3c3c3-0000-4000-8000-000000000001";
+    const PHYSICAL: &str = "c3c3c3c3-0000-4000-8000-000000000002";
+    const DIGITAL: &str = "c3c3c3c3-0000-4000-8000-000000000003";
+    const SONG: &str = "c3c3c3c3-0000-4000-8000-000000000004";
+    const NO_ISRC: &str = "c3c3c3c3-0000-4000-8000-000000000005";
+    const DIGITAL_ISRC: &str = "USCCC8700001";
+    let mirror = mirror_with(&format!(
+        "INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Short n\u{2019} Sweet');
+             INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid) VALUES \
+               ('{PHYSICAL}', '{ARTIST}', 'Short n\u{2019} Sweet', '{GROUP}'), \
+               ('{DIGITAL}', '{ARTIST}', 'Short n\u{2019} Sweet', '{GROUP}');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{SONG}', '{DIGITAL}', 'Song', 200000), ('{NO_ISRC}', '{PHYSICAL}', 'Song', 200000);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{PHYSICAL}', '{NO_ISRC}', 1, 1), ('{DIGITAL}', '{SONG}', 1, 1);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{SONG}', '{DIGITAL_ISRC}');"
+    ))
+    .await;
+    let mut source = track("s-9", 1);
+    (source.isrc, source.disc_number, source.track_number) =
+        (Some(Isrc::parse(DIGITAL_ISRC).unwrap()), Some(1), Some(1));
+    source.album = Some("Short n' Sweet".into());
+    let release = target(TargetKind::Release, PHYSICAL);
+    assert!(matches!(mirror.album_at(&release, &source).await.unwrap(),
+        Some(MatchOutcome::Match { release_mbid, .. }) if release_mbid == PHYSICAL));
+
+    use super::worker_tests::file;
+    let mut only = file("f1", 1);
+    only.isrc = Some(Isrc::parse(DIGITAL_ISRC).unwrap());
+    let album = mirror
+        .album_files_match(PHYSICAL, &[only])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (album.release_mbid.as_str(), album.positions),
+        (DIGITAL, vec![(1, 1)])
+    );
 }
 
 const TWIN: [&str; 5] = [

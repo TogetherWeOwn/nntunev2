@@ -183,19 +183,28 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                         fail(job, "too_many_files", now)
                     }
                     JobState::Completed { files } => {
-                        let album_matches = match (scope, chosen.release_mbid.as_deref()) {
+                        let album = match (scope, chosen.release_mbid.as_deref()) {
                             (FetchScope::Album, Some(release)) => {
                                 deps.mirror().album_files_match(release, &files).await?
                             }
-                            (FetchScope::Album, None) => false,
-                            _ => true,
+                            _ => None,
                         };
+                        let mut chosen = chosen;
                         let mut files = identify_files(&job.target, scope, &chosen, files);
-                        if !album_matches {
-                            if job.target.kind == TargetKind::Release {
+                        match album {
+                            Some(album) => {
+                                // The source's edition may be a sibling of the requested one.
+                                chosen.release_mbid = Some(album.release_mbid);
+                                files.retain(|f| {
+                                    let at = f.disc_number.zip(f.track_number);
+                                    at.is_some_and(|at| album.positions.contains(&at))
+                                });
+                            }
+                            None if scope == FetchScope::Track => {}
+                            None if job.target.kind == TargetKind::Release => {
                                 return Ok(fail(job, "album_tracklist_mismatch", now));
                             }
-                            files.retain(|file| file.recording_mbid.is_some());
+                            None => files.retain(|file| file.recording_mbid.is_some()),
                         }
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())

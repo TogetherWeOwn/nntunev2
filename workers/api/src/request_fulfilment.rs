@@ -65,7 +65,9 @@ mod worker_edge_tests;
 #[cfg(test)]
 mod worker_tests;
 
-pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
+pub use seams::{
+    AlbumMatch, HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints,
+};
 
 pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]

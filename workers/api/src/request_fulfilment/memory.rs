@@ -19,6 +19,8 @@ pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
     pub outcomes: BTreeMap<String, MatchOutcome>,
     pub reject_albums: bool,
+    /// The release a fetched album matches instead of the requested one.
+    pub album_edition: Option<super::AlbumMatch>,
 }
 
 impl Mirror for MemoryMirror {
@@ -41,10 +43,18 @@ impl Mirror for MemoryMirror {
 
     async fn album_files_match(
         &self,
-        _: &str,
+        release: &str,
         files: &[nntune_music_source::JobFile],
-    ) -> Result<bool, StoreError> {
-        Ok(!self.reject_albums && !files.is_empty())
+    ) -> Result<Option<super::AlbumMatch>, StoreError> {
+        if let Some(edition) = &self.album_edition {
+            return Ok(Some(edition.clone()));
+        }
+        let positions = |f: &nntune_music_source::JobFile| Some((f.disc_number?, f.track_number?));
+        let matched = (!self.reject_albums && !files.is_empty()).then(|| super::AlbumMatch {
+            release_mbid: release.to_owned(),
+            positions: files.iter().filter_map(positions).collect(),
+        });
+        Ok(matched)
     }
 }
 

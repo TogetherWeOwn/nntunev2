@@ -13,6 +13,14 @@ pub struct TargetHints {
     pub title: String,
 }
 
+/// The release a fetched album matches, and the file positions it covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlbumMatch {
+    pub release_mbid: String,
+    /// `(disc, track)` of every file that is a track of `release_mbid`.
+    pub positions: Vec<(u32, u32)>,
+}
+
 /// MusicBrainz mirror reads plus the pure matcher over them.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait Mirror {
@@ -26,8 +34,15 @@ pub trait Mirror {
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(None)
     }
-    async fn album_files_match(&self, release: &str, files: &[JobFile])
-        -> Result<bool, StoreError>;
+    /// The requested release, or another release of its group, whose whole
+    /// tracklist the files carry (position and ISRC), preferring the
+    /// requested one. Only the requested release may match a fetch with
+    /// extra files, and `None` means no release does.
+    async fn album_files_match(
+        &self,
+        release: &str,
+        files: &[JobFile],
+    ) -> Result<Option<AlbumMatch>, StoreError>;
 }
 
 /// One finished source file handed to the existing ingest.
