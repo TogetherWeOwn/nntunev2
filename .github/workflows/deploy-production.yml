@@ -242,8 +242,6 @@ jobs:
         working-directory: apps/web
         env:
           BUILD_SHA: ${{ github.sha }}
-          # The API still enforces who may play; this only lets the page ask.
-          PUBLIC_BROWSER_PLAYBACK: '1'
         run: pnpm build
 
       - name: Apply and verify production query redaction

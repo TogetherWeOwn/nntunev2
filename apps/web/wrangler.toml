@@ -43,6 +43,11 @@ name = "nntune-web"
 binding = "SESSION_API"
 service = "nntune-api"
 
+# Runtime, not build: SvelteKit serves public vars from the Worker in /_app/env.js.
+# The API still enforces who may play; this only lets the page ask.
+[env.production.vars]
+PUBLIC_BROWSER_PLAYBACK = "1"
+
 [env.production.observability]
 enabled = true
 head_sampling_rate = 1.0
