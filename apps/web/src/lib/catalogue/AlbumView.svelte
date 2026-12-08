@@ -2,6 +2,8 @@
 	import '../design/signed-in.css';
 	import { onDestroy, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { observeAccountSession } from '../auth-fence.js';
 	import Icon from '../design/Icon.svelte';
@@ -41,7 +43,10 @@
 			const owner = await account.capture();
 			if (!owner) return void (view = { kind: 'error' });
 			const data = await readAlbum(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
-			if (!signal.aborted) view = { kind: 'ready', data };
+			if (signal.aborted) return;
+			view = { kind: 'ready', data };
+			// A release id opens its album; shallow, so the album's own id replaces it without a second load.
+			if (data.album.mbid !== id.toLowerCase()) void goto(`/album/${data.album.mbid}`, { shallow: true, replace: true, state: page.state });
 		} catch (cause) {
 			if (signal.aborted) return;
 			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
