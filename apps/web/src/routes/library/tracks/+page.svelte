@@ -3,7 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { staleLabel } from '#lib/library/cache.js';
+	import { browserStorage, staleLabel } from '#lib/library/cache.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import { rowsFromLibrary } from '#lib/library/library-rows.js';
 	import type { MenuAction } from '#lib/interactions/context-menu.js';
@@ -89,7 +89,7 @@
 	});
 
 	onMount(() => {
-		view = window.localStorage.getItem(VIEW_KEY) === 'compact' ? 'compact' : 'list';
+		view = browserStorage('local')?.getItem(VIEW_KEY) === 'compact' ? 'compact' : 'list';
 		return listing.start();
 	});
 

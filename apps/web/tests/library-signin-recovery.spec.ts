@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { queueSong } from './helpers/library-page.js';
+import { pageAction, queueSong } from './helpers/library-page.js';
 
 /**
  * Acceptance: the library error state offers typed sign-in recovery.
@@ -30,7 +30,8 @@ const SNAPSHOT_KEY = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
 
 const MINE = [
-	{ id: 'track-mine-1', title: 'Private Song One', artist: 'First Account' },
+	// A playable song gives the shell its player, and with it the queue.
+	{ id: 'track-mine-1', title: 'Private Song One', artist: 'First Account', streamUrl: '/test-audio/mine-1' },
 	{ id: 'track-mine-2', title: 'Private Song Two' }
 ];
 
@@ -133,6 +134,7 @@ test('success then 401 offers sign-in, and the prior queue never reaches the nex
 }) => {
 	const behavior: { current: LibraryBehavior } = { current: { kind: 'ok', items: MINE } };
 	await routeLibrary(page, behavior);
+	await page.route('**/test-audio/**', () => {});
 
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Private Song One');
@@ -141,7 +143,7 @@ test('success then 401 offers sign-in, and the prior queue never reaches the nex
 	await expect(page.getByTestId('now-playing')).toContainText('Private Song One');
 
 	behavior.current = { kind: 'status', status: 401 };
-	await page.getByRole('button', { name: 'Refresh' }).click();
+	await pageAction(page, 'Refresh');
 
 	await expect(page.getByRole('alert')).toBeVisible();
 	await expect(signInLink(page)).toHaveAttribute('href', '/login');
