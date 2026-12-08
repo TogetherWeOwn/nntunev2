@@ -190,7 +190,7 @@ test('removing the upcoming private track preserves the playing receipt and skip
 	expect(completion).toMatchObject({ trusted: true, source: origin + firstSource, interruptions: [] });
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
 		{ track_id: first.id, session_id: tab },
-		{ track_id: survivor.id, session_id: tab }
+		{ track_id: survivor.id, session_id: tab, auto_advance: true }
 	]);
 	// Grant fetch starts and the native event use the same browser clock.
 	const grantStarts = await page.evaluate((url) =>

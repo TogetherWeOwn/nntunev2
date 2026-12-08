@@ -128,7 +128,7 @@ test('invited playback advances once after an absolute seek near the end', async
 	await expect.poll(queueIds).toEqual([first.id, second.id]);
 
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
-		{ track_id: first.id, session_id: tab }, { track_id: second.id, session_id: tab }
+		{ track_id: first.id, session_id: tab }, { track_id: second.id, session_id: tab, auto_advance: true }
 	]);
 	expect(await playCalls.jsonValue()).toEqual([firstPath, secondPath]);
 	// Resource timing and the native event use the same browser clock.

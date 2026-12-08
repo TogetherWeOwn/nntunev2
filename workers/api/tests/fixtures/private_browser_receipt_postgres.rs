@@ -54,6 +54,7 @@ pub(super) async fn receipt_retries(
         session_id: incumbent.session_id.clone(),
         play_id: None,
         request_id: Some("09845e3c-8711-4d64-9c63-997b43d09a6b".into()),
+        auto_advance: false,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -222,8 +223,10 @@ pub(super) async fn receipt_retries(
     input.session_id = "different-tab".into();
     assert!(open(reader, claims, &input, scope).await.is_none());
     input.play_id = None;
+    input.auto_advance = true;
     set_private(&input.session_id).await;
     assert!(open(reader, claims, &input, scope).await.is_none());
+    input.auto_advance = false;
     input.session_id = original.lease.session_id.clone();
     set_private(&input.session_id).await;
     input.play_id = Some(format!(
@@ -385,6 +388,7 @@ async fn newest_play_wins(
         session_id: "reloaded-tab".into(),
         play_id: None,
         request_id: None,
+        auto_advance: false,
     };
     // Takeover never skips the access checks.
     set_state("invite").await;
@@ -407,14 +411,17 @@ async fn newest_play_wins(
             .unwrap()
             .is_none()
     );
-    // The displaced tab cannot renew its way back.
-    let again = BrowserStart {
-        track_id: old.lease.track_id.clone(),
-        session_id: old.lease.session_id.clone(),
-        play_id: Some(old.lease.play_id.clone()),
-        request_id: None,
-    };
-    assert!(open(reader, &again).await.is_none());
+    // The displaced tab cannot renew or auto-advance its way back.
+    for (play_id, auto_advance) in [(Some(old.lease.play_id.clone()), false), (None, true)] {
+        let again = BrowserStart {
+            track_id: old.lease.track_id.clone(),
+            session_id: old.lease.session_id.clone(),
+            play_id,
+            request_id: None,
+            auto_advance,
+        };
+        assert!(open(reader, &again).await.is_none());
+    }
     assert_eq!(
         query_playback_lease_row(writer, MEMBER).await.unwrap(),
         Some(taken.relay().lease.clone())

@@ -390,7 +390,7 @@ test('invited playback grants the next track on natural end and stops at the que
 	await expect(audio).toHaveJSProperty('paused', true);
 	expect(grants.map((request) => request.postDataJSON())).toEqual([
 		{ track_id: first.id, session_id: tab },
-		{ track_id: last.id, session_id: tab }
+		{ track_id: last.id, session_id: tab, auto_advance: true }
 	]);
 	// Compare fetch starts and the native ended event on the same browser clock.
 	const grantStarts = await page.evaluate((url) =>

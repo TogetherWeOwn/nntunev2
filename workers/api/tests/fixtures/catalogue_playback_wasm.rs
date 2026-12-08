@@ -96,6 +96,7 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
         session_id: "catalogue-tab".into(),
         play_id: None,
         request_id: None,
+        auto_advance: false,
     };
     let service = PrivatePlayback {
         policy: Some(&policy),
