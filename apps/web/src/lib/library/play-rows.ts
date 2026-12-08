@@ -4,11 +4,11 @@ import { buildShareQuery } from '../player/shareTimestamp.js';
 import { addTrack, type Track } from '../player/queue.js';
 import { pushToast } from '../shell/toasts.js';
 import { artAt } from './art.js';
-import type { TrackRow } from './track-rows.js';
+import type { TrackRow } from '../ui/track-table.js';
 
 type Player = ReturnType<typeof getAppPlayer>;
 
-function queuedRow(row: TrackRow): Track {
+export function queuedRow(row: TrackRow): Track {
 	const art = artAt(row.artUrl, 500);
 	return {
 		id: row.id, title: row.title, artist: row.artist ?? '', streamUrl: '',
