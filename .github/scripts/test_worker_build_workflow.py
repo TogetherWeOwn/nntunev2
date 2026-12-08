@@ -212,7 +212,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             "Verify production serves this commit",
         )}
         self.assertEqual(sorted(at.values()), list(at.values()))
-        grants = steps[at["Apply pending app migrations"] + 1]
+        grants = steps[-1]
         self.assertEqual(grants["name"], "Apply request-fulfilment database grants")
         self.assertEqual(grants["if"], "env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'")
         self.assertIn("request_fulfilment_database.py production", grants["run"])

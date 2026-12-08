@@ -153,16 +153,6 @@ jobs:
           python3 -EsB .github/scripts/production_migrate.py verify-runtime
           python3 -EsB .github/scripts/production_migrate.py apply
 
-      # Idempotent. The fulfilment writer's column grants live in a script, not a migration.
-      - name: Apply request-fulfilment database grants
-        if: env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'
-        env:
-          REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
-          REQUEST_FULFILMENT_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
-          REQUEST_FULFILMENT_DB_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
-          REQUEST_FULFILMENT_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
-        run: python3 -EsB .github/scripts/request_fulfilment_database.py production
-
       - name: Record what the live Workers hold
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
@@ -329,6 +319,17 @@ jobs:
           done
           echo '::error::https://stream.nntune.com/v1/art/placeholder is not an image'
           exit 1
+
+      # Idempotent and last, so an ownership refusal never holds back the Workers. The fulfilment
+      # writer's column grants live in a script, not a migration.
+      - name: Apply request-fulfilment database grants
+        if: env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true'
+        env:
+          REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          REQUEST_FULFILMENT_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          REQUEST_FULFILMENT_DB_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
+          REQUEST_FULFILMENT_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
+        run: python3 -EsB .github/scripts/request_fulfilment_database.py production
 
   status:
     name: Publish the deploy / production status
