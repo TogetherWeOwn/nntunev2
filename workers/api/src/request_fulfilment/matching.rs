@@ -56,7 +56,8 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             .take(MAX_REVIEW_CANDIDATES - candidates.len())
             .collect();
         // Verdicts stand alone, so a few are asked ahead; the walk still decides in search
-        // order, and a confirmed hit stops further asks.
+        // order, and a confirmed hit stops further asks. Every mirror query runs inside
+        // these asks: the connection stops reading while an unpolled ask's rows wait.
         let target = job.target.clone();
         let target = &target;
         let mut outcomes = stream::iter(&reachable)
@@ -66,23 +67,24 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
                 } else {
                     None
                 };
-                match album {
-                    Some(outcome) => Ok(outcome),
-                    None => d.mirror().match_track(track).await,
-                }
+                let outcome = match album {
+                    Some(outcome) => outcome,
+                    None => d.mirror().match_track(track).await?,
+                };
+                let carries = confirmed(target, &Candidate::from(track), &outcome).is_none()
+                    && shared_isrc(&outcome)
+                    && d.mirror().target_carries(target, track).await?;
+                Ok::<_, StoreError>((outcome, carries))
             })
             .buffered(MIRROR_AHEAD);
         for track in &reachable {
-            let Some(outcome) = outcomes.next().await else {
+            let Some(verdict) = outcomes.next().await else {
                 break;
             };
-            let outcome = outcome?;
+            let (outcome, carries) = verdict?;
             let candidate = Candidate::from(track);
             let mut chosen = confirmed(&job.target, &candidate, &outcome);
-            if chosen.is_none()
-                && shared_isrc(&outcome)
-                && d.mirror().target_carries(&job.target, track).await?
-            {
+            if carries {
                 chosen = Some(Chosen {
                     candidate: candidate.clone(),
                     release_mbid: None,

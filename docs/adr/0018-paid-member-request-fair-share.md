@@ -67,7 +67,8 @@ vars, not code:
   bounded by its attempt limit, not by this cap.
 
 Staging sets both through repository variables of the same names; the
-deploy refuses values outside those ranges. Raising
+deploy refuses values outside those ranges. Production runs four
+concurrent jobs, set in `ci/production-launch-config.py`. Raising
 the cap at the source is then a variable change and a redeploy.
 
 ## Consequences
