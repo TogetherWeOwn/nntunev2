@@ -907,6 +907,17 @@ pub trait Store {
         async { None }
     }
 
+    /// Recording MBID to the published track id this caller's browser play
+    /// opens, for each of `recordings` it can play.
+    fn browser_playable_tracks(
+        &self,
+        _user_id: &str,
+        _policy: &crate::private_listening::PrivateListening,
+        _recordings: &[&str],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+
     fn open_browser_playback(
         &self,
         _claims: &SessionClaims,
@@ -5939,7 +5950,7 @@ where
         Ok(available) => found
             .tracks
             .iter_mut()
-            .for_each(|t| t.available = available.contains(&t.mbid)),
+            .for_each(|t| t.set_playable(&available)),
         Err(_) => return unavailable(),
     }
     catalogue_response(&serde_json::json!({
@@ -5990,15 +6001,17 @@ where
     }
 }
 
-/// Which recordings the caller can play: a service key reads the private
-/// publication `/v1/tracks` serves, anyone else the library ledger (own or shared).
+/// Which recordings the caller can play, each with the track id that play
+/// opens. A service key reads the private publication `/v1/tracks` serves.
+/// With browser playback on, anyone else gets exactly what browser play would
+/// open; with it off, the library ledger (own or shared), which has no ids.
 pub(crate) async fn available_recordings(
     store: &impl Store,
     cfg: &Config,
     user_id: &str,
     bearer: Option<(&str, &str)>,
     mbids: &[&str],
-) -> Result<std::collections::HashSet<String>, StoreError> {
+) -> Result<crate::catalogue::Playable, StoreError> {
     if mbids.is_empty() {
         return Ok(Default::default());
     }
@@ -6011,7 +6024,24 @@ pub(crate) async fn available_recordings(
         return Ok(page
             .rows
             .into_iter()
-            .map(|row| row.recording_mbid)
+            .map(|row| (row.recording_mbid, None))
+            .collect());
+    }
+    if let Some(policy) = cfg
+        .private_listening
+        .as_ref()
+        .filter(|_| store.browser_playback_enabled())
+    {
+        let valid: Vec<&str> = mbids
+            .iter()
+            .copied()
+            .filter(|mbid| crate::catalogue::is_catalogue_mbid(mbid))
+            .collect();
+        return Ok(store
+            .browser_playable_tracks(user_id, policy, &valid)
+            .await?
+            .into_iter()
+            .map(|(mbid, track)| (mbid, Some(track)))
             .collect());
     }
     use crate::track_requests::TargetKind::Recording;
@@ -6023,7 +6053,7 @@ pub(crate) async fn available_recordings(
     Ok(states
         .into_iter()
         .filter(|state| state.available)
-        .map(|state| state.mbid)
+        .map(|state| (state.mbid, None))
         .collect())
 }
 
@@ -11324,6 +11354,7 @@ pub(crate) mod tests {
         meter_meta: RefCell<HashMap<(String, String), crate::meter_sink::TrackMeterMeta>>,
         browser_receipt: RefCell<Option<browser_playback_relay::BrowserReceipt>>,
         browser_playback_armed: std::cell::Cell<bool>,
+        browser_playable: RefCell<HashMap<String, String>>,
         browser_playback_opens: std::cell::Cell<usize>,
         /// Queued service-key outcomes (front first) and the calls taking them.
         service_opens: RefCell<
@@ -11694,6 +11725,19 @@ pub(crate) mod tests {
     impl Store for FakeStore {
         fn browser_playback_enabled(&self) -> bool {
             self.browser_playback_armed.get()
+        }
+
+        async fn browser_playable_tracks(
+            &self,
+            _: &str,
+            _: &crate::private_listening::PrivateListening,
+            recordings: &[&str],
+        ) -> Result<HashMap<String, String>, StoreError> {
+            let playable = self.browser_playable.borrow();
+            Ok(recordings
+                .iter()
+                .filter_map(|mbid| Some((mbid.to_string(), playable.get(*mbid)?.clone())))
+                .collect())
         }
 
         async fn open_browser_playback(

@@ -314,6 +314,9 @@ pub struct TrackResponse {
     pub cover_dominant_color: Option<String>,
     /// Whether the caller can play this recording.
     pub available: bool,
+    /// The track id playback opens, when the caller plays by track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<String>,
 }
 
 /// Caller-visible library entry: the M1 row (`id`, `recording_mbids`,
@@ -391,6 +394,7 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
         art_url: release_art_path(&row.release_mbid),
         cover_dominant_color: None,
         available,
+        track_id: None,
     }
 }
 
@@ -422,6 +426,10 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
     }
 }
 
+/// Recordings a caller can play, each with the track id play opens (`None`
+/// where the surface plays by recording).
+pub type Playable = std::collections::HashMap<String, Option<String>>;
+
 /// Assemble one release detail from its release row plus its track rows
 /// (already in album order from [`release_tracks_statement`]). The release
 /// context (titles, artist, art path) fills every track: the tracks
@@ -430,7 +438,7 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
 pub fn assemble_release_detail(
     release: &ReleaseWithGroup,
     tracks: &[ReleaseTrackDbRow],
-    available: &std::collections::HashSet<String>,
+    available: &Playable,
 ) -> ReleaseDetail {
     let detail = release_response(release);
     let release = &release.row;
@@ -449,7 +457,8 @@ pub fn assemble_release_detail(
                 medium_no: track.medium_no,
                 art_url: detail.art_url.clone(),
                 cover_dominant_color: detail.cover_dominant_color.clone(),
-                available: available.contains(&track.recording_mbid),
+                available: available.contains_key(&track.recording_mbid),
+                track_id: available.get(&track.recording_mbid).cloned().flatten(),
             })
             .collect(),
         release: detail,
@@ -1259,7 +1268,7 @@ mod tests {
             medium_no: Some(1),
             track_no: Some(3),
         }];
-        let available = std::collections::HashSet::from([GOOD_MBID.to_string()]);
+        let available = Playable::from([(GOOD_MBID.to_string(), Some("track-1".to_string()))]);
         let detail = assemble_release_detail(&release, &tracks, &available);
         assert_eq!(detail.release.mbid, GOOD_RELEASE);
         assert_eq!(
@@ -1278,6 +1287,7 @@ mod tests {
         assert_eq!(track.artist.as_deref(), Some("New Order"));
         assert_eq!(track.art_url, detail.release.art_url);
         assert!(track.available);
+        assert_eq!(track.track_id.as_deref(), Some("track-1"));
         // Empty track lists are a 200 with no tracks, never a 404.
         assert!(assemble_release_detail(&release, &[], &available)
             .tracks

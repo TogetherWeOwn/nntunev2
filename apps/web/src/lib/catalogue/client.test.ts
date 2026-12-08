@@ -13,13 +13,14 @@ describe('catalogue parsing', () => {
 			artists: [{ mbid: A.toUpperCase(), name: 'Aurora', type: 'Group', country: 'NO' }, { mbid: 'nope', name: 'Bad' }, null, { mbid: B, name: ' ' }],
 			albums: [{ mbid: B, title: 'Glass', year: 2025, art_url: `/v1/release-groups/${B}/art` }, { mbid: C, title: 'Hostile', art_url: 'https://evil.example/x.jpg' }],
 			tracks: [
-				{ mbid: C, title: 'Drift', release_mbid: A, duration_ms: 1000, available: true, art_url: `/v1/releases/${A}/art` },
+				{ mbid: C, title: 'Drift', release_mbid: A, duration_ms: 1000, available: true, track_id: B.toUpperCase(), art_url: `/v1/releases/${A}/art` },
 				{ mbid: B, title: 'No flag' },
 				{ mbid: A, title: 'Gone', duration_ms: -5, available: false }
 			]
 		});
 		expect(results.artists).toEqual([{ mbid: A, name: 'Aurora', type: 'Group', country: 'NO' }]);
 		expect(results.albums.map((row) => [row.mbid, row.art_url])).toEqual([[B, `/v1/art/release-group/${B}/500`], [C, null]]);
+		expect(results.tracks.map((row) => row.track_id)).toEqual([B, undefined]);
 		expect(results.tracks.map((row) => [row.mbid, row.available, row.art_url, row.duration_ms])).toEqual([
 			[C, true, `/v1/art/release/${A}/500`, 1000], [A, false, null, null]
 		]);

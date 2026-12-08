@@ -340,6 +340,39 @@ async fn resolves_only_the_committed_scoped_publication() {
     let issued = issue(&mut reader, configured, session, &original_pins)
         .await
         .unwrap();
+    // The id catalogue pages hand the browser is the one this play just opened.
+    let recording: String = writer
+        .query_one(
+            "UPDATE public.tracks SET mbid = COALESCE(mbid, gen_random_uuid()) \
+             WHERE id = $1::text::uuid RETURNING mbid::text",
+            &[&track],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let playable = async |user, policy: &PrivateListening| {
+        let scope = crate::private_playback::browser::BrowserScope {
+            publication: (&original_pins).into(),
+            root_version: root.version,
+        };
+        crate::private_catalogue_playable::playable_tracks(
+            &reader,
+            user,
+            policy,
+            scope,
+            &[recording.as_str()],
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        playable(MEMBER, &policy)
+            .await
+            .get(&recording)
+            .map(String::as_str),
+        Some(track)
+    );
+    assert!(playable("catalogue-stranger", &policy).await.is_empty());
     let token = &issued.relay().grant.token;
     let resolve = async |db: &mut Client, admission, token: &str, time| {
         service(admission)
