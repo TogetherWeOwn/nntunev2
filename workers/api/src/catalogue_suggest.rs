@@ -51,8 +51,10 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
             _ => return None,
         }
     }
+    let q = q.filter(|q| (2..=50).contains(&q.chars().count()) && !q.contains(char::is_control))?;
+    // Leading symbols match nothing, so they must not count toward the length gates.
     let q = q
-        .filter(|q| (2..=50).contains(&q.chars().count()) && !q.contains(char::is_control))?
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase();
     Some(SuggestQuery { q })
 }
@@ -140,8 +142,9 @@ pub(crate) async fn suggest_mirror(
     query: &SuggestQuery,
 ) -> Result<Vec<Suggestion>, StoreError> {
     let q = &query.q;
-    // With no letter or digit the pattern is a bare `%` and would read every row.
-    if !q.chars().any(char::is_alphanumeric) {
+    let length = q.chars().count();
+    // One character (or none, a bare `%`) would read most of every view.
+    if length < 2 {
         return Ok(Vec::new());
     }
     let pattern = query.like_pattern();
@@ -154,7 +157,10 @@ pub(crate) async fn suggest_mirror(
         .map(suggestion)
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
-    if q.contains(' ') && count(&found, Kind::Album) + count(&found, Kind::Track) == 0 {
+    if q.contains(' ')
+        && length >= 4
+        && count(&found, Kind::Album) + count(&found, Kind::Track) == 0
+    {
         let rows = db
             .query_typed(FILL_SQL, &[(q, Type::TEXT)])
             .await
@@ -203,6 +209,8 @@ mod tests {
         let pattern = |q: &str| parse_suggest_query(q).unwrap().like_pattern();
         assert_eq!(pattern("q=Anti-H"), "anti_h%");
         assert_eq!(pattern("q=short%20n%27%20sw"), "short n_ sw%");
+        assert_eq!(q("q=%27%27%27%27t"), Some("t".into()));
+        assert_eq!(q("q=....The"), Some("the".into()));
         assert_eq!(pattern("q=%27til"), "til%");
         for bad in ["q=ab&limit=3", "q=ab&q=cd", "q=a%00b", ""] {
             assert_eq!(q(bad), None, "{bad}");

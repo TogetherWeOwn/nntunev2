@@ -61,6 +61,10 @@ const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 /// split the app-side page (above) from mirror enrichment (this binding).
 /// Must match `wrangler.toml.example`; the shared `nntunev2-mb` config id
 /// is inventoried in docs/ops.md like the mb worker's `MB_DB_BINDING`.
+const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
+/// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
+const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
+
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
 mod suggest_cache {
@@ -93,10 +97,6 @@ mod suggest_cache {
         }
     }
 }
-
-const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
-/// Fixed public DNS-over-HTTPS endpoint (never user-controlled).
-const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 
 // --- Config ---------------------------------------------------------------------------
 
@@ -7507,25 +7507,29 @@ impl Store for PgStore {
         &self,
         query: &crate::catalogue_suggest::SuggestQuery,
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
-        let key = suggest_cache::key(&query.q);
-        if let Some(hit) = suggest_cache::get(&key).await {
-            return Ok(hit);
-        }
-        let found = Self::bounded(
+        Self::bounded(
             async {
+                let key = suggest_cache::key(&query.q);
+                if let Some(hit) = suggest_cache::get(&key).await {
+                    return Ok(hit);
+                }
                 self.require_mirror()?;
-                let mirror = self.connect_mirror().await?;
-                crate::catalogue_suggest::suggest_mirror(&mirror, query)
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let found = crate::catalogue_suggest::suggest_mirror(&tx, query)
                     .await
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_suggest");
-                    })
+                    })?;
+                suggest_cache::put(&key, &found).await;
+                Ok(found)
             },
             suggest_cache::BUDGET_MS,
         )
-        .await?;
-        suggest_cache::put(&key, &found).await;
-        Ok(found)
+        .await
     }
 
     async fn catalogue_page(
@@ -10795,7 +10799,7 @@ pub(crate) fn route_path(
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
         (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
-        (Method::Get, "/v1/search") => (),
+        (Method::Get, "/v1/search" | "/v1/search/suggest") => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }

@@ -107,7 +107,12 @@ fn suggest_lists_artists_then_albums_then_playable_tracks() {
             .unwrap(),
     );
     h.store.track_shared_audio.borrow_mut().insert(OWNED.into());
-    let get = |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, Some(ORIGIN));
+    // Through `route_path`, as the Worker sees it: the runtime path arrives without its query.
+    let get = |path: &str, cookie: Option<String>| {
+        let url = || url::Url::parse(&format!("https://example.test{path}")).ok();
+        let path = crate::worker_entry::route_path(worker::Method::Get, path.split('?').next().unwrap().into(), url);
+        h.call_full("GET", &path, None, cookie, Some(ORIGIN))
+    };
     assert_eq!(get("/v1/search/suggest?q=ti", None).status, 401);
     assert_eq!(get("/v1/search/suggest?q=t", Some(cookie.clone())).status, 422);
     let response = get("/v1/search/suggest?q=%20TI", Some(cookie));
