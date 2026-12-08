@@ -113,6 +113,14 @@ impl TrackHit {
     }
 }
 
+/// Playable tracks first, each group kept in order. A stable sort on the flag
+/// would add a whole sort instantiation to the browser playback Wasm.
+pub(crate) fn playable_first(tracks: Vec<TrackHit>) -> Vec<TrackHit> {
+    let (mut playable, rest): (Vec<_>, Vec<_>) = tracks.into_iter().partition(|t| t.available);
+    playable.extend(rest);
+    playable
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchResults {
     pub artists: Vec<ArtistHit>,

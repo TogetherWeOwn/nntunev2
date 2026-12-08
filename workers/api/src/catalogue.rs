@@ -76,6 +76,7 @@
 //!   are indistinguishable (no oracle).
 
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 /// Maximum rows one catalogue collection page returns. The Worker MUST bind
 /// this as the list `LIMIT` (`$1`/`$2`); a single response can never grow
@@ -195,6 +196,9 @@ pub struct ReleaseTrackDbRow {
     pub duration_ms: Option<i32>,
     pub medium_no: Option<i16>,
     pub track_no: Option<i16>,
+    /// The track's own artist; `None` takes the release's.
+    pub artist_mbid: Option<String>,
+    pub artist_name: Option<String>,
 }
 
 /// One app-side library page row (see [`library_page_statement`]): the
@@ -232,6 +236,8 @@ pub struct LibraryTrackHit {
     pub recording_mbid: String,
     pub medium_no: Option<i16>,
     pub track_no: Option<i16>,
+    pub artist_mbid: Option<String>,
+    pub artist_name: Option<String>,
 }
 
 /// One mirror release hit for library assembly: the release title with its
@@ -243,6 +249,10 @@ pub struct LibraryReleaseHit {
     pub title: Option<String>,
     pub artist_mbid: Option<String>,
     pub artist_name: Option<String>,
+    /// A compilation's performers as a JSON array of `[recording, artist MBID, name]`, one for
+    /// each track whose artist differs from the release's. `None` for other releases.
+    #[serde(default)]
+    pub performers: Option<String>,
 }
 
 /// One assembled library row as the store returns it: one [`LibraryPageRow`]
@@ -265,6 +275,9 @@ pub struct LibraryDbRow {
     pub release_title: Option<String>,
     pub artist_mbid: Option<String>,
     pub artist_name: Option<String>,
+    /// The release's artist when the track names another, as on a compilation.
+    pub album_artist_mbid: Option<String>,
+    pub album_artist_name: Option<String>,
 }
 
 /// Caller-visible artist. Mirrors the mirror worker's `Artist` shape
@@ -341,6 +354,11 @@ pub struct LibraryEntry {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub artist_mbid: Option<String>,
+    /// The release's artist when `artist` names the track's own, as on a compilation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_artist_mbid: Option<String>,
     pub release: Option<String>,
     pub duration_ms: Option<i32>,
     pub track_no: Option<i16>,
@@ -422,6 +440,8 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
         title: row.recording_title.clone(),
         artist: row.artist_name.clone(),
         artist_mbid: row.artist_mbid.clone(),
+        album_artist: row.album_artist_name.clone(),
+        album_artist_mbid: row.album_artist_mbid.clone(),
         release: row.release_title.clone(),
         duration_ms: row.duration_ms,
         track_no: row.track_no,
@@ -454,8 +474,15 @@ pub fn assemble_release_detail(
                 title: track.title.clone(),
                 release_mbid: release.mbid.clone(),
                 release: release.title.clone(),
-                artist_mbid: release.artist_mbid.clone(),
-                artist: release.artist_name.clone(),
+                artist_mbid: track
+                    .artist_mbid
+                    .clone()
+                    .or_else(|| release.artist_mbid.clone()),
+                artist: track
+                    .artist_mbid
+                    .as_ref()
+                    .map_or(&release.artist_name, |_| &track.artist_name)
+                    .clone(),
                 duration_ms: track.duration_ms,
                 track_no: track.track_no,
                 medium_no: track.medium_no,
@@ -557,6 +584,18 @@ pub fn assemble_library_rows(
                 (Some(release), Some(recording)) => take_track_hit(&row.job_id, release, recording),
                 _ => None,
             };
+            let release_artist = (
+                release_hit.and_then(|hit| hit.artist_mbid.clone()),
+                release_hit.and_then(|hit| hit.artist_name.clone()),
+            );
+            let ((artist_mbid, artist_name), (album_artist_mbid, album_artist_name)) =
+                match track_hit.filter(|hit| hit.artist_mbid.is_some()) {
+                    Some(hit) if hit.artist_mbid != release_artist.0 => (
+                        (hit.artist_mbid.clone(), hit.artist_name.clone()),
+                        release_artist,
+                    ),
+                    _ => (release_artist, (None, None)),
+                };
             LibraryDbRow {
                 job_id: row.job_id.clone(),
                 release_mbid: row.release_mbid.clone(),
@@ -569,8 +608,10 @@ pub fn assemble_library_rows(
                 medium_no: track_hit.and_then(|hit| hit.medium_no),
                 track_no: track_hit.and_then(|hit| hit.track_no),
                 release_title: release_hit.and_then(|hit| hit.title.clone()),
-                artist_mbid: release_hit.and_then(|hit| hit.artist_mbid.clone()),
-                artist_name: release_hit.and_then(|hit| hit.artist_name.clone()),
+                artist_mbid,
+                artist_name,
+                album_artist_mbid,
+                album_artist_name,
             }
         })
         .collect()
@@ -607,28 +648,50 @@ pub fn library_page_statement() -> &'static str {
     include_str!("library_page.sql").trim_end()
 }
 
+/// The library page's occurrences: each `mb_track` row pairing a release in $1 with a recording
+/// in $2, with the track's own artist (a compilation's tracks name their performers).
+fn library_track_arm() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    with_artist_join(
+        &SQL,
+        "SELECT 'track' AS kind, t.recording_mbid::text AS recording_mbid, \
+         NULL::text AS recording_title, NULL::integer AS duration_ms, \
+         t.release_mbid::text AS release_mbid, t.medium_no, t.track_no, \
+         NULL::text AS release_title, ra.mbid::text AS artist_mbid, a.name AS artist_name \
+         FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+         JOIN mb_release r ON r.mbid = t.release_mbid",
+        "WHERE t.release_mbid = ANY($1::uuid[]) AND t.recording_mbid = ANY($2::uuid[])",
+    )
+}
+
 /// Batch the recording, occurrence and release probes in one mirror request.
 /// The caller binds validated release MBIDs ($1) and recording MBIDs ($2).
 /// Each arm returns independent hits so missing rows in one arm don't erase
 /// another arm's enrichment. Assembly still matches exact occurrence pairs.
 pub fn library_enrichment_statement() -> &'static str {
-    concat!(
-        "WITH releases AS (",
-        include_str!("library_release_enrichment.sql"),
-        ")\n",
-        "SELECT 'recording' AS kind, mbid::text AS recording_mbid,\n",
-        "       title AS recording_title, duration_ms, NULL::text AS release_mbid,\n",
-        "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
-        "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
-        "FROM mb_recording WHERE mbid = ANY($2::uuid[])\n",
-        "UNION ALL\n",
-        "SELECT 'track', recording_mbid::text, NULL, NULL, release_mbid::text,\n",
-        "       medium_no, track_no, NULL, NULL, NULL\n",
-        "FROM mb_track WHERE release_mbid = ANY($1::uuid[]) AND recording_mbid = ANY($2::uuid[])\n",
-        "UNION ALL\n",
-        "SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,\n",
-        "       release_title, artist_mbid, artist_name FROM releases",
-    )
+    static SQL: OnceLock<String> = OnceLock::new();
+    SQL.get_or_init(|| {
+        [
+            concat!(
+                "WITH releases AS (",
+                include_str!("library_release_enrichment.sql"),
+                ")\n",
+                "SELECT 'recording' AS kind, mbid::text AS recording_mbid,\n",
+                "       title AS recording_title, duration_ms, NULL::text AS release_mbid,\n",
+                "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
+                "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
+                "FROM mb_recording WHERE mbid = ANY($2::uuid[])\n",
+                "UNION ALL\n",
+            ),
+            library_track_arm(),
+            concat!(
+                "\nUNION ALL\n",
+                "SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,\n",
+                "       release_title, artist_mbid, artist_name FROM releases",
+            ),
+        ]
+        .concat()
+    })
 }
 
 /// Mirror release enrichment for one library page: titles with artists for
@@ -638,7 +701,19 @@ pub fn library_enrichment_statement() -> &'static str {
 /// above). Both page branches carry release MBIDs, so an unmatched upload
 /// that names a release still enriches here.
 pub fn library_releases_statement() -> &'static str {
-    include_str!("library_release_enrichment.sql")
+    static SQL: OnceLock<String> = OnceLock::new();
+    with_artist_join(
+        &SQL,
+        "SELECT r.mbid::text AS release_mbid, r.title AS release_title, \
+         r.artist_mbid::text AS artist_mbid, a.name AS artist_name, \
+         CASE WHEN r.artist_mbid = '89ad4ac3-39f7-470e-963a-56509c546377' THEN \
+         (SELECT json_agg(json_build_array(t.recording_mbid, ra.mbid, a.name))::text \
+         FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
+        "WHERE t.release_mbid = r.mbid AND ra.mbid <> r.artist_mbid AND a.name IS NOT NULL) \
+         END AS performers \
+         FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+         WHERE r.mbid = ANY($1::uuid[])",
+    )
 }
 
 /// One app-side ledger row's release for the membership gate: the distinct
@@ -829,6 +904,54 @@ pub fn releases_list_with_group_statement() -> &'static str {
      WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
 }
 
+/// Joins `ra.mbid` and `a` (`mb_artist`) for the recording `rec` on release `r`: the release
+/// artist, unless that is Various Artists. Then the artist on most release groups (two or more)
+/// among a bounded sample of the recording's other releases, else the release artist.
+const RECORDING_ARTIST_JOIN: &str = " LEFT JOIN LATERAL (SELECT CASE \
+     WHEN r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' THEN r.artist_mbid \
+     ELSE coalesce((SELECT s.artist_mbid FROM (SELECT tr.artist_mbid, tr.year, \
+     coalesce(tr.release_group_mbid, tr.mbid) AS grp FROM mb_track ot \
+     JOIN mb_release tr ON tr.mbid = ot.release_mbid WHERE ot.recording_mbid = rec.mbid \
+     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' LIMIT 200) s \
+     JOIN mb_artist ta ON ta.mbid = s.artist_mbid \
+     GROUP BY s.artist_mbid HAVING count(DISTINCT s.grp) > 1 \
+     ORDER BY count(DISTINCT s.grp) DESC, min(s.year) NULLS LAST, s.artist_mbid LIMIT 1), \
+     r.artist_mbid) END AS mbid) ra ON true \
+     LEFT JOIN mb_artist a ON a.mbid = ra.mbid ";
+
+/// `head`, [`RECORDING_ARTIST_JOIN`] and `tail` as one statement, built once into `cell`. Built at
+/// runtime so the join's text ships once, not once per statement.
+pub(crate) fn with_artist_join(
+    cell: &'static OnceLock<String>,
+    head: &str,
+    tail: &str,
+) -> &'static str {
+    cell.get_or_init(|| [head, RECORDING_ARTIST_JOIN, tail].concat())
+}
+
+/// [`tracks_list_statement`]'s columns for the `mb_track` rows `t` that `inner` picks, in list
+/// order. `inner` applies the row bound itself so artists resolve only for the rows returned.
+fn track_occurrences(cell: &'static OnceLock<String>, inner: &str) -> &'static str {
+    cell.get_or_init(|| {
+        let head = [
+            "SELECT t.release_mbid::text AS release_mbid, \
+             t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, t.medium_no, \
+             t.track_no, r.title AS release_title, ra.mbid::text AS artist_mbid, \
+             a.name AS artist_name FROM (",
+            inner,
+            ") t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+             JOIN mb_release r ON r.mbid = t.release_mbid",
+        ]
+        .concat();
+        [
+            head.as_str(),
+            RECORDING_ARTIST_JOIN,
+            "ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC",
+        ]
+        .concat()
+    })
+}
+
 /// Track-occurrence collection page, member-scoped: every member `mb_track`
 /// appearance with its recording, release, and artist (inner joins —
 /// `mb_track` foreign keys guarantee the parents). Ordered by release, then
@@ -844,15 +967,13 @@ pub fn releases_list_with_group_statement() -> &'static str {
 /// slots. [`retain_member_track_occurrences`] stays as the post-filter
 /// safety net.
 pub fn tracks_list_statement() -> &'static str {
-    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
-     rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
-     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     JOIN mb_release r ON r.mbid = t.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
+    static SQL: OnceLock<String> = OnceLock::new();
+    track_occurrences(
+        &SQL,
+        "SELECT t.* FROM mb_track t JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
-     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3"
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3",
+    )
 }
 
 /// One release with its artist by MBID. Parameters: release MBID ($1, text
@@ -876,25 +997,28 @@ pub fn release_read_statement() -> &'static str {
 /// `RELEASE_RECORDINGS_SQL` idiom. Parameters: release MBID ($1), row
 /// bound ($2, [`CATALOGUE_RELEASE_TRACKS_MAX`]).
 pub fn release_tracks_statement() -> &'static str {
-    "SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, \
-     t.medium_no, t.track_no \
+    static SQL: OnceLock<String> = OnceLock::new();
+    with_artist_join(
+        &SQL,
+        "SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, \
+     t.medium_no, t.track_no, ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     WHERE t.release_mbid = $1::text::uuid \
-     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2"
+     JOIN mb_release r ON r.mbid = t.release_mbid",
+        "WHERE t.release_mbid = $1::text::uuid \
+     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2",
+    )
 }
 
 /// The first mirror occurrence of one recording, in [`tracks_list_statement`]'s
 /// columns, for a recording outside the caller's library. Parameters:
 /// recording MBID ($1, shape-checked by the handler).
 pub fn recording_occurrence_statement() -> &'static str {
-    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
-     rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
-     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     JOIN mb_release r ON r.mbid = t.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     WHERE t.recording_mbid = $1::text::uuid \
-     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1"
+    static SQL: OnceLock<String> = OnceLock::new();
+    track_occurrences(
+        &SQL,
+        "SELECT t.* FROM mb_track t WHERE t.recording_mbid = $1::text::uuid \
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1",
+    )
 }
 
 /// Largest `limit` a paged `GET /v1/tracks` request may ask for.
@@ -1061,17 +1185,15 @@ pub fn first_member_occurrence(rows: Vec<TrackDbRow>, recording_mbid: &str) -> O
 /// canonical, so the cast cannot fail), medium ($4) and track ($5); the
 /// row bound ($6, page `limit + 1`).
 pub fn tracks_page_statement() -> &'static str {
-    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
-     rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
-     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     JOIN mb_release r ON r.mbid = t.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
+    static SQL: OnceLock<String> = OnceLock::new();
+    track_occurrences(
+        &SQL,
+        "SELECT t.* FROM mb_track t JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
      WHERE $3::text IS NULL \
      OR (t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2) \
-     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6"
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6",
+    )
 }
 
 /// One page's bounded member batch: picks the first `$3` well-formed
@@ -1135,6 +1257,8 @@ mod tests {
             release_title: Some("Power, Corruption & Lies".to_string()),
             artist_mbid: Some("artist-artist-artist-artist-artist00".to_string()),
             artist_name: Some("New Order".to_string()),
+            album_artist_mbid: None,
+            album_artist_name: None,
         }
     }
 
@@ -1228,6 +1352,8 @@ mod tests {
             release_title: None,
             artist_mbid: None,
             artist_name: None,
+            album_artist_mbid: None,
+            album_artist_name: None,
         };
         let entry = library_entry(&row);
         // Non-empty id keeps the M1 item filter; the empty array is the
@@ -1271,6 +1397,8 @@ mod tests {
             duration_ms: Some(420_000),
             medium_no: Some(1),
             track_no: Some(3),
+            artist_mbid: None,
+            artist_name: None,
         }];
         let available = Playable::from([(GOOD_MBID.to_string(), Some("track-1".to_string()))]);
         let detail = assemble_release_detail(&release, &tracks, &available);
@@ -1422,7 +1550,7 @@ mod tests {
             "track list must cast exactly its member pair columns"
         );
         assert_eq!(
-            release_tracks_statement().matches("::uuid").count(),
+            release_tracks_statement().matches("::text::uuid").count(),
             1,
             "release tracks must cast exactly its release input"
         );
@@ -1598,6 +1726,8 @@ mod tests {
                 recording_mbid: GOOD_MBID.to_string(),
                 medium_no: Some(1),
                 track_no: Some(3),
+                artist_mbid: None,
+                artist_name: None,
             },
             // Same recording on another release: the probe returns it
             // (superset), but it must never enrich a row of GOOD_RELEASE.
@@ -1606,9 +1736,12 @@ mod tests {
                 recording_mbid: GOOD_MBID.to_string(),
                 medium_no: Some(2),
                 track_no: Some(7),
+                artist_mbid: None,
+                artist_name: None,
             },
         ];
         let releases = vec![LibraryReleaseHit {
+            performers: None,
             release_mbid: GOOD_RELEASE.to_string(),
             title: Some("Power, Corruption & Lies".to_string()),
             artist_mbid: Some("artist-artist-artist-artist-artist00".to_string()),
@@ -1693,12 +1826,16 @@ mod tests {
                 recording_mbid: GOOD_MBID.to_string(),
                 medium_no: Some(1),
                 track_no: Some(10),
+                artist_mbid: None,
+                artist_name: None,
             },
             LibraryTrackHit {
                 release_mbid: GOOD_RELEASE.to_string(),
                 recording_mbid: GOOD_MBID.to_string(),
                 medium_no: Some(1),
                 track_no: Some(1),
+                artist_mbid: None,
+                artist_name: None,
             },
         ];
         let rows = assemble_library_rows(&page, &[], &tracks, &[]);
@@ -1729,12 +1866,16 @@ mod tests {
                 recording_mbid: GOOD_MBID.to_string(),
                 medium_no: Some(1),
                 track_no: Some(10),
+                artist_mbid: None,
+                artist_name: None,
             },
             LibraryTrackHit {
                 release_mbid: GOOD_RELEASE.to_string(),
                 recording_mbid: GOOD_MBID.to_string(),
                 medium_no: Some(1),
                 track_no: Some(1),
+                artist_mbid: None,
+                artist_name: None,
             },
         ];
         let rows = assemble_library_rows(&page, &[], &tracks, &[]);
@@ -1763,6 +1904,8 @@ mod tests {
             recording_mbid: GOOD_MBID.to_string(),
             medium_no: Some(1),
             track_no: Some(3),
+            artist_mbid: None,
+            artist_name: None,
         }];
         let rows = assemble_library_rows(&page, &recordings, &tracks, &[]);
         assert_eq!(rows.len(), 1);
@@ -1939,9 +2082,9 @@ mod tests {
         assert!(page.contains(
             "(t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2)"
         ));
-        assert!(
-            page.ends_with("ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6")
-        );
+        assert!(page
+            .contains("ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6) t"));
+        assert!(page.ends_with("ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC"));
         assert!(!page.contains("user_id") && !page.contains("caa_url"));
         let batch = catalogue_member_pair_batch_statement();
         assert!(batch.contains("(l.user_id = $1 OR l.user_id IS NULL)"));

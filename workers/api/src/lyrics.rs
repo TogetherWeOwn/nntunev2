@@ -176,11 +176,12 @@ mod provider {
             }
         }
 
+        // The album only steers LRCLIB's lookup: a copy on a compilation files under another
+        // album there, and title, artist and length already pin the recording.
         fn matches(&self, record: &Record) -> bool {
             let names = [
                 (self.title, &record.track_name),
                 (self.artist, &record.artist_name),
-                (self.album, &record.album_name),
             ];
             names
                 .into_iter()
@@ -224,7 +225,6 @@ mod provider {
         id: i64,
         track_name: String,
         artist_name: String,
-        album_name: String,
         duration: f64,
         instrumental: bool,
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -402,7 +402,7 @@ mod provider {
             spelled["trackName"] = serde_json::json!("A and B");
             assert!(search(vec![spelled.clone()]).is_none());
             spelled["trackName"] = serde_json::json!("A B");
-            spelled["albumName"] = serde_json::json!("Example Album?");
+            spelled["albumName"] = serde_json::json!("Greatest Hits");
             assert!(search(vec![spelled]).is_some());
             assert_eq!(TRACK.key().len(), 64);
         }

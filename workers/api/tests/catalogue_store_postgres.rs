@@ -1565,7 +1565,7 @@ async fn mirror_client() -> Client {
         .batch_execute(
             "SET search_path = pg_temp;
              CREATE TEMP TABLE mb_artist (mbid uuid PRIMARY KEY, name text, sort_name text, type text, country text);
-             CREATE TEMP TABLE mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid);
+             CREATE TEMP TABLE mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid, release_group_mbid uuid);
              CREATE TEMP TABLE mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
              CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no))",
         )
@@ -1615,8 +1615,7 @@ async fn album_page_opens_from_its_release_group_or_one_of_its_releases() {
         let mirror = mirror_client().await;
         mirror
             .batch_execute(&format!(
-                "ALTER TABLE mb_release ADD release_group_mbid uuid;
-                 CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+                "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
                  INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Album');
                  INSERT INTO mb_release (mbid, release_group_mbid) VALUES ('{RELEASE}', '{GROUP}');
                  INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234);
@@ -2028,7 +2027,7 @@ async fn create_shared_mirror(client: &Client, schema: &str) -> Result<(), tokio
     client.batch_execute(&format!(
         "CREATE SCHEMA {schema};
          CREATE TABLE {schema}.mb_artist (mbid uuid PRIMARY KEY, name text, sort_name text, type text, country text);
-         CREATE TABLE {schema}.mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid);
+         CREATE TABLE {schema}.mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid, release_group_mbid uuid);
          CREATE TABLE {schema}.mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
          CREATE TABLE {schema}.mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no))"
     )).await

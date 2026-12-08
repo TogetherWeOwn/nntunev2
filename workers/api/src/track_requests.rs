@@ -1392,19 +1392,15 @@ pub async fn release_on(
     Ok(Some((release_hit(&release)?, tracks)))
 }
 
-// A compilation home release yields to the artist credited on most of the recording's release
-// groups, at least two. Recording credits (0070) wait until the mirror read role is granted them.
-const RECORDING_TARGET_SQL: &str = "SELECT rec.title, CASE \
-     WHEN r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'::uuid AND a.name IS NOT NULL \
-     THEN a.name ELSE coalesce((SELECT ta.name FROM mb_track t \
-     JOIN mb_release tr ON tr.mbid = t.release_mbid JOIN mb_artist ta ON ta.mbid = tr.artist_mbid \
-     WHERE t.recording_mbid = rec.mbid \
-     AND tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'::uuid \
-     GROUP BY ta.mbid, ta.name HAVING count(DISTINCT coalesce(tr.release_group_mbid, tr.mbid)) > 1 \
-     ORDER BY count(DISTINCT coalesce(tr.release_group_mbid, tr.mbid)) DESC, min(tr.year) NULLS LAST, \
-     ta.mbid LIMIT 1), a.name) END AS artist_name \
-     FROM mb_recording rec LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
+fn recording_target_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    crate::catalogue::with_artist_join(
+        &SQL,
+        "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
+         LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
+        "WHERE rec.mbid = $1::text::uuid",
+    )
+}
 
 /// Resolve a target's display text from the mirror; `None` when unknown.
 pub async fn resolve_target_on(
@@ -1416,7 +1412,7 @@ pub async fn resolve_target_on(
         return Ok(None);
     }
     let sql = match kind {
-        TargetKind::Recording => RECORDING_TARGET_SQL,
+        TargetKind::Recording => recording_target_sql(),
         TargetKind::Release => RELEASE_SQL,
     };
     let Some(row) = mirror

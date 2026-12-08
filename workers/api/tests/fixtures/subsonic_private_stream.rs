@@ -82,6 +82,8 @@ fn private_catalogue_groups_admitted_occurrences_by_release() {
         artist_mbid: None,
         release: None,
         art_url: None,
+        album_artist: None,
+        album_artist_mbid: None,
     };
     let second = LibraryEntry {
         id: "second-local-track".into(),

@@ -15,7 +15,8 @@ export function memberAlbums(items: readonly LibraryItem[]): MemberAlbum[] {
 	for (const item of items) {
 		const title = typeof item.release === 'string' ? item.release.trim() : '';
 		if (!title) continue;
-		const artist = displayArtist(item);
+		// A compilation's tracks name their performers; its album keeps the release artist.
+		const artist = typeof item.album_artist === 'string' && item.album_artist.trim() ? item.album_artist : displayArtist(item);
 		const id = typeof item.release_mbid === 'string' && item.release_mbid.trim()
 			? item.release_mbid.toLowerCase()
 			: JSON.stringify([canonicalMetadata(title), canonicalMetadata(artist ?? '')]);

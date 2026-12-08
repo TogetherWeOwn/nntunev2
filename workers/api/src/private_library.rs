@@ -425,6 +425,8 @@ pub(crate) async fn page(
                 medium_no: position(6usize)?,
                 artist: None,
                 artist_mbid: None,
+                album_artist: None,
+                album_artist_mbid: None,
                 release: None,
                 art_url: None,
             })

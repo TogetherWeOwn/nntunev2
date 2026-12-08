@@ -32,7 +32,7 @@ async fn staging_mirror_counts_combined_text_and_keeps_exact_occurrences() {
     client.batch_execute(
         "SET search_path = pg_temp;
          CREATE TEMP TABLE mb_artist (mbid uuid, name text, sort_name text, type text, country text);
-         CREATE TEMP TABLE mb_release (mbid uuid, title text, release_type text, year smallint, artist_mbid uuid);
+         CREATE TEMP TABLE mb_release (mbid uuid, title text, release_type text, year smallint, artist_mbid uuid, release_group_mbid uuid);
          CREATE TEMP TABLE mb_recording (mbid uuid, title text, duration_ms integer);
          CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint);",
     ).await.unwrap();

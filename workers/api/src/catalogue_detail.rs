@@ -25,7 +25,7 @@ use tokio_postgres::{
 
 use crate::{
     catalogue::{release_art_path, Playable},
-    catalogue_search::{album, artist, AlbumHit, ArtistHit, TrackHit},
+    catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     postgres::PgQuery,
 };
 
@@ -96,7 +96,7 @@ impl ArtistPage {
     fn top_tracks(&self, available: &Playable) -> Vec<TrackHit> {
         let mut tracks = self.candidates.clone();
         tracks.iter_mut().for_each(|t| t.set_playable(available));
-        tracks.sort_by_key(|t| !t.available);
+        let mut tracks = playable_first(tracks);
         tracks.truncate(TOP_TRACKS);
         tracks
     }

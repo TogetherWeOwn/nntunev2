@@ -193,16 +193,16 @@ pub(crate) async fn suggest_mirror(
 /// (the caller's playable ones first), at most [`SUGGEST_LIMIT`].
 pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -> Vec<Suggestion> {
     let part = |kind| found.iter().filter(move |s| s.kind == kind).cloned();
-    let mut tracks: Vec<Suggestion> = part(Kind::Track)
+    let (playable, rest): (Vec<_>, Vec<_>) = part(Kind::Track)
         .map(|s| Suggestion {
             available: Some(available.contains_key(&s.mbid)),
             ..s
         })
-        .collect();
-    tracks.sort_by_key(|s| s.available != Some(true));
+        .partition(|s| s.available == Some(true));
     part(Kind::Artist)
         .chain(part(Kind::Album))
-        .chain(tracks)
+        .chain(playable)
+        .chain(rest)
         .take(SUGGEST_LIMIT)
         .collect()
 }
