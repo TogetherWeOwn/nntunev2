@@ -14,11 +14,12 @@
 	let { trackId, lyrics, positionMs, startOpen = false }: {
 		trackId: string; lyrics: TrackLyrics | null; positionMs: number; startOpen?: boolean;
 	} = $props();
+	const FOLLOW_PAUSE_MS = 5000;
 	let disclosure: HTMLDetailsElement | undefined = $state();
 	let open = $state(false);
 	let remote = $state.raw<Lyrics | null>(null);
 	let status = $state('');
-	let readAheadUntil = 0;
+	let followPausedUntil = 0;
 	let active: AbortController | undefined;
 	const local = $derived(lyrics?.trackId === trackId ? lyrics.result : null);
 	const lines = $derived(remote?.lines ?? local?.cues.map(({ atMs, text }) => ({ tMs: atMs, text })) ?? []);
@@ -32,21 +33,20 @@
 	});
 
 	$effect(() => () => session.dispose());
-	// A reader who scrolls ahead is not pulled back to the sung line for a few seconds.
 	$effect(() => {
 		const panel = disclosure;
 		if (!panel) return;
 		const stop = new AbortController();
-		const hold = () => { readAheadUntil = Date.now() + 5000; };
-		for (const type of ['wheel', 'pointerdown', 'keydown']) panel.addEventListener(type, hold, { passive: true, signal: stop.signal });
+		const pauseFollow = () => { followPausedUntil = Date.now() + FOLLOW_PAUSE_MS; };
+		for (const type of ['wheel', 'pointerdown', 'keydown']) panel.addEventListener(type, pauseFollow, { passive: true, signal: stop.signal });
 		return () => stop.abort();
 	});
-	// Keep the sung line centred inside the panel; scrollIntoView would also scroll the page.
+	// scrollIntoView would also scroll the page.
 	$effect(() => {
 		const panel = disclosure;
 		if (!open || !panel || lyricIndex < 0) return;
 		const line = panel.querySelector<HTMLElement>('li[aria-current]');
-		if (!line || Date.now() < readAheadUntil) return;
+		if (!line || Date.now() < followPausedUntil) return;
 		const top = line.offsetTop + line.offsetHeight / 2 - panel.clientHeight / 2;
 		const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 		panel.scrollTo({ top: Math.max(0, top), behavior });

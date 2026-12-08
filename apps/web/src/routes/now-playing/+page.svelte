@@ -288,7 +288,6 @@
 	.playback-settings > :global(div:has(> select)) { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .45rem; }
 	.playback-settings :global(select), .playback-settings :global(summary) { min-block-size: 1.9rem; }
 	.playback-settings :global(p) { grid-column: 1 / -1; margin: .3rem 0 0; }
-	/* Long lyrics take the room under the controls and scroll on their own, so the row never outgrows the screen; short ones leave the layout as it was. */
 	@media (width >= 44rem) {
 		.media-view:has(:global(details.lyrics[open])) { block-size: max(calc(100dvh - var(--nt-topbar-h)), 34rem); grid-template-rows: minmax(0, 1fr); }
 		.media-view:has(:global(details.lyrics[open])) .track-details { display: flex; flex-direction: column; align-self: safe center; max-block-size: 100%; }
