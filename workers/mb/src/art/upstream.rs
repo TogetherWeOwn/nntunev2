@@ -121,7 +121,7 @@ fn trusted_url(source: Source, url: &Url) -> bool {
         (Source::Cover, Some(host)) if host.ends_with(".archive.org") => path
             .split_once("/items/")
             .is_some_and(|(_, tail)| tail.starts_with("mbid-")),
-        (Source::Wikidata, Some("query.wikidata.org")) => path == "/sparql",
+        (Source::Wikidata, Some("www.wikidata.org")) => path == "/w/api.php",
         (Source::Commons, Some("commons.wikimedia.org")) => path == "/w/api.php",
         (Source::CommonsImage, Some("upload.wikimedia.org")) => {
             path.starts_with("/wikipedia/commons/")
@@ -245,21 +245,36 @@ async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Optio
         Some((Source::Wikidata, qid)) => qid,
         _ => return Ok(None),
     };
-    let query =
-        format!("SELECT ?image WHERE {{ wd:{qid} wdt:P18 ?image . }} ORDER BY ?image LIMIT 1");
-    let mut url = Url::parse("https://query.wikidata.org/sparql")?;
+    let mut url = Url::parse("https://www.wikidata.org/w/api.php")?;
     url.query_pairs_mut()
-        .append_pair("query", &query)
+        .append_pair("action", "wbgetclaims")
+        .append_pair("entity", &qid)
+        .append_pair("property", "P18")
         .append_pair("format", "json");
     throttle(bucket, "wikidata", WIKI_LANES).await?;
     let result = json(url, Source::Wikidata).await?;
-    let rows = result["results"]["bindings"]
-        .as_array()
-        .ok_or_else(unavailable)?;
-    Ok(rows
-        .first()
-        .and_then(|row| row["image"]["value"].as_str())
-        .and_then(commons_filename))
+    // MediaWiki reports errors as HTTP 200 without `claims`; that is not "no image".
+    if !result["claims"].is_object() {
+        return Err(unavailable());
+    }
+    Ok(image_claim(&result))
+}
+
+/// The entity's image: a preferred claim over a normal one, a deprecated one
+/// never, the first by name among equals.
+fn image_claim(result: &Value) -> Option<String> {
+    let mut found: Vec<(bool, &str)> = result["claims"]["P18"]
+        .as_array()?
+        .iter()
+        .filter(|claim| claim["rank"] != "deprecated")
+        .filter_map(|claim| {
+            let name = claim["mainsnak"]["datavalue"]["value"].as_str()?;
+            let usable = !name.is_empty() && name.len() <= 256 && !name.contains('|');
+            usable.then_some((claim["rank"] != "preferred", name))
+        })
+        .collect();
+    found.sort_unstable();
+    found.first().map(|(_, name)| (*name).to_owned())
 }
 
 fn plain_text(markup: &str) -> String {
@@ -464,6 +479,22 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn the_wikidata_image_claim_prefers_preferred_and_skips_deprecated() {
+        let claim = |rank: &str, name: &str| serde_json::json!({"rank": rank, "mainsnak": {"datavalue": {"value": name}}});
+        let result = serde_json::json!({"claims": {"P18": [
+            claim("deprecated", "A.jpg"),
+            claim("normal", "C.jpg"),
+            claim("normal", "B|x.jpg"),
+            claim("preferred", "Z.jpg"),
+            claim("normal", "B.jpg"),
+        ]}});
+        assert_eq!(image_claim(&result).as_deref(), Some("Z.jpg"));
+        let normal = serde_json::json!({"claims": {"P18": [claim("normal", "C.jpg"), claim("normal", "B.jpg")]}});
+        assert_eq!(image_claim(&normal).as_deref(), Some("B.jpg"));
+        assert_eq!(image_claim(&serde_json::json!({"claims": {}})), None);
     }
 
     #[test]
