@@ -253,6 +253,10 @@ async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Optio
         .append_pair("format", "json");
     throttle(bucket, "wikidata", WIKI_LANES).await?;
     let result = json(url, Source::Wikidata).await?;
+    // MediaWiki reports errors as HTTP 200 without `claims`; that is not "no image".
+    if !result["claims"].is_object() {
+        return Err(unavailable());
+    }
     Ok(image_claim(&result))
 }
 
