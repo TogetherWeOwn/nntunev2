@@ -356,6 +356,12 @@ production deploy job runs `.github/scripts/production_migrate.py` against
 `nntunev2_production`, with `PRODUCTION_MIGRATOR_URL` (the `production`
 environment secret) read only inside that job and never reaching an agent.
 
+When `REQUEST_FULFILMENT_PRODUCTION_ENABLED` is `true`, the same job then applies
+`scripts/request_fulfilment_grants.sql` through
+`.github/scripts/request_fulfilment_database.py`, so a change to the fulfilment
+writer's grants ships with the code that needs it. It refuses, and fails the deploy,
+if the writer role or database does not match what the script checks.
+
 `production_migrate.py` applies through `.github/scripts/apply_migration.py`,
 which verifies the file bytes against `migrations/manifest.toml` and writes a
 `public.schema_migrations(file, sha256, applied_at, applied_by)` row **in
