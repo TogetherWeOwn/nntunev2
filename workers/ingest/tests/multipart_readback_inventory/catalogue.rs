@@ -2,7 +2,7 @@ use super::{id, Client, ReadbackFixture, FINAL_VERSION};
 use nntune_core::s3_locator::{S3Binding, S3Locator};
 use nntune_ingest::{
     catalogue_publication::{
-        stage,
+        stage, stage_before_owner_fence,
         PublicationError::{Indeterminate, Refused},
         PublishedObject, VerifiedOccurrence,
     },
@@ -14,6 +14,8 @@ use tokio_postgres::Transaction;
 #[path = "operator_source.rs"]
 mod operator_source;
 
+const PLAY_FENCE: &str =
+    "SELECT id FROM public.users WHERE id = 'catalogue-owner' FOR NO KEY UPDATE NOWAIT";
 const RELEASE: &str = "ab310000-0000-4000-8000-000000000000";
 const ROWS: &str = "SELECT t.track_no, s.source_job_id, s.object_id::text
     FROM public.tracks t LEFT JOIN public.catalogue_s3_sources s ON s.track_id = t.id
@@ -134,8 +136,17 @@ pub(super) async fn exercise(
     let mut tx = writer.transaction().await.unwrap();
     stage(&mut tx, &first_match, &old).await.unwrap();
     assert!(db.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+    assert!(db.query(PLAY_FENCE, &[]).await.is_err());
     tx.rollback().await.unwrap();
     assert!(db.query(ROWS, &[&RELEASE]).await.unwrap().is_empty());
+
+    // Fulfilment locks the owner at its end, so staging leaves plays free.
+    let mut tx = writer.transaction().await.unwrap();
+    stage_before_owner_fence(&mut tx, &first_match, &old, None)
+        .await
+        .unwrap();
+    db.query(PLAY_FENCE, &[]).await.unwrap();
+    tx.rollback().await.unwrap();
 
     let mut tx = writer.transaction().await.unwrap();
     let track_id = stage(&mut tx, &first_match, &old).await.unwrap();

@@ -1,7 +1,7 @@
 use nntune_core::s3_locator::{S3Binding, S3Locator};
 use nntune_ingest::{
     catalogue_publication::{
-        stage_with_duration, PublishedObject, VerifiedOccurrence, MAX_TRACK_TITLE_BYTES,
+        stage_before_owner_fence, PublishedObject, VerifiedOccurrence, MAX_TRACK_TITLE_BYTES,
     },
     multipart::readback_inventory::VerifiedCompletedReadback,
     track_writers::{validate_track_row, TrackRow},
@@ -111,8 +111,10 @@ pub(crate) async fn adopt_twin(
     }
     let seq: i64 = tx
         .query_typed_opt(
-            "INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
-             SELECT $1, $2, $1, 'done' RETURNING accepted_seq",
+            "WITH owner AS MATERIALIZED (SELECT id FROM public.users
+               WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL)
+             INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
+             SELECT $1, id, $1, 'done' FROM owner RETURNING accepted_seq",
             &[(&ticket, Type::TEXT), (&owner, Type::TEXT)],
         )
         .await
@@ -239,8 +241,10 @@ pub(crate) async fn publish(
         .map(|(_, pin)| pin.version.ok_or(Refused))
         .collect::<Result<Vec<_>, _>>()?;
     tx.query_typed_opt(
-        "INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
-         SELECT $1, $2, $1, 'done' RETURNING id",
+        "WITH owner AS MATERIALIZED (SELECT id FROM public.users
+           WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL)
+         INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, status)
+         SELECT $1, id, $1, 'done' FROM owner RETURNING id",
         &[(&ticket, Type::TEXT), (&owner, Type::TEXT)],
     )
     .await
@@ -264,7 +268,7 @@ pub(crate) async fn publish(
         root_version_id: root,
         page_versions: &page_versions,
     };
-    let track = stage_with_duration(tx, &occurrence, &receipt, Some(duration))
+    let track = stage_before_owner_fence(tx, &occurrence, &receipt, Some(duration))
         .await
         .map_err(|_| Unconfirmed)?;
     admit_requesters(tx, policy, owner, (&track, ticket)).await;
