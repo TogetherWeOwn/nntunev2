@@ -1,9 +1,12 @@
 use super::{only_replace, Image};
 use crate::ArtistUrl;
-use futures_util::{future::Either, FutureExt, StreamExt};
+use futures_util::{
+    future::{join_all, Either},
+    FutureExt, StreamExt,
+};
 use serde_json::Value;
 use worker::{
-    AbortController, Bucket, Date, Delay, Env, Error, Fetch, Headers, Object, Request, RequestInit,
+    AbortController, Bucket, Date, Delay, Env, Error, Fetch, Headers, Request, RequestInit,
     RequestRedirect, Result, Url,
 };
 
@@ -36,33 +39,39 @@ fn rate_limited() -> Error {
 async fn throttle(bucket: &Bucket, origin: &str, lanes: u64) -> Result<()> {
     let started = Date::now().as_millis();
     loop {
-        let now = Date::now().as_millis();
-        let mut soonest: Option<(u64, String, Option<Object>)> = None;
-        for lane in 0..lanes {
+        let states = join_all((0..lanes).map(|lane| async move {
             let key = format!("art/v1/rate/{origin}-{lane}");
             let previous = bucket.head(&key).await?;
             let free_at = previous
                 .as_ref()
                 .map_or(0, |object| object.uploaded().as_millis() + LANE_INTERVAL_MS);
-            if soonest.as_ref().is_none_or(|(best, ..)| free_at < *best) {
-                soonest = Some((free_at, key, previous));
+            Ok::<_, Error>((free_at, key, previous))
+        }))
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+        let now = Date::now().as_millis();
+        let (mut free, busy): (Vec<_>, Vec<_>) = states
+            .into_iter()
+            .partition(|(free_at, ..)| *free_at <= now);
+        if free.is_empty() {
+            let soonest = busy.iter().map(|(free_at, ..)| *free_at).min();
+            // Spread the waiters so they do not all wake on the same millisecond.
+            let wait = soonest.ok_or_else(rate_limited)?.saturating_sub(now)
+                + (worker::js_sys::Math::random() * 100.0) as u64;
+            if now.saturating_sub(started) + wait > MAX_WAIT_MS {
+                return Err(rate_limited());
             }
-            if free_at <= now {
-                break;
-            }
-        }
-        let Some((free_at, key, previous)) = soonest else {
-            return Err(rate_limited());
-        };
-        // Spread the waiters so they do not all wake on the same millisecond.
-        let wait = free_at.saturating_sub(now) + (worker::js_sys::Math::random() * 100.0) as u64;
-        if now.saturating_sub(started) + wait > MAX_WAIT_MS {
-            return Err(rate_limited());
-        }
-        if free_at > now {
             Delay::from(std::time::Duration::from_millis(wait)).await;
             continue;
         }
+        if now.saturating_sub(started) > MAX_WAIT_MS {
+            return Err(rate_limited());
+        }
+        // A random free lane: waiters that all take the first one lose the
+        // conditional write to each other and pay for every retry.
+        let pick = (worker::js_sys::Math::random() * free.len() as f64) as usize;
+        let (_, key, previous) = free.swap_remove(pick.min(free.len() - 1));
         let taken = bucket
             .put(&key, now.to_string())
             .only_if(only_replace(previous.as_ref()))
