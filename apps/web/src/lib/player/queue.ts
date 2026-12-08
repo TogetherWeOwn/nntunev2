@@ -14,6 +14,7 @@ export interface Track {
 	titleIsFallback?: boolean;
 	artist: string;
 	album?: string;
+	artistMbid?: string;
 	streamUrl: string;
 	/** Null/missing artwork goes through the shared artwork fallback. */
 	artworkUrl?: string | null;

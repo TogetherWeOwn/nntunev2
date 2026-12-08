@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { browserStorage } from '#lib/library/cache.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
@@ -11,7 +10,6 @@
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
-	import { shuffleUpcoming } from '#lib/player/queue.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 
 	// A loader can supply verified local cues for the current queue entry.
@@ -19,8 +17,8 @@
 
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
-	const { queue, media } = player;
-	const { absoluteSeek, repeat, speed, sleepTimer } = media;
+	const { media } = player;
+	const { absoluteSeek, speed, sleepTimer } = media;
 	const speedState = speed.state;
 	const { track, streamUrl, canPlay } = $derived(player.selection);
 	const lossless = $derived(sourceIsFlac(streamUrl));
@@ -173,22 +171,7 @@
 					{#if canPlay}
 						<div class="expanded-controls" data-testid="expanded-controls">
 							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
-							<PlayerTransport compact large>
-								{#snippet before()}
-									<button class="nt-player-icon" type="button" aria-label="Shuffle upcoming" title="Shuffle upcoming"
-										disabled={$queue.tracks.length - $queue.currentIndex < 3}
-										onclick={() => player.replaceQueue(shuffleUpcoming(queue.snapshot))}><Icon name="shuffle" size={18} /></button>
-								{/snippet}
-								{#snippet after()}
-									<button class="nt-player-icon repeat" type="button" aria-label="Repeat" title={$repeat === 'one' ? 'Repeat track' : 'Repeat queue'}
-										aria-pressed={$repeat !== 'off'}
-										aria-describedby={$repeat === 'off' ? undefined : 'nt-repeat-mode'}
-										onclick={() => media.setRepeat($repeat === 'off' ? 'queue' : 'off', browserStorage('local'))}>
-										<Icon name={$repeat === 'one' ? 'repeat-1' : 'repeat'} size={18} />
-									</button>
-									<span id="nt-repeat-mode" hidden>{$repeat === 'one' ? 'Current track' : 'Entire queue'}</span>
-								{/snippet}
-							</PlayerTransport>
+							<PlayerTransport compact large />
 							{#if streamUrl && controls}
 								<div class="playback-settings">
 									<controls.PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
@@ -204,7 +187,7 @@
 						</div>
 					{/if}
 					{#key track.id}
-						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} />
+						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true} />
 					{/key}
 					<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
 				</div>

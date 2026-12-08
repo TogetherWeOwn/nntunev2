@@ -33,7 +33,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	await expect(minutes).toHaveAccessibleDescription(/positive finite number/);
 	await expect(timer.getByRole('alert')).toBeVisible();
 	await expect(timerStatus).toHaveText('Sleep in 1 minute');
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).press('Enter');
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).press('Enter');
 	await page.clock.runFor(29_500); // Also releases the router's deferred link navigation.
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(timer.getByTestId('sleep-timer-remaining')).toHaveText('0:01');

@@ -25,6 +25,7 @@ function queuedTrack(track: CatalogueTrack): Track {
 	return {
 		id: playId(track), title: track.title, artist: track.artist ?? '', streamUrl: '',
 		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {}),
+		...(track.artist_mbid ? { artistMbid: track.artist_mbid } : {}),
 		...(track.duration_ms ? { durationMs: track.duration_ms } : {})
 	};
 }

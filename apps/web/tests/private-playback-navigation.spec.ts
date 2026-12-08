@@ -43,8 +43,8 @@ test('invited playback keeps its decoder and grant session across member navigat
 	await expect.poll(position).toBeGreaterThan(0.1);
 	const initialPosition = await position();
 
-	const rail = page.getByTestId('shell-rail');
-	await rail.getByRole('link', { name: 'Home', exact: true }).click();
+	const home = page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true });
+	await home.click();
 	await expect(page).toHaveURL(origin + '/home');
 	await expect.poll(position).toBeGreaterThan(initialPosition + 0.1);
 	const expand = bar.getByRole('link', { name: 'Expand to Now Playing', exact: true });
@@ -63,7 +63,7 @@ test('invited playback keeps its decoder and grant session across member navigat
 	await expect(page).toHaveURL(origin + '/home');
 	await expect(expand).toBeFocused();
 	await expect(bar.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
-	await rail.getByRole('link', { name: 'Your Library', exact: true }).click();
+	await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
 	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 	await expect(page).toHaveURL(origin + library.path);
 	await expect(page.getByTestId(library.item)).toHaveCount(tracks.length);
@@ -74,7 +74,7 @@ test('invited playback keeps its decoder and grant session across member navigat
 	const session = grants[0].session_id;
 	expect(grants).toEqual([{ track_id: first.id, session_id: session }]);
 
-	await rail.getByRole('link', { name: 'Home', exact: true }).click();
+	await home.click();
 	await expect(page).toHaveURL(origin + '/home');
 	await bar.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(position).toBeGreaterThan(pausedAt + 0.1);

@@ -60,7 +60,7 @@ test('system Previous and Next navigate the persistent queue without autoplay', 
 	await openWithSystemControls(page, [coral, second]);
 	await page.getByTestId('library-item').and(page.locator(`[data-id="${second.id}"]`)).click();
 	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 
@@ -112,7 +112,7 @@ test('system Next resolves a bulk-added source and keeps the live decoder for an
 	await expect.poll(() => page.getByTestId('queue-item').evaluateAll(
 		(rows) => rows.map((row) => row.getAttribute('data-track-id'))
 	)).toEqual([coral.id, second.id, unavailable.id]);
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
 

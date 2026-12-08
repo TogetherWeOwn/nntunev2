@@ -12,7 +12,7 @@ const lastTrack = { id: 'expanded-stone', title: 'Expanded Stone' };
 
 const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
 const miniLink = (page: Page) => page.getByTestId('mini-player').getByRole('link');
-const desktopLink = (page: Page) => page.getByTestId('shell-rail').getByRole('link', { name: 'Now Playing', exact: true });
+const desktopLink = (page: Page) => page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true });
 const tab = (page: Page, name: string) =>
 	page.getByTestId('shell-tabbar').getByRole('link', { name, exact: true });
 const heading = (page: Page) =>

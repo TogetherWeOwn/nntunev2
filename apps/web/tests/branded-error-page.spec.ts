@@ -35,7 +35,7 @@ test('unknown paths render a branded 404 with a safe-navigation CTA', async ({
 		await expect(page.getByRole('heading', { level: 1 })).toContainText(/404/);
 		await expect(page.locator('body')).toContainText(/NNTune/);
 
-		const cta = page.locator('a[href="/library"], a[href="/login"]').first();
+		const cta = page.locator('a[href="/library"], a[href="/login"]').filter({ visible: true }).first();
 		await expect(cta, `safe-navigation CTA missing on ${path}`).toBeVisible();
 
 		// The CTA must resolve to a real route, not another dead end.

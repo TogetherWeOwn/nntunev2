@@ -5,6 +5,7 @@
 	import FormatBadge, { sourceIsFlac } from './FormatBadge.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import { isLyricsTrackId } from './lyrics.js';
 	import PlayerSeek from './PlayerSeek.svelte';
 	import PlayerTransport from './PlayerTransport.svelte';
 	import type { PlaybackStatus } from './mediaController.js';
@@ -89,6 +90,31 @@
 		{#if sticky}<span class="nt-mini-progress" aria-hidden="true" style:--progress={progress}></span>{/if}
 		<div class="nt-player-actions">
 			{#if sticky && sourceIsFlac(streamUrl)}<span class="nt-format-desktop"><FormatBadge /></span>{/if}
+			{#if sticky && currentTrack}
+				{#if isLyricsTrackId(currentTrack.id)}
+					<a class="nt-player-icon" href="/now-playing" id="nt-player-lyrics" data-lyrics aria-label="Lyrics" title="Lyrics"
+						onclick={openNowPlaying}><Icon name="mic-vocal" size={18} /></a>
+				{:else}
+					<button class="nt-player-icon" type="button" aria-label="Lyrics" title="No lyrics for this track" disabled>
+						<Icon name="mic-vocal" size={18} />
+					</button>
+				{/if}
+			{/if}
+			{#if sticky}
+				{#if shellQueue.wide}
+					<button class="nt-player-icon" class:active={shellQueue.nowPlaying} type="button" id="nt-player-now"
+						aria-label="Now playing view" title="Now playing view" aria-pressed={shellQueue.nowPlaying}
+						onclick={() => { shellQueue.open = false; shellQueue.nowPlaying = !shellQueue.nowPlaying; }}>
+						<Icon name="disc-3" size={18} />
+					</button>
+					<button class="nt-player-icon" class:active={shellQueue.open} type="button" id="nt-player-queue"
+						aria-label="Queue" title="Queue" aria-pressed={shellQueue.open} onclick={() => { shellQueue.open = !shellQueue.open; }}>
+						<Icon name="list-music" size={18} />
+					</button>
+				{:else}
+					<a class="nt-player-icon" href="/queue" id="nt-player-queue" aria-label="Queue" title="Queue"><Icon name="list-music" size={18} /></a>
+				{/if}
+			{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
 			<div role="group" aria-label="Sound" onkeydown={closeVolume}
 				onfocusin={(event) => { volumeFocused = event.target !== volumeTrigger; }}
@@ -110,14 +136,6 @@
 				</div>
 			</div>
 			{#if sticky}
-				{#if shellQueue.wide}
-					<button class="nt-player-icon" class:active={shellQueue.open} type="button" id="nt-player-queue"
-						aria-label="Queue" title="Queue" aria-pressed={shellQueue.open} onclick={() => { shellQueue.open = !shellQueue.open; }}>
-						<Icon name="list-music" size={18} />
-					</button>
-				{:else}
-					<a class="nt-player-icon" href="/queue" id="nt-player-queue" aria-label="Queue" title="Queue"><Icon name="list-music" size={18} /></a>
-				{/if}
 				<a class="nt-player-icon nt-player-expand" id="nt-player-expand" href="/now-playing"
 					aria-label="Expand to Now Playing" title="Expand to Now Playing" onclick={openNowPlaying}>
 					<Icon name="maximize" size={18} />
@@ -214,7 +232,7 @@
 		inset: auto 0 var(--nt-tabbar-h);
 		z-index: var(--nt-z-player);
 		display: grid;
-		grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 3fr);
+		grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(max-content, 3fr);
 		align-items: center;
 		gap: 1rem;
 		block-size: var(--nt-player-h);
@@ -222,7 +240,7 @@
 		background: var(--nt-shell-page);
 	}
 	.sticky .nt-player-primary { inline-size: 100%; max-inline-size: 45rem; justify-self: center; }
-	.sticky [data-testid='mini-player'] { display: flex; align-items: center; min-inline-size: 0; }
+	.sticky [data-testid='mini-player'] { display: flex; align-items: center; gap: var(--nt-space-3); min-inline-size: 0; }
 	.sticky .nt-player-track { min-inline-size: 0; }
 	.nt-mini-progress { display: none; }
 	.nt-player-track {
@@ -253,6 +271,7 @@
 	.nt-format-micro { display: none; }
 	.sticky .nt-player-actions { justify-self: end; gap: .24rem; }
 	.nt-volume-trigger { display: none; }
+	@media (width < 70rem) { .nt-format-desktop { display: none; } }
 
 	.nt-player-icon.active { position: relative; color: var(--nt-accent); }
 	.nt-player-icon.active::after { content: ''; position: absolute; inset: auto calc(50% - 2px) 3px; inline-size: 4px; block-size: 4px; border-radius: 50%; background: currentColor; }
@@ -302,6 +321,5 @@
 		.nt-player-art :global(img) { border-radius: var(--nt-radius-sm); }
 		.nt-player-identity strong { font-size: .875rem; font-weight: 700; }
 		.nt-player-identity small { font-size: .75rem; }
-				.nt-format-desktop { display: none; }
 	}
 </style>

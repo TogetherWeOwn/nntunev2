@@ -92,7 +92,7 @@ test('Home previews catalogue rows as cards in order and links to Search', async
 		page.getByRole('region', { name: 'Recent searches' }).getByRole('link', { name: 'Charlie' })
 	).toHaveAttribute('href', '/search?q=Charlie');
 	expect(catalogueRequests).toBe(1);
-	await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Search', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).click();
 	await expect(page).toHaveURL(/\/search$/);
 
 	const main = page.getByRole('main');

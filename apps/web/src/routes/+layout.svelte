@@ -81,8 +81,13 @@
 		}
 	}
 
+	const APPEARANCE_CHOICES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
+
 	function onAppearanceChange(event: Event): void {
-		const value = (event.currentTarget as HTMLSelectElement).value as Appearance;
+		chooseAppearance((event.currentTarget as HTMLSelectElement).value as Appearance);
+	}
+
+	function chooseAppearance(value: Appearance): void {
 		appearance = value;
 		applyAppearance(value);
 		try {
@@ -110,6 +115,20 @@
 		systemDark = media.matches;
 		media.addEventListener('change', onChange);
 		return () => media.removeEventListener('change', onChange);
+	});
+
+	// Browsers without the Navigation API cannot tell, so both stay enabled there.
+	let canGoBack = $state(false);
+	let canGoForward = $state(false);
+	$effect(() => {
+		const entries = 'navigation' in window ? (window.navigation as Navigation) : undefined;
+		const read = () => {
+			canGoBack = entries?.canGoBack ?? true;
+			canGoForward = entries?.canGoForward ?? true;
+		};
+		read();
+		entries?.addEventListener('currententrychange', read);
+		return () => entries?.removeEventListener('currententrychange', read);
 	});
 
 	// Hydration marker for browser tests ($effect never runs during SSR, and
@@ -201,9 +220,9 @@
 		if (untrack(() => paywall) !== null) void dismissPaywall();
 	}
 
-	// App shell (roadmap W10): a top bar, a left rail and the main view on
-	// desktop; a compact top bar, the main view, a mini-player and a tab bar
-	// on narrow screens. Public routes (landing, auth, plans, demos) render
+	// App shell (roadmap W10): a top bar, the Your Library pane and the main
+	// view on desktop; a compact top bar, the main view, a mini-player and a
+	// tab bar on narrow screens. Public routes (landing, auth, plans, demos) render
 	// a slim public header instead — never the Primary landmark. Static
 	// native links only: the shell never fetches, uploads or processes
 	// anything by itself; the only request it can ever send is the sign-out
@@ -233,7 +252,7 @@
 	});
 
 	// Account and settings are not primary destinations: their marker lives
-	// on the opened account menu's entry, never on the rail or tab bar.
+	// on the opened account menu's entry, never on the primary navigation.
 	const accountEntryCurrent = $derived.by((): boolean =>
 		matchesBoundary(page.url.pathname, '/account')
 	);
@@ -245,11 +264,10 @@
 	let openMenu = $state<'account' | null>(null);
 	let menuOpener = $state<HTMLElement | null>(null);
 
+	const MENU_ITEMS = '[role^="menuitem"]:not([disabled])';
+
 	function focusFirstMenuItem(menuId: string): void {
-		document
-			.getElementById(menuId)
-			?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
-			?.focus();
+		document.getElementById(menuId)?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
 	}
 
 	async function toggleMenu(kind: 'account', event: MouseEvent): Promise<void> {
@@ -282,9 +300,7 @@
 		// Arrow keys travel between items within the open menu; the menu
 		// keeps the roles, so traversal must not depend on Tab order.
 		const root = (event.currentTarget as HTMLElement).closest('[data-menu-root]');
-		const items = root
-			? [...root.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')]
-			: [];
+		const items = root ? [...root.querySelectorAll<HTMLElement>(MENU_ITEMS)] : [];
 		if (items.length === 0) return;
 		event.preventDefault();
 		const active = document.activeElement as HTMLElement | null;
@@ -317,7 +333,6 @@
 	}
 
 	let playerOpener: string | undefined;
-	let desktopNowPlayingLink: HTMLAnchorElement | undefined = $state();
 	let expandedFromOpener = false;
 
 	// Keep the anchor's normal behavior for modified clicks and new tabs.
@@ -328,8 +343,10 @@
 	function openNowPlaying(event: MouseEvent): void {
 		if (!ordinaryLinkClick(event)) return;
 		event.preventDefault();
-		playerOpener = (event.currentTarget as HTMLElement).id || undefined;
-		void goto('/now-playing', { state: { nowPlayingFromMini: true } });
+		const link = event.currentTarget as HTMLElement;
+		playerOpener = link.id || undefined;
+		const lyrics = link.dataset.lyrics === undefined ? {} : { showLyrics: true as const };
+		void goto('/now-playing', { state: { nowPlayingFromMini: true, ...lyrics } });
 	}
 
 	// Any navigation drops an open menu. Restore focus after Kit's own focus reset.
@@ -344,7 +361,7 @@
 		} else if (returnToOpener) {
 			const opener = [
 				playerOpener ? document.getElementById(playerOpener) : null,
-				desktopNowPlayingLink,
+				document.getElementById('nt-player-expand'),
 				document.getElementById('nt-player-track')
 			].find((link) => link?.getClientRects().length);
 			opener?.focus({ preventScroll: true });
@@ -496,25 +513,42 @@
 {:else}
 	{#if !focusedPlayer}
 	<header class="nt-topbar" data-testid="shell-topbar">
-		{@render brand('/home')}
-		<a class="nt-home" href="/home" aria-label="Home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-			<Icon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
-		</a>
-		<form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={onSearchSubmit}>
-			<Icon name="search" size={20} />
-			<input
-				type="search"
-				name="q"
-				aria-label="Search"
-				placeholder="Search artists, albums and tracks"
-				autocomplete="off"
-				bind:value={searchText}
-			/>
-		</form>
-		{@render appearanceControl()}
+		<div class="nt-topbar-start">
+			{@render brand('/home')}
+			<button type="button" class="nt-round nt-history" aria-label="Go back" title="Go back"
+				disabled={!canGoBack} onclick={() => history.back()}>
+				<Icon name="chevron-left" size={20} />
+			</button>
+			<button type="button" class="nt-round nt-history" aria-label="Go forward" title="Go forward"
+				disabled={!canGoForward} onclick={() => history.forward()}>
+				<Icon name="chevron-right" size={20} />
+			</button>
+		</div>
+		<div class="nt-topbar-center">
+			<nav aria-label="Primary" class="nt-topbar-nav">
+				<a class="nt-round nt-home" href="/home" aria-label="Home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
+					<Icon name={primaryDestination === 'home' ? 'house-filled' : 'house'} size={24} />
+				</a>
+			</nav>
+			<form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={onSearchSubmit}>
+				<Icon name="search" size={20} />
+				<input
+					type="search"
+					name="q"
+					aria-label="Search"
+					placeholder="Search artists, albums and tracks"
+					autocomplete="off"
+					bind:value={searchText}
+				/>
+				<a class="nt-browse" href="/search" aria-label="Browse" title="Browse" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
+					<Icon name="folder" size={20} />
+				</a>
+			</form>
+		</div>
 		<div class="nt-menu-root" data-menu-root onfocusout={onMenuFocusOut}>
 			<button
 				type="button"
+				class="nt-round"
 				aria-label="Account menu"
 				aria-haspopup="menu"
 				aria-expanded={openMenu === 'account'}
@@ -540,6 +574,15 @@
 					>
 						Settings
 					</a>
+					<div class="nt-menu-group" role="group" aria-label="Appearance">
+						<span aria-hidden="true">Appearance</span>
+						{#each APPEARANCE_CHOICES as [value, label] (value)}
+							<button type="button" role="menuitemradio" aria-checked={appearance === value}
+								onclick={() => chooseAppearance(value)}>
+								{label}{#if appearance === value}<Icon name="check" size={16} />{/if}
+							</button>
+						{/each}
+					</div>
 					<button type="button" role="menuitem" onclick={signOut} disabled={signingOut}>
 						Sign out
 					</button>
@@ -548,37 +591,42 @@
 		</div>
 	</header>
 	{/if}
-	{#snippet appBody(hasTrack: boolean)}
+	{#snippet appBody(nowPlaying: Snippet | null = null)}
+	{@const panel = nowPlaying ?? rightSnippet}
 	<div class="nt-body" class:nt-body-focused={focusedPlayer}>
 		{#if !focusedPlayer}
 		<div class="nt-rail" data-testid="shell-rail">
-			<nav aria-label="Primary" class="nt-destinations nt-rail-nav">
-				{@render destinations(20)}
-			</nav>
+			<a class="nt-rail-library" href="/library" aria-label="Your Library" title="Your Library"
+				aria-current={primaryDestination === 'library' ? 'page' : undefined}>
+				<Icon name="library" size={22} />
+			</a>
 			{#if data?.shellSidebar}<data.shellSidebar />{/if}
-			{#if hasTrack}
-				<a class="nt-rail-player" href="/now-playing" bind:this={desktopNowPlayingLink} onclick={openNowPlaying}>
-					<Icon name="disc-3" size={17} /><span>Now Playing</span>
-				</a>
-			{/if}
 		</div>
 		{/if}
 		{@render children()}
-		{#if rightSnippet}
+		{#if panel}
 			<aside class="nt-right-panel nt-wrap" data-testid="right-panel">
-				{@render rightSnippet()}
+				{@render panel()}
 			</aside>
 		{/if}
 	</div>
 	{/snippet}
 	{#if page.route.id === null || !AppPlayer}
-		{@render appBody(false)}
+		{@render appBody()}
 	{:else}
 		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
-	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-destinations nt-tabbar">
-		{@render destinations(24)}
+	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">
+		<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
+			<Icon name="house" size={18} /><span>Home</span>
+		</a>
+		<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
+			<Icon name="search" size={18} /><span>Search</span>
+		</a>
+		<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
+			<Icon name="library" size={18} /><span>Your Library</span>
+		</a>
 	</nav>{/if}
 {/if}
 
@@ -596,19 +644,7 @@
 {/snippet}
 
 {#snippet brand(href: string)}
-	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span>NNTune</a>
-{/snippet}
-
-{#snippet destinations(destinationIcon: number)}
-	<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-		<Icon name="house" size={18} /><span>Home</span>
-	</a>
-	<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
-		<Icon name="search" size={18} /><span>Search</span>
-	</a>
-	<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-		<Icon name="library" size={18} /><span>Your Library</span>
-	</a>
+	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span><span class="nt-brand-name">NNTune</span></a>
 {/snippet}
 
 {#if toasts.length > 0}
@@ -664,31 +700,40 @@
 	}
 
 	.nt-topbar {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(max-content, 1fr) minmax(0, 33.5rem) minmax(max-content, 1fr);
 		align-items: center;
-		gap: var(--nt-space-2);
+		gap: var(--nt-space-3);
 		block-size: var(--nt-topbar-h);
 		padding: var(--nt-space-2) var(--nt-space-3);
 	}
 
+	.nt-topbar-start, .nt-topbar-center { display: flex; align-items: center; gap: var(--nt-space-2); min-inline-size: 0; }
 	.nt-brand { margin-inline-end: var(--nt-space-2); }
+	.nt-topbar .nt-brand-name { position: absolute; clip-path: inset(50%); }
 
-	.nt-home, .nt-topbar-search, .nt-appearance-control, .nt-menu-root > button {
+	.nt-round, .nt-topbar-search, .nt-appearance-control {
 		min-block-size: var(--nt-control);
 		border: 0;
 		background: var(--nt-shell-elevated);
 		color: var(--nt-fg);
 	}
 
-	.nt-home {
+	.nt-round {
 		display: grid;
+		flex: none;
 		place-items: center;
 		inline-size: var(--nt-control);
+		padding: 0;
 		border-radius: 50%;
 		text-decoration: none;
+		cursor: pointer;
 	}
 
-	.nt-home:hover, .nt-topbar-search:hover, .nt-appearance-control:hover, .nt-menu-root > button:hover {
+	.nt-history { min-block-size: var(--nt-control-sm); block-size: var(--nt-control-sm); inline-size: var(--nt-control-sm); }
+	.nt-history:disabled { opacity: .4; cursor: default; }
+
+	.nt-round:not(:disabled):hover, .nt-topbar-search:hover, .nt-appearance-control:hover {
 		background: var(--nt-shell-hover);
 	}
 
@@ -702,7 +747,7 @@
 		flex: 1 1 0;
 		min-inline-size: 0;
 		max-inline-size: 30rem;
-		padding-inline: 1rem;
+		padding-inline: 1rem .5rem;
 		border-radius: var(--nt-radius-pill);
 		color: var(--nt-fg-muted);
 	}
@@ -724,14 +769,24 @@
 		font-size: var(--nt-text-sm);
 	}
 
-	.nt-appearance-control, .nt-menu-root > button {
-		position: relative;
-		border-radius: var(--nt-radius-pill);
+	.nt-browse {
+		display: grid;
+		flex: none;
+		place-items: center;
+		inline-size: var(--nt-control-sm);
+		block-size: var(--nt-control-sm);
+		border-inline-start: 1px solid var(--nt-border);
+		padding-inline-start: var(--nt-space-2);
+		box-sizing: content-box;
+		color: var(--nt-fg-muted);
 	}
+	.nt-browse:hover, .nt-browse[aria-current='page'] { color: var(--nt-fg); }
 
 	.nt-appearance-control {
-		margin-inline-start: auto;
+		position: relative;
+		inline-size: fit-content;
 		padding: 0 1rem;
+		border-radius: var(--nt-radius-pill);
 		font-size: .81rem;
 		font-weight: 700;
 	}
@@ -773,37 +828,23 @@
 		overflow: visible;
 	}
 
-	nav.nt-destinations { background-color: var(--nt-shell-pane); }
-	.nt-rail-nav { display: grid; gap: .32rem; }
+	.nt-rail-library { display: none; }
+	.nt-rail-library:hover { background: var(--nt-shell-hover); color: var(--nt-fg); }
+	.nt-rail-library[aria-current='page'] { background: var(--nt-shell-elevated); color: var(--nt-fg); }
 
-	.nt-rail a, .nt-tabbar a {
+	.nt-tabbar a {
 		display: flex;
 		align-items: center;
-		gap: .75rem;
-		min-block-size: 2.68rem;
-		padding-inline: .75rem;
-		border-radius: .55rem;
 		color: var(--nt-fg-muted);
-		font-size: .875rem;
 		font-weight: 700;
 		text-decoration: none;
 	}
 
-	.nt-rail-player { margin-block-start: auto; }
-
-	.nt-rail a:hover { background: var(--nt-shell-hover); color: var(--nt-fg); }
-	.nt-rail a[aria-current='page'] { background: var(--nt-shell-elevated); color: var(--nt-fg); }
 	.nt-tabbar a[aria-current='page'] { color: var(--nt-accent); }
 
 	.nt-menu-root {
 		position: relative;
-	}
-
-	.nt-menu-root > button {
-		display: grid;
-		place-items: center;
-		inline-size: var(--nt-control);
-		cursor: pointer;
+		justify-self: end;
 	}
 
 	.nt-menu {
@@ -822,7 +863,12 @@
 		color: var(--nt-fg);
 	}
 
-	.nt-menu [role='menuitem'] {
+	.nt-menu [role^='menuitem'] {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--nt-space-3);
+		cursor: pointer;
 		padding: var(--nt-space-2);
 		border: 0;
 		border-radius: var(--nt-radius);
@@ -833,12 +879,23 @@
 		font: inherit;
 	}
 
+	.nt-menu [role^='menuitem']:not(:disabled):hover { background: var(--nt-shell-hover); }
+
+	.nt-menu-group {
+		display: flex;
+		flex-direction: column;
+		margin-block: var(--nt-space-1);
+		padding-block: var(--nt-space-1);
+		border-block: 1px solid var(--nt-border);
+	}
+	.nt-menu-group > span { padding-inline: var(--nt-space-2); color: var(--nt-fg-muted); font-size: var(--nt-text-xs); }
+
 	.nt-menu [role='menuitem'][aria-current='page'] {
 		font-weight: 600;
 		text-decoration: underline;
 	}
 
-	.nt-tabbar { display: none; }
+	.nt-tabbar { display: none; background: var(--nt-shell-pane); }
 
 	.nt-body:has(> .nt-right-panel) > :global(main) { width: 100%; }
 
@@ -852,24 +909,31 @@
 	@media (width <= 63.9375rem) {
 		.nt-body { --nt-rail-w: var(--nt-rail-w-icons); }
 		.nt-rail { padding-inline: .42rem; }
-		.nt-rail a { justify-content: center; padding: 0; }
-		.nt-rail a span { position: absolute; clip-path: inset(50%); }
+		.nt-rail-library {
+			display: grid;
+			flex: none;
+			place-items: center;
+			min-block-size: var(--nt-control);
+			border-radius: var(--nt-radius-pane);
+			color: var(--nt-fg-muted);
+		}
 	}
 
 	@media (max-width: 799px) {
 		.nt-rail { display: none; }
 		.nt-body { display: block; block-size: auto; min-block-size: calc(100dvh - var(--nt-topbar-h) - var(--nt-tabbar-h) - var(--nt-active-player-h, 0px)); padding: 0; }
 		.nt-body > :global(main) { overflow: visible; border-radius: 0; background: none; }
-		.nt-topbar { display: grid; gap: .45rem; padding-inline: .65rem; grid-template-columns: auto minmax(0, 1fr) auto auto; }
-		.nt-home { display: none; }
-		.nt-topbar-search, .nt-appearance-control, .nt-menu-root > button { min-block-size: 2.45rem; }
+		.nt-topbar { grid-template-columns: auto minmax(0, 1fr) auto; gap: .45rem; padding-inline: .65rem; }
+		.nt-history, .nt-topbar-nav, .nt-browse { display: none; }
+		.nt-topbar-search, .nt-menu-root > button { min-block-size: 2.45rem; }
 		.nt-menu-root > button { inline-size: 2.45rem; }
-		.nt-topbar-search { max-inline-size: none; }
+		.nt-topbar-search { max-inline-size: none; padding-inline-end: 1rem; }
 		.nt-brand { font-size: 1.05rem; gap: .35rem; margin: 0; }
+		.nt-topbar .nt-brand { gap: 0; }
 		.nt-mark { inline-size: 1.65rem; border-radius: .5rem; }
-		.nt-appearance-control { padding-inline: .65rem; }
-		.nt-appearance-control label { position: absolute; clip-path: inset(50%); }
-		.nt-appearance-chevron { display: none; }
+		:global(.focus-actions) .nt-appearance-control { min-block-size: 2.45rem; padding-inline: .65rem; }
+		:global(.focus-actions) .nt-appearance-control label { position: absolute; clip-path: inset(50%); }
+		:global(.focus-actions) .nt-appearance-chevron { display: none; }
 
 		.nt-tabbar {
 			position: fixed;

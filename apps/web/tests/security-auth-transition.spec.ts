@@ -309,7 +309,7 @@ async function startNativePlayback(page: Page) {
 }
 
 async function openHome(page: Page) {
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	await expect(page.getByTestId('library-list')).toHaveCount(0);
@@ -355,7 +355,7 @@ for (const signal of ['local', 'cross-tab', 401, 403, 'Billing'] as const) {
 		await expect(page).toHaveURL(signal === 'Billing' ? /\/account\/billing$/ : /\/home$/);
 		await expect(page.locator('audio, [data-testid="library-now-playing"], [data-testid="mini-player"]')).toHaveCount(0);
 		expect(await audio.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
-		await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library', exact: true }).click();
+		await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
 		await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 		await expect(page.getByTestId('library-item')).toHaveCount(1);
 		await expect(page.getByTestId('now-playing')).toHaveText('Queue is empty');

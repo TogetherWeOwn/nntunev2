@@ -85,9 +85,10 @@ async function expectShellChrome(page: Page, where: string): Promise<void> {
 	).toHaveCount(1, { timeout: PRESENCE_TIMEOUT });
 }
 
-/** The Library primary destination link ("Library" today, "Your Library" in v2). */
+// Desktop splits the destinations: Home is the Primary nav in the top bar,
+// Browse sits in the search pill and Your Library heads its own pane.
 function libraryDestinationLink(page: Page): Locator {
-	return shellNav(page).getByRole('link', { name: /^(?:Your )?Library$/ });
+	return page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true });
 }
 
 function homeDestinationLink(page: Page): Locator {
@@ -95,7 +96,7 @@ function homeDestinationLink(page: Page): Locator {
 }
 
 function searchDestinationLink(page: Page): Locator {
-	return shellNav(page).getByRole('link', { name: 'Search', exact: true });
+	return page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true });
 }
 
 function accountMenuButton(page: Page): Locator {
@@ -164,21 +165,22 @@ async function expectCurrentDestination(
 		}
 		return;
 	}
-	const link =
-		expected === 'Home'
-			? homeDestinationLink(page)
-			: expected === 'Search'
-				? searchDestinationLink(page)
-				: libraryDestinationLink(page);
+	if (expected === 'Library') {
+		await expect(
+			currentMarkers(page),
+			`expected no Primary-nav marker on ${path}: Your Library is its own pane on desktop.`
+		).toHaveCount(0, { timeout: PRESENCE_TIMEOUT });
+		return;
+	}
+	const link = expected === 'Home' ? homeDestinationLink(page) : searchDestinationLink(page);
 	await expect(
 		link,
-		`expected the ${expected} destination (and only it) marked aria-current="page" on ${path}. ${SHELL_BUILDER}`
+		`expected the ${expected} destination marked aria-current="page" on ${path}. ${SHELL_BUILDER}`
 	).toHaveAttribute('aria-current', 'page', { timeout: PRESENCE_TIMEOUT });
 	await expect(
 		currentMarkers(page),
-		`expected exactly one aria-current marker in the Primary nav on ${path}. ` +
-			'Builder: mark only the longest pathname-boundary match.'
-	).toHaveCount(1, { timeout: PRESENCE_TIMEOUT });
+		`expected only Home to mark the Primary nav, on ${path}.`
+	).toHaveCount(expected === 'Home' ? 1 : 0, { timeout: PRESENCE_TIMEOUT });
 }
 
 /** Shell destinations are reachable without typing a URL, either generation. */

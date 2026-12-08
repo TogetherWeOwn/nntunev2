@@ -52,7 +52,7 @@ for (const scenario of ['append then Refresh', 'Refresh fails after save', 'Refr
 		} else if (scenario === 'membership round trip') {
 			await queueStar.click(); await star(row(page, north.id)).click();
 		} else if (left) {
-			await page.getByRole('link', { name: 'Search', exact: true }).first().click();
+			await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).click();
 			await expect(favorite(page)).toHaveCount(0);
 			await page.goBack(); await expect(favorite(page)).toHaveAccessibleName('Favorite North Wind');
 		} else if (changedSelection) {

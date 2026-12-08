@@ -53,7 +53,7 @@ test('keyboard and native sound stay in sync across routes, replacement and relo
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(volume).toHaveValue('42');
 	await expect(page.getByTestId('audio-player')).toHaveCount(1);
-	await nav.getByRole('link', { name: 'Your Library', exact: true }).click();
+	await page.getByTestId('shell-rail').getByRole('link', { name: 'Your Library overview', exact: true }).click();
 	await expect(page).toHaveURL(/\/library$/);
 	await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
 	await expect(page).toHaveURL(/\/library\/tracks$/);
