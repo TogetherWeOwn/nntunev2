@@ -630,6 +630,14 @@ pub struct PrivateAccessSession {
     pub allowed: Result<bool, StoreError>,
 }
 
+pub struct PrivateLibrarySession {
+    pub record: SessionRecord,
+    pub library: PrivatePage,
+}
+
+/// A private library read; `Ok(None)` is a member outside the cohort.
+type PrivatePage = Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError>;
+
 pub(crate) const ADMIN_INVITE_BATCH_MAX: usize = 50;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1564,6 +1572,44 @@ pub trait Store {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
+
+    /// The session row and its member's private library page, in one flight
+    /// when the store supports it. Validate the record before using the page.
+    fn session_with_private_library(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<PrivateLibrarySession>, StoreError>> {
+        async move {
+            let Some(record) = self.session_by_id(id).await? else {
+                return Ok(None);
+            };
+            let library = if record.revoked || record.user_id != signed_user_id {
+                Ok(None)
+            } else {
+                self.private_library(signed_user_id, policy).await
+            };
+            Ok(Some(PrivateLibrarySession { record, library }))
+        }
+    }
+
+    /// [`Self::session_with_private_access`] plus whether the member may have
+    /// ledger tracks, in one flight when the store supports it. `false` means
+    /// the track list is empty.
+    fn session_with_track_membership(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<(PrivateAccessSession, bool)>, StoreError>> {
+        async move {
+            let found = self
+                .session_with_private_access(id, signed_user_id, policy)
+                .await?;
+            Ok(found.map(|access| (access, true)))
+        }
+    }
 
     /// Fetch session and cohort state together when the store supports it.
     /// Validate the returned session record before using its admission result.
@@ -5548,26 +5594,48 @@ where
         .as_ref()
         .filter(|policy| ctx.now < policy.expires_at && bearer.is_none_or(str::is_empty))
     {
-        let token = session_cookie_value(req).ok_or_else(generic_auth)?;
-        let verified = session::VerifiedSession::verify(&ctx.cfg.session_keys(), &token, ctx.now)
-            .map_err(session_error_response)?;
+        let verified = signed_session(ctx, req)?;
         let access = ctx
             .store
             .session_with_private_access(verified.session_id(), verified.signed_user_id(), policy)
             .await
             .map_err(|_| internal())?
             .ok_or_else(generic_auth)?;
-        let claims = verified
-            .check_record(&access.record)
-            .map_err(session_error_response)?;
-        if !access.allowed.map_err(|_| internal())? {
-            return Err(private_listening_required());
-        }
-        return Ok(claims.user_id);
+        return admitted(verified, access);
     }
     let user_id = catalogue_identity(ctx, req, bearer).await?;
     ctx.private_listening_deadline(&user_id).await?;
     Ok(user_id)
+}
+
+/// The cohort member behind a signed cookie and its stored session.
+fn admitted(
+    verified: session::VerifiedSession,
+    access: PrivateAccessSession,
+) -> Result<String, Response> {
+    let claims = verified
+        .check_record(&access.record)
+        .map_err(session_error_response)?;
+    if !access.allowed.map_err(|_| internal())? {
+        return Err(private_listening_required());
+    }
+    Ok(claims.user_id)
+}
+
+/// The session cookie's signed claims, before any store read.
+fn signed_session<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+) -> Result<session::VerifiedSession, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let token = session_cookie_value(req).ok_or_else(generic_auth)?;
+    session::VerifiedSession::verify(&ctx.cfg.session_keys(), &token, ctx.now)
+        .map_err(session_error_response)
 }
 
 async fn catalogue_identity<S, M, D, N>(
@@ -5628,11 +5696,37 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    // A cookie caller with a live private library reads both in one flight.
+    if let Some(policy) = ctx.cfg.private_listening.as_ref().filter(|policy| {
+        policy.library_scope.is_some()
+            && ctx.now < policy.expires_at
+            && bearer.is_none_or(str::is_empty)
+    }) {
+        let verified = match signed_session(ctx, req) {
+            Ok(verified) => verified,
+            Err(resp) => return resp,
+        };
+        let found = match ctx
+            .store
+            .session_with_private_library(verified.session_id(), verified.signed_user_id(), policy)
+            .await
+        {
+            Ok(Some(found)) => found,
+            Ok(None) => return generic_auth(),
+            Err(_) => return internal(),
+        };
+        return match verified.check_record(&found.record) {
+            Ok(claims) => {
+                catalogue_library_entries(ctx, &claims.user_id, Some(found.library)).await
+            }
+            Err(error) => session_error_response(error),
+        };
+    }
     let user_id = match catalogue_identity(ctx, req, bearer).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
-    catalogue_library_entries(ctx, &user_id).await
+    catalogue_library_entries(ctx, &user_id, None).await
 }
 
 /// `GET /api/library`: the legacy alias serving the same entries as
@@ -5661,7 +5755,7 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    let mut response = catalogue_library_entries(ctx, &claims.user_id).await;
+    let mut response = catalogue_library_entries(ctx, &claims.user_id, None).await;
     if is_cookie && response.status == 200 {
         response
             .extra_headers
@@ -5671,8 +5765,13 @@ where
 }
 
 /// Shared store read plus serialization for the two library routes: the
-/// caller arrives authenticated, this only assembles the entries.
-async fn catalogue_library_entries<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, user_id: &str) -> Response
+/// caller arrives authenticated, this only assembles the entries. `read` is
+/// the private page when authentication already fetched it.
+async fn catalogue_library_entries<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    read: Option<PrivatePage>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -5691,7 +5790,11 @@ where
         if ctx.now >= policy.expires_at {
             return private_listening_required();
         }
-        entries = match ctx.store.private_library(user_id, policy).await {
+        let page = match read {
+            Some(page) => page,
+            None => ctx.store.private_library(user_id, policy).await,
+        };
+        entries = match page {
             Ok(Some(entries)) => entries,
             Ok(None) => return private_listening_required(),
             Err(_) => return internal(),
@@ -5863,6 +5966,35 @@ where
     }
 }
 
+fn track_items(rows: &[crate::catalogue::TrackDbRow]) -> Vec<crate::catalogue::TrackResponse> {
+    rows.iter()
+        .map(|row| crate::catalogue::track_response(row, true))
+        .collect()
+}
+
+/// [`catalogue_caller`] for a cookie's whole track list: also says whether
+/// there is anything to list, from the same flight.
+async fn tracks_cookie_caller<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    policy: &crate::private_listening::PrivateListening,
+) -> Result<(String, bool), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let verified = signed_session(ctx, req)?;
+    let (access, member) = ctx
+        .store
+        .session_with_track_membership(verified.session_id(), verified.signed_user_id(), policy)
+        .await
+        .map_err(|_| internal())?
+        .ok_or_else(generic_auth)?;
+    Ok((admitted(verified, access)?, member))
+}
+
 /// `GET /v1/tracks`: the bare array, or keyset pages with
 /// `cursor`/`limit` (README; 422 when malformed, after authentication).
 async fn catalogue_tracks<S, M, D, N>(
@@ -5877,16 +6009,22 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
-        Ok(user_id) => user_id,
+    let whole_list = ctx
+        .cfg
+        .private_listening
+        .as_ref()
+        .filter(|policy| ctx.now < policy.expires_at && query.is_empty() && bearer.is_none());
+    let caller = match whole_list {
+        Some(policy) => tracks_cookie_caller(ctx, req, policy).await,
+        None => catalogue_caller(ctx, req, bearer.map(|(user, _)| user))
+            .await
+            .map(|user_id| (user_id, true)),
+    };
+    let user_id = match caller {
+        Ok((user_id, true)) => user_id,
+        Ok((_, false)) => return catalogue_response(&track_items(&[])),
         Err(resp) => return resp,
     };
-    let track_items =
-        |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
-            rows.iter()
-                .map(|row| crate::catalogue::track_response(row, true))
-                .collect()
-        };
     let (cursor, limit) = if query.is_empty() {
         (None, None)
     } else if let Some(parsed) = crate::catalogue::parse_tracks_query(query) {
