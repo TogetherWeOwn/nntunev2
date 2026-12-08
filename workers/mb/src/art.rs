@@ -344,7 +344,6 @@ pub(super) async fn serve(
         }
         miss => miss,
     };
-    let started = Date::now().as_millis();
     let image = match upstream::load(env, &bucket, target.kind_path(), target.mbid, size).await {
         Ok(image) => image,
         Err(worker::Error::RateLimitExceeded(_)) => return status(429, "private, no-store"),
@@ -355,11 +354,6 @@ pub(super) async fn serve(
         let metadata = object_metadata(target, size, &image, &decoded);
         Some((image.bytes, mime, metadata))
     });
-    worker::console_log!(
-        "art_store_probe kind={} size={size} upstream_and_decode_ms={}",
-        target.kind_path(),
-        Date::now().as_millis() - started
-    );
     // The caller waits for the archive, not for our own write: the object is
     // stored after the reply, and a second request that arrives first only
     // fetches it again.
