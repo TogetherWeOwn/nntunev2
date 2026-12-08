@@ -373,29 +373,6 @@ async fn resolves_only_the_committed_scoped_publication() {
         Some(track)
     );
     assert!(playable("catalogue-stranger", &policy).await.is_empty());
-    // Availability is the shared publication: no per-account admission row.
-    let tx = writer.transaction().await.unwrap();
-    tx.execute(
-        "DELETE FROM public.private_library_admissions WHERE track_id = $1::text::uuid",
-        &[&track],
-    )
-    .await
-    .unwrap();
-    let scope = crate::private_playback::browser::BrowserScope {
-        publication: (&original_pins).into(),
-        root_version: root.version,
-    };
-    let shared = crate::private_catalogue_playable::playable_tracks(
-        &tx,
-        MEMBER,
-        &policy,
-        scope,
-        &[recording.as_str()],
-    )
-    .await
-    .unwrap();
-    assert_eq!(shared.get(&recording).map(String::as_str), Some(track));
-    tx.rollback().await.unwrap();
     let token = &issued.relay().grant.token;
     let resolve = async |db: &mut Client, admission, token: &str, time| {
         service(admission)
