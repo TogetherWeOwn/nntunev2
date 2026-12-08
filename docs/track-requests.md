@@ -177,8 +177,8 @@ and never prints it. Issue the new key, prove it, then revoke the old one.
 ### Live requests
 
 `POST /v1/live-requests` with `{"mbid"}` (a recording) is the bot's "play it
-now": a service-account key with `requests:write` only; any other caller gets
-the unknown-path 404. It answers `{"status":"available","track"}` when the
+now": a service-account key with `requests:write` only; a member or session gets the
+unknown-path 404 and a key without that scope 403. It answers `{"status":"available","track"}` when the
 track is already playable for the account, or is published to the shared
 library and so is admitted to the account on the spot (never fetched a second
 time or charged), `{"status":"not_available"}` when

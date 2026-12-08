@@ -139,7 +139,12 @@ where
                 }),
             )
         }
-        Ok(LiveStart::NotAvailable) => answer("not_available", None),
+        Ok(LiveStart::NotAvailable) => {
+            if created {
+                let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
+            }
+            answer("not_available", None)
+        }
         Ok(LiveStart::SourceDown) | Err(_) => {
             if created {
                 let _ = ctx.store.decline_live_request(&request_id, ctx.now).await;
