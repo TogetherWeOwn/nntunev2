@@ -19,6 +19,8 @@ const MAX_JSON_BYTES: usize = 65_536;
 const LANE_INTERVAL_MS: u64 = 1_250;
 const COVER_LANES: u64 = 24;
 const WIKI_LANES: u64 = 2;
+/// How many lanes one look at the rate limit reads.
+const LANES_PER_LOOK: u64 = 6;
 /// The longest one request waits for its slot before answering 429.
 const MAX_WAIT_MS: u64 = 12_000;
 
@@ -39,7 +41,12 @@ fn rate_limited() -> Error {
 async fn throttle(bucket: &Bucket, origin: &str, lanes: u64) -> Result<()> {
     let started = Date::now().as_millis();
     loop {
-        let states = join_all((0..lanes).map(|lane| async move {
+        // A few neighbouring lanes from a random start, not all of them: one
+        // round of reads instead of several (a Worker keeps six connections
+        // open), and waiters spread over the lanes.
+        let first = (worker::js_sys::Math::random() * lanes as f64) as u64;
+        let states = join_all((0..LANES_PER_LOOK.min(lanes)).map(|offset| async move {
+            let lane = (first + offset) % lanes;
             let key = format!("art/v1/rate/{origin}-{lane}");
             let previous = bucket.head(&key).await?;
             let free_at = previous
