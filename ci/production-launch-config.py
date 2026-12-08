@@ -171,6 +171,10 @@ def api_config(env, *, verified_hyperdrive_ids):
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
         variables["REQUEST_FULFILMENT_ENABLED"] = "1"
+        # Unset keeps the Worker default; -1 is unlimited.
+        if env.get("SERVICE_ACCOUNT_MONTHLY_REQUESTS"):
+            variables["SERVICE_ACCOUNT_MONTHLY_REQUESTS"] = checked(
+                env, "SERVICE_ACCOUNT_MONTHLY_REQUESTS", r"-1|[0-9]{1,7}")
     return {
         "name": API,
         "main": "build/worker/shim.mjs",

@@ -284,6 +284,8 @@ pub struct Config {
     pub(crate) track_requests_seed_key: Option<String>,
     /// Paid members may request (`REQUEST_FULFILMENT_PAID_MEMBERS`, ADR 0018).
     pub(crate) track_requests_paid: bool,
+    /// Monthly requests a service account may make (`SERVICE_ACCOUNT_MONTHLY_REQUESTS`).
+    pub(crate) service_account_requests: u32,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -411,6 +413,7 @@ impl Config {
             track_requests_owner: None,
             track_requests_seed_key: None,
             track_requests_paid: false,
+            service_account_requests: crate::track_requests::SERVICE_DEFAULT_REQUESTS,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -13800,6 +13803,12 @@ pub(crate) mod tests {
                     Some(row) if row.enabled => crate::track_requests::limit_of(row.monthly_quota),
                     _ => return Ok(CreateOutcome::NotEligible),
                 };
+                let used = self.track_request_usage(user_id, month).await?;
+                if used >= limit {
+                    return Ok(CreateOutcome::QuotaExhausted { used, limit });
+                }
+            }
+            if let Allowance::Service { limit } = allowance {
                 let used = self.track_request_usage(user_id, month).await?;
                 if used >= limit {
                     return Ok(CreateOutcome::QuotaExhausted { used, limit });
