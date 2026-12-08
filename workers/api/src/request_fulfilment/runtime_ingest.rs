@@ -88,6 +88,8 @@ const STAGING_TONE_SHA256: &str =
 /// Each cleanup step after a failed upload. An upload stops with room for
 /// both left in the tick's pull budget, so a hang still frees its digest lease.
 const CLEANUP_SECS: u64 = 10;
+const ART_WARM_MS: u64 = 3_000;
+const WRITER_STEP_MS: u64 = 20_000;
 const INGEST_UNAVAILABLE: HandoffError = HandoffError {
     code: "fulfilment_ingest_unavailable",
     retryable: true,
@@ -229,17 +231,20 @@ impl<'a> ProgrammaticSink<'a> {
             "{ticket}-{}",
             uuid_text(fresh_uuid().map_err(upload_error)?)
         );
-        let created = create(
-            &mut writer,
-            auth,
-            &scope,
-            &request,
-            &attempt,
-            &self.root,
-            reload,
-        )
-        .await
-        .map_err(upload_error)?;
+        let created = bounded(async {
+            create(
+                &mut writer,
+                auth,
+                &scope,
+                &request,
+                &attempt,
+                &self.root,
+                reload,
+            )
+            .await
+            .map_err(upload_error)
+        })
+        .await?;
         let CreateResult::New(created) = created else {
             return Err(INGEST_UNAVAILABLE);
         };
@@ -416,42 +421,49 @@ impl<'a> ProgrammaticSink<'a> {
 
     /// Fills the release's covers into R2 so the first listener does not wait
     /// on Cover Art Archive. The MusicBrainz Worker accepts and returns at once,
-    /// and a failure costs only that first wait.
+    /// and a failure or a late answer costs only that first wait.
     async fn prewarm_art(&self, release: &str) {
         if let Ok(art) = self.env.service("ART_MB") {
             let url = format!("https://nntune-mb/internal/art/release/{release}?warm=1");
-            let _ = art.fetch(url, None).await;
+            let warm = async { art.fetch(url, None).await.map(drop).map_err(drop) };
+            let _ = with_deadline(warm, ART_WARM_MS, ()).await;
         }
     }
 
     pub(super) async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
-        let writer = self.writer().await;
-        let scope = self.runtime.scope();
-        publication::published(
-            &writer,
-            ticket,
-            &self.owner,
-            scope.environment,
-            scope.library,
-        )
+        bounded(async {
+            let writer = self.writer().await;
+            let scope = self.runtime.scope();
+            publication::published(
+                &writer,
+                ticket,
+                &self.owner,
+                scope.environment,
+                scope.library,
+            )
+            .await
+            .map(|found| found.then_some(IngestStatus::Playable))
+            .map_err(upload_error)
+        })
         .await
-        .map(|found| found.then_some(IngestStatus::Playable))
-        .map_err(upload_error)
     }
 
     pub(super) async fn serving(&self, tags: &Tags) -> Result<Option<String>, HandoffError> {
         if self.fixture_only {
             return Ok(None);
         }
-        let writer = self.writer().await;
-        let scope = self.runtime.scope();
-        publication::serving(
-            &writer,
-            tags.track_row(),
-            (&self.owner, scope.environment, scope.library),
-        )
+        bounded(async {
+            let writer = self.writer().await;
+            let scope = self.runtime.scope();
+            publication::serving(
+                &writer,
+                tags.track_row(),
+                (&self.owner, scope.environment, scope.library),
+            )
+            .await
+            .map_err(upload_error)
+        })
         .await
-        .map_err(upload_error)
     }
 
     pub(super) async fn adopt_twin(
@@ -465,33 +477,49 @@ impl<'a> ProgrammaticSink<'a> {
         }
         let retain_until = i64::try_from(clock() + RETAIN_SECS).map_err(|_| INGEST_UNAVAILABLE)?;
         let scope = self.runtime.scope();
-        let mut writer = self.writer().await;
-        let mut tx = begin(&mut writer).await.map_err(|_| INGEST_UNAVAILABLE)?;
-        let serving = publication::adopt_twin(
-            &mut tx,
-            ticket,
-            tags.track_row(),
-            verified,
-            (&self.owner, scope.environment, scope.library),
-            (retain_until, self.cohort.as_ref()),
-        )
-        .await
-        .map_err(upload_error)?;
-        let Some(serving) = serving else {
-            let reserved =
-                publication::digest_reserved(&tx, verified, scope.environment, scope.library)
-                    .await
-                    .map_err(upload_error)?;
-            return if reserved {
-                Err(retry(DIGEST_RESERVED))
-            } else {
-                Ok(None)
+        bounded(async {
+            let mut writer = self.writer().await;
+            let mut tx = begin(&mut writer).await.map_err(|_| INGEST_UNAVAILABLE)?;
+            let serving = publication::adopt_twin(
+                &mut tx,
+                ticket,
+                tags.track_row(),
+                verified,
+                (&self.owner, scope.environment, scope.library),
+                (retain_until, self.cohort.as_ref()),
+            )
+            .await
+            .map_err(upload_error)?;
+            let Some(serving) = serving else {
+                let reserved =
+                    publication::digest_reserved(&tx, verified, scope.environment, scope.library)
+                        .await
+                        .map_err(upload_error)?;
+                // Ended before the writer is freed: the other lane may take it at once,
+                // and must not start its transaction behind this one's unanswered end.
+                tx.rollback().await.map_err(|_| INGEST_UNAVAILABLE)?;
+                return if reserved {
+                    Err(retry(DIGEST_RESERVED))
+                } else {
+                    Ok(None)
+                };
             };
-        };
-        // A lost commit reply is reconciled via status(ticket).
-        tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
-        Ok(Some(serving))
+            // A lost commit reply is reconciled via status(ticket).
+            tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
+            Ok(Some(serving))
+        })
+        .await
     }
+}
+
+/// A writer step outside an upload's own deadline: a few statements in one
+/// transaction, which `begin` caps at 10 s on the server. One still waiting
+/// past this is stuck on its connection, so the lane retries instead of
+/// holding the tick.
+async fn bounded<T>(
+    step: impl std::future::Future<Output = Result<T, HandoffError>>,
+) -> Result<T, HandoffError> {
+    with_deadline(step, WRITER_STEP_MS, retry("fulfilment_writer_timed_out")).await
 }
 
 /// Frame arbitrary source chunks for the envelope sealer. The caller must
