@@ -825,6 +825,27 @@ pub fn releases_list_with_group_statement() -> &'static str {
      WHERE r.mbid = ANY($1::uuid[]) ORDER BY r.mbid ASC LIMIT $2"
 }
 
+/// Joins `ra.mbid` and `a` (`mb_artist`) for the recording `rec` on release `r`. The recording's
+/// own credit wins when the mirror has it. Otherwise the release artist, unless that is Various
+/// Artists: then the artist on most release groups (two or more) among a bounded sample.
+macro_rules! recording_artist_join {
+    () => {
+        " LEFT JOIN LATERAL (SELECT coalesce((SELECT c.artist_mbid FROM mb_recording_artist c \
+         JOIN mb_artist ca ON ca.mbid = c.artist_mbid WHERE c.recording_mbid = rec.mbid \
+         ORDER BY c.position LIMIT 1), CASE \
+         WHEN r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'::uuid THEN r.artist_mbid \
+         ELSE coalesce((SELECT tr.artist_mbid FROM (SELECT release_mbid FROM mb_track \
+         WHERE recording_mbid = rec.mbid LIMIT 200) s JOIN mb_release tr ON tr.mbid = s.release_mbid \
+         JOIN mb_artist ta ON ta.mbid = tr.artist_mbid \
+         WHERE tr.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377'::uuid \
+         GROUP BY tr.artist_mbid HAVING count(DISTINCT coalesce(tr.release_group_mbid, tr.mbid)) > 1 \
+         ORDER BY count(DISTINCT coalesce(tr.release_group_mbid, tr.mbid)) DESC, \
+         min(tr.year) NULLS LAST, tr.artist_mbid LIMIT 1), r.artist_mbid) END) AS mbid) ra ON true \
+         LEFT JOIN mb_artist a ON a.mbid = ra.mbid "
+    };
+}
+pub(crate) use recording_artist_join;
+
 /// Track-occurrence collection page, member-scoped: every member `mb_track`
 /// appearance with its recording, release, and artist (inner joins —
 /// `mb_track` foreign keys guarantee the parents). Ordered by release, then
@@ -840,15 +861,17 @@ pub fn releases_list_with_group_statement() -> &'static str {
 /// slots. [`retain_member_track_occurrences`] stays as the post-filter
 /// safety net.
 pub fn tracks_list_statement() -> &'static str {
-    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
+    concat!(
+        "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
      rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     JOIN mb_release r ON r.mbid = t.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
+     JOIN mb_release r ON r.mbid = t.release_mbid",
+        recording_artist_join!(),
+        "     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $3"
+    )
 }
 
 /// One release with its artist by MBID. Parameters: release MBID ($1, text
@@ -883,14 +906,16 @@ pub fn release_tracks_statement() -> &'static str {
 /// columns, for a recording outside the caller's library. Parameters:
 /// recording MBID ($1, shape-checked by the handler).
 pub fn recording_occurrence_statement() -> &'static str {
-    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
+    concat!(
+        "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
      rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     JOIN mb_release r ON r.mbid = t.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     WHERE t.recording_mbid = $1::text::uuid \
+     JOIN mb_release r ON r.mbid = t.release_mbid",
+        recording_artist_join!(),
+        "     WHERE t.recording_mbid = $1::text::uuid \
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1"
+    )
 }
 
 /// Largest `limit` a paged `GET /v1/tracks` request may ask for.
@@ -1057,17 +1082,19 @@ pub fn first_member_occurrence(rows: Vec<TrackDbRow>, recording_mbid: &str) -> O
 /// canonical, so the cast cannot fail), medium ($4) and track ($5); the
 /// row bound ($6, page `limit + 1`).
 pub fn tracks_page_statement() -> &'static str {
-    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
+    concat!(
+        "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
      rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     JOIN mb_release r ON r.mbid = t.release_mbid \
-     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
+     JOIN mb_release r ON r.mbid = t.release_mbid",
+        recording_artist_join!(),
+        "     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
      ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
      WHERE $3::text IS NULL \
      OR (t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2) \
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6"
+    )
 }
 
 /// One page's bounded member batch: picks the first `$3` well-formed
