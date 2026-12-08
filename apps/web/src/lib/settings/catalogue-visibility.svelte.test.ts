@@ -67,3 +67,18 @@ it('forgets the choice when the account changes', async () => {
 	expect(await visibility.playableOnly()).toBe(false);
 	expect(fetchMock).toHaveBeenCalledTimes(2);
 });
+
+it('saves quick changes in order so the last click is the one kept', async () => {
+	const visibility = await store();
+	fetchMock.mockResolvedValueOnce(reply(true));
+	await visibility.playableOnly();
+	const bodies: string[] = [];
+	fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+		bodies.push(String(init.body));
+		await new Promise((resolve) => setTimeout(resolve, bodies.length === 1 ? 20 : 0));
+		return reply(false);
+	});
+	await Promise.all([visibility.set(false), visibility.set(true)]);
+	expect(bodies).toEqual(['{"show_unavailable":false}', '{"show_unavailable":true}']);
+	expect(visibility.showUnavailable).toBe(true);
+});

@@ -1,6 +1,7 @@
 -- The newest published track per recording that browser play would open for
 -- this caller: the joins and filters of private_catalogue_read.sql. $5 is the
--- recordings to check, or NULL for the first $11 playable recordings.
+-- recordings to check, or NULL for the first $11 playable
+-- recordings.
 SELECT DISTINCT ON (t.mbid) t.mbid::text AS mbid, t.id::text AS track_id
 FROM public.catalogue_s3_sources s
 JOIN public.tracks t ON t.id = s.track_id

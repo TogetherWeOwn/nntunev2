@@ -10,6 +10,8 @@ function createCatalogueVisibility() {
 	let loaded = $state(false);
 	let pending: Promise<void> | undefined;
 	let epoch = 0;
+	// Saves run one after another so the last click is the value the server keeps.
+	let saves: Promise<unknown> = Promise.resolve();
 
 	const publish = (value: boolean) => {
 		if (value === showUnavailable) return;
@@ -68,8 +70,13 @@ function createCatalogueVisibility() {
 			if (next === showUnavailable) return true;
 			const [previous, run] = [showUnavailable, epoch];
 			publish(next);
-			try {
+			const save = saves.then(async () => {
+				if (run !== epoch) throw new Error('Account changed');
 				await (await client()).putMemberSettings(next);
+			});
+			saves = save.catch(() => {});
+			try {
+				await save;
 				return true;
 			} catch {
 				if (run === epoch && showUnavailable === next) publish(previous);

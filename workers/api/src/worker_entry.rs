@@ -5544,15 +5544,39 @@ impl Store for PgStore {
                 let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
                     return Ok(Default::default());
                 };
-                let db = self.connect().await?;
-                crate::private_catalogue_playable::playable_tracks(
-                    &db,
+                let mut db = self.connect().await?;
+                if recordings.is_some() {
+                    return crate::private_catalogue_playable::playable_tracks(
+                        &db,
+                        user_id,
+                        policy,
+                        settings.scope(),
+                        recordings,
+                    )
+                    .await;
+                }
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let all = crate::private_catalogue_playable::playable_tracks(
+                    &tx,
                     user_id,
                     policy,
                     settings.scope(),
-                    recordings,
+                    None,
                 )
-                .await
+                .await?;
+                if all.len() > crate::private_catalogue_playable::CATALOGUE_MAX {
+                    let _ = emit_record(
+                        crate::logging::Level::Error,
+                        "api.catalogue.playable_too_large",
+                        &self.trace_id,
+                        serde_json::json!({"limit": crate::private_catalogue_playable::CATALOGUE_MAX}),
+                    );
+                    return Err(StoreError);
+                }
+                Ok(all)
             },
             TOTAL_TIMEOUT_MS,
         )

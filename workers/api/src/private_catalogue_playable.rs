@@ -10,13 +10,14 @@ use crate::{
     private_playback::browser::BrowserScope, storage_digest_read::uuid_text,
 };
 
-/// The most recordings one read of the whole playable catalogue returns.
-const CATALOGUE_MAX: i64 = 5_000;
+/// The most playable recordings a whole-catalogue read accepts; one more and it fails
+/// instead of returning a partial answer.
+pub(crate) const CATALOGUE_MAX: usize = 20_000;
 
 /// Recording MBID to the newest published track id, for the recordings this
 /// caller's browser play would open: those of `recordings`, or with `None` the
-/// whole catalogue up to [`CATALOGUE_MAX`]. Empty for a caller outside the
-/// private-listening cohort.
+/// whole catalogue, at most [`CATALOGUE_MAX`] plus one row. Empty for a caller
+/// outside the private-listening cohort.
 pub(crate) async fn playable_tracks(
     db: &impl PgQuery,
     user: &str,
@@ -47,7 +48,10 @@ pub(crate) async fn playable_tracks(
                 (&uuid_text(scope.root_version), Type::TEXT),
                 (&uuid_text(publication.provider_configuration), Type::TEXT),
                 (&publication.bucket, Type::TEXT),
-                (&CATALOGUE_MAX, Type::INT8),
+                (
+                    &i64::try_from(CATALOGUE_MAX).map_err(|_| StoreError)?,
+                    Type::INT8,
+                ),
             ],
         )
         .await
