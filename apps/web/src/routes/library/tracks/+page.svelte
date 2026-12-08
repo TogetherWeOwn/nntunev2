@@ -6,6 +6,8 @@
 	import { staleLabel } from '#lib/library/cache.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import { rowsFromLibrary } from '#lib/library/library-rows.js';
+	import type { MenuAction } from '#lib/interactions/context-menu.js';
+	import { SNOOZE_DAYS } from '#lib/library/taste.js';
 	import { addRowsToQueue, copyRowLink, playableRow, playRows } from '#lib/library/play-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { resolveShareTarget } from '#lib/player/shareTimestamp.js';
@@ -96,6 +98,16 @@
 		listing.loadError ?? (listing.requiresSignIn ? 'Sign in to see what is new on NNTune.' : 'New songs are not available right now. Try again in a moment.')
 	);
 
+	function preferenceActions(id: string): MenuAction[] {
+		const control = likes?.controls(id);
+		if (!control?.taste) return [];
+		const { set, saved } = control.taste;
+		const choices = [['dislike', 'Dislike'], ['hide', 'Hide'], ['ban', 'Ban'], ['snooze', `Snooze for ${SNOOZE_DAYS} days`]] as const;
+		const children: MenuAction[] = choices.map(([signal, label]) => ({ label, checked: saved === signal, run: () => void set(signal) }));
+		if (saved) children.push({ label: 'Clear track preference', run: () => void set(null) });
+		return [{ label: 'Track preferences', disabled: control.pending, ...(control.pending && { hint: 'Saving an account change…' }), children }];
+	}
+
 	function playAll(list = shown): void {
 		void playRows(player, list);
 	}
@@ -150,7 +162,7 @@
 				listTestId="library-list" itemTestId="library-item"
 				onplay={(row) => void playRows(player, shown, row.id)}
 				onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
-				likes={(row) => (row.likeTargetId ? likes?.controls(row.id) : undefined)} />
+				likes={(row) => (row.likeTargetId ? likes?.controls(row.id) : undefined)} extraActions={(row) => preferenceActions(row.id)} />
 		{/if}
 	{/if}
 </main>

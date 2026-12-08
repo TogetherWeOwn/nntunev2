@@ -18,6 +18,8 @@ export interface TrackRow {
 	/** The id an account heart is stored under, when this row can be liked. */
 	likeTargetId?: string;
 	playable: boolean;
+	/** No "Copy link": the song is not one a link can open. */
+	unlinkable?: boolean;
 }
 
 export type SortId = 'custom' | 'title' | 'artist' | 'album' | 'added' | 'duration';

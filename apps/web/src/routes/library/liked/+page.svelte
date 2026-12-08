@@ -1,8 +1,11 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient } from '#lib/api/client.js';
+	import { readTracks, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import { shuffled } from '#lib/catalogue/play.js';
-	import { rowsFromLibrary } from '#lib/library/library-rows.js';
+	import { rowFromCatalogue, rowsFromLibrary } from '#lib/library/library-rows.js';
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
 	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
@@ -24,16 +27,36 @@
 	const likes = $derived(listing.likes);
 	const ready = $derived(!!likes?.likes && !listing.loading && !listing.loadError && !listing.unavailable);
 
-	// Hearts join the listing on the id they are stored under; a heart whose song is not in the
-	// listing has nothing to show, so it stays out rather than appearing as an unknown track.
-	const rows = $derived.by(() => {
-		const byTarget = new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : [])));
-		return (likes?.likes ?? []).flatMap((like): TrackRow[] => {
-			const row = like.kind === 'track' ? byTarget.get(like.targetId) : undefined;
-			if (!row || likes?.controls(row.id)?.liked === false) return [];
-			return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
-		});
+	// Hearts join the listing on the id they are stored under. The listing holds only the newest
+	// songs, so the rest are looked up in the catalogue; one it cannot name stays out.
+	const listed = $derived(new Map(rowsFromLibrary(listing.items).flatMap((row) => (row.likeTargetId ? [[row.likeTargetId, row] as const] : []))));
+	const songs = $derived((likes?.likes ?? []).filter((like) => like.kind === 'track'));
+	const cache = new Map<string, CatalogueTrack | null>();
+	let found = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
+	let lookupFailed = $state(false);
+	const unlisted = $derived(listing.loading ? [] : songs.filter((like) => !listed.has(like.targetId)).map((like) => like.targetId));
+	const resolving = $derived(!lookupFailed && unlisted.some((target) => !found.has(target)));
+
+	$effect(() => {
+		const wanted = unlisted;
+		const owner = listing.account?.owner;
+		lookupFailed = false;
+		if (!owner || !wanted.length) return;
+		const controller = new AbortController();
+		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+		void readTracks(client, wanted, controller.signal, cache).then(
+			() => { if (!controller.signal.aborted) found = new Map(cache); },
+			() => { if (!controller.signal.aborted) { found = new Map(cache); lookupFailed = true; } }
+		);
+		return () => controller.abort();
 	});
+
+	const rows = $derived(songs.flatMap((like): TrackRow[] => {
+		const track = found.get(like.targetId);
+		const row = listed.get(like.targetId) ?? (track ? rowFromCatalogue(like.targetId, track) : undefined);
+		if (!row || likes?.controlsForTarget(like.targetId)?.liked === false) return [];
+		return [{ ...row, key: `${row.key}:${like.targetId}`, addedAt: like.createdAt > 1e11 ? like.createdAt / 1000 : like.createdAt }];
+	}));
 	let query = $state('');
 	let sort = $state<SortId>('custom');
 	let view = $state<'list' | 'compact'>('list');
@@ -42,7 +65,7 @@
 	const status = $derived(
 		listing.requiresSignIn ? 'Sign in to see your Liked Songs.'
 			: listing.unavailable ? 'Liked Songs are not available right now. Try again in a moment.'
-			: (listing.loadError ?? likes?.feedback ?? '')
+			: (listing.loadError ?? (!likes?.likes && likes?.feedback ? 'Could not load your Liked Songs.' : ''))
 	);
 </script>
 
@@ -62,18 +85,22 @@
 			{#if listing.requiresSignIn}<a class="pill" href="/login">Sign in</a>{/if}
 			<button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button>
 		</section>
-	{:else if !ready}
+	{:else if !ready || (resolving && rows.length === 0)}
 		<p role="status" class="notice">Loading your Liked Songs…</p>
 	{:else}
 		{#if listing.account}
 			<MoveFavorites account={listing.account} onmoved={() => void listing.refresh()}
-				onSessionChanged={listing.handleLocalAuthTransition} onVerificationSuspended={listing.suspendVerification} />
+				onSessionChanged={listing.sessionChanged} onVerificationSuspended={listing.suspendVerification} />
+		{/if}
+		{#if likes?.feedback}<p role="status" class="notice">{likes.feedback}</p>{/if}
+		{#if lookupFailed}
+			<p role="alert" class="notice">Some songs could not be loaded. <button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button></p>
 		{/if}
 		{#if rows.length === 0}
 			<EmptyState icon="heart" title="Songs you like will appear here" hint="Save songs by tapping the heart." action={{ label: 'Find songs', href: '/search' }} />
 		{:else}
 			<ActionRow
-				playLabel="Play Liked Songs" playing={playing && inList}
+				canPlay={shown.some((row) => row.playable)} playLabel="Play Liked Songs" playing={playing && inList}
 				onplay={() => (inList ? void player.media.playCurrent() : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
 				onshuffle={() => void playRows(player, shuffled(shown))}
 				menu={[{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) }]}
@@ -85,7 +112,7 @@
 					rows={shown} label="Liked Songs" {view} {playingId} {playing}
 					onplay={(row) => void playRows(player, shown, row.id)}
 					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}
-					likes={(row) => likes?.controls(row.id)} />
+					likes={(row) => (row.likeTargetId ? likes?.controlsForTarget(row.likeTargetId) : undefined)} />
 			{/if}
 		{/if}
 	{/if}

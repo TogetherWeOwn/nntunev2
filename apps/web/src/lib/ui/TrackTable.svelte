@@ -45,6 +45,11 @@
 	const tabKey = $derived(rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key);
 	let list = $state<HTMLOListElement>();
 	let menu = $state.raw<MenuRequest | null>(null);
+	// A menu snapshots account state, so it closes when that row's account controls are withdrawn.
+	let menuHeartRow = $state.raw<TrackRow>();
+	$effect(() => {
+		if (menu && menuHeartRow && !likes?.(menuHeartRow)) menu = null;
+	});
 	let pointer = 'mouse';
 	let scrolledFor: string | null = null;
 
@@ -62,18 +67,19 @@
 	function actionsFor(row: TrackRow): MenuAction[] {
 		const heart = likes?.(row);
 		return [
-			...(onqueue ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
+			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(row.playable ? [addToPlaylistAction([row.id])] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
-			...(oncopylink ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
+			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...(extraActions?.(row) ?? [])
 		];
 	}
 
 	function openMenu(row: TrackRow, invoker: HTMLElement, point?: { x: number; y: number }) {
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
+		menuHeartRow = likes?.(row) ? row : undefined;
 		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
 	}
 

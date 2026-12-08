@@ -118,6 +118,8 @@ export function createLibraryListing(player: Player, options: { onLoaded?: (rest
 		get likes() { return trackLikes; },
 		refresh: () => refresher.refresh(),
 		suspendVerification: refresher.suspendVerification,
+		/** A page found the session replaced: re-verify. Unlike a sign-out here, device data stays. */
+		sessionChanged: () => refresher.handleLocalAuthTransition(),
 		handleLocalAuthTransition() { boundary(); refresher.handleLocalAuthTransition(); },
 		start(): () => void {
 			const onStorage = (event: StorageEvent) => {

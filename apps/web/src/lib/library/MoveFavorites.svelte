@@ -6,6 +6,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import type { AccountSession } from '../auth-fence.js';
+	import { pushToast } from '../shell/toasts.js';
 	import { browserStorage, verifiedFavoritesKey } from './cache.js';
 	import { loadFavorites, updateStoredFavorites } from './favorites.js';
 	import { importDeviceLikes } from './likes.js';
@@ -20,7 +21,6 @@
 	const readIds = () => (account.deviceScope ? loadFavorites(account.storage, local) : []);
 	let count = $state(readIds().length);
 	let moving = $state(false);
-	let feedback = $state('');
 	let active: AbortController | undefined;
 
 	$effect(() => {
@@ -43,7 +43,6 @@
 		const run: AccountSession['run'] = (work) => owner.run(() => (isCurrent() ? work() : undefined));
 		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal, session: { owner } });
 		moving = true;
-		feedback = '';
 		try {
 			const outcome = await importDeviceLikes(client, readIds(), {
 				binding, isCurrent, run,
@@ -57,12 +56,18 @@
 			await run(() => {
 				count = readIds().length;
 				if (!outcome) return;
-				feedback = outcome === 'complete' ? 'Moved to Liked Songs.' : 'Some songs could not be moved. Try again.';
+				const partial = 'Some songs could not be moved. Try again.';
+				pushToast({
+					'cleanup-failed': 'Saved to Liked Songs, but this device’s old list could not be cleared.',
+					'none-confirmed': 'Could not move your songs. Try again.',
+					partial,
+					complete: count ? partial : 'Moved to Liked Songs.'
+				}[outcome]);
 			});
 		} catch (error) {
 			if (signal.aborted) return;
 			if (error instanceof ApiError && (error.status === 401 || error.status === 412)) onSessionChanged();
-			else feedback = 'Could not move your songs. Try again.';
+			else pushToast('Could not move your songs. Try again.');
 		} finally {
 			if (!signal.aborted && !owner.isCurrent()) onVerificationSuspended();
 			if (isCurrent()) onmoved();
@@ -71,13 +76,10 @@
 	}
 </script>
 
-{#if count > 0 || feedback}
+{#if count > 0}
 	<div class="banner">
-		{#if count > 0}
-			<p>You have {count} {count === 1 ? 'song' : 'songs'} saved from before hearts.</p>
-			<button type="button" class="pill" aria-disabled={moving} onclick={move}>{moving ? 'Moving…' : 'Move to Liked Songs'}</button>
-		{/if}
-		<p role="status">{feedback}</p>
+		<p>You have {count} {count === 1 ? 'song' : 'songs'} saved from before hearts.</p>
+		<button type="button" class="pill" aria-disabled={moving} onclick={move}>{moving ? 'Moving…' : 'Move to Liked Songs'}</button>
 	</div>
 {/if}
 

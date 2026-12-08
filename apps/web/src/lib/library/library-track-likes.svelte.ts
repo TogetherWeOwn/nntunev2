@@ -157,7 +157,7 @@ export function createLibraryTrackLikes(onInvalidated?: () => void) {
 		}
 	}
 
-	return { beginRefresh, publish, clear: () => { retire(); feedback = ''; }, invalidate, retire, get feedback() { return feedback; }, get likes() { return owner?.likes; }, controls(id: string) {
+	return { beginRefresh, publish, clear: () => { retire(); feedback = ''; }, invalidate, retire, get feedback() { return feedback; }, get likes() { return owner?.likes; }, controlsForTarget: (target: string) => (owner ? controls(target) : undefined), controls(id: string) {
 		const target = owner?.targets.get(id);
 		return target ? controls(target) : undefined;
 	} };
