@@ -29,7 +29,7 @@ test('app shortcuts act once on the live native audio across routes and stop at 
 	await page.keyboard.press('k');
 	await expect(status(page)).toHaveText('Paused');
 	const pausedAt = await time(page);
-	const home = page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true });
+	const home = page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true });
 	await home.click();
 	await expect(page).toHaveURL(/\/home$/);
 	await expect(page.locator('#library-density')).toHaveCount(0);

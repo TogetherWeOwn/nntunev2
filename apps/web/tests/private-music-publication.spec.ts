@@ -224,7 +224,7 @@ test('invited playback keeps the arranged queue and seek position across Library
 		await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.currentTime)).toBeCloseTo(position, 2);
 	};
 
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Home', exact: true }).click();
 	await expect(page).toHaveURL(origin + '/home');
 	await expect(page.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 	await expect(queue).toHaveCount(0);

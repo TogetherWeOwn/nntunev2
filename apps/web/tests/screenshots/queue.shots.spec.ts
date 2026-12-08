@@ -45,7 +45,7 @@ test('the bar queue button opens the queue beside any page', async ({ page }) =>
 	await panel.getByTestId('queue-item').filter({ hasText: 'Velvet Static' }).hover();
 	await panel.getByRole('button', { name: 'Remove Velvet Static from queue' }).click();
 	await expect(panel.getByTestId('queue-item')).toHaveCount(4);
-	await page.getByRole('link', { name: 'Search', exact: true }).first().click();
+	await page.getByTestId('shell-topbar').getByRole('link', { name: 'Browse', exact: true }).click();
 	await expect(panel.getByTestId('queue-item')).toHaveCount(4);
 	await panel.getByRole('button', { name: 'Close queue panel' }).click();
 	await expect(panel).toHaveCount(0);

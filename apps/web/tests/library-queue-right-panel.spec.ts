@@ -84,7 +84,7 @@ test('keyboard moves the same live queue to the right slot and back', async ({ p
 for (const view of ['Tracks', 'Albums', 'outside the panel'] as const) {
 	test(`auth teardown restores or preserves focus: ${view}`, async ({ page }) => {
 		await seed(page);
-		const home = page.getByTestId('shell-rail').getByRole('link', { name: 'Home' });
+		const home = page.getByTestId('shell-topbar').getByRole('link', { name: 'Home' });
 		const retry = page.getByRole('button', { name: 'Retry', exact: true });
 		const collections = page.getByRole('region', { name: 'Library collections' });
 		if (view === 'Albums') {
