@@ -71,8 +71,8 @@ impl IngestSink for KeepSink {
         _: &str,
         _: SinkFile<'_>,
         _: &VerifiedFile,
-    ) -> Result<bool, HandoffError> {
-        Ok(false)
+    ) -> Result<Option<String>, HandoffError> {
+        Ok(None)
     }
 }
 

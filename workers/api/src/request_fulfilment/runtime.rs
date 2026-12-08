@@ -361,7 +361,7 @@ impl IngestSink for MirrorIngest<'_> {
         ticket: &str,
         file: SinkFile<'_>,
         verified: &VerifiedFile,
-    ) -> Result<bool, HandoffError> {
+    ) -> Result<Option<String>, HandoffError> {
         let tags = self.mirror.fulfilment_tags(file).await?;
         self.sink.adopt_twin(ticket, &tags, verified).await
     }

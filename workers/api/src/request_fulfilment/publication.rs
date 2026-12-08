@@ -1,6 +1,8 @@
 use nntune_core::s3_locator::{S3Binding, S3Locator};
 use nntune_ingest::{
-    catalogue_publication::{stage_with_duration, PublishedObject, VerifiedOccurrence},
+    catalogue_publication::{
+        stage_with_duration, PublishedObject, VerifiedOccurrence, MAX_TRACK_TITLE_BYTES,
+    },
     multipart::readback_inventory::VerifiedCompletedReadback,
     track_writers::{validate_track_row, TrackRow},
 };
@@ -19,6 +21,7 @@ use crate::{
 /// A retained, unquarantined object published by the owner in the scope.
 const PUBLISHED: &str = "FROM public.ingest_jobs j
      JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
+     JOIN public.tracks t ON t.id = s.track_id
      JOIN public.storage_validated_digest_winners w USING (object_id)
      JOIN public.storage_validated_digest_references r
        ON (r.environment_id, r.library_id, r.reference_id, r.object_id) =
@@ -54,7 +57,9 @@ pub(crate) async fn published(
 /// Publishes `track` under `ticket` against an object that already holds
 /// `verified`'s bytes, as [`publish`] would after an upload. The library
 /// keeps one object per digest, so a sibling edition's identical file can
-/// only be published this way. `false` when no such object exists.
+/// only be published this way. Returns the ticket now serving `track`:
+/// `ticket`, or the twin's own when it already serves this very track;
+/// `None` when no such object exists.
 pub(crate) async fn adopt_twin(
     tx: &mut Transaction<'_>,
     ticket: &str,
@@ -62,18 +67,22 @@ pub(crate) async fn adopt_twin(
     verified: &VerifiedFile,
     (owner, environment, library): (&str, [u8; 16], [u8; 16]),
     (retain_until, policy): (i64, Option<&PrivateListening>),
-) -> Result<bool, UploadError> {
+) -> Result<Option<String>, UploadError> {
     use UploadError::{Refused, Unconfirmed};
     validate_track_row(&track).map_err(|_| Refused)?;
+    if track.title.len() > MAX_TRACK_TITLE_BYTES {
+        return Err(Refused);
+    }
     let (environment, library) = (uuid_text(environment), uuid_text(library));
     let bytes = i64::try_from(verified.bytes).map_err(|_| Refused)?;
     let twin = tx
         .query_typed_opt(
             &format!(
-                "SELECT w.object_id::text,
-                   (SELECT t.duration_ms FROM public.tracks t WHERE t.id = s.track_id)
+                "SELECT w.object_id::text, t.duration_ms, j.id,
+                   (t.release_id, t.medium_no, t.track_no) = ($6::text::uuid, $7, $8)
                  {PUBLISHED} AND w.plaintext_sha256 = decode($4, 'hex')
-                   AND w.plaintext_bytes = $5 ORDER BY j.id LIMIT 1 FOR SHARE OF w"
+                   AND w.plaintext_bytes = $5
+                 ORDER BY 4 DESC, j.id LIMIT 1 FOR UPDATE OF w"
             ),
             &[
                 (&owner, Type::TEXT),
@@ -81,17 +90,24 @@ pub(crate) async fn adopt_twin(
                 (&library, Type::TEXT),
                 (&verified.sha256, Type::TEXT),
                 (&bytes, Type::INT8),
+                (&track.release_id, Type::TEXT),
+                (&track.medium_no, Type::INT4),
+                (&track.track_no, Type::INT4),
             ],
         )
         .await
         .map_err(|_| Unconfirmed)?;
     let Some(twin) = twin else {
-        return Ok(false);
+        return Ok(None);
     };
     let (object, duration): (String, Option<i32>) = (
         twin.try_get(0).map_err(|_| Unconfirmed)?,
         twin.try_get(1).map_err(|_| Unconfirmed)?,
     );
+    // Re-pointing the track's source would orphan the ticket that serves it.
+    if twin.try_get(3).map_err(|_| Unconfirmed)? {
+        return twin.try_get(2).map(Some).map_err(|_| Unconfirmed);
+    }
     let seq: i64 = tx
         .query_typed_opt(
             "WITH owner AS MATERIALIZED (SELECT id FROM public.users
@@ -166,7 +182,7 @@ pub(crate) async fn adopt_twin(
     .ok_or(Refused)?;
     admit_requesters(tx, policy, owner, (&track_id, ticket)).await;
     attach_reference(tx, &track_id, retain_until).await?;
-    Ok(true)
+    Ok(Some(ticket.to_owned()))
 }
 
 pub(crate) async fn publish(

@@ -93,7 +93,7 @@ impl IngestSink for FakeSink {
         ticket: &str,
         _file: SinkFile<'_>,
         verified: &VerifiedFile,
-    ) -> Result<bool, HandoffError> {
+    ) -> Result<Option<String>, HandoffError> {
         let twin = self
             .accepted
             .borrow()
@@ -101,9 +101,10 @@ impl IngestSink for FakeSink {
             .find(|(_, v, _)| v == verified)
             .cloned();
         let adopted = twin.map(|(_, v, bytes)| (ticket.to_owned(), v, bytes));
-        Ok(adopted
-            .map(|entry| self.accepted.borrow_mut().push(entry))
-            .is_some())
+        Ok(adopted.map(|entry| {
+            self.accepted.borrow_mut().push(entry);
+            ticket.to_owned()
+        }))
     }
 }
 

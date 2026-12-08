@@ -408,12 +408,15 @@ impl<'a> ProgrammaticSink<'a> {
         ticket: &str,
         tags: &Tags,
         verified: &VerifiedFile,
-    ) -> Result<bool, HandoffError> {
+    ) -> Result<Option<String>, HandoffError> {
+        if self.fixture_only {
+            return Ok(None);
+        }
         let retain_until = i64::try_from(clock() + RETAIN_SECS).map_err(|_| INGEST_UNAVAILABLE)?;
         let scope = self.runtime.scope();
         let mut writer = self.writer().await;
         let mut tx = begin(&mut writer).await.map_err(|_| INGEST_UNAVAILABLE)?;
-        let adopted = publication::adopt_twin(
+        let serving = publication::adopt_twin(
             &mut tx,
             ticket,
             tags.track_row(),
@@ -423,11 +426,11 @@ impl<'a> ProgrammaticSink<'a> {
         )
         .await
         .map_err(upload_error)?;
-        if adopted {
+        if serving.is_some() {
             // A lost commit reply is reconciled via status(ticket).
             tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
         }
-        Ok(adopted)
+        Ok(serving)
     }
 }
 
