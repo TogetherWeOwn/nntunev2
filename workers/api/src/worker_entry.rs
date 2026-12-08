@@ -7856,12 +7856,17 @@ impl Store for PgStore {
                     else {
                         return Ok(Lookup::Missing);
                     };
-                    rows.into_iter().next()
+                    match rows.into_iter().next() {
+                        Some(entry) => Some(entry),
+                        None => {
+                            crate::private_library::recording_entry(&*db, user_id, policy, id)
+                                .await?
+                        }
+                    }
                 } else {
                     None
                 };
-                // A recording MBID names the same publication, whose track id keys the cache
-                // and takedowns.
+                // A recording MBID names a publication, whose track id keys the cache and takedowns.
                 let key_id = private
                     .as_ref()
                     .map_or(id, |entry| entry.id.as_str())

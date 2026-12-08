@@ -299,6 +299,32 @@ pub(crate) async fn art_releases(
     .collect()
 }
 
+/// An admitted publication of recording `mbid`, for API callers that name tracks by
+/// recording. `page` keeps its exact track-id match because playback access checks share it.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn recording_entry(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+    mbid: &str,
+) -> Result<Option<LibraryEntry>, StoreError> {
+    let tracks = db
+        .query_typed(
+            "SELECT id::text FROM public.tracks WHERE mbid = $1::text::uuid ORDER BY id LIMIT 8",
+            &[(&mbid, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    for track in tracks {
+        let id: String = track.try_get(0).map_err(|_| StoreError)?;
+        let entry = page(db, user, policy, None, Some(&id)).await?;
+        if let Some(entry) = entry.and_then(|rows| rows.into_iter().next()) {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn page(
     db: &impl PgQuery,
     user: &str,
