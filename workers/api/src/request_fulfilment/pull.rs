@@ -17,6 +17,9 @@ use super::HandoffError;
 
 /// Largest file accepted, in bytes (lossless album tracks stay far below).
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Another upload holds these bytes' digest lease (up to an hour, even after
+/// it failed), so an upload now could never publish. The pull waits it out.
+pub const DIGEST_RESERVED: &str = "fulfilment_digest_reserved";
 
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

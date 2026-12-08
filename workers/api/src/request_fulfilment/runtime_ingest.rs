@@ -38,7 +38,7 @@ use super::{
     publication,
     pull::{refuse, retry},
     worker::PULL_LANES,
-    HandoffError, IngestStatus, VerifiedFile, OWNERLESS_CATALOGUE_SQL,
+    HandoffError, IngestStatus, VerifiedFile, DIGEST_RESERVED, OWNERLESS_CATALOGUE_SQL,
 };
 
 pub(super) struct ProgrammaticSink<'a> {
@@ -438,11 +438,20 @@ impl<'a> ProgrammaticSink<'a> {
         )
         .await
         .map_err(upload_error)?;
-        if serving.is_some() {
-            // A lost commit reply is reconciled via status(ticket).
-            tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
-        }
-        Ok(serving)
+        let Some(serving) = serving else {
+            let reserved =
+                publication::digest_reserved(&tx, verified, scope.environment, scope.library)
+                    .await
+                    .map_err(upload_error)?;
+            return if reserved {
+                Err(retry(DIGEST_RESERVED))
+            } else {
+                Ok(None)
+            };
+        };
+        // A lost commit reply is reconciled via status(ticket).
+        tx.commit().await.map_err(|_| INGEST_UNAVAILABLE)?;
+        Ok(Some(serving))
     }
 }
 

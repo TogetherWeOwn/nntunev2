@@ -244,6 +244,8 @@ pub struct FakeIngest {
     /// File ids whose submit never resolves.
     pub stalled: Vec<String>,
     pub poll_errors: RefCell<Vec<HandoffError>>,
+    /// File ids whose bytes another upload holds the digest lease on.
+    pub reserved: RefCell<Vec<String>>,
 }
 
 impl IngestHandoff for FakeIngest {
@@ -258,6 +260,9 @@ impl IngestHandoff for FakeIngest {
         }
         if self.stalled.contains(&file.file.file_id) {
             std::future::pending::<()>().await;
+        }
+        if self.reserved.borrow().contains(&file.file.file_id) {
+            return Err(super::pull::retry(super::DIGEST_RESERVED));
         }
         let mut submitted = self.submitted.borrow_mut();
         if !submitted.iter().any(|f| ticket(f) == ticket(file)) {

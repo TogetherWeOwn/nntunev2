@@ -185,6 +185,28 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
 }
 
 #[test]
+fn a_reserved_digest_waits_without_spending_an_attempt() {
+    let d = album_deps();
+    d.ingest.reserved.borrow_mut().push("f2".into());
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    let error = job.last_error.as_deref();
+    assert_eq!((job.attempts, error), (0, Some(DIGEST_RESERVED)));
+    assert_eq!(job.due_at, POLL_SECS + 600);
+    // The lease can outlive the pull's own hour; the job keeps waiting.
+    let late = job.updated_at + 3600;
+    block_on(run_tick(&d, late)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert!(matches!(job.state, State::Pulling { .. }), "{job:?}");
+    d.ingest.reserved.borrow_mut().clear();
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+}
+
+#[test]
 fn a_tick_pulls_pairs_until_its_window_closes_and_an_oversized_album_fails() {
     let d = album_deps();
     enqueue(&d, "r1", recording());
@@ -228,7 +250,7 @@ fn a_pull_past_its_deadline_fails_retryably_and_stops_counting() {
     let job = d.store.job("r1").unwrap();
     assert_eq!(job.state.as_str(), "pulling");
     assert_eq!(block_on(d.store.jobs_pulling()), Ok(1));
-    block_on(run_tick(&d, job.updated_at + 3600)).unwrap();
+    block_on(run_tick(&d, job.updated_at + 7800)).unwrap();
     let reason = "pull_overdue".to_string();
     assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
     assert_eq!(block_on(d.store.jobs_pulling()), Ok(0));
