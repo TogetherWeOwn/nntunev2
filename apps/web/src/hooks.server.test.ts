@@ -167,6 +167,10 @@ describe('signed-out visitors', () => {
 
 	it('are denied on paths no route matches', async () => {
 		expect((await renderRequest('https://nntune.com/no-such-page', null)).status).toBe(303);
-		expect((await renderRequest('https://nntune.com/api/no-such-endpoint', null)).status).toBe(401);
+		const denied = await renderRequest('https://nntune.com/api/no-such-endpoint', null);
+		expect(denied.status).toBe(401);
+		const reference = denied.headers.get('x-request-id');
+		expect(reference).toMatch(/^[0-9a-f]{16}$/);
+		expect(await denied.json()).toMatchObject({ code: 'unauthorized', request_id: reference });
 	});
 });

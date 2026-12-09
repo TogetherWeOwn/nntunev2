@@ -22,6 +22,7 @@ function request(path: string, routeId: string, cookie?: string, status = 200) {
 		route: { id: routeId },
 		url: new URL(path, 'https://nntune.com'),
 		cookies: { get: vi.fn(() => cookie) },
+		locals: { traceId: '0123456789abcdef0123456789abcdef' },
 		setHeaders
 	} as unknown as Parameters<typeof memberPageDenial>[0];
 	return { event, fetch, setHeaders };
