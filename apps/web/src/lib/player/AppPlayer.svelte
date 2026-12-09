@@ -15,6 +15,7 @@
 	import { appShortcutActions, handleAppShortcut } from './appShortcuts.js';
 	import { setAppPlayer } from './appPlayerContext.js';
 	import { createPlayerController } from './controller.svelte.js';
+	import { createDeviceConnect } from './connect.svelte.js';
 	import { createQueue } from './queue.js';
 </script>
 <script lang="ts">
@@ -30,7 +31,7 @@
 	const expanded = $derived(mode === 'expanded');
 	let shareOwner: string | undefined;
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined);
-	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue),
+	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), connect: createDeviceConnect(controller),
 		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
 	const { queue, media } = player;
 	const { speed, speed: { state: speedState } } = media;
@@ -82,6 +83,10 @@
 		setRightPanel(queueSlot);
 		return () => { if (readRightPanel() === queueSlot) setRightPanel(null); };
 	});
+	let ListeningBar = $state.raw<typeof import('./ListeningBar.svelte').default>();
+	$effect(() => {
+		if ((player.connect.remote || player.connect.waiting) && !ListeningBar) void import('./ListeningBar.svelte').then((view) => (ListeningBar = view.default));
+	});
 	let NowPlayingPanel = $state.raw<typeof import('./NowPlayingPanel.svelte').default>();
 	const showNowPlaying = $derived(shellQueue.nowPlaying && shellQueue.wide && !expanded && !signedOut && currentTrack !== null);
 	$effect(() => {
@@ -109,12 +114,16 @@
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children(showNowPlaying ? nowPlayingSlot : null)}
+{#if ListeningBar}<ListeningBar />{/if}
+{#snippet connectAction()}
+	{#if controls}<controls.ConnectPicker />{/if}
+{/snippet}
 {#snippet favoriteAction(statusOnly: boolean, compact = false)}
 	{#if controls}<controls.CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} {statusOnly} {compact} />{/if}
 {/snippet}
 {#if canPlay}
 	<div class="nt-wrap" bind:this={shortcutScope}>
-		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction}>
+		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction} {connectAction}>
 			{#snippet decoder()}
 				{#if streamUrl}<NativeAudio mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} />{/if}
 			{/snippet}

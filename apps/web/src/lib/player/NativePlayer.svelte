@@ -12,12 +12,13 @@
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 
 	let {
-		decoder, favoriteAction, sticky = false, expanded = false, openNowPlaying, volumeControls
+		decoder, favoriteAction, connectAction, sticky = false, expanded = false, openNowPlaying, volumeControls
 	}: {
 		decoder: Snippet;
 		volumeControls: Snippet<['controls' | 'status']>;
 		openNowPlaying?: (event: MouseEvent) => void;
 		favoriteAction?: Snippet<[statusOnly: boolean, compact?: boolean]>;
+		connectAction?: Snippet;
 		sticky?: boolean;
 		expanded?: boolean;
 	} = $props();
@@ -111,6 +112,7 @@
 					<a class="nt-player-icon" href="/queue" id="nt-player-queue" aria-label="Queue" title="Queue"><Icon name="list-music" size={18} /></a>
 				{/if}
 			{/if}
+			{@render connectAction?.()}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
 			<div role="group" aria-label="Sound" onkeydown={closeVolume}
 				onfocusin={(event) => { volumeFocused = event.target !== volumeTrigger; }}
