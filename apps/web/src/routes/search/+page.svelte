@@ -59,6 +59,7 @@
 	const query = $derived(applied.trim().slice(0, QUERY_MAX));
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
+	const TAGS = ['artist:', 'album:', 'track:', 'year:', 'tag:new'];
 	let draft = $state('');
 	let committed = '';
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -73,6 +74,12 @@
 		if (next === query) return;
 		committed = draft;
 		void goto(next ? tabHref(tab.id, next) : '/search', { replace: !push, reset: false });
+	}
+	const unused = $derived(TAGS.filter((tag) => !draft.toLowerCase().split(/\s+/).some((word) => word.startsWith(tag))));
+	function addTag(tag: string, event: MouseEvent) {
+		draft = `${draft.trim() && `${draft.trim()} `}${tag}${tag === 'tag:new' ? ' ' : ''}`;
+		typing();
+		(event.currentTarget as HTMLElement).closest('main')?.querySelector('input')?.focus();
 	}
 	const typing = () => { clearTimeout(timer); timer = setTimeout(() => commit(false), DEBOUNCE_MS); };
 	onDestroy(() => clearTimeout(timer));
@@ -157,6 +164,12 @@
 		<SearchBox bind:value={draft} label="Search songs, artists and albums" placeholder="What do you want to play?" maxlength={QUERY_MAX}
 			oninput={typing} onpick={() => { clearTimeout(timer); timer = undefined; }} />
 	</form>
+
+	{#if unused.length}
+		<div class="tags" role="group" aria-label="Narrow a search with a tag">
+			{#each unused as tag (tag)}<button type="button" onclick={(event) => addTag(tag, event)}>{tag}</button>{/each}
+		</div>
+	{/if}
 
 	<p role="status" aria-atomic="true" class="nt-visually-hidden">{status}</p>
 
@@ -248,6 +261,9 @@
 	.search form :global(input) { flex: 1; min-inline-size: 0; min-block-size: var(--nt-control); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--nt-fg); font: inherit; outline: none; }
 	.chips { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
 	.chips a { display: inline-grid; align-items: center; min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); font-size: var(--nt-text-sm); text-decoration: none; }
+	.tags { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+	.tags button { min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-12); border: 1px solid var(--nt-surface-tint-hover); border-radius: var(--nt-radius-pill); background: none; color: var(--nt-fg-muted); font: inherit; font-size: var(--nt-text-sm); cursor: pointer; }
+	.tags button:hover { background: var(--nt-surface-tint-hover); color: var(--nt-fg); }
 	.chips a:hover { background: var(--nt-surface-tint-hover); }
 	.chips a[aria-current] { background: var(--nt-fg); color: var(--nt-bg); }
 	.results { display: grid; gap: var(--nt-space-px-32); }

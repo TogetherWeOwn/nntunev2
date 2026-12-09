@@ -130,23 +130,19 @@ test('a failed lyrics search never hides the normal results', async ({ page }) =
 	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('the box hints search tags, inserts one without leaving, and skips suggestions once a tag is typed', async ({ page }) => {
+test('the results page offers search tags, adds one to the box, and hides the ones in use', async ({ page }) => {
 	await installSearchMocks(page);
-	const suggested: string[] = [];
-	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search/suggest') suggested.push(new URL(request.url()).searchParams.get('q') ?? ''); });
 	await page.goto('/search');
 	const field = page.getByRole('main').getByRole('combobox', { name: 'Search songs, artists and albums' });
-	const listbox = page.getByRole('listbox', { name: /suggestions/ }).last();
-	await field.pressSequentially('fjord ye');
-	await expect(listbox.getByRole('option', { name: /year:/ })).toBeVisible();
-	await listbox.getByRole('option', { name: /year:/ }).click();
+	const tags = page.getByRole('group', { name: 'Narrow a search with a tag' });
+	await expect(tags.getByRole('button')).toHaveText(['artist:', 'album:', 'track:', 'year:', 'tag:new']);
+	await field.fill('fjord');
+	await page.getByRole('heading', { name: 'Search', exact: true }).click();
+	await tags.getByRole('button', { name: 'year:' }).click();
 	await expect(field).toHaveValue('fjord year:');
 	await expect(field).toBeFocused();
-	await expect(page).not.toHaveURL(/\/artist\//);
-	await field.pressSequentially('1997 ');
-	await expect(listbox.getByRole('option')).toHaveText([/artist:/, /album:/, /track:/, /tag:new/]);
-	await field.press('ArrowDown');
-	await field.press('Enter');
-	await expect(field).toHaveValue('fjord year:1997 artist:');
-	expect(suggested.every((q) => !/year:|artist:/.test(q))).toBe(true);
+	await field.pressSequentially('1997');
+	await expect(tags.getByRole('button', { name: 'year:' })).toHaveCount(0);
+	await tags.getByRole('button', { name: 'tag:new' }).click();
+	await expect(field).toHaveValue('fjord year:1997 tag:new ');
 });

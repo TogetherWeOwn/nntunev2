@@ -5,24 +5,6 @@ import type { CatalogueSuggestion } from '#lib/catalogue/client.js';
 import { captureAuthFence } from '#lib/auth-fence.js';
 import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
-/** A search tag offered as a row; picking one writes it into the box. */
-type Hint = { kind: 'tag'; tag: string; title: string; subtitle: string };
-const HINTS: readonly Hint[] = [
-	['artist:', 'Only this artist'], ['album:', 'Only this album'], ['track:', 'Only songs with this title'],
-	['year:', 'A year, or a range like 1990-1999'], ['tag:new', 'Released this year']
-].map(([tag, subtitle]) => ({ kind: 'tag' as const, tag, title: tag, subtitle }));
-/** A word that already opens with a tag: suggestions would misread it as a title. */
-const TAGGED = /(?:^|\s)(?:(?:artist|album|track|year):|tag:new(?:\s|$))/i;
-
-/** Tags the last word could become: it is at least two letters of one, or the box ends in a space. */
-function hintsFor(value: string): Hint[] {
-	const word = (/(?:^|\s)(\S*)$/.exec(value)?.[1] ?? '').toLowerCase();
-	const used = (tag: string) => value.toLowerCase().split(/\s+/).some((w) => w.startsWith(tag));
-	return value.trim() && (word === '' || word.length >= 2)
-		? HINTS.filter(({ tag }) => tag !== word && tag.startsWith(word) && !used(tag))
-		: [];
-}
-
 const href = (item: CatalogueSuggestion) =>
 	item.kind !== 'track' ? `/${item.kind}/${item.mbid}`
 		: item.album_mbid ? `/album/${item.album_mbid}` : `/search?${new URLSearchParams({ q: item.title })}`;
@@ -30,7 +12,7 @@ const href = (item: CatalogueSuggestion) =>
 /** Wires the WAI-ARIA combobox behaviour onto SearchBox's input and listbox. Lazy: it is
  * kept out of every route's first load, and suggestions are optional (Enter still searches). */
 export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, status: HTMLElement, onpick?: () => void) {
-	let items: (CatalogueSuggestion | Hint)[] = [];
+	let items: CatalogueSuggestion[] = [];
 	let active = -1;
 	let request: AbortController | undefined;
 
@@ -53,19 +35,12 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 		items = [];
 		list.replaceChildren();
 	};
-	function pick(item: CatalogueSuggestion | Hint) {
+	function pick(item: CatalogueSuggestion) {
 		close();
-		if (item.kind === 'tag') {
-			// Not a navigation: the tag replaces the word being typed and the box keeps focus.
-			input.value = `${input.value.replace(/\S*$/, '')}${item.tag}${item.tag === 'tag:new' ? ' ' : ''}`;
-			input.focus();
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-			return;
-		}
 		onpick?.();
 		void goto(href(item));
 	}
-	function render(found: (CatalogueSuggestion | Hint)[]) {
+	function render(found: CatalogueSuggestion[]) {
 		items = found;
 		list.replaceChildren(...found.map((item, i) => {
 			const option = document.createElement('li');
@@ -81,7 +56,7 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 		show(found.length > 0);
 	}
 
-	async function load(q: string, signal: AbortSignal, hints: Hint[]) {
+	async function load(q: string, signal: AbortSignal) {
 		try {
 			const owner = await captureAuthFence();
 			if (!owner || signal.aborted) return;
@@ -89,7 +64,7 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 			const playableOnly = await catalogueVisibility.playableOnly();
 			if (signal.aborted) return;
 			const { items } = await client.get<{ items?: CatalogueSuggestion[] }>(`/v1/search/suggest?${new URLSearchParams({ q, ...(playableOnly && { playable: '1' }) })}`, undefined, signal);
-			if (!signal.aborted) render([...(Array.isArray(items) ? items.filter((item) => typeof item?.mbid === 'string' && typeof item.title === 'string' && !(playableOnly && item.available === false)) : []), ...hints]);
+			if (!signal.aborted) render(Array.isArray(items) ? items.filter((item) => typeof item?.mbid === 'string' && typeof item.title === 'string' && !(playableOnly && item.available === false)) : []);
 		} catch {
 			if (!signal.aborted) close();
 		}
@@ -120,14 +95,10 @@ export function attachTypeahead(input: HTMLInputElement, list: HTMLElement, stat
 		 * list stays up until the new rows replace it. */
 		schedule() {
 			const q = input.value.trim().replace(/\s+/g, ' ');
-			const hints = hintsFor(input.value);
+			if ([...q].length < 2) return close();
 			request?.abort();
-			if (TAGGED.test(q) || [...q].length < 2) {
-				mark(-1);
-				return hints.length ? render(hints) : close();
-			}
 			mark(-1);
-			void load(q, (request = new AbortController()).signal, hints);
+			void load(q, (request = new AbortController()).signal);
 		},
 		destroy() {
 			close();
