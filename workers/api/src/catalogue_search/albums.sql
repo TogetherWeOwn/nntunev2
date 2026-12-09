@@ -16,6 +16,8 @@
 -- whole-text and in-text similarities, bonuses for a prefix and an exact title, and the log of
 -- the release count. The tag filters appear twice, once before the 300 cut.
 WITH labelled AS MATERIALIZED (
+    -- Read through `= ANY(ARRAY(..))`, not `IN (SELECT ..)`: under the parameter OR the planner cannot pull
+    -- an `IN` up into a join, so it scanned all of mb_search_album (17,000 pages) for a label of 600 albums.
     -- `label:` reads at most the label's first 2000 releases (by id): a big label has tens of thousands, and
     -- each one's album is a random read. A smaller label is read whole.
     SELECT DISTINCT r.release_group_mbid AS mbid
@@ -38,7 +40,7 @@ starts AS MATERIALIZED (
       AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $11))
-      AND ($12::text IS NULL OR s.mbid IN (SELECT mbid FROM labelled))
+      AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled)))
     ORDER BY lower(s.name) LIKE $3 DESC, s.releases DESC, s.mbid ASC LIMIT 300),
 cand AS (
     SELECT mbid, name, artist_name, releases, search_text FROM starts
@@ -56,7 +58,7 @@ cand AS (
       AND ($11::text IS NULL OR s.artist_mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
                                         JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
                                         WHERE lower(g.name) LIKE $11))
-      AND ($12::text IS NULL OR s.mbid IN (SELECT mbid FROM labelled)))
+      AND ($12::text IS NULL OR s.mbid = ANY(ARRAY(SELECT mbid FROM labelled))))
 SELECT h.mbid::text AS mbid, h.name AS title, a."type" AS type, a.year,
        a.artist_mbid::text AS artist_mbid, h.artist_name AS artist
 FROM (SELECT c.mbid, c.name, c.artist_name,
