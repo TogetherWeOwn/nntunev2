@@ -1957,7 +1957,13 @@ impl DriverErrorCode for tokio_postgres::Error {
 /// The cache key of one artist or album read; the id is lowercase, as the
 /// mirror compares it.
 fn mirror_page_key(env: Option<&Env>, slug: &str, mbid: &str) -> Option<String> {
-    catalogue_cache::key(env, &format!("{slug}/{}", mbid.to_ascii_lowercase()))
+    catalogue_cache::key(
+        env,
+        &format!(
+            "{slug}/{}",
+            catalogue_cache::segment(&mbid.to_ascii_lowercase())
+        ),
+    )
 }
 
 impl PgStore {
@@ -8921,7 +8927,10 @@ impl Store for PgStore {
         &self,
         extra: &crate::catalogue_extras::Extra,
     ) -> Result<Option<serde_json::Value>, StoreError> {
-        let key = catalogue_cache::key(self.env.as_ref(), &format!("extra/{extra:?}"));
+        let key = catalogue_cache::key(
+            self.env.as_ref(),
+            &format!("extra/{}", catalogue_cache::segment(&format!("{extra:?}"))),
+        );
         Self::bounded(
             async {
                 catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
@@ -8984,7 +8993,7 @@ impl Store for PgStore {
             self.env.as_ref(),
             &format!(
                 "titles/{}",
-                wanted.join(",").to_ascii_lowercase().replace(' ', "+")
+                catalogue_cache::segment(&wanted.join(",").to_ascii_lowercase())
             ),
         );
         let found = Self::bounded(

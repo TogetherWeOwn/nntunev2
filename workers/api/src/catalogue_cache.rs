@@ -20,6 +20,12 @@ pub(super) fn key(env: Option<&Env>, path: &str) -> Option<String> {
     Some(format!("https://mirror.cache.invalid/{build}/{path}"))
 }
 
+/// A request-supplied value as one key path segment: `%`, `?`, `#`, `/` and
+/// spaces are escaped, so distinct values never share or truncate a key.
+pub(super) fn segment(raw: &str) -> String {
+    url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
+}
+
 /// A miss and a failed read are the same: ask the mirror.
 pub(super) async fn get<T: DeserializeOwned>(key: Option<&str>) -> Option<T> {
     // Bound first: `Cache::default()` itself needs the Workers runtime.
@@ -58,4 +64,25 @@ pub(super) async fn through<T: Serialize + DeserializeOwned, E>(
         put(key, ttl_secs, value).await;
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment;
+
+    #[test]
+    fn request_values_never_share_or_truncate_a_key() {
+        let values = [
+            "GenreArtists { name: \"A B\" }",
+            "GenreArtists { name: \"A%20B\" }",
+            "GenreArtists { name: \"A+B\" }",
+            "GenreArtists { name: \"A#B\" }",
+            "GenreArtists { name: \"A?B\" }",
+            "GenreArtists { name: \"A/B\" }",
+            "GenreArtists { name: \"A\" }",
+        ];
+        let keys: std::collections::HashSet<_> = values.iter().map(|v| segment(v)).collect();
+        assert_eq!(keys.len(), values.len());
+        assert!(keys.iter().all(|k| !k.contains(['#', '?', '/', ' '])));
+    }
 }
