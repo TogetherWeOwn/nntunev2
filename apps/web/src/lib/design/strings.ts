@@ -53,7 +53,10 @@ export const DESIGN_STRINGS_EN: Record<DesignStringKey, string> = {
 	'design.icon.mark': 'NNTune',
 	'design.icon.moon': 'Dark appearance',
 	'design.icon.sun': 'Light appearance',
-	'design.icon.pin': 'Pin'
+	'design.icon.pin': 'Pin',
+	'design.icon.monitor-speaker': 'Computer',
+	'design.icon.smartphone': 'Phone',
+	'design.icon.tablet': 'Tablet'
 };
 
 export function designString(key: DesignStringKey): string {
