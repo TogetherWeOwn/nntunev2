@@ -2,7 +2,7 @@ use std::{future::poll_fn, pin::pin, rc::Rc};
 
 use ::worker::{Context, Date, Env, Request, Response, Result};
 use futures_channel::oneshot;
-use futures_util::future::{join, select, Either};
+use futures_util::future::{join3, select, Either};
 use nntune_core::original_source::reader::AsyncReadControl;
 
 use super::*;
@@ -11,42 +11,10 @@ use crate::{
     enrolled_playback::read_observation::{production_smoke_enabled, ReadObservation},
     original_play::worker::{channel, WorkerOriginalControl},
     play_route::PLAY_CONTENT_TYPE,
-    runtime::{admit_log_only, api_error_response, log_clock, report_delivered_ack},
+    runtime::{admit_log_only, api_error_response, report_delivered_ack},
 };
 
 mod source;
-
-/// Debit the listening clock for one served range, log-only: spawned beside
-/// the response so it adds no latency and its failure cannot touch playback.
-fn admit_range(
-    ctx: &Context,
-    env: &Env,
-    user_id: &str,
-    play_id: Option<&str>,
-    trace_id: Option<&str>,
-    source: Option<&source::WorkerSource<'_>>,
-    bytes: u64,
-) {
-    let (Some(play_id), Some((clock, plaintext_len))) =
-        (play_id, source.and_then(|source| source.clock()))
-    else {
-        log_clock(trace_id, "clock_skipped", &crate::trace::LogFields::new());
-        return;
-    };
-    let request = AdmitRequest {
-        slot: clock.slot,
-        play_id: play_id.to_owned(),
-        cost_ms: range_cost_ms(bytes, clock.duration_ms.get(), plaintext_len),
-        enforce: false,
-        delivered: None,
-    };
-    ctx.wait_until(admit_log_only(
-        env.clone(),
-        user_id.to_owned(),
-        trace_id.map(str::to_owned),
-        request,
-    ));
-}
 
 pub(crate) async fn serve(
     req: Request,
@@ -64,14 +32,10 @@ pub(crate) async fn serve(
         return api_error_response(&ApiError::unauthorized(), None);
     };
     let (grant, _) = &verified;
-    let (user_id, play_id) = (grant.user_id.clone(), grant.play_id.clone());
     let mut control = WorkerOriginalControl::until(grant.exp_unix, &req)?;
     let observation = ReadObservation::from_env(&env, &req, &grant.track_id).map(Rc::new);
     let (ready, response) = oneshot::channel();
-    let ctx = Rc::new(ctx);
-    let background = ctx.clone();
     ctx.wait_until(async move {
-        let admit_env = env.clone();
         let source = source::WorkerSource::from_env(
             &env,
             request.token.as_deref().unwrap_or(""),
@@ -109,17 +73,6 @@ pub(crate) async fn serve(
                             .map(|(response, writer)| (response, Some(writer)))
                     }
                     .map_err(|_| ApiError::internal_error())?;
-                    if range.status != 416 {
-                        admit_range(
-                            &background,
-                            &admit_env,
-                            &user_id,
-                            play_id.as_deref(),
-                            request.trace_id.as_deref(),
-                            source.as_ref(),
-                            range.len,
-                        );
-                    }
                     ready
                         .take()
                         .expect("response starts once")
@@ -138,7 +91,26 @@ pub(crate) async fn serve(
             let error = result.err().unwrap_or_else(ApiError::internal_error);
             let _ = ready.send(api_error_response(&error, None));
         }
-        join(
+        // Log-only: charge the bytes the response actually wrote, after the
+        // client is done, so the clock adds no latency and cannot touch playback.
+        let admit = delivered
+            .as_ref()
+            .zip(source.as_ref().and_then(|s| s.clock()))
+            .map(|(interval, (clock, plaintext_len))| AdmitRequest {
+                slot: clock.slot,
+                play_id: interval.play_id.clone(),
+                cost_ms: range_cost_ms(interval.len(), clock.duration_ms.get(), plaintext_len),
+                enforce: false,
+                delivered: None,
+            });
+        let user_id = delivered.as_ref().map(|interval| interval.user_id.clone());
+        let admit_env = env.clone();
+        join3(
+            async {
+                if let (Some(admit), Some(user_id)) = (admit, user_id) {
+                    admit_log_only(admit_env, user_id, request.trace_id.clone(), admit).await;
+                }
+            },
             async {
                 if let Some(interval) = delivered {
                     let (start, end) = (interval.start, interval.end);

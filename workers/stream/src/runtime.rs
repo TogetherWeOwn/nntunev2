@@ -639,17 +639,16 @@ impl NntpPool {
             Ok(request) => request,
             Err(e) => return ProbeReply::from(Err(e)),
         };
-        let reply = self
-            .clocks
-            .borrow_mut()
-            .admit(Date::now().as_millis(), &request);
-        if reply.granted {
-            if let Some(interval) = &request.delivered {
-                if let Err(e) = self.account_delivered(&pool_user, interval).await {
-                    return ProbeReply::from(Err(e));
-                }
+        // Record before debiting, so a retry after a busy answer never
+        // charges the clock twice; a call that would be refused records nothing.
+        let now = Date::now().as_millis();
+        let refused = request.enforce && self.clocks.borrow().would_refuse(now, &request);
+        if let Some(interval) = request.delivered.as_ref().filter(|_| !refused) {
+            if let Err(e) = self.account_delivered(&pool_user, interval).await {
+                return ProbeReply::from(Err(e));
             }
         }
+        let reply = self.clocks.borrow_mut().admit(now, &request);
         reply.into()
     }
 

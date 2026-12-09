@@ -62,8 +62,9 @@ impl Bucket {
                 self.bucket_ms -= cost;
                 Admit::Granted
             }
+            // A cost above the cap is never grantable, so the wait is capped too.
             None => Admit::Exhausted {
-                retry_after_ms: cost_ms - u64::from(self.bucket_ms),
+                retry_after_ms: cost_ms.min(u64::from(BUCKET_CAP_MS)) - u64::from(self.bucket_ms),
             },
         }
     }
@@ -142,6 +143,19 @@ impl From<AdmitReply> for ProbeReply {
 pub struct Clocks(BTreeMap<u32, Bucket>);
 
 impl Clocks {
+    /// Whether an enforcing call would be refused, without spending anything.
+    pub fn would_refuse(&self, now_ms: u64, request: &AdmitRequest) -> bool {
+        let mut bucket = self
+            .0
+            .get(&request.slot)
+            .copied()
+            .unwrap_or_else(|| Bucket::full(now_ms));
+        matches!(
+            bucket.admit(now_ms, request.cost_ms),
+            Admit::Exhausted { .. }
+        )
+    }
+
     pub fn admit(&mut self, now_ms: u64, request: &AdmitRequest) -> AdmitReply {
         let bucket = self
             .0
@@ -304,6 +318,21 @@ mod tests {
                 .expect_err("refused")
                 .status(),
             413
+        );
+    }
+
+    #[test]
+    fn an_ungrantable_cost_waits_at_most_for_a_full_bucket_and_time_never_runs_backwards() {
+        let mut bucket = Bucket::full(10_000);
+        assert_eq!(
+            bucket.admit(10_000, 70_000),
+            Admit::Exhausted { retry_after_ms: 0 }
+        );
+        assert_eq!(bucket.admit(5_000, 30_000), Admit::Granted);
+        assert_eq!(bucket.admit(5_000, 30_000), Admit::Granted);
+        assert_eq!(
+            bucket.admit(5_000, 1),
+            Admit::Exhausted { retry_after_ms: 1 }
         );
     }
 }
