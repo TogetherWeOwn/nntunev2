@@ -4,24 +4,26 @@
 	 * a search-in-list icon that opens an inline filter and the sort / View as menu.
 	 *
 	 * onplay / onpause  Play starts the collection; while `playing` the same button pauses it
-	 * canPlay           false dims Play when nothing in the collection can play
+	 * canPlay           false dims Play and shuffle when nothing in the collection can play
+	 * lead              replaces the Play button, e.g. a Request pill for a collection nobody can play
 	 * onshuffle         shuffle button, hidden when omitted
 	 * saved / onsave    heart or add-to-library button, hidden when `onsave` is omitted; `saveLabel` names it
 	 * menu              the ⋯ menu's entries, hidden when empty
 	 * query, sort, view bindable state of the filter and the sort menu; `sorts` lists the offered
 	 *                   sorts (see `sortChoices`), and omitting it hides the filter and the menu
 	 */
+	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { SORTS, type SortId } from './track-table.js';
 
 	let {
-		playing = false, canPlay = true, playLabel = 'Play', onplay, onpause, onshuffle,
+		playing = false, canPlay = true, playLabel = 'Play', lead, onplay, onpause, onshuffle,
 		saved = false, onsave, saveLabel = 'Save to Your Library', menu = [],
 		query = $bindable(''), sort = $bindable<SortId>('custom'), view = $bindable<'list' | 'compact'>('list'), sorts
 	}: {
-		playing?: boolean; canPlay?: boolean; playLabel?: string; onplay: () => void; onpause?: () => void; onshuffle?: () => void;
+		playing?: boolean; canPlay?: boolean; playLabel?: string; lead?: Snippet; onplay: () => void; onpause?: () => void; onshuffle?: () => void;
 		saved?: boolean; onsave?: () => void; saveLabel?: string; menu?: MenuAction[];
 		query?: string; sort?: SortId; view?: 'list' | 'compact'; sorts?: readonly SortId[];
 	} = $props();
@@ -48,10 +50,14 @@
 </script>
 
 <div class="actions">
-	<button type="button" class="play" disabled={!canPlay} aria-label={playing ? 'Pause' : playLabel}
-		onclick={() => (playing ? onpause?.() : onplay())}>
-		<Icon name={playing ? 'pause' : 'play'} size={24} />
-	</button>
+	{#if lead}
+		<div class="lead">{@render lead()}</div>
+	{:else}
+		<button type="button" class="play" disabled={!canPlay} aria-label={playing ? 'Pause' : playLabel}
+			onclick={() => (playing ? onpause?.() : onplay())}>
+			<Icon name={playing ? 'pause' : 'play'} size={24} />
+		</button>
+	{/if}
 	{#if onshuffle}
 		<button type="button" class="round" aria-label="Shuffle" disabled={!canPlay} onclick={onshuffle}><Icon name="shuffle" size={22} /></button>
 	{/if}
@@ -95,6 +101,10 @@
 	.actions button:disabled { opacity: 0.5; cursor: default; }
 	.actions button.round { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; }
 	.actions button.round.on { color: var(--nt-accent); }
+	.lead :global(:is(button.ask, .state)) { min-block-size: var(--nt-control-lg); padding-inline: var(--nt-space-px-24); border-radius: var(--nt-radius-pill); font-size: var(--nt-text-base); }
+	.lead :global(button.ask) { border: 0; background: var(--nt-accent); color: var(--nt-accent-fg); }
+	.lead :global(.state) { display: inline-flex; align-items: center; border: 1px solid var(--nt-fg-muted); }
+	.lead :global(.label) { position: static; inline-size: auto; block-size: auto; clip-path: none; }
 	.tools { display: flex; align-items: center; gap: var(--nt-space-px-8); margin-inline-start: auto; }
 	.find { display: flex; align-items: center; gap: var(--nt-space-px-8); padding-inline: var(--nt-space-px-12); border-radius: var(--nt-radius-sm); background: var(--nt-surface-tint-hover); color: var(--nt-fg-muted); }
 	.find input { inline-size: min(14rem, 40vw); min-block-size: 2rem; padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); outline: none; }

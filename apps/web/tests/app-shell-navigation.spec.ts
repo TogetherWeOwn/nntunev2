@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { albums, artists, installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { albums, artists, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 import { nextButton, queueSong } from './helpers/library-page.js';
@@ -628,7 +628,7 @@ test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keep
 // A member opens these by URL with no earlier page to leave the player context
 // behind. Each must render its own page, not the 500 shell.
 const COLD_MEMBER_ROUTES = [
-	`/album/${albums[0].mbid}`, `/artist/${artists[0].mbid}`, '/playlist/abc', '/queue', '/search', '/now-playing',
+	`/album/${albums[0].mbid}`, `/artist/${artists[0].mbid}`, '/playlist/abc', `/track/${tracks[0].mbid}`, '/queue', '/search', '/now-playing',
 	'/library', '/library/tracks', '/library/liked', '/library/recent', '/home', '/requests', '/settings', '/account/billing'
 ];
 

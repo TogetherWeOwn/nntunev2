@@ -126,8 +126,8 @@
 				onkeydown={(event) => rowKey(event, row)}>
 				<span class="index">
 					{#if row.playable}
-						<button type="button" class="start" aria-label={`Play ${row.title}`} onclick={() => onplay(row)}>
-							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number" aria-hidden="true" data-number={index + 1}></span>{/if}
+						<button type="button" class="start" aria-label={`${index + 1}. Play ${row.title}`} onclick={() => onplay(row)}>
+							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{index + 1}</span>{/if}
 							<span class="glyph"><Icon name="play" size={16} /></span>
 						</button>
 					{:else}<span class="number">{index + 1}</span>{/if}
@@ -152,7 +152,7 @@
 						</button>
 					{/if}
 				</span>
-				<span class="duration">
+				<span class="duration" class:ask={!row.playable && request}>
 					{#if !row.playable && request}{@render request(row)}{:else}{formatTrackDuration(row.durationMs)}{/if}
 				</span>
 				<span class="more-cell">
@@ -183,7 +183,6 @@
 	.glyph { display: none; color: var(--nt-fg); }
 	.row:hover .glyph, .start:focus-visible .glyph { display: grid; }
 	.row:hover .number, .row:hover .bars, .start:focus-visible .number, .start:focus-visible .bars { visibility: hidden; }
-	.start .number::before { content: attr(data-number); }
 	.current .number { color: var(--nt-accent); }
 	.bars { display: flex; align-items: end; gap: 2px; block-size: 14px; }
 	.bars i { inline-size: 3px; block-size: 100%; background: var(--nt-accent); animation: bar 900ms ease-in-out infinite alternate; }
@@ -201,7 +200,7 @@
 	.artist, .album-cell, .date-cell { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.row a { color: inherit; text-decoration: none; }
 	.row a:hover { color: var(--nt-fg); text-decoration: underline; }
-	.dim :is(.text, .index), .dim .title-cell :global(.art) { opacity: 0.55; }
+	.dim :is(.title, .index), .dim .title-cell :global(.art) { opacity: 0.55; }
 	.album-cell, .date-cell { display: none; }
 	.duration { display: grid; justify-items: end; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; }
 	.row button.heart, .row button.more { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; min-block-size: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; }
@@ -220,11 +219,12 @@
 		.date .date-cell { display: block; }
 	}
 	@container (max-width: 37.5rem) {
-		.songs { --cols: minmax(0, 1fr) 2.5rem; }
+		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
 		.row { padding-inline: var(--nt-space-px-8); }
-		.index, .heart-cell, .row:not(.request) .duration { display: none; }
-		.row.request { grid-template-columns: minmax(0, 1fr) auto 2.5rem; }
+		.index, .heart-cell, .duration:not(.ask) { display: none; }
+		.duration.ask { grid-column: 2; }
+		.more-cell { grid-column: 3; }
 		.row button.more { opacity: 1; }
 	}
 	@media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }

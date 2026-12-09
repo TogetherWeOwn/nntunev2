@@ -1,0 +1,130 @@
+<script lang="ts">
+	import '../design/signed-in.css';
+	import { onDestroy, untrack } from 'svelte';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { goto } from '$app/navigation';
+	import { ApiClient, ApiError } from '../api/client.js';
+	import { observeAccountSession } from '../auth-fence.js';
+	import { getAppPlayer } from '../player/appPlayerContext.js';
+	import { currentTrack } from '../player/queue.js';
+	import ErrorReference from '../shell/ErrorReference.svelte';
+	import { formatTrackDuration } from '../trackRequests.js';
+	import ActionRow from '../ui/ActionRow.svelte';
+	import CollectionHeader from '../ui/CollectionHeader.svelte';
+	import TrackTable from '../ui/TrackTable.svelte';
+	import { readTrack, type CatalogueTrack } from './client.js';
+	import { enqueueTracks, playId, playTracks } from './play.js';
+	import RequestButton from './RequestButton.svelte';
+	import { catalogueRow, copyTrackLink } from './track-rows.js';
+
+	let { mbid }: { mbid: string } = $props();
+	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; track: CatalogueTrack } | { kind: 'error'; reference?: string };
+	let view = $state.raw<View>({ kind: 'loading' });
+	let attempt = $state(0);
+	let abort: AbortController | undefined;
+	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
+	onDestroy(() => { abort?.abort(); account.dispose(); });
+
+	const player = getAppPlayer();
+	const queueStore = player.queue;
+	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
+	const status = $derived(player.transportStatus);
+
+	$effect(() => {
+		const id = mbid;
+		void attempt;
+		untrack(() => void load(id));
+	});
+
+	async function load(id: string) {
+		abort?.abort();
+		const { signal } = (abort = new AbortController());
+		view = { kind: 'loading' };
+		try {
+			const owner = await account.capture();
+			if (!owner) return void (view = { kind: 'error' });
+			const track = await readTrack(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal);
+			if (signal.aborted) return;
+			view = track ? { kind: 'ready', track } : { kind: 'missing' };
+		} catch (cause) {
+			if (signal.aborted) return;
+			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
+			else view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
+		}
+	}
+</script>
+
+<svelte:head>
+	<title>{view.kind === 'ready' ? `${view.track.title} — NNTune` : 'Song — NNTune'}</title>
+</svelte:head>
+
+<main class="nt-workbench-page nt-signed-page track" id="main-content" aria-busy={view.kind === 'loading'}>
+	{#if view.kind === 'ready'}
+		{@const { track } = view}
+		{@const current = track.available && playId(track) === playingId}
+		{#snippet meta()}
+			{#if track.artist}<span>{#if track.artist_mbid}<a href={`/artist/${track.artist_mbid}`}>{track.artist}</a>{:else}<strong>{track.artist}</strong>{/if}</span>{/if}
+			{#if track.release}<span>{#if track.release_mbid}<a href={`/album/${track.release_mbid}`}>{track.release}</a>{:else}{track.release}{/if}</span>{/if}
+			{#if track.year}<span>{track.year}</span>{/if}
+			{#if track.duration_ms}<span>{formatTrackDuration(track.duration_ms)}</span>{/if}
+		{/snippet}
+		{#snippet requestSong()}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/snippet}
+		<CollectionHeader eyebrow="Song" title={track.title} artUrl={track.art_url} {meta} />
+		<ActionRow
+			playing={current && (status === 'playing' || status === 'starting')} canPlay={track.available} playLabel={`Play ${track.title}`}
+			lead={track.available ? undefined : requestSong}
+			onplay={() => (current ? void player.media.playCurrent() : void playTracks(player, [track], 0))} onpause={() => player.media.pauseCurrent()}
+			menu={[
+				...(track.available ? [{ label: 'Add to queue', run: () => enqueueTracks(player, [track]) }] : []),
+				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
+				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
+				{ label: 'Copy link', run: () => copyTrackLink(track) }
+			]}
+		/>
+		<TrackTable
+			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
+			onplay={() => void playTracks(player, [track], 0)}
+			onqueue={() => enqueueTracks(player, [track])}
+			oncopylink={() => copyTrackLink(track)}
+		/>
+	{:else if view.kind === 'loading'}
+		<div class="hero" role="status"><span class="nt-visually-hidden">Loading song</span><div class="cover skeleton"></div><div class="head"><i class="skeleton line short"></i><i class="skeleton line"></i></div></div>
+		<i class="skeleton play"></i>
+	{:else}
+		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
+			{#if view.kind === 'signin'}
+				<h1>Sign in to see this song</h1>
+				<p>Songs are for members. <a href="/login">Sign in</a> and we will bring you back.</p>
+			{:else if view.kind === 'missing'}
+				<h1>We couldn’t find that song</h1>
+				<p>It may have moved, or the link is out of date. <a href="/home">Back to home</a></p>
+			{:else if view.kind === 'error'}
+				<h1>This song didn’t load</h1>
+				<p>Something went wrong on our side.</p>
+				{#if view.reference}<p><ErrorReference reference={view.reference} /></p>{/if}
+				<button type="button" onclick={() => attempt++}>Try again</button>
+			{/if}
+		</section>
+	{/if}
+</main>
+
+<style>
+	main.track { max-inline-size: none; display: grid; align-content: start; gap: var(--nt-space-px-24); }
+	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); margin: 0; padding: var(--nt-space-px-64) 0; border: 0; background: none; }
+	.notice h1 { font-size: var(--nt-text-3xl); line-height: var(--nt-leading-3xl); }
+	.notice p { margin: 0; color: var(--nt-fg-muted); }
+	.hero { display: grid; grid-template-columns: 14.5rem 1fr; align-items: end; gap: var(--nt-space-px-24); }
+	.head { display: grid; gap: var(--nt-space-px-8); min-inline-size: 0; }
+	.skeleton { display: block; background: var(--nt-surface-tint); animation: pulse 1.4s ease-in-out infinite alternate; }
+	.cover.skeleton { inline-size: 14.5rem; aspect-ratio: 1; border-radius: var(--nt-radius-sm); }
+	.line { inline-size: 60%; block-size: 3rem; border-radius: var(--nt-radius-sm); }
+	.line.short { inline-size: 5rem; block-size: 1rem; }
+	.play.skeleton { inline-size: var(--nt-control-lg); block-size: var(--nt-control-lg); border-radius: 50%; }
+	@keyframes pulse { to { opacity: 0.55; } }
+	@media (max-width: 40rem) {
+		.hero { grid-template-columns: 1fr; justify-items: center; }
+		.cover.skeleton { inline-size: min(14.5rem, 62vw); }
+		.head { justify-self: stretch; }
+	}
+	@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+</style>

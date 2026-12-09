@@ -431,3 +431,8 @@ sha256 = "8bf55d858519a0691a745d8845f06d57f33837cfa54fcdedbb105a50a499884b"
 file = "0085_member_settings_runtime_grant.sql"
 target = "app"
 sha256 = "1fec3bfb0d245b77ab6d71eb26b00ca2c2ddea1beb9198ea00a5a943facdbbdc"
+
+[[migration]]
+file = "0086_mb_recording_credit.sql"
+target = "mirror"
+sha256 = "c85429f7d702bb291f8f7496140b4a53463bf68f3bf446d18092bbbfc1168a70"

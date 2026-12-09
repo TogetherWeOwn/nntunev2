@@ -300,7 +300,7 @@ privateMusicTest('a signed-out invitee reaches Library tracks after passkey sign
 	await expect(page).toHaveURL(bookmark);
 	await expect(rows).toHaveCount(1);
 	await expect(rows).toHaveAttribute(library.id, track.id);
-	await expect(rows.getByRole('button', { name: `Play ${track.title}`, exact: true })).toBeVisible();
+	await expect(rows.getByRole('button', { name: new RegExp(`^\\d+\\. Play ${track.title}$`) })).toBeVisible();
 });
 
 function privateSignupFixture() {

@@ -633,6 +633,36 @@ The renamed view keeps its grants and the schema digest returns to 0080's.
 `DROP` briefly blocks search reads. Rollback is a forward migration recreating
 the 0077 view, which then needs a refresh before readers use it.
 
+## Credited artists (0086)
+
+0086 adds `mb_recording_credit`: every credited artist of a recording with the
+name and join phrase MusicBrainz shows ("Artist" + " feat. " + "Guest"), by
+position, cascading from `mb_recording`. `mb_recording_artist` (0070) has the
+artist MBID only and is empty. Only the recordings in `mb_search_track` get
+rows (about 1.5M recordings, 2M rows at roughly 150 bytes each, so a few
+hundred MB with its primary key), loaded by `recording_credit_load.py` and
+not by import or replay. It copies `mb_search_track`'s `SELECT` grants.
+Apply it through the protected mirror modes like `0065`. A recording with no
+row, such as one added after the last load, falls back to its single release
+artist in the API.
+
+```
+psql -Atc 'SELECT mbid FROM mb_search_track ORDER BY mbid' > keep.txt
+python3 recording_credit_load.py extract mbdump.tar.bz2 keep.txt credits.tsv --scratch "$SCRATCH"
+python3 recording_credit_load.py load credits.tsv
+```
+
+`extract` streams the CC0 core archive (or an extracted directory, or `-` for a
+tar on stdin; `lbzip2 -dc` is faster than Python's bzip2), joins the three
+tables it needs in SQLite under `--scratch` (a few GB) and writes the TSV.
+`load` upserts it through `psql` in 5000-row chunks of whole recordings, one
+transaction each, pausing between chunks. It skips recordings absent from
+`mb_recording` and deletes the stale positions of recordings it writes, so
+rerunning is safe. Credentials come from the `PG*` environment. For a URL
+file: `( DATABASE_URL="$(cat url-file)"; . ./pg-env.sh; configure_pg_env_from_database_url; python3 recording_credit_load.py load credits.tsv )`.
+To refresh, rerun both steps with a newer dump. Rollback is to stop running the
+loader and ship a forward migration dropping the table.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw

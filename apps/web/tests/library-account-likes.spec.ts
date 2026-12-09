@@ -145,7 +145,7 @@ test('a liked song that is no longer among the newest is looked up in the catalo
 	const row = page.getByRole('main').getByRole('listitem');
 	await expect(row).toContainText('Older Favourite');
 	await expect(row.getByRole('button', { name: 'Like Older Favourite', exact: true })).toHaveAttribute('aria-pressed', 'true');
-	await expect(row.getByRole('button', { name: 'Play Older Favourite', exact: true })).toHaveCount(0);
+	await expect(row.getByRole('button', { name: /^\d+\. Play Older Favourite$/ })).toHaveCount(0);
 });
 
 for (const status of [200, 503]) {
