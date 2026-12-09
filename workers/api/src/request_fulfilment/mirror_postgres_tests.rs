@@ -536,8 +536,9 @@ fn at_barcode(
 
 /// Real cases (12-09): the source carries each album under the barcode
 /// MusicBrainz holds for it, with no ISRC in the mirror (ZAMA ZAMA), a different
-/// album name (Eternal Atake) or three editions of one release group (thank u,
-/// next). The barcode, the position and the length decide.
+/// album name (Eternal Atake) or three pressings of one edition and a remaster
+/// in one release group (thank u, next). The barcode, the position and the
+/// length decide.
 #[tokio::test]
 async fn a_barcode_confirms_the_album_the_source_carries() {
     const ARTIST: &str = "ba0b0b0b-0000-4000-8000-000000000001";
@@ -552,11 +553,9 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         "ba0b0b0b-0000-4000-8000-000000000032",
         "ba0b0b0b-0000-4000-8000-000000000033",
     ];
-    const IMAGINE: [&str; 3] = [
-        "ba0b0b0b-0000-4000-8000-000000000041",
-        "ba0b0b0b-0000-4000-8000-000000000042",
-        "ba0b0b0b-0000-4000-8000-000000000043",
-    ];
+    const IMAGINE: &str = "ba0b0b0b-0000-4000-8000-000000000041";
+    const REMASTER: &str = "ba0b0b0b-0000-4000-8000-000000000034";
+    const REMASTER_IMAGINE: &str = "ba0b0b0b-0000-4000-8000-000000000044";
     let client = super::postgres_tests::connect().await;
     client
         .batch_execute(&format!(
@@ -567,21 +566,24 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
                ('{ATAKE}', '{ARTIST}', 'Eternal Atake: LUV vs. the World 2', NULL), \
                ('{n0}', '{ARTIST}', 'thank u, next', '{GROUP}'), \
                ('{n1}', '{ARTIST}', 'thank u, next', '{GROUP}'), \
-               ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}');
+               ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}'), \
+               ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}');
              INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES \
                ('{ZAMA}', '00193436474290'), ('{ATAKE}', '00075679820310'), \
-               ('{n0}', '00602577497452'), ('{n1}', '00602577464997'), ('{n2}', '00602577497421');
+               ('{n0}', '00602577497452'), ('{n1}', '00602577464997'), ('{n2}', '00602577497421'), \
+               ('{REMASTER}', '00602577400000');
              INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
                ('{STIEK}', '{ZAMA}', 'STIEK UIT', 204000), ('{UGLY}', '{ZAMA}', 'UGLY BOY', 190000), \
                ('{MYRON}', '{ATAKE}', 'Myron', 224955), \
-               ('{i0}', '{n0}', 'imagine', 212000), ('{i1}', '{n1}', 'imagine', 212300), \
-               ('{i2}', '{n2}', 'imagine', 212000);
+               ('{IMAGINE}', '{n0}', 'imagine', 212000), \
+               ('{REMASTER_IMAGINE}', '{REMASTER}', 'imagine', 212000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{ZAMA}', '{STIEK}', 1, 1), ('{ZAMA}', '{UGLY}', 1, 2), ('{ATAKE}', '{MYRON}', 1, 1), \
-               ('{n0}', '{i0}', 1, 1), ('{n1}', '{i1}', 1, 1), ('{n2}', '{i2}', 1, 1);
+               ('{n0}', '{IMAGINE}', 1, 1), ('{n1}', '{IMAGINE}', 1, 1), ('{n2}', '{IMAGINE}', 1, 1), \
+               ('{REMASTER}', '{REMASTER_IMAGINE}', 1, 1);
              INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
-               ('{MYRON}', 'USAT22001372'), ('{i0}', 'USUM71822237'), ('{i1}', 'USUM71822237'), ('{i2}', 'USUM71822237');",
-            n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2], i0 = IMAGINE[0], i1 = IMAGINE[1], i2 = IMAGINE[2],
+               ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237'), ('{REMASTER_IMAGINE}', 'USUM71822237');",
+            n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2],
         ))
         .await
         .unwrap();
@@ -650,7 +652,8 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         None
     );
 
-    // thank u, next: the source's third edition confirms the requested first one.
+    // thank u, next: the source's third pressing confirms the requested first one,
+    // but the remaster's barcode never confirms the original or the other way round.
     for upc in ["0602577497452", "0602577464997", "0602577497421"] {
         let got = verdict(
             r,
@@ -676,6 +679,13 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         verdict(r, ZAMA, at_barcode("0602577497421", 1, 1, 212_000, None)).await,
         None
     );
+    let imagine = |upc| at_barcode(upc, 1, 1, 212_000, Some("USUM71822237"));
+    assert_eq!(verdict(r, NEXT[0], imagine("0602577400000")).await, None);
+    assert_eq!(verdict(r, REMASTER, imagine("0602577497452")).await, None);
+    assert_eq!(
+        verdict(r, REMASTER, imagine("0602577400000")).await,
+        Some((REMASTER.into(), REMASTER_IMAGINE.into()))
+    );
 
     // The hints name the requested release's barcode first, then its group's, as the source writes them (13 digits).
     let hints = |kind, mbid: &'static str| {
@@ -691,7 +701,12 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     };
     assert_eq!(
         hints(r, NEXT[1]).await,
-        ["0602577464997", "0602577497421", "0602577497452"]
+        [
+            "0602577464997",
+            "0602577400000",
+            "0602577497421",
+            "0602577497452"
+        ]
     );
     assert_eq!(hints(r, ZAMA).await, ["0193436474290"]);
     assert_eq!(hints(s, UGLY).await, ["0193436474290"]);

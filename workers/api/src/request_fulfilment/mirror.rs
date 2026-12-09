@@ -193,21 +193,26 @@ fn album_at_sql() -> String {
 
 /// The source's album at one position, confirmed by its barcode: `$5` is the
 /// source barcode as a GTIN-14, `$6` its length and `$7` the tolerance, `$8` the
-/// source ISRC (may be NULL). A release target accepts any release of its group
-/// with that barcode and answers as the requested release; a recording target
-/// needs that recording itself at the position. A recording whose ISRCs do not
+/// source ISRC (may be NULL). A release target accepts a release of its group
+/// with that barcode and the same recordings in the same order (its edition: a
+/// remaster's barcode never confirms the original) and answers as the requested
+/// release; a recording target needs that recording itself at the position. A recording whose ISRCs do not
 /// include the source's is another recording, whatever its position.
 const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
-             WHERE mbid = $2::text::uuid) ORDER BY s.mbid LIMIT 200)) \
+             WHERE mbid = $2::text::uuid) ORDER BY s.mbid LIMIT 200)), \
+     edition AS (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) AS recordings \
+         FROM mb_track WHERE release_mbid = $2::text::uuid) \
      SELECT DISTINCT ON (1) CASE WHEN $1 THEN $2 ELSE r.mbid::text END AS release, \
        rec.mbid::text AS recording \
      FROM mb_release_barcode b JOIN mb_release r ON r.mbid = b.release_mbid \
      JOIN mb_track t ON t.release_mbid = r.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      WHERE b.barcode = $5 \
-       AND (($1 AND r.mbid IN (SELECT mbid FROM group_releases)) \
+       AND (($1 AND r.mbid IN (SELECT mbid FROM group_releases) \
+              AND (SELECT array_agg(x.recording_mbid ORDER BY x.medium_no, x.track_no) \
+                   FROM mb_track x WHERE x.release_mbid = r.mbid) = (SELECT recordings FROM edition)) \
          OR (NOT $1 AND rec.mbid = $2::text::uuid)) \
        AND t.medium_no = $3 AND t.track_no = $4 \
        AND rec.duration_ms IS NOT NULL AND abs(rec.duration_ms::bigint - $6) <= $7 \
