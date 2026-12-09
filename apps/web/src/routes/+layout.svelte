@@ -573,6 +573,7 @@
 		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
+	{#if data?.shellShare}<data.shellShare />{/if}
 	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-tabbar">
 		<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
 			<Icon name="house" size={18} /><span>Home</span>
