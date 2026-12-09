@@ -51,6 +51,7 @@ export const KNOWN_ERROR_CODES = new Set([
 	'plan_limit_exceeded',
 	'subscription_required',
 	'forbidden',
+	'api_playback_not_approved',
 	'not_found',
 	'conflict',
 	'account_deleting',

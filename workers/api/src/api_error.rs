@@ -66,6 +66,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "api_playback_not_approved",
+        status: 403,
+        retryable: false,
+    },
+    CodeSpec {
         code: "not_found",
         status: 404,
         retryable: false,
@@ -184,6 +189,9 @@ impl ApiError {
     }
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::by_code("forbidden", message)
+    }
+    pub fn api_playback_not_approved(message: impl Into<String>) -> Self {
+        Self::by_code("api_playback_not_approved", message)
     }
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::by_code("not_found", message)

@@ -29,6 +29,13 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await page.route('**/v1/admin/settings', (route) => route.fulfill({ json: {
 			settings: { invite_member_min_paid_months: 3, invite_member_per_window: 2, invite_default_expiry_days: 7 }
 		} }));
+		await page.route('**/v1/admin/api-playback', (route) => route.fulfill({ json: {
+			switch: false, approved_total: 1, holders_total: 2, would_lose_total: 1,
+			holders: [
+				{ user_id: 'fixture-member', approved: false, last_used_at: 1_891_000_000, keys: 2 },
+				{ user_id: 'fixture-owner', approved: true, last_used_at: null, keys: 0 }
+			]
+		} }));
 		await page.route('**/v1/admin/track-requests', (route) => route.fulfill({ json: {
 			session_binding: visualBinding,
 			requests: [{

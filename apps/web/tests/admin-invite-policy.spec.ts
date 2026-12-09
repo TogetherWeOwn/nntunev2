@@ -12,6 +12,9 @@ const controls = (page: Page) => page.locator('main input');
 
 async function mock(page: Page, write?: (route: Route) => Promise<void>, read?: (route: Route) => Promise<void>) {
 	const writes: unknown[] = [];
+	await page.route('**/v1/admin/api-playback', (route) => route.fulfill({
+		json: { switch: false, holders: [], approved_total: 0, holders_total: 0, would_lose_total: 0 }
+	}));
 	await page.route(/\/v1\/admin\/settings(?:\/[^/]+)?$/, async (route) => {
 		const request = route.request();
 		const url = new URL(request.url());
@@ -141,7 +144,7 @@ test('removes the editor and unsaved drafts on a delivered auth transition', asy
 		window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }));
 	}, generation);
 	await expect(controls(page)).toHaveCount(0);
-	await expect(page.getByRole('heading', { name: 'Invite policy' })).toBeFocused();
+	await expect(page.getByRole('heading', { name: 'Admin policy', level: 1 })).toBeFocused();
 	expect(writes).toEqual([]);
 });
 
@@ -175,5 +178,5 @@ for (const method of ['GET', 'PUT']) test(`ignores late ${method} data across an
 	await expect(page.getByRole('alert')).toContainText('Invite policy is unavailable');
 	await expect(controls(page)).toHaveCount(0);
 	await expect(page.getByText(/^Saved /)).toHaveCount(0);
-	if (method === 'PUT') await expect(page.getByRole('heading', { name: 'Invite policy' })).toBeFocused();
+	if (method === 'PUT') await expect(page.getByRole('heading', { name: 'Admin policy', level: 1 })).toBeFocused();
 });

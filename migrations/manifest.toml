@@ -506,3 +506,8 @@ sha256 = "1853c4097c0fe3c9d2d60ecc018374ac7cfce10ed7699922fa982a24719959e1"
 file = "0100_mb_credit_and_year_indexes.sql"
 target = "mirror"
 sha256 = "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"
+
+[[migration]]
+file = "0101_api_playback_approvals.sql"
+target = "app"
+sha256 = "46e39bd7fa2ec07d810f4e43e4f04c1afb2dc0b0e6e933881a7adeb5a3db9f46"

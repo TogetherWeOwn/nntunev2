@@ -34,6 +34,11 @@ pub fn is_admin_role(stored: Option<&str>) -> bool {
 /// target in `subject_user_id`, old-to-new in `details`).
 pub const ROLE_CHANGED_AUDIT_ACTION: &str = "user.role_changed";
 
+/// Audit actions for an admin approving or revoking a member's API-key
+/// playback (actor in `user_id`, member in `subject_user_id`).
+pub const API_PLAYBACK_APPROVED_AUDIT_ACTION: &str = "api_playback.approved";
+pub const API_PLAYBACK_REVOKED_AUDIT_ACTION: &str = "api_playback.revoked";
+
 /// Audit action for an admin-driven settings write (old-to-new in
 /// `details`).
 pub const SETTINGS_CHANGED_AUDIT_ACTION: &str = "settings.changed";
@@ -54,6 +59,9 @@ pub enum SettingKey {
     InviteMemberPerWindow,
     /// Global lyrics switch. Defaults off until release admission.
     LyricsEnabled,
+    /// While on, a member's API key starts plays only once an admin approved
+    /// that member (`api_playback_approvals`). Defaults off.
+    ApiPlaybackApprovalRequired,
 }
 
 /// Every typed key, in stable display order.
@@ -62,6 +70,7 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
     SettingKey::LyricsEnabled,
+    SettingKey::ApiPlaybackApprovalRequired,
 ];
 
 impl SettingKey {
@@ -71,6 +80,7 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
             SettingKey::LyricsEnabled => "lyrics_enabled",
+            SettingKey::ApiPlaybackApprovalRequired => "api_playback_approval_required",
         }
     }
 
@@ -90,6 +100,7 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
             SettingKey::LyricsEnabled => 1,
+            SettingKey::ApiPlaybackApprovalRequired => 0,
         }
     }
 
@@ -101,7 +112,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => (1, 30),
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
-            SettingKey::LyricsEnabled => (0, 1),
+            SettingKey::LyricsEnabled | SettingKey::ApiPlaybackApprovalRequired => (0, 1),
         }
     }
 
