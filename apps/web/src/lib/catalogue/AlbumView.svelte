@@ -3,10 +3,9 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { observeAccountSession } from '../auth-fence.js';
-	import { artAt } from '../library/art.js';
+	import { artAt, artUrl } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
@@ -18,7 +17,7 @@
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
-	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type CatalogueAlbum } from './client.js';
+	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type AlbumVersion, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
@@ -51,6 +50,8 @@
 	const playing = $derived(inAlbum && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
 	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
+	const songs = (n: number) => `${n} ${n === 1 ? 'song' : 'songs'}`;
+	const versionLines = (v: AlbumVersion) => [[v.year, songs(v.track_count)].filter(Boolean).join(' · '), v.countries.join(', ')].filter(Boolean);
 
 	$effect(() => {
 		const id = mbid;
@@ -76,8 +77,6 @@
 			if (signal.aborted) return;
 			view = { kind: 'ready', data: detail };
 			const { album } = detail;
-			// A release id opens its album; shallow, so the album's own id replaces it without a second load.
-			if (album.mbid !== id.toLowerCase()) void goto(`/album/${album.mbid}`, { shallow: true, replace: true, state: page.state });
 			// The shelf is a bonus: a failed read just leaves it out.
 			if (album.artist_mbid) {
 				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
@@ -133,7 +132,8 @@
 		/>
 		{#snippet request(row: TrackRow)}
 			{@const track = trackOf.get(row.key)}
-			{#if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{#if track?.other_version && album.release_mbid}<RequestButton kind="release" mbid={album.release_mbid} title={`${track.title} on this version`} />
+			{:else if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
 		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
 			{#if shown.length || !query}
@@ -149,6 +149,17 @@
 			{/if}
 		{:else}
 			<p class="empty">Nothing to play from this album yet. <a href="/settings">Show songs we don’t have yet</a></p>
+		{/if}
+		{@const others = data.versions.filter((v) => v.release_mbid !== album.release_mbid)}
+		{#if others.length}
+			<Shelf title="Other versions">
+				{#each others as other (other.release_mbid)}
+					<MediaCard
+						title={other.title} lines={versionLines(other)} art={artUrl('release', other.release_mbid, 250)} href={`/album/${other.release_mbid}`}
+						available={other.playable_count > 0} request={other.playable_count ? undefined : { kind: 'release', mbid: other.release_mbid }}
+					/>
+				{/each}
+			</Shelf>
 		{/if}
 		{#if more.length}
 			<Shelf title={`More by ${album.artist}`} href={`/artist/${album.artist_mbid}/discography`}>

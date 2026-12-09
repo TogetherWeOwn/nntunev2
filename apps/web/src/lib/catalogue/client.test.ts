@@ -38,9 +38,17 @@ describe('catalogue parsing', () => {
 		expect(parseSearch('x')).toEqual({ query: '', artists: [], albums: [], tracks: [] });
 		expect(() => parseArtist({ artist: { mbid: 'x', name: 'A' } })).toThrow('Invalid artist');
 		expect(() => parseAlbum({ tracks: [] })).toThrow('Invalid album');
-		const album = parseAlbum({ album: { mbid: A, title: 'T', release_mbid: B }, tracks: [{ mbid: C, title: 'One', medium_no: 1, track_no: 2, available: false }] });
+		const album = parseAlbum({
+			album: { mbid: A, title: 'T', release_mbid: B },
+			tracks: [{ mbid: C, title: 'One', medium_no: 1, track_no: 2, available: false, other_version: true }],
+			versions: [
+				{ release_mbid: C.toUpperCase(), title: 'T (Remaster)', year: 2020, countries: ['JP', 'xx', 3], track_count: 16, playable_count: 0 },
+				{ release_mbid: 'nope', title: 'Bad', track_count: 1, playable_count: 0 }
+			]
+		});
 		expect(album.album.release_mbid).toBe(B);
-		expect(album.tracks[0]).toMatchObject({ medium_no: 1, track_no: 2, available: false, release: 'T' });
+		expect(album.tracks[0]).toMatchObject({ medium_no: 1, track_no: 2, available: false, release: 'T', other_version: true });
+		expect(album.versions).toEqual([{ release_mbid: C, title: 'T (Remaster)', year: 2020, countries: ['JP'], track_count: 16, playable_count: 0 }]);
 	});
 
 	it('keeps play counts and monthly listeners only when the API sent a valid count', () => {

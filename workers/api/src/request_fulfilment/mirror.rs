@@ -181,8 +181,9 @@ fn album_at_sql() -> String {
 
 /// `$1` the requested release, `$2` the files as JSON, `$3` their count: the
 /// release of `$1`'s group whose whole tracklist the files carry, with the
-/// positions it covers. The requested release wins, and may be a subset of
-/// the files; any other must equal them.
+/// positions it covers. A release the files equal wins, the requested one
+/// first, so a remaster's files stay on the remaster. Failing that the
+/// requested release may be a subset of the files.
 const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
          SELECT $1::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
@@ -202,7 +203,7 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
        USING (release_mbid) \
      GROUP BY h.release_mbid, s.n \
      HAVING count(*) = s.n AND (s.n = $3 OR h.release_mbid = $1::text::uuid) \
-     ORDER BY h.release_mbid = $1::text::uuid DESC, h.release_mbid LIMIT 1";
+     ORDER BY s.n = $3 DESC, h.release_mbid = $1::text::uuid DESC, h.release_mbid LIMIT 1";
 
 /// A mirror lookup past this long logs its kind, even when a deadline drops it unfinished.
 const SLOW_QUERY_MS: u64 = 500;

@@ -26,14 +26,18 @@ export type CatalogueTrack = {
 	plays?: number;
 	/** The track id playback opens, when the API plays by track; otherwise play by `mbid`. */
 	track_id?: string;
-	/** An album's playable song that the shown release lacks; listed after its tracks. */
-	other_edition?: true;
+	/** Not on this version of the album but another plays it, so requesting it means requesting this version. */
+	other_version?: true;
 	/** A lyrics search hit: the one line of the song's lyrics that matched. */
 	snippet?: string;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
-export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
+/** One version (edition) of an album; `release_mbid` opens it. */
+export type AlbumVersion = {
+	release_mbid: string; title: string; year: number | null; countries: string[]; track_count: number; playable_count: number;
+};
+export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[]; versions: AlbumVersion[] };
 export type ChartPeriod = 'day' | 'week';
 /** One chart row: `plays` is a count only. The API sends playable items, so an unplayable row is dropped. */
 export type ChartTrack = { rank: number; plays: number; track: CatalogueTrack };
@@ -77,6 +81,14 @@ export function album(row: Json): CatalogueAlbum | null {
 	};
 }
 
+function version(row: Json): AlbumVersion | null {
+	const release_mbid = id(row.release_mbid), title = text(row.title);
+	const track_count = count(row.track_count), playable_count = count(row.playable_count);
+	if (!release_mbid || !title || track_count === null || playable_count === null) return null;
+	const countries = Array.isArray(row.countries) ? row.countries.filter((c): c is string => typeof c === 'string' && /^[A-Z]{2}$/.test(c)) : [];
+	return { release_mbid, title, year: count(row.year), countries, track_count, playable_count };
+}
+
 function credits(value: unknown): CatalogueCredit[] {
 	return rows(value, (row) => {
 		const mbid = id(row.mbid), name = text(row.name);
@@ -94,7 +106,7 @@ function track(row: Json): CatalogueTrack | null {
 		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
 		...(artists.length && { artists }), ...(artist_credit && { artist_credit }),
-		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_edition === true && { other_edition: true as const })
+		...(plays !== null && { plays }), ...(track_id && { track_id }), ...(row.other_version === true && { other_version: true as const })
 	};
 }
 
@@ -119,7 +131,7 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	if (!head) throw new Error('Invalid album');
 	// The queue and now-playing bar read these, and album rows carry neither.
 	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
-	return { album: head, tracks };
+	return { album: head, tracks, versions: rows(body.versions, version) };
 }
 
 const CHART_LIMIT = 50;

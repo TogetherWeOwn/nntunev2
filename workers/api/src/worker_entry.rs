@@ -5596,7 +5596,7 @@ impl Store for PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
         recordings: Option<&[&str]>,
-    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    ) -> Result<crate::catalogue::Playable, StoreError> {
         use private_browser_worker::Settings;
         Self::bounded(
             async {
@@ -5605,14 +5605,15 @@ impl Store for PgStore {
                 };
                 let mut db = self.connect().await?;
                 if recordings.is_some() {
-                    return crate::private_catalogue_playable::playable_tracks(
+                    let found = crate::private_catalogue_playable::playable_tracks(
                         &db,
                         user_id,
                         policy,
                         settings.scope(),
                         recordings,
                     )
-                    .await;
+                    .await?;
+                    return Ok(found.into_iter().collect());
                 }
                 let tx = db.read_committed().await.map_err(|_| StoreError)?;
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
@@ -5636,7 +5637,7 @@ impl Store for PgStore {
                     );
                     return Err(StoreError);
                 }
-                Ok(all)
+                Ok(all.into_iter().collect())
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -12052,7 +12053,7 @@ pub(crate) async fn owner_playable(
         Some(recordings),
     )
     .await?;
-    Ok(found.into_iter().map(|(m, id)| (m, Some(id))).collect())
+    Ok(found.into_iter().collect())
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]

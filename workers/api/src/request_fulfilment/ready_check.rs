@@ -301,7 +301,7 @@ mod run {
         for r in &requests {
             let (expected, missing): (usize, Vec<&Track>) = match singles.get(r.id.as_str()) {
                 Some(track) => {
-                    let gone = !playable.contains_key(&track.mbid);
+                    let gone = !playable.contains(&track.mbid);
                     (1, gone.then_some(track).into_iter().collect())
                 }
                 None => {
@@ -319,7 +319,7 @@ mod run {
         let absent: Vec<&str> = short
             .iter()
             .flat_map(|(_, _, missing)| missing)
-            .filter(|t| !playable.contains_key(&t.mbid))
+            .filter(|t| !playable.contains(&t.mbid))
             .map(|t| t.mbid.as_str())
             .collect();
         let rows = app
@@ -348,8 +348,7 @@ mod run {
         let mut queued = 0;
         for (r, _, missing) in &short {
             for track in missing.iter().filter(|_| r.kind == "release") {
-                if room == 0 || playable.contains_key(&track.mbid) || jobs.contains_key(&track.mbid)
-                {
+                if room == 0 || playable.contains(&track.mbid) || jobs.contains_key(&track.mbid) {
                     continue;
                 }
                 // A failed insert leaves the gap unexplained, so it is logged as an error.
@@ -363,7 +362,7 @@ mod run {
         let mut errors = 0;
         for (r, expected, missing) in &short {
             let missing = missing.iter().map(|track| {
-                let gap = if playable.contains_key(&track.mbid) {
+                let gap = if playable.contains(&track.mbid) {
                     Gap::InLibrary
                 } else {
                     match jobs.get(&track.mbid) {

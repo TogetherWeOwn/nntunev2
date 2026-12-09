@@ -1,22 +1,20 @@
 //! Which recordings a caller can play in the browser, and the published
-//! track id that play opens.
-
-use std::collections::HashMap;
+//! track id that play opens on each release.
 
 use tokio_postgres::types::Type;
 
 use crate::{
-    handlers::StoreError, postgres::PgQuery, private_listening::PrivateListening,
+    catalogue::Audio, handlers::StoreError, postgres::PgQuery, private_listening::PrivateListening,
     private_playback::browser::BrowserScope, storage_digest_read::uuid_text,
 };
 
-/// The most playable recordings a whole-catalogue read accepts; one more and it fails
+/// The most playable tracks a whole-catalogue read accepts; one more and it fails
 /// instead of returning a partial answer.
 pub(crate) const CATALOGUE_MAX: usize = 20_000;
 
-/// Recording MBID to the newest published track id, for the recordings this
-/// caller's browser play would open: those of `recordings`, or with `None` the
-/// whole catalogue, at most [`CATALOGUE_MAX`] plus one row. Empty for a caller
+/// Each published track this caller's browser play would open, by recording,
+/// earliest published first: for `recordings`, or with `None` the whole
+/// catalogue, at most [`CATALOGUE_MAX`] plus one row. Empty for a caller
 /// outside the private-listening cohort.
 pub(crate) async fn playable_tracks(
     db: &impl PgQuery,
@@ -24,7 +22,7 @@ pub(crate) async fn playable_tracks(
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
     recordings: Option<&[&str]>,
-) -> Result<HashMap<String, String>, StoreError> {
+) -> Result<Vec<(String, Audio)>, StoreError> {
     let publication = scope.publication;
     let rows = db
         .query_typed(
@@ -58,10 +56,12 @@ pub(crate) async fn playable_tracks(
         .map_err(|_| StoreError)?;
     rows.iter()
         .map(|row| {
-            Ok((
-                row.try_get("mbid").map_err(|_| StoreError)?,
-                row.try_get("track_id").map_err(|_| StoreError)?,
-            ))
+            let get = |column| row.try_get(column).map_err(|_| StoreError);
+            let audio = Audio {
+                release: get("release_mbid")?,
+                track_id: get("track_id")?,
+            };
+            Ok((get("mbid")?.unwrap_or_default(), audio))
         })
         .collect()
 }

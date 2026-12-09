@@ -355,9 +355,14 @@ async fn resolves_only_the_committed_scoped_publication() {
             publication: (&original_pins).into(),
             root_version: root.version,
         };
-        crate::private_catalogue_playable::playable_tracks(&reader, user, policy, scope, recordings)
-            .await
-            .unwrap()
+        let found: crate::catalogue::Playable = crate::private_catalogue_playable::playable_tracks(
+            &reader, user, policy, scope, recordings,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+        found
     };
     let playable = async |user, policy: &PrivateListening| {
         playable_in(user, policy, Some(&[recording.as_str()])).await
@@ -365,8 +370,8 @@ async fn resolves_only_the_committed_scoped_publication() {
     assert_eq!(
         playable(MEMBER, &policy)
             .await
-            .get(&recording)
-            .map(String::as_str),
+            .track_id(&recording, None)
+            .as_deref(),
         Some(track)
     );
     assert!(playable("catalogue-stranger", &policy).await.is_empty());
@@ -374,8 +379,8 @@ async fn resolves_only_the_committed_scoped_publication() {
     assert_eq!(
         playable_in(MEMBER, &policy, None)
             .await
-            .get(&recording)
-            .map(String::as_str),
+            .track_id(&recording, None)
+            .as_deref(),
         Some(track)
     );
     assert!(playable_in("catalogue-stranger", &policy, None)

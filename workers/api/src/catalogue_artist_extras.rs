@@ -153,7 +153,7 @@ impl PickCandidates {
     pub fn by_track_id(&self, playable: &Playable) -> HashMap<String, &Recording> {
         self.recordings
             .iter()
-            .filter_map(|r| Some((playable.get(&r.mbid)?.clone()?, r)))
+            .filter_map(|r| Some((playable.track_id(&r.mbid, None)?, r)))
             .collect()
     }
 

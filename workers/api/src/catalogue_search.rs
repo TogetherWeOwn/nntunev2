@@ -201,8 +201,8 @@ impl Credited for TrackHit {
 
 impl TrackHit {
     pub fn set_playable(&mut self, playable: &crate::catalogue::Playable) {
-        self.available = playable.contains_key(&self.mbid);
-        self.track_id = playable.get(&self.mbid).cloned().flatten();
+        self.available = playable.contains(&self.mbid);
+        self.track_id = playable.track_id(&self.mbid, self.release_mbid.as_deref());
     }
 }
 

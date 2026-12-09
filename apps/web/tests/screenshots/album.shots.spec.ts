@@ -29,10 +29,15 @@ const rows = (available: (n: number) => boolean, discs = 1) => names.map((title,
 	mbid: trackId(n + 1), title, medium_no: discs > 1 && n >= names.length / 2 ? 2 : 1, track_no: discs > 1 && n >= names.length / 2 ? n - names.length / 2 + 1 : n + 1,
 	duration_ms: (170 + n * 23) * 1000, artist: head.artist, artist_mbid: head.artist_mbid, release_mbid: head.release_mbid, available: available(n)
 }));
+const deluxe = '60000000-0000-4000-8000-000000000001';
+const versions = [
+	{ release_mbid: head.release_mbid, title: head.title, year: 2019, countries: ['GB', 'US'], track_count: 10, playable_count: 7 },
+	{ release_mbid: deluxe, title: `${head.title} (Deluxe Edition)`, year: 2024, countries: ['XW'], track_count: 13, playable_count: 0 }
+];
 const variants = {
-	all: { album: head, tracks: rows(() => true) },
-	partly: { album: { ...head, title: 'Night Train to Bergen' }, tracks: rows((n) => n % 3 !== 2, 2) },
-	none: { album: { ...head, title: 'Static Bloom', type: 'Single' }, tracks: rows(() => false) }
+	all: { album: head, tracks: rows(() => true), versions },
+	partly: { album: { ...head, title: 'Night Train to Bergen' }, tracks: rows((n) => n % 3 !== 2, 2).map((row, n) => ({ ...row, ...(n === 5 && { other_version: true }) })), versions },
+	none: { album: { ...head, title: 'Static Bloom', type: 'Single' }, tracks: rows(() => false), versions: [] }
 };
 
 async function open(page: Page, origin: string, variant: keyof typeof variants | number, playing?: string) {
@@ -56,6 +61,8 @@ test('an album with some tracks missing plays what is there and requests the res
 	await page.keyboard.press('Escape');
 	await expect(list.getByRole('button', { name: 'Play Fern Hours' })).toBeVisible();
 	await expect(list.getByRole('listitem').filter({ hasText: 'Velvet Static' }).getByRole('button', { name: 'Request Velvet Static' })).toBeVisible();
+	await expect(list.getByRole('listitem').filter({ hasText: 'Low Tide' }).getByRole('button', { name: 'Request Low Tide on this version' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Other versions' }).getByRole('link', { name: `${head.title} (Deluxe Edition)` })).toHaveAttribute('href', `/album/${deluxe}`);
 	await expect(list.getByRole('listitem').filter({ hasText: 'Glass Harbor' })).toHaveAttribute('aria-current', 'true');
 	await page.getByRole('button', { name: 'Pause' }).click();
 	expect(await page.evaluate(() => (window as unknown as { __paused?: boolean }).__paused)).toBe(true);
