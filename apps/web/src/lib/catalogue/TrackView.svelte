@@ -13,7 +13,7 @@
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack, type CatalogueTrack } from './client.js';
-	import { enqueueTracks, playId, playTracks } from './play.js';
+	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import { catalogueRow, copyTrackLink } from './track-rows.js';
 
@@ -84,6 +84,7 @@
 		<TrackTable
 			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
 			onplay={() => void playTracks(player, [track], 0)}
+			onplaynext={() => enqueueNext(player, [track])}
 			onqueue={() => enqueueTracks(player, [track])}
 			oncopylink={() => copyTrackLink(track)}
 		/>

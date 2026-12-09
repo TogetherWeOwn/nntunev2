@@ -48,6 +48,12 @@ test('an album with some tracks missing plays what is there and requests the res
 	await expect(page.getByRole('link', { name: head.artist, exact: true }).first()).toHaveAttribute('href', `/artist/${head.artist_mbid}`);
 	const list = page.getByRole('list', { name: 'Night Train to Bergen tracks' });
 	await expect(list.getByRole('button', { name: 'Play Northern Drift' })).toBeVisible();
+	await expect(list.getByRole('listitem').filter({ hasText: /^Disc [12]$/ })).toHaveText(['Disc 1', 'Disc 2']);
+	await expect(list.getByRole('listitem').filter({ hasText: 'Fern Hours' }).locator('.number')).toHaveText('2');
+	await list.getByRole('listitem').filter({ hasText: 'Northern Drift' }).getByTestId('track-more').click();
+	await expect(page.getByRole('menuitem').first()).toHaveText('Play next');
+	await expect(page.getByRole('menuitem', { name: 'Add to queue', exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
 	await expect(list.getByRole('button', { name: 'Play Fern Hours' })).toBeVisible();
 	await expect(list.getByRole('listitem').filter({ hasText: 'Velvet Static' }).getByRole('button', { name: 'Request Velvet Static' })).toBeVisible();
 	await expect(list.getByRole('listitem').filter({ hasText: 'Glass Harbor' })).toHaveAttribute('aria-current', 'true');
@@ -55,7 +61,7 @@ test('an album with some tracks missing plays what is there and requests the res
 	expect(await page.evaluate(() => (window as unknown as { __paused?: boolean }).__paused)).toBe(true);
 	await page.getByRole('button', { name: 'Search in list' }).click();
 	await page.getByRole('searchbox', { name: 'Search in list' }).fill('fern');
-	await expect(list.getByRole('listitem')).toHaveCount(1);
+	await expect(list.locator('.row')).toHaveCount(1);
 	await page.getByRole('searchbox', { name: 'Search in list' }).fill('');
 	const more = page.getByRole('region', { name: `More by ${head.artist}` });
 	await expect(more.getByRole('link', { name: albums[1]!.title, exact: true })).toHaveAttribute('href', `/album/${albums[1]!.mbid}`);

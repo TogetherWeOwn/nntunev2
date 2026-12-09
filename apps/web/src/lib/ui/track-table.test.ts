@@ -52,3 +52,11 @@ describe('rowsSummary', () => {
 		expect(songCount(0)).toBe('0 songs');
 	});
 });
+
+describe('groups', () => {
+	const grouped = [row('a', { group: 'Disc 1', number: 1 }), row('b', { group: 'Disc 2', number: 1 })];
+	it('keeps groups and numbers in the list order, and drops them once sorted', () => {
+		expect(arrangeRows(grouped, { sort: 'custom', query: '' }).map((r) => r.group)).toEqual(['Disc 1', 'Disc 2']);
+		expect(arrangeRows(grouped, { sort: 'title', query: '' }).map((r) => [r.group, r.number])).toEqual([[undefined, undefined], [undefined, undefined]]);
+	});
+});

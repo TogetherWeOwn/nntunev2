@@ -22,6 +22,19 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 	};
 }
 
+/** An album's rows: a header per disc when there are several, track numbers that restart on each disc, and songs from other editions under their own header. */
+export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {
+	const multiDisc = new Set(tracks.filter((track) => !track.other_edition).map((track) => track.medium_no)).size > 1;
+	return tracks.map((track, index) => {
+		const group = track.other_edition ? 'From other editions' : multiDisc ? `Disc ${track.medium_no ?? 1}` : undefined;
+		return {
+			...catalogueRow(track, index, { album: false }),
+			...(group && { group }),
+			...(!track.other_edition && track.track_no && { number: track.track_no })
+		};
+	});
+}
+
 export const trackPath = (mbid: string) => `/track/${mbid}`;
 
 /** The row's own link, copied from the menu; the page it lands on is `/track/[mbid]`. */

@@ -29,12 +29,12 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onqueue, oncopylink, extraActions, request, listTestId, itemTestId
+		onplaynext, onqueue, oncopylink, extraActions, request, listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
-		onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void;
+		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void;
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
@@ -61,6 +61,7 @@
 	function actionsFor(row: TrackRow): MenuAction[] {
 		const heart = likes?.(row);
 		return [
+			...(onplaynext ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
@@ -89,7 +90,9 @@
 			onplay(row);
 		} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			event.preventDefault();
-			const sibling = event.key === 'ArrowDown' ? (event.currentTarget as HTMLElement).nextElementSibling : (event.currentTarget as HTMLElement).previousElementSibling;
+			let sibling = event.currentTarget as Element | null;
+			do sibling = event.key === 'ArrowDown' ? sibling!.nextElementSibling : sibling!.previousElementSibling;
+			while (sibling && !sibling.matches('.row'));
 			(sibling as HTMLElement | null)?.focus();
 		}
 	}
@@ -107,6 +110,9 @@
 		{#each rows as row, index (row.key)}
 			{@const current = row.playable && row.id === playingId}
 			{@const heart = likes?.(row)}
+			{#if row.group && row.group !== rows[index - 1]?.group}
+				<li class="group"><Icon name="disc-3" size={16} />{row.group}</li>
+			{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
 			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key}
 				class:highlighted={row.id === highlightId} data-highlighted={row.id === highlightId ? '' : undefined} data-id={row.id} data-testid={itemTestId}
@@ -118,11 +124,11 @@
 				onkeydown={(event) => rowKey(event, row)}>
 				<span class="index">
 					{#if row.playable}
-						<button type="button" class="start" aria-label={`${index + 1}. Play ${row.title}`} onclick={() => onplay(row)}>
-							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{index + 1}</span>{/if}
+						<button type="button" class="start" aria-label={`${row.number ?? index + 1}. Play ${row.title}`} onclick={() => onplay(row)}>
+							{#if current && playing}<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>{:else}<span class="number">{row.number ?? index + 1}</span>{/if}
 							<span class="glyph"><Icon name="play" size={16} /></span>
 						</button>
-					{:else}<span class="number">{index + 1}</span>{/if}
+					{:else}<span class="number">{row.number ?? index + 1}</span>{/if}
 				</span>
 				<span class="title-cell">
 					<Artwork src={row.artUrl} sizes="2.5rem" alt="" class="art" />
@@ -164,6 +170,7 @@
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
+	.group { display: flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: 2.5rem; padding-inline: var(--nt-space-px-16); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); }
 	.row { min-block-size: 3.5rem; border-radius: var(--nt-radius-sm); outline-offset: -2px; }
 	.compact .row { min-block-size: 2.5rem; }
 	.row:hover, .row:focus-within { background: var(--nt-shell-hover); }
