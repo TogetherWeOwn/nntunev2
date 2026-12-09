@@ -82,7 +82,7 @@ function passkeyStartShapeFailure(status: number): ApiError {
 	return new ApiError(status, 'request_failed', parsed.message, null, false);
 }
 
-function isNonEmptyString(value: unknown): value is string {
+export function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.length > 0;
 }
 
@@ -1122,7 +1122,7 @@ export class ApiClient {
 		});
 	}
 
-	private async request<T>(path: string, init: RequestInit): Promise<T> {
+	protected async request<T>(path: string, init: RequestInit): Promise<T> {
 		return (await this.requestWithStatus<T>(path, init)).data;
 	}
 
@@ -1245,6 +1245,10 @@ export class ApiClient {
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+			}
+			if (response.status === 204) {
+				void response.body?.cancel().catch(() => undefined);
+				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
 				const data = (await Promise.race([aborted, readCappedJson(response, bodyDeadline.signal)])) as T;

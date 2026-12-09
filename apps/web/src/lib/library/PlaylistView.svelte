@@ -2,177 +2,243 @@
 	import '../design/signed-in.css';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError } from '../api/client.js';
+	import { ApiError } from '../api/client.js';
+	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { observeAccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
-	import { catalogueRow, shareTrack } from '../catalogue/track-rows.js';
+	import { shareTrack } from '../catalogue/track-rows.js';
+	import Icon from '../design/Icon.svelte';
+	import type { MenuAction } from '../interactions/context-menu.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
+	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
-	import { rowsSummary, type TrackRow } from '../ui/track-table.js';
-	import { deletePlaylist, MAX_PLAYLIST_NAME, playlistById, removeFromPlaylist, renamePlaylist } from './playlists.js';
-	import { saved } from './saved.svelte.js';
+	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
+	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
+	import { playlistActions, playlistHref } from './playlist-menu.js';
+	import { playlistDialogs } from './playlist-dialogs.svelte.js';
+	import { moved, trackRow, unavailable } from './playlist-rows.js';
+	import RecommendedSongs from './RecommendedSongs.svelte';
 
 	let { id }: { id: string } = $props();
-	type Status = { kind: 'loading' | 'ready' | 'signin' } | { kind: 'error'; reference?: string };
+	type Status = { kind: 'loading' | 'ready' | 'signin' | 'missing' } | { kind: 'error'; reference?: string };
 	let status = $state.raw<Status>({ kind: 'loading' });
+	let read = $state.raw<PlaylistRead | null>(null);
 	let resolved = $state.raw<ReadonlyMap<string, CatalogueTrack | null>>(new Map());
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
+	let recommended = $state.raw<CatalogueTrack[]>([]);
+	let refreshing = $state(false);
+	let query = $state('');
+	let sort = $state<SortId>('custom');
+	let view = $state<'list' | 'compact'>('list');
 	// Availability is per member, so the cache lives and dies with this visit.
 	const cache = new Map<string, CatalogueTrack | null>();
-	const account = observeAccountSession(() => { abort?.abort(); status = { kind: 'signin' }; });
-	onMount(() => saved.sync());
+	const account = observeAccountSession(() => { abort?.abort(); read = null; status = { kind: 'signin' }; });
 	onDestroy(() => { abort?.abort(); account.dispose(); });
 
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
-	const playlist = $derived(playlistById(id));
-	const trackIds = $derived(playlist?.trackIds ?? []);
-	const gone = (mbid: string): CatalogueTrack => ({
-		mbid, title: 'Unavailable track', artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
-		duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
-	});
-	const rows = $derived(trackIds.map((mbid) => resolved.get(mbid) ?? gone(mbid)));
-	const open = $derived(rows.filter((track) => track.available));
-	const covers = $derived([...new Set(rows.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
-	const tableRows = $derived(rows.map((track, index) => catalogueRow(track, index)));
-	const trackOf = $derived(new Map(tableRows.map((row, index) => [row.key, rows[index]!])));
-	const inPlaylist = $derived(open.some((track) => playId(track) === playingId));
+	const own = $derived(read?.own === true);
+	const playlist = $derived<PlaylistSummary | undefined>(own ? memberPlaylists.get(id) ?? read?.playlist : read?.playlist);
+	const trackIds = $derived((own ? memberPlaylists.tracksOf(id) : read?.playlist.track_mbids) ?? []);
+	const entries = $derived(trackIds.map((mbid) => resolved.get(mbid) ?? unavailable(mbid)));
+	const rows = $derived(entries.map(trackRow));
+	const arranged = $derived(arrangeRows(rows, { sort, query }));
+	const tracksByKey = $derived(new Map(entries.map((track) => [track.mbid, track])));
+	const shown = $derived(arranged.map((row) => tracksByKey.get(row.key)!));
+	const playable = $derived(shown.filter((track) => track.available));
+	const inPlaylist = $derived(playable.some((track) => playId(track) === playingId));
 	const playing = $derived(inPlaylist && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
+	// Dragging only means something where the rows sit in the playlist's own order.
+	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
+	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
+	const headArt = $derived(playlist?.cover_url ?? covers[0] ?? null);
+
+	// Folders and the other playlists feed the menus, and phones have no sidebar to load them.
+	onMount(() => void memberPlaylists.load());
 
 	$effect(() => {
-		const wanted = trackIds;
+		const wanted = id;
 		void attempt;
-		untrack(() => void load(wanted));
+		untrack(() => void open(wanted));
 	});
 
-	async function load(wanted: readonly string[]) {
-		abort?.abort();
-		if (wanted.every((mbid) => cache.has(mbid))) {
+	// A change the server refused clears the shown order; read it again.
+	$effect(() => {
+		if (own && status.kind === 'ready' && memberPlaylists.tracksOf(id) === undefined) untrack(() => attempt++);
+	});
+
+	$effect(() => {
+		const missing = trackIds.filter((mbid) => !cache.has(mbid));
+		if (status.kind === 'ready' && missing.length) untrack(() => void resolve(missing));
+	});
+
+	async function resolve(wanted: readonly string[]) {
+		try {
+			const api = await memberPlaylists.client();
+			await readTracks(api, wanted, abort?.signal ?? new AbortController().signal, cache);
 			resolved = new Map(cache);
-			return void (status = { kind: 'ready' });
+		} catch {
+			// Rows stay as unavailable until the next visit.
 		}
+	}
+
+	async function open(wanted: string) {
+		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		status = { kind: 'loading' };
+		read = null;
+		recommended = [];
 		try {
 			const owner = await account.capture();
 			if (!owner) return void (status = { kind: 'error' });
-			await readTracks(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), wanted, signal, cache);
+			const found = await memberPlaylists.read(wanted, signal);
+			if (signal.aborted) return;
+			if (!found) return void (status = { kind: 'missing' });
+			read = found;
+			const api = await memberPlaylists.client();
+			await readTracks(api, found.playlist.track_mbids, signal, cache);
 			if (signal.aborted) return;
 			resolved = new Map(cache);
 			status = { kind: 'ready' };
+			if (found.own) void recommend();
 		} catch (cause) {
 			if (signal.aborted) return;
 			status = cause instanceof ApiError && cause.status === 401 ? { kind: 'signin' } : { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		}
 	}
 
-	let renaming = $state(false);
-	let nameInput = $state<HTMLInputElement>();
-	let confirmDialog = $state<HTMLDialogElement>();
-	$effect(() => { if (renaming) { nameInput?.focus(); nameInput?.select(); } });
+	async function recommend() {
+		refreshing = true;
+		try {
+			const found = await memberPlaylists.recommendations(id, abort?.signal);
+			if (!abort?.signal.aborted) recommended = found.filter(({ mbid }) => !trackIds.includes(mbid));
+		} catch {
+			// The block is a bonus; the playlist works without it.
+		} finally {
+			refreshing = false;
+		}
+	}
 
-	function commitName() {
-		if (renaming && nameInput) renamePlaylist(id, nameInput.value);
-		renaming = false;
+	function addRecommended(track: CatalogueTrack) {
+		cache.set(track.mbid, track);
+		resolved = new Map(cache);
+		recommended = recommended.filter(({ mbid }) => mbid !== track.mbid);
+		void memberPlaylists.add(id, [track.mbid]);
 	}
-	function confirmDelete() {
-		confirmDialog?.close();
-		deletePlaylist(id);
-		void goto('/library');
+
+	const removeFromPlaylist = (mbid: string) => memberPlaylists.removeTrack(id, mbid);
+
+	function move(from: number, to: number) {
+		void memberPlaylists.reorderTracks(id, moved(trackIds, from, to));
 	}
+
+	const playFrom = (index: number) => playTracks(player, shown, index);
+
+	async function copyLink() {
+		try {
+			await navigator.clipboard.writeText(new URL(playlistHref(id), location.href).href);
+			pushToast('Link copied');
+		} catch {
+			pushToast('We couldn’t copy the link.');
+		}
+	}
+
+	const menu = $derived<MenuAction[]>(playlist && own
+		? playlistActions(playlist, () => void goto('/library'))
+		: playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : []);
+
+	const summary = $derived(rowsSummary(rows));
+	const visibility = $derived(own ? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
 </script>
 
-<svelte:head><title>{playlist ? `${playlist.title} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
+<svelte:head><title>{playlist ? `${playlist.name} — NNTune` : 'Playlist — NNTune'}</title></svelte:head>
+
 <main class="nt-workbench-page nt-signed-page playlist" id="main-content" aria-busy={status.kind === 'loading'}>
-	{#if !playlist}
+	{#if status.kind === 'missing'}
 		<section class="notice">
 			<h1>We couldn’t find that playlist</h1>
-			<p>It may have been deleted, or it lives on another device. <a href="/library">Back to your library</a></p>
+			<p>It may have been deleted or made private. <a href="/library">Back to Your Library</a></p>
 		</section>
-	{:else}
-		{#snippet collage()}<div class="collage">{#each covers as src (src)}<Artwork src={artAt(src, 250)} />{/each}</div>{/snippet}
-		{#snippet rename()}
-			<input class="rename" bind:this={nameInput} aria-label="Playlist name" value={playlist.title} maxlength={MAX_PLAYLIST_NAME}
-				onblur={commitName} onkeydown={(event) => { if (event.key === 'Enter') commitName(); else if (event.key === 'Escape') renaming = false; }} />
-		{/snippet}
-		{#snippet meta()}<span>{rowsSummary(tableRows)}</span>{/snippet}
+	{:else if status.kind === 'signin'}
+		<section class="notice">
+			<p>Sign in to see this playlist. <a href="/login">Sign in</a> and we will bring you back.</p>
+		</section>
+	{:else if status.kind === 'error'}
+		<section class="notice" role="alert">
+			<p>The playlist didn’t load. Something went wrong on our side.</p>
+			{#if status.reference}<p><ErrorReference reference={status.reference} /></p>{/if}
+			<button type="button" onclick={() => attempt++}>Try again</button>
+		</section>
+	{:else if playlist}
 		{#snippet request(row: TrackRow)}
-			{@const track = trackOf.get(row.key)}
-			{#if track && resolved.get(track.mbid)}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
 		{/snippet}
-		<CollectionHeader eyebrow="Playlist" title={playlist.title} artUrl={covers[0] ?? null} cover={covers.length === 4 ? collage : undefined} name={renaming ? rename : undefined} {meta} />
-		<ActionRow
-			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${playlist.title}` : 'Nothing to play yet'}
-			onplay={() => (inPlaylist ? void player.media.playCurrent() : void playTracks(player, rows, firstPlayIndex(rows)))}
-			onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => { const mixed = shuffled(open); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
-			menu={[
-				{ label: 'Rename', run: () => (renaming = true) },
-				{ label: 'Delete', destructive: true, run: () => confirmDialog?.showModal() }
-			]}
-		/>
-		{#if status.kind === 'loading'}
-			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length, 6) } as _}<i class="skeleton row"></i>{/each}</div>
-		{:else if status.kind !== 'ready'}
-			<section class="notice" role={status.kind === 'error' ? 'alert' : undefined}>
-				{#if status.kind === 'signin'}
-					<p>Sign in to see these tracks. <a href="/login">Sign in</a> and we will bring you back.</p>
-				{:else if status.kind === 'error'}
-					<p>The tracks didn’t load. Something went wrong on our side.</p>
-					{#if status.reference}<p><ErrorReference reference={status.reference} /></p>{/if}
-					<button type="button" onclick={() => attempt++}>Try again</button>
+		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
+			artUrl={headArt && artAt(headArt, 250)} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
+			{#snippet cover()}
+				{#if playlist.cover_url}
+					<Artwork src={playlist.cover_url} alt="" eager class="image" />
+				{:else if covers.length === 4}
+					<div class="collage">{#each covers as src (src)}<Artwork src={artAt(src, 250)} alt="" />{/each}</div>
+				{:else if covers.length}
+					<Artwork src={artAt(covers[0]!, 500)} alt="" eager class="image" />
+				{:else}
+					<div class="blank"><Icon name="list-music" size={64} /></div>
 				{/if}
-			</section>
+			{/snippet}
+			{#snippet meta()}
+				<span>{visibility}</span><span>{summary}</span>
+			{/snippet}
+		</CollectionHeader>
+		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu}
+			onplay={() => (inPlaylist ? void player.media.playCurrent() : playable.length && playFrom(firstPlayIndex(shown)))}
+			onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => { const mixed = shuffled(playable); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
+			bind:query bind:sort bind:view sorts={rows.length ? sortChoices(rows) : undefined} />
+		{#if status.kind === 'loading'}
+			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable
-				rows={tableRows} label={`${playlist.title} tracks`} {playingId} {playing} {request}
-				onplay={(row) => void playTracks(player, rows, rows.indexOf(trackOf.get(row.key)!))}
-				onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
-				onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
-				onshare={(row) => shareTrack(trackOf.get(row.key))}
-				extraActions={(row) => [{ label: 'Remove from this playlist', destructive: true, run: () => removeFromPlaylist(id, trackOf.get(row.key)!.mbid) }]}
-			/>
+			<TrackTable rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => playFrom(arranged.indexOf(row))}
+				onplaynext={(row) => enqueueNext(player, [tracksByKey.get(row.key)!])}
+				onqueue={(row) => enqueueTracks(player, [tracksByKey.get(row.key)!])}
+				onshare={(row) => shareTrack(tracksByKey.get(row.key))}
+				onmove={reorderable ? move : undefined}
+				extraActions={own ? (row) => [{ label: 'Remove from this playlist', destructive: true, run: () => void removeFromPlaylist(row.mbid ?? row.id) }] : undefined} />
+		{:else if own}
+			<EmptyState icon="list-music" title="Let’s find something for your playlist" hint="Search for songs to add, or pick from the recommended songs below." action={{ label: 'Find songs', href: '/search' }} />
 		{:else}
-			<EmptyState icon="list-music" title="Nothing here yet" hint="Find songs you like and add them to this playlist." action={{ label: 'Find music', href: '/search' }} />
+			<EmptyState icon="list-music" title="Nothing here yet" hint="This playlist has no songs." />
 		{/if}
-		<dialog bind:this={confirmDialog} aria-labelledby="delete-playlist-title">
-			<h2 id="delete-playlist-title">Delete “{playlist.title}”?</h2>
-			<p>The playlist is removed from this device. The songs stay in the catalogue.</p>
-			<div class="buttons">
-				<button type="button" class="nt-button nt-button--ghost" onclick={() => confirmDialog?.close()}>Cancel</button>
-				<button type="button" class="nt-button" onclick={confirmDelete}>Delete</button>
-			</div>
-		</dialog>
+		{#if own && status.kind === 'ready'}
+			<RecommendedSongs tracks={recommended} onadd={addRecommended} onrefresh={() => void recommend()} {refreshing}
+				onplay={(track) => void playTracks(player, [track], 0)} />
+		{/if}
+	{:else}
+		<div role="status"><span class="nt-visually-hidden">Loading playlist</span>{#each { length: 3 } as _}<i class="skeleton row"></i>{/each}</div>
 	{/if}
 </main>
 
 <style>
-	main.playlist { max-inline-size: none; display: grid; align-content: start; gap: var(--nt-space-px-24); }
+	main.playlist { display: grid; align-content: start; gap: var(--nt-space-px-24); padding-block-start: var(--nt-space-px-24); max-inline-size: none; }
 	.collage { display: grid; grid-template-columns: 1fr 1fr; }
 	.collage :global(img) { inline-size: 100%; block-size: 100%; object-fit: cover; }
-	input.rename { inline-size: 100%; font: inherit; letter-spacing: inherit; background: var(--nt-surface-tint); }
+	.blank { display: grid; place-items: center; background: var(--nt-shell-elevated); color: var(--nt-fg-muted); }
 	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); margin: 0; padding: var(--nt-space-px-64) 0; border: 0; background: none; }
 	.notice h1 { margin: 0; font-size: var(--nt-text-3xl); line-height: var(--nt-leading-3xl); }
 	.notice p { margin: 0; color: var(--nt-fg-muted); }
 	.skeleton { display: block; background: var(--nt-surface-tint); animation: pulse 1.4s ease-in-out infinite alternate; }
 	.row.skeleton { block-size: 3.5rem; margin-block-end: var(--nt-space-px-4); border-radius: var(--nt-radius-md); }
 	@keyframes pulse { to { opacity: 0.55; } }
-	dialog { inline-size: min(26rem, calc(100vw - 2rem)); padding: var(--nt-space-px-24); border: 0; border-radius: var(--nt-radius-dialog); background: var(--nt-bg-raised); color: var(--nt-fg); }
-	dialog::backdrop { background: var(--nt-scrim); }
-	dialog h2 { margin: 0 0 var(--nt-space-px-8); font-size: var(--nt-text-2xl); line-height: var(--nt-leading-base); }
-	dialog p { margin: 0 0 var(--nt-space-px-24); color: var(--nt-fg-muted); }
-	.buttons { display: flex; justify-content: flex-end; gap: var(--nt-space-px-8); }
 	@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 </style>

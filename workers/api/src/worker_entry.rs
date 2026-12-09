@@ -48,6 +48,7 @@ pub(crate) mod billing_deadline_test;
 #[path = "billing_webhook_ack_test.rs"]
 pub(crate) mod billing_webhook_ack_test;
 
+use crate::native_rest::{playlist_route, PlaylistRoute};
 use crate::postgres::{PgClient, PgConnect, PgQuery};
 use crate::session::SessionRecord;
 use crate::vault::{
@@ -5704,6 +5705,25 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn member_playlists(
+        &self,
+        user_id: &str,
+        now: u64,
+        command: crate::member_playlists::Command<'_>,
+    ) -> Result<crate::member_playlists::Outcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                crate::member_playlists::execute(&mut db, user_id, now, command)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.member_playlists"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn library_save(
         &self,
         user_id: &str,
@@ -5830,6 +5850,24 @@ impl Store for PgStore {
                 let items = library_items(&tx, user_id).await?;
                 tx.commit().await.map_err(|_| StoreError)?;
                 Ok(items)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn catalogue_playlist_artists(
+        &self,
+        recordings: &[String],
+    ) -> Result<Vec<String>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let db = self.connect_mirror().await?;
+                crate::catalogue_detail::playlist_artists(&db, recordings)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.playlist_artists"))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -11876,6 +11914,11 @@ pub(crate) fn route_path(
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
+        (Method::Get, path)
+            if matches!(
+                crate::native_rest::playlist_route(path),
+                Some(crate::native_rest::PlaylistRoute::Recommendations(_))
+            ) => {}
         _ => return path,
     }
     match url().as_ref().and_then(url::Url::query) {
@@ -12181,6 +12224,37 @@ pub(crate) async fn forward_general_api(
     .map(Into::into)
 }
 
+/// A member's playlist cover. A `Response` body is text, so it is built here.
+async fn playlist_cover<M, D, N>(
+    ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
+    req: &handlers::Request,
+    id: &str,
+    trace: &str,
+) -> WorkerResult<Response>
+where
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let cors = |status| cors_headers(status, req.origin.as_deref(), &ctx.cfg.origin);
+    let (mut response, status) =
+        match handlers::member_playlists_http::cover_image(ctx, req, id).await {
+            Ok(jpeg) => {
+                let cache = "private, max-age=31536000, immutable";
+                let image = ResponseBody::Body(jpeg);
+                (
+                    catalogue_art::image_response(image, "image/jpeg", cache)?,
+                    200,
+                )
+            }
+            Err(refusal) => return render(&refusal, &cors(refusal.status), trace),
+        };
+    for (name, value) in cors(status) {
+        response.headers_mut().set(name, &value)?;
+    }
+    Ok(response)
+}
+
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
@@ -12363,6 +12437,13 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         let result =
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
         return finish_early(result, "/v1/{catalogue}/artwork");
+    }
+    // The primary browser-playback profile forwards this path to the general API.
+    if !cfg!(feature = "browser-playback-worker") {
+        if let Some(PlaylistRoute::CoverImage(id)) = playlist_route(&request.path) {
+            let result = playlist_cover(&ctx, &request, id, &trace_id).await;
+            return finish_early(result, "/v1/playlist-covers/{id}/{n}");
+        }
     }
     if request.path == crate::live_play_relay::RELAY_PATH {
         let lease_held = async |grant: &crate::play_grant::LiveGrant| {

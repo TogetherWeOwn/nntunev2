@@ -94,6 +94,9 @@ function track(row: Json): CatalogueTrack | null {
 	};
 }
 
+/** Track rows from any list the API returns; rows that fail to parse are dropped. */
+export const parseTracks = (value: unknown) => rows(value, track);
+
 export function parseSearch(value: unknown): SearchResults {
 	const body = obj(value) ?? {};
 	return { query: text(body.query) ?? '', artists: rows(body.artists, artist), albums: rows(body.albums, album), tracks: rows(body.tracks, track) };

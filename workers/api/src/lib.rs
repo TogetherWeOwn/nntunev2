@@ -87,6 +87,7 @@ mod lyrics_store;
 mod magic_redemption;
 #[cfg(not(feature = "browser-playback-worker"))]
 pub mod member_devices;
+pub mod member_playlists;
 pub mod meter_sink;
 pub mod music_source_runtime;
 pub mod native_rest;

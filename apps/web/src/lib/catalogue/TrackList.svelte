@@ -1,5 +1,8 @@
 <script lang="ts">
 	import Icon from '../design/Icon.svelte';
+	import ContextMenu from '../interactions/ContextMenu.svelte';
+	import { contextMenu, menuAt, type MenuRequest } from '../interactions/context-menu.js';
+	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { CatalogueTrack } from './client.js';
 	import { playId } from './play.js';
@@ -8,13 +11,20 @@
 	let { tracks, playingId = null, onplay, label }: {
 		tracks: readonly CatalogueTrack[]; playingId?: string | null; onplay: (index: number) => void; label: string;
 	} = $props();
+	let menu = $state.raw<MenuRequest | null>(null);
+
+	function openMenu(track: CatalogueTrack, invoker: HTMLElement, point?: { x: number; y: number }) {
+		if (!track.available) return;
+		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
+		menu = { ...menuAt(anchor, `Actions for ${track.title}`, [addToPlaylistAction([track.mbid])]), ...point };
+	}
 </script>
 
 <ol class="tracks" aria-label={label}>
 	{#each tracks as track, index (track.mbid)}
 		{@const playing = track.available && playId(track) === playingId}
 		{@const number = index + 1}
-		<li class="row" class:playing aria-current={playing ? 'true' : undefined}>
+		<li class="row" class:playing aria-current={playing ? 'true' : undefined} use:contextMenu={(invoker, point) => openMenu(track, invoker, point)}>
 			<span class="index">
 				{#if track.available}
 					<button type="button" class="start" aria-label={`${number}. Play ${track.title}`} onclick={() => onplay(index)}>
@@ -30,12 +40,14 @@
 				{#if track.artist}<span class="artist">{track.artist}</span>{/if}
 			</span>
 			<span class="action">
-				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+				{#if !track.available}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />
+				{:else}<button type="button" class="more" aria-haspopup="menu" aria-label={`More options for ${track.title}`} onclick={(event) => openMenu(track, event.currentTarget)}><Icon name="more-horizontal" size={18} /></button>{/if}
 			</span>
 			<span class="duration">{formatTrackDuration(track.duration_ms)}</span>
 		</li>
 	{/each}
 </ol>
+{#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
 
 <style>
 	.tracks { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -56,6 +68,10 @@
 	.title, .artist { min-block-size: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.title { font-size: var(--nt-text-base); line-height: var(--nt-leading-base); }
 	.playing .title { color: var(--nt-accent); }
+	.row button.more { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; }
+	.row:hover .more, .row:focus-within .more, .more:focus-visible { opacity: 1; }
+	.row button.more:hover { color: var(--nt-fg); }
+	@media (pointer: coarse) { .row button.more { opacity: 1; } }
 	.artist { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); line-height: var(--nt-leading-sm); }
 	.duration { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; text-align: end; }
 	@media (max-width: 30rem) { .row { grid-template-columns: 2rem 1fr auto 2.75rem; gap: var(--nt-space-px-8); padding-inline: var(--nt-space-px-8); } }

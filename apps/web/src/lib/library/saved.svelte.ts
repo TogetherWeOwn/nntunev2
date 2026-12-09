@@ -9,7 +9,7 @@ import {
 	libraryContextKey
 } from './cache.js';
 
-export type SavedKind = 'album' | 'artist' | 'playlist';
+export type SavedKind = 'album' | 'artist';
 
 export interface SavedItem {
 	kind: SavedKind;
@@ -20,62 +20,86 @@ export interface SavedItem {
 	savedAt: number;
 	/** When the member pinned it to the top of their library; absent when not pinned. */
 	pinnedAt?: number;
-	trackIds?: string[];
+}
+
+/**
+ * A playlist an earlier version kept in this browser, or that the account's saved list holds. Playlists live
+ * in the member-playlists store now: these move there once and are then dropped from here.
+ */
+export interface LegacyPlaylist {
+	id: string;
+	title: string;
+	trackIds: string[];
 }
 
 export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
 
 export const MAX_SAVED_ITEMS = 500;
-export const MAX_PLAYLIST_TRACKS = 2000;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
-const KINDS: readonly string[] = ['album', 'artist', 'playlist'];
+const KINDS: readonly string[] = ['album', 'artist'];
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 
 function parseItem(value: unknown): SavedItem | null {
 	if (!value || typeof value !== 'object') return null;
-	const { kind, id, title, subtitle, artPath, savedAt, pinnedAt, trackIds } = value as Record<string, unknown>;
+	const { kind, id, title, subtitle, artPath, savedAt, pinnedAt } = value as Record<string, unknown>;
 	if (!isText(kind) || !KINDS.includes(kind) || !isText(id) || !id || !isText(title) || !isText(subtitle)) return null;
 	if (artPath !== null && !(isText(artPath) && artPath.startsWith('/') && !artPath.startsWith('//'))) return null;
 	if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return null;
 	if (pinnedAt !== undefined && (typeof pinnedAt !== 'number' || !Number.isFinite(pinnedAt))) return null;
-	if (trackIds !== undefined && !(Array.isArray(trackIds) && trackIds.every(isText))) return null;
-	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(pinnedAt && { pinnedAt }), ...(trackIds && { trackIds }) };
+	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(pinnedAt && { pinnedAt }) };
 }
 
-function parseStored(raw: string | null): SavedItem[] {
-	if (!raw || raw.length > MAX_STORED_BYTES) return [];
+function parseLegacy(value: unknown): LegacyPlaylist | null {
+	if (!value || typeof value !== 'object') return null;
+	const { kind, id, title, trackIds } = value as Record<string, unknown>;
+	if (kind !== 'playlist' || !isText(id) || !id || !isText(title)) return null;
+	return { id, title, trackIds: Array.isArray(trackIds) ? trackIds.filter(isText) : [] };
+}
+
+function parseStored(raw: string | null): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
+	if (!raw || raw.length > MAX_STORED_BYTES) return { items: [], legacy: [] };
 	try {
 		const parsed: unknown = JSON.parse(raw);
-		if (!Array.isArray(parsed) || parsed.length > MAX_SAVED_ITEMS) return [];
+		if (!Array.isArray(parsed) || parsed.length > MAX_SAVED_ITEMS) return { items: [], legacy: [] };
 		const seen = new Set<string>();
-		return parsed.flatMap((entry) => {
-			const item = parseItem(entry);
-			if (!item || seen.has(`${item.kind}:${item.id}`)) return [];
-			seen.add(`${item.kind}:${item.id}`);
-			return [item];
-		});
+		const unseen = (key: string) => !seen.has(key) && !!seen.add(key);
+		return {
+			items: parsed.flatMap((entry) => {
+				const item = parseItem(entry);
+				return item && unseen(`${item.kind}:${item.id}`) ? [item] : [];
+			}),
+			legacy: parsed.flatMap((entry) => {
+				const playlist = parseLegacy(entry);
+				return playlist && unseen(`playlist:${playlist.id}`) ? [playlist] : [];
+			})
+		};
 	} catch {
-		return [];
+		return { items: [], legacy: [] };
 	}
 }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 // Albums and artists are stored by lowercase MusicBrainz id, whatever case the page URL used.
-const norm = (kind: SavedKind, id: string) => (kind === 'playlist' ? id : id.toLowerCase());
+const norm = (id: string) => id.toLowerCase();
 const sameItem = (kind: SavedKind, id: string) => (entry: SavedItem) => entry.kind === kind && entry.id === id;
 const IMPORTED_KEY = 'nntune.library.saved-imported.v1';
 
-const fromWire = (row: MemberLibraryItem): SavedItem => ({
-	kind: row.kind, id: row.id, title: row.title, subtitle: row.subtitle, artPath: row.art_path, savedAt: row.saved_at,
-	...(row.pinned_at && { pinnedAt: row.pinned_at }), ...(row.track_ids && { trackIds: row.track_ids })
-});
+/** The account's saved list also holds playlists synced by an earlier version; those go to `legacy`. */
+function fromWire(rows: readonly MemberLibraryItem[]): { items: SavedItem[]; legacy: LegacyPlaylist[] } {
+	return {
+		items: rows.flatMap((row) => row.kind === 'playlist' ? [] : [{
+			kind: row.kind, id: row.id, title: row.title, subtitle: row.subtitle, artPath: row.art_path, savedAt: row.saved_at,
+			...(row.pinned_at && { pinnedAt: row.pinned_at })
+		}]),
+		legacy: rows.flatMap((row) => row.kind === 'playlist' ? [{ id: row.id, title: row.title, trackIds: row.track_ids ?? [] }] : [])
+	};
+}
 
 const toWire = (item: SavedItem): MemberLibraryWrite => ({
 	title: item.title.slice(0, 300),
 	subtitle: item.subtitle.slice(0, 300),
-	art_path: item.artPath && item.artPath.length <= 512 ? item.artPath : null,
-	...(item.kind === 'playlist' && { track_ids: (item.trackIds ?? []).filter((id) => id.length <= 128).slice(0, MAX_PLAYLIST_TRACKS) })
+	art_path: item.artPath && item.artPath.length <= 512 ? item.artPath : null
 });
 
 /** Only what the account would accept; one bad row must not sink the whole import. */
@@ -107,6 +131,7 @@ const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KE
 
 function createSavedStore() {
 	let items = $state.raw<SavedItem[]>([]);
+	let legacy = $state.raw<LegacyPlaylist[]>([]);
 	let loadedKey: string | null = null;
 	let watching = false;
 	let unsavedGeneration: string | undefined;
@@ -127,9 +152,10 @@ function createSavedStore() {
 		loadedKey = currentKey();
 		if (loadedKey || !adopt) unsavedGeneration = undefined;
 		try {
-			items = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : [];
+			({ items, legacy } = loadedKey ? parseStored(browserStorage('local')?.getItem(loadedKey) ?? null) : { items: [], legacy: [] });
 		} catch {
 			items = [];
+			legacy = [];
 		}
 		if (unsaved.length && loadedKey) {
 			const keys = new Set(unsaved.map((entry) => `${entry.kind}:${entry.id}`));
@@ -162,11 +188,38 @@ function createSavedStore() {
 				sync();
 			}, () => {});
 		}
+		store();
+	}
+
+	function store() {
+		if (!loadedKey) return;
 		try {
-			browserStorage('local')?.setItem(loadedKey, JSON.stringify(items));
+			const stored = [...items, ...legacy.map(({ id, title, trackIds }) => ({ kind: 'playlist', id, title, trackIds }))];
+			browserStorage('local')?.setItem(loadedKey, JSON.stringify(stored));
 		} catch {
 			// Quota or privacy mode: memory stays authoritative for this visit.
 		}
+	}
+
+	/**
+	 * Called once the member's playlists have the ones in `ids`. They leave this device and the account's saved
+	 * list, so they do not show twice; a delete that fails is repeated by the next read, which brings them back.
+	 */
+	function dropLegacy(ids: readonly string[]) {
+		sync();
+		legacy = legacy.filter((playlist) => !ids.includes(playlist.id));
+		store();
+		const key = loadedKey;
+		const gate = ready;
+		writes = writes.then(() => gate).then(async () => {
+			if (!key || loadedKey !== key) return;
+			try {
+				const api = await client();
+				for (const id of ids.filter((entry) => UUID.test(entry))) await api.deleteMemberLibraryItem('playlist', id);
+			} catch {
+				hydratedKey = null;
+			}
+		});
 	}
 
 	function sync() {
@@ -208,19 +261,24 @@ function createSavedStore() {
 			try {
 				await queued;
 				const api = await client();
-				let list = (await api.getMemberLibrary()).map(fromWire);
+				let rows = await api.getMemberLibrary();
 				if (!session?.getItem(imported)) {
-					const held = new Set(list.map((entry) => `${entry.kind}:${entry.id}`));
-					const missing = items.map((entry) => ({ ...entry, id: norm(entry.kind, entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
+					const held = new Set(rows.map((entry) => `${entry.kind}:${entry.id}`));
+					const missing = items.map((entry) => ({ ...entry, id: norm(entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
 					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
-						list = (await api.importMemberLibrary(batch)).map(fromWire);
+						rows = await api.importMemberLibrary(batch);
 					}
 					session?.setItem(imported, '1');
 				}
 				if (loadedKey !== key) return;
 				// An edit made while the read was out is newer than it; read again after that edit is sent.
 				if (touched) hydratedKey = null;
-				else commit(list);
+				else {
+					const list = fromWire(rows);
+					const synced = new Set(list.legacy.map((playlist) => playlist.id));
+					legacy = [...list.legacy, ...legacy.filter((playlist) => !synced.has(playlist.id))];
+					commit(list.items);
+				}
 			} catch {
 				if (hydratedKey === key) hydratedKey = null;
 			}
@@ -253,12 +311,11 @@ function createSavedStore() {
 
 	function upsert(target: SavedTarget) {
 		sync();
-		const id = norm(target.kind, target.id);
+		const id = norm(target.id);
 		const existing = items.find(sameItem(target.kind, id));
 		if (!existing && items.length >= MAX_SAVED_ITEMS) return void pushToast(LIBRARY_FULL);
 		const item: SavedItem = {
 			kind: target.kind, id, title: target.title, subtitle: target.subtitle, artPath: target.artPath,
-			...(target.trackIds && { trackIds: target.trackIds }),
 			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
 		};
 		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
@@ -267,7 +324,7 @@ function createSavedStore() {
 
 	function remove(kind: SavedKind, rawId: string) {
 		sync();
-		const id = norm(kind, rawId);
+		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
 		commit(items.filter((entry) => !sameItem(kind, id)(entry)));
 		if (existing) push(kind, id, existing, (api) => api.deleteMemberLibraryItem(kind, id));
@@ -275,7 +332,7 @@ function createSavedStore() {
 
 	function pin(kind: SavedKind, rawId: string, pinned: boolean) {
 		sync();
-		const id = norm(kind, rawId);
+		const id = norm(rawId);
 		const existing = items.find(sameItem(kind, id));
 		if (!existing) return;
 		const { pinnedAt: _, ...rest } = existing;
@@ -283,7 +340,7 @@ function createSavedStore() {
 		push(kind, id, existing, (api) => api.pinMemberLibraryItem(kind, id, pinned));
 	}
 
-	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(kind, id)));
+	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(id)));
 
 	reload();
 
@@ -291,6 +348,12 @@ function createSavedStore() {
 		get items(): SavedItem[] {
 			return items;
 		},
+		get legacyPlaylists(): readonly LegacyPlaylist[] {
+			return legacy;
+		},
+		dropLegacy,
+		/** Settles once the account's copy has been read (or the read failed). */
+		settled: () => ready.then(() => undefined),
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,
 		toggle(item: SavedTarget) {
@@ -305,7 +368,7 @@ function createSavedStore() {
 		remove,
 		upsert,
 		pin,
-		isPinned: (kind: SavedKind, id: string) => items.some((entry) => sameItem(kind, norm(kind, id))(entry) && !!entry.pinnedAt),
+		isPinned: (kind: SavedKind, id: string) => items.some((entry) => sameItem(kind, norm(id))(entry) && !!entry.pinnedAt),
 		reload: () => reload(),
 		sync,
 		acquire

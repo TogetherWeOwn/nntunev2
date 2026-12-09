@@ -27,11 +27,11 @@ The comparison is written from our own layout notes, in our own words. No refere
 Your Library is what the member saved: albums, artists, playlists and Liked Songs.
 
 - The sidebar shows it as a compact list with artwork, filter chips (Playlists, Albums, Artists) and a sort control. This is the primary surface.
-- `/library` is the same list expanded to the full main view, with a grid or list toggle. It holds saved items only.
+- `/library` is the same list expanded to the full main view, with a grid or list toggle. It holds saved items, playlists and playlist folders.
 - The track workbench is retired. `/library/tracks` is New on NNTune, a song list of the newest tracks in the catalogue, and `/library/liked` is Liked Songs. Nothing links to New on NNTune yet.
 - Home stays recommendations and recents. Library never shows recommendation shelves.
 
-Saved albums, followed artists and playlists live on the account (`/v1/me/library`), with the pinned order; the device keeps a per-account copy only for first paint.
+Saved albums and followed artists live on the account (`/v1/me/library`), with the pinned order; the device keeps a per-account copy only for first paint. Playlists and playlist folders live on the account too (`/v1/me/playlists`), and playlists cannot be pinned.
 
 ## Target structure
 
@@ -62,9 +62,9 @@ Saved albums, followed artists and playlists live on the account (`/v1/me/librar
 | G15 | No keyboard shortcut help for the new surfaces, no context menu on rows | later |
 | G16 | No Browse-all category grid (genres need a licence decision, see guardrails) | later |
 | G17 | No "fans also like", "appears on" or About sections (need ListenBrainz and Wikipedia data and attribution) | later |
-| G18 | No server-side playlists or saved items, so nothing syncs across devices | needs API |
+| G18 | No server-side saved albums or artists, so they do not sync across devices (playlists do) | needs API |
 | G19 | No sidebar resize or collapse | later |
-| G20 | No drag to reorder queue and playlists | later |
+| G20 | No drag to reorder the queue (playlists reorder) | later |
 
 ## Data the screens depend on
 

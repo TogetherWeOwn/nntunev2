@@ -1165,6 +1165,7 @@ jobs:
         run: |
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test session_refresh_postgres
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test catalogue_store_postgres
+          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib member_playlists::postgres_tests
           for bootstrap_test in \
             worker_entry::billing_budget::postgres_tests::bootstrap_sets_local_limits_and_rollback_restores_them \
             worker_entry::billing_budget::postgres_tests::bootstrap_overrides_session_isolation_and_commit_restores_limits; do

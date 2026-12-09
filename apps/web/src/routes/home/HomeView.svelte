@@ -12,6 +12,7 @@
 	import { artAt, libraryArt } from '#lib/library/art.js';
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
+	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import QuickAccess from './QuickAccess.svelte';
@@ -53,7 +54,10 @@
 		}
 	});
 
-	onMount(() => mountLibraryRefresher(refresher));
+	onMount(() => {
+		void memberPlaylists.load();
+		return mountLibraryRefresher(refresher);
+	});
 
 	// Shelves beyond the library listing are extras: a failed read hides them and nothing else.
 	async function loadShelves(mine: number): Promise<void> {
@@ -77,7 +81,7 @@
 	const recentTiles = $derived(recent.map((item): Tile => ({
 		key: `track:${item.id}`, title: displayTitle(item), href: trackHref(item), art: libraryArt(item, 250)
 	})));
-	const tiles = $derived(quickTiles(saved.items, recentTiles));
+	const tiles = $derived(quickTiles(saved.items, memberPlaylists.playlists, recentTiles));
 	const hello = greeting(new Date().getHours());
 
 	function retryDiscovery(event: MouseEvent): void {

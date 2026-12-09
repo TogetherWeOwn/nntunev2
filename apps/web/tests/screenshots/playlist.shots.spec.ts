@@ -2,13 +2,14 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
-import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SAVED_KEY } from '../../src/lib/library/cache.js';
-import { installAccountLibrary } from '../fixtures/account-library-mock.js';
+import { fileURLToPath } from 'node:url';
 import { installCatalogueMocks, tracks } from '../fixtures/catalogue-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from '../fixtures/playlist-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
 const shotDir = process.env['SHOT_DIR'];
+const photo = fileURLToPath(new URL('../fixtures/approved-design/north.webp', import.meta.url));
 const test = base.extend<object, { origin: string }>({
 	origin: [async ({}, use) => {
 		await withIsolatedViteFixture({
@@ -25,97 +26,227 @@ const test = base.extend<object, { origin: string }>({
 
 /** Four tracks that resolve (four different covers), one the catalogue refuses and one id nobody knows. */
 const mixed = [0, 3, 4, 7, 2].map((n) => tracks[n]!.mbid).concat('4000ffff-0000-4000-8000-00000000ffff');
-const playlist = (id: string, title: string, trackIds: string[]) => ({ kind: 'playlist', id, title, subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds });
+const seed = () => new PlaylistApi({
+	playlists: [
+		{ id: 'mix', name: 'Late night drive', description: 'Slow roads and neon.', track_mbids: mixed },
+		{ id: 'empty', name: 'Fresh start' },
+		{ id: 'other', name: 'Focus', track_mbids: [tracks[1]!.mbid] }
+	],
+	folders: [{ id: 'f1', name: 'Workouts' }],
+	shared: [{ id: 'shared', name: 'Rainy day', description: 'Shared by another member.', track_mbids: [tracks[0]!.mbid, tracks[3]!.mbid] }]
+});
 
-async function open(page: Page, origin: string, id: string, items: object[] = [playlist('mix', 'Late night drive', mixed), playlist('empty', 'Fresh start', [])]) {
+async function open(page: Page, origin: string, id: string, api = seed()) {
 	await installCatalogueMocks(page);
-	await installAccountLibrary(page, items);
-	await page.addInitScript(({ context, key, value }) => {
-		sessionStorage.setItem(context, 'acct');
-		localStorage.setItem(`${key}.acct`, JSON.stringify(value));
-	}, { context: LIBRARY_AUTH_CONTEXT_KEY, key: LIBRARY_SAVED_KEY, value: items });
+	await installPlaylistMocks(page, api);
 	await page.goto(`${origin}?id=${id}`);
+	return api;
 }
-const stored = (page: Page) => page.evaluate((key) => JSON.parse(localStorage.getItem(`${key}.acct`) ?? '[]') as Array<{ id: string; title: string; trackIds: string[] }>, LIBRARY_SAVED_KEY);
+const went = (page: Page) => page.evaluate(() => (window as unknown as { __went?: string }).__went);
+const menu = (page: Page) => page.getByRole('menu', { name: 'More options' });
 
-test('a playlist shows what resolves, dims what cannot play and lets any row be removed', async ({ page, origin }) => {
-	await open(page, origin, 'mix');
+test('a playlist shows what resolves, dims what cannot play and removes a row from its menu', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
 	await expect(page.getByRole('heading', { level: 1, name: 'Late night drive' })).toBeVisible();
+	await expect(page.getByText('Slow roads and neon.')).toBeVisible();
 	await expect(page.getByText('6 songs')).toBeVisible();
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
 	await expect(list.getByRole('button', { name: 'Play Northern Drift' })).toBeVisible();
 	await expect(list.getByRole('listitem')).toHaveCount(6);
 	await expect(list.getByRole('listitem').filter({ hasText: 'Unavailable track' })).toHaveCount(2);
-	await expect(page.getByRole('button', { name: /^Request / })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Play Late night drive' })).toBeEnabled();
 	await list.getByRole('button', { name: 'More options for Unavailable track' }).first().click();
 	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
 	await expect(list.getByRole('listitem')).toHaveCount(5);
-	expect((await stored(page)).find((item) => item.id === 'mix')?.trackIds).toEqual([...mixed.slice(0, 4), mixed[5]]);
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids).toEqual([...mixed.slice(0, 4), mixed[5]]);
 	const { violations } = await new AxeBuilder({ page }).analyze();
-	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical').map(({ id, nodes }) => [id, nodes.map((n) => n.html)])).toEqual([]);
 });
 
 test('an empty playlist points to search and an unknown one says so', async ({ page, origin }) => {
 	await open(page, origin, 'empty');
-	await expect(page.getByRole('link', { name: 'Find music' })).toHaveAttribute('href', '/search');
-	await expect(page.getByRole('button', { name: 'Nothing to play yet' })).toBeDisabled();
+	await expect(page.getByRole('link', { name: 'Find songs' })).toHaveAttribute('href', '/search');
+	await expect(page.getByRole('button', { name: 'Play Fresh start' })).toBeDisabled();
 	await open(page, origin, 'nope');
 	await expect(page.getByRole('heading', { name: 'We couldn’t find that playlist' })).toBeVisible();
 });
 
-test('renaming and deleting a playlist change the stored list', async ({ page, origin }) => {
-	await open(page, origin, 'mix');
-	await page.getByRole('button', { name: 'More options', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Rename' }).click();
-	await page.getByRole('textbox', { name: 'Playlist name' }).fill('Morning run');
-	await page.keyboard.press('Enter');
+test('Edit details renames, describes and covers a playlist, cropped to a small square JPEG', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	await page.getByRole('button', { name: 'Edit details' }).first().click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Name').fill('Morning run');
+	await dialog.getByLabel('Description').fill('Easy pace.');
+	await dialog.locator('input[type=file]').setInputFiles(photo);
+	await expect(dialog.getByRole('heading', { name: 'Crop photo' })).toBeVisible();
+	const frame = dialog.getByRole('group', { name: /^Crop area/ });
+	await frame.focus();
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('+');
+	await dialog.getByRole('button', { name: 'Use photo' }).click();
+	await expect(dialog.getByRole('heading', { name: 'Edit details' })).toBeVisible();
+	const upload = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith('/cover'));
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	const cover = (await upload).postDataBuffer()!;
+	expect(cover.subarray(0, 3).toString('hex')).toBe('ffd8ff');
+	expect(cover.length).toBeLessThanOrEqual(100_000);
+	let at = 2, size = [0, 0];
+	while (at < cover.length) {
+		const marker = cover[at + 1]!;
+		if (marker >= 0xc0 && marker <= 0xc2) { size = [cover.readUInt16BE(at + 7), cover.readUInt16BE(at + 5)]; break; }
+		at += 2 + cover.readUInt16BE(at + 2);
+	}
+	expect(size).toEqual([512, 512]);
 	await expect(page.getByRole('heading', { level: 1, name: 'Morning run' })).toBeVisible();
-	expect((await stored(page)).map((item) => item.title)).toContain('Morning run');
+	await expect.poll(() => api.playlists.get('mix')).toMatchObject({ name: 'Morning run', description: 'Easy pace.', cover: true });
+	await expect(page.locator('header.collection img[src*="/playlist-covers/"]')).toBeVisible();
+});
+
+test('Delete asks first, then removes the playlist and leaves its page', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
 	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Delete' }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-	expect(await stored(page)).toHaveLength(2);
+	expect(api.playlists.has('mix')).toBe(true);
 	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Delete' }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
-	await expect.poll(() => page.evaluate(() => (window as unknown as { __went?: string }).__went)).toBe('/library');
-	expect((await stored(page)).map((item) => item.id)).toEqual(['empty']);
+	await expect.poll(() => went(page)).toBe('/library');
+	await expect.poll(() => api.playlists.has('mix')).toBe(false);
 });
 
-test('Create playlist asks for a name, saves it and goes to its page', async ({ page, origin }) => {
-	await open(page, origin, 'empty');
-	await page.getByRole('button', { name: 'Create playlist' }).click();
-	await page.getByRole('textbox', { name: 'Name' }).fill('Road trip');
-	await page.getByRole('button', { name: 'Create', exact: true }).click();
-	const created = (await stored(page)).find((item) => item.title === 'Road trip');
-	expect(created?.trackIds).toEqual([]);
-	await expect.poll(() => page.evaluate(() => (window as unknown as { __went?: string }).__went)).toBe(`/playlist/${created?.id}`);
+test('Duplicate, Make public, Copy link and Add to folder work from the menu', async ({ page, origin, context }) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	const api = await open(page, origin, 'mix');
+	const more = () => page.getByRole('button', { name: 'More options', exact: true }).click();
+	await more();
+	await expect(page.getByRole('menuitem', { name: /Make public/ })).toContainText('Private now');
+	await page.getByRole('menuitem', { name: /Make public/ }).click();
+	await expect.poll(() => api.playlists.get('mix')!.is_public).toBe(true);
+	await expect(page.getByText('Public', { exact: true })).toBeVisible();
+	await more();
+	await expect(page.getByRole('menuitem', { name: /Make private/ })).toContainText('Public now');
+	await page.getByRole('menuitem', { name: 'Copy link' }).click();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/\/playlist\/mix$/);
+	await more();
+	await page.getByRole('menuitem', { name: 'Add to folder' }).click();
+	await page.getByRole('menuitem', { name: 'Workouts' }).click();
+	await expect.poll(() => api.playlists.get('mix')!.folder_id).toBe('f1');
+	await more();
+	await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+	await expect.poll(() => [...api.playlists.values()].some((row) => row.name === 'Late night drive (copy)' && !row.is_public)).toBe(true);
 });
 
-for (const [name, viewport, touch, scale] of [['desktop', { width: 1440, height: 900 }, false, 1], ['foldable', { width: 945, height: 900 }, false, 2], ['phone', { width: 390, height: 844 }, true, 1]] as const) {
+test('rows reorder from the keyboard and by dragging, and the new order is saved', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	const grips = list.getByRole('button', { name: /^Reorder / });
+	await grips.nth(0).focus();
+	await page.keyboard.press('Alt+ArrowDown');
+	await expect(page.getByRole('status').filter({ hasText: 'Moved Northern Drift to position 2 of 6' })).toBeAttached();
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids.slice(0, 2)).toEqual([mixed[1], mixed[0]]);
+	await expect(list.getByRole('listitem').nth(1)).toContainText('Northern Drift');
+	await expect(grips.nth(1)).toBeFocused();
+	const from = (await grips.nth(4).boundingBox())!, to = (await list.getByRole('listitem').nth(0).boundingBox())!;
+	await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(from.x + 10, to.y + 4, { steps: 6 });
+	await page.mouse.up();
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids[0]).toBe(mixed[4]);
+});
+
+test('Recommended songs add to the playlist and refresh', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	const block = page.getByRole('region', { name: 'Recommended' });
+	await expect(block.getByText('Based on what’s in this playlist')).toBeVisible();
+	const first = block.getByRole('listitem').first();
+	const title = (await first.locator('.title').textContent())!;
+	await first.getByRole('button', { name: /^Add / }).click();
+	await expect(page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem')).toHaveCount(7);
+	await expect(block.getByRole('listitem').filter({ hasText: title })).toHaveCount(0);
+	await expect.poll(() => api.playlists.get('mix')!.track_mbids.length).toBe(7);
+	await block.getByRole('button', { name: 'Refresh recommended songs' }).click();
+	await expect.poll(() => api.calls.filter((call) => call.endsWith('/recommendations')).length).toBe(2);
+});
+
+test('Add to playlist lists the playlists with a check on those that hold the song, and searches a long list', async ({ page, origin }) => {
+	const api = seed();
+	for (let n = 0; n < 9; n++) api.playlists.set(`bulk${n}`, { id: `bulk${n}`, name: `Bulk ${n}`, description: '', is_public: false, folder_id: null, track_mbids: [], cover: false, version: 0, updated_at: n });
+	await open(page, origin, 'mix', api);
+	const list = page.getByRole('list', { name: 'Late night drive tracks' });
+	await list.getByRole('button', { name: 'More options for Northern Drift', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Add to playlist' }).click();
+	await expect(page.getByRole('menuitemcheckbox', { name: /Late night drive/ })).toBeVisible();
+	const search = page.getByRole('searchbox', { name: 'Find a playlist' });
+	await expect(search).toBeFocused();
+	await expect(page.getByRole('menuitem', { name: 'New playlist' })).toBeVisible();
+	await search.fill('bulk 7');
+	await expect(page.getByRole('menuitem', { name: /^Bulk / })).toHaveCount(1);
+	await expect(page.getByRole('menuitem', { name: 'New playlist' })).toBeVisible();
+	await page.getByRole('menuitem', { name: 'Bulk 7' }).click();
+	await expect.poll(() => api.playlists.get('bulk7')!.track_mbids).toEqual([mixed[0]]);
+});
+
+test('another member’s public playlist opens read-only', async ({ page, origin }) => {
+	await open(page, origin, 'shared');
+	await expect(page.getByRole('heading', { level: 1, name: 'Rainy day' })).toBeVisible();
+	await expect(page.getByText('Public playlist')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Edit details' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Reorder / })).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Recommended' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await expect(page.getByRole('menuitem', { name: 'Copy link' })).toBeVisible();
+	await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
+});
+
+test('a failed change is put back and shows its reference', async ({ page, origin }) => {
+	const api = await open(page, origin, 'mix');
+	await page.route('**/v1/me/playlists/mix', (route) => route.request().method() === 'PATCH'
+		? route.fulfill({ status: 500, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'internal', message: 'Boom', retryable: true } })
+		: route.fallback());
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: /Make public/ }).click();
+	await expect(page.getByText('We couldn’t save that change.')).toBeVisible();
+	await expect(page.getByText('0123456789abcdef').first()).toBeVisible();
+	await expect(page.getByText('Private', { exact: true })).toBeVisible();
+	expect(api.playlists.get('mix')!.is_public).toBe(false);
+});
+
+for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['foldable', { width: 820, height: 1000 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
 	test(`screenshot ${name}`, async ({ browser, origin }) => {
 		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
 		await mkdir(shotDir!, { recursive: true });
-		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, deviceScaleFactor: scale, colorScheme: 'dark' });
+		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: 'dark', reducedMotion: 'reduce' });
 		const page = await context.newPage();
 		const settle = () => page.evaluate(async () => {
 			await document.fonts.ready;
 			await Promise.all([...document.images].map((img) => img.decode().catch(() => undefined)));
 		});
-		await open(page, origin, 'mix');
-		await expect(page.getByRole('listitem').first()).toBeVisible();
-		await settle();
-		await page.screenshot({ path: `${shotDir}/playlist-tracks-${name}.png`, fullPage: true });
+		const shoot = async (file: string, full = true) => {
+			await settle();
+			await page.mouse.move(0, 0);
+			await page.screenshot({ path: `${shotDir}/web-${file}-${name}.png`, fullPage: full });
+		};
+		const api = seed();
+		api.playlists.get('mix')!.cover = true;
+		await open(page, origin, 'mix', api);
+		await expect(page.getByRole('list', { name: 'Late night drive tracks' }).getByRole('listitem').first()).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Recommended' })).toBeVisible();
+		await shoot('playlist');
 		await page.getByRole('button', { name: 'More options', exact: true }).click();
-		await page.screenshot({ path: `${shotDir}/playlist-menu-${name}.png` });
-		await page.getByRole('menuitem', { name: 'Delete' }).click();
-		await page.screenshot({ path: `${shotDir}/playlist-delete-${name}.png` });
-		await open(page, origin, 'empty');
-		await expect(page.getByRole('link', { name: 'Find music' })).toBeVisible();
-		await page.screenshot({ path: `${shotDir}/playlist-empty-${name}.png`, fullPage: true });
-		await page.getByRole('button', { name: 'Create playlist' }).click();
-		await page.screenshot({ path: `${shotDir}/playlist-create-${name}.png` });
+		await expect(page.getByRole('menuitem', { name: 'Duplicate' })).toBeVisible();
+		await page.waitForTimeout(300);
+		await shoot('playlist-menu', false);
+		await page.keyboard.press('Escape');
+		await page.getByRole('button', { name: 'Edit details' }).first().click();
+		await shoot('playlist-edit', false);
+		await page.getByRole('dialog').locator('input[type=file]').setInputFiles(photo);
+		await expect(page.getByRole('dialog').getByRole('button', { name: 'Use photo' })).toBeEnabled();
+		await shoot('playlist-crop', false);
+		await page.keyboard.press('Escape');
+		await open(page, origin, 'empty', api);
+		await expect(page.getByRole('link', { name: 'Find songs' })).toBeVisible();
+		await shoot('playlist-empty');
 		await context.close();
 	});
 }

@@ -1,0 +1,409 @@
+//! `/v1/me/playlists`, `/v1/me/playlist-folders` and `/v1/public-playlists`:
+//! member playlists. Cookie session only; the data layer is
+//! [`crate::member_playlists`]. The cover image itself is served by the Worker
+//! entry, because a [`Response`] body is text.
+
+use super::*;
+use crate::{
+    catalogue_detail::{Kind, Page},
+    catalogue_search::TrackHit,
+    member_playlists::{is_cover, Command, ImportRow, Outcome, MAX_TRACKS},
+    native_rest::PlaylistRoute,
+};
+use std::collections::HashSet;
+
+const DEFAULT_NAME: &str = "New playlist";
+const MAX_IMPORT: usize = 500;
+const RECOMMEND_ARTISTS: usize = 3;
+const RECOMMEND_POOL: usize = 400;
+
+// An absent key stays `None`; an explicit null becomes `Some(None)`.
+fn double_option<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(de).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    name: Option<String>,
+    description: Option<String>,
+    folder_id: Option<String>,
+    track_mbids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchBody {
+    name: Option<String>,
+    description: Option<String>,
+    is_public: Option<bool>,
+    #[serde(default, deserialize_with = "double_option")]
+    folder_id: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameBody {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TracksBody {
+    track_mbids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportBody {
+    playlists: Vec<ImportItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportItem {
+    local_id: String,
+    name: String,
+    track_mbids: Vec<String>,
+}
+
+fn name_of(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    ((1..=100).contains(&name.chars().count()) && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
+}
+
+fn description_of(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    (text.chars().count() <= 300 && !text.chars().any(|c| c.is_control() && c != '\n'))
+        .then(|| text.to_owned())
+}
+
+fn is_mbid(mbid: &str) -> bool {
+    crate::catalogue::is_catalogue_mbid(mbid)
+}
+
+fn lower_mbids(mbids: Vec<String>) -> Option<Vec<String>> {
+    (mbids.len() <= MAX_TRACKS && mbids.iter().all(|m| is_mbid(m)))
+        .then(|| mbids.iter().map(|m| m.to_ascii_lowercase()).collect())
+}
+
+/// Serde structs also accept positional arrays without the object check.
+fn json_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Result<T, Response> {
+    let object = req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{');
+    parse_body(req)
+        .filter(|_| object)
+        .ok_or_else(|| validation_failed("invalid request body"))
+}
+
+fn invalid<T>(what: &str) -> Result<T, Response> {
+    Err(validation_failed(what))
+}
+
+/// A device-local playlist is imported as it is found: unusable parts are
+/// dropped rather than failing the whole move to the account.
+fn import_item(item: ImportItem) -> Option<ImportRow> {
+    let local_id = item.local_id.trim().to_owned();
+    if local_id.is_empty() || local_id.chars().count() > 128 {
+        return None;
+    }
+    let name: String = item
+        .name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect();
+    let mut seen = HashSet::new();
+    let tracks = item
+        .track_mbids
+        .iter()
+        .filter(|m| is_mbid(m))
+        .map(|m| m.to_ascii_lowercase())
+        .filter(|m| seen.insert(m.clone()))
+        .take(MAX_TRACKS)
+        .collect();
+    let name = if name.is_empty() {
+        "Untitled".into()
+    } else {
+        name
+    };
+    Some(ImportRow {
+        local_id,
+        name,
+        tracks,
+    })
+}
+
+fn folder_name(req: &Request) -> Result<String, Response> {
+    let body: NameBody = json_body(req)?;
+    name_of(&body.name).ok_or_else(|| validation_failed("invalid name"))
+}
+
+fn track_list(req: &Request) -> Result<Vec<String>, Response> {
+    let body: TracksBody = json_body(req)?;
+    lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
+}
+
+/// The status a command answers with, and the command.
+fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
+    use PlaylistRoute::*;
+    Ok(match (req.method.as_str(), route) {
+        ("GET", Playlists) => (200, Command::List),
+        ("POST", Playlists) => {
+            let body: CreateBody = json_body(req)?;
+            let name = body
+                .name
+                .as_deref()
+                .map_or(Some(DEFAULT_NAME.into()), name_of);
+            let description = body
+                .description
+                .as_deref()
+                .map_or(Some(String::new()), description_of);
+            let tracks = lower_mbids(body.track_mbids.unwrap_or_default());
+            let (Some(name), Some(description), Some(tracks)) = (name, description, tracks) else {
+                return invalid("invalid playlist");
+            };
+            (
+                201,
+                Command::Create {
+                    name,
+                    description,
+                    folder_id: body.folder_id,
+                    tracks,
+                },
+            )
+        }
+        ("POST", Import) => {
+            let body: ImportBody = json_body(req)?;
+            let items: Option<Vec<_>> = body.playlists.into_iter().map(import_item).collect();
+            match items.filter(|items| items.len() <= MAX_IMPORT) {
+                Some(items) => (200, Command::Import(items)),
+                None => return invalid("invalid import"),
+            }
+        }
+        ("GET", Playlist(id)) => (200, Command::Read(id)),
+        ("PATCH", Playlist(id)) => {
+            let body: PatchBody = json_body(req)?;
+            let name = body.name.as_deref().map(name_of);
+            let description = body.description.as_deref().map(description_of);
+            if matches!(name, Some(None)) || matches!(description, Some(None)) {
+                return invalid("invalid playlist");
+            }
+            let patch = Command::Patch {
+                id,
+                name: name.flatten(),
+                description: description.flatten(),
+                is_public: body.is_public,
+                folder_id: body.folder_id,
+            };
+            (200, patch)
+        }
+        ("DELETE", Playlist(id)) => (204, Command::Delete(id)),
+        ("POST", Duplicate(id)) => (201, Command::Duplicate(id)),
+        ("POST", Tracks(id)) => (200, Command::AddTracks(id, track_list(req)?)),
+        ("PUT", Order(id)) => (204, Command::Reorder(id, track_list(req)?)),
+        ("DELETE", Track(id, mbid)) if is_mbid(mbid) => {
+            (204, Command::RemoveTrack(id, mbid.to_ascii_lowercase()))
+        }
+        ("PUT", Cover(id)) if is_cover(&req.body) => (200, Command::SetCover(id, req.body.clone())),
+        ("PUT", Cover(_)) => return invalid("cover must be a 512x512 JPEG of at most 100 KB"),
+        ("DELETE", Cover(id)) => (200, Command::ClearCover(id)),
+        ("POST", Folders) => (201, Command::CreateFolder(folder_name(req)?)),
+        ("PATCH", Folder(id)) => (200, Command::RenameFolder(id, folder_name(req)?)),
+        ("DELETE", Folder(id)) => (204, Command::DeleteFolder(id)),
+        ("GET", Public(id)) => (200, Command::ReadPublic(id)),
+        _ => return Err(not_found()),
+    })
+}
+
+pub(super) async fn serve<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    route: PlaylistRoute<'_>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _) = match preference_authenticate(ctx, req, req.method != "GET").await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    if let PlaylistRoute::Recommendations(id) = route {
+        return match req.method.as_str() {
+            "GET" => recommendations(ctx, &claims.user_id, id, query).await,
+            _ => not_found(),
+        };
+    }
+    let (status, command) = match command(req, route) {
+        Ok(found) => found,
+        Err(resp) => return resp,
+    };
+    match ctx
+        .store
+        .member_playlists(&claims.user_id, ctx.now, command)
+        .await
+    {
+        Ok(Outcome::Done(serde_json::Value::Null)) => serialized_json_response(204, String::new()),
+        Ok(Outcome::Done(body)) => json_response(status, body),
+        Ok(Outcome::NotFound | Outcome::Cover(_)) => not_found(),
+        Ok(Outcome::Conflict) => {
+            let error = crate::api_error::ApiError::by_code("conflict", "the list has changed");
+            json_response(error.status, serde_json::json!(error))
+        }
+        Ok(Outcome::Invalid(what)) => validation_failed(what),
+        Err(_) => unavailable(),
+    }
+}
+
+/// Other tracks by the artists the playlist already has, from the mirror: the
+/// playable ones first, in the row shape an artist page's `top_tracks` has.
+async fn recommendations<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user: &str,
+    id: &str,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let limit = match query {
+        "" => Some(20),
+        _ => query
+            .strip_prefix("limit=")
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| (1..=50).contains(n)),
+    };
+    let Some(limit) = limit else {
+        return validation_failed("invalid query");
+    };
+    let have: Vec<String> = match ctx
+        .store
+        .member_playlists(user, ctx.now, Command::Read(id))
+        .await
+    {
+        Ok(Outcome::Done(playlist)) => {
+            serde_json::from_value(playlist["track_mbids"].clone()).unwrap_or_default()
+        }
+        Ok(Outcome::NotFound) => return not_found(),
+        _ => return unavailable(),
+    };
+    match recommend(ctx, user, &have, limit).await {
+        Ok(tracks) => json_response(200, serde_json::json!({ "tracks": tracks })),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn recommend<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user: &str,
+    have: &[String],
+    limit: usize,
+) -> Result<Vec<TrackHit>, StoreError>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    if have.is_empty() {
+        return Ok(Vec::new());
+    }
+    let known: HashSet<&str> = have.iter().map(String::as_str).collect();
+    let mut pools = Vec::new();
+    for artist in ctx
+        .store
+        .catalogue_playlist_artists(have)
+        .await?
+        .iter()
+        .take(RECOMMEND_ARTISTS)
+    {
+        if let Some(Page::Artist(page)) =
+            ctx.store.catalogue_page(Kind::Artist, artist, None).await?
+        {
+            let fresh = |t: &TrackHit| !known.contains(t.mbid.as_str());
+            pools.push(
+                page.candidates
+                    .into_iter()
+                    .filter(fresh)
+                    .take(RECOMMEND_POOL),
+            );
+        }
+    }
+    // One from each artist in turn, so the first rows are not all one artist's.
+    let mut mixed: Vec<TrackHit> = Vec::new();
+    let mut seen = HashSet::new();
+    loop {
+        let before = mixed.len();
+        for pool in &mut pools {
+            if let Some(track) = pool.next() {
+                if seen.insert(track.mbid.clone()) {
+                    mixed.push(track);
+                }
+            }
+        }
+        if mixed.len() == before {
+            break;
+        }
+    }
+    let mbids: Vec<&str> = mixed.iter().map(|t| t.mbid.as_str()).collect();
+    let available = available_recordings(ctx.store, ctx.cfg, user, None, &mbids).await?;
+    for track in &mut mixed {
+        track.set_playable(&available);
+    }
+    let mut shown = crate::catalogue_search::playable_first(mixed);
+    shown.truncate(limit);
+    let untitled: Vec<String> = shown
+        .iter()
+        .filter(|t| t.title.is_empty())
+        .filter_map(|t| Some(format!("{} {}", t.mbid, t.release_mbid.as_ref()?)))
+        .collect();
+    if !untitled.is_empty() {
+        let titles = ctx.store.catalogue_titles(&untitled).await?;
+        for track in &mut shown {
+            if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
+                track.title.clone_from(title);
+                track.duration_ms = *duration_ms;
+                track.release = Some(release.clone());
+            }
+        }
+    }
+    shown.retain(|t| !t.title.is_empty());
+    Ok(shown)
+}
+
+/// The cover bytes a member may see: their own, or a public playlist's.
+pub(crate) async fn cover_image<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    id: &str,
+) -> Result<Vec<u8>, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    if req.method != "GET" {
+        return Err(not_found());
+    }
+    let (claims, _) = preference_authenticate(ctx, req, false).await?;
+    match ctx
+        .store
+        .member_playlists(&claims.user_id, ctx.now, Command::ReadCover(id))
+        .await
+    {
+        Ok(Outcome::Cover(bytes)) => Ok(bytes),
+        Ok(_) => Err(not_found()),
+        Err(_) => Err(unavailable()),
+    }
+}

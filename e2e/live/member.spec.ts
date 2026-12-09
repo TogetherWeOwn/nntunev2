@@ -76,44 +76,92 @@ liveSuite('live member', () => {
     }
   });
 
-  test('playlist: create and delete', async ({ page, journey }) => {
+  test('playlist: create, edit, add, reorder, share, duplicate and delete', async ({ page, journey }) => {
     const name = `e2e-live-${Date.now()}`;
-    let id = '';
+    const ids: string[] = [];
+    const idOf = () => /\/playlist\/([^/?#]+)/.exec(page.url())?.[1] ?? '';
+    const more = () => page.getByRole('button', { name: 'More options', exact: true }).click();
     const remove = async () => {
-      await page.getByRole('button', { name: 'More options' }).click();
+      await more();
       await page.getByRole('menuitem', { name: 'Delete' }).click();
       await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+      await expect(page).toHaveURL(/\/library$/);
+    };
+    const rows = () => page.getByRole('list', { name: `${name} tracks` }).getByRole('listitem');
+    const addFromAlbum = async (index: number) => {
+      await page.locator('main li button[aria-label^="More options for"]').nth(index).click();
+      await page.getByRole('menuitem', { name: /^Add to playlist/ }).click();
+      await page.getByRole('menuitem', { name }).click();
+      await expect(page.getByText(`Added to ${name}`).first()).toBeVisible();
     };
     try {
       await journey.step('create', async () => {
-        await page.goto('/library/tracks');
-        await page.getByRole('button', { name: 'Create playlist' }).click();
-        await page.getByRole('dialog').getByLabel('Name').fill(name);
-        await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
-        await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
-        id = page.url().split('/').pop() ?? '';
+        await page.goto('/library');
+        await page.getByRole('main').getByRole('button', { name: 'Create' }).click();
+        await page.getByRole('menuitem', { name: 'Create a new playlist' }).click();
+        await expect(page.getByRole('heading', { level: 1, name: /^My playlist #\d+$/ })).toBeVisible();
+        ids.push(idOf());
       });
-      await journey.step('listed in /library (in-app navigation)', async () => {
+      await journey.step('edit details', async () => {
+        await page.getByRole('button', { name: 'Edit details' }).first().click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByLabel('Name').fill(name);
+        await dialog.getByLabel('Description').fill('Made by the live journey.');
+        await dialog.getByRole('button', { name: 'Save' }).click();
+        await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+        await expect(page.getByText('Made by the live journey.')).toBeVisible();
+      });
+      await journey.step('add two songs from an album', async () => {
+        await page.goto(LOVER);
+        await addFromAlbum(0);
+        await addFromAlbum(1);
+      });
+      const first = await journey.step('listed in /library and holds both songs', async () => {
         await navigate(page, '/library');
-        await expect(page.locator(`main a[href="/playlist/${id}"]`).first()).toBeVisible();
-        await navigate(page, `/playlist/${id}`);
+        await page.locator(`main a[href="/playlist/${ids[0]}"]`).first().click();
         await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+        await expect(rows()).toHaveCount(2);
+        return (await rows().first().getByRole('button', { name: /^Play / }).getAttribute('aria-label')) ?? '';
       });
-      await journey.step('still there after a full reload', async () => {
+      await journey.step('reorder from the keyboard, kept after a reload', async () => {
+        await rows().first().getByRole('button', { name: /^Reorder / }).focus();
+        await page.keyboard.press('Alt+ArrowDown');
+        await expect(rows().nth(1).getByRole('button', { name: /^Play / })).toHaveAttribute('aria-label', first);
+        await page.waitForLoadState('networkidle');
         await page.reload();
-        await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+        await expect(rows()).toHaveCount(2);
+        await expect(rows().nth(1).getByRole('button', { name: /^Play / })).toHaveAttribute('aria-label', first);
+      });
+      await journey.step('make public and private again', async () => {
+        await more();
+        await page.getByRole('menuitem', { name: /^Make public/ }).click();
+        await page.waitForLoadState('networkidle');
+        await page.reload();
+        await more();
+        await expect(page.getByRole('menuitem', { name: /^Make private/ })).toBeVisible();
+        await page.getByRole('menuitem', { name: /^Make private/ }).click();
+        await page.waitForLoadState('networkidle');
+      });
+      await journey.step('duplicate', async () => {
+        await more();
+        await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+        await expect(page.getByText(/^Made /).first()).toBeVisible();
+        await page.getByRole('button', { name: 'View' }).click();
+        await expect(page).not.toHaveURL(new RegExp(`/playlist/${ids[0]}$`));
+        ids.push(idOf());
+        await expect(page.getByRole('list', { name: /tracks$/ }).getByRole('listitem')).toHaveCount(2);
+        await remove();
       });
       await journey.step('delete', async () => {
-        await navigate(page, `/playlist/${id}`);
+        await navigate(page, `/playlist/${ids[0]}`);
         await remove();
+        await page.goto(`/playlist/${ids[0]}`);
         await expect(page.getByRole('heading', { name: 'We couldn’t find that playlist' })).toBeVisible();
       });
     } finally {
-      // Create navigates to the new playlist, so a failure after that still knows its id.
-      id ||= /\/playlist\/([^/?#]+)/.exec(page.url())?.[1] ?? '';
-      if (id) {
+      for (const id of ids) {
         await page.goto(`/playlist/${id}`);
-        if (await page.getByRole('button', { name: 'More options' }).count()) await remove();
+        if (await page.getByRole('button', { name: 'More options', exact: true }).count()) await remove();
       }
     }
   });
