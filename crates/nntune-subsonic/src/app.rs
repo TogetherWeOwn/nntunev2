@@ -100,7 +100,7 @@ impl<S> SubsonicApp<S> {
         if method == "POST" && body.len() > MAX_BODY_BYTES {
             return oversized_body_response(query);
         }
-        let parse = || Params::parse(&Self::merge_query(method, query, body));
+        let parse = || Params::parse(&merge_query(method, query, body));
         match route_request(method, path) {
             Route::Unknown => HttpResponse::document(404, "text/plain", b"Not Found".to_vec()),
             Route::Hls => HttpResponse::document(410, "text/plain", b"Gone".to_vec()),
@@ -148,18 +148,6 @@ impl<S> SubsonicApp<S> {
                 }
                 HttpResponse::document(200, &content_type, body)
             }
-        }
-    }
-
-    fn merge_query(method: &str, query: &str, body: &str) -> String {
-        if method == "POST" && !body.is_empty() {
-            if query.is_empty() {
-                body.to_string()
-            } else {
-                format!("{query}&{body}")
-            }
-        } else {
-            query.to_string()
         }
     }
 
@@ -215,6 +203,18 @@ impl<S> SubsonicApp<S> {
         let format = RejectionFormat::from_safe_selector(selector);
         let fixed = fixed_staging_rejection(rejection, format);
         HttpResponse::document(fixed.status, fixed.content_type, fixed.body.to_vec())
+    }
+}
+
+pub(crate) fn merge_query(method: &str, query: &str, body: &str) -> String {
+    if method == "POST" && !body.is_empty() {
+        if query.is_empty() {
+            body.to_string()
+        } else {
+            format!("{query}&{body}")
+        }
+    } else {
+        query.to_string()
     }
 }
 

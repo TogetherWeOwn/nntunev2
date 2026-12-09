@@ -386,11 +386,113 @@ fn list_size(params: &Params) -> Result<usize, EndpointResult> {
     }
 }
 
+/// One page of a `search3` result kind.
+#[derive(Clone, Copy)]
+pub(crate) struct Window {
+    pub offset: usize,
+    pub count: usize,
+}
+
+pub(crate) struct SearchRequest<'a> {
+    pub query: &'a str,
+    pub artists: Window,
+    pub albums: Window,
+    pub songs: Window,
+}
+
+pub(crate) fn search_request(params: &Params) -> Result<SearchRequest<'_>, EndpointResult> {
+    let query = search_query(params.get("query").unwrap_or(""));
+    let (size, legacy_offset) = size_offset(params);
+    let offset = |name| {
+        params
+            .get(name)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(legacy_offset)
+    };
+    let default_count = if query.is_empty() { size } else { 20 };
+    let artists = Window {
+        count: search_count(params, "artistCount", default_count)?,
+        offset: offset("artistOffset"),
+    };
+    let albums = Window {
+        count: search_count(params, "albumCount", default_count)?,
+        offset: offset("albumOffset"),
+    };
+    let songs = Window {
+        count: search_count(params, "songCount", default_count)?,
+        offset: offset("songOffset"),
+    };
+    Ok(SearchRequest {
+        query,
+        artists,
+        albums,
+        songs,
+    })
+}
+
+pub(crate) struct AlbumListRequest<'a> {
+    pub list_type: &'a str,
+    pub size: usize,
+    pub offset: usize,
+    pub from_year: Option<i64>,
+    pub to_year: Option<i64>,
+    pub genre: Option<&'a str>,
+}
+
+pub(crate) fn album_list_request(params: &Params) -> Result<AlbumListRequest<'_>, EndpointResult> {
+    const ALBUM_LIST_TYPES: &[&str] = &[
+        "newest",
+        "frequent",
+        "random",
+        "starred",
+        "recent",
+        "highest",
+        "byYear",
+        "byGenre",
+        "alphabeticalByName",
+        "alphabeticalByArtist",
+    ];
+    let list_type = req(params, "type")?;
+    if !ALBUM_LIST_TYPES.contains(&list_type) {
+        return Err(missing());
+    }
+    let year = |name| {
+        req(params, name)
+            .ok()
+            .and_then(|year| year.parse().ok())
+            .ok_or_else(missing)
+    };
+    let (from_year, to_year) = if list_type == "byYear" {
+        (Some(year("fromYear")?), Some(year("toYear")?))
+    } else {
+        (None, None)
+    };
+    let genre = if list_type == "byGenre" {
+        Some(req(params, "genre")?)
+    } else {
+        None
+    };
+    let size = list_size(params)?;
+    let offset = params
+        .get("offset")
+        .unwrap_or("0")
+        .parse::<usize>()
+        .map_err(|_| missing())?;
+    Ok(AlbumListRequest {
+        list_type,
+        size,
+        offset,
+        from_year,
+        to_year,
+        genre,
+    })
+}
+
 fn artist_index<S: Library>(store: &S) -> Vec<Value> {
     let mut groups: std::collections::BTreeMap<String, Vec<Value>> =
         std::collections::BTreeMap::new();
     for artist in store.artists() {
-        let albums = store.albums_for_artist(&artist.id).len() as i64;
+        let albums = store.artist_album_count(&artist.id) as i64;
         let name = artist.name.trim();
         let stripped = ["The", "El", "La", "Los", "Las", "Le", "Les"]
             .iter()
@@ -585,10 +687,7 @@ pub fn handle_endpoint<S: Library>(
                     let albums: Vec<Value> = store
                         .albums_for_artist(&artist.id)
                         .iter()
-                        .map(|a| {
-                            let n = store.songs_for_album(&a.id).len() as i64;
-                            album_item(a, n)
-                        })
+                        .map(|a| album_item(a, store.album_song_count(&a.id) as i64))
                         .collect();
                     EndpointResult::Doc(vec![(
                         "artist".to_string(),
@@ -653,43 +752,20 @@ pub fn handle_endpoint<S: Library>(
             search2(store, identity, query)
         }
         "search3" => {
-            let query = search_query(params.get("query").unwrap_or(""));
-            let (size, legacy_offset) = size_offset(params);
-            let offset = |name| {
-                params
-                    .get(name)
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(legacy_offset)
-            };
-            let default_count = if query.is_empty() { size } else { 20 };
-            let artist_count = ok_or_return!(search_count(params, "artistCount", default_count));
-            let album_count = ok_or_return!(search_count(params, "albumCount", default_count));
-            let song_count = ok_or_return!(search_count(params, "songCount", default_count));
+            let request = ok_or_return!(search_request(params));
             let artists: Vec<Value> = store
-                .search_artists(query)
+                .search_artists_page(request.query, request.artists.offset, request.artists.count)
                 .into_iter()
-                .skip(offset("artistOffset"))
-                .take(artist_count)
-                .map(|artist| {
-                    let album_count = store.albums_for_artist(&artist.id).len() as i64;
-                    artist_item(&artist, album_count)
-                })
+                .map(|artist| artist_item(&artist, store.artist_album_count(&artist.id) as i64))
                 .collect();
             let albums: Vec<Value> = store
-                .search_albums(query)
+                .search_albums_page(request.query, request.albums.offset, request.albums.count)
                 .into_iter()
-                .skip(offset("albumOffset"))
-                .take(album_count)
-                .map(|album| {
-                    let songs = store.songs_for_album(&album.id).len() as i64;
-                    album_item(&album, songs)
-                })
+                .map(|album| album_item(&album, store.album_song_count(&album.id) as i64))
                 .collect();
             let songs: Vec<Value> = store
-                .search_songs(query)
+                .search_songs_page(request.query, request.songs.offset, request.songs.count)
                 .into_iter()
-                .skip(offset("songOffset"))
-                .take(song_count)
                 .map(|song| starred_song_entry(store, identity, &song))
                 .collect();
             EndpointResult::Doc(vec![(
@@ -702,65 +778,15 @@ pub fn handle_endpoint<S: Library>(
             )])
         }
         "getAlbumList" | "getAlbumList2" => {
-            let list_type = ok_or_return!(req(params, "type"));
-            const ALBUM_LIST_TYPES: &[&str] = &[
-                "newest",
-                "frequent",
-                "random",
-                "starred",
-                "recent",
-                "highest",
-                "byYear",
-                "byGenre",
-                "alphabeticalByName",
-                "alphabeticalByArtist",
-            ];
-            if !ALBUM_LIST_TYPES.contains(&list_type) {
-                return missing();
-            }
-            let from_year = if list_type == "byYear" {
-                match req(params, "fromYear")
-                    .ok()
-                    .and_then(|year| year.parse().ok())
-                {
-                    Some(year) => Some(year),
-                    None => return missing(),
-                }
-            } else {
-                None
-            };
-            let to_year = if list_type == "byYear" {
-                match req(params, "toYear")
-                    .ok()
-                    .and_then(|year| year.parse().ok())
-                {
-                    Some(year) => Some(year),
-                    _ => return missing(),
-                }
-            } else {
-                None
-            };
-            let genre = if list_type == "byGenre" {
-                match req(params, "genre") {
-                    Ok(genre) => Some(genre),
-                    Err(error) => return error,
-                }
-            } else {
-                None
-            };
-            let size = ok_or_return!(list_size(params));
-            let offset = match params.get("offset").unwrap_or("0").parse::<usize>() {
-                Ok(offset) => offset,
-                Err(_) => return missing(),
-            };
+            let request = ok_or_return!(album_list_request(params));
             let query = AlbumListQuery {
                 identity,
-                list_type,
-                size,
-                offset,
-                from_year,
-                to_year,
-                genre,
+                list_type: request.list_type,
+                size: request.size,
+                offset: request.offset,
+                from_year: request.from_year,
+                to_year: request.to_year,
+                genre: request.genre,
             };
             let albums = if name == "getAlbumList" {
                 store.album_list(query)
@@ -771,10 +797,7 @@ pub fn handle_endpoint<S: Library>(
             };
             let page: Vec<Value> = albums
                 .into_iter()
-                .map(|a| {
-                    let n = store.songs_for_album(&a.id).len() as i64;
-                    album_item(&a, n)
-                })
+                .map(|a| album_item(&a, store.album_song_count(&a.id) as i64))
                 .collect();
             let key = if name == "getAlbumList" {
                 "albumList"
@@ -1208,7 +1231,7 @@ pub fn handle_endpoint<S: Library>(
             "scanStatus".to_string(),
             Value::map(vec![
                 ("scanning", Value::bool_value(false)),
-                ("count", Value::Int(store.all_songs().len() as i64)),
+                ("count", Value::Int(store.song_count() as i64)),
             ]),
         )]),
         _ => EndpointResult::Err(code::GENERIC, format!("Unknown endpoint {name}.")),

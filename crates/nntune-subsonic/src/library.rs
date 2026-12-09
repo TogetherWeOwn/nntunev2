@@ -161,6 +161,29 @@ pub trait Library: AuthStore {
             })
             .collect()
     }
+    /// Counts and one page of search hits. The defaults filter and slice the whole catalogue;
+    /// a database-backed store answers from rows it has already paged.
+    fn song_count(&self) -> usize {
+        self.all_songs().len()
+    }
+    fn album_song_count(&self, album_id: &str) -> usize {
+        self.songs_for_album(album_id).len()
+    }
+    fn artist_album_count(&self, artist_id: &str) -> usize {
+        self.albums_for_artist(artist_id).len()
+    }
+    fn search_artists_page(&self, query: &str, offset: usize, count: usize) -> Vec<Artist> {
+        let hits = self.search_artists(query).into_iter();
+        hits.skip(offset).take(count).collect()
+    }
+    fn search_albums_page(&self, query: &str, offset: usize, count: usize) -> Vec<Album> {
+        let hits = self.search_albums(query).into_iter();
+        hits.skip(offset).take(count).collect()
+    }
+    fn search_songs_page(&self, query: &str, offset: usize, count: usize) -> Vec<Song> {
+        let hits = self.search_songs(query).into_iter();
+        hits.skip(offset).take(count).collect()
+    }
     /// Legacy album repository semantics, including per-user play history.
     /// Random ignores offset; byYear reverses order when its bounds reverse.
     fn album_list(&self, query: AlbumListQuery<'_>) -> Vec<Album>;

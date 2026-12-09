@@ -8,6 +8,7 @@
 pub mod app;
 pub mod auth;
 pub mod body;
+pub mod browse;
 pub mod capped_render;
 pub mod construction_budget;
 pub mod construction_permit;
