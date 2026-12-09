@@ -4,8 +4,8 @@
 
 use super::{
     auth_error_response, build_snapshot, compat_session_id, issuance_refusal_response,
-    merged_query_params, parse_error_response, rejects_transcode, transcode_refusal_response,
-    upstream_refusal_response, ProductionStore,
+    member_refusal, merged_query_params, parse_error_response, rejects_transcode,
+    transcode_refusal_response, upstream_refusal_response, ProductionStore,
 };
 use crate::catalogue::{ArtistDbRow, ReleaseDbRow, TrackDbRow};
 use crate::subsonic_auth::AuthError;
@@ -591,5 +591,22 @@ fn production_store_refuses_password_and_invalid_credentials_without_catalogue_l
                 assert!(!txt.contains(c), "{path} leaked {c}");
             }
         }
+    }
+}
+
+#[test]
+fn only_an_admin_account_gets_past_the_member_refusal() {
+    assert!(member_refusal("admin", "f=json").is_none());
+    for role in ["member", "manager", "Admin", ""] {
+        let response = member_refusal(role, "f=json").expect(role);
+        assert_eq!(response.status, 200);
+        let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(json["subsonic-response"]["status"], "failed");
+        assert_eq!(json["subsonic-response"]["error"]["code"], 50);
+        assert_eq!(
+            json["subsonic-response"]["error"]["message"],
+            "Not available."
+        );
+        assert!(response.body.len() < 1024 && response.content_type == "application/json");
     }
 }

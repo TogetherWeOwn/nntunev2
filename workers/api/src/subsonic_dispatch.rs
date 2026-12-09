@@ -736,6 +736,13 @@ pub fn issuance_refusal_response(query: &str, status: u16) -> HttpResponse {
     }
 }
 
+/// Only the owner's admin account may use `/rest`: a member app would
+/// receive the whole plain audio file. `None` lets an admin through.
+pub fn member_refusal(role: &str, query: &str) -> Option<HttpResponse> {
+    (!crate::admin::is_admin_role(Some(role)))
+        .then(|| render_error(query, code::NOT_AUTHORIZED, "Not available."))
+}
+
 /// Map a stream-Worker answer onto its Subsonic response when it is not a
 /// playable range: unknown/missing curated source answers 70, anything
 /// else is an internal error. Playable answers (200/206) never reach here.

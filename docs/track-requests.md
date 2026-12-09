@@ -169,8 +169,7 @@ issues a 365-day key with exactly `library:read`, `stream:read` and
 `POST /v1/internal/service-credentials/revoke` (`{"user_id", "id"}`). Issue and
 revoke are audited under the owner. `POST /v1/internal/subsonic-credentials` (`{"label"}`) and
 `.../subsonic-credentials/revoke` (`{"id"}`) do the same for an apiKey of the configured owner, who passes the
-private-listening gate by role, so the operator can check `/rest` without a browser. The owner never plays through
-Subsonic, so add `"user_id"` of a service account to issue or revoke a key that can `stream`. `scripts/service_key.py` drives them: it
+private-listening gate by role, so the operator can check `/rest` without a browser. `scripts/service_key.py` drives them: it
 writes the secret to a 0600 file and can pipe it to `wrangler secret put`,
 and never prints it. Issue the new key, prove it, then revoke the old one.
 The `live-play-probe` workflow (manual, `main` only, `production` Environment)

@@ -12,8 +12,8 @@ checklist.
   token auth with generated non-PII `u`, `t` and `s`. Never enter an account
   password or email. Plaintext `p=` and `p=enc:` must return error 42.
   Protocol version 1.16.1. Mint the key as described below.
-- Use an owner or cohort account with private-listening access. Anyone else gets a
-  private-listening refusal by design. A track with no published audio answers error 70.
+- Use the owner's admin account (with private-listening access); any other account gets error 50,
+  "Not available.", on every `/rest` route. A track with no published audio answers error 70.
 
 ## Credential lifecycle
 
