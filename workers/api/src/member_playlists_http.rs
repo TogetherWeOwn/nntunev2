@@ -219,7 +219,7 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
     })
 }
 
-/// `q` once (2 to 100 characters, no control characters, at least one word) and
+/// `q` once (2 to 100 characters, no control characters) and
 /// `limit` once (1 to 25, default 10); anything else is refused.
 fn search_command(raw: &str) -> Option<Command<'static>> {
     let (mut q, mut limit) = (None, None);
@@ -241,7 +241,7 @@ fn search_command(raw: &str) -> Option<Command<'static>> {
         .map(str::to_owned)
         .collect();
     let limit = limit.unwrap_or(10);
-    ((1..=25).contains(&limit) && !words.is_empty()).then_some(Command::SearchPublic {
+    (1..=25).contains(&limit).then_some(Command::SearchPublic {
         words,
         phrase,
         limit,
@@ -266,6 +266,10 @@ where
     };
     if matches!(route, PlaylistRoute::Search) {
         return match (req.method.as_str(), search_command(query)) {
+            // Nothing but punctuation holds no word to match, so it finds nothing.
+            ("GET", Some(Command::SearchPublic { words, .. })) if words.is_empty() => {
+                json_response(200, serde_json::json!({"items": []}))
+            }
             ("GET", Some(command)) => match ctx
                 .store
                 .member_playlists(&claims.user_id, ctx.now, command)
