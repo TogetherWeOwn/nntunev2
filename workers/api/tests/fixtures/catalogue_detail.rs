@@ -75,6 +75,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
                 edition(&[500, 501], "Album", 1999, 3),
                 edition(&[600], "Album (Remaster)", 2020, 4),
             ],
+            group: vec![mbid(700)],
         })
     };
     h.store.track_shared_audio.borrow_mut().insert(mbid(112));
@@ -130,12 +131,13 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     let copy = |recording: u32, release: u32, track: &str| {
         (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()) })
     };
-    // Song 1 is on the reprint and the remaster, song 2 only on the remaster,
-    // song 3 on a compilation outside the album.
+    // Song 1 is on the reprint and the remaster, song 2 on the remaster and an
+    // edition past the cut (700), song 3 on a compilation outside the album.
     h.store.browser_playable.borrow_mut().extend([
         copy(1001, 501, "orig-1"),
         copy(1001, 600, "remaster-1"),
         copy(1002, 600, "remaster-2"),
+        copy(1002, 700, "cut-2"),
         copy(1003, 999, "comp-3"),
     ]);
     // The album opens on the edition that plays the most.

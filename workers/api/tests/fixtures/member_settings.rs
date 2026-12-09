@@ -120,6 +120,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
             countries: Vec::new(),
             tracks: vec![row(OTHER, 1), row(OWNED, 2)],
         }],
+        group: Vec::new(),
     })));
     let album = "/v1/release-groups/bbbbbbbb-0000-4000-8000-000000000003";
     let mbids = |response: Response| {

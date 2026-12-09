@@ -436,12 +436,11 @@ where
     let page = ctx.store.catalogue_page(kind, &release.mbid, None).await;
     let playable: std::collections::HashSet<String> = match page {
         Ok(Some(crate::catalogue_detail::Page::Album(page))) => page.playable_tracks(&playable),
-        Ok(_) => recordings
+        _ => recordings
             .iter()
             .filter(|m| playable.contains(m))
             .map(|m| m.to_string())
             .collect(),
-        Err(_) => return internal(),
     };
     let all_playable =
         !recordings.is_empty() && recordings.iter().all(|mbid| playable.contains(*mbid));

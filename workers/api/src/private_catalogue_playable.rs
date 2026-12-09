@@ -9,8 +9,9 @@ use crate::{
 };
 
 /// The most playable tracks a whole-catalogue read accepts; one more and it fails
-/// instead of returning a partial answer.
-pub(crate) const CATALOGUE_MAX: usize = 20_000;
+/// instead of returning a partial answer. Twins publish one recording on several
+/// releases, so this is twice the 20,000 recordings it once counted.
+pub(crate) const CATALOGUE_MAX: usize = 40_000;
 
 /// Each published track this caller's browser play would open, by recording,
 /// earliest published first: for `recordings`, or with `None` the whole

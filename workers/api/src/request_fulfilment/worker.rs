@@ -262,8 +262,16 @@ async fn step<D: FulfilmentDeps>(
                         let mut chosen = chosen;
                         let mut files = identify_files(&job.target, scope, &chosen, files);
                         match album {
+                            // Files equal to another edition are that edition's audio, which
+                            // the requested edition's page never plays.
+                            Some(album)
+                                if job.target.kind == TargetKind::Release
+                                    && !album.same_edition =>
+                            {
+                                return Ok(fail(job, "album_tracklist_mismatch", now));
+                            }
                             Some(album) => {
-                                // The source's edition may be a sibling of the requested one.
+                                // A recording's album may be a sibling of its home release.
                                 chosen.release_mbid = Some(album.release_mbid);
                                 files.retain(|f| {
                                     let at = f.disc_number.zip(f.track_number);

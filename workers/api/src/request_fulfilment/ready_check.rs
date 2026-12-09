@@ -1,8 +1,9 @@
-//! Whether every ready request plays in full, checked each hour. A member sees
-//! the album page, never the exact edition, so a release request is complete
-//! when each of its tracks has a playable match there: the same recording, or
-//! the same title. Tracks that are not in the library are fetched as follow-ups
-//! and every shortfall is logged.
+//! Whether every ready request plays in full, checked each hour. A release
+//! request is complete when each of its tracks has a playable match on the page
+//! of the edition it names: the same recording, or the same title. Tracks that
+//! are not in the library are fetched as follow-ups and every shortfall is
+//! logged; one that plays only on another edition is a shortfall no follow-up
+//! fixes.
 
 use serde_json::{json, Value};
 

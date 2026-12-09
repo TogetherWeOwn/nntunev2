@@ -104,9 +104,11 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\
      WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
        $1::text::uuid)";
 // Every release of the group, grouped into editions, then the tracks of each
-// edition's first release. The edition of `$2`, the id the page was opened by,
-// is always among them. Its longest title names it: "Clayman (20th
-// Anniversary Edition)" over a pressing's plain "Clayman".
+// edition's first release: up to 200 whole editions and 6000 tracks, the
+// edition of `$2` (the id the page was opened by) first. Its longest title
+// names an edition: "Clayman (20th Anniversary Edition)" over a plain
+// "Clayman". The first row also lists every release of the group, so a copy on
+// an edition past the cut still counts as the album's.
 // Warm this is 1-9 ms on the mirror; a 216-release group reads 380 ms cold.
 const GROUP_EDITIONS_SQL: &str = concat!(
     "WITH rel AS (SELECT r.mbid, r.title, r.year, i.country, \
@@ -116,17 +118,21 @@ const GROUP_EDITIONS_SQL: &str = concat!(
        WHERE r.release_group_mbid = $1::text::uuid GROUP BY r.mbid, r.title, r.year, i.country), \
      ed AS (SELECT array_agg(mbid::text ORDER BY mbid ASC) AS releases, min(year) AS year, \
          (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
-         array_remove(array_agg(DISTINCT country::text), NULL) AS countries \
-       FROM rel GROUP BY recordings, COALESCE(year::text, mbid::text) \
-       ORDER BY bool_or(mbid = $2::text::uuid) DESC, min(year) ASC NULLS LAST, \
-         cardinality(recordings), min(mbid::text) LIMIT 60) \
-     SELECT ed.releases, ed.year, ed.title AS edition, ed.countries, t.recording_mbid::text AS mbid, ",
+         array_remove(array_agg(DISTINCT country::text), NULL) AS countries, \
+         cardinality(recordings) AS n, row_number() OVER (ORDER BY bool_or(mbid = $2::text::uuid) DESC, \
+           min(year) ASC NULLS LAST, cardinality(recordings), min(mbid::text)) AS k \
+       FROM rel GROUP BY recordings, COALESCE(year::text, mbid::text)), \
+     kept AS (SELECT * FROM (SELECT ed.*, sum(n) OVER (ORDER BY k) AS upto FROM ed) e \
+       WHERE k = 1 OR (k <= 200 AND upto <= 6000)) \
+     SELECT kept.releases, kept.year, kept.title AS edition, kept.countries, \
+       CASE WHEN row_number() OVER () = 1 THEN (SELECT array_agg(mbid::text) FROM rel) END AS album, \
+       t.recording_mbid::text AS mbid, ",
     display_title!(),
     " AS title, rec.duration_ms, t.medium_no, t.track_no \
-     FROM ed JOIN mb_track t ON t.release_mbid = ed.releases[1]::uuid \
+     FROM kept JOIN mb_track t ON t.release_mbid = kept.releases[1]::uuid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
     display_title_join!(),
-    " ORDER BY ed.year ASC NULLS LAST, ed.releases[1], t.medium_no, t.track_no LIMIT 3000"
+    " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
 );
 
 /// An artist with their albums and the tracks `top_tracks` ranks.
@@ -176,8 +182,8 @@ pub struct AlbumTrack {
     pub other_version: bool,
 }
 
-/// One version of an album: the releases sharing one tracklist, earliest
-/// first, and that tracklist.
+/// One version of an album: the releases sharing one tracklist and year, by
+/// id, and that tracklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edition {
     pub releases: Vec<String>,
@@ -205,6 +211,8 @@ pub struct AlbumPage {
     /// The release the page was opened by, when it was one.
     pub requested: Option<String>,
     pub editions: Vec<Edition>,
+    /// Every release of the group, also those of editions past the cut.
+    pub group: Vec<String>,
 }
 
 impl Edition {
@@ -243,10 +251,8 @@ impl AlbumPage {
     }
 
     fn releases(&self) -> HashSet<String> {
-        self.editions
-            .iter()
-            .flat_map(|e| e.releases.iter().cloned())
-            .collect()
+        let editions = self.editions.iter().flat_map(|e| e.releases.iter());
+        editions.chain(&self.group).cloned().collect()
     }
 
     /// The opened release's edition, else the one with the most playable
@@ -356,10 +362,8 @@ impl Page {
     /// own, whose listeners make `monthly_listeners`.
     pub fn play_targets(&self, available: &Playable) -> (Vec<String>, Vec<String>) {
         let ids = |mbids: Vec<&str>| -> Vec<String> {
-            mbids
-                .into_iter()
-                .filter_map(|mbid| available.get(mbid).cloned().flatten())
-                .collect()
+            let copies = mbids.into_iter().flat_map(|mbid| available.copies(mbid));
+            copies.filter_map(|a| a.track_id.clone()).collect()
         };
         match self {
             Self::Artist(page) => (
@@ -578,8 +582,12 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
             &[param(&hit.mbid.as_str()), param(mbid)],
         )
         .await?;
-    let mut editions: Vec<Edition> = Vec::new();
+    let (mut editions, mut group): (Vec<Edition>, Vec<String>) = (Vec::new(), Vec::new());
     for row in &rows {
+        group.extend(
+            row.try_get::<_, Option<Vec<String>>>("album")?
+                .unwrap_or_default(),
+        );
         let releases: Vec<String> = row.try_get("releases")?;
         let lead = releases.first().cloned().unwrap_or_default();
         if editions
@@ -619,5 +627,6 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
         },
         requested,
         editions,
+        group,
     }))
 }

@@ -95,7 +95,7 @@ liveSuite('live catalogue', () => {
     const versions = page.getByRole('region', { name: 'Other versions' });
     await journey.step('the 2020 edition is another version', () => expect(versions.getByRole('link', { name: 'Clayman (20th Anniversary Edition)' })).toBeVisible());
     await journey.step('open it', () => versions.getByRole('link', { name: 'Clayman (20th Anniversary Edition)' }).click());
-    await journey.step('it shows its own sixteen songs', async () => {
+    await journey.step('it opens on its own address', async () => {
       await expect(page).toHaveURL(CLAYMAN_2020);
       await expect(page.getByRole('heading', { level: 1, name: 'Clayman (20th Anniversary Edition)' })).toBeVisible();
       await expect(page.getByRole('region', { name: 'Other versions' }).getByRole('link', { name: 'Clayman', exact: true }).first()).toBeVisible();

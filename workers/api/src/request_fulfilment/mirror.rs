@@ -182,8 +182,8 @@ fn album_at_sql() -> String {
 /// `$1` the requested release, `$2` the files as JSON, `$3` their count: the
 /// release of `$1`'s group whose whole tracklist the files carry, with the
 /// positions it covers. A release the files equal wins, the requested one
-/// first, so a remaster's files stay on the remaster. Failing that the
-/// requested release may be a subset of the files.
+/// first, so a remaster's files are never taken for the original. Failing that
+/// the requested release may be a subset of the files.
 const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
          SELECT $1::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
@@ -198,7 +198,14 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
          WHERE EXISTS (SELECT FROM mb_recording_isrc i \
            WHERE i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc)) \
      SELECT h.release_mbid::text AS release, array_agg(h.disc ORDER BY h.disc, h.track) AS discs, \
-            array_agg(h.track ORDER BY h.disc, h.track) AS tracks \
+            array_agg(h.track ORDER BY h.disc, h.track) AS tracks, \
+            h.release_mbid = $1::text::uuid OR COALESCE( \
+              (SELECT year FROM mb_release WHERE mbid = h.release_mbid) \
+                = (SELECT year FROM mb_release WHERE mbid = $1::text::uuid) \
+              AND (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) FROM mb_track \
+                WHERE release_mbid = h.release_mbid) \
+                = (SELECT array_agg(recording_mbid ORDER BY medium_no, track_no) FROM mb_track \
+                WHERE release_mbid = $1::text::uuid), false) AS same_edition \
      FROM hits h JOIN (SELECT release_mbid, count(*) AS n FROM expected GROUP BY 1) s \
        USING (release_mbid) \
      GROUP BY h.release_mbid, s.n \
@@ -476,6 +483,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         Ok(Some(AlbumMatch {
             release_mbid: get(row, "release")?,
             positions: positions.collect::<Option<_>>().ok_or(StoreError)?,
+            same_edition: get(row, "same_edition")?,
         }))
     }
 }

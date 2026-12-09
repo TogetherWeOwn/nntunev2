@@ -19,6 +19,9 @@ pub struct AlbumMatch {
     pub release_mbid: String,
     /// `(disc, track)` of every file that is a track of `release_mbid`.
     pub positions: Vec<(u32, u32)>,
+    /// `release_mbid` is a pressing of the requested release's edition: the
+    /// same recordings in the same order, in the same known year.
+    pub same_edition: bool,
 }
 
 /// MusicBrainz mirror reads plus the pure matcher over them.

@@ -182,6 +182,7 @@ fn an_album_of_a_sibling_edition_is_tagged_to_it_and_drops_extra_files() {
     d.mirror.album_edition = Some(AlbumMatch {
         release_mbid: EDITION.into(),
         positions: vec![(1, 1)],
+        same_edition: false,
     });
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
@@ -191,6 +192,21 @@ fn an_album_of_a_sibling_edition_is_tagged_to_it_and_drops_extra_files() {
     let sent = d.ingest.submitted.borrow();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].release_mbid.as_deref(), Some(EDITION));
+    drop(sent);
+    let release = Target {
+        kind: TargetKind::Release,
+        mbid: REL.into(),
+    };
+    enqueue(&d, "r2", release);
+    block_on(run_tick(&d, 2 * POLL_SECS)).unwrap();
+    complete(&d, "r2", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, 3 * POLL_SECS)).unwrap();
+    let reason = "album_tracklist_mismatch".to_string();
+    assert_eq!(
+        d.store.job("r2").unwrap().state,
+        State::Failed { reason },
+        "another edition's files never fill a release request"
+    );
 }
 
 #[test]
