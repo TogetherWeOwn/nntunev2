@@ -13,7 +13,7 @@ export type ArtistView =
 	| { kind: 'error'; reference?: string };
 
 export const releaseFilters = [
-	{ id: 'all', label: 'Popular releases', match: (_: CatalogueAlbum) => true },
+	{ id: 'all', label: 'All', match: (_: CatalogueAlbum) => true },
 	{ id: 'albums', label: 'Albums', match: (album: CatalogueAlbum) => album.type === 'Album' },
 	{ id: 'singles', label: 'Singles and EPs', match: (album: CatalogueAlbum) => album.type === 'Single' || album.type === 'EP' }
 ];
