@@ -3,7 +3,6 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { ApiError } from '#lib/api/errors.js';
-	import { stashSignedInEmail } from '#lib/signed-in-email.js';
 
 	// By name: the error class loads with the API client, after the first request.
 	const isApiError = (error: unknown): error is ApiError => error instanceof Error && error.name === 'ApiError';
@@ -72,63 +71,10 @@
 		}
 		passkeyStatus = 'working';
 		try {
-			// Both chunks load before the ceremony starts, so the authenticator
-			// prompt still follows the click without a further fetch.
-			const [{ ApiClient }, { serializePublicKeyCredential, toRequestOptions }] = await Promise.all([
-				import('#lib/api/client.js'),
-				import('#lib/webauthn.js')
-			]);
+			// The ceremony chunk loads before the authenticator prompt, so the prompt follows the click.
+			const { signInWithPasskey: ceremony } = await import('#lib/passkey-login.js');
 			if (attempt.signal.aborted) return;
-			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
-			// Email-first login: the API answers the same shape for known
-			// and unknown addresses (never an oracle) with an empty
-			// allow-list, and the browser offers any local credential.
-			const options = await client.loginStart(attemptedEmail, attempt.signal);
-			if (attempt.signal.aborted) return;
-			const assertion = await navigator.credentials.get({
-				signal: attempt.signal,
-				publicKey: toRequestOptions({
-					challenge: options.challenge,
-					rpId: options.rp_id,
-					allowCredentials: []
-				})
-			});
-			if (attempt.signal.aborted) return;
-			if (!(assertion instanceof PublicKeyCredential)) {
-				throw new Error('no public-key credential');
-			}
-			const serialized = serializePublicKeyCredential(assertion);
-			const response = serialized.response as Record<string, unknown>;
-			const authenticatorData = response.authenticatorData;
-			const clientDataJSON = response.clientDataJSON;
-			const signature = response.signature;
-			const credentialId = serialized.id;
-			if (
-				typeof authenticatorData !== 'string' ||
-				typeof clientDataJSON !== 'string' ||
-				typeof signature !== 'string' ||
-				typeof credentialId !== 'string'
-			) {
-				throw new Error('credential missing assertion fields');
-			}
-			// Load the purge before the request: a failed import must not follow a signed-in session.
-			const { invalidateLibraryCache } = await import('#lib/library/cache.js');
-			if (attempt.signal.aborted) return;
-			// Exact finish shape (the API rejects unknown fields).
-			await client.loginFinish(
-				{
-					challenge: options.challenge,
-					credentialId,
-					authenticatorData,
-					clientDataJson: clientDataJSON,
-					signature
-				},
-				attempt.signal
-			);
-			if (attempt.signal.aborted) return;
-			stashSignedInEmail(attemptedEmail);
-			await invalidateLibraryCache();
-			if (!attempt.signal.aborted) window.location.href = '/library';
+			await ceremony(attemptedEmail, attempt.signal);
 		} catch (error) {
 			if (attempt.signal.aborted) return;
 			if (isApiError(error) && error.paywall) {

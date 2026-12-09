@@ -3,23 +3,12 @@
 	import type { Snippet } from 'svelte';
 	import { afterNavigate, goto, snapshot } from '$app/navigation';
 	import { page } from '$app/state';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import favicon from '#lib/assets/favicon.svg';
 	import { onPaywall } from '#lib/billing/paywall-bus.js';
 	import type { PaywallModel } from '#lib/billing/planLimit.js';
-	import { clearSignedInEmail } from '#lib/signed-in-email.js';
-	import {
-		notifyLocalAuthTransition,
-		subscribeLocalAuthTransition
-	} from '#lib/auth-transition.js';
+	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY, LIBRARY_FAVORITES_KEY } from '#lib/library/storage-keys.js';
-	import {
-		clearToasts,
-		onToasts,
-		pushToast,
-		showRequestReference,
-		type Toast
-	} from '#lib/shell/toasts.js';
+	import { clearToasts, onToasts, type Toast } from '#lib/shell/toasts.js';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -120,19 +109,12 @@
 		if (!isPublicRoute) void import('#lib/shell/member-shell.js').then((loaded) => (member = loaded));
 	});
 
-	// Browsers without the Navigation API cannot tell, so both stay enabled there.
 	let canGoBack = $state(false);
 	let canGoForward = $state(false);
-	$effect(() => {
-		const entries = 'navigation' in window ? (window.navigation as Navigation) : undefined;
-		const read = () => {
-			canGoBack = entries?.canGoBack ?? true;
-			canGoForward = entries?.canGoForward ?? true;
-		};
-		read();
-		entries?.addEventListener('currententrychange', read);
-		return () => entries?.removeEventListener('currententrychange', read);
-	});
+	$effect(() => member?.trackHistory((back, forward) => {
+		canGoBack = back;
+		canGoForward = forward;
+	}));
 
 	// Hydration marker for browser tests ($effect never runs during SSR, and
 	// effects flush only after the whole tree has attached its handlers).
@@ -267,12 +249,6 @@
 	let openMenu = $state<'account' | null>(null);
 	let menuOpener = $state<HTMLElement | null>(null);
 
-	const MENU_ITEMS = '[role^="menuitem"]:not([disabled])';
-
-	function focusFirstMenuItem(menuId: string): void {
-		document.getElementById(menuId)?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
-	}
-
 	async function toggleMenu(kind: 'account', event: MouseEvent): Promise<void> {
 		const trigger = event.currentTarget as HTMLElement;
 		if (openMenu === kind) {
@@ -284,7 +260,7 @@
 			// Move focus from the trigger into the menu so keyboard users
 			// land on the first item instead of tabbing from the button.
 			await tick();
-			focusFirstMenuItem('nt-account-menu');
+			member?.focusFirstMenuItem('nt-account-menu');
 		}
 	}
 
@@ -295,24 +271,8 @@
 	}
 
 	function onMenuKeydown(event: KeyboardEvent): void {
-		if (event.key === 'Escape') {
-			closeMenus(true);
-			return;
-		}
-		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-		// Arrow keys travel between items within the open menu; the menu
-		// keeps the roles, so traversal must not depend on Tab order.
-		const root = (event.currentTarget as HTMLElement).closest('[data-menu-root]');
-		const items = root ? [...root.querySelectorAll<HTMLElement>(MENU_ITEMS)] : [];
-		if (items.length === 0) return;
-		event.preventDefault();
-		const active = document.activeElement as HTMLElement | null;
-		const at = active ? items.indexOf(active) : -1;
-		const next =
-			event.key === 'ArrowDown'
-				? items[(at + 1) % items.length]
-				: items[(at - 1 + items.length) % items.length];
-		next?.focus();
+		if (event.key === 'Escape') closeMenus(true);
+		else member?.moveMenuFocus(event);
 	}
 
 	function onMenuFocusOut(event: FocusEvent): void {
@@ -416,48 +376,6 @@
 		};
 	});
 
-	// Sign-out from the account menu. Same boundary crossing as the security
-	// page (drop this tab's library snapshots and identity label, broadcast
-	// the transition, then leave for /login); the API client stays out of
-	// the layout chunk via a dynamic import. A refused sign-out keeps the
-	// session and reports through a toast, never through chrome text.
-	let signingOut = $state(false);
-
-	async function signOut(): Promise<void> {
-		if (signingOut) return;
-		signingOut = true;
-		closeMenus();
-		let cache!: typeof import('#lib/library/cache.js');
-		try {
-			// Load the purge before the request: a failed import must not follow a successful sign-out.
-			const [{ ApiClient, ApiError }, loaded] = await Promise.all([
-				import('#lib/api/client.js'),
-				import('#lib/library/cache.js')
-			]);
-			cache = loaded;
-			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
-			try {
-				await client.logout();
-			} catch (error) {
-				if (error instanceof ApiError && error.status !== 401) showRequestReference(error.requestId);
-				if (!(error instanceof ApiError) || error.status !== 401) throw error;
-				// A 401 means the session is already gone: cross the boundary
-				// exactly like a successful sign-out.
-			}
-		} catch {
-			pushToast('Could not sign out. Please try again.');
-			signingOut = false;
-			return;
-		}
-		clearToasts();
-		const purge = cache.invalidateLibraryCache();
-		clearSignedInEmail();
-		notifyLocalAuthTransition();
-		await purge;
-		signingOut = false;
-		window.location.href = '/login';
-	}
-
 	// Each route supplies its own main landmark.
 	function focusMain(event?: MouseEvent): void {
 		const main = document.querySelector('main');
@@ -539,7 +457,7 @@
 			{#if openMenu === 'account'}
 				<div class="nt-menu" role="menu" tabindex="-1" id="nt-account-menu" onkeydown={onMenuKeydown}>
 					{#if member}
-						<member.AccountMenuItems appearance={appearance} choose={chooseAppearance} {signOut} {signingOut}
+						<member.AccountMenuItems appearance={appearance} choose={chooseAppearance}
 							accountCurrent={accountEntryCurrent} settingsCurrent={settingsEntryCurrent} close={closeMenus} />
 					{/if}
 				</div>
