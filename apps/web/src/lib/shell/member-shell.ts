@@ -4,8 +4,7 @@
 import { install } from './install.svelte.js';
 import { preferences } from '../settings/preferences.svelte.js';
 
-export { default as AccountMenuExtras } from './AccountMenuExtras.svelte';
-export { t } from '../settings/preferences.svelte.js';
+export { default as AccountMenuItems } from './AccountMenuItems.svelte';
 
 preferences.load();
 install.listen();
