@@ -1,7 +1,7 @@
 //! In-memory store and fakes for native tests of the fulfilment worker.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nntune_music_source::{
     FetchJob, FetchRequest, FileId, JobId, JobState, MatchOutcome, MusicSource, MusicSourceError,
@@ -25,6 +25,10 @@ pub struct MemoryMirror {
     pub carriers: Vec<String>,
     /// Barcode verdicts by source track id.
     pub barcodes: BTreeMap<String, MatchOutcome>,
+    /// The title-and-ISRC album verdict by source id.
+    pub albums: BTreeMap<String, MatchOutcome>,
+    /// Source ids whose album barcode is another edition of the target's group.
+    pub other_editions: BTreeSet<String>,
     /// The tracklist of a target whose release has no ISRCs.
     pub tracklist: Option<nntune_music_source::MbTracklist>,
 }
@@ -55,12 +59,24 @@ impl Mirror for MemoryMirror {
         Ok(self.carriers.contains(&target.mbid))
     }
 
+    async fn album_at(
+        &self,
+        _: &Target,
+        track: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(self.albums.get(track.source_id.as_str()).cloned())
+    }
+
     async fn barcode_at(
         &self,
         _: &Target,
         track: &SourceTrack,
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(self.barcodes.get(track.source_id.as_str()).cloned())
+    }
+
+    async fn other_edition(&self, _: &Target, track: &SourceTrack) -> Result<bool, StoreError> {
+        Ok(self.other_editions.contains(track.source_id.as_str()))
     }
 
     async fn tracklist_without_isrcs(

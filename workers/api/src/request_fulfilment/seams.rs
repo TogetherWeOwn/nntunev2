@@ -49,6 +49,12 @@ pub trait Mirror {
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(None)
     }
+    /// Whether the track's album barcode belongs to another release of the
+    /// requested release's group: the source album is a known other edition,
+    /// so a shared ISRC and title must not make it the requested one.
+    async fn other_edition(&self, _: &Target, _: &SourceTrack) -> Result<bool, StoreError> {
+        Ok(false)
+    }
     /// Whether the requested recording itself carries the track's ISRC with a
     /// length within the ISRC tolerance, so a shared ISRC cannot mean another
     /// recording was asked for. Unknown lengths never confirm.

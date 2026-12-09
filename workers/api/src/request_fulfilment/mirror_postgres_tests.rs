@@ -687,6 +687,18 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         Some((REMASTER.into(), REMASTER_IMAGINE.into()))
     );
 
+    // A barcode of another release of the group marks the source album as another edition
+    // (Clayman: the 2000 original under the remaster's title and ISRCs). Nothing else does.
+    let elsewhere = |kind, mbid: &'static str, upc| {
+        let (mirror, target, source) = (&mirror, target(kind, mbid), imagine(upc));
+        async move { mirror.other_edition(&target, &source).await.unwrap() }
+    };
+    assert!(elsewhere(r, NEXT[0], "0602577400000").await);
+    assert!(elsewhere(r, REMASTER, "0602577497452").await);
+    assert!(!elsewhere(r, NEXT[0], "0602577999999").await);
+    assert!(!elsewhere(r, ZAMA, "0602577497452").await);
+    assert!(!elsewhere(s, IMAGINE, "0602577400000").await);
+
     // The hints name the requested release's barcode first, then its group's, as the source writes them (13 digits).
     let hints = |kind, mbid: &'static str| {
         let (mirror, target) = (&mirror, target(kind, mbid));

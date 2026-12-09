@@ -383,6 +383,25 @@ fn the_source_is_searched_by_barcode_first_and_a_barcode_verdict_confirms_the_al
     assert!(parked(&matched_again(&d)));
 }
 
+#[test]
+fn an_album_under_another_editions_barcode_is_not_the_requested_edition() {
+    // Real case: Clayman's 2000 original and 2020 remaster share ISRCs and the title
+    // "Clayman", so the title key alone confirms the original as the remaster.
+    let mut d = deps(MatchOutcome::NeedsReview { reasons: vec![] });
+    d.mirror.hints.get_mut(REL).unwrap().barcodes = vec![UPC.into()];
+    d.source.results.clear();
+    let mut original = track("t1", 1);
+    original.upc = Some(Upc::parse(UPC).unwrap());
+    d.source.results.insert(UPC.into(), vec![original]);
+    d.mirror.albums.insert("t1".into(), album_on(REL));
+    let job = matched(&d, release(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+
+    d.mirror.other_editions.insert("t1".into());
+    let job = matched_again(&d);
+    assert!(!matches!(job.state, State::Fetching { .. }), "{job:?}");
+}
+
 fn matched_again(d: &Deps) -> FulfilmentJob {
     let job = d.store.job("r1").unwrap();
     block_on(match_target(d, job, 0)).unwrap()

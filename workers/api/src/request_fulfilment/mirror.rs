@@ -221,6 +221,13 @@ const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          OR EXISTS (SELECT FROM mb_recording_isrc i WHERE i.recording_mbid = rec.mbid AND i.isrc = $8)) \
      ORDER BY 1, rec.mbid LIMIT 2";
 
+/// `$1` the requested release, `$2` a barcode as 14 digits: whether a release of
+/// `$1`'s group carries it.
+const GROUP_BARCODE_SQL: &str = "SELECT EXISTS (SELECT FROM mb_release_barcode b \
+         JOIN mb_release r ON r.mbid = b.release_mbid \
+         WHERE b.barcode = $2 AND r.release_group_mbid = \
+           (SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid)) AS known";
+
 /// `$1` the requested release, `$2` the files as JSON, `$3` their count: the
 /// release of `$1`'s group whose whole tracklist the files carry, with the
 /// positions it covers. A release the files equal wins, the requested one
@@ -598,6 +605,23 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             medium_no: disc,
             track_no: slot,
         }))
+    }
+
+    async fn other_edition(&self, target: &Target, track: &SourceTrack) -> Res<bool> {
+        let (TargetKind::Release, Some(upc)) = (target.kind, track.upc.as_ref()) else {
+            return Ok(false);
+        };
+        let rows = self
+            .rows(
+                "other_edition",
+                GROUP_BARCODE_SQL,
+                &[(&target.mbid, Type::TEXT), (&upc.gtin14(), Type::TEXT)],
+            )
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Ok(false);
+        };
+        get(row, "known")
     }
 
     async fn tracklist_without_isrcs(&self, target: &Target) -> Res<Option<MbTracklist>> {

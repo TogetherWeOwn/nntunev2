@@ -156,14 +156,17 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         let target = &target;
         let mut outcomes = stream::iter(&reachable)
             .map(|track| async move {
-                let album = if album_requested && track.album_source_id.is_some() {
-                    d.mirror().album_at(target, track).await?
-                } else {
-                    None
+                let by_barcode = match track.upc.is_some() {
+                    true => d.mirror().barcode_at(target, track).await?,
+                    false => None,
                 };
-                let album = match album {
-                    None if track.upc.is_some() => d.mirror().barcode_at(target, track).await?,
-                    album => album,
+                // A barcode of another edition of the group settles it: the title and ISRC
+                // the editions share must not make this album the requested one.
+                let album = match by_barcode {
+                    Some(album) => Some(album),
+                    None if !album_requested || track.album_source_id.is_none() => None,
+                    None if d.mirror().other_edition(target, track).await? => None,
+                    None => d.mirror().album_at(target, track).await?,
                 };
                 let outcome = match album {
                     Some(outcome) => outcome,
