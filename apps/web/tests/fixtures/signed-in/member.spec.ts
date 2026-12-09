@@ -89,11 +89,11 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 
 		await page.goto('/account/billing');
 		await expect(main.getByRole('progressbar')).toBeVisible();
-		await expectVisual(page, page.locator('.nt-signed-page'), `billing-${name}`);
+		await expectVisual(page, main, `billing-${name}`);
 
 		await page.goto('/account/security');
 		await expect(main.getByRole('button', { name: 'Sign out everywhere' })).toBeVisible();
-		await expectVisual(page, page.locator('.nt-signed-page'), `account-security-${name}`);
+		await expectVisual(page, main, `account-security-${name}`);
 
 		await page.goto('/account/invites');
 		await expect(main.getByText('No invites issued yet.')).toBeVisible();

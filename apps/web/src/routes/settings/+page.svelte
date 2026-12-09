@@ -1,5 +1,5 @@
 <script lang="ts">
-	import '#lib/design/signed-in.css';
+	import '#lib/design/page.css';
 	import {
 		attributionInventory,
 		validateAttributionInventory,
@@ -62,7 +62,7 @@
 	<meta name="nntune:attributions:schema" content="1" />
 </svelte:head>
 
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
+<main class="nt-page" id="main-content">
 	<h1 class="nt-workbench-title">Settings</h1>
 
 	<section aria-labelledby="settings-appearance-heading">
@@ -73,7 +73,7 @@
 
 	<section aria-labelledby="settings-catalogue-heading">
 		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">Catalogue</h2>
-		<div class="row">
+		<div class="nt-row">
 			<div>
 				<label for="show-unavailable" id="show-unavailable-label">Show songs we don’t have yet</label>
 				<p id="show-unavailable-hint">Turn off to see only songs you can play right now. Songs we don’t have stay hidden, with no Request buttons.</p>
@@ -91,18 +91,18 @@
 	<section aria-labelledby="settings-library-heading">
 		<h2 class="nt-workbench-heading" id="settings-library-heading">Your Library</h2>
 		<p>Your library, favorites and recent searches stay on this device and are never uploaded.</p>
-		<ul class="nt-signed-list" role="list">
-			<li><a href="/library">Open Your Library</a></li>
-			<li><a href="/library/liked">Open Liked</a></li>
-			<li><a href="/library/recent">Open Recently played</a></li>
+		<ul class="nt-rows" role="list">
+			<li><a class="nt-row" href="/library">Open Your Library</a></li>
+			<li><a class="nt-row" href="/library/liked">Open Liked</a></li>
+			<li><a class="nt-row" href="/library/recent">Open Recently played</a></li>
 		</ul>
 	</section>
 
 	<section aria-labelledby="settings-account-heading">
 		<h2 class="nt-workbench-heading" id="settings-account-heading">Account</h2>
 		<p>Plan, provider and sign-in settings live in your account.</p>
-		<ul class="nt-signed-list" role="list">
-			<li><a href="/account/billing">Open Account</a></li>
+		<ul class="nt-rows" role="list">
+			<li><a class="nt-row" href="/account/billing">Open Account</a></li>
 		</ul>
 	</section>
 
@@ -117,7 +117,7 @@
 			<h3 id="settings-about-licences-heading">Licences</h3>
 			<p>NNTune is open source under the <a href="https://github.com/TogetherWeOwn/nntunev2/blob/main/LICENSE">MIT License</a>.</p>
 			<p>Typeface: Figtree, SIL <a href="/fonts/OFL.txt">Open Font License</a> 1.1.</p>
-			<ul class="nt-signed-list" role="list">
+			<ul class="nt-rows" role="list">
 				{#each licenceEntries as entry (entry.id)}
 					{@render attributionEntry(entry)}
 				{/each}
@@ -125,7 +125,7 @@
 
 			{#if dataEntries.length > 0}
 				<h3 id="settings-about-sources-heading">Data sources</h3>
-				<ul class="nt-signed-list" role="list">
+				<ul class="nt-rows" role="list">
 					{#each dataEntries as entry (entry.id)}
 						{@render attributionEntry(entry)}
 					{/each}
@@ -154,15 +154,14 @@
 </main>
 
 <style>
-	.row { display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-16); }
-	.row label { font-weight: var(--nt-weight-strong); }
-	.row p { margin: var(--nt-space-px-4) 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.row button.switch { flex: none; position: relative; inline-size: 2.75rem; min-block-size: 0; block-size: 1.5rem; padding: 0; border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint-press); box-shadow: inset 0 0 0 1px var(--nt-fg-muted); cursor: pointer; transition: background-color 120ms; }
-	.row button.switch:hover:enabled { background: var(--nt-surface-tint-press); }
-	.row button.switch[aria-checked='true'], .row button.switch[aria-checked='true']:hover:enabled { background: var(--nt-accent); box-shadow: none; }
-	.row button.switch:focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
-	.row button.switch:disabled { cursor: default; }
+	.nt-row label { font-weight: var(--nt-weight-strong); }
+	.nt-row p { margin: var(--nt-space-px-4) 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.nt-row button.switch { flex: none; position: relative; inline-size: 2.75rem; min-block-size: 0; block-size: 1.5rem; padding: 0; border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint-press); box-shadow: inset 0 0 0 1px var(--nt-fg-muted); cursor: pointer; transition: background-color 120ms; }
+	.nt-row button.switch:hover:enabled { background: var(--nt-surface-tint-press); }
+	.nt-row button.switch[aria-checked='true'], .nt-row button.switch[aria-checked='true']:hover:enabled { background: var(--nt-accent); box-shadow: none; }
+	.nt-row button.switch:focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
+	.nt-row button.switch:disabled { cursor: default; }
 	.switch span { position: absolute; inset-block-start: 0.1875rem; inset-inline-start: 0.1875rem; inline-size: 1.125rem; block-size: 1.125rem; border-radius: 50%; background: var(--nt-fg); transition: transform 120ms; }
 	.switch[aria-checked='true'] span { background: var(--nt-accent-fg); transform: translateX(1.25rem); }
-	@media (prefers-reduced-motion: reduce) { .row button.switch, .switch span { transition: none; } }
+	@media (prefers-reduced-motion: reduce) { .nt-row button.switch, .switch span { transition: none; } }
 </style>
