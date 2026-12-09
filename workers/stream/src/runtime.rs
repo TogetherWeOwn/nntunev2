@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use futures_util::{Stream, StreamExt};
 use nntune_core::nntp::NntpClient;
+use nntune_core::playback_custody;
 use nntune_core::transports::WorkerTransport;
 use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{
@@ -52,6 +53,7 @@ use crate::body::{parse_body_request, run_body, BodyReply, MAX_BODY_REQUEST_BYTE
 use crate::clock::{self, parse_admit_request, AdmitReply, AdmitRequest, Clocks};
 use crate::delivered::{parse_delivered_report, DeliveredInterval, MAX_DELIVERED_REQUEST_BYTES};
 use crate::meter_sink::{self, MeterBook};
+use crate::piece::{self, OpenPlays};
 use crate::play_route::{self, MeteredBody, TRACK_MANIFEST_SUFFIX};
 use crate::pool::Pool;
 use crate::probe::{
@@ -77,6 +79,12 @@ pub(crate) const POOL_BINDING: &str = "NNTP_POOL";
 const POOL_DELIVERED_URL: &str = "https://nntp-pool/delivered";
 /// Admit URL on the pool object (path: [`routes::ADMIT_PATH`]).
 const POOL_ADMIT_URL: &str = "https://nntp-pool/admit";
+/// Play-open URL on the pool object (path: [`routes::PLAY_OPEN_PATH`]).
+const POOL_PLAY_OPEN_URL: &str = "https://nntp-pool/play-open";
+/// Piece URL on the pool object (path: [`routes::PIECE_PATH`]).
+pub(crate) const POOL_PIECE_URL: &str = "https://nntp-pool/piece";
+/// DO storage key of the account's open plays ([`OpenPlays`]).
+const OPEN_PLAYS_KEY: &str = "open_plays";
 /// Service binding to the api Worker (meter sink flush target).
 const API_SERVICE_BINDING: &str = "API";
 /// Flush URL on the api Worker (path: [`meter_sink::SINK_PATH`]); the
@@ -111,24 +119,30 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let build_sha = env.var("BUILD_SHA").ok().map(|value| value.to_string());
     let build_sha = nntune_logging::parse_build_sha(build_sha.as_deref());
     // The SDK's Method conversion defaults unknown verbs to GET.
-    let (route, response) = match routes::decide_public_route(&req.inner().method(), &req.path()) {
-        PublicRoute::Play { track_id } => (
-            "GET /play/{track_id}",
-            play_fetch(req, env, ctx, &track_id, &trace_id).await,
-        ),
-        PublicRoute::SourceCallback => (
-            routes::SOURCE_CALLBACK_PATH,
-            forward_source_callback(req, &env).await,
-        ),
-        PublicRoute::NotFound => {
-            let (status, body) = routes::decide_public_fetch();
-            let reference = nntune_logging::request_reference(&trace_id).unwrap_or_default();
-            (
-                "unknown",
-                Response::error(format!("{body} (reference {reference})"), status),
-            )
-        }
-    };
+    let (route, response) =
+        match routes::decide_public_route(&req.inner().method(), &req.path(), internal) {
+            PublicRoute::Play { track_id } => (
+                "GET /play/{track_id}",
+                play_fetch(req, env, ctx, &track_id, &trace_id).await,
+            ),
+            PublicRoute::SourceCallback => (
+                routes::SOURCE_CALLBACK_PATH,
+                forward_source_callback(req, &env).await,
+            ),
+            PublicRoute::PlayOpen => (routes::INTERNAL_PLAY_OPEN_PATH, play_open(req, &env).await),
+            PublicRoute::Piece { track_id, n } => (
+                "GET /piece/{track_id}/{n}",
+                piece_fetch(req, &env, &track_id, n, &trace_id).await,
+            ),
+            PublicRoute::NotFound => {
+                let (status, body) = routes::decide_public_fetch();
+                let reference = nntune_logging::request_reference(&trace_id).unwrap_or_default();
+                (
+                    "unknown",
+                    Response::error(format!("{body} (reference {reference})"), status),
+                )
+            }
+        };
     let response = response.or_else(|_| api_error_response(&ApiError::internal_error(), None))?;
     finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)
 }
@@ -173,6 +187,70 @@ async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response
     let status =
         routes::source_callback::reply_status(response.as_ref().ok().map(Response::status_code));
     Ok(Response::empty()?.with_status(status))
+}
+
+/// Open a protected play for the API: check its custody signature, then hand
+/// the request to the member's pool object, which agrees the key.
+async fn play_open(mut req: Request, env: &Env) -> Result<Response> {
+    let authorization = req.headers().get("authorization").ok().flatten();
+    let tag = authorization
+        .as_deref()
+        .and_then(|value| {
+            value
+                .strip_prefix(playback_custody::AUTH_SCHEME)?
+                .strip_prefix(' ')
+        })
+        .and_then(piece::hex_decode::<32>);
+    let secret = env
+        .secret(playback_custody::SECRET_BINDING)
+        .map(|secret| secret.to_string());
+    let body = read_capped(&mut req, piece::MAX_PLAY_OPEN_REQUEST_BYTES).await;
+    let (Some(tag), Ok(secret), Ok(body)) = (tag, secret, body) else {
+        return api_error_response(&ApiError::unauthorized(), None);
+    };
+    if !playback_custody::play_open_verify(secret.as_bytes(), &body, &tag) {
+        return api_error_response(&ApiError::unauthorized(), None);
+    }
+    let Ok(request) = piece::parse_play_open(&body) else {
+        return api_error_response(&ApiError::invalid_request(), None);
+    };
+    let Ok(body) = String::from_utf8(body) else {
+        return api_error_response(&ApiError::invalid_request(), None);
+    };
+    let Some(mut reply) = post_pool(env, &request.user_id, POOL_PLAY_OPEN_URL, &body).await else {
+        return Ok(Response::empty()?.with_status(503));
+    };
+    let headers = Headers::new();
+    headers.set("content-type", "application/json")?;
+    headers.set("cache-control", "private, no-store")?;
+    let status = reply.status_code();
+    Ok(Response::ok(reply.text().await?)?
+        .with_status(status)
+        .with_headers(headers))
+}
+
+/// Serve one sealed piece for the API: a verified private grant, then the
+/// piece route on the Worker.
+async fn piece_fetch(
+    req: Request,
+    env: &Env,
+    track_id: &str,
+    n: u32,
+    trace_id: &str,
+) -> Result<Response> {
+    let secret = env.secret(PLAY_GRANT_SECRET_BINDING).map(|s| s.to_string());
+    let authorization = req.headers().get("authorization").ok().flatten();
+    let token = play_route::bearer_token(authorization.as_deref()).unwrap_or("");
+    let (Ok(secret), true) = (secret, token.starts_with("v4.")) else {
+        return api_error_response(&ApiError::unauthorized(), None);
+    };
+    let request = play_route::PlayRouteRequest {
+        track_id: track_id.into(),
+        token: Some(token.into()),
+        range: None,
+        trace_id: Some(trace_id.to_owned()),
+    };
+    crate::enrolled_playback::route::worker::piece::serve(env, request, secret, n).await
 }
 
 /// Authorize one `GET /play/{track_id}`, select the source for its grant,
@@ -381,7 +459,7 @@ async fn post_delivered(env: &Env, user_id: &str, body: &str) -> core::result::R
     }
 }
 
-async fn post_pool(env: &Env, user_id: &str, url: &str, body: &str) -> Option<Response> {
+pub(crate) async fn post_pool(env: &Env, user_id: &str, url: &str, body: &str) -> Option<Response> {
     let stub = env
         .durable_object(POOL_BINDING)
         .and_then(|ns| ns.id_from_name(user_id)?.get_stub())
@@ -473,7 +551,7 @@ impl DurableObject for NntpPool {
         }
     }
 
-    /// Serves `POST /probe`, `/body`, `/delivered` and `/admit`; any other method or path is a 404.
+    /// Serves `POST /probe`, `/body`, `/delivered`, `/admit`, `/play-open` and `/piece`; any other method or path is a 404.
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let has_owner_name = self.state.id().name().is_some();
         match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {
@@ -486,6 +564,8 @@ impl DurableObject for NntpPool {
             PoolAction::RunBody => respond_body(self.body(&mut req).await),
             PoolAction::RunDelivered => respond(self.delivered(&mut req).await),
             PoolAction::RunAdmit => respond(self.admit(&mut req).await),
+            PoolAction::RunPlayOpen => respond(self.play_open(&mut req).await),
+            PoolAction::RunPiece => respond(self.piece(&mut req).await),
         }
     }
 
@@ -650,6 +730,90 @@ impl NntpPool {
         }
         let reply = self.clocks.borrow_mut().admit(now, &request);
         reply.into()
+    }
+
+    /// Agrees the key of one protected play with the browser and stores it.
+    async fn play_open(&self, req: &mut Request) -> ProbeReply {
+        let Some(pool_user) = self.state.id().name() else {
+            return route_reply(ProbeDecision::OwnerMissing);
+        };
+        let body = match read_capped(req, piece::MAX_PLAY_OPEN_REQUEST_BYTES).await {
+            Ok(body) => body,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        let request = match piece::parse_play_open(&body)
+            .and_then(|request| request.check_owner(&pool_user).map(|()| request))
+        {
+            Ok(request) => request,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        let now_unix = Date::now().as_millis() / 1000;
+        let Ok(mut plays) = self.load_open_plays().await else {
+            return ProbeReply::from(Err(piece::busy()));
+        };
+        let reply = match piece::open_play(&mut plays, &request, now_unix, &mut fill_random) {
+            Ok(reply) => reply,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        match self.save_open_plays(&plays).await {
+            Ok(()) => reply.into(),
+            Err(()) => ProbeReply::from(Err(piece::busy())),
+        }
+    }
+
+    /// Releases one piece's key: the open play, then the same peek, record,
+    /// debit sequence as `/admit`, always enforcing ([`piece::admit_piece`]).
+    async fn piece(&self, req: &mut Request) -> ProbeReply {
+        let Some(pool_user) = self.state.id().name() else {
+            return route_reply(ProbeDecision::OwnerMissing);
+        };
+        let body = match read_capped(req, piece::MAX_PIECE_REQUEST_BYTES).await {
+            Ok(body) => body,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        let request = match piece::parse_piece_request(&body, &pool_user) {
+            Ok(request) => request,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        let now = Date::now().as_millis();
+        let Ok(mut plays) = self.load_open_plays().await else {
+            return ProbeReply::from(Err(piece::busy()));
+        };
+        if plays.prune(now / 1000) && self.save_open_plays(&plays).await.is_err() {
+            return ProbeReply::from(Err(piece::busy()));
+        }
+        piece::admit_piece(
+            &plays,
+            &self.clocks,
+            now,
+            &request,
+            &mut fill_random,
+            async |interval| self.account_delivered(&pool_user, interval).await,
+        )
+        .await
+        .into()
+    }
+
+    async fn load_open_plays(&self) -> core::result::Result<OpenPlays, ()> {
+        let stored: Option<OpenPlays> = self
+            .state
+            .storage()
+            .get(OPEN_PLAYS_KEY)
+            .await
+            .map_err(|_| ())?;
+        Ok(stored.unwrap_or_default())
+    }
+
+    async fn save_open_plays(&self, plays: &OpenPlays) -> core::result::Result<(), ()> {
+        let storage = self.state.storage();
+        if plays.is_empty() {
+            return storage
+                .delete(OPEN_PLAYS_KEY)
+                .await
+                .map(|_| ())
+                .map_err(|_| ());
+        }
+        storage.put(OPEN_PLAYS_KEY, plays).await.map_err(|_| ())
     }
 
     /// Merge one validated delivered interval into the persisted meter book
@@ -854,6 +1018,21 @@ impl NntpPool {
     async fn provider(&self, _user_id: &str) -> core::result::Result<PoolProvider, ProbeError> {
         Err(ProbeError::ProviderUnavailable)
     }
+}
+
+/// Fill `buf` from the Workers runtime's `crypto.getRandomValues`.
+fn fill_random(buf: &mut [u8]) -> bool {
+    let crypto = js_sys::Reflect::get(&js_sys::global(), &"crypto".into());
+    let Ok(crypto) = crypto else { return false };
+    let function = js_sys::Reflect::get(&crypto, &"getRandomValues".into())
+        .ok()
+        .and_then(|function| function.dyn_into::<js_sys::Function>().ok());
+    let array = js_sys::Uint8Array::new_with_length(u32::try_from(buf.len()).unwrap_or(u32::MAX));
+    let filled = function.is_some_and(|function| function.call1(&crypto, &array).is_ok());
+    if filled {
+        array.copy_to(buf);
+    }
+    filled
 }
 
 /// Convert the portable routing decision into the reply rendered by the adapter.
