@@ -1,6 +1,7 @@
 //! `GET /v1/me/daylist?utc_offset=<minutes>`: tracks for this part of the
 //! member's day, from their own plays. Cookie session only, computed
-//! on read, nothing stored.
+//! on read, nothing stored. Off with `tailored_recommendations`; plays of
+//! taste-excluded tracks and playlists never count.
 
 use super::*;
 use crate::daylist_plan::{self as plan, Slot};
@@ -62,6 +63,12 @@ where
         return unavailable();
     };
     let slot = Slot::at(now, offset);
+    let Ok(settings) = ctx.store.member_settings(&claims.user_id).await else {
+        return unavailable();
+    };
+    if !settings.tailored_recommendations {
+        return answer(&slot, &[], Some("tailored_off"));
+    }
     let from = slot.start - (plan::HISTORY_DAYS * 86_400) as i64;
     let Ok(history) = ctx
         .store

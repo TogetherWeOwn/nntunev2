@@ -52,6 +52,7 @@ pub mod catalogue_share;
 pub mod catalogue_suggest;
 pub mod credential_session_store;
 pub mod daylist_plan;
+pub mod export_archive;
 mod field_envelope;
 pub mod handlers;
 pub mod history_key;

@@ -23,6 +23,21 @@
 			href="/account/invites"
 			aria-current={page.url.pathname === '/account/invites' ? 'page' : undefined}
 		>Invites</a>
+		<a
+			class="nt-chip"
+			href="/account/profile"
+			aria-current={page.url.pathname === '/account/profile' ? 'page' : undefined}
+		>Profile</a>
+		<a
+			class="nt-chip"
+			href="/account/notifications"
+			aria-current={page.url.pathname === '/account/notifications' ? 'page' : undefined}
+		>Notifications</a>
+		<a
+			class="nt-chip"
+			href="/account/privacy"
+			aria-current={page.url.pathname === '/account/privacy' ? 'page' : undefined}
+		>Privacy</a>
 	</nav>
 
 	{@render children()}

@@ -18,16 +18,18 @@
 	 * request     what an unplayable row shows in place of play (a Request button)
 	 * listTestId / itemTestId  `data-testid` for the list and its rows, for pages that keep a hook
 	 */
-	import { tick, type Snippet } from 'svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
+	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { formatCount, formatCountShort } from '../format.js';
+	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { TrackRow } from './track-table.js';
 
@@ -45,6 +47,8 @@
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
+
+	onMount(() => void tasteExclusions.load());
 
 	const hasAlbum = $derived(rows.some((row) => row.album));
 	const hasDate = $derived(rows.some((row) => row.addedAt !== undefined));
@@ -86,6 +90,7 @@
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
+			...tasteExclusionActions('track', row.id),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...hiddenMenuActions(row),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),

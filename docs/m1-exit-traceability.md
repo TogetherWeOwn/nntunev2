@@ -153,6 +153,8 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
     credential values, staying actionable (caller context, category,
     status, secret names only), with no-follow unchanged
     (`maxRedirects: 0`, no foreign-origin follow).
+  - `account-settings.spec.ts` — the signed-in account journey (not an M1 exit
+    step): 'profile, notifications, privacy and audio settings persist and the data export downloads'.
   - `readiness.spec.ts` — pins promotion-readiness parsing (200 JSON
     `{ok:true}` only; 404 and 503 fail), backing the row 7 smoke.
   - `build-identity.spec.ts` (offline describe in the same file) — pins the

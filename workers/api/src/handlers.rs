@@ -964,18 +964,60 @@ pub trait Store {
         async { Ok(None) }
     }
 
-    /// Whether the member lists songs the catalogue cannot play yet; true
-    /// until they save otherwise.
-    fn show_unavailable(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
-        async { Ok(true) }
-    }
-
-    fn put_show_unavailable(
+    /// The member's saved settings; every default until they save.
+    fn member_settings(
         &self,
         _user_id: &str,
-        _show: bool,
+    ) -> impl Future<Output = Result<crate::preference_rows::MemberSettings, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+
+    /// Apply a partial update and return the saved settings.
+    fn put_member_settings(
+        &self,
+        _user_id: &str,
+        _patch: &crate::preference_rows::SettingsPatch,
         _now: u64,
-    ) -> impl Future<Output = Result<(), StoreError>> {
+    ) -> impl Future<Output = Result<crate::preference_rows::MemberSettings, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Everything the account export collects, read as one snapshot; `None`
+    /// when the account is gone.
+    fn account_export_data(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Option<crate::preference_rows::AccountExportData>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+
+    /// Newest first, at most `TASTE_EXCLUSIONS_MAX`.
+    fn taste_exclusions_list(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::ExclusionRow>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
+
+    /// Idempotent; `None` when the member already holds the cap.
+    fn taste_exclusion_put(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::ExclusionKind,
+        _target_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<Option<crate::preference_rows::ExclusionRow>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+
+    fn taste_exclusion_delete(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::ExclusionKind,
+        _target_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -7159,6 +7201,8 @@ mod listen_history_controls;
 #[path = "member_library.rs"]
 mod member_library;
 
+#[path = "account_export.rs"]
+pub(crate) mod account_export;
 #[path = "member_playlists_http.rs"]
 pub(crate) mod member_playlists_http;
 
@@ -7173,6 +7217,8 @@ mod member_mixes;
 
 #[path = "member_settings.rs"]
 mod member_settings;
+#[path = "taste_exclusions.rs"]
+mod taste_exclusions;
 
 #[path = "daylist.rs"]
 mod daylist;
@@ -11264,6 +11310,8 @@ fn is_fixed_path(path: &str) -> bool {
             | crate::native_rest::MEMBER_LIBRARY_PATH
             | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
             | daylist::PATH
+            | taste_exclusions::PATH
+            | account_export::PATH
             | member_mixes::PATH
             | "/v1/library"
             | "/api/library"
@@ -11856,6 +11904,11 @@ where
         ("GET", _) if bare_path == daylist::PATH => {
             heap_route(|| daylist::get(ctx, req, query)).await
         }
+        ("GET", taste_exclusions::PATH) => heap_route(|| taste_exclusions::get(ctx, req)).await,
+        ("PUT", taste_exclusions::PATH) => heap_route(|| taste_exclusions::put(ctx, req)).await,
+        ("DELETE", taste_exclusions::PATH) => {
+            heap_route(|| taste_exclusions::delete(ctx, req)).await
+        }
         ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
         ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
         ("GET", _) if bare_path == crate::native_rest::MEMBER_INVITE_HISTORY_PATH => {
@@ -12388,9 +12441,10 @@ pub(crate) mod tests {
         /// read's recording list (`None` is the whole catalogue).
         search_limits: RefCell<Vec<usize>>,
         playable_reads: RefCell<Vec<Option<Vec<String>>>>,
-        member_show_unavailable: RefCell<HashMap<String, bool>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
+        member_settings: RefCell<HashMap<String, crate::preference_rows::MemberSettings>>,
+        taste_exclusions: RefCell<Vec<(String, crate::preference_rows::ExclusionRow)>>,
         mix_candidates: RefCell<Option<crate::mixes::Candidates>>,
         /// The size of each playable lookup's recording list; `None` is the whole catalogue.
         playable_asked: RefCell<Vec<Option<usize>>>,
@@ -12821,24 +12875,110 @@ pub(crate) mod tests {
             self.browser_playback_armed.get()
         }
 
-        async fn show_unavailable(&self, user: &str) -> Result<bool, StoreError> {
-            Ok(*self
-                .member_show_unavailable
-                .borrow()
-                .get(user)
-                .unwrap_or(&true))
-        }
-
-        async fn put_show_unavailable(
+        async fn member_settings(
             &self,
             user: &str,
-            show: bool,
+        ) -> Result<crate::preference_rows::MemberSettings, StoreError> {
+            Ok(self
+                .member_settings
+                .borrow()
+                .get(user)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        async fn put_member_settings(
+            &self,
+            user: &str,
+            patch: &crate::preference_rows::SettingsPatch,
             _: u64,
-        ) -> Result<(), StoreError> {
-            self.member_show_unavailable
-                .borrow_mut()
-                .insert(user.into(), show);
-            Ok(())
+        ) -> Result<crate::preference_rows::MemberSettings, StoreError> {
+            let mut all = self.member_settings.borrow_mut();
+            let settings = all.entry(user.into()).or_default();
+            patch.apply(settings);
+            Ok(settings.clone())
+        }
+
+        async fn taste_exclusions_list(
+            &self,
+            user: &str,
+        ) -> Result<Vec<crate::preference_rows::ExclusionRow>, StoreError> {
+            let mut rows: Vec<_> = self
+                .taste_exclusions
+                .borrow()
+                .iter()
+                .filter(|(owner, _)| owner == user)
+                .map(|(_, row)| row.clone())
+                .collect();
+            rows.sort_by(|a, b| {
+                b.created_at
+                    .cmp(&a.created_at)
+                    .then_with(|| a.target_id.cmp(&b.target_id))
+            });
+            Ok(rows)
+        }
+
+        async fn taste_exclusion_put(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::ExclusionKind,
+            target: &str,
+            now: u64,
+        ) -> Result<Option<crate::preference_rows::ExclusionRow>, StoreError> {
+            let mut rows = self.taste_exclusions.borrow_mut();
+            let held = |(owner, row): &(String, crate::preference_rows::ExclusionRow)| {
+                owner == user && row.kind == kind.as_str() && row.target_id == target
+            };
+            if let Some((_, row)) = rows.iter().find(|r| held(r)) {
+                return Ok(Some(row.clone()));
+            }
+            let mine = rows.iter().filter(|(owner, _)| owner == user).count();
+            if mine >= crate::preference_rows::TASTE_EXCLUSIONS_MAX as usize {
+                return Ok(None);
+            }
+            let row = crate::preference_rows::ExclusionRow {
+                kind: kind.as_str().into(),
+                target_id: target.into(),
+                created_at: now as i64,
+            };
+            rows.push((user.into(), row.clone()));
+            Ok(Some(row))
+        }
+
+        async fn taste_exclusion_delete(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::ExclusionKind,
+            target: &str,
+        ) -> Result<bool, StoreError> {
+            let mut rows = self.taste_exclusions.borrow_mut();
+            let before = rows.len();
+            rows.retain(|(owner, row)| {
+                !(owner == user && row.kind == kind.as_str() && row.target_id == target)
+            });
+            Ok(rows.len() != before)
+        }
+
+        async fn account_export_data(
+            &self,
+            user: &str,
+        ) -> Result<Option<crate::preference_rows::AccountExportData>, StoreError> {
+            Ok(Some(crate::preference_rows::AccountExportData {
+                account: crate::preference_rows::ExportAccount {
+                    id: user.into(),
+                    email: "member@example.test".into(),
+                    created_at: 1,
+                    deleting_at: None,
+                },
+                sign_in_methods: Vec::new(),
+                likes: Vec::new(),
+                listens: Vec::new(),
+                settings: self.member_settings(user).await?,
+                exclusions: self.taste_exclusions_list(user).await?,
+                saved: Vec::new(),
+                hidden: Vec::new(),
+                signals: Vec::new(),
+            }))
         }
 
         async fn library_list(

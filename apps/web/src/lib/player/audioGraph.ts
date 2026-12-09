@@ -1,11 +1,12 @@
 import {
 	createLoudnessMeter, dbToGain, equalPowerCurve, levelTargetDb, LEVEL_WINDOW_SECONDS, limiterMakeupDb
 } from './audioGraphMath.js';
+import { monoOutput, type MonoSource } from './monoOutput.js';
 import { EQ_BANDS_HZ, playbackPrefs, type PlaybackPrefs } from './playbackPrefs.js';
 
 /**
  * Optional sound shaping behind each `<audio>` element: element -> level -> fade -> shared bus
- * (six EQ bands -> limiter -> make-up trim) -> speakers. Everything here is best effort. Once Web Audio takes an
+ * (six EQ bands -> limiter -> make-up trim -> optional mono mix) -> speakers. Everything here is best effort. Once Web Audio takes an
  * element its sound goes only through this graph, so an element is captured only while the context
  * is running, and any failure before that leaves it playing natively.
  */
@@ -55,7 +56,7 @@ function sameOrigin(audio: HTMLAudioElement): boolean {
 	}
 }
 
-export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createContext = defaultContext): AudioGraph {
+export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createContext = defaultContext, mono: MonoSource = monoOutput): AudioGraph {
 	let context: AudioContext | undefined;
 	let unavailable = false;
 	let waking: Promise<void> | undefined;
@@ -63,7 +64,9 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 	let bands: BiquadFilterNode[];
 	let limiter: DynamicsCompressorNode;
 	let trim: GainNode;
+	let mix: GainNode;
 	let unsubscribe: (() => void) | undefined;
+	let unsubscribeMono: (() => void) | undefined;
 	let poll: ReturnType<typeof setInterval> | undefined;
 	let lastLevelDb = 0;
 	const channels = new Set<{ sample(): void; retarget(): void; release(): void }>();
@@ -80,6 +83,13 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 		// The compressor lifts everything by its make-up gain, which would make switching it on louder.
 		trim.gain.setValueAtTime(dbToGain(-limiterMakeupDb(threshold, ratio)), at);
 		for (const channel of channels) channel.retarget();
+	}
+
+	function applyMono(on: boolean): void {
+		// One explicit input channel with speaker rules sums both ears; the output then plays that sum in both.
+		mix.channelCount = on ? 1 : 2;
+		mix.channelCountMode = on ? 'explicit' : 'max';
+		mix.channelInterpretation = 'speakers';
 	}
 
 	function build(): AudioContext | undefined {
@@ -101,9 +111,12 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 			limiter.attack.value = 0.003;
 			limiter.release.value = 0.25;
 			trim = created.createGain();
-			const chain: AudioNode[] = [bus, ...bands, limiter, trim, created.destination];
+			mix = created.createGain();
+			const chain: AudioNode[] = [bus, ...bands, limiter, trim, mix, created.destination];
 			for (let i = 1; i < chain.length; i++) chain[i - 1]!.connect(chain[i]!);
 			unsubscribe = prefs.subscribe(applyPrefs);
+			applyMono(mono.get());
+			unsubscribeMono = mono.subscribe(applyMono);
 			created.addEventListener('statechange', () => {
 				// A phone call or tab policy can suspend the context under a captured element.
 				if (created.state !== 'running' && channels.size) void created.resume().catch(() => {});
@@ -231,6 +244,7 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 
 		destroy(): void {
 			unsubscribe?.();
+			unsubscribeMono?.();
 			for (const channel of [...channels]) channel.release();
 			clearInterval(poll);
 			poll = undefined;

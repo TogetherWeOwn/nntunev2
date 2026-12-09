@@ -647,6 +647,8 @@ pub(crate) fn member_library_item(
     Some((kind, id, pin))
 }
 pub(crate) const DAYLIST_PATH: &str = "/v1/me/daylist";
+pub(crate) const MEMBER_TASTE_EXCLUSIONS_PATH: &str = "/v1/me/taste-exclusions";
+pub(crate) const MEMBER_EXPORT_PATH: &str = "/v1/me/export";
 pub(crate) const MEMBER_MIXES_PATH: &str = "/v1/me/mixes";
 pub(crate) const MEMBER_INVITES_PATH: &str = "/v1/me/invites";
 pub(crate) const MEMBER_INVITE_HISTORY_PATH: &str = "/v1/me/invites/history";
@@ -773,6 +775,7 @@ pub fn scope_for_operation_with(
                     | MEMBER_LIBRARY_PATH
                     | MEMBER_HIDDEN_PATH
                     | DAYLIST_PATH
+                    | MEMBER_TASTE_EXCLUSIONS_PATH
                     | MEMBER_MIXES_PATH
                     | MEMBER_INVITES_PATH
                     | MEMBER_INVITE_HISTORY_PATH
@@ -873,6 +876,7 @@ pub fn scope_for_operation_with(
                 || path == "/v1/admin/ingest"
                 || path == MEMBER_INVITES_PATH
                 || path == MEMBER_LIBRARY_IMPORT_PATH
+                || path == MEMBER_EXPORT_PATH
             {
                 return SessionOnly;
             }
@@ -906,8 +910,10 @@ pub fn scope_for_operation_with(
             if target_after("/v1/playlists/", path) {
                 return Bearer(Scope::PlaylistsWrite);
             }
-            if matches!(path, "/v1/me" | MEMBER_SETTINGS_PATH)
-                || member_library_item(path).is_some()
+            if matches!(
+                path,
+                "/v1/me" | MEMBER_SETTINGS_PATH | MEMBER_TASTE_EXCLUSIONS_PATH
+            ) || member_library_item(path).is_some()
                 || hidden_item(path)
             {
                 return SessionOnly;
@@ -943,7 +949,7 @@ pub fn scope_for_operation_with(
             if one_segment_after("/v1/libraries/", path) {
                 return SessionOnly;
             }
-            if path == "/v1/account"
+            if matches!(path, "/v1/account" | MEMBER_TASTE_EXCLUSIONS_PATH)
                 || member_library_item(path).is_some_and(|(_, _, pin)| !pin)
                 || hidden_item(path)
             {
