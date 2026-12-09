@@ -323,6 +323,10 @@ pub struct TrackResponse {
     pub release: String,
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
+    /// Every credited artist and their display string. Only
+    /// `GET /v1/tracks/{mbid}` reads the credits; elsewhere this is the one `artist`.
+    pub artists: Vec<crate::catalogue_credit::CreditedArtist>,
+    pub artist_credit: Option<String>,
     pub duration_ms: Option<i32>,
     pub track_no: Option<i16>,
     pub medium_no: Option<i16>,
@@ -401,6 +405,18 @@ pub fn release_response(release: &ReleaseWithGroup) -> ReleaseResponse {
     }
 }
 
+impl TrackResponse {
+    /// Credit the track to its `artist` alone, as a recording without credit rows is.
+    fn single_credit(mut self) -> Self {
+        let credit = crate::catalogue_credit::Credit::single(
+            self.artist_mbid.as_deref(),
+            self.artist.as_deref(),
+        );
+        (self.artists, self.artist_credit) = (credit.artists, credit.artist_credit);
+        self
+    }
+}
+
 /// Map one track occurrence row to its response.
 pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
     TrackResponse {
@@ -410,6 +426,8 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
         release: row.release_title.clone(),
         artist_mbid: row.artist_mbid.clone(),
         artist: row.artist_name.clone(),
+        artists: Vec::new(),
+        artist_credit: None,
         duration_ms: row.duration_ms,
         track_no: row.track_no,
         medium_no: row.medium_no,
@@ -418,6 +436,7 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
         available,
         track_id: None,
     }
+    .single_credit()
 }
 
 /// Map one joined library row to its entry. The `recording_mbids` array and
@@ -483,6 +502,8 @@ pub fn assemble_release_detail(
                     .as_ref()
                     .map_or(&release.artist_name, |_| &track.artist_name)
                     .clone(),
+                artists: Vec::new(),
+                artist_credit: None,
                 duration_ms: track.duration_ms,
                 track_no: track.track_no,
                 medium_no: track.medium_no,
@@ -491,6 +512,7 @@ pub fn assemble_release_detail(
                 available: available.contains_key(&track.recording_mbid),
                 track_id: available.get(&track.recording_mbid).cloned().flatten(),
             })
+            .map(TrackResponse::single_credit)
             .collect(),
         release: detail,
     }

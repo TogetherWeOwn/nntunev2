@@ -10,7 +10,12 @@ use futures_util::future::{try_join3, try_join4};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error, Row};
 
-use crate::{catalogue::release_art_path, handlers::StoreError, postgres::PgQuery};
+use crate::{
+    catalogue::release_art_path,
+    catalogue_credit::{Credit, Credited, CreditedArtist},
+    handlers::StoreError,
+    postgres::PgQuery,
+};
 
 const SEARCH_MAX_LIMIT: usize = 25;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
@@ -132,6 +137,12 @@ pub struct TrackHit {
     pub title: String,
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
+    /// Every credited artist, in order; `artist` stays the release artist.
+    #[serde(default)]
+    pub artists: Vec<CreditedArtist>,
+    /// `artists` as MusicBrainz writes them: "A, B & C".
+    #[serde(default)]
+    pub artist_credit: Option<String>,
     pub release_mbid: Option<String>,
     pub release: Option<String>,
     pub year: Option<i16>,
@@ -140,6 +151,16 @@ pub struct TrackHit {
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
+}
+
+impl Credited for TrackHit {
+    fn recording(&self) -> Option<&str> {
+        Some(&self.mbid)
+    }
+
+    fn set_credit(&mut self, credit: Credit) {
+        (self.artists, self.artist_credit) = (credit.artists, credit.artist_credit);
+    }
 }
 
 impl TrackHit {
@@ -235,11 +256,19 @@ pub(crate) fn album(row: &Row) -> Result<AlbumHit, Error> {
 
 fn track(row: &Row) -> Result<TrackHit, Error> {
     let release_mbid: Option<String> = row.try_get("release_mbid")?;
+    let artist_mbid: Option<String> = row.try_get("artist_mbid")?;
+    let artist: Option<String> = row.try_get("artist")?;
+    let Credit {
+        artists,
+        artist_credit,
+    } = Credit::single(artist_mbid.as_deref(), artist.as_deref());
     Ok(TrackHit {
         mbid: row.try_get("mbid")?,
         title: row.try_get("title")?,
-        artist_mbid: row.try_get("artist_mbid")?,
-        artist: row.try_get("artist")?,
+        artist_mbid,
+        artist,
+        artists,
+        artist_credit,
         art_url: release_mbid.as_deref().and_then(release_art_path),
         release_mbid,
         release: row.try_get("release_title")?,

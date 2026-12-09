@@ -50,6 +50,8 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         title: "Time".into(),
         artist_mbid: None,
         artist: None,
+        artists: vec![],
+        artist_credit: None,
         release_mbid: None,
         release: None,
         year: None,
