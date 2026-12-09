@@ -61,6 +61,24 @@ fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, b
     (!same_artist, !same_title)
 }
 
+/// A failed read while confirming by tracklist: the source or the mirror.
+enum TracklistError {
+    Source(MusicSourceError),
+    Store(StoreError),
+}
+
+impl From<MusicSourceError> for TracklistError {
+    fn from(e: MusicSourceError) -> Self {
+        Self::Source(e)
+    }
+}
+
+impl From<StoreError> for TracklistError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
 enum Tracklist {
     Confirmed(Box<Chosen>),
     NoAlbum,
@@ -76,7 +94,7 @@ async fn by_tracklist<D: MatchDeps>(
     target: &Target,
     release: &MbTracklist,
     walked: &[SourceTrack],
-) -> Result<Tracklist, MusicSourceError> {
+) -> Result<Tracklist, TracklistError> {
     let mut upcs: Vec<&Upc> = Vec::new();
     for upc in walked.iter().filter_map(|t| t.upc.as_ref()) {
         if !upcs.iter().any(|seen| seen.same_product(upc.as_str())) {
@@ -89,7 +107,12 @@ async fn by_tracklist<D: MatchDeps>(
         let on_album =
             |t: &SourceTrack| t.upc.as_ref().is_some_and(|u| upc.same_product(u.as_str()));
         let album: Vec<_> = found.into_iter().filter(on_album).collect();
-        if tracklist_confirms(&album, release) {
+        // The source's other editions share the tracklist; one the mirror knows by its own
+        // barcode as another release of the group is not this release.
+        let Some(first) = album.first() else {
+            continue;
+        };
+        if tracklist_confirms(&album, release) && !d.mirror().other_edition(target, first).await? {
             confirmed.push(album);
         }
     }
@@ -212,7 +235,8 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
     }
     if let Some(release) = &tracklist {
         match by_tracklist(d, &job.target, release, &walked).await {
-            Err(e) => return Ok(source_failure(settings, job, e, now)),
+            Err(TracklistError::Source(e)) => return Ok(source_failure(settings, job, e, now)),
+            Err(TracklistError::Store(e)) => return Err(e),
             Ok(Tracklist::Confirmed(chosen)) => {
                 if let Some(state) = fetch_state(settings, &job, *chosen) {
                     return Ok(transition(job, state, now, now));

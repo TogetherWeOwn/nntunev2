@@ -485,6 +485,7 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
     let at = |no: u32| {
         let mut f = file(&format!("f{no}"), no);
         (f.disc_number, f.track_number, f.isrc) = (Some(1), Some(no), None);
+        f.duration_ms = [204_000, 190_000].get(no as usize - 1).copied();
         f
     };
     let whole = mirror
@@ -511,6 +512,24 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
         .await
         .unwrap()
         .is_none());
+    // Every file's length must agree with the recording's, within two seconds.
+    let (mut off, mut near, mut unknown) = (at(2), at(2), at(2));
+    (off.duration_ms, near.duration_ms, unknown.duration_ms) = (Some(193_000), Some(191_900), None);
+    assert!(mirror
+        .album_files_match(BARE, &[at(1), off])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(mirror
+        .album_files_match(BARE, &[at(1), unknown])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(mirror
+        .album_files_match(BARE, &[at(1), near])
+        .await
+        .unwrap()
+        .is_some());
     // A release that has ISRCs is only ever confirmed by them.
     assert!(mirror
         .album_files_match(MIXED, &[at(1), at(2)])
@@ -555,19 +574,18 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     ];
     const IMAGINE: &str = "ba0b0b0b-0000-4000-8000-000000000041";
     const REMASTER: &str = "ba0b0b0b-0000-4000-8000-000000000034";
-    const REMASTER_IMAGINE: &str = "ba0b0b0b-0000-4000-8000-000000000044";
     let client = super::postgres_tests::connect().await;
     client
         .batch_execute(&format!(
             "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Barcode');
              INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'thank u, next');
-             INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid) VALUES \
-               ('{ZAMA}', '{ARTIST}', 'ZAMA ZAMA', NULL), \
-               ('{ATAKE}', '{ARTIST}', 'Eternal Atake: LUV vs. the World 2', NULL), \
-               ('{n0}', '{ARTIST}', 'thank u, next', '{GROUP}'), \
-               ('{n1}', '{ARTIST}', 'thank u, next', '{GROUP}'), \
-               ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}'), \
-               ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}');
+             INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid, year) VALUES \
+               ('{ZAMA}', '{ARTIST}', 'ZAMA ZAMA', NULL, NULL), \
+               ('{ATAKE}', '{ARTIST}', 'Eternal Atake: LUV vs. the World 2', NULL, 2020), \
+               ('{n0}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{n1}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
+               ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}', 2020);
              INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES \
                ('{ZAMA}', '00193436474290'), ('{ATAKE}', '00075679820310'), \
                ('{n0}', '00602577497452'), ('{n1}', '00602577464997'), ('{n2}', '00602577497421'), \
@@ -575,14 +593,13 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
              INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
                ('{STIEK}', '{ZAMA}', 'STIEK UIT', 204000), ('{UGLY}', '{ZAMA}', 'UGLY BOY', 190000), \
                ('{MYRON}', '{ATAKE}', 'Myron', 224955), \
-               ('{IMAGINE}', '{n0}', 'imagine', 212000), \
-               ('{REMASTER_IMAGINE}', '{REMASTER}', 'imagine', 212000);
+               ('{IMAGINE}', '{n0}', 'imagine', 212000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{ZAMA}', '{STIEK}', 1, 1), ('{ZAMA}', '{UGLY}', 1, 2), ('{ATAKE}', '{MYRON}', 1, 1), \
                ('{n0}', '{IMAGINE}', 1, 1), ('{n1}', '{IMAGINE}', 1, 1), ('{n2}', '{IMAGINE}', 1, 1), \
-               ('{REMASTER}', '{REMASTER_IMAGINE}', 1, 1);
+               ('{REMASTER}', '{IMAGINE}', 1, 1);
              INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
-               ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237'), ('{REMASTER_IMAGINE}', 'USUM71822237');",
+               ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237');",
             n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2],
         ))
         .await
@@ -684,7 +701,7 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     assert_eq!(verdict(r, REMASTER, imagine("0602577497452")).await, None);
     assert_eq!(
         verdict(r, REMASTER, imagine("0602577400000")).await,
-        Some((REMASTER.into(), REMASTER_IMAGINE.into()))
+        Some((REMASTER.into(), IMAGINE.into()))
     );
 
     // A barcode of another release of the group marks the source album as another edition
@@ -696,6 +713,7 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     assert!(elsewhere(r, NEXT[0], "0602577400000").await);
     assert!(elsewhere(r, REMASTER, "0602577497452").await);
     assert!(!elsewhere(r, NEXT[0], "0602577999999").await);
+    assert!(!elsewhere(r, NEXT[0], "0602577497452").await);
     assert!(!elsewhere(r, ZAMA, "0602577497452").await);
     assert!(!elsewhere(s, IMAGINE, "0602577400000").await);
 

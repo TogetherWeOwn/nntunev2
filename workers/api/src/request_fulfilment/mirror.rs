@@ -193,11 +193,13 @@ fn album_at_sql() -> String {
 
 /// The source's album at one position, confirmed by its barcode: `$5` is the
 /// source barcode as a GTIN-14, `$6` its length and `$7` the tolerance, `$8` the
-/// source ISRC (may be NULL). A release target accepts a release of its group
-/// with that barcode and the same recordings in the same order (its edition: a
-/// remaster's barcode never confirms the original) and answers as the requested
-/// release; a recording target needs that recording itself at the position. A recording whose ISRCs do not
-/// include the source's is another recording, whatever its position.
+/// source ISRC (may be NULL). A release target accepts the requested release, or
+/// a release of its group with that barcode, the same known year and the same
+/// recordings in the same order (its edition: MusicBrainz reuses recordings
+/// across a remaster, so a remaster's barcode never confirms the original), and
+/// answers as the requested release; a recording target needs that recording
+/// itself at the position. A recording whose ISRCs do not include the source's
+/// is another recording, whatever its position.
 const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
@@ -210,9 +212,10 @@ const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
      JOIN mb_track t ON t.release_mbid = r.mbid \
      JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      WHERE b.barcode = $5 \
-       AND (($1 AND r.mbid IN (SELECT mbid FROM group_releases) \
+       AND (($1 AND (r.mbid = $2::text::uuid OR (r.mbid IN (SELECT mbid FROM group_releases) \
+              AND r.year IS NOT NULL AND r.year = (SELECT year FROM mb_release WHERE mbid = $2::text::uuid) \
               AND (SELECT array_agg(x.recording_mbid ORDER BY x.medium_no, x.track_no) \
-                   FROM mb_track x WHERE x.release_mbid = r.mbid) = (SELECT recordings FROM edition)) \
+                   FROM mb_track x WHERE x.release_mbid = r.mbid) = (SELECT recordings FROM edition)))) \
          OR (NOT $1 AND rec.mbid = $2::text::uuid)) \
        AND t.medium_no = $3 AND t.track_no = $4 \
        AND rec.duration_ms IS NOT NULL AND abs(rec.duration_ms::bigint - $6) <= $7 \
@@ -221,12 +224,14 @@ const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          OR EXISTS (SELECT FROM mb_recording_isrc i WHERE i.recording_mbid = rec.mbid AND i.isrc = $8)) \
      ORDER BY 1, rec.mbid LIMIT 2";
 
-/// `$1` the requested release, `$2` a barcode as 14 digits: whether a release of
-/// `$1`'s group carries it.
+/// `$1` the requested release, `$2` a barcode as 14 digits: whether another release
+/// of `$1`'s group carries it and the requested release itself does not.
 const GROUP_BARCODE_SQL: &str = "SELECT EXISTS (SELECT FROM mb_release_barcode b \
          JOIN mb_release r ON r.mbid = b.release_mbid \
-         WHERE b.barcode = $2 AND r.release_group_mbid = \
-           (SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid)) AS known";
+         WHERE b.barcode = $2 AND r.mbid <> $1::text::uuid AND r.release_group_mbid = \
+           (SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid)) \
+         AND NOT EXISTS (SELECT FROM mb_release_barcode \
+           WHERE release_mbid = $1::text::uuid AND barcode = $2) AS known";
 
 /// `$1` the requested release, `$2` the files as JSON, `$3` their count: the
 /// release of `$1`'s group whose whole tracklist the files carry, with the
@@ -277,10 +282,12 @@ const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_r
          WHERE x.release_mbid = rel.mbid) \
      ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
-/// `$1` the requested release: the positions of its tracks, only when no
+/// `$1` the requested release: the positions and lengths of its tracks, only when no
 /// track of it carries an ISRC (then the ISRC query above cannot confirm it).
-const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track \
-     FROM mb_track t WHERE t.release_mbid = $1::text::uuid \
+const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track, \
+            rec.duration_ms::int8 AS length \
+     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     WHERE t.release_mbid = $1::text::uuid \
        AND t.medium_no > 0 AND t.track_no > 0 \
        AND NOT EXISTS (SELECT FROM mb_track x JOIN mb_recording_isrc i USING (recording_mbid) \
          WHERE x.release_mbid = t.release_mbid) \
@@ -365,7 +372,8 @@ impl<C: PgQuery> PgMirror<C> {
 
     /// The requested release has no ISRC to check a file by, and the fetched
     /// album was already confirmed track by track (position, title, length)
-    /// before the fetch: the files must cover exactly its positions.
+    /// before the fetch: the files must cover exactly its positions, each with a
+    /// length within the tolerance of the recording's.
     async fn album_files_by_position(
         &self,
         release: &str,
@@ -378,23 +386,35 @@ impl<C: PgQuery> PgMirror<C> {
                 &[(&release, Type::TEXT)],
             )
             .await?;
-        let position = |row: &Row| -> Res<(u32, u32)> {
+        let position = |row: &Row| -> Res<((u32, u32), Option<i64>)> {
             let (disc, track): (i64, i64) = (get(row, "disc")?, get(row, "track")?);
-            Ok((
+            let at = (
                 u32::try_from(disc).map_err(|_| StoreError)?,
                 u32::try_from(track).map_err(|_| StoreError)?,
-            ))
+            );
+            Ok((at, get(row, "length")?))
         };
-        let expected: Vec<(u32, u32)> = rows.iter().map(position).collect::<Res<_>>()?;
-        let mut files_at: Vec<_> = files
-            .iter()
-            .filter_map(|f| f.disc_number.zip(f.track_number))
-            .collect();
-        files_at.sort_unstable();
-        let whole = !expected.is_empty() && expected.len() <= 200 && files_at == expected;
+        let expected: Vec<_> = rows.iter().map(position).collect::<Res<_>>()?;
+        // Every position needs a file whose length agrees; a length either side lacks is no agreement.
+        let tolerance = i64::from(nntune_music_source::matching::ARTIST_TITLE_LENGTH_TOLERANCE_MS);
+        let agrees = |at: (u32, u32), length: Option<i64>| {
+            let mut here = files
+                .iter()
+                .filter(|f| f.disc_number.zip(f.track_number) == Some(at));
+            let (Some(file), None, Some(length)) = (here.next(), here.next(), length) else {
+                return false;
+            };
+            file.duration_ms
+                .is_some_and(|ms| (i64::from(ms) - length).abs() <= tolerance)
+        };
+        let positions: Vec<(u32, u32)> = expected.iter().map(|(at, _)| *at).collect();
+        let whole = !expected.is_empty()
+            && expected.len() <= 200
+            && files.len() == expected.len()
+            && expected.iter().all(|(at, length)| agrees(*at, *length));
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
-            positions: expected,
+            positions,
             same_edition: true,
         }))
     }

@@ -327,6 +327,12 @@ fn a_tracklist_that_is_not_the_release_never_confirms_it() {
     let mut d = zama(190_000);
     d.mirror.tracklist = None;
     assert!(parked(&matched(&d, release(), 0)));
+    // Albums the mirror knows by the barcode of another release of the group are not this release.
+    let mut d = zama(190_000);
+    for upc in [ZAMA_UPC, ZAMA_UPC_DELUXE] {
+        d.mirror.other_editions.insert(format!("{upc}-1"));
+    }
+    assert!(parked(&matched(&d, release(), 0)));
     // The requested recording is not on the release the source album equals.
     let d = zama(190_000);
     let job = matched(
