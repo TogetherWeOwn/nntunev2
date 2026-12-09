@@ -148,6 +148,9 @@ impl Fixture {
                     revoked BOOLEAN);
                  CREATE TABLE audit_log (
                     user_id TEXT, action TEXT, ok BOOLEAN, source_ip TEXT, at BIGINT);
+                 CREATE TABLE auth_rate_limit_slots (
+                    scope_key TEXT, action TEXT, slot INTEGER, expires_at BIGINT,
+                    PRIMARY KEY (scope_key, action, slot));
                  INSERT INTO users VALUES ('u1');"
             ))
             .await
@@ -424,6 +427,69 @@ fn postgres_local_timeout_aborts_audit_and_rolls_back_both_writes() {
             Ok(false)
         ));
         assert_eq!(fixture.persisted().await, (true, 1, 1));
+        fixture.close().await;
+    });
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL service; enforced explicitly in CI"]
+fn postgres_release_frees_only_the_slots_of_redeemed_links() {
+    runtime().block_on(async {
+        let fixture = Fixture::new().await;
+        let now = 500_i64;
+        // Expiry 1000: slots 0-2, two redeemed links and one open. Expiry 2000:
+        // one open link. Another address holds a slot with the same expiry.
+        fixture
+            .client
+            .batch_execute(
+                "DELETE FROM magic_link_tokens;
+                 INSERT INTO auth_rate_limit_slots VALUES
+                    ('k','auth.magic_link',0,1000),('k','auth.magic_link',1,1000),
+                    ('k','auth.magic_link',2,1000),('k','auth.magic_link',3,2000),
+                    ('other','auth.magic_link',0,1000);
+                 INSERT INTO magic_link_tokens VALUES
+                    ('a','u1','a@example.com',0,1000,TRUE),('b','u1','a@example.com',0,1000,TRUE),
+                    ('c','u1','a@example.com',0,1000,FALSE),('d','u1','a@example.com',0,2000,FALSE);",
+            )
+            .await
+            .unwrap();
+        let release = || async {
+            fixture
+                .client
+                .query_typed(
+                    crate::handlers::RELEASE_SPENT_MAGIC_SLOTS_SQL,
+                    &[
+                        (&"k", Type::TEXT),
+                        (&"u1", Type::TEXT),
+                        (&now, Type::INT8),
+                    ],
+                )
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!(release().await, 2);
+        assert_eq!(release().await, 0, "a repeat call frees nothing more");
+        let live: i64 = fixture
+            .client
+            .query_one(
+                "SELECT COUNT(*) FROM auth_rate_limit_slots WHERE scope_key = 'k' AND expires_at > 500",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(live, 2, "the open links keep their slots");
+        let other: i64 = fixture
+            .client
+            .query_one(
+                "SELECT COUNT(*) FROM auth_rate_limit_slots WHERE scope_key = 'other' AND expires_at > 500",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(other, 1, "another address is untouched");
         fixture.close().await;
     });
 }

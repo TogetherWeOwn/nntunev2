@@ -10784,6 +10784,34 @@ impl Store for PgStore {
         .await
     }
 
+    async fn release_spent_magic_slots(
+        &self,
+        scope_key: &str,
+        user_id: &str,
+        now: u64,
+    ) -> Result<u64, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let now_i = i64_of(now)?;
+                let freed = client
+                    .query_typed(
+                        handlers::RELEASE_SPENT_MAGIC_SLOTS_SQL,
+                        &[
+                            (&scope_key, Type::TEXT),
+                            (&user_id, Type::TEXT),
+                            (&now_i, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                u64::try_from(freed.len()).map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn reserve_rate_limit_pair(
         &self,
         first: RateLimitBudget<'_>,
