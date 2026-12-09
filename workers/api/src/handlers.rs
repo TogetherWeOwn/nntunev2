@@ -2835,6 +2835,33 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::catalogue::TrackDbRow>, StoreError>> {
         async { Ok(Vec::new()) }
     }
+    /// The ranked rows of a track or trending chart, shared by every caller.
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn chart_tracks(
+        &self,
+        _chart: crate::catalogue_charts::Chart,
+        _now: u64,
+    ) -> impl Future<
+        Output = Result<
+            crate::catalogue_charts::Candidates<crate::catalogue_search::TrackHit>,
+            StoreError,
+        >,
+    > {
+        async { Ok(Default::default()) }
+    }
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn chart_albums(
+        &self,
+        _chart: crate::catalogue_charts::Chart,
+        _now: u64,
+    ) -> impl Future<
+        Output = Result<
+            crate::catalogue_charts::Candidates<crate::catalogue_search::AlbumHit>,
+            StoreError,
+        >,
+    > {
+        async { Ok(Default::default()) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -6606,6 +6633,45 @@ where
         Ok(available) => catalogue_response(&feed.render(&available)),
         Err(_) => unavailable(),
     }
+}
+
+/// `GET /v1/charts/...`: what members play, as counts. The ranked rows are
+/// shared and cached; only what this caller can play is theirs.
+#[cfg(not(feature = "browser-playback-worker"))]
+async fn catalogue_chart<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    chart: crate::catalogue_charts::Chart,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::catalogue_charts as charts;
+    let user_id = match catalogue_caller(ctx, req, None).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let body = if chart.albums() {
+        let Ok(found) = ctx.store.chart_albums(chart, ctx.now).await else {
+            return unavailable();
+        };
+        match available_recordings(ctx.store, ctx.cfg, &user_id, None, &found.recordings()).await {
+            Ok(available) => charts::albums_response(chart, found, &available),
+            Err(_) => return unavailable(),
+        }
+    } else {
+        let Ok(found) = ctx.store.chart_tracks(chart, ctx.now).await else {
+            return unavailable();
+        };
+        match available_recordings(ctx.store, ctx.cfg, &user_id, None, &found.recordings()).await {
+            Ok(available) => charts::tracks_response(chart, found, &available),
+            Err(_) => return unavailable(),
+        }
+    };
+    catalogue_response(&body)
 }
 
 /// `GET /v1/artists/{mbid}` and `GET /v1/release-groups/{mbid}`: a page from
@@ -11109,6 +11175,14 @@ where
 /// (TWO-70 A-AC1): their callers are first-party and same-origin, so
 /// nothing needs a preflight answer, and log lines name them `unknown`.
 pub fn is_known_path(path: &str) -> bool {
+    #[cfg(not(feature = "browser-playback-worker"))]
+    if crate::catalogue_charts::Chart::from_path(path).is_some() {
+        return true;
+    }
+    is_fixed_path(path)
+}
+
+fn is_fixed_path(path: &str) -> bool {
     matches!(
         path,
         "/healthz"
@@ -11547,6 +11621,12 @@ where
             dispatch_browser_route(ctx, req, route, expected_session_binding, bearer)
         })
         .await;
+    }
+    #[cfg(not(feature = "browser-playback-worker"))]
+    if req.method == "GET" {
+        if let Some(chart) = crate::catalogue_charts::Chart::from_path(&req.path) {
+            return heap_route(|| catalogue_chart(ctx, req, chart)).await;
+        }
     }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/healthz") => {
@@ -12248,6 +12328,12 @@ pub(crate) mod tests {
         track_shared_audio: RefCell<HashSet<String>>,
         search_results: RefCell<crate::catalogue_search::SearchResults>,
         mirror_credit: RefCell<Option<crate::catalogue_credit::Credit>>,
+        /// The ranked rows each chart read answers, and the charts asked for.
+        chart_track_rows:
+            RefCell<crate::catalogue_charts::Candidates<crate::catalogue_search::TrackHit>>,
+        chart_album_rows:
+            RefCell<crate::catalogue_charts::Candidates<crate::catalogue_search::AlbumHit>>,
+        chart_reads: RefCell<Vec<(crate::catalogue_charts::Chart, u64)>>,
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
         member_show_unavailable: RefCell<HashMap<String, bool>>,
@@ -14804,6 +14890,28 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(only.map(<[String]>::to_vec));
             Ok(self.lyrics_hits.borrow().clone())
+        }
+        async fn chart_tracks(
+            &self,
+            chart: crate::catalogue_charts::Chart,
+            now: u64,
+        ) -> Result<
+            crate::catalogue_charts::Candidates<crate::catalogue_search::TrackHit>,
+            StoreError,
+        > {
+            self.chart_reads.borrow_mut().push((chart, now));
+            Ok(self.chart_track_rows.borrow().clone())
+        }
+        async fn chart_albums(
+            &self,
+            chart: crate::catalogue_charts::Chart,
+            now: u64,
+        ) -> Result<
+            crate::catalogue_charts::Candidates<crate::catalogue_search::AlbumHit>,
+            StoreError,
+        > {
+            self.chart_reads.borrow_mut().push((chart, now));
+            Ok(self.chart_album_rows.borrow().clone())
         }
         async fn catalogue_suggest(
             &self,
@@ -24015,6 +24123,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/live_play.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
     include!("../tests/fixtures/catalogue_search.rs");
+    include!("../tests/fixtures/catalogue_charts.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
     include!("../tests/fixtures/new_releases.rs");
     include!("../tests/fixtures/catalogue_extras.rs");

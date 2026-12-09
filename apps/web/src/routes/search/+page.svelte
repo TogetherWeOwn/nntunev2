@@ -22,6 +22,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
+	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
@@ -232,6 +233,7 @@
 				</ul>
 			</div>
 		{/if}
+		<BrowseTiles />
 		{#if browse && browse !== 'error'}
 			{#if browse.albums.length}
 				<Shelf title="Albums in your library" href="/library">

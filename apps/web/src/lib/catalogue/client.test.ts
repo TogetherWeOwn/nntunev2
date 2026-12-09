@@ -1,8 +1,8 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
-	artistImagePath, lyricsSearchable, parseAlbum, parseArtist, parseArtistAbout, parseArtistExtras, parseArtistPick, parseArtistSection, parseCredits, parseGenreArtists, parseGenres, parseRelated, parseReleaseInfo, parseSearch,
-	readAlbum, readArtist, readArtistAbout, readArtistExtras, readArtistPick, readArtistSection, readGenreArtists, readGenres, readRelatedArtists, readReleaseInfo, readTrack, readTrackCredits, readTracks, searchCatalogue, searchLyrics
+	artistImagePath, lyricsSearchable, parseAlbum, parseAlbumChart, parseArtist, parseArtistAbout, parseArtistExtras, parseArtistPick, parseArtistSection, parseCredits, parseGenreArtists, parseGenres, parseRelated, parseReleaseInfo, parseSearch, parseTrackChart,
+	readAlbum, readAlbumChart, readArtist, readArtistAbout, readArtistExtras, readArtistPick, readArtistSection, readGenreArtists, readGenres, readRelatedArtists, readReleaseInfo, readTrack, readTrackChart, readTrackCredits, readTracks, readTrending, searchCatalogue, searchLyrics
 } from './client.js';
 import { parseNewReleases, readNewReleases } from './new-releases.js';
 
@@ -272,5 +272,41 @@ describe('mirror facts', () => {
 		await expect(readArtistAbout(down, A, signal)).rejects.toBeInstanceOf(ApiError);
 		await expect(readTrackCredits({ get }, '../x', signal)).rejects.toThrow(TypeError);
 		await expect(readArtistAbout({ get }, 'nope', signal)).rejects.toThrow(TypeError);
+	});
+});
+
+describe('charts', () => {
+	const song = (mbid: string, available = true) => ({ mbid, title: `Song ${mbid[0]}`, release_mbid: A, available });
+
+	it('orders rows by rank and drops unplayable, unranked and malformed ones', () => {
+		const chart = parseTrackChart({
+			period: 'week', generated_at: 1,
+			items: [
+				{ rank: 2, plays: 7, track: song(B) },
+				{ rank: 1, plays: 9, track: song(C) },
+				{ rank: 3, plays: 5, track: song(A, false) },
+				{ rank: 0, plays: 5, track: song(A) },
+				{ rank: 4, plays: -1, track: song(A) },
+				{ rank: 5, plays: 5, track: { title: 'No id', available: true } }
+			]
+		});
+		expect(chart.map((row) => [row.rank, row.plays, row.track.mbid])).toEqual([[1, 9, C], [2, 7, B]]);
+	});
+
+	it('treats a missing or empty body as an empty chart and caps it at 50 rows', () => {
+		expect(parseTrackChart(null)).toEqual([]);
+		expect(parseAlbumChart({ period: 'day', items: [] })).toEqual([]);
+		const items = Array.from({ length: 60 }, (_, index) => ({ rank: index + 1, plays: 3, album: { mbid: A, title: 'Glass' } }));
+		expect(parseAlbumChart({ items })).toHaveLength(50);
+	});
+
+	it('reads each chart from its own path', async () => {
+		const get = vi.fn().mockResolvedValue({ items: [] });
+		const signal = new AbortController().signal;
+		await readTrackChart({ get }, 'day', signal);
+		await readAlbumChart({ get }, 'week', signal);
+		await readTrending({ get }, signal);
+		expect(get.mock.calls.map(([path]) => path)).toEqual(['/v1/charts/tracks/day', '/v1/charts/albums/week', '/v1/charts/trending']);
+		expect(get).toHaveBeenCalledWith('/v1/charts/trending', undefined, signal);
 	});
 });

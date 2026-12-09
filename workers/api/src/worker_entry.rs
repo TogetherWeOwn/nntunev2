@@ -8462,6 +8462,35 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn chart_tracks(
+        &self,
+        chart: crate::catalogue_charts::Chart,
+        now: u64,
+    ) -> Result<crate::catalogue_charts::Candidates<crate::catalogue_search::TrackHit>, StoreError>
+    {
+        use crate::catalogue_charts as charts;
+        Self::bounded(
+            async {
+                let key = catalogue_cache::key(self.env.as_ref(), &chart.cache_path());
+                if let Some(found) = catalogue_cache::get(key.as_deref()).await {
+                    return Ok(found);
+                }
+                self.require_mirror()?;
+                let (app, mirror) = (self.connect().await?, self.connect_mirror().await?);
+                let found = charts::read_tracks(&app, &mirror, chart, now)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_charts");
+                    })?;
+                catalogue_cache::put(key.as_deref(), charts::CACHE_TTL_SECS, &found).await;
+                Ok(found)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn artist_section(
         &self,
         mbid: &str,
@@ -8522,6 +8551,35 @@ impl Store for PgStore {
                         self.statement_failed("api.db.statement_failed.catalogue_extra");
                         StoreError
                     })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn chart_albums(
+        &self,
+        chart: crate::catalogue_charts::Chart,
+        now: u64,
+    ) -> Result<crate::catalogue_charts::Candidates<crate::catalogue_search::AlbumHit>, StoreError>
+    {
+        use crate::catalogue_charts as charts;
+        Self::bounded(
+            async {
+                let key = catalogue_cache::key(self.env.as_ref(), &chart.cache_path());
+                if let Some(found) = catalogue_cache::get(key.as_deref()).await {
+                    return Ok(found);
+                }
+                self.require_mirror()?;
+                let (app, mirror) = (self.connect().await?, self.connect_mirror().await?);
+                let found = charts::read_albums(&app, &mirror, chart, now)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_charts");
+                    })?;
+                catalogue_cache::put(key.as_deref(), charts::CACHE_TTL_SECS, &found).await;
+                Ok(found)
             },
             TOTAL_TIMEOUT_MS,
         )

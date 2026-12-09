@@ -1,5 +1,6 @@
-//! Edge cache for public MusicBrainz mirror reads. Keys and values hold
-//! catalogue data only, never anything about the member who asked. The Cache
+//! Edge cache for public MusicBrainz mirror reads and the member charts. Keys
+//! and values hold catalogue data and chart counts only, never anything about
+//! the member who asked. The Cache
 //! API is per colo and absent on `workers.dev`, where every read misses.
 //! Lifetimes follow `docs/cache-policy.md`.
 
