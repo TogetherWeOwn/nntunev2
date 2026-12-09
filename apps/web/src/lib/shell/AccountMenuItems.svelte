@@ -4,17 +4,16 @@
 	import { install } from './install.svelte.js';
 	import { shortcutsRequest } from './shortcuts-request.svelte.js';
 	import { t } from '../settings/preferences.svelte.js';
+	import { signOut } from './sign-out.js';
 
 	type Appearance = 'system' | 'light' | 'dark';
 	const APPEARANCE_CHOICES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
 
 	// The items of the root layout's account menu. The layout owns the open/close and focus handling;
 	// this module loads only on member routes so signed-out pages skip the message catalogues.
-	let { appearance, choose, signOut, signingOut, accountCurrent, settingsCurrent, close }: {
+	let { appearance, choose, accountCurrent, settingsCurrent, close }: {
 		appearance: Appearance;
 		choose: (value: Appearance) => void;
-		signOut: () => void;
-		signingOut: boolean;
 		accountCurrent: boolean;
 		settingsCurrent: boolean;
 		close: () => void;
@@ -57,7 +56,7 @@
 		</button>
 	{/each}
 </div>
-<button type="button" role="menuitem" onclick={signOut} disabled={signingOut}>{t('menu.signOut')}</button>
+<button type="button" role="menuitem" onclick={() => { close(); void signOut(); }}>{t('menu.signOut')}</button>
 
 <style>
 	[role^='menuitem'] {
