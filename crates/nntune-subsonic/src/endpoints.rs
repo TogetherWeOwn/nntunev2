@@ -357,6 +357,12 @@ fn size_offset(params: &Params) -> (usize, usize) {
     (size, offset)
 }
 
+/// Clients such as Symfonium ask for the whole library with the literal query `""`; like an
+/// empty query it matches everything.
+fn search_query(raw: &str) -> &str {
+    raw.trim().trim_matches('"').trim()
+}
+
 fn search_count(
     params: &Params,
     name: &str,
@@ -647,8 +653,14 @@ pub fn handle_endpoint<S: Library>(
             search2(store, identity, query)
         }
         "search3" => {
-            let query = params.get("query").unwrap_or("");
-            let (size, offset) = size_offset(params);
+            let query = search_query(params.get("query").unwrap_or(""));
+            let (size, legacy_offset) = size_offset(params);
+            let offset = |name| {
+                params
+                    .get(name)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(legacy_offset)
+            };
             let default_count = if query.is_empty() { size } else { 20 };
             let artist_count = ok_or_return!(search_count(params, "artistCount", default_count));
             let album_count = ok_or_return!(search_count(params, "albumCount", default_count));
@@ -656,7 +668,7 @@ pub fn handle_endpoint<S: Library>(
             let artists: Vec<Value> = store
                 .search_artists(query)
                 .into_iter()
-                .skip(offset)
+                .skip(offset("artistOffset"))
                 .take(artist_count)
                 .map(|artist| {
                     let album_count = store.albums_for_artist(&artist.id).len() as i64;
@@ -666,7 +678,7 @@ pub fn handle_endpoint<S: Library>(
             let albums: Vec<Value> = store
                 .search_albums(query)
                 .into_iter()
-                .skip(offset)
+                .skip(offset("albumOffset"))
                 .take(album_count)
                 .map(|album| {
                     let songs = store.songs_for_album(&album.id).len() as i64;
@@ -676,7 +688,7 @@ pub fn handle_endpoint<S: Library>(
             let songs: Vec<Value> = store
                 .search_songs(query)
                 .into_iter()
-                .skip(offset)
+                .skip(offset("songOffset"))
                 .take(song_count)
                 .map(|song| starred_song_entry(store, identity, &song))
                 .collect();
@@ -1188,6 +1200,13 @@ pub fn handle_endpoint<S: Library>(
             EndpointResult::Doc(vec![])
         }
         "getBookmarks" => EndpointResult::Doc(vec![("bookmarks".to_string(), Value::Map(vec![]))]),
+        "getScanStatus" => EndpointResult::Doc(vec![(
+            "scanStatus".to_string(),
+            Value::map(vec![
+                ("scanning", Value::bool_value(false)),
+                ("count", Value::Int(store.all_songs().len() as i64)),
+            ]),
+        )]),
         _ => EndpointResult::Err(code::GENERIC, format!("Unknown endpoint {name}.")),
     }
 }

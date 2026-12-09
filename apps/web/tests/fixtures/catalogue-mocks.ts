@@ -46,7 +46,7 @@ const binding = `${'a'.repeat(42)}A`;
 /** Mocks the catalogue routes, their art and the track-request calls behind the Request button. */
 export async function installCatalogueMocks(page: Page): Promise<void> {
 	const json = (route: import('@playwright/test').Route, body: unknown, status = 200) => route.fulfill({ status, json: body });
-	await page.route((url) => /^\/v1\/(search|art\/|artists\/|release-groups\/|tracks\/|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
+	await page.route((url) => /^\/v1\/(search|art\/|artists\/|release-groups\/|tracks\/|me\/settings|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
 		const parts = pathname.split('/');
@@ -69,6 +69,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				tracks: type && type !== 'track' ? [] : tracks.filter((row) => hit(row.title) || hit(row.artist)).map(strip)
 			});
 		}
+		if (pathname === '/v1/me/settings') return json(route, { show_unavailable: true });
 		if (parts[2] === 'art') {
 			const [kind, id] = [parts[3], parts[4]];
 			if (kind === 'artist' && id === bareArtist.mbid) return json(route, { error: 'not found' }, 404);

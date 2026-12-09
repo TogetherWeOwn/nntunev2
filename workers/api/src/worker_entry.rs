@@ -1932,6 +1932,27 @@ impl PgStore {
         self.finish_private_page(page).await
     }
 
+    /// The Subsonic mount's view of the shared catalogue: the newest tracks any member can play.
+    async fn shared_library_with_title_limit(
+        &self,
+        db: &PgClient,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+        scope: crate::private_playback::browser::BrowserScope<'_>,
+        max_title_bytes: Option<i32>,
+    ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
+        let page = crate::private_library::shared_page(
+            db,
+            user_id,
+            policy,
+            scope,
+            max_title_bytes,
+            SUBSONIC_SNAPSHOT_CAP,
+        )
+        .await;
+        self.finish_private_page(page).await
+    }
+
     async fn query_private_access(
         &self,
         db: &PgClient,
@@ -5515,7 +5536,7 @@ impl Store for PgStore {
         &self,
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
-        recordings: &[&str],
+        recordings: Option<&[&str]>,
     ) -> Result<std::collections::HashMap<String, String>, StoreError> {
         use private_browser_worker::Settings;
         Self::bounded(
@@ -5523,15 +5544,87 @@ impl Store for PgStore {
                 let Some(settings) = self.env.as_ref().and_then(Settings::load) else {
                     return Ok(Default::default());
                 };
-                let db = self.connect().await?;
-                crate::private_catalogue_playable::playable_tracks(
-                    &db,
+                let mut db = self.connect().await?;
+                if recordings.is_some() {
+                    return crate::private_catalogue_playable::playable_tracks(
+                        &db,
+                        user_id,
+                        policy,
+                        settings.scope(),
+                        recordings,
+                    )
+                    .await;
+                }
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let all = crate::private_catalogue_playable::playable_tracks(
+                    &tx,
                     user_id,
                     policy,
                     settings.scope(),
-                    recordings,
+                    None,
+                )
+                .await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                if all.len() > crate::private_catalogue_playable::CATALOGUE_MAX {
+                    let _ = emit_record(
+                        crate::logging::Level::Error,
+                        "api.catalogue.playable_too_large",
+                        &self.trace_id,
+                        serde_json::json!({"limit": crate::private_catalogue_playable::CATALOGUE_MAX}),
+                    );
+                    return Err(StoreError);
+                }
+                Ok(all)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn show_unavailable(&self, user_id: &str) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let row = db
+                    .query_typed_opt(
+                        crate::preference_rows::show_unavailable_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                row.ok_or(StoreError)?
+                    .try_get("show_unavailable")
+                    .map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn put_show_unavailable(
+        &self,
+        user_id: &str,
+        show: bool,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                db.query_typed_opt(
+                    crate::preference_rows::put_show_unavailable_statement(),
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&show, Type::BOOL),
+                        (&i64_of(now)?, Type::INT8),
+                    ],
                 )
                 .await
+                .map_err(|_| StoreError)?
+                .map(drop)
+                .ok_or(StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7663,11 +7756,13 @@ impl Store for PgStore {
     async fn catalogue_search(
         &self,
         query: &crate::catalogue_search::SearchQuery,
+        only: Option<&[String]>,
     ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
         Self::bounded(
             async {
+                // What the caller can play is theirs alone: never cached.
                 let path = format!("search/{}", query.cache_key());
-                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                let key = catalogue_cache::key(self.env.as_ref(), &path).filter(|_| only.is_none());
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -7675,7 +7770,7 @@ impl Store for PgStore {
                 let mut mirror = self.connect_mirror().await?;
                 let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
                 let search = async {
-                    crate::catalogue_search::search_mirror(&tx, query)
+                    crate::catalogue_search::search_mirror(&tx, query, only)
                         .await
                         .inspect_err(|_| {
                             self.statement_failed("api.db.statement_failed.catalogue_search");
@@ -7703,11 +7798,14 @@ impl Store for PgStore {
     async fn catalogue_suggest(
         &self,
         query: &crate::catalogue_suggest::SuggestQuery,
+        only: Option<&[String]>,
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
         Self::bounded(
             async {
+                // What the caller can play is theirs alone: never cached.
                 let key = suggest_cache::key(&query.q);
-                if let Some(hit) = catalogue_cache::get(Some(&key)).await {
+                let cache = only.is_none().then_some(key.as_str());
+                if let Some(hit) = catalogue_cache::get(cache).await {
                     return Ok(hit);
                 }
                 self.require_mirror()?;
@@ -7716,12 +7814,12 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                let found = crate::catalogue_suggest::suggest_mirror(&tx, query)
+                let found = crate::catalogue_suggest::suggest_mirror(&tx, query, only)
                     .await
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_suggest");
                     })?;
-                catalogue_cache::put(Some(&key), suggest_cache::TTL_SECONDS, &found).await;
+                catalogue_cache::put(cache, suggest_cache::TTL_SECONDS, &found).await;
                 Ok(found)
             },
             suggest_cache::BUDGET_MS,
@@ -7733,6 +7831,7 @@ impl Store for PgStore {
         &self,
         kind: crate::catalogue_detail::Kind,
         mbid: &str,
+        only: Option<&[String]>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
         Self::bounded(
             async {
@@ -7742,7 +7841,7 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                crate::catalogue_detail::read(&tx, kind, mbid)
+                crate::catalogue_detail::read(&tx, kind, mbid, only)
                     .await
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_page");
@@ -10814,13 +10913,15 @@ pub async fn subsonic_mount(
         }
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
+                let settings = private_browser_worker::Settings::load(&env).ok_or(StoreError)?;
                 PgStore::bounded(
                     async {
                         store
-                            .private_library_with_title_limit(
+                            .shared_library_with_title_limit(
                                 &*store.connect().await?,
                                 principal.user_id(),
                                 policy,
+                                settings.scope(),
                                 Some(SUBSONIC_ROW_TEXT_BYTES),
                             )
                             .await
@@ -11054,6 +11155,7 @@ pub(crate) fn route_path(
     match (method, path.as_str()) {
         (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
         (Method::Get, "/v1/search" | "/v1/search/suggest") => (),
+        (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }
@@ -11101,7 +11203,7 @@ pub(crate) async fn owner_playable(
         &policy.owner_user_id,
         &policy,
         settings.scope(),
-        recordings,
+        Some(recordings),
     )
     .await?;
     Ok(found.into_iter().map(|(m, id)| (m, Some(id))).collect())
@@ -11833,7 +11935,7 @@ mod tests {
             .split_once("\n        })\n        .await\n    })")
             .expect("construction guard ends inside the authentication callback");
         assert!(admitted.contains("catalogue_for_route("));
-        assert!(admitted.contains(".private_library_with_title_limit("));
+        assert!(admitted.contains(".shared_library_with_title_limit("));
         assert!(admitted.contains("Some(SUBSONIC_ROW_TEXT_BYTES)"));
         assert!(before_admission.contains(
             "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"

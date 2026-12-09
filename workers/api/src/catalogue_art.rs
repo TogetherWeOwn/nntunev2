@@ -81,7 +81,7 @@ fn selection(url: &url::Url, target: Target<'_>) -> Option<(&'static str, bool)>
     Some((size.unwrap_or("500"), credit))
 }
 
-/// Subsonic cover art is limited to the private library the key can play.
+/// Subsonic cover art is limited to the shared catalogue's playable releases.
 async fn authorized_target(
     store: &PgStore,
     user: &str,
@@ -91,20 +91,34 @@ async fn authorized_target(
     let id = target.mbid.to_ascii_lowercase();
     PgStore::bounded(async {
         let db = store.connect().await?;
-        let releases = crate::private_library::art_releases(&db, user, policy).await?;
-        if releases.is_empty() || (target.kind == Kind::Release && !releases.contains(&id)) {
+        let settings = private_browser_worker::Settings::load(store.env.as_ref().ok_or(StoreError)?)
+            .ok_or(StoreError)?;
+        let releases = match target.kind {
+            Kind::Release => vec![id],
+            Kind::Group | Kind::Artist => {
+                let filter = if target.kind == Kind::Group {
+                    "release_group_mbid"
+                } else {
+                    "artist_mbid"
+                };
+                let mirror = store.connect_mirror().await?;
+                mirror
+                    .query_typed(
+                        &format!("SELECT mbid::text FROM mb_release WHERE {filter} = $1::text::uuid LIMIT 20000"),
+                        &[(&id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(|row| row.try_get(0).map_err(|_| StoreError))
+                    .collect::<Result<Vec<String>, _>>()?
+            }
+        };
+        if releases.is_empty() {
             return Ok(false);
         }
-        let filter = match target.kind {
-            Kind::Release => "mbid",
-            Kind::Group => "release_group_mbid",
-            Kind::Artist => "artist_mbid",
-        };
-        let mirror = store.connect_mirror().await?;
-        mirror.query_typed_opt(
-            &format!("SELECT 1 FROM mb_release WHERE {filter} = $1::text::uuid AND mbid = ANY($2::text[]::uuid[]) LIMIT 1"),
-            &[(&id, Type::TEXT), (&releases, Type::TEXT_ARRAY)],
-        ).await.map(|row| row.is_some()).map_err(|_| StoreError)
+        crate::private_library::shared_has_release(&db, user, policy, settings.scope(), &releases)
+            .await
     }, TOTAL_TIMEOUT_MS).await
 }
 

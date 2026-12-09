@@ -1328,3 +1328,58 @@ fn album_list2_alphabetical_by_artist_uses_sort_name() {
         "legacy List1 follows the display artist: {text}"
     );
 }
+
+// --- Symfonium library sync ---
+
+/// Symfonium and DSub sync with `search3` and the literal query `""`, paged per type.
+fn sync_search3(query: &str) -> String {
+    let app = SubsonicApp::new(MemStore::seeded());
+    let body = get(&app, "/rest/search3", &format!("{KEY}&f=json&{query}"));
+    String::from_utf8(body).unwrap()
+}
+
+#[test]
+fn quoted_empty_query_matches_everything_like_an_empty_one() {
+    let counts = "artistCount=500&albumCount=500&songCount=500";
+    let all = sync_search3(&format!("query=&{counts}"));
+    assert!(all.contains("\"so-1\""), "{all}");
+    for query in ["%22%22", "%20%22%22%20", "%22"] {
+        assert_eq!(
+            sync_search3(&format!("query={query}&{counts}")),
+            all,
+            "{query}"
+        );
+    }
+    assert!(!sync_search3(&format!("query=%22nothing%22&{counts}")).contains("so-1"));
+}
+
+#[test]
+fn each_result_type_pages_on_its_own_offset() {
+    let at = |offsets: &str| {
+        sync_search3(&format!(
+            "query=%22%22&artistCount=500&albumCount=500&songCount=500&{offsets}"
+        ))
+    };
+    let first = at("songOffset=0");
+    assert!(
+        first.contains("\"so-1\"") && first.contains("\"artist\":[{"),
+        "{first}"
+    );
+    let past_songs = at("songOffset=1");
+    assert!(!past_songs.contains("\"so-1\""), "{past_songs}");
+    assert!(past_songs.contains("\"artist\":[{"), "{past_songs}");
+    let past_artists = at("artistOffset=1");
+    assert!(past_artists.contains("\"artist\":[]"), "{past_artists}");
+    assert!(past_artists.contains("\"so-1\""), "{past_artists}");
+}
+
+#[test]
+fn scan_status_is_a_subsonic_document() {
+    let app = SubsonicApp::new(MemStore::seeded());
+    let text =
+        String::from_utf8(get(&app, "/rest/getScanStatus", &format!("{KEY}&f=json"))).unwrap();
+    assert!(
+        text.contains("\"scanStatus\":{\"scanning\":false,\"count\":1}"),
+        "{text}"
+    );
+}

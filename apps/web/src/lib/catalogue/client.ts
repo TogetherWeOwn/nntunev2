@@ -99,19 +99,25 @@ export function parseAlbum(value: unknown): AlbumDetail {
 
 type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
-export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number) {
-	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }) });
-	return parseSearch(await client.get(`/v1/search?${query}`, undefined, signal));
+/** With `playableOnly`, the API leaves unplayable items out; rows it still sends are dropped here too. */
+const playable = (tracks: CatalogueTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);
+
+export async function searchCatalogue(client: Reader, q: string, type: 'artist' | 'album' | 'track' | undefined, signal: AbortSignal, limit?: number, playableOnly = false) {
+	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
+	const found = parseSearch(await client.get(`/v1/search?${query}`, undefined, signal));
+	return { ...found, tracks: playable(found.tracks, playableOnly) };
 }
 
-export async function readArtist(client: Reader, mbid: string, signal: AbortSignal) {
+export async function readArtist(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
-	return parseArtist(await client.get(`/v1/artists/${mbid}`, undefined, signal));
+	const detail = parseArtist(await client.get(`/v1/artists/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	return { ...detail, top_tracks: playable(detail.top_tracks, playableOnly) };
 }
 
-export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal) {
+export async function readAlbum(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {
 	if (!id(mbid)) throw new TypeError('Invalid album MBID');
-	return parseAlbum(await client.get(`/v1/release-groups/${mbid}`, undefined, signal));
+	const detail = parseAlbum(await client.get(`/v1/release-groups/${mbid}${playableOnly ? '?playable=1' : ''}`, undefined, signal));
+	return { ...detail, tracks: playable(detail.tracks, playableOnly) };
 }
 
 /** A member's own row carries no `available` flag; a mirror fallback sets it. Unknown and non-member ids are one 404. */

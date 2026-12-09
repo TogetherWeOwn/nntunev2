@@ -148,3 +148,22 @@ test('admin-published rich catalogue is shared by two fresh accounts', async ({ 
   expect(isDeepStrictEqual(libraries[0], libraries[1]),
     'both fresh accounts must see the same shared rows').toBe(true);
 });
+
+test('the show-unavailable setting starts on and the member can turn it off', async ({ page }) => {
+  const baseURL = stagingBaseUrl('skip', 'catalogue');
+  if (!baseURL) return;
+  await mintFreshAccount(page, baseURL);
+  expect(await readCollection(page, baseURL, '/v1/me/settings'), 'every member starts with songs we lack shown')
+    .toEqual({ show_unavailable: true });
+  await page.goto(`${baseURL}/settings`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await waitForHydration(page, 'catalogue');
+  const toggle = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
+  await expect(toggle).toBeChecked();
+  await Promise.all([
+    page.waitForResponse((response) => response.url() === `${baseURL}/v1/me/settings` && response.request().method() === 'PUT'),
+    toggle.click(),
+  ]);
+  await expect(toggle).not.toBeChecked();
+  expect(await readCollection(page, baseURL, '/v1/me/settings'), 'the choice is saved on the account')
+    .toEqual({ show_unavailable: false });
+});

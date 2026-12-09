@@ -708,7 +708,7 @@ class FixtureCheckerTests(unittest.TestCase):
                     ("ping.xml", b'<?xml version="1.0" encoding="UTF-8"?>'
                      b'<!DOCTYPE subsonic-response><subsonic-response status="ok" version="1.16.1"/>'),
                     ("ping-jsonp.txt", b'/* subsonic-response */'),
-                    ("routes-table.json", b'{"supported":"' + b"x" * 49 +
+                    ("routes-table.json", b'{"supported":"' + b"x" * 50 +
                      b'","unsupported":"123456789"}'),
                     ("routes-table.json", (source / "routes-table.json").read_bytes().replace(
                         b'"getLicense"', b'"ping"')),

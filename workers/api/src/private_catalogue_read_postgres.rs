@@ -350,20 +350,17 @@ async fn resolves_only_the_committed_scoped_publication() {
         .await
         .unwrap()
         .get(0);
-    let playable = async |user, policy: &PrivateListening| {
+    let playable_in = async |user, policy: &PrivateListening, recordings: Option<&[&str]>| {
         let scope = crate::private_playback::browser::BrowserScope {
             publication: (&original_pins).into(),
             root_version: root.version,
         };
-        crate::private_catalogue_playable::playable_tracks(
-            &reader,
-            user,
-            policy,
-            scope,
-            &[recording.as_str()],
-        )
-        .await
-        .unwrap()
+        crate::private_catalogue_playable::playable_tracks(&reader, user, policy, scope, recordings)
+            .await
+            .unwrap()
+    };
+    let playable = async |user, policy: &PrivateListening| {
+        playable_in(user, policy, Some(&[recording.as_str()])).await
     };
     assert_eq!(
         playable(MEMBER, &policy)
@@ -373,6 +370,17 @@ async fn resolves_only_the_committed_scoped_publication() {
         Some(track)
     );
     assert!(playable("catalogue-stranger", &policy).await.is_empty());
+    // With no recordings named, the whole catalogue answers.
+    assert_eq!(
+        playable_in(MEMBER, &policy, None)
+            .await
+            .get(&recording)
+            .map(String::as_str),
+        Some(track)
+    );
+    assert!(playable_in("catalogue-stranger", &policy, None)
+        .await
+        .is_empty());
     let token = &issued.relay().grant.token;
     let resolve = async |db: &mut Client, admission, token: &str, time| {
         service(admission)

@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    private_library::{art_releases, page, stage_admission, subsonic_access, Admission},
+    private_library::{
+        art_releases, page, shared_has_release, shared_page, stage_admission, subsonic_access,
+        Admission,
+    },
     worker_entry::playback_store_for_postgres_test,
 };
 use nntune_ingest::catalogue_publication::{stage, PublicationError::Refused, PublishedObject};
@@ -27,6 +30,7 @@ const RECIPIENT: &str = "library-invitee";
 const OTHER_MEMBER: &str = "library-unrelated";
 const JOB: &str = "catalogue-new";
 const MBID: &str = "ab310000-0000-4000-8000-000000000000";
+const OTHER_RELEASE: &str = "ab310000-0000-4000-8000-000000000001";
 
 async fn connect() -> Client {
     connect_fixture(DB).await
@@ -296,11 +300,6 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .unwrap()
     );
     assert!(
-        !subsonic_access(&writer, RECIPIENT, &credential, MBID, policy)
-            .await
-            .unwrap()
-    );
-    assert!(
         !subsonic_access(&writer, OTHER_MEMBER, &credential, &track, policy)
             .await
             .unwrap()
@@ -358,6 +357,34 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .unwrap()
             .is_some(),
         "the fixture must resolve the attached publication"
+    );
+    // The shared catalogue needs no admission: the owner and the invitee list and play it alike,
+    // and a caller outside the cohort gets nothing.
+    for user in [ISSUER, RECIPIENT] {
+        let entries = shared_page(&writer, user, policy, scope, None, 50)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(entries.iter().any(|e| e.id == track));
+        assert!(
+            shared_has_release(&writer, user, policy, scope, &[MBID.to_owned()])
+                .await
+                .unwrap()
+        );
+    }
+    assert!(shared_page(&writer, "catalogue-other", policy, scope, None, 50)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        !shared_has_release(&writer, "catalogue-other", policy, scope, &[MBID.to_owned()])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !shared_has_release(&writer, ISSUER, policy, scope, &[OTHER_RELEASE.to_owned()])
+            .await
+            .unwrap()
     );
     let service = PrivatePlayback {
         policy: Some(policy),

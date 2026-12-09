@@ -24,6 +24,8 @@ pub struct SearchQuery {
     pub albums: bool,
     pub tracks: bool,
     pub limit: usize,
+    /// `playable=1`: only what the caller can play now.
+    pub playable: bool,
 }
 
 impl SearchQuery {
@@ -43,9 +45,10 @@ impl SearchQuery {
 
 /// Parse the raw query string: `q` once (2 to 100 characters, no control
 /// characters), `type` any number of times (`artist`, `album`, `track`; none
-/// means all), `limit` once (1 to 25, default 10); anything else is refused.
+/// means all), `limit` once (1 to 25, default 10), `playable` once (`1`);
+/// anything else is refused.
 pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
-    let (mut q, mut limit, mut types) = (None, None, Vec::new());
+    let (mut q, mut limit, mut types, mut playable) = (None, None, Vec::new(), false);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         match &*name {
             "q" if q.is_none() => q = Some(value.split_whitespace().collect::<Vec<_>>().join(" ")),
@@ -53,6 +56,7 @@ pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
                 limit = Some(value.parse().unwrap_or(0))
             }
             "type" if matches!(&*value, "artist" | "album" | "track") => types.push(value),
+            "playable" if !playable && value == "1" => playable = true,
             _ => return None,
         }
     }
@@ -67,8 +71,40 @@ pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
             albums: wants("album"),
             tracks: wants("track"),
             limit,
+            playable,
             q,
         })
+}
+
+/// The release groups and artists that hold any of some recordings: the albums
+/// and artists a playable-only read keeps.
+pub(crate) struct Only {
+    pub recordings: Vec<String>,
+    pub groups: Vec<String>,
+    pub artists: Vec<String>,
+}
+
+const ONLY_SQL: &str = "SELECT \
+     coalesce(array_agg(DISTINCT r.release_group_mbid::text) \
+       FILTER (WHERE r.release_group_mbid IS NOT NULL), '{}') AS groups, \
+     coalesce(array_agg(DISTINCT r.artist_mbid::text) \
+       FILTER (WHERE r.artist_mbid IS NOT NULL), '{}') AS artists \
+     FROM mb_track t JOIN mb_release r ON r.mbid = t.release_mbid \
+     WHERE t.recording_mbid = ANY($1::text[]::uuid[])";
+
+impl Only {
+    pub(crate) async fn read(db: &impl PgQuery, recordings: &[String]) -> Result<Self, StoreError> {
+        let rows = db
+            .query_typed(ONLY_SQL, &[(&recordings, Type::TEXT_ARRAY)])
+            .await
+            .map_err(|_| StoreError)?;
+        let row = rows.first().ok_or(StoreError)?;
+        Ok(Self {
+            recordings: recordings.to_vec(),
+            groups: row.try_get("groups").map_err(|_| StoreError)?,
+            artists: row.try_get("artists").map_err(|_| StoreError)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +186,7 @@ async fn run<T>(
     wanted: bool,
     statement: &str,
     query: &SearchQuery,
+    only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, Error>,
 ) -> Result<Vec<T>, StoreError> {
     if !wanted {
@@ -163,6 +200,7 @@ async fn run<T>(
             (&query.q, Type::TEXT),
             (&bound, Type::INT8),
             (&pattern, Type::TEXT),
+            (&only, Type::TEXT_ARRAY),
         ],
     )
     .await
@@ -231,16 +269,27 @@ async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreE
 pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
+    only: Option<&[String]>,
 ) -> Result<SearchResults, StoreError> {
     if !query.q.chars().any(char::is_alphanumeric) {
         return Ok(SearchResults::default());
     }
+    let only = match only {
+        Some(recordings) => Some(Only::read(db, recordings).await?),
+        None => None,
+    };
+    let keep = |pick: fn(&Only) -> &[String]| only.as_ref().map(pick);
+    let (artists_only, albums_only, tracks_only) = (
+        keep(|o| &o.artists),
+        keep(|o| &o.groups),
+        keep(|o| &o.recordings),
+    );
     let several = query.q.contains(' ');
     let (_, artists, albums, tracks) = try_join4(
         word_floor(db, several.then_some("0.8")),
-        run(db, query.artists, ARTISTS_SQL, query, artist),
-        run(db, query.albums, ALBUMS_SQL, query, album),
-        run(db, query.tracks, TRACKS_SQL, query, track),
+        run(db, query.artists, ARTISTS_SQL, query, artists_only, artist),
+        run(db, query.albums, ALBUMS_SQL, query, albums_only, album),
+        run(db, query.tracks, TRACKS_SQL, query, tracks_only, track),
     )
     .await?;
     let mut results = SearchResults {
@@ -253,8 +302,8 @@ pub(crate) async fn search_mirror(
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
-            run(db, short_albums, ALBUMS_SQL, query, album),
-            run(db, short_tracks, TRACKS_SQL, query, track),
+            run(db, short_albums, ALBUMS_SQL, query, albums_only, album),
+            run(db, short_tracks, TRACKS_SQL, query, tracks_only, track),
         )
         .await?;
         if short_albums {

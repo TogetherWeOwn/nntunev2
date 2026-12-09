@@ -17,6 +17,7 @@
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
+	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
 	type View =
 		| { kind: 'loading' }
@@ -48,13 +49,14 @@
 
 	$effect(() => {
 		void attempt;
+		void catalogueVisibility.version;
 		const id = mbid;
 		expanded = false;
 		tab = 'all';
 		if (!isMbid(id)) return void (view = { kind: 'missing' });
 		view = { kind: 'loading' };
 		const abort = new AbortController();
-		readArtist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal).then(
+		catalogueVisibility.playableOnly().then((playableOnly) => readArtist(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal, playableOnly)).then(
 			(loaded) => (view = { kind: 'ready', detail: loaded }),
 			(cause) => {
 				if (abort.signal.aborted) return;
@@ -127,7 +129,10 @@
 					{/each}
 				</Shelf>
 			{:else if !popular.length}
-				<p class="note">Nothing in the catalogue for this artist yet.</p>
+				<p class="note">
+					{#if catalogueVisibility.showUnavailable}Nothing in the catalogue for this artist yet.
+					{:else}Nothing to play from this artist yet. <a href="/settings">Show songs we don’t have yet</a>{/if}
+				</p>
 			{/if}
 		</div>
 	{:else if view.kind === 'loading'}

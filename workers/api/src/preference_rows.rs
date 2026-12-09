@@ -54,6 +54,16 @@ pub fn private_session_upsert_statement() -> &'static str {
     "INSERT INTO public.private_sessions (user_id, session_id, expires_at) VALUES ($1, $2, $3) ON CONFLICT (user_id, session_id) DO UPDATE SET expires_at = EXCLUDED.expires_at"
 }
 
+/// A member who never saved a choice reads the default, true.
+pub fn show_unavailable_statement() -> &'static str {
+    "SELECT COALESCE((SELECT show_unavailable FROM public.member_settings WHERE user_id = $1), TRUE) AS show_unavailable"
+}
+
+/// One row back when the account exists and is not being deleted.
+pub fn put_show_unavailable_statement() -> &'static str {
+    "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE) INSERT INTO public.member_settings (user_id, show_unavailable, updated_at) SELECT id, $2, $3 FROM account ON CONFLICT (user_id) DO UPDATE SET show_unavailable = EXCLUDED.show_unavailable, updated_at = EXCLUDED.updated_at RETURNING user_id"
+}
+
 pub fn private_session_delete_statement() -> &'static str {
     "DELETE FROM public.private_sessions WHERE user_id = $1 AND session_id = $2"
 }

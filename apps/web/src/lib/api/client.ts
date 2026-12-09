@@ -528,6 +528,12 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
 
+function showUnavailable(body: unknown): boolean {
+	const value = (body as { show_unavailable?: unknown } | null)?.show_unavailable;
+	if (typeof value !== 'boolean') throw new Error('Invalid member settings');
+	return value;
+}
+
 export class ApiClient {
 	private readonly baseUrl: string;
 	private readonly fetchFn: FetchFn;
@@ -593,6 +599,15 @@ export class ApiClient {
 		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers } : {
 			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
 		});
+	}
+
+	/** Whether the member's website shows catalogue songs we don't have yet. */
+	async getMemberSettings(signal?: AbortSignal): Promise<boolean> {
+		return showUnavailable(await this.get<unknown>('/v1/me/settings', undefined, signal));
+	}
+
+	async putMemberSettings(show: boolean): Promise<boolean> {
+		return showUnavailable(await this.put<unknown>('/v1/me/settings', { show_unavailable: show }));
 	}
 
 	/**
