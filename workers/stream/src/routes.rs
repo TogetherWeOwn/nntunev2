@@ -32,6 +32,10 @@ pub const BODY_PATH: &str = "/body";
 /// public route to it — only the stream Worker itself calls it, through
 /// its own Durable Object binding.
 pub const DELIVERED_PATH: &str = "/delivered";
+/// Listening-clock route: path the pool Durable Object serves (same `POST`
+/// method). Debits the account's clock and may record a delivered interval
+/// in the same call (`crate::clock`); only the stream Worker calls it.
+pub const ADMIT_PATH: &str = "/admit";
 
 /// Play route: method the public Worker fetch serves.
 pub const PLAY_METHOD: &str = "GET";
@@ -111,26 +115,28 @@ pub enum PoolAction {
     /// Run request validation for one delivered-interval report
     /// (`POST /delivered`).
     RunDelivered,
+    /// Run request validation for one listening-clock debit (`POST /admit`).
+    RunAdmit,
 }
 
-/// Decide what one Durable Object request runs: the probe route, the body
-/// route, the delivered route, or a portable refusal. Exact method+path
+/// Decide what one Durable Object request runs: the probe, body, delivered or
+/// admit route, or a portable refusal. Exact method+path
 /// only, and a right-route request on an owner-less instance is refused
 /// before any dial.
 pub fn decide_pool_action(method: &str, path: &str, has_owner_name: bool) -> PoolAction {
-    if method != PROBE_METHOD || (path != PROBE_PATH && path != BODY_PATH && path != DELIVERED_PATH)
+    if method != PROBE_METHOD
+        || !matches!(path, PROBE_PATH | BODY_PATH | DELIVERED_PATH | ADMIT_PATH)
     {
         return PoolAction::Respond(ProbeDecision::NotFound);
     }
     if !has_owner_name {
         return PoolAction::Respond(ProbeDecision::OwnerMissing);
     }
-    if path == BODY_PATH {
-        PoolAction::RunBody
-    } else if path == DELIVERED_PATH {
-        PoolAction::RunDelivered
-    } else {
-        PoolAction::RunProbe
+    match path {
+        BODY_PATH => PoolAction::RunBody,
+        DELIVERED_PATH => PoolAction::RunDelivered,
+        ADMIT_PATH => PoolAction::RunAdmit,
+        _ => PoolAction::RunProbe,
     }
 }
 
@@ -473,7 +479,7 @@ mod tests {
             "Durable Object fetch handler must not carry cfg/other attributes"
         );
         let expected_durable_object_fetch = syn::parse_str::<syn::ImplItemFn>(
-            "async fn fetch(&self, mut req: Request) -> Result<Response> {\n                let has_owner_name = self.state.id().name().is_some();\n                match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {\n                    PoolAction::Respond(ProbeDecision::NotFound) => Response::error(ProbeDecision::NotFound.body(), ProbeDecision::NotFound.status(),),\n                    PoolAction::Respond(decision) => respond(route_reply(decision)),\n                    PoolAction::RunProbe => respond(self.probe(&mut req).await),\n                    PoolAction::RunBody => respond_body(self.body(&mut req).await),\n                    PoolAction::RunDelivered => respond(self.delivered(&mut req).await),\n                }\n            }",
+            "async fn fetch(&self, mut req: Request) -> Result<Response> {\n                let has_owner_name = self.state.id().name().is_some();\n                match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {\n                    PoolAction::Respond(ProbeDecision::NotFound) => Response::error(ProbeDecision::NotFound.body(), ProbeDecision::NotFound.status(),),\n                    PoolAction::Respond(decision) => respond(route_reply(decision)),\n                    PoolAction::RunProbe => respond(self.probe(&mut req).await),\n                    PoolAction::RunBody => respond_body(self.body(&mut req).await),\n                    PoolAction::RunDelivered => respond(self.delivered(&mut req).await),\n                    PoolAction::RunAdmit => respond(self.admit(&mut req).await),\n                }\n            }",
         )
         .expect("parse expected Durable Object handler");
         assert_eq!(

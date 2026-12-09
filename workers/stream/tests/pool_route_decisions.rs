@@ -2,9 +2,10 @@
 //!
 //! Pins `decide_pool_action` over method x path x owner-name: wrong method,
 //! unknown path, owner-less right route (refused before any dial), and the
-//! three named-route successes (`POST /probe` -> `RunProbe`,
-//! `POST /body` -> `RunBody`, `POST /delivered` -> `RunDelivered`). Every
-//! refusal yields `Respond(..)` and never `RunProbe`/`RunBody`/`RunDelivered`; the three `ProbeDecision` renderings (status/body)
+//! four named-route successes (`POST /probe` -> `RunProbe`,
+//! `POST /body` -> `RunBody`, `POST /delivered` -> `RunDelivered`,
+//! `POST /admit` -> `RunAdmit`). Every refusal yields `Respond(..)` and never
+//! a `Run*` action; the three `ProbeDecision` renderings (status/body)
 //! are pinned so a swapped matrix or a `503 -> 200` mutant turns this suite
 //! red. Pure calls only: no sockets, providers, or Durable Objects.
 
@@ -39,6 +40,12 @@ fn matrix() -> Vec<Cell> {
             has_owner: true,
             expected: PoolAction::RunDelivered,
         },
+        Cell {
+            method: "POST",
+            path: "/admit",
+            has_owner: true,
+            expected: PoolAction::RunAdmit,
+        },
         // Owner-less right route: refused before any dial.
         Cell {
             method: "POST",
@@ -57,6 +64,18 @@ fn matrix() -> Vec<Cell> {
             path: "/delivered",
             has_owner: false,
             expected: PoolAction::Respond(ProbeDecision::OwnerMissing),
+        },
+        Cell {
+            method: "POST",
+            path: "/admit",
+            has_owner: false,
+            expected: PoolAction::Respond(ProbeDecision::OwnerMissing),
+        },
+        Cell {
+            method: "GET",
+            path: "/admit",
+            has_owner: true,
+            expected: PoolAction::Respond(ProbeDecision::NotFound),
         },
         // Wrong method on right paths: 404 even with (and without) owner.
         // Method/path is checked before ownership, so an owner-less

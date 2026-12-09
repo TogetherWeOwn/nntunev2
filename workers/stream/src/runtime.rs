@@ -19,7 +19,9 @@
 //!   ([`crate::probe`]); `POST /body` fetches one article body
 //!   ([`crate::body`]); `POST /delivered` accounts one delivered-byte
 //!   report into the per-play meter book ([`crate::delivered`],
-//!   [`crate::meter_sink`]) persisted in DO storage, and the DO alarm
+//!   [`crate::meter_sink`]) persisted in DO storage; `POST /admit` debits the
+//!   account's listening clock ([`crate::clock`], DO memory only) and may
+//!   carry a delivered interval into the same book; the DO alarm
 //!   flushes cumulative windows to the api Worker's signed internal
 //!   endpoint over the `API` service binding until acked. There is no public
 //!   route to any of them: callers reach the object through a Durable
@@ -47,6 +49,7 @@ use worker::{
 
 use crate::api_error::ApiError;
 use crate::body::{parse_body_request, run_body, BodyReply, MAX_BODY_REQUEST_BYTES};
+use crate::clock::{self, parse_admit_request, AdmitReply, AdmitRequest, Clocks};
 use crate::delivered::{parse_delivered_report, DeliveredInterval, MAX_DELIVERED_REQUEST_BYTES};
 use crate::meter_sink::{self, MeterBook};
 use crate::play_route::{self, MeteredBody, TRACK_MANIFEST_SUFFIX};
@@ -72,6 +75,8 @@ const AUDIO_CACHE_BINDING: &str = "AUDIO_CACHE";
 pub(crate) const POOL_BINDING: &str = "NNTP_POOL";
 /// Delivered-report URL on the pool object (path: [`routes::DELIVERED_PATH`]).
 const POOL_DELIVERED_URL: &str = "https://nntp-pool/delivered";
+/// Admit URL on the pool object (path: [`routes::ADMIT_PATH`]).
+const POOL_ADMIT_URL: &str = "https://nntp-pool/admit";
 /// Service binding to the api Worker (meter sink flush target).
 const API_SERVICE_BINDING: &str = "API";
 /// Flush URL on the api Worker (path: [`meter_sink::SINK_PATH`]); the
@@ -370,24 +375,55 @@ pub(crate) async fn report_delivered_ack(env: Env, interval: DeliveredInterval) 
 }
 
 async fn post_delivered(env: &Env, user_id: &str, body: &str) -> core::result::Result<(), ()> {
+    match post_pool(env, user_id, POOL_DELIVERED_URL, body).await {
+        Some(response) if response.status_code() == 202 => Ok(()),
+        _ => Err(()),
+    }
+}
+
+async fn post_pool(env: &Env, user_id: &str, url: &str, body: &str) -> Option<Response> {
     let stub = env
         .durable_object(POOL_BINDING)
         .and_then(|ns| ns.id_from_name(user_id)?.get_stub())
-        .map_err(|_| ())?;
+        .ok()?;
     let headers = Headers::new();
-    headers
-        .set("content-type", "application/json")
-        .map_err(|_| ())?;
+    headers.set("content-type", "application/json").ok()?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
         .with_body(Some(JsValue::from_str(body)));
-    let request = Request::new_with_init(POOL_DELIVERED_URL, &init).map_err(|_| ())?;
-    let response = stub.fetch_with_request(request).await.map_err(|_| ())?;
-    if response.status_code() == 202 {
-        Ok(())
-    } else {
-        Err(())
+    let request = Request::new_with_init(url, &init).ok()?;
+    stub.fetch_with_request(request).await.ok()
+}
+
+/// Debit the listening clock for one served range without ever enforcing,
+/// and log what it said. Best effort: playback never waits on it.
+pub(crate) async fn admit_log_only(
+    env: Env,
+    user_id: String,
+    trace_id: Option<String>,
+    request: AdmitRequest,
+) {
+    let Ok(body) = serde_json::to_string(&request) else {
+        return;
+    };
+    let Some(mut response) = post_pool(&env, &user_id, POOL_ADMIT_URL, &body).await else {
+        return;
+    };
+    if let Ok(reply) = response.json::<AdmitReply>().await {
+        if let Some(fields) = clock::log_fields(&request, &reply) {
+            log_clock(trace_id.as_deref(), "listening_clock", &fields);
+        }
+    }
+}
+
+pub(crate) fn log_clock(trace_id: Option<&str>, event: &str, fields: &crate::trace::LogFields) {
+    let trace = trace_id
+        .filter(|trace| crate::trace::is_valid_trace_id(trace))
+        .unwrap_or("00000000000000000000000000000000");
+    let ts = String::from(js_sys::Date::new_0().to_iso_string());
+    if let Some(line) = crate::trace::render_log_line(&ts, "info", trace, event, fields) {
+        worker::console_log!("{}", line);
     }
 }
 
@@ -420,6 +456,8 @@ pub struct NntpPool {
     /// runtime next evicts this instance.
     pool: OnceCell<RefCell<Pool<NntpClient<WorkerTransport>>>>,
     clock: WallClock,
+    /// The account's listening clock; in memory only (see [`crate::clock`]).
+    clocks: RefCell<Clocks>,
 }
 
 impl DurableObject for NntpPool {
@@ -431,10 +469,11 @@ impl DurableObject for NntpPool {
             env,
             pool: OnceCell::new(),
             clock: WallClock::default(),
+            clocks: RefCell::default(),
         }
     }
 
-    /// Serves `POST /probe`, `POST /body` and `POST /delivered`; any other method or path is a 404.
+    /// Serves `POST /probe`, `/body`, `/delivered` and `/admit`; any other method or path is a 404.
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let has_owner_name = self.state.id().name().is_some();
         match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {
@@ -446,6 +485,7 @@ impl DurableObject for NntpPool {
             PoolAction::RunProbe => respond(self.probe(&mut req).await),
             PoolAction::RunBody => respond_body(self.body(&mut req).await),
             PoolAction::RunDelivered => respond(self.delivered(&mut req).await),
+            PoolAction::RunAdmit => respond(self.admit(&mut req).await),
         }
     }
 
@@ -576,35 +616,67 @@ impl NntpPool {
                     .into()
             }
         };
-        let storage_busy = || {
-            crate::delivered::DeliveredReply::from(Result::<(), ProbeError>::Err(
-                ProbeError::Busy {
-                    retry_after_ms: 1000,
-                },
-            ))
+        match self.account_delivered(&pool_user, &interval).await {
+            Ok(()) => crate::delivered::DeliveredReply::from(Ok(())).into(),
+            Err(e) => {
+                crate::delivered::DeliveredReply::from(Result::<(), ProbeError>::Err(e)).into()
+            }
+        }
+    }
+
+    /// Debits the account's listening clock for one served range and, when
+    /// the call carries a delivered interval, accounts it in the same call
+    /// (the meter entry). A refused enforcing call records nothing.
+    async fn admit(&self, req: &mut Request) -> ProbeReply {
+        let Some(pool_user) = self.state.id().name() else {
+            return route_reply(ProbeDecision::OwnerMissing);
+        };
+        let body = match read_capped(req, clock::MAX_ADMIT_REQUEST_BYTES).await {
+            Ok(body) => body,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        let request = match parse_admit_request(&body, &pool_user) {
+            Ok(request) => request,
+            Err(e) => return ProbeReply::from(Err(e)),
+        };
+        let reply = self
+            .clocks
+            .borrow_mut()
+            .admit(Date::now().as_millis(), &request);
+        if reply.granted {
+            if let Some(interval) = &request.delivered {
+                if let Err(e) = self.account_delivered(&pool_user, interval).await {
+                    return ProbeReply::from(Err(e));
+                }
+            }
+        }
+        reply.into()
+    }
+
+    /// Merge one validated delivered interval into the persisted meter book
+    /// and make sure a flush alarm is armed. Storage trouble answers busy so
+    /// the caller re-reports (duplicates merge to zero).
+    async fn account_delivered(
+        &self,
+        pool_user: &str,
+        interval: &DeliveredInterval,
+    ) -> core::result::Result<(), ProbeError> {
+        let busy = ProbeError::Busy {
+            retry_after_ms: 1000,
         };
         let now_unix = Date::now().as_millis() / 1000;
-        let mut book = match self.load_meter_book(&pool_user).await {
-            Ok(book) => book,
-            Err(()) => return storage_busy().into(),
-        };
-        if !book.record(&interval, now_unix) {
-            return crate::delivered::DeliveredReply::from(Result::<(), ProbeError>::Err(
-                ProbeError::BadRequest("report does not fit the meter book"),
-            ))
-            .into();
+        let mut book = self.load_meter_book(pool_user).await.map_err(|()| busy)?;
+        if !book.record(interval, now_unix) {
+            return Err(ProbeError::BadRequest("report does not fit the meter book"));
         }
-        if self.save_meter_book(&book).await.is_err() {
-            return storage_busy().into();
-        }
+        self.save_meter_book(&book).await.map_err(|()| busy)?;
         // The 202 tells the play route to stop retrying, so it is
         // only earned once a flush alarm demonstrably exists: on an
         // arming failure answer busy and let the route re-report —
         // the duplicate merges to zero and re-arms.
-        if self.arm_meter_alarm(METER_FLUSH_DELAY_MS).await.is_err() {
-            return storage_busy().into();
-        }
-        crate::delivered::DeliveredReply::from(Ok(())).into()
+        self.arm_meter_alarm(METER_FLUSH_DELAY_MS)
+            .await
+            .map_err(|()| busy)
     }
 
     /// The persisted meter book for this object's owner, or a fresh

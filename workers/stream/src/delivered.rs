@@ -117,6 +117,13 @@ pub fn parse_delivered_report(
     }
     let report: DeliveredInterval = serde_json::from_slice(body)
         .map_err(|_| ProbeError::BadRequest("body must be a delivered report"))?;
+    validate_delivered(&report, pool_user)?;
+    Ok(report)
+}
+
+/// The ledger field rules for one delivered interval, shared by `/delivered`
+/// and the interval an `/admit` call carries.
+pub fn validate_delivered(report: &DeliveredInterval, pool_user: &str) -> Result<(), ProbeError> {
     // The same ledger field rule `grant.rs` applies at verification
     // (1..=128 bytes — the probe envelope's `MAX_USER_ID_LEN`):
     // a user id outside it can never form the ledger key either.
@@ -142,7 +149,7 @@ pub fn parse_delivered_report(
             return Err(ProbeError::BadRequest("impossible file_bytes"));
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 /// Validate one delivered report for `pool_user`'s pool and render

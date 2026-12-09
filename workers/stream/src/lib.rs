@@ -49,6 +49,7 @@ pub mod api_error;
 pub mod body;
 pub mod cache;
 pub mod choose;
+pub mod clock;
 pub mod delivered;
 pub mod enrolled_playback;
 pub mod grant;
