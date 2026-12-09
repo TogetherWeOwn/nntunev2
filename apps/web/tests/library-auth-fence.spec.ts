@@ -67,7 +67,7 @@ test('a verifier outage offers Retry on Home', async ({ page }) => {
 	await page.route('**/api/library', (r) => r.fulfill({ headers: { 'x-nntune-session-binding': current },
 		json: [{ id: 'track', title: 'Scoped track' }] }));
 	await page.route(verifier, (r) => r.fulfill({ json: { session_binding: current } }));
-	await page.route(verifier, (r) => fail.promise.then(() => r.fulfill({ status: 503, json: {} })), { times: 1 });
+	await page.route(verifier, (r) => fail.promise.then(() => r.fulfill({ status: 503, json: {} })), { times: 2 });
 	const checking = page.waitForRequest(verifier);
 	await page.goto('/home');
 	const row = page.getByText('Scoped track', { exact: true });
