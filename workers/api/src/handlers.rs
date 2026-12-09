@@ -2772,6 +2772,15 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<String>, StoreError>> {
         async { Ok(None) }
     }
+    /// One artist, genre, release or credit answer from the mirror;
+    /// `None` when its id is unknown.
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn catalogue_extra(
+        &self,
+        _extra: &crate::catalogue_extras::Extra,
+    ) -> impl Future<Output = Result<Option<serde_json::Value>, StoreError>> {
+        async { Ok(None) }
+    }
     /// Titles of the given (recording, release) pairs from the mirror.
     fn catalogue_titles(
         &self,
@@ -6703,6 +6712,41 @@ async fn artist_pick(
     let wanted = [format!("{} {}", recording.mbid, recording.release_mbid)];
     let titles = store.catalogue_titles(&wanted).await?;
     Ok(found.pick_hit(recording, track_id, &titles))
+}
+
+/// The artist, genre, release and credit facts under `/v1/artists`,
+/// `/v1/genres`, `/v1/release-groups` and `/v1/tracks`, read from
+/// the mirror for any signed-in caller. A malformed id is the same 404 as an
+/// unknown one; a bad query or cursor is a 422.
+#[cfg(not(feature = "browser-playback-worker"))]
+async fn catalogue_extra<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<&str>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::catalogue_extras::{id_is_valid, Route};
+    if let Err(resp) = catalogue_caller(ctx, req, bearer).await {
+        return resp;
+    }
+    let (path, _) = req.path.split_once('?').unwrap_or((&req.path, ""));
+    let Some(route) = Route::parse(path).filter(|route| id_is_valid(*route)) else {
+        return not_found();
+    };
+    let Some(extra) = route.extra(query) else {
+        return validation_failed("invalid query");
+    };
+    match ctx.store.catalogue_extra(&extra).await {
+        Ok(Some(answer)) => catalogue_response(&answer),
+        Ok(None) => not_found(),
+        Err(_) => unavailable(),
+    }
 }
 
 /// What a `playable=1` read keeps: every recording the caller can play, each
@@ -11503,6 +11547,10 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_page(ctx, req, bearer, query)).await;
         }
+        #[cfg(not(feature = "browser-playback-worker"))]
+        ("GET", _) if crate::catalogue_extras::Route::parse(bare_path).is_some() => {
+            return heap_route(|| catalogue_extra(ctx, req, bearer_user.as_deref(), query)).await;
+        }
         ("GET", _) if bare_path == "/v1/search/suggest" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_suggest(ctx, req, bearer, query)).await;
@@ -12141,6 +12189,9 @@ pub(crate) mod tests {
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
         artist_pick_id: RefCell<Option<String>>,
+        /// The answer `catalogue_extra` gives, and the requests it was asked.
+        extra_answer: RefCell<Option<serde_json::Value>>,
+        extra_asked: RefCell<Vec<crate::catalogue_extras::Extra>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
@@ -14733,6 +14784,14 @@ pub(crate) mod tests {
                     ))
                 })
                 .collect())
+        }
+        #[cfg(not(feature = "browser-playback-worker"))]
+        async fn catalogue_extra(
+            &self,
+            extra: &crate::catalogue_extras::Extra,
+        ) -> Result<Option<serde_json::Value>, StoreError> {
+            self.extra_asked.borrow_mut().push(extra.clone());
+            Ok(self.extra_answer.borrow().clone())
         }
         async fn service_catalogue_tracks(
             &self,
@@ -23846,6 +23905,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
     include!("../tests/fixtures/new_releases.rs");
+    include!("../tests/fixtures/catalogue_extras.rs");
     include!("../tests/fixtures/member_settings.rs");
     include!("../tests/fixtures/member_devices.rs");
     include!("../tests/fixtures/member_hidden.rs");

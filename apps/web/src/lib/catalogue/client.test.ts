@@ -1,6 +1,9 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
-import { artistImagePath, parseAlbum, parseArtist, parseArtistExtras, parseArtistPick, parseArtistSection, parseSearch, readAlbum, readArtist, readArtistExtras, readArtistPick, readArtistSection, lyricsSearchable, readTrack, readTracks, searchCatalogue, searchLyrics } from './client.js';
+import {
+	artistImagePath, lyricsSearchable, parseAlbum, parseArtist, parseArtistAbout, parseArtistExtras, parseArtistPick, parseArtistSection, parseCredits, parseGenreArtists, parseGenres, parseRelated, parseReleaseInfo, parseSearch,
+	readAlbum, readArtist, readArtistAbout, readArtistExtras, readArtistPick, readArtistSection, readGenreArtists, readGenres, readRelatedArtists, readReleaseInfo, readTrack, readTrackCredits, readTracks, searchCatalogue, searchLyrics
+} from './client.js';
 import { parseNewReleases, readNewReleases } from './new-releases.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -177,5 +180,79 @@ describe('artist extras', () => {
 		expect(found.items.map((row) => row.mbid)).toEqual([B]);
 		expect(() => parseArtistSection({ artist: { mbid: A, name: 'Aurora' }, section: 'popular', items: [] })).toThrow('Invalid artist section');
 		expect(() => parseArtistSection({ section: 'appears-on', items: [] })).toThrow('Invalid artist section');
+	});
+});
+
+describe('mirror facts', () => {
+	const signal = new AbortController().signal;
+	it('parses artist facts, keeps date precision and drops non-web links', () => {
+		const about = parseArtistAbout({
+			artist: { mbid: A.toUpperCase(), name: 'Queen', type: 'Group', country: 'GB' },
+			area: { mbid: B, name: 'United Kingdom', iso_3166_1: 'GB' },
+			begin_area: { mbid: 'nope', name: 'Bad' },
+			life_span: { begin: '1970', end: '1991-11', ended: true },
+			aliases: [{ name: 'クイーン', locale: 'ja', primary: false }, { name: ' ' }, { name: 'Queen', locale: null, primary: true }],
+			genres: [{ mbid: C, name: 'rock' }, { mbid: 'x', name: 'bad' }],
+			links: [{ kind: 'official_site', url: 'https://example.com/a' }, { kind: 'official_site', url: 'javascript:alert(1)' }, { kind: 'official_site', url: 'not a url' }]
+		});
+		expect(about.artist.mbid).toBe(A);
+		expect(about.area).toEqual({ mbid: B, name: 'United Kingdom', iso_3166_1: 'GB' });
+		expect(about.begin_area).toBeNull();
+		expect(about.life_span).toEqual({ begin: '1970', end: '1991-11', ended: true });
+		expect(about.aliases.map((row) => [row.name, row.locale, row.primary])).toEqual([['クイーン', 'ja', false], ['Queen', null, true]]);
+		expect(about.genres).toEqual([{ mbid: C, name: 'rock' }]);
+		expect(about.links).toEqual([{ kind: 'official_site', url: 'https://example.com/a' }]);
+		expect(parseArtistAbout({ artist: { mbid: A, name: 'Empty' } })).toMatchObject({ area: null, aliases: [], links: [], life_span: { begin: null, end: null, ended: false } });
+		expect(() => parseArtistAbout({})).toThrow('Invalid artist');
+	});
+
+	it('parses related artists, genres and genre pages and rejects unknown reasons', () => {
+		const artist = { mbid: B, name: 'Smile' };
+		expect(parseRelated({ items: [{ artist, reason: 'shares_member' }, { artist, reason: 'fan' }, { reason: 'member' }] }).map((row) => row.reason)).toEqual(['shares_member']);
+		expect(parseRelated(null)).toEqual([]);
+		expect(parseGenres({ items: [{ mbid: A, name: 'rock', artist_count: 3 }, { mbid: B, name: 'jazz' }] })).toEqual([{ mbid: A, name: 'rock', artist_count: 3 }]);
+		expect(parseGenreArtists({ genre: { mbid: A, name: 'rock' }, items: [artist], next_cursor: 'abc' })).toMatchObject({ next_cursor: 'abc', items: [{ name: 'Smile' }] });
+		expect(parseGenreArtists({ genre: { mbid: A, name: 'rock' }, items: [], next_cursor: null }).next_cursor).toBeNull();
+		expect(() => parseGenreArtists({ items: [] })).toThrow('Invalid genre');
+	});
+
+	it('parses release facts and track credits', () => {
+		const info = parseReleaseInfo({
+			release_group: { mbid: A, primary_type: 'Album', secondary_types: ['Live', 7, ''], first_release_date: '1973-03', first_release_sort: '1973-03-01' },
+			release: { mbid: B, date: 'soon', country: 'XW', labels: [{ mbid: C, name: 'EMI', catalogue_number: null }, { name: 'no id' }] },
+			genres: [{ mbid: C, name: 'rock' }]
+		});
+		expect(info.release_group).toEqual({ mbid: A, primary_type: 'Album', secondary_types: ['Live'], first_release_date: '1973-03', first_release_sort: '1973-03-01' });
+		expect(info.release).toEqual({ mbid: B, date: null, country: 'XW', labels: [{ mbid: C, name: 'EMI', catalogue_number: null }] });
+		expect(parseReleaseInfo({ release_group: { mbid: A }, release: null }).release).toBeNull();
+		expect(() => parseReleaseInfo({})).toThrow('Invalid release group');
+		const credits = parseCredits({
+			recording_mbid: A,
+			roles: [{ role: 'producer', people: [{ artist: { mbid: B, name: 'RTB' }, detail: null }, { artist: { name: 'bad' } }] }, { role: 'mix', people: [] }],
+			works: [{ mbid: C, name: 'Song', type: 'Song', writers: [{ role: 'composer', artist: { mbid: B, name: 'RTB' } }, { role: 'x' }] }]
+		});
+		expect(credits.roles).toEqual([{ role: 'producer', people: [{ artist: { mbid: B, name: 'RTB' }, detail: null }] }]);
+		expect(credits.works).toEqual([{ mbid: C, name: 'Song', type: 'Song', writers: [{ role: 'composer', artist: { mbid: B, name: 'RTB' } }] }]);
+		expect(() => parseCredits({})).toThrow('Invalid credits');
+	});
+
+	it('asks for the right paths and treats a 404 as nothing to show', async () => {
+		const get = vi.fn().mockResolvedValue({ items: [], genre: { mbid: A, name: 'rock' } });
+		await readRelatedArtists({ get }, A.toUpperCase(), signal, 5);
+		await readGenres({ get }, signal);
+		await readGenreArtists({ get }, B, signal, { limit: 60, cursor: 'a-b_c' });
+		await readGenreArtists({ get }, B, signal);
+		expect(get.mock.calls.map(([path]) => path)).toEqual([
+			`/v1/artists/${A}/related?limit=5`, '/v1/genres', `/v1/genres/${B}/artists?limit=60&cursor=a-b_c`, `/v1/genres/${B}/artists`
+		]);
+		const missing = { get: vi.fn().mockRejectedValue(new ApiError(404, 'not_found', 'x', null, false)) };
+		expect(await readArtistAbout(missing, A, signal)).toBeNull();
+		expect(await readReleaseInfo(missing, A, signal)).toBeNull();
+		expect(await readTrackCredits(missing, A, signal)).toBeNull();
+		expect(await readRelatedArtists(missing, A, signal)).toBeNull();
+		const down = { get: vi.fn().mockRejectedValue(new ApiError(503, 'service_unavailable', 'x', null, true)) };
+		await expect(readArtistAbout(down, A, signal)).rejects.toBeInstanceOf(ApiError);
+		await expect(readTrackCredits({ get }, '../x', signal)).rejects.toThrow(TypeError);
+		await expect(readArtistAbout({ get }, 'nope', signal)).rejects.toThrow(TypeError);
 	});
 });

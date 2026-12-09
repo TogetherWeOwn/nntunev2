@@ -8465,6 +8465,31 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn catalogue_extra(
+        &self,
+        extra: &crate::catalogue_extras::Extra,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_extras::read(&tx, extra)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_extra");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn catalogue_titles(
         &self,
         wanted: &[String],
@@ -11202,6 +11227,8 @@ fn served_display_path(path: &str) -> String {
         })
     {
         format!("{page}{{mbid}}")
+    } else if let Some(route) = crate::catalogue_extras::Route::parse(bare) {
+        route.template().to_string()
     } else if crate::lyrics::read_track_id(bare).is_some() {
         "/v1/tracks/{track_id}/lyrics".to_string()
     } else if crate::lyrics::admin_track_id(bare).is_some() {
@@ -11841,6 +11868,8 @@ pub(crate) fn route_path(
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
         ) => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
+        (Method::Get, path)
+            if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }
@@ -13318,6 +13347,37 @@ mod tests {
             "/v1/me/history"
         );
         assert_eq!(served_display_path("/v1/me/history/bob"), "unknown");
+    }
+
+    #[test]
+    fn served_display_path_templates_catalogue_extras() {
+        let id = "bbbbbbbb-0000-4000-8000-000000000001";
+        for (path, want) in [
+            (
+                format!("/v1/artists/{id}/about"),
+                "/v1/artists/{mbid}/about",
+            ),
+            (
+                format!("/v1/artists/{id}/related?limit=3"),
+                "/v1/artists/{mbid}/related",
+            ),
+            ("/v1/genres".into(), "/v1/genres"),
+            (
+                format!("/v1/genres/{id}/artists"),
+                "/v1/genres/{mbid}/artists",
+            ),
+            (
+                format!("/v1/release-groups/{id}/info"),
+                "/v1/release-groups/{mbid}/info",
+            ),
+            (
+                format!("/v1/tracks/{id}/credits"),
+                "/v1/tracks/{mbid}/credits",
+            ),
+            (format!("/v1/genres/{id}"), "unknown"),
+        ] {
+            assert_eq!(served_display_path(&path), want, "{path}");
+        }
     }
 
     /// Drive one ready future to completion on a noop waker (the gate
