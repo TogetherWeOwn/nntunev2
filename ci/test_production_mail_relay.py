@@ -158,10 +158,12 @@ class ProbeTests(unittest.TestCase):
 
 
 class BearerlessProbeTests(unittest.TestCase):
-    def test_a_bearer_the_relay_refuses_is_reported_not_trusted(self):
+    def test_a_bearer_the_relay_refuses_is_reported_and_a_malformed_one_stops_the_lane(self):
         for status, expected in ((204, True), (401, False)):
             self.assertIs(relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(status)), expected)
-        self.assertIs(relay.bearer_works("https://r", "", lambda *a, **k: response(204)), False)
+        for bearer in ("", "A" * 64, "a" * 63, "a" * 64 + "\n"):
+            with self.assertRaises(relay.Refused):
+                relay.bearer_works("https://r", bearer, lambda *a, **k: response(204))
         with self.assertRaises(relay.Refused):
             relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(502))
 

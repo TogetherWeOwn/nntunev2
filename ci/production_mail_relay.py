@@ -225,9 +225,9 @@ def probe(endpoint, bearer, sha, require_reference, fetch=fetch_http, sleep=time
 
 
 def bearer_works(endpoint, bearer, fetch=fetch_http):
-    """Whether the repository's bearer is the relay's. A relay that is neither 204 nor 401 is unwell."""
-    if not BEARER.fullmatch(bearer or ""):
-        return False
+    """True when the relay accepts the bearer, False when it refuses a well-formed one. A bearer that is
+    empty or malformed, or a relay that is neither 204 nor 401, is a refusal of the whole lane."""
+    require(BEARER.fullmatch(bearer or ""), "PRODUCTION_MAIL_RELAY_BEARER is empty or not 64 lowercase hex characters")
     status = fetch(endpoint + "/healthz", headers={"Authorization": "Bearer " + bearer})[0]
     require(status in (204, 401), f"The relay answered {status} to an authenticated health check")
     return status == 204
@@ -310,15 +310,23 @@ def main(argv):
         elif command == "probe-before":
             state = load(argv[1])
             live_sha = shape(state["bindings"])["BUILD_SHA"]["text"]
-            if bearer_works(state["endpoint"], os.environ.get("MAIL_RELAY_BEARER", "")):
+            bearerless = os.environ.get("MAIL_RELAY_BEARERLESS") == "true"
+            try:
+                works = bearer_works(state["endpoint"], os.environ.get("MAIL_RELAY_BEARER", ""))
+            except Refused:
+                if not bearerless:
+                    raise
+                works = False
+            if works:
                 probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], live_sha, False)
                 print("The live relay answers 401, 204 and 403 as before the deploy")
             else:
-                # The bearer is a repository secret copy the relay may not share: say so, and check only what needs none.
+                # Only a deliberate dispatch input gets here. The 204 and 403 checks are the lane's only automatic
+                # signal that sign-in delivery broke, so a push never runs without them.
+                require(bearerless, "The relay refuses the repository bearer; dispatch with bearerless=true to accept the weaker proof")
                 probe_open(state["endpoint"], False)
                 dump(argv[1], {**state, "bearer_ok": False})
-                print("::warning::The repository bearer is not the relay's; the 204 and 403 checks are skipped. "
-                      "Prove sign-in delivery from the relay logs after this deploy.")
+                print("::warning::BEARERLESS RUN: the 204 and 403 checks are skipped. Prove sign-in delivery from the relay logs.")
         elif command == "verify":
             state, sha = load(argv[1]), argv[2]
             for _ in range(5):

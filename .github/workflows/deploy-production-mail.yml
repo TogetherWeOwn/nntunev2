@@ -14,6 +14,11 @@ on:
       - ci/production_mail_relay.py
       - .github/workflows/deploy-production-mail.yml
   workflow_dispatch:
+    inputs:
+      bearerless:
+        description: Accept a repository bearer the relay refuses, and skip the authenticated 204 and 403 checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -75,6 +80,7 @@ jobs:
       - name: Check the serving relay answers before the deploy
         env:
           MAIL_RELAY_BEARER: ${{ secrets.PRODUCTION_MAIL_RELAY_BEARER }}
+          MAIL_RELAY_BEARERLESS: ${{ inputs.bearerless && 'true' || 'false' }}
         run: python3 -I ci/production_mail_relay.py probe-before "$RUNNER_TEMP/mail-relay-state.json"
 
       - name: Deploy the relay without touching its secrets
