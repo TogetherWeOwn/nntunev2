@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { flushSync, onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, type MemberInviteHistory, type MemberInviteSummary } from '#lib/api/client.js';
@@ -265,126 +266,101 @@
 	<time datetime={date.toISOString()}>{dateFormat.format(date)}</time>
 {/snippet}
 
-<main>
-	<h1 class="nt-workbench-title" bind:this={heading} tabindex="-1">Invites</h1>
-	<p>Create a single-use signup link for someone you’d like to invite to NNTune.</p>
-	<p>Invites are available to eligible paid members during an open invite window.</p>
-	<section aria-labelledby="invite-summary-heading">
-		<h2 class="nt-workbench-heading" id="invite-summary-heading">Invite summary</h2>
-		{#if summary.kind === 'ready'}
-			{@const { paid_seconds, required_paid_seconds, entitled, eligible, per_window_limit, open_window, next_window } = summary.data}
-			<p>Paid progress: {months(paid_seconds)} of {months(required_paid_seconds)} months. One policy month is 30 days.</p>
-			<p>{!entitled ? 'Your membership is not active.' : eligible ? 'You meet the membership and paid-time requirements.' : 'You haven’t reached the paid-time requirement.'}</p>
-			{#if open_window}
-				<h3>Current window</h3>
-				<p>Opened {@render timestamp(open_window.starts_at)} · Closes {@render timestamp(open_window.ends_at)}</p>
-				<p>Used: {open_window.used} · Remaining: {open_window.remaining}</p>
-			{:else}
-				<p>Invites are closed.</p>
-			{/if}
-			{#if next_window}
-				<h3>Next scheduled window</h3>
-				<p>Opens {@render timestamp(next_window.starts_at)} · Closes {@render timestamp(next_window.ends_at)}</p>
-			{:else}
-				<p>No upcoming window is scheduled.</p>
-			{/if}
-			<p>Policy: up to {per_window_limit} per member per window. Unused invites don’t carry over.</p>
-			<p>Availability is checked again when you create an invite.</p>
+<h1 class="nt-workbench-title" bind:this={heading} tabindex="-1">Invites</h1>
+<p class="nt-page-lead">Create a single-use signup link for someone you’d like to invite to NNTune.</p>
+<p class="nt-page-lead">Invites are available to eligible paid members during an open invite window.</p>
+<section aria-labelledby="invite-summary-heading">
+	<h2 class="nt-workbench-heading" id="invite-summary-heading">Invite summary</h2>
+	{#if summary.kind === 'ready'}
+		{@const { paid_seconds, required_paid_seconds, entitled, eligible, per_window_limit, open_window, next_window } = summary.data}
+		<p>Paid progress: {months(paid_seconds)} of {months(required_paid_seconds)} months. One policy month is 30 days.</p>
+		<p>{!entitled ? 'Your membership is not active.' : eligible ? 'You meet the membership and paid-time requirements.' : 'You haven’t reached the paid-time requirement.'}</p>
+		{#if open_window}
+			<h3>Current window</h3>
+			<p>Opened {@render timestamp(open_window.starts_at)} · Closes {@render timestamp(open_window.ends_at)}</p>
+			<p>Used: {open_window.used} · Remaining: {open_window.remaining}</p>
 		{:else}
-			<p role="status">{readMessages[summary.kind]}</p>
-			{#if summary.kind === 'signed-out'}
-				<a href="/login">Sign in</a>
-			{:else if summary.kind !== 'loading' && summary.kind !== 'deleting'}
-				<button class="nt-button nt-button--ghost" type="button" onclick={() => readSummary()}>Refresh summary</button>
-			{/if}
+			<p>Invites are closed.</p>
 		{/if}
-	</section>
-	{#if invite}
-		<section aria-labelledby="new-invite-heading">
-			<h2 class="nt-workbench-heading" id="new-invite-heading">Your invite link</h2>
-			<p id="invite-link-help">
-				Share this link privately. Copy it before leaving: once hidden, it can’t be shown again.
-			</p>
-			<p>Expires <time datetime={invite.expires.toISOString()}>{dateFormat.format(invite.expires)}</time>.</p>
-			<label for="member-invite-link">Signup link</label>
+		{#if next_window}
+			<h3>Next scheduled window</h3>
+			<p>Opens {@render timestamp(next_window.starts_at)} · Closes {@render timestamp(next_window.ends_at)}</p>
+		{:else}
+			<p>No upcoming window is scheduled.</p>
+		{/if}
+		<p>Policy: up to {per_window_limit} per member per window. Unused invites don’t carry over.</p>
+		<p>Availability is checked again when you create an invite.</p>
+	{:else}
+		<p role="status">{readMessages[summary.kind]}</p>
+		{#if summary.kind === 'signed-out'}
+			<a href="/login">Sign in</a>
+		{:else if summary.kind !== 'loading' && summary.kind !== 'deleting'}
+			<button class="nt-button nt-button--ghost" type="button" onclick={() => readSummary()}>Refresh summary</button>
+		{/if}
+	{/if}
+</section>
+{#if invite}
+	<section aria-labelledby="new-invite-heading">
+		<h2 class="nt-workbench-heading" id="new-invite-heading">Your invite link</h2>
+		<p id="invite-link-help">
+			Share this link privately. Copy it before leaving: once hidden, it can’t be shown again.
+		</p>
+		<p>Expires <time datetime={invite.expires.toISOString()}>{dateFormat.format(invite.expires)}</time>.</p>
+		<label class="nt-field" for="member-invite-link">Signup link
 			<input id="member-invite-link" bind:this={field} value={invite.link} readonly
 				autocomplete="off" aria-describedby="invite-link-help" />
-			<div class="actions">
-				<button class="nt-button" type="button" onclick={copy} disabled={copying}>Copy link</button>
-				<button class="nt-button nt-button--ghost" type="button" disabled={copying}
-					onclick={() => hideLink('Invite link hidden.')}>Hide link</button>
-			</div>
-		</section>
-	{:else if summary.kind === 'ready'}
-		<button class="nt-button" type="button" bind:this={createButton} onclick={issue}
-			disabled={!!request}>{request ? 'Creating invite…' : 'Create invite'}</button>
-	{/if}
-	<div role="status">{notice}</div>
-	{#if error}<p role="alert">{error}</p>{/if}
-	<!-- Don't show refreshed history until the parallel summary read rules out an access denial. -->
-	{#if summary.kind !== 'loading' && summary.fence}
-		{@const fence = summary.fence}
-		<section aria-labelledby="invite-history-heading">
-			<h2 class="nt-workbench-heading" id="invite-history-heading">Issued invites</h2>
-			{#if inviteHistory?.invites.length}
-				<ul class="history-list nt-signed-list" role="list">
-					{#each inviteHistory.invites as row}
-						<li>
+		</label>
+		<div class="nt-actions">
+			<button class="nt-button" type="button" onclick={copy} disabled={copying}>Copy link</button>
+			<button class="nt-button nt-button--ghost" type="button" disabled={copying}
+				onclick={() => hideLink('Invite link hidden.')}>Hide link</button>
+		</div>
+	</section>
+{:else if summary.kind === 'ready'}
+	<button class="nt-button" type="button" bind:this={createButton} onclick={issue}
+		disabled={!!request}>{request ? 'Creating invite…' : 'Create invite'}</button>
+{/if}
+<div role="status">{notice}</div>
+{#if error}<p role="alert">{error}</p>{/if}
+<!-- Don't show refreshed history until the parallel summary read rules out an access denial. -->
+{#if summary.kind !== 'loading' && summary.fence}
+	{@const fence = summary.fence}
+	<section aria-labelledby="invite-history-heading">
+		<h2 class="nt-workbench-heading" id="invite-history-heading">Issued invites</h2>
+		{#if inviteHistory?.invites.length}
+			<ul class="nt-rows" role="list">
+				{#each inviteHistory.invites as row}
+					<li class="nt-row">
+						<div>
 							<strong>{statusLabels[row.status]}</strong><br />
 							Issued {@render timestamp(row.created_at)}<br />
 							Expiry {@render timestamp(row.expires_at)}
-						</li>
-					{/each}
-				</ul>
+						</div>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+		<p role="status" tabindex="-1" bind:this={historyStatus}>
+			{#if historyRead}
+				{inviteHistory ? 'Loading more invites…' : 'Loading issued invites…'}
+			{:else if historyError === 'denied'}
+				Access to issued invites was denied.
+			{:else if historyError === 'failed'}
+				{inviteHistory ? 'Couldn’t load more invites.' : 'Couldn’t load issued invites.'}
+			{:else if inviteHistory}
+				{inviteHistory.invites.length === 0 ? 'No invites issued yet.' :
+					`Showing ${inviteHistory.invites.length} ${inviteHistory.invites.length === 1 ? 'invite' : 'invites'}.`}
 			{/if}
-			<p role="status" tabindex="-1" bind:this={historyStatus}>
-				{#if historyRead}
-					{inviteHistory ? 'Loading more invites…' : 'Loading issued invites…'}
-				{:else if historyError === 'denied'}
-					Access to issued invites was denied.
-				{:else if historyError === 'failed'}
-					{inviteHistory ? 'Couldn’t load more invites.' : 'Couldn’t load issued invites.'}
-				{:else if inviteHistory}
-					{inviteHistory.invites.length === 0 ? 'No invites issued yet.' :
-						`Showing ${inviteHistory.invites.length} ${inviteHistory.invites.length === 1 ? 'invite' : 'invites'}.`}
-				{/if}
-			</p>
-			{#if historyError === 'failed' || inviteHistory?.next_cursor != null}
-				<button class="nt-button nt-button--ghost" type="button" bind:this={historyButton}
-					aria-disabled={!!historyRead} onclick={() => readHistory(fence)}>
-					{historyError === 'failed' ? 'Retry loading invites' : 'Load more invites'}
-				</button>
-			{/if}
-		</section>
-	{/if}
-</main>
+		</p>
+		{#if historyError === 'failed' || inviteHistory?.next_cursor != null}
+			<button class="nt-button nt-button--ghost" type="button" bind:this={historyButton}
+				aria-disabled={!!historyRead} onclick={() => readHistory(fence)}>
+				{historyError === 'failed' ? 'Retry loading invites' : 'Load more invites'}
+			</button>
+		{/if}
+	</section>
+{/if}
 
 <style>
-	input {
-		display: block;
-		width: 100%;
-		min-height: 44px;
-		margin-block: var(--nt-space-2);
-		padding-inline: var(--nt-space-2);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius-md);
-		font: inherit;
-	}
-	button {
-		min-height: 44px;
-	}
-	.history-list {
-		list-style: none;
-		padding-inline-start: 0;
-	}
-	.history-list li {
-		padding-block: var(--nt-space-2);
-	}
-	.actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--nt-space-2);
-	}
+	.nt-button { justify-self: start; }
 </style>

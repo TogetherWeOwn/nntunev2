@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onDestroy } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 	import type { AccountSession } from '#lib/auth-fence.js';
@@ -150,129 +151,128 @@
 	<title>Billing — NNTune v2</title>
 </svelte:head>
 
-<main>
-	<h1 class="nt-workbench-title">Billing</h1>
+<h1 class="nt-workbench-title">Billing</h1>
 
-	{#if accountEnded}
-		<p role="status">Your session changed. Retry to see your current billing details.</p>
-		<button onclick={() => invalidateAll()}>Retry</button>
-	{:else}
-	{#if data.loadError}
-		<p role="alert">{data.loadError}</p>
-	{/if}
+{#if accountEnded}
+	<p role="status">Your session changed. Retry to see your current billing details.</p>
+	<button class="nt-button nt-button--ghost" onclick={() => invalidateAll()}>Retry</button>
+{:else}
+{#if data.loadError}
+	<p role="alert">{data.loadError}</p>
+{/if}
 
-	{#if data.planUnknown && !data.signedOut}
-		<p role="status">We couldn&apos;t confirm an active plan — showing no-plan defaults.</p>
-	{/if}
+{#if data.planUnknown && !data.signedOut}
+	<p role="status">We couldn&apos;t confirm an active plan — showing no-plan defaults.</p>
+{/if}
 
-	{#if data.signedOut}
-		<p><a href="/login">Sign in</a> to see your billing.</p>
-	{/if}
+{#if data.signedOut}
+	<p><a href="/login">Sign in</a> to see your billing.</p>
+{/if}
 
-	{#if data.hadFetchError}
-		<button onclick={() => invalidateAll()}>Retry</button>
-	{/if}
+{#if data.hadFetchError}
+	<button class="nt-button nt-button--ghost" onclick={() => invalidateAll()}>Retry</button>
+{/if}
 
-	<section aria-labelledby="plan">
-		<h2 class="nt-workbench-heading" id="plan">Current plan: {headingPlan.name}</h2>
-		{#if data.subscription?.status}
-			{@const periodEnd = data.subscription.currentPeriodEnd}
-			<p>
-				Status: {data.subscription.status}
-				{#if periodEnd}
-					{@const displayDate = new Date(periodEnd).toLocaleDateString()}
-					<!-- HTML datetime requires a positive year and at most millisecond precision. -->
-					{#if periodEnd.startsWith('0000-')}
-						· period ends {displayDate}
-					{:else}
-						<!-- HTML also requires a nonnegative sign for a zero offset. -->
-						{@const datetime = periodEnd.replace(/(\.\d{3})\d+/, '$1').replace(/-00:?00$/, 'Z')}
-						· period ends <time {datetime}>{displayDate}</time>
-					{/if}
+<section class="nt-panel" aria-labelledby="plan">
+	<h2 class="nt-workbench-heading" id="plan">Current plan: {headingPlan.name}</h2>
+	{#if data.subscription?.status}
+		{@const periodEnd = data.subscription.currentPeriodEnd}
+		<p>
+			Status: {data.subscription.status}
+			{#if periodEnd}
+				{@const displayDate = new Date(periodEnd).toLocaleDateString()}
+				<!-- HTML datetime requires a positive year and at most millisecond precision. -->
+				{#if periodEnd.startsWith('0000-')}
+					· period ends {displayDate}
+				{:else}
+					<!-- HTML also requires a nonnegative sign for a zero offset. -->
+					{@const datetime = periodEnd.replace(/(\.\d{3})\d+/, '$1').replace(/-00:?00$/, 'Z')}
+					· period ends <time {datetime}>{displayDate}</time>
 				{/if}
-				{#if data.subscription.cancelAtPeriodEnd}
-					· cancels at period end
-				{/if}
+			{/if}
+			{#if data.subscription.cancelAtPeriodEnd}
+				· cancels at period end
+			{/if}
+		</p>
+	{/if}
+</section>
+
+{#if data.usage && status}
+	<section class="nt-panel" aria-labelledby="usage" aria-live="polite">
+		<h2 class="nt-workbench-heading" id="usage">Usage for {data.usage.period}</h2>
+		<ul>
+			<li>
+				Streaming: {(data.usage.streamSecondsMonth / 3600).toFixed(1)} / {plan.streamHoursMonth} hrs
+				({Math.round(status.streamFraction * 100)}%)
+				<progress
+					aria-label="Monthly streaming usage"
+					aria-valuetext={`${(data.usage.streamSecondsMonth / 3600).toFixed(1)} of ${plan.streamHoursMonth} hours used this month`}
+					max={plan.streamHoursMonth * 3600}
+					value={Math.min(data.usage.streamSecondsMonth, plan.streamHoursMonth * 3600)}
+				>
+					{Math.round(status.streamFraction * 100)}%
+				</progress>
+			</li>
+		</ul>
+		<p>{formatResetInstant(data.usage.resetsAt)}</p>
+
+		{#if warningThreshold !== null}
+			<p role="status">
+				You&apos;ve crossed {warningThreshold}% of your {plan.name} listening hours this month.
 			</p>
 		{/if}
+
+		{#if status.state !== 'ok'}
+			<div role={status.state === 'hard' ? 'alert' : 'status'}>
+				<p><strong>{status.headline}</strong></p>
+				{#if status.detail}<p>{status.detail}</p>{/if}
+			</div>
+		{/if}
 	</section>
+{/if}
 
-	{#if data.usage && status}
-		<section aria-labelledby="usage" aria-live="polite">
-			<h2 class="nt-workbench-heading" id="usage">Usage for {data.usage.period}</h2>
-			<ul>
-				<li>
-					Streaming: {(data.usage.streamSecondsMonth / 3600).toFixed(1)} / {plan.streamHoursMonth} hrs
-					({Math.round(status.streamFraction * 100)}%)
-					<progress
-						aria-label="Monthly streaming usage"
-						aria-valuetext={`${(data.usage.streamSecondsMonth / 3600).toFixed(1)} of ${plan.streamHoursMonth} hours used this month`}
-						max={plan.streamHoursMonth * 3600}
-						value={Math.min(data.usage.streamSecondsMonth, plan.streamHoursMonth * 3600)}
-					>
-						{Math.round(status.streamFraction * 100)}%
-					</progress>
-				</li>
-			</ul>
-			<p>{formatResetInstant(data.usage.resetsAt)}</p>
+{#if actionError}
+	<p role="alert">{actionError}</p>
+{/if}
 
-			{#if warningThreshold !== null}
-				<p role="status">
-					You&apos;ve crossed {warningThreshold}% of your {plan.name} listening hours this month.
-				</p>
-			{/if}
+{#if data.owner && !data.signedOut}
+	<div class="nt-actions">
+		{#if status?.upgradeTo && data.canUpgrade}
+			<button class="nt-button" disabled={busy !== null} onclick={() => billingAction('checkout')}>
+				{busy === 'checkout' ? 'Starting…' : `Upgrade to ${status.upgradeTo}`}
+			</button>
+		{/if}
+		{#if data.subscription?.state === 'no_subscription' || data.canResubscribe}
+			<!-- Never-subscribed: the purchase route is the primary action.
+			     A portal button would be a dead end — there is no billing
+			     record to manage yet. -->
+			<a class="nt-button" href="/pricing">See plans</a>
+		{/if}
+		{#if data.subscription?.state !== 'no_subscription'}
+			<button class="nt-button nt-button--ghost" disabled={busy !== null} onclick={() => billingAction('portal')}>
+				{busy === 'portal'
+					? 'Opening…'
+					: data.manageBillingOnly && !data.canResubscribe
+						? 'Manage billing to resolve'
+						: 'Manage billing'}
+			</button>
+		{/if}
+	</div>
+{/if}
+{/if}
 
-			{#if status.state !== 'ok'}
-				<div role={status.state === 'hard' ? 'alert' : 'status'}>
-					<p><strong>{status.headline}</strong></p>
-					{#if status.detail}<p>{status.detail}</p>{/if}
-				</div>
-			{/if}
-		</section>
-	{/if}
-
-	{#if actionError}
-		<p role="alert">{actionError}</p>
-	{/if}
-
-	{#if data.owner && !data.signedOut}
-		<div>
-			{#if status?.upgradeTo && data.canUpgrade}
-				<button class="nt-button" disabled={busy !== null} onclick={() => billingAction('checkout')}>
-					{busy === 'checkout' ? 'Starting…' : `Upgrade to ${status.upgradeTo}`}
-				</button>
-			{/if}
-			{#if data.subscription?.state === 'no_subscription' || data.canResubscribe}
-				<!-- Never-subscribed: the purchase route is the primary action.
-				     A portal button would be a dead end — there is no billing
-				     record to manage yet. -->
-				<a class="nt-button" href="/pricing">See plans</a>
-			{/if}
-			{#if data.subscription?.state !== 'no_subscription'}
-				<button disabled={busy !== null} onclick={() => billingAction('portal')}>
-					{busy === 'portal'
-						? 'Opening…'
-						: data.manageBillingOnly && !data.canResubscribe
-							? 'Manage billing to resolve'
-							: 'Manage billing'}
-				</button>
-			{/if}
-		</div>
-	{/if}
-	{/if}
-
-	<p><a href="/pricing">Compare all plans</a></p>
-</main>
+<p><a href="/pricing">Compare all plans</a></p>
 
 <style>
+	.nt-button { justify-self: start; }
+	ul {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
 	progress {
+		display: block;
 		width: 100%;
 		accent-color: var(--nt-accent);
-	}
-	div:has(button) {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		margin-top: 1rem;
 	}
 </style>

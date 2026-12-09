@@ -1,0 +1,163 @@
+/* The page template for everything that is not a collection: Settings, Account, Requests, Admin,
+ * and (as .nt-auth) the sign-in pages outside the app shell. Flat sections on
+ * the pane, elevated panels for grouped content, pill buttons, filled fields, chips for tabs and
+ * one table look shared with the track table. Palette tokens only.
+ */
+
+.nt-page {
+	display: grid;
+	align-content: start;
+	gap: var(--nt-space-px-32);
+	padding: 1.9rem var(--nt-workbench-gutter) 2.5rem;
+	line-height: var(--nt-leading-base);
+	overflow-wrap: anywhere;
+}
+
+.nt-page:not(.nt-page--wide) > * { max-inline-size: 48rem; }
+
+.nt-page :is(section, header) { display: grid; gap: var(--nt-space-px-12); min-inline-size: 0; }
+.nt-page :is(h1, h2, h3, p) { margin: 0; }
+.nt-page h3 { font-size: var(--nt-text-base); font-weight: var(--nt-weight-strong); }
+.nt-page-lead, .nt-page .nt-muted { color: var(--nt-fg-muted); }
+.nt-page a:not(.nt-button, .nt-chip, .nt-row) { color: var(--nt-fg); text-underline-offset: 0.2em; }
+.nt-page a:not(.nt-button, .nt-chip, .nt-row):hover { color: var(--nt-accent); }
+
+/* A group of rows: label and detail on the left, a control or chevron on the right. */
+.nt-rows { display: grid; margin: 0; padding: 0; list-style: none; }
+.nt-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--nt-space-px-16);
+	min-block-size: 3.5rem;
+	padding: var(--nt-space-px-8) var(--nt-space-px-16);
+	border-radius: var(--nt-radius-sm);
+	color: var(--nt-fg);
+	text-decoration: none;
+}
+.nt-row:is(:hover, :focus-within) { background: var(--nt-shell-hover); }
+.nt-row small, .nt-row p { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+
+/* Grouped content that needs a surface: a plan summary, a form, a notice. */
+.nt-panel, .nt-page [role='alert']:not(:empty) {
+	display: grid;
+	gap: var(--nt-space-px-12);
+	min-inline-size: 0;
+	padding: var(--nt-space-px-16) var(--nt-space-px-24);
+	border-radius: var(--nt-radius-pane);
+	background: var(--nt-shell-elevated);
+}
+.nt-page [role='alert']:not(:empty) { color: var(--nt-bad-text); }
+.nt-empty { padding: var(--nt-space-px-32) var(--nt-space-px-16); color: var(--nt-fg-muted); text-align: center; }
+
+/* Chips: tabs and filters. */
+.nt-chips { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+.nt-chip {
+	display: inline-flex;
+	align-items: center;
+	min-block-size: var(--nt-control-sm);
+	padding: 0 var(--nt-space-px-12);
+	border: 0;
+	border-radius: var(--nt-radius-pill);
+	background: var(--nt-shell-elevated);
+	color: var(--nt-fg);
+	font: inherit;
+	font-size: var(--nt-text-sm);
+	text-decoration: none;
+	cursor: pointer;
+}
+.nt-chip:hover { background: var(--nt-shell-hover); }
+.nt-chip:is([aria-current='page'], [aria-pressed='true']) { background: var(--nt-fg); color: var(--nt-bg); }
+
+/* Buttons are pills. Primary is the accent; ghost is an outline. */
+.nt-page .nt-button, .nt-auth .nt-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--nt-space-px-8);
+	min-block-size: var(--nt-control);
+	max-inline-size: 100%;
+	padding: 0 var(--nt-space-px-32);
+	border: 0;
+	border-radius: var(--nt-radius-pill);
+	background: var(--nt-accent);
+	color: var(--nt-accent-fg);
+	font: inherit;
+	font-weight: var(--nt-weight-strong);
+	text-align: center;
+	text-decoration: none;
+	cursor: pointer;
+}
+.nt-page .nt-button:hover:not(:disabled), .nt-auth .nt-button:hover:not(:disabled) { transform: scale(1.04); }
+.nt-page .nt-button--ghost, .nt-auth .nt-button--ghost { background: none; color: var(--nt-fg); box-shadow: inset 0 0 0 1px var(--nt-fg-muted); }
+.nt-page .nt-button--ghost:hover:not(:disabled), .nt-auth .nt-button--ghost:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--nt-fg); }
+.nt-page .nt-button:disabled, .nt-auth .nt-button:disabled { opacity: 0.55; cursor: default; }
+.nt-actions { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-12); }
+
+/* Fields: a label over a filled input. */
+.nt-field { display: grid; gap: var(--nt-space-px-8); font-weight: var(--nt-weight-strong); }
+:is(.nt-page, .nt-auth) :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select) {
+	inline-size: 100%;
+	min-inline-size: 0;
+	min-block-size: var(--nt-control);
+	padding: 0 var(--nt-space-px-12);
+	border: 1px solid var(--nt-fg-muted);
+	border-radius: var(--nt-radius-sm);
+	background: var(--nt-shell-elevated);
+	color: var(--nt-fg);
+	font: inherit;
+	font-size: max(1rem, 1em);
+	font-weight: var(--nt-weight-body);
+}
+:is(.nt-page, .nt-auth) textarea { padding-block: var(--nt-space-px-12); }
+:is(.nt-page, .nt-auth) :is(input, textarea, select)[aria-invalid='true'] { border-color: var(--nt-bad-text); }
+:is(.nt-page, .nt-auth) :is(input, textarea, select):hover:not(:disabled) { border-color: var(--nt-fg); }
+
+/* Tables look like the track table: a quiet sticky header, 56px rows, a hover fill. */
+.nt-table-wrap { max-inline-size: 100%; overflow-x: auto; }
+.nt-table { inline-size: 100%; border-collapse: collapse; }
+.nt-table thead th {
+	position: sticky;
+	inset-block-start: 0;
+	padding: var(--nt-space-px-8) var(--nt-space-px-16);
+	border-block-end: 1px solid var(--nt-surface-tint-hover);
+	background: var(--nt-shell-pane);
+	color: var(--nt-fg-muted);
+	font-size: var(--nt-text-sm);
+	font-weight: var(--nt-weight-body);
+	text-align: start;
+	white-space: nowrap;
+}
+.nt-table td { min-block-size: 3.5rem; padding: var(--nt-space-px-8) var(--nt-space-px-16); }
+.nt-table tbody tr:hover { background: var(--nt-shell-hover); }
+.nt-table tbody :is(td, th):first-child { border-start-start-radius: var(--nt-radius-sm); border-end-start-radius: var(--nt-radius-sm); }
+.nt-table tbody :is(td, th):last-child { border-start-end-radius: var(--nt-radius-sm); border-end-end-radius: var(--nt-radius-sm); }
+.nt-table tbody th { padding: var(--nt-space-px-8) var(--nt-space-px-16); font-weight: var(--nt-weight-body); text-align: start; }
+.nt-table .nt-num { text-align: end; font-variant-numeric: tabular-nums; }
+
+/* The sign-in pages: one centred card on the page. */
+.nt-auth {
+	display: grid;
+	gap: var(--nt-space-px-24);
+	inline-size: min(100% - 2rem, 28rem);
+	margin: clamp(2rem, 6vw, 5rem) auto;
+	padding: var(--nt-space-px-40) clamp(1.25rem, 5vw, 3rem);
+	border-radius: var(--nt-radius-pane);
+	background: var(--nt-shell-pane);
+	overflow-wrap: anywhere;
+}
+.nt-auth :is(h1, h2, p, form) { margin: 0; }
+.nt-auth h1 { font-size: var(--nt-text-3xl); font-weight: var(--nt-weight-display); letter-spacing: -0.04em; line-height: var(--nt-leading-3xl); text-align: center; }
+.nt-auth h2 { font-size: var(--nt-text-lg); font-weight: var(--nt-weight-strong); }
+.nt-auth section, .nt-auth form { display: grid; gap: var(--nt-space-px-16); }
+.nt-auth section + section { padding-block-start: var(--nt-space-px-24); border-block-start: 1px solid var(--nt-surface-tint-hover); }
+.nt-auth p { color: var(--nt-fg-muted); }
+.nt-auth a { color: var(--nt-fg); }
+.nt-auth a:hover { color: var(--nt-accent); }
+.nt-auth .nt-button { inline-size: 100%; }
+.nt-auth-note { text-align: center; }
+.nt-auth [role='alert']:not(:empty) { padding: var(--nt-space-px-12) var(--nt-space-px-16); border-radius: var(--nt-radius-sm); background: var(--nt-shell-elevated); color: var(--nt-bad-text); }
+
+@media (prefers-reduced-motion: reduce) {
+	.nt-page .nt-button:hover:not(:disabled), .nt-auth .nt-button:hover:not(:disabled) { transform: none; }
+}

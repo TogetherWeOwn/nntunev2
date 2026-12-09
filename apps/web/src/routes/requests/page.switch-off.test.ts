@@ -175,7 +175,7 @@ describe('member track-request page', () => {
 
 	it('offers Play, not Request, on a library track and has no vote or duplicate-skip copy', async () => {
 		const { source } = await mount({ readTrackRequests: () => Promise.resolve(SUMMARY) });
-		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class="nt-button" href="/library"');
+		expect(source).toContain('{#if next === \'available\'}\n\t\t<a class={tone} href="/library"');
 		expect(source).not.toMatch(/vote|already in the queue/i);
 	});
 

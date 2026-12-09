@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onDestroy, onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { ApiError } from '#lib/api/errors.js';
@@ -151,10 +152,10 @@
 	<meta name="description" content="Sign in to NNTune with a passkey or an email magic link." />
 </svelte:head>
 
-<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack login-card">
+<main class="nt-auth" id="main-content">
 	<h1>Sign in</h1>
 
-	<section class="nt-public-stack" aria-labelledby="passkey-heading">
+	<section aria-labelledby="passkey-heading">
 		<h2 id="passkey-heading">Passkey</h2>
 		<p id="passkey-instructions">Enter your email below, then use your passkey.</p>
 		<button
@@ -182,10 +183,10 @@
 		{/if}
 	</section>
 
-	<section class="nt-public-stack" aria-labelledby="magic-link-heading">
+	<section aria-labelledby="magic-link-heading">
 		<h2 id="magic-link-heading">Email link</h2>
-		<form class="nt-public-form" onsubmit={sendMagicLink}>
-			<label for="login-email">
+		<form onsubmit={sendMagicLink}>
+			<label class="nt-field" for="login-email">
 				Email
 				<input
 					id="login-email"
@@ -213,12 +214,6 @@
 		{/if}
 	</section>
 
-	<p>New here? <a href="/signup">Create an account</a>.</p>
+	<p class="nt-auth-note">New here? <a href="/signup">Create an account</a>.</p>
 </main>
 
-<style>
-	.login-card > section + section {
-		padding-block-start: var(--nt-space-4);
-		border-block-start: 1px solid var(--nt-border);
-	}
-</style>
