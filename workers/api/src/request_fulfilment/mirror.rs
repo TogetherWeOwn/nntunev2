@@ -204,8 +204,44 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
      HAVING count(*) = s.n AND (s.n = $3 OR h.release_mbid = $1::text::uuid) \
      ORDER BY h.release_mbid = $1::text::uuid DESC, h.release_mbid LIMIT 1";
 
+/// A mirror lookup past this long logs its kind, even when a deadline drops it unfinished.
+const SLOW_QUERY_MS: u64 = 500;
+
+struct Timed<'a> {
+    kind: &'static str,
+    trace: Option<&'a str>,
+    started: u64,
+    rows: Option<usize>,
+}
+
+impl<'a> Timed<'a> {
+    fn new(kind: &'static str, trace: Option<&'a str>) -> Self {
+        let started = crate::slow_steps::now_ms();
+        Self {
+            kind,
+            trace,
+            started,
+            rows: None,
+        }
+    }
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let ms = crate::slow_steps::now_ms().saturating_sub(self.started);
+        if ms < SLOW_QUERY_MS {
+            return;
+        }
+        let fields = serde_json::json!({"kind": self.kind, "ms": ms, "rows": self.rows});
+        let trace = crate::logging::resolve_trace_id(self.trace);
+        let level = crate::logging::Level::Warn;
+        crate::worker_entry::emit_record(level, "api.mirror.slow_query", &trace, fields);
+    }
+}
+
 pub struct PgMirror<C> {
     client: C,
+    trace: Option<String>,
 }
 
 type Res<T> = Result<T, StoreError>;
@@ -217,17 +253,30 @@ type Found = (Vec<MbRecording>, bool);
 impl<C: PgQuery> PgMirror<C> {
     /// `client` is a connection to the mirror cluster (`MB_DB`).
     pub fn new(client: C) -> Self {
-        Self { client }
+        Self {
+            client,
+            trace: None,
+        }
     }
 
-    async fn rows(&self, sql: &str, params: &[Param<'_>]) -> Res<Vec<Row>> {
+    /// Slow-lookup records carry this request trace id.
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    pub(crate) fn traced(self, trace: &str) -> Self {
+        let trace = Some(trace.to_owned());
+        Self { trace, ..self }
+    }
+
+    async fn rows(&self, kind: &'static str, sql: &str, params: &[Param<'_>]) -> Res<Vec<Row>> {
+        let mut timed = Timed::new(kind, self.trace.as_deref());
         let rows = self.client.query_typed(sql, params).await;
-        rows.map_err(|_| StoreError)
+        let rows = rows.map_err(|_| StoreError)?;
+        timed.rows = Some(rows.len());
+        Ok(rows)
     }
 
     async fn by_isrc(&self, isrc: &str) -> Res<Found> {
         let params: [Param; 2] = [(&isrc, Type::TEXT), (&MAX_RECORDINGS, Type::INT8)];
-        let rows = self.rows(&isrc_sql(), &params).await?;
+        let rows = self.rows("isrc", &isrc_sql(), &params).await?;
         let over = rows.len() as i64 > MAX_RECORDINGS;
         Ok((rows.iter().map(recording).collect::<Res<_>>()?, over))
     }
@@ -243,7 +292,9 @@ impl<C: PgQuery> PgMirror<C> {
             (&MAX_RECORDINGS, Type::INT8),
             (&isrc, Type::TEXT),
         ];
-        let rows = self.rows(&artist_title_sql(), &params).await?;
+        let rows = self
+            .rows("artist_title", &artist_title_sql(), &params)
+            .await?;
         let over = rows.first().map(|r| get(r, "over")).transpose()?;
         let hits = rows.iter().filter(|r| {
             r.try_get::<_, Option<String>>("mbid")
@@ -303,7 +354,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             TargetKind::Recording => recording_hints_sql(),
             TargetKind::Release => RELEASE_HINTS_SQL.to_owned(),
         };
-        let rows = self.rows(&sql, &[(&mbid, Type::TEXT)]).await?;
+        let rows = self.rows("hints", &sql, &[(&mbid, Type::TEXT)]).await?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
@@ -348,6 +399,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let tolerance = i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS);
         let rows = self
             .rows(
+                "carries",
                 TARGET_CARRIES_SQL,
                 &[
                     (&mbid, Type::TEXT),
@@ -373,6 +425,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let tolerance = i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS);
         let rows = self
             .rows(
+                "album_at",
                 &album_at_sql(),
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
@@ -404,6 +457,7 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let count = files.len() as i64;
         let rows = self
             .rows(
+                "album_files",
                 ALBUM_FILES_SQL,
                 &[
                     (&release, Type::TEXT),

@@ -182,6 +182,7 @@ impl MatchDeps for LiveDeps {
 pub(crate) async fn live_match(
     env: &Env,
     mirror: PgClient,
+    trace: &str,
     mbid: &str,
     now: i64,
 ) -> Result<LiveMatch, super::StoreError> {
@@ -195,7 +196,7 @@ pub(crate) async fn live_match(
             ..FulfilmentSettings::default()
         },
         source: Source::new(config, WorkerTransport),
-        mirror: PgMirror::new(mirror),
+        mirror: PgMirror::new(mirror).traced(trace),
     };
     super::match_live(&deps, mbid, now).await
 }
