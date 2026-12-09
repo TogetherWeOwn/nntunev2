@@ -45,15 +45,22 @@ async function open(page: Page, origin: string, variant: keyof typeof variants |
 test('an album with some tracks missing plays what is there and requests the rest', async ({ page, origin }) => {
 	await open(page, origin, 'partly', trackId(2));
 	await expect(page.getByRole('heading', { level: 1, name: 'Night Train to Bergen' })).toBeVisible();
-	await expect(page.getByRole('link', { name: head.artist })).toHaveAttribute('href', `/artist/${head.artist_mbid}`);
-	await expect(page.getByText('Disc 2')).toBeVisible();
+	await expect(page.getByRole('link', { name: head.artist, exact: true }).first()).toHaveAttribute('href', `/artist/${head.artist_mbid}`);
 	const list = page.getByRole('list', { name: 'Night Train to Bergen tracks' });
-	await expect(list.getByRole('button', { name: '1. Play Northern Drift' })).toBeVisible();
-	await expect(list.getByRole('button', { name: '2. Play Fern Hours' })).toBeVisible();
+	await expect(list.getByRole('button', { name: 'Play Northern Drift' })).toBeVisible();
+	await expect(list.getByRole('button', { name: 'Play Fern Hours' })).toBeVisible();
 	await expect(list.getByRole('listitem').filter({ hasText: 'Velvet Static' }).getByRole('button', { name: 'Request Velvet Static' })).toBeVisible();
 	await expect(list.getByRole('listitem').filter({ hasText: 'Glass Harbor' })).toHaveAttribute('aria-current', 'true');
-	await expect(page.getByRole('button', { name: 'Play Night Train to Bergen' })).toBeEnabled();
-	const save = page.getByRole('button', { name: 'Save to library' });
+	await page.getByRole('button', { name: 'Pause' }).click();
+	expect(await page.evaluate(() => (window as unknown as { __paused?: boolean }).__paused)).toBe(true);
+	await page.getByRole('button', { name: 'Search in list' }).click();
+	await page.getByRole('searchbox', { name: 'Search in list' }).fill('fern');
+	await expect(list.getByRole('listitem')).toHaveCount(1);
+	await page.getByRole('searchbox', { name: 'Search in list' }).fill('');
+	const more = page.getByRole('region', { name: `More by ${head.artist}` });
+	await expect(more.getByRole('link', { name: albums[1]!.title, exact: true })).toHaveAttribute('href', `/album/${albums[1]!.mbid}`);
+	await expect(more.getByRole('link', { name: 'Show all' })).toHaveAttribute('href', `/artist/${head.artist_mbid}/discography`);
+	const save = page.getByRole('button', { name: 'Save to Your Library' });
 	await save.click();
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
 	await save.click();
@@ -81,11 +88,11 @@ test('sign-in, missing and failed loads say so in our own words', async ({ page,
 	await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 });
 
-for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+for (const [name, viewport, touch, scale] of [['desktop', { width: 1440, height: 900 }, false, 1], ['foldable', { width: 945, height: 900 }, false, 2], ['phone', { width: 390, height: 844 }, true, 1]] as const) {
 	test(`screenshot ${name}`, async ({ browser, origin }) => {
 		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
 		await mkdir(shotDir!, { recursive: true });
-		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: 'dark' });
+		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, deviceScaleFactor: scale, colorScheme: 'dark' });
 		const page = await context.newPage();
 		const settle = () => page.evaluate(async () => {
 			await document.fonts.ready;

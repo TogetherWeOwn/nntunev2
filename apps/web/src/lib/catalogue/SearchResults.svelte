@@ -10,7 +10,7 @@
 	import TopResult from './TopResult.svelte';
 	import RequestButton from './RequestButton.svelte';
 	import { playId } from './play.js';
-	import { catalogueTrackRow } from './track-rows.js';
+	import { catalogueRow } from './track-rows.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
 
@@ -29,7 +29,7 @@
 </script>
 
 {#snippet songTable()}
-	<TrackTable rows={songs.map(catalogueTrackRow)} label="Songs" {playingId} {playing}
+	<TrackTable rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
 		onplay={(row) => onplay(songs, songs.findIndex((track) => playId(track) === row.id))}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>

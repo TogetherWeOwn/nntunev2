@@ -36,6 +36,18 @@ export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks
 	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === playId(start)), evidence);
 }
 
+/** Adds the available tracks that are not queued yet to the end of the queue, without changing what plays. */
+export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): Promise<void> {
+	await bindBrowserSession(player);
+	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
+	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
+	if (!added.length) return void player.announceQueue('Already in the queue.', true);
+	player.queue.adoptCatalogueTracks(added.map(playId));
+	if (player.replaceQueue(insertTracks(player.queue.snapshot, added.map(queuedTrack)))) {
+		player.announceQueue(added.length === 1 ? `Added ${added[0]!.title} to the queue.` : `Added ${added.length} songs to the queue.`, true);
+	}
+}
+
 function queuedTrack(track: CatalogueTrack): Track {
 	const art = track.art_url;
 	return {

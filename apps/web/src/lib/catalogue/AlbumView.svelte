@@ -6,21 +6,28 @@
 	import { page } from '$app/state';
 	import { ApiClient, ApiError } from '../api/client.js';
 	import { observeAccountSession } from '../auth-fence.js';
-	import Icon from '../design/Icon.svelte';
+	import { artAt } from '../library/art.js';
 	import { saved } from '../library/saved.svelte.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
-	import { artistImagePath, readAlbum, type AlbumDetail } from './client.js';
-	import { playTracks, shuffled, span } from './play.js';
+	import ActionRow from '../ui/ActionRow.svelte';
+	import CollectionHeader from '../ui/CollectionHeader.svelte';
+	import TrackTable from '../ui/TrackTable.svelte';
+	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
+	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type CatalogueAlbum } from './client.js';
+	import MediaCard from './MediaCard.svelte';
+	import { enqueueTracks, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
-	import TrackList from './TrackList.svelte';
+	import Shelf from './Shelf.svelte';
+	import { catalogueRow, copyTrackLink } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
 	let view = $state.raw<View>({ kind: 'loading' });
+	let more = $state.raw<CatalogueAlbum[]>([]);
 	let attempt = $state(0);
 	let abort: AbortController | undefined;
 	const account = observeAccountSession(() => { abort?.abort(); view = { kind: 'signin' }; });
@@ -29,6 +36,20 @@
 	const player = getAppPlayer();
 	const queueStore = player.queue;
 	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
+	const data = $derived(view.kind === 'ready' ? view.data : null);
+	const tracks = $derived(data?.tracks ?? []);
+	const open = $derived(tracks.filter((track) => track.available));
+	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index, { album: false })));
+	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));
+	const sorts = $derived(sortChoices(rows).filter((id) => id !== 'album'));
+	let query = $state('');
+	let sort = $state<SortId>('custom');
+	let layout = $state<'list' | 'compact'>('list');
+	const shown = $derived(arrangeRows(rows, { sort, query }));
+	const inAlbum = $derived(open.some((track) => playId(track) === playingId));
+	const playing = $derived(inAlbum && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
+	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
+	const startAt = (track = order.find((other) => other.available)) => track && playTracks(player, order, order.indexOf(track));
 
 	$effect(() => {
 		const id = mbid;
@@ -41,16 +62,28 @@
 		abort?.abort();
 		const { signal } = (abort = new AbortController());
 		view = { kind: 'loading' };
+		more = [];
+		query = '';
+		sort = 'custom';
 		try {
 			const owner = await account.capture();
 			if (!owner) return void (view = { kind: 'error' });
 			const playableOnly = await catalogueVisibility.playableOnly();
 			if (signal.aborted) return;
-			const data = await readAlbum(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), id, signal, playableOnly);
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+			const detail = await readAlbum(client, id, signal, playableOnly);
 			if (signal.aborted) return;
-			view = { kind: 'ready', data };
+			view = { kind: 'ready', data: detail };
+			const { album } = detail;
 			// A release id opens its album; shallow, so the album's own id replaces it without a second load.
-			if (data.album.mbid !== id.toLowerCase()) void goto(`/album/${data.album.mbid}`, { shallow: true, replace: true, state: page.state });
+			if (album.mbid !== id.toLowerCase()) void goto(`/album/${album.mbid}`, { shallow: true, replace: true, state: page.state });
+			// The shelf is a bonus: a failed read just leaves it out.
+			if (album.artist_mbid) {
+				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
+					(artist) => { if (!signal.aborted) more = artist.albums.filter((other) => other.mbid !== album.mbid).slice(0, 12); },
+					() => undefined
+				);
+			}
 		} catch (cause) {
 			if (signal.aborted) return;
 			if (cause instanceof ApiError && cause.status === 401) view = { kind: 'signin' };
@@ -59,8 +92,6 @@
 			else view = { kind: 'error', reference: cause instanceof ApiError ? cause.requestId : undefined };
 		}
 	}
-
-	const titleSize = (title: string) => (title.length > 40 ? 'long' : title.length > 20 ? 'medium' : 'short');
 </script>
 
 <svelte:head>
@@ -68,47 +99,64 @@
 </svelte:head>
 
 <main class="nt-workbench-page nt-signed-page album" id="main-content" aria-busy={view.kind === 'loading'}>
-	{#if view.kind === 'ready'}
-		{@const { album, tracks } = view.data}
-		{@const open = tracks.filter((track) => track.available)}
-		{@const total = tracks.reduce((sum, track) => sum + (track.duration_ms ?? 0), 0)}
-		{@const isSaved = saved.has('album', album.mbid)}
-		<header class="hero">
-			<Artwork src={album.art_url} sizes="(max-width: 40rem) 62vw, 14.5rem" eager alt={`${album.title} cover`} class="cover" />
-			<div class="head">
-				<p class="kind">{album.type ?? 'Album'}</p>
-				<h1 class={titleSize(album.title)}>{album.title}</h1>
-				<p class="meta">
-					{#if album.artist_mbid}<Artwork src={artistImagePath(album.artist_mbid, 250)} class="avatar" />{/if}
-					{#if album.artist && album.artist_mbid}<a href={`/artist/${album.artist_mbid}`}>{album.artist}</a>
-					{:else if album.artist}<strong>{album.artist}</strong>{/if}
-					{#if album.year}<span>{album.year}</span>{/if}
-					<span>{tracks.length} {tracks.length === 1 ? 'song' : 'songs'}{#if total}, {span(total)}{/if}</span>
-				</p>
-			</div>
-		</header>
-		<div class="actions">
-			{#if open.length || !album.release_mbid || !catalogueVisibility.showUnavailable}
-				<button type="button" class="play" disabled={!open.length} aria-label={open.length ? `Play ${album.title}` : 'Nothing to play yet'} onclick={() => playTracks(player, tracks, tracks.indexOf(open[0]!))}>
-					<Icon name="play" size={24} />
-				</button>
-			{:else}
-				<div class="pill"><RequestButton kind="release" mbid={album.release_mbid} title={album.title} label="Request album" /></div>
-			{/if}
-			<button type="button" class="round" aria-label="Shuffle" disabled={!open.length} onclick={() => playTracks(player, shuffled(open), 0)}><Icon name="shuffle" size={20} /></button>
-			<button type="button" class="round" class:on={isSaved} aria-label="Save to library" aria-pressed={isSaved}
-				onclick={() => saved.toggle({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}>
-				<Icon name={isSaved ? 'check' : 'plus'} size={20} />
-			</button>
-		</div>
+	{#if data}
+		{@const { album } = data}
+		<CollectionHeader eyebrow={album.type ?? 'Album'} title={album.title} artUrl={album.art_url}>
+			{#snippet meta()}
+				{#if album.artist}
+					<span class="by">
+						{#if album.artist_mbid}
+							<Artwork src={artistImagePath(album.artist_mbid, 250)} class="avatar" />
+							<a href={`/artist/${album.artist_mbid}`}>{album.artist}</a>
+						{:else}<strong>{album.artist}</strong>{/if}
+					</span>
+				{/if}
+				{#if album.year}<span>{album.year}</span>{/if}
+				<span>{rowsSummary(rows)}</span>
+			{/snippet}
+		</CollectionHeader>
+		{#snippet requestAlbum()}<RequestButton kind="release" mbid={album.release_mbid!} title={album.title} label="Request album" />{/snippet}
+		<ActionRow
+			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${album.title}` : 'Nothing to play yet'}
+			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
+			onplay={() => (inAlbum ? void player.media.playCurrent() : void startAt())} onpause={() => player.media.pauseCurrent()}
+			onshuffle={() => void playTracks(player, shuffled(open), 0)}
+			saved={saved.has('album', album.mbid)} saveLabel="Save to Your Library"
+			onsave={() => saved.toggle({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
+			menu={[
+				...(open.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, open) }] : []),
+				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : [])
+			]}
+			{sorts} bind:query bind:sort bind:view={layout}
+		/>
+		{#snippet request(row: TrackRow)}
+			{@const track = trackOf.get(row.key)}
+			{#if track}<RequestButton kind="recording" mbid={track.mbid} title={track.title} />{/if}
+		{/snippet}
 		{#if tracks.length || catalogueVisibility.showUnavailable}
-			<div><TrackList album label={`${album.title} tracks`} {tracks} {playingId} onplay={(index) => playTracks(player, tracks, index)} /></div>
+			{#if shown.length || !query}
+				<TrackTable
+					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
+					onplay={(row) => void startAt(trackOf.get(row.key))}
+					onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
+					oncopylink={(row) => copyTrackLink(trackOf.get(row.key))}
+				/>
+			{:else}
+				<p class="empty">No songs match “{query}”.</p>
+			{/if}
 		{:else}
 			<p class="empty">Nothing to play from this album yet. <a href="/settings">Show songs we don’t have yet</a></p>
 		{/if}
+		{#if more.length}
+			<Shelf title={`More by ${album.artist}`} href={`/artist/${album.artist_mbid}/discography`}>
+				{#each more as other (other.mbid)}
+					<MediaCard title={other.title} lines={[[other.year, other.type].filter(Boolean).join(' · ')]} art={artAt(other.art_url, 250)} href={`/album/${other.mbid}`} />
+				{/each}
+			</Shelf>
+		{/if}
 	{:else if view.kind === 'loading'}
 		<div class="hero" role="status"><span class="nt-visually-hidden">Loading album</span><div class="cover skeleton"></div><div class="head"><i class="skeleton line short"></i><i class="skeleton line"></i></div></div>
-		<div class="actions"><i class="skeleton play"></i></div>
+		<i class="skeleton play"></i>
 		{#each { length: 6 } as _}<i class="skeleton row"></i>{/each}
 	{:else}
 		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
@@ -129,39 +177,17 @@
 </main>
 
 <style>
-	main.album { position: relative; isolation: isolate; max-inline-size: none; display: grid; align-content: start; gap: var(--nt-space-px-24); padding-block-start: var(--nt-space-px-24); }
-	main.album::before { content: ''; position: absolute; z-index: -1; inset: 0 0 auto; block-size: 22rem; background: linear-gradient(to bottom, color-mix(in srgb, var(--nt-accent) 30%, var(--nt-bg)), var(--nt-bg)); }
-	.hero { display: grid; grid-template-columns: 14.5rem 1fr; align-items: end; gap: var(--nt-space-px-24); }
-	.hero :global(.cover), .cover.skeleton { inline-size: 14.5rem; aspect-ratio: 1; border-radius: var(--nt-radius-sm); object-fit: cover; box-shadow: 0 16px 24px rgb(0 0 0 / 0.3), 0 6px 8px rgb(0 0 0 / 0.2); }
-	.head { display: grid; gap: var(--nt-space-px-8); min-inline-size: 0; }
-	.kind, .meta { margin: 0; font-size: var(--nt-text-sm); }
-	.kind { font-weight: var(--nt-weight-strong); }
-	h1 { margin: 0; overflow-wrap: anywhere; font-weight: var(--nt-weight-display); letter-spacing: -0.04em; line-height: var(--nt-leading-display); line-clamp: 2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-	h1.short { font-size: clamp(2.25rem, 1rem + 5.2vw, 5.5rem); }
-	h1.medium { font-size: clamp(2rem, 1rem + 3.4vw, 3.75rem); }
-	h1.long { font-size: clamp(1.75rem, 1rem + 2vw, 2.5rem); }
-	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-px-4) var(--nt-space-px-8); }
-	.meta > :global(* + *)::before { content: '·'; margin-inline-end: var(--nt-space-px-8); }
-	.meta :global(.avatar) { inline-size: 1.5rem; block-size: 1.5rem; border-radius: 50%; object-fit: cover; }
-	.meta :global(.avatar + *)::before { content: none; }
-	.meta a { color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; }
-	.meta a:hover { text-decoration: underline; }
+	main.album { max-inline-size: none; display: grid; align-content: start; gap: var(--nt-space-px-24); }
+	.by { display: inline-flex; align-items: center; gap: var(--nt-space-px-8); }
+	.by :global(.avatar) { inline-size: 1.5rem; block-size: 1.5rem; border-radius: 50%; object-fit: cover; }
 	.empty { margin: 0; color: var(--nt-fg-muted); }
-	.actions { display: flex; align-items: center; gap: var(--nt-space-px-16); }
-	main.album .actions button { padding: 0; }
-	main.album .actions button.play { inline-size: var(--nt-control-lg); block-size: var(--nt-control-lg); border: 0; border-radius: 50%; background: var(--nt-accent); color: var(--nt-accent-fg); }
-	main.album .actions button.play:hover:not(:disabled) { background: var(--nt-accent); transform: scale(1.04); }
-	main.album .actions button.round { inline-size: var(--nt-control-sm); min-block-size: 0; block-size: var(--nt-control-sm); border-radius: 50%; background: transparent; border-color: var(--nt-fg-muted); }
-	main.album .actions button.round:hover:not(:disabled) { border-color: var(--nt-fg); background: var(--nt-surface-tint); }
-	main.album .actions button.round.on { border-color: var(--nt-accent); background: var(--nt-accent); color: var(--nt-accent-fg); }
-	.pill :global(.ask), .pill :global(.state) { min-block-size: var(--nt-control-lg); padding-inline: var(--nt-space-px-24); border-radius: var(--nt-radius-pill); font-size: var(--nt-text-base); }
-	.pill :global(button.ask) { border: 0; background: var(--nt-accent); color: var(--nt-accent-fg); }
-	.pill :global(.state) { display: inline-flex; align-items: center; border: 1px solid var(--nt-fg-muted); }
-	.pill :global(.label) { position: static; inline-size: auto; block-size: auto; clip-path: none; }
 	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); margin: 0; padding: var(--nt-space-px-64) 0; border: 0; background: none; }
 	.notice h1 { font-size: var(--nt-text-3xl); line-height: var(--nt-leading-3xl); }
 	.notice p { margin: 0; color: var(--nt-fg-muted); }
+	.hero { display: grid; grid-template-columns: 14.5rem 1fr; align-items: end; gap: var(--nt-space-px-24); }
+	.head { display: grid; gap: var(--nt-space-px-8); min-inline-size: 0; }
 	.skeleton { display: block; background: var(--nt-surface-tint); animation: pulse 1.4s ease-in-out infinite alternate; }
+	.cover.skeleton { inline-size: 14.5rem; aspect-ratio: 1; border-radius: var(--nt-radius-sm); }
 	.line { inline-size: 60%; block-size: 3rem; border-radius: var(--nt-radius-sm); }
 	.line.short { inline-size: 5rem; block-size: 1rem; }
 	.play.skeleton { inline-size: var(--nt-control-lg); block-size: var(--nt-control-lg); border-radius: 50%; }
@@ -169,7 +195,7 @@
 	@keyframes pulse { to { opacity: 0.55; } }
 	@media (max-width: 40rem) {
 		.hero { grid-template-columns: 1fr; justify-items: center; }
-		.hero :global(.cover), .cover.skeleton { inline-size: min(14.5rem, 62vw); }
+		.cover.skeleton { inline-size: min(14.5rem, 62vw); }
 		.head { justify-self: stretch; }
 	}
 	@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }

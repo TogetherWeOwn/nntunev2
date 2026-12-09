@@ -3,7 +3,7 @@ import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
 import { playId, playTracks } from './play.js';
-import { catalogueTrackRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
+import { catalogueRow, libraryItemRow, libraryItemTrack, unknownPlayRow } from './track-rows.js';
 
 const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrack => ({
 	mbid, title: `T ${mbid}`, artist: 'A', artist_mbid: null, release_mbid: null, release: 'R', year: null, duration_ms: null,
@@ -47,12 +47,12 @@ const songTrack: CatalogueTrack = {
 };
 const recentPlay = { key: 'Job_A:Play_A', trackId: 'Job_A', playedAt: new Date(1_700_000_000_000) };
 
-describe('catalogueTrackRow', () => {
+describe('catalogueRow', () => {
 	it('links the artist, keeps availability and plays by the id the player queues', () => {
-		const row = catalogueTrackRow({ ...songTrack, track_id: '50000000-0000-4000-8000-000000000001' });
+		const row = catalogueRow({ ...songTrack, track_id: '50000000-0000-4000-8000-000000000001' }, 0);
 		expect(row).toMatchObject({ id: '50000000-0000-4000-8000-000000000001', artistHref: `/artist/${artist}`, album: 'Reef', playable: false });
-		expect(row).not.toHaveProperty('albumHref');
-		expect(catalogueTrackRow({ ...songTrack, artist_mbid: null })).not.toHaveProperty('artistHref');
+		expect(row).toHaveProperty('albumHref', `/album/${release}`);
+		expect(catalogueRow({ ...songTrack, artist_mbid: null }, 0)).not.toHaveProperty('artistHref');
 	});
 });
 

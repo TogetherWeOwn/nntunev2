@@ -1,22 +1,36 @@
-import type { TrackRow } from '../ui/track-table.js';
-import { libraryArt } from '../library/art.js';
+import { artAt, libraryArt } from '../library/art.js';
 import type { LibraryItem } from '../library/cache.js';
 import { displayArtist, displayTitle } from '../library/order.js';
 import type { RecentPlay } from '../library/recent-plays.js';
+import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
 import { playId } from './play.js';
 
-export const catalogueTrackRow = (track: CatalogueTrack): TrackRow => ({
-	key: track.mbid,
-	id: playId(track),
-	title: track.title,
-	artist: track.artist,
-	...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
-	album: track.release,
-	artUrl: track.art_url,
-	durationMs: track.duration_ms,
-	playable: track.available
-});
+/**
+ * A catalogue track as a row of the shared table. `album: false` drops the Album column, for a list
+ * that already sits under its album.
+ */
+export function catalogueRow(track: CatalogueTrack, index: number, { album = true } = {}): TrackRow {
+	return {
+		key: `${track.mbid}:${index}`,
+		id: playId(track),
+		title: track.title,
+		artist: track.artist,
+		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
+		album: album ? track.release : null,
+		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
+		artUrl: artAt(track.art_url, 250),
+		durationMs: track.duration_ms,
+		playable: track.available
+	};
+}
+
+export const trackPath = (mbid: string) => `/track/${mbid}`;
+
+/** The row's own link, copied from the menu; the page it lands on is `/track/[mbid]`. */
+export function copyTrackLink(track: CatalogueTrack | undefined): void {
+	if (track) void navigator.clipboard?.writeText(`${location.origin}${trackPath(track.mbid)}`);
+}
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
 const duration = (item: LibraryItem) => (typeof item.duration_ms === 'number' && item.duration_ms > 0 ? item.duration_ms : null);
