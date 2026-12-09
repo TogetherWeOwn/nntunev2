@@ -38,6 +38,7 @@ pub mod billing_transaction_sql;
 pub mod catalogue;
 pub mod catalogue_artist_extras;
 pub mod catalogue_credit;
+pub mod catalogue_charts;
 pub mod catalogue_detail;
 pub mod catalogue_extras;
 pub mod catalogue_new_releases;
