@@ -22,6 +22,8 @@ export type CatalogueTrack = {
 	track_id?: string;
 	/** An album's playable song that the shown release lacks; listed after its tracks. */
 	other_edition?: true;
+	/** A lyrics search hit: the one line of the song's lyrics that matched. */
+	snippet?: string;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
 /** One `GET /v1/search/suggest` row; a track's `album_mbid` is where selecting it goes. */
@@ -121,6 +123,23 @@ export async function searchCatalogue(client: Reader, q: string, type: 'artist' 
 	const query = new URLSearchParams({ q: q.trim(), ...(type && { type }), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
 	const found = parseSearch(await client.get(`/v1/search?${query}`, undefined, signal));
 	return { ...found, tracks: playable(found.tracks, playableOnly) };
+}
+
+/** Query tags (`artist:x`, `year:1997`, `tag:new`) say nothing about lyrics. */
+const TAG = /(?:^|\s)(?:(?:artist|album|track):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
+const LYRICS_WORDS = 3;
+const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
+/** Lyrics search needs three words once the tags are set aside; the API refuses fewer. */
+export const lyricsSearchable = (q: string) => lyricsText(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).length >= LYRICS_WORDS;
+
+/** Songs whose lyrics hold every word of `q`, each with its matching line in `snippet`. */
+export async function searchLyrics(client: Reader, q: string, signal: AbortSignal, limit?: number, playableOnly = false): Promise<CatalogueTrack[]> {
+	const query = new URLSearchParams({ q: lyricsText(q), ...(limit && { limit: String(limit) }), ...(playableOnly && { playable: '1' }) });
+	const body = obj(await client.get(`/v1/search/lyrics?${query}`, undefined, signal));
+	return playable(rows(body?.items, (row) => {
+		const parsed = track(row), snippet = text(row.snippet);
+		return parsed && snippet ? { ...parsed, snippet } : null;
+	}), playableOnly);
 }
 
 export async function readArtist(client: Reader, mbid: string, signal: AbortSignal, playableOnly = false) {

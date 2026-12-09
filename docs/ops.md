@@ -1202,8 +1202,8 @@ Apply migration `0074` and deploy the API through the normal production
 deploy. Lyrics are on for every member from then on: with no `lyrics_enabled`
 row the API reads it as on. To switch them off, a reauthenticated administrator sends
 `PUT /v1/admin/settings/lyrics_enabled` with `{"value":0}`. Every read then answers
-`404 lyrics_disabled`, which is distinct from `404 lyrics_not_found` (no lyric for that track).
-`{"value":1}` switches them back on.
+`404 lyrics_disabled`, which is distinct from `404 lyrics_not_found` (no lyric for that track),
+and `GET /v1/search/lyrics` finds nothing. `{"value":1}` switches them back on.
 
 On a removal request, block the track first. Reauthenticate as an administrator
 and send a `PUT` to
@@ -1213,7 +1213,8 @@ recording MBID does not block a private publication.
 Send `{"requesting_org":"Example Rights Holder","requested_at_ms":1796426880000}`
 with the request date in Unix milliseconds. Include `lrclib_id` as a positive
 integer when known. Record only the organisation name. The API records when
-it acted, blocks any matching cached provider IDs and purges their lyrics.
+it acted, blocks any matching cached provider IDs and purges their lyrics,
+including their rows in `track_lyrics_index` (migration `0090`), the table behind lyrics search.
 Keep the track ID and request reference, then verify `404 lyrics_removed`
 as a member while lyrics are enabled.
 

@@ -451,3 +451,8 @@ sha256 = "3a31e06a89e3564b9f7f960bb0e30f53be4f8cf2440c673a103e03940f48c474"
 file = "0089_member_library_items.sql"
 target = "app"
 sha256 = "209e902a07e1dd2e1531080643310ab8636e111d1c78302096a8ec45e05a52ce"
+
+[[migration]]
+file = "0090_lyrics_search_index.sql"
+target = "app"
+sha256 = "000d28f637764780c235856b4680269d6f2996e59912c102a219cdfa6399ae1c"

@@ -21,6 +21,8 @@ export interface TrackRow {
 	group?: string;
 	/** What the row shows instead of its position, such as the track number on its disc. */
 	number?: number;
+	/** A lyrics search hit: the line that matched, shown under the artist. */
+	snippet?: string;
 	playable: boolean;
 	/** No "Copy link": the song is not one a link can open. */
 	unlinkable?: boolean;

@@ -38,6 +38,26 @@ liveSuite('live catalogue', () => {
     await journey.step('empty state', () => expect(page.getByText('No results for “xqjvbkwpq”')).toBeVisible());
   });
 
+  test('search: tags narrow the results', async ({ page, journey }) => {
+    await journey.step('search artist:"taylor swift" album:lover', () => page.goto(results('artist:"taylor swift" album:lover', 'albums')));
+    await journey.step('only Lover by Taylor Swift', async () => {
+      await expect(cards(page, 'album').first()).toHaveText('Lover');
+      await expect(page.locator('main article').first()).toContainText('Taylor Swift');
+    });
+  });
+
+  test('search: the Lyrics chip takes three words and answers either way', async ({ page, journey }) => {
+    await journey.step('two words', async () => {
+      await page.goto(results('hello there', 'lyrics'));
+      await expect(page.getByText('Lyrics search needs 3 or more words.')).toBeVisible();
+    });
+    await journey.step('three words', async () => {
+      await page.goto(results('hello is it me', 'lyrics'));
+      await expect(page.getByText('Search isn’t available right now.')).toHaveCount(0);
+      await expect(page.getByRole('list', { name: 'Lyrics match' }).or(page.getByText('No lyrics for “hello is it me”'))).toBeVisible();
+    });
+  });
+
   test('autocomplete: suggestions within 300 ms of the last keystroke', async ({ page, journey }) => {
     await page.goto('/home');
     await journey.step('type "tayl" in the top bar', async () => {

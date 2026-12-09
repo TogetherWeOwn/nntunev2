@@ -373,6 +373,10 @@ The owner approved LRCLIB for all NNTune users and the TWO Music bot through
 NNTune’s API. The owner accepted the licensing risk Privacy & Legal identified
 for paying members. By owner decision, attribution stays internal and clients
 show no LRCLIB credit. The provider’s instrumental flag is honored.
+Lyrics search keeps each fetched text in `track_lyrics_index` past the
+one-hour cache, so a member finds a song by a line of it. A search result shows
+only the matching line (at most 120 characters), never the full text, and a
+takedown deletes the indexed text with the cache.
 [Track takedown and cache purge](../ops.md#lrclib-lyrics-takedown)
 
 ### 6. Cover-art rights flag

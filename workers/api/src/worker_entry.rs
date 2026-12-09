@@ -7999,6 +7999,39 @@ impl Store for PgStore {
         .await
     }
 
+    /// The words are in the app database, the tracks in the mirror. Never
+    /// cached: a takedown must hide a hit at once.
+    async fn search_lyrics(
+        &self,
+        query: &crate::lyrics_search::LyricsQuery,
+        only: Option<&[String]>,
+    ) -> Result<Vec<crate::lyrics_search::LyricsHit>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let found = crate::lyrics_search::matches(&*db, query, only)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.search_lyrics");
+                    })?;
+                if found.is_empty() {
+                    return Ok(Vec::new());
+                }
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                let mut hits = crate::lyrics_search::with_tracks(&mirror, found)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.search_lyrics");
+                    })?;
+                self.attach_credits(&mirror, &mut hits).await;
+                Ok(hits)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// The catalogue part is shared, so it is cached per colo by the
     /// normalised query; a hit never opens a mirror connection.
     async fn catalogue_suggest(
@@ -11481,7 +11514,7 @@ pub(crate) fn route_path(
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
         (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
-        (Method::Get, "/v1/search" | "/v1/search/suggest") => (),
+        (Method::Get, "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,

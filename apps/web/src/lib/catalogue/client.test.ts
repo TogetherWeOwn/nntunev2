@@ -1,6 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
-import { artistImagePath, parseAlbum, parseArtist, parseArtistExtras, parseArtistSection, parseSearch, readAlbum, readArtist, readArtistExtras, readArtistSection, readTrack, readTracks, searchCatalogue } from './client.js';
+import { artistImagePath, parseAlbum, parseArtist, parseArtistExtras, parseArtistSection, parseSearch, readAlbum, readArtist, readArtistExtras, readArtistSection, lyricsSearchable, readTrack, readTracks, searchCatalogue, searchLyrics } from './client.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -67,6 +67,19 @@ describe('catalogue client', () => {
 		]);
 		expect((await readAlbum({ get } as never, A, signal)).tracks).toHaveLength(2);
 		expect(get).toHaveBeenLastCalledWith(`/v1/release-groups/${A}`, undefined, signal);
+	});
+
+	it('searches lyrics with the tags left out and keeps only rows that carry a line', async () => {
+		const signal = new AbortController().signal;
+		const get = vi.fn().mockResolvedValue({ items: [
+			{ mbid: A, title: 'Here', available: true, snippet: 'a line' }, { mbid: B, title: 'No line', available: true }, { mbid: C, title: 'Gone', available: false, snippet: 'x' }
+		] });
+		const rows = await searchLyrics({ get }, 'artist:"Pink Floyd" hello is there anybody year:1979 tag:new', signal, 3, true);
+		expect(get).toHaveBeenCalledWith('/v1/search/lyrics?q=hello+is+there+anybody&limit=3&playable=1', undefined, signal);
+		expect(rows.map((row) => [row.mbid, row.snippet])).toEqual([[A, 'a line']]);
+		expect(lyricsSearchable('artist:radiohead creep')).toBe(false);
+		expect(lyricsSearchable('Hello, is it  me')).toBe(true);
+		expect(lyricsSearchable('foo:bar baz')).toBe(true);
 	});
 
 	it('refuses a malformed MBID before any request', async () => {

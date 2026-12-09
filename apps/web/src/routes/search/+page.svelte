@@ -8,7 +8,7 @@
 	import { ApiClient, ApiError } from '#lib/api/client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { artAt } from '#lib/library/art.js';
-	import { artistImagePath, searchCatalogue, type CatalogueTrack, type SearchResults } from '#lib/catalogue/client.js';
+	import { artistImagePath, lyricsSearchable, searchCatalogue, searchLyrics, type CatalogueTrack, type SearchResults } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import SearchResultsView, { type Tab } from '#lib/catalogue/SearchResults.svelte';
@@ -25,9 +25,9 @@
 
 	const tabs: { id: Tab; label: string; api?: 'track' | 'artist' | 'album' }[] = [
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
-		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }
+		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'lyrics', label: 'Lyrics' }
 	];
-	const QUERY_MIN = 2, QUERY_MAX = 100, DEBOUNCE_MS = 250;
+	const QUERY_MIN = 2, QUERY_MAX = 100, DEBOUNCE_MS = 250, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
@@ -77,7 +77,7 @@
 	const typing = () => { clearTimeout(timer); timer = setTimeout(() => commit(false), DEBOUNCE_MS); };
 	onDestroy(() => clearTimeout(timer));
 
-	let shown = $state.raw<{ tab: Tab; results: SearchResults }>();
+	let shown = $state.raw<{ tab: Tab; results: SearchResults; lyrics: CatalogueTrack[] }>();
 	let phase = $state<'idle' | 'loading' | 'error' | 'sign-in'>('idle');
 	let reference = $state<string>();
 	let attempt = $state(0);
@@ -100,10 +100,18 @@
 		const { signal } = controller;
 		phase = 'loading';
 		reference = undefined;
-		read(signal, async (client) => searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10, await catalogueVisibility.playableOnly())).then((results) => {
+		// Lyrics search is its own call: on All it never hides the other results, and on its own tab it is the page.
+		const lyricsTab = active.id === 'lyrics', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
+		read(signal, async (client) => {
+			const playableOnly = await catalogueVisibility.playableOnly();
+			const lyricsRows = lyricsWanted ? searchLyrics(client, q, signal, lyricsTab ? LYRICS_PAGE : LYRICS_PREVIEW, playableOnly) : Promise.resolve([]);
+			if (lyricsTab) return { results: { query: q, artists: [], albums: [], tracks: [] }, lyrics: await lyricsRows };
+			const [results, lyrics] = await Promise.all([searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10, playableOnly), lyricsRows.catch(() => [])]);
+			return { results, lyrics };
+		}).then((found) => {
 			if (signal.aborted) return;
-			if (!results) return void (phase = 'sign-in');
-			shown = { tab: active.id, results };
+			if (!found) return void (phase = 'sign-in');
+			shown = { tab: active.id, ...found };
 			phase = 'idle';
 			const next = recordRecentFind(recents, q);
 			if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
@@ -126,7 +134,8 @@
 	});
 
 	const view = $derived(shown?.tab === tab.id ? shown.results : undefined);
-	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
+	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics : []);
+	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length : tab.id === 'lyrics' ? lyrics.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
 		query.length === 0 ? '' : query.length < QUERY_MIN ? 'Keep typing: search needs at least 2 characters.'
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
@@ -169,7 +178,9 @@
 	{:else if view && query.length >= QUERY_MIN}
 		<div class="results" aria-busy={phase === 'loading'}>
 			{#if total}
-				<SearchResultsView results={view} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
+				<SearchResultsView results={view} {lyrics} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
+			{:else if tab.id === 'lyrics' && !lyricsSearchable(query)}
+				<p class="hint">Lyrics search needs 3 or more words.</p>
 			{:else}
 				<div class="notice empty">
 					<p><strong>No {tab.id === 'all' ? 'results' : tab.label.toLowerCase()} for “{query}”</strong></p>
@@ -240,6 +251,7 @@
 	.chips a[aria-current] { background: var(--nt-fg); color: var(--nt-bg); }
 	.results { display: grid; gap: var(--nt-space-px-32); }
 	.results[aria-busy='true'] { opacity: 0.6; }
+	.hint { color: var(--nt-fg-muted); }
 	.empty { padding-block: var(--nt-space-px-32); text-align: center; }
 	.empty strong { font-size: var(--nt-text-xl); }
 	.empty p:last-child { color: var(--nt-fg-muted); }
