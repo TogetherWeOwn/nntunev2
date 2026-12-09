@@ -18,6 +18,10 @@ const test = base.extend<{ hostPage: Page }, { hostOrigin: string }>({
 			configFile: false,
 			root: decodeURIComponent(new URL('./fixtures/queue-confirm/', import.meta.url).pathname),
 			publicDir: false,
+			resolve: { alias: {
+				'$app/navigation': decodeURIComponent(new URL('./fixtures/queue-confirm/app/navigation.ts', import.meta.url).pathname),
+				'$app/env/public': decodeURIComponent(new URL('./fixtures/queue-confirm/app/env-public.ts', import.meta.url).pathname)
+			} },
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
 			server: { host: '127.0.0.1', port: 0, fs: { allow: [decodeURIComponent(new URL('../', import.meta.url).pathname)] } }
 		});

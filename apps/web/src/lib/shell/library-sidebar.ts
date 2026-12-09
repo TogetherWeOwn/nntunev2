@@ -1,3 +1,4 @@
+import type { PlaylistSummary } from '../api/playlist-client.js';
 import { openedKey, type Opened } from '../library/opened.js';
 import type { SavedItem, SavedKind } from '../library/saved.svelte.js';
 
@@ -12,7 +13,18 @@ export const SORT_LABELS: Record<LibrarySort, string> = {
 	creator: 'Creator'
 };
 
-export const FILTER_LABELS: Record<SavedKind, string> = { playlist: 'Playlists', album: 'Albums', artist: 'Artists' };
+export type LibraryKind = SavedKind | 'playlist';
+export const FILTER_LABELS: Record<LibraryKind, string> = { playlist: 'Playlists', album: 'Albums', artist: 'Artists' };
+
+/** One line of Your Library: a saved album or artist, or a playlist of the account (never pinned, maybe in a folder). */
+export type LibraryItem = SavedItem | (Omit<SavedItem, 'kind'> & { kind: 'playlist'; pinnedAt?: undefined; folderId: string | null });
+
+const songs = (count: number) => `${count} ${count === 1 ? 'song' : 'songs'}`;
+
+export const playlistItem = (playlist: PlaylistSummary): LibraryItem => ({
+	kind: 'playlist', id: playlist.id, title: playlist.name, subtitle: songs(playlist.track_count), artPath: playlist.cover_url,
+	savedAt: playlist.updated_at * 1000, folderId: playlist.folder_id
+});
 
 export const LIBRARY_SIDEBAR_KEY = 'nntune:library-sidebar:v1';
 
@@ -46,28 +58,46 @@ export function writeLibraryPrefs(storage: Pick<Storage, 'setItem'> | null, pref
 }
 
 const byText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
-const creator = (item: SavedItem) => (item.kind === 'artist' ? item.title : item.subtitle || item.title);
+const creator = (item: LibraryItem) => (item.kind === 'artist' ? item.title : item.kind === 'playlist' ? '' : item.subtitle || item.title);
 
-const matches = (item: SavedItem, needle: string) => [item.title, item.subtitle].some((text) => text.toLowerCase().includes(needle));
+const matches = (item: LibraryItem, needle: string) => [item.title, item.subtitle].some((text) => text.toLowerCase().includes(needle));
 
 /** Recents is what was opened last; Recently added is what was saved last. */
-export function arrangeSaved(items: readonly SavedItem[], filter: SavedKind | null, sort: LibrarySort, opened: Opened = {}, query = ''): SavedItem[] {
+export function arrangeSaved(items: readonly LibraryItem[], filter: LibraryKind | null, sort: LibrarySort, opened: Opened = {}, query = ''): LibraryItem[] {
 	const needle = query.trim().toLowerCase();
 	const shown = items.filter((item) => (!filter || item.kind === filter) && (!needle || matches(item, needle)));
 	// Pinned items lead under every sort, the most recently pinned first.
-	const pinned = (a: SavedItem, b: SavedItem) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
+	const pinned = (a: LibraryItem, b: LibraryItem) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
 	if (sort === 'alphabetical') return shown.sort((a, b) => pinned(a, b) || byText(a.title, b.title));
 	if (sort === 'creator') return shown.sort((a, b) => pinned(a, b) || byText(creator(a), creator(b)) || byText(a.title, b.title));
 	if (sort === 'added') return shown.sort((a, b) => pinned(a, b) || b.savedAt - a.savedAt);
-	const last = (item: SavedItem) => opened[openedKey(item.kind, item.id)] ?? 0;
+	const last = (item: LibraryItem) => opened[openedKey(item.kind, item.id)] ?? 0;
 	return shown.sort((a, b) => pinned(a, b) || last(b) - last(a) || b.savedAt - a.savedAt);
 }
 
-export const savedHref = (item: SavedItem) => `/${item.kind}/${encodeURIComponent(item.id)}`;
+export interface FolderGroup {
+	folder: { id: string; name: string };
+	items: LibraryItem[];
+}
 
-export function savedSubtitle({ kind, subtitle }: SavedItem): string {
+/** Folders come first, each with its playlists in the chosen order; the rest follow. A search lists its matches flat. */
+export function groupLibrary(
+	folders: readonly { id: string; name: string }[], items: readonly LibraryItem[], filter: LibraryKind | null, sort: LibrarySort, opened: Opened = {}, query = ''
+): { folders: FolderGroup[]; items: LibraryItem[] } {
+	if (query.trim()) return { folders: [], items: arrangeSaved(items, filter, sort, opened, query) };
+	const inFolder = (id: string | null) => items.filter((item) => (item.kind === 'playlist' ? item.folderId : null) === id);
+	return {
+		folders: !filter || filter === 'playlist'
+			? folders.map((folder): FolderGroup => ({ folder, items: arrangeSaved(inFolder(folder.id), filter, sort, opened) })) : [],
+		items: arrangeSaved(inFolder(null), filter, sort, opened)
+	};
+}
+
+export const savedHref = (item: LibraryItem) => `/${item.kind}/${encodeURIComponent(item.id)}`;
+
+export function savedSubtitle({ kind, subtitle }: LibraryItem): string {
 	const type = FILTER_LABELS[kind].slice(0, -1);
 	return kind === 'artist' || !subtitle || subtitle === type ? type : `${type}, ${subtitle}`;
 }
 
-export const likedSubtitle = (count?: number) => (count === undefined ? 'Playlist' : `Playlist, ${count} ${count === 1 ? 'song' : 'songs'}`);
+export const likedSubtitle = (count?: number) => (count === undefined ? 'Playlist' : `Playlist, ${songs(count)}`);

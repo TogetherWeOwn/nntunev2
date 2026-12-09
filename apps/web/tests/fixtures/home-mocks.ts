@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SAVED_KEY } from '../../src/lib/library/cache.js';
 import { installAccountLibrary } from './account-library-mock.js';
 import { albums, artists, installCatalogueMocks, tracks } from './catalogue-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from './playlist-mocks.js';
 
 const owned = tracks.filter((track) => track.available);
 const library = owned.map((track) => ({
@@ -10,14 +11,14 @@ const library = owned.map((track) => ({
 }));
 const saved = [
 	{ kind: 'album', id: albums[2]!.mbid, title: albums[2]!.title, subtitle: albums[2]!.artist, artPath: `/v1/art/release-group/${albums[2]!.mbid}/250`, savedAt: 3 },
-	{ kind: 'artist', id: artists[1]!.mbid, title: artists[1]!.name, subtitle: 'Artist', artPath: `/v1/art/artist/${artists[1]!.mbid}/250`, savedAt: 2 },
-	{ kind: 'playlist', id: 'late', title: 'Late night drive', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: [] }
+	{ kind: 'artist', id: artists[1]!.mbid, title: artists[1]!.name, subtitle: 'Artist', artPath: `/v1/art/artist/${artists[1]!.mbid}/250`, savedAt: 2 }
 ];
 
 /** A member with a library, some listening, saved items and the optional release_group_mbid on all but the last album. */
 export async function installHomeMocks(page: Page, options: { saved?: boolean; plays?: boolean } = {}): Promise<void> {
 	await installCatalogueMocks(page);
 	if (options.saved !== false) await installAccountLibrary(page, saved);
+	await installPlaylistMocks(page, new PlaylistApi({ playlists: options.saved === false ? [] : [{ id: 'late', name: 'Late night drive' }] }));
 	await page.addInitScript(({ context, key, value }) => {
 		sessionStorage.setItem(context, 'acct');
 		if (value) localStorage.setItem(`${key}.acct`, JSON.stringify(value));

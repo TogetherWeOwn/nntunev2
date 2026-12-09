@@ -9,6 +9,8 @@
 	import { createLibraryListing } from '#lib/library/listing.svelte.js';
 	import MoveFavorites from '#lib/library/MoveFavorites.svelte';
 	import { addRowsToQueue, copyRowLink, playRows } from '#lib/library/play-rows.js';
+	import { playlistFromLiked } from '#lib/library/playlist-menu.js';
+	import { recordingIds } from '#lib/library/playlist-rows.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
@@ -103,7 +105,10 @@
 				canPlay={shown.some((row) => row.playable)} playLabel="Play Liked Songs" playing={playing && inList}
 				onplay={() => (inList ? void player.media.playCurrent() : void playRows(player, shown))} onpause={() => player.media.pauseCurrent()}
 				onshuffle={() => void playRows(player, shuffled(shown))}
-				menu={[{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) }]}
+				menu={[
+					{ label: 'Add all to queue', run: () => addRowsToQueue(player, shown) },
+					{ label: 'Make this a playlist', run: () => void playlistFromLiked(recordingIds(shown)) }
+				]}
 				bind:query bind:sort bind:view sorts={sortChoices(rows)} />
 			{#if shown.length === 0}
 				<p class="notice">No songs match “{query}”.</p>

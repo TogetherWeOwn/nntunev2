@@ -1,0 +1,110 @@
+<script lang="ts">
+	import '../design/signed-in.css';
+	import { goto } from '$app/navigation';
+	import { saved } from '../library/saved.svelte.js';
+	import { getAppPlayer } from '../player/appPlayerContext.js';
+	import { currentTrack } from '../player/queue.js';
+	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
+	import ErrorReference from '../shell/ErrorReference.svelte';
+	import ActionRow from '../ui/ActionRow.svelte';
+	import CollectionHeader from '../ui/CollectionHeader.svelte';
+	import TrackTable from '../ui/TrackTable.svelte';
+	import { rowsSummary, type TrackRow } from '../ui/track-table.js';
+	import type { CatalogueTrack } from './client.js';
+	import MixCover from './MixCover.svelte';
+	import { mixPlaylistId, mixSavedItem, mixTint } from './mixes.js';
+	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
+	import { playId, playTracks, shuffled } from './play.js';
+	import RequestButton from './RequestButton.svelte';
+
+	let { id }: { id: string } = $props();
+
+	const player = getAppPlayer();
+	const queueStore = player.queue;
+	const playingId = $derived(currentTrack($queueStore)?.id ?? null);
+	const view = $derived(mixes.state);
+	const mix = $derived(view.kind === 'ready' ? view.data.mixes.find((entry) => entry.id === id) : undefined);
+
+	loadMixesWhileMounted();
+
+	const row = (track: CatalogueTrack): TrackRow => ({
+		key: track.mbid, id: playId(track), title: track.title, artist: track.artist,
+		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
+		album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
+		artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
+	});
+	const rows = $derived(mix?.tracks.map(row) ?? []);
+	const missingRows = $derived(catalogueVisibility.showUnavailable ? (mix?.missing.map(row) ?? []) : []);
+	const isSaved = $derived(mix ? saved.has('playlist', mixPlaylistId(mix)) : false);
+	const tint = $derived(mix && `color-mix(in srgb, var(--nt-accent) ${mixTint(mix.id).strength}%, var(--nt-bg))`);
+
+	function toggleSaved() {
+		if (mix) saved.toggle(mixSavedItem(mix));
+	}
+	const menuLabel = $derived(isSaved ? 'Remove from Your Library' : 'Save to Your Library');
+</script>
+
+<svelte:head><title>{mix ? `${mix.title} — NNTune` : 'Made For You — NNTune'}</title></svelte:head>
+
+<main class="nt-workbench-page nt-signed-page mix" id="main-content" aria-busy={view.kind === 'loading' || view.kind === 'idle'}>
+	{#if mix}
+		<CollectionHeader eyebrow="Made for you" title={mix.title} {tint}>
+			{#snippet cover()}<MixCover {mix} sizes="14.5rem" />{/snippet}
+			{#snippet meta()}
+				{#if mix.subtitle}<span>{mix.subtitle}</span>{/if}
+				<span>{rowsSummary(rows)}</span>
+			{/snippet}
+		</CollectionHeader>
+		<ActionRow
+			playLabel={`Play ${mix.title}`}
+			onplay={() => playTracks(player, mix.tracks, 0)}
+			onshuffle={() => playTracks(player, shuffled(mix.tracks), 0)}
+			saved={isSaved} onsave={toggleSaved}
+			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
+		/>
+		<TrackTable {rows} label={`${mix.title} tracks`} {playingId}
+			onplay={(picked) => playTracks(player, mix.tracks, mix.tracks.findIndex((track) => track.mbid === picked.key))} />
+		{#if missingRows.length}
+			<section class="missing" aria-labelledby="mix-missing">
+				<h2 id="mix-missing">Not on NNTune yet</h2>
+				<p>Ask for these and we’ll try to add them.</p>
+				<TrackTable rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
+					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} title={picked.title} />{/snippet}
+				</TrackTable>
+			</section>
+		{/if}
+	{:else if view.kind === 'idle' || view.kind === 'loading'}
+		<div class="loading" role="status"><span class="nt-visually-hidden">Loading mix</span><i class="skeleton cover"></i>{#each { length: 6 } as _}<i class="skeleton row"></i>{/each}</div>
+	{:else}
+		<section class="notice" role={view.kind === 'error' ? 'alert' : undefined}>
+			{#if view.kind === 'signin'}
+				<h1>Sign in to see this mix</h1>
+				<p>Mixes are made from your listening. <a href="/login">Sign in</a> and we will bring you back.</p>
+			{:else if view.kind === 'error'}
+				<h1>This mix didn’t load</h1>
+				<p>Something went wrong on our side.</p>
+				{#if view.reference}<p><ErrorReference reference={view.reference} /></p>{/if}
+				<button type="button" onclick={() => void mixes.load(true)}>Try again</button>
+			{:else}
+				<h1>We couldn’t find that mix</h1>
+				<p>Mixes refresh as you listen. <a href="/made-for-you">Back to Made For You</a></p>
+			{/if}
+		</section>
+	{/if}
+</main>
+
+<style>
+	main.mix { max-inline-size: none; display: grid; align-content: start; gap: var(--nt-space-px-24); padding-block-start: var(--nt-space-px-24); }
+	.missing { display: grid; gap: var(--nt-space-px-4); margin-block-start: var(--nt-space-px-16); }
+	.missing h2 { margin: 0; font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-strong); }
+	.missing p { margin: 0 0 var(--nt-space-px-8); color: var(--nt-fg-muted); }
+	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); margin: 0; padding: var(--nt-space-px-64) 0; border: 0; background: none; }
+	.notice h1 { margin: 0; font-size: var(--nt-text-3xl); line-height: var(--nt-leading-3xl); }
+	.notice p { margin: 0; color: var(--nt-fg-muted); }
+	.loading { display: grid; gap: var(--nt-space-px-4); }
+	.skeleton { display: block; background: var(--nt-surface-tint); animation: pulse 1.4s ease-in-out infinite alternate; }
+	.cover.skeleton { inline-size: 14.5rem; aspect-ratio: 1; margin-block-end: var(--nt-space-px-24); border-radius: var(--nt-radius-sm); }
+	.row.skeleton { block-size: 3.5rem; border-radius: var(--nt-radius-md); }
+	@keyframes pulse { to { opacity: 0.55; } }
+	@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+</style>

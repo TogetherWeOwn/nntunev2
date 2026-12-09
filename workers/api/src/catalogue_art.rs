@@ -142,7 +142,11 @@ fn image_type(response: &Response) -> Option<String> {
     .then_some(mime)
 }
 
-fn image_response(body: ResponseBody, mime: &str, cache: &str) -> WorkerResult<Response> {
+pub(super) fn image_response(
+    body: ResponseBody,
+    mime: &str,
+    cache: &str,
+) -> WorkerResult<Response> {
     let mut response = Response::from_body(body)?;
     let headers = response.headers_mut();
     headers.set("content-type", mime)?;

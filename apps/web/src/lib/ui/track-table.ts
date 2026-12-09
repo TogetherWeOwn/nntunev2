@@ -6,6 +6,8 @@ export interface TrackRow {
 	key: string;
 	/** The id the player queues and plays. */
 	id: string;
+	/** The recording MBID a playlist stores, when it is not `id`. */
+	mbid?: string;
 	title: string;
 	artist: string | null;
 	artistHref?: string;

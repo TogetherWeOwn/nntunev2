@@ -68,6 +68,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 					const paidPilot = confirmed && cancelAtPeriodEnd;
 					await page.route('**/v1/**', (route) => {
 						const path = new URL(route.request().url()).pathname;
+						if (path === '/v1/me/playlists') return route.fulfill({ json: { folders: [], playlists: [] } });
 						calls.push({ path, method: route.request().method() });
 						if (path === '/v1/me/subscription') {
 							return route.fulfill({ json: {

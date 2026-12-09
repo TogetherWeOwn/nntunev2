@@ -65,7 +65,7 @@ afterEach(() => {
 describe('saved items', () => {
 	it('toggles, lists newest first by kind, and persists under the context key', () => {
 		expect(saved.toggle(album('1'))).toBe(true);
-		saved.toggle({ kind: 'playlist', id: 'p', title: 'Mix', subtitle: '', artPath: null, trackIds: ['t1'] });
+		saved.toggle({ kind: 'artist', id: 'p', title: 'Mix', subtitle: '', artPath: null });
 		saved.toggle(album('2'));
 		expect(saved.items.map((item) => item.id)).toEqual(['2', 'p', '1']);
 		expect(saved.list('album').map((item) => item.id)).toEqual(['2', '1']);
@@ -73,6 +73,22 @@ describe('saved items', () => {
 		expect(saved.toggle(album('1'))).toBe(false);
 		expect(saved.has('album', '1')).toBe(false);
 		expect(JSON.parse(local.getItem(`${LIBRARY_SAVED_KEY}.account-a`) ?? '[]')).toHaveLength(2);
+	});
+
+	it('keeps device-local playlists out of the list until the account has them, then drops them', () => {
+		const key = `${LIBRARY_SAVED_KEY}.account-a`;
+		local.setItem(key, JSON.stringify([
+			{ kind: 'playlist', id: 'p1', title: 'Mix', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: ['t1'] },
+			{ kind: 'album', id: 'a1', title: 'Album', subtitle: '', artPath: null, savedAt: 2 }
+		]));
+		saved.reload();
+		expect(saved.items.map((item) => item.id)).toEqual(['a1']);
+		expect(saved.legacyPlaylists).toEqual([{ id: 'p1', title: 'Mix', trackIds: ['t1'] }]);
+		saved.upsert(album('2'));
+		expect(JSON.parse(local.getItem(key) ?? '[]').map((entry: { id: string }) => entry.id)).toContain('p1');
+		saved.dropLegacy(['p1']);
+		expect(saved.legacyPlaylists).toEqual([]);
+		expect(JSON.parse(local.getItem(key) ?? '[]').map((entry: { id: string }) => entry.id)).not.toContain('p1');
 	});
 
 	it('upsert updates metadata in place and keeps savedAt', () => {
@@ -219,6 +235,27 @@ describe('saved items on the account', () => {
 		saved.sync();
 		await new Promise((resolve) => setTimeout(resolve));
 		expect(server.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+	});
+
+	it('treats playlists as legacy: never sent up, kept out of the list, and deleted from the account once dropped', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'legacy');
+		local.setItem(`${LIBRARY_SAVED_KEY}.legacy`, JSON.stringify([
+			{ kind: 'playlist', id: uuid(7), title: 'Device mix', subtitle: 'Playlist', artPath: null, savedAt: 1, trackIds: ['t1'] },
+			{ ...album(uuid(2)), savedAt: 2 }
+		]));
+		const server = accountServer([{ kind: 'playlist', id: uuid(8), title: 'Synced mix', subtitle: 'Playlist', art_path: null, saved_at: 4, pinned_at: null, track_ids: ['t2'] }, wire(3, 'Elsewhere', 11)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.legacyPlaylists.map((entry) => entry.id).sort()).toEqual([uuid(7), uuid(8)].sort()));
+		await saved.settled();
+		expect(saved.items.map((item) => item.id).sort()).toEqual([uuid(2), uuid(3)].sort());
+		expect((server.calls.find((call) => call.method === 'POST')!.body as { items: { kind: string }[] }).items.map((item) => item.kind)).toEqual(['album']);
+
+		saved.dropLegacy([uuid(7), uuid(8), 'local-only']);
+		expect(saved.legacyPlaylists).toEqual([]);
+		expect(JSON.parse(local.getItem(`${LIBRARY_SAVED_KEY}.legacy`) ?? '[]').map((entry: { kind: string }) => entry.kind)).not.toContain('playlist');
+		await vi.waitFor(() => expect(server.calls.filter((call) => call.method === 'DELETE').map((call) => call.path)).toEqual([
+			`/v1/me/library/playlist/${uuid(7)}`, `/v1/me/library/playlist/${uuid(8)}`
+		]));
 	});
 
 	it('keeps the device copy when the account cannot be read and reads it on the next sync', async () => {

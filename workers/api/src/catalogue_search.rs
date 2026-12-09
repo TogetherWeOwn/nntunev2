@@ -4,7 +4,11 @@
 //! similarity of the title and "title artist" text plus the log of the
 //! entity's release count. Entities below the views' release-count cut-offs
 //! are not searchable: the whole-mirror trigram search that once filled short
-//! pages took seconds. The handler adds `available`.
+//! pages took seconds. Each statement scores the 300 most released names that
+//! start with the query, read from the covering prefix indexes without visiting
+//! the heap (a trigram match costs a random heap read per row, ~0.7 ms cold);
+//! trigram matches join them only where the `.sql` file says. The handler adds
+//! `available`.
 //!
 //! `q` may carry tags (see [`Filters`]); they narrow the same views and the
 //! rest of `q` is the free text. A kind a tag cannot describe yields no rows:
@@ -269,6 +273,7 @@ async fn run<T>(
     wanted: bool,
     kind: Kind,
     query: &SearchQuery,
+    only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, Error>,
 ) -> Result<Vec<T>, StoreError> {
     if !wanted {
@@ -286,11 +291,11 @@ async fn run<T>(
     // already cut the candidates down.
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
-    let plain = filters.is_empty() && !query.text.contains(' ');
     let base = [
         (&query.text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
         (&pattern, Type::TEXT),
+        (&only, Type::TEXT_ARRAY),
     ];
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
         Kind::Artists => vec![(&artist, Type::TEXT), (&wide, Type::TEXT)],
@@ -310,7 +315,6 @@ async fn run<T>(
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
-            (&plain, Type::BOOL),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
@@ -403,10 +407,21 @@ async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreE
 pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
+    only: Option<&[String]>,
 ) -> Result<SearchResults, StoreError> {
     if !query.text.chars().any(char::is_alphanumeric) && query.filters.is_empty() {
         return Ok(SearchResults::default());
     }
+    let only = match only {
+        Some(recordings) => Some(Only::read(db, recordings).await?),
+        None => None,
+    };
+    let keep = |pick: fn(&Only) -> &[String]| only.as_ref().map(pick);
+    let (artists_only, albums_only, tracks_only) = (
+        keep(|o| &o.artists),
+        keep(|o| &o.groups),
+        keep(|o| &o.recordings),
+    );
     let several = query.text.contains(' ');
     let filters = &query.filters;
     let wants_artists = query.artists && filters.fits_artists();
@@ -414,9 +429,16 @@ pub(crate) async fn search_mirror(
     let wants_tracks = query.tracks && filters.fits_tracks(&query.text);
     let (_, artists, albums, tracks) = try_join4(
         word_floor(db, several.then_some("0.8")),
-        run(db, wants_artists, Kind::Artists, query, artist),
-        run(db, wants_albums, Kind::Albums, query, album),
-        run(db, wants_tracks, Kind::Tracks, query, track),
+        run(
+            db,
+            wants_artists,
+            Kind::Artists,
+            query,
+            artists_only,
+            artist,
+        ),
+        run(db, wants_albums, Kind::Albums, query, albums_only, album),
+        run(db, wants_tracks, Kind::Tracks, query, tracks_only, track),
     )
     .await?;
     let mut results = SearchResults {
@@ -431,8 +453,8 @@ pub(crate) async fn search_mirror(
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
-            run(db, short_albums, Kind::Albums, query, album),
-            run(db, short_tracks, Kind::Tracks, query, track),
+            run(db, short_albums, Kind::Albums, query, albums_only, album),
+            run(db, short_tracks, Kind::Tracks, query, tracks_only, track),
         )
         .await?;
         if short_albums {

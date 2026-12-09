@@ -6,6 +6,10 @@ export type MenuAction = {
 	destructive?: boolean;
 	disabled?: boolean;
 	hint?: string;
+	/** On a group: its submenu starts with a search box, named by this text, that filters the choices by label. */
+	search?: string;
+	/** Stays listed while a search filters the others. */
+	pinned?: boolean;
 } & ({ run: () => void; children?: never } | { children: MenuAction[]; run?: never });
 
 /** One-choice groups add no navigation; keep their sole action inline. */
@@ -22,6 +26,7 @@ export interface MenuRequest {
 	label: string;
 	actions: MenuAction[];
 	initialIndex?: number;
+	search?: string;
 	fallbackFocus?: () => void;
 	invoker: HTMLElement;
 	x: number;

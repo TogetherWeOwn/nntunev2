@@ -96,7 +96,7 @@ function credits(value: unknown): CatalogueCredit[] {
 	});
 }
 
-function track(row: Json): CatalogueTrack | null {
+export function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
 	const release_mbid = id(row.release_mbid), track_id = id(row.track_id), plays = count(row.plays);
