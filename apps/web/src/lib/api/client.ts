@@ -566,15 +566,6 @@ export type HiddenTrack = { id: string; title: string; artist: string };
 export type HiddenArtist = { id: string; name: string };
 export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
 
-function hiddenList(body: unknown): HiddenList {
-	const { tracks, artists } = (body ?? {}) as { tracks?: unknown; artists?: unknown };
-	const text = (value: unknown): value is string => typeof value === 'string';
-	if (!Array.isArray(tracks) || !Array.isArray(artists) ||
-		!tracks.every((t) => text(t?.id) && text(t?.title) && text(t?.artist)) ||
-		!artists.every((a) => text(a?.id) && text(a?.name))) throw new Error('Invalid hidden list');
-	return { tracks, artists };
-}
-
 export class ApiClient {
 	private readonly baseUrl: string;
 	private readonly fetchFn: FetchFn;
@@ -675,7 +666,7 @@ export class ApiClient {
 
 	/** The member's hidden songs and blocked artists. */
 	async getHidden(signal?: AbortSignal): Promise<HiddenList> {
-		return hiddenList(await this.get<unknown>('/v1/me/hidden', undefined, signal));
+		return this.get<HiddenList>('/v1/me/hidden', undefined, signal);
 	}
 
 	/** Hide a song (`track`, with the labels the manage list shows) or block an artist. */
