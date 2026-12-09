@@ -157,6 +157,25 @@ class ProbeTests(unittest.TestCase):
             relay.probe("https://relay.example", "f" * 64, NEW, True, lambda *a, **k: response(502), lambda _: None)
 
 
+class BearerlessProbeTests(unittest.TestCase):
+    def test_a_bearer_the_relay_refuses_is_reported_not_trusted(self):
+        for status, expected in ((204, True), (401, False)):
+            self.assertIs(relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(status)), expected)
+        self.assertIs(relay.bearer_works("https://r", "", lambda *a, **k: response(204)), False)
+        with self.assertRaises(relay.Refused):
+            relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(502))
+
+    def test_the_open_probe_needs_a_matching_reference_after_the_deploy_only(self):
+        good = response(401, "a" * 16, json.dumps({"request_id": "a" * 16}).encode())
+        self.assertEqual(relay.probe_open("https://r", True, lambda *a, **k: good, lambda _: None), "a" * 16)
+        old = response(401)
+        self.assertIsNone(relay.probe_open("https://r", False, lambda *a, **k: old, lambda _: None))
+        with self.assertRaises(relay.Refused):
+            relay.probe_open("https://r", True, lambda *a, **k: old, lambda _: None)
+        with self.assertRaises(relay.Refused):
+            relay.probe_open("https://r", True, lambda *a, **k: response(204), lambda _: None)
+
+
 class RollbackTests(unittest.TestCase):
     def test_the_recorded_version_is_put_back_and_confirmed(self):
         now = live(build=NEW, version=AFTER, deployment="d2")
