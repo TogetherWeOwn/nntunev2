@@ -9,13 +9,14 @@
 	import { currentTrack } from '../player/queue.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
 	import { formatTrackDuration } from '../trackRequests.js';
+	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack, type CatalogueTrack } from './client.js';
 	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import RequestButton from './RequestButton.svelte';
-	import { catalogueRow, copyTrackLink } from './track-rows.js';
+	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; track: CatalogueTrack } | { kind: 'error'; reference?: string };
@@ -78,7 +79,7 @@
 				...(track.available ? [{ label: 'Add to queue', run: () => enqueueTracks(player, [track]) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
 				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
-				{ label: 'Copy link', run: () => copyTrackLink(track) }
+				shareMenuAction(trackShareTarget(track))
 			]}
 		/>
 		<TrackTable
@@ -86,7 +87,7 @@
 			onplay={() => void playTracks(player, [track], 0)}
 			onplaynext={() => enqueueNext(player, [track])}
 			onqueue={() => enqueueTracks(player, [track])}
-			oncopylink={() => copyTrackLink(track)}
+			onshare={() => shareTrack(track)}
 		/>
 	{:else if view.kind === 'loading'}
 		<div class="hero" role="status"><span class="nt-visually-hidden">Loading song</span><div class="cover skeleton"></div><div class="head"><i class="skeleton line short"></i><i class="skeleton line"></i></div></div>

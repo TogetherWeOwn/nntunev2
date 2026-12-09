@@ -428,6 +428,17 @@ test('[NAV-02c v2] entity and look-alike routes mark no primary destination', as
 	}
 });
 
+test('Share opens a visible dialog in the phone shell, where the rail is hidden', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await mockLibrary(page, 200, []);
+	await mockAccountApis(page);
+	await installCatalogueMocks(page);
+	await page.goto(`/artist/${artists[0]!.mbid}`);
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+	await expect(page.getByRole('dialog', { name: /^Share / })).toBeVisible();
+});
+
 // [gate: player bar]
 test.fixme('[NAV-03b v2] playback state survives client-side navigation', async ({ page }) => {
 	await mockLibrary(page, 200, PLAYABLE_ITEMS);

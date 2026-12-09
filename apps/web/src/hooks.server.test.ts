@@ -111,6 +111,26 @@ describe('handle error references', () => {
 	});
 });
 
+describe('frame protection', () => {
+	const csp = "default-src 'self'; frame-ancestors 'none'";
+	const page = () => new Response(PAGE, { headers: { 'content-type': 'text/html', 'content-security-policy': csp } });
+
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+	});
+
+	it('lets any site frame the embed card and nothing else', async () => {
+		const embed = await renderRequest('https://nntune.com/embed/track/x', '/embed/[kind]/[id]', { response: page() });
+		expect(embed.headers.get('x-frame-options')).toBeNull();
+		expect(embed.headers.get('content-security-policy')).toBe("default-src 'self'; frame-ancestors *");
+		for (const route of ['/s/[kind]/[id]', '/', '/login']) {
+			const other = await renderRequest('https://nntune.com' + route, route, { response: page() });
+			expect(other.headers.get('x-frame-options'), route).toBe('DENY');
+			expect(other.headers.get('content-security-policy'), route).toBe(csp);
+		}
+	});
+});
+
 describe('signed-out visitors', () => {
 	const files = {
 		...import.meta.glob('/src/routes/**/+page.svelte'),

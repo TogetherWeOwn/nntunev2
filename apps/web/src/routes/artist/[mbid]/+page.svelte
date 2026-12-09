@@ -10,10 +10,11 @@
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { enqueueTracks, playTracks } from '#lib/catalogue/play.js';
-	import { catalogueRow, copyTrackLink } from '#lib/catalogue/track-rows.js';
+	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
+	import { shareMenuAction } from '#lib/share/shareActions.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
@@ -71,10 +72,12 @@
 <main class="nt-workbench-page artist" id="main-content" aria-busy={artist.view.kind === 'loading'}>
 	{#if artist.view.kind === 'ready' && detail}
 		{@const { artist: head, albums } = detail}
-		<CollectionHeader eyebrow="Artist" title={head.name} artUrl={artistImagePath(mbid, 500)} round meta={facts.length ? meta : undefined} />
+		{@const artistArt = artistImagePath(mbid, 500)}
+		<CollectionHeader eyebrow="Artist" title={head.name} artUrl={artistArt} round meta={facts.length ? meta : undefined} />
 		<div class="actions">
 			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playTracks(player, popular, firstPlayable)}
-				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow} />
+				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
+				menu={[shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}
 		</div>
 		{#if popular.length}
@@ -83,7 +86,7 @@
 				<TrackTable {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
 					onplay={(row) => playTracks(player, shown, rows.indexOf(row))}
 					onqueue={queue}
-					oncopylink={(row) => copyTrackLink(trackOf(row))} />
+					onshare={(row) => shareTrack(trackOf(row))} />
 				{#if popular.length > 5}
 					<button type="button" class="more" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>{expanded ? 'Show less' : 'See more'}</button>
 				{/if}

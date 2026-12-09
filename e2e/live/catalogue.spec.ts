@@ -67,6 +67,21 @@ liveSuite('live catalogue', () => {
     });
   });
 
+  test('share: an album link previews with its cover and its embed can be framed', async ({ page, journey }) => {
+    const id = LOVER.split('/').pop();
+    await journey.step('share page carries the preview card', async () => {
+      const html = await (await page.request.get(`/s/album/${id}`)).text();
+      expect(html).toContain('property="og:title" content="Lover"');
+      expect(html).toMatch(/property="og:image" content="https:\/\/[^"]+\/v1\/art\/release-group\//);
+    });
+    await journey.step('embed drops frame protection, the app keeps it', async () => {
+      const embed = await page.request.get(`/embed/album/${id}`);
+      expect(embed.headers()['x-frame-options']).toBeUndefined();
+      expect(embed.headers()['content-security-policy']).toContain('frame-ancestors *');
+      expect((await page.request.get('/login')).headers()['x-frame-options']).toBe('DENY');
+    });
+  });
+
   test('artist page: Taylor Swift', async ({ page, journey }) => {
     await journey.step('open artist', () => page.goto(ARTIST));
     await journey.step('heading and play', async () => {

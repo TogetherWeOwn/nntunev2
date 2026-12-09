@@ -349,7 +349,10 @@ violate it.
   `frame-ancestors 'none'` (defense in depth against clickjacking on
   auth/vault flows, assets A1–A5). **Violated by:** relaxing either side
   (`SAMEORIGIN`, `allow-from`, or a `frame-ancestors` origin list) so the
-  login, magic-link, passkey, or vault pages become frameable.
+  login, magic-link, passkey, or vault pages become frameable. The one
+  exception is `/embed/*`, the public share card: it holds no session
+  data and its only action is a link that opens NNTune in a new tab, so
+  `hooks.server.ts` drops both headers for that route id alone.
 - **Fail-closed `cspSources` (misconfiguration throws at build).** Empty
   base URL means same-origin (`'self'` only). Anything else must be an
   absolute `https:` URL with any path stripped to its origin; a

@@ -9,7 +9,7 @@
 	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 	import { enqueueNext, enqueueTracks, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
-	import { catalogueRow, copyTrackLink } from '../catalogue/track-rows.js';
+	import { catalogueRow, shareTrack } from '../catalogue/track-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { currentTrack } from '../player/queue.js';
@@ -141,7 +141,7 @@
 				onplay={(row) => void playTracks(player, rows, rows.indexOf(trackOf.get(row.key)!))}
 				onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
 				onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
-				oncopylink={(row) => copyTrackLink(trackOf.get(row.key))}
+				onshare={(row) => shareTrack(trackOf.get(row.key))}
 				extraActions={(row) => [{ label: 'Remove from this playlist', destructive: true, run: () => removeFromPlaylist(id, trackOf.get(row.key)!.mbid) }]}
 			/>
 		{:else}

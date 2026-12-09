@@ -29,7 +29,7 @@ TARGET_ROUTE_SPECIFIC_GZIP_BYTES = 40_000
 # when its redesign lands under the targets; never remove one to turn a red build green.
 ENFORCED_ROUTES = ("/", "/login")
 # Mirrors apps/web/src/lib/shell/public-routes.ts (pinned by a self-test).
-PUBLIC_BASES = ("/login", "/signup", "/pricing", "/demo", "/auth")
+PUBLIC_BASES = ("/login", "/signup", "/pricing", "/demo", "/auth", "/s")
 # Modules apps/web/src/routes/+layout.ts imports before hydration, per route kind.
 LOAD_TIME_IMPORTS = {"src/lib/player/AppPlayer.svelte": "app"}
 # Same-origin scripts apps/web/src/app.html loads before first paint (pinned).

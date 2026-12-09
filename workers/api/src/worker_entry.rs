@@ -11502,6 +11502,10 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 mod catalogue_art;
 #[path = "catalogue_cache.rs"]
 mod catalogue_cache;
+// The browser playback Worker forwards this path to the general API; keep its Wasm under the ceiling.
+#[cfg(not(feature = "browser-playback-worker"))]
+#[path = "catalogue_share_public.rs"]
+mod catalogue_share_public;
 
 /// Box a large branch behind `dyn Future` so its state machine compiles as a
 /// separate Wasm function. V8 compiles Wasm lazily per function, so a cold
@@ -11765,6 +11769,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         now: worker::Date::now().as_millis() / 1000,
         source_ip: client_source_ip(&headers_map),
     };
+    #[cfg(not(feature = "browser-playback-worker"))]
+    if req.method() == Method::Get && path.starts_with(crate::catalogue_share::PREFIX) {
+        let query = req.url().ok().is_some_and(|url| url.query().is_some());
+        let response = boxed(catalogue_share_public::serve(ctx.store, &path, query)).await;
+        return finish_early(render(&response, &[], &trace_id), "/v1/share/{kind}/{mbid}");
+    }
     if let Some(target) = catalogue_art::Target::path(&request.path) {
         let result =
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
