@@ -776,6 +776,8 @@ jobs:
         run: python3 -B containers/mb-import/tests/test_live_replay.py
       - name: Check the art lookup's link names reach the mirror allowlists
         run: python3 -B containers/mb-import/tests/test_art_link_allowlist.py
+      - name: Run the Wikidata genre sidecar tests
+        run: python3 -B containers/mb-import/tests/test_wikidata_genres.py
       - name: Run offline MusicBrainz timer and alert tests
         run: python3 -B containers/mb-import/tests/test_live_job.py
       - name: Run offline MusicBrainz staging release tests
