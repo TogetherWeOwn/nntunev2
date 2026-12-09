@@ -8,6 +8,9 @@ import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
 import { playId } from './play.js';
 
+/** The artist a row links to and blocks: the first credited one, else the release artist. */
+const leadArtist = (track: CatalogueTrack) => track.artists?.[0]?.mbid ?? track.artist_mbid;
+
 /**
  * A catalogue track as a row of the shared table. `album: false` drops the Album column, for a list
  * that already sits under its album.
@@ -20,8 +23,7 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		artist: track.artist_credit ?? track.artist,
 		...(track.artists && track.artists.length > 1 && { credits: track.artists }),
 		recordingMbid: track.mbid,
-		...(track.artist_mbid && { artistMbid: track.artist_mbid }),
-		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
+		...(leadArtist(track) && { artistMbid: leadArtist(track)!, artistHref: `/artist/${leadArtist(track)}` }),
 		album: album ? track.release : null,
 		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: artAt(track.art_url, 250),

@@ -82,7 +82,8 @@ export function queuedTrack(track: CatalogueTrack): Track {
 	return {
 		id: playId(track), recordingMbid: track.mbid, title: track.title, artist: track.artist_credit ?? track.artist ?? '', streamUrl: '',
 		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {}),
-		...(track.artist_mbid ? { artistMbid: track.artist_mbid } : {}),
+		...(track.artists?.[0]?.mbid ?? track.artist_mbid ? { artistMbid: track.artists?.[0]?.mbid ?? track.artist_mbid! } : {}),
+		...(track.artists && track.artists.length > 1 ? { artistName: track.artists[0]!.name } : {}),
 		...(track.duration_ms ? { durationMs: track.duration_ms } : {})
 	};
 }

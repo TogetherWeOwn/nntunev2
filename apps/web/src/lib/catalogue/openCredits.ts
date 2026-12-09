@@ -6,7 +6,9 @@ let showing = false;
 export async function openCredits(recordingMbid: string) {
 	if (showing) return;
 	showing = true;
-	const { default: CreditsDialog } = await import('./CreditsDialog.svelte');
+	const loaded = await import('./CreditsDialog.svelte').catch(() => null);
+	if (!loaded) return void (showing = false);
+	const { default: CreditsDialog } = loaded;
 	const dialog = mount(CreditsDialog, {
 		target: document.body,
 		props: {

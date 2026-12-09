@@ -15,6 +15,8 @@ export interface Track {
 	artist: string;
 	album?: string;
 	artistMbid?: string;
+	/** The first credited artist alone, when `artist` names several: what Don't play this artist saves. */
+	artistName?: string;
 	/** The MusicBrainz recording, when `id` is a library track id instead. Hidden songs match on it. */
 	recordingMbid?: string;
 	streamUrl: string;

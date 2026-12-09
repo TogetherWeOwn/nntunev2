@@ -44,7 +44,7 @@
 	const artistMbid = $derived(queuedArtist ?? (found?.trackId === trackId ? found?.artistMbid : null));
 
 	const songs = $derived(recordingIds([track ?? undefined]));
-	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist, artistMbid }) : []);
+	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist: track.artistName ?? artist, artistMbid }) : []);
 
 	function dismiss(toggle: string): void {
 		shellQueue.nowPlaying = false;
