@@ -12043,6 +12043,25 @@ where
 }
 
 #[allow(dead_code)] // Used by the mount in the next slice.
+/// getAlbum reads its own release, which can be older than the newest-tracks snapshot.
+/// Params merge as the app's dispatch does (query first, then a POST body), so both see one id;
+/// the mirror returns ids lowercase and the app matches them exactly.
+fn subsonic_album_filter(method: &str, path: &str, query: &str, body: &str) -> Option<String> {
+    use nntune_subsonic::routes::{route, Route};
+    if !matches!(route(path), Route::Endpoint("getAlbum")) {
+        return None;
+    }
+    let merged = if method == "POST" && !body.is_empty() {
+        format!("{query}&{body}")
+    } else {
+        query.to_string()
+    };
+    nntune_subsonic::endpoints::Params::parse(&merged)
+        .get("id")
+        .filter(|id| crate::catalogue::is_catalogue_mbid(id))
+        .map(str::to_ascii_lowercase)
+}
+
 async fn catalogue_for_route<F, S, R, E>(path: &str, load: F) -> Result<R, E>
 where
     F: FnOnce() -> S,
@@ -12309,15 +12328,8 @@ pub async fn subsonic_mount(
                 catalogue_art::subsonic(&env, store, principal.user_id(), policy, &input).await,
             );
         }
-        // getAlbum reads its own album, which can be older than the newest-tracks snapshot.
-        let params = nntune_subsonic::endpoints::Params::parse(merged);
-        let album = matches!(
-            nntune_subsonic::routes::route(path),
-            nntune_subsonic::routes::Route::Endpoint("getAlbum")
-        )
-        .then(|| params.get("id"))
-        .flatten()
-        .filter(|id| crate::catalogue::is_catalogue_mbid(id));
+        let album = subsonic_album_filter(method, path, query, body);
+        let album = album.as_deref();
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
                 let settings = private_browser_worker::Settings::load(&env).ok_or(StoreError)?;
@@ -13282,6 +13294,32 @@ mod billing_store_postgres_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsonic_get_album_filters_to_the_requested_release() {
+        const ID: &str = "1de625a1-55a5-4f8a-96f9-6d0a2a37ddcd";
+        let upper = ID.to_ascii_uppercase();
+        let auth = "u=m&apiKey=k&c=probe&v=1.16.1&f=json";
+        let filter = |method, path, query: &str, body: &str| {
+            subsonic_album_filter(method, path, query, body)
+        };
+        let want = Some(ID.to_string());
+        let get = format!("{auth}&id={upper}");
+        assert_eq!(filter("GET", "/rest/getAlbum.view", &get, ""), want);
+        assert_eq!(
+            filter("POST", "/rest/getAlbum", auth, &format!("id={ID}")),
+            want
+        );
+        assert_eq!(filter("GET", "/rest/getSong.view", &get, ""), None);
+        assert_eq!(
+            filter("GET", "/rest/getAlbum.view", &format!("{auth}&id=al-1"), ""),
+            None
+        );
+        assert_eq!(
+            filter("GET", "/rest/getAlbum.view", auth, &format!("id={ID}")),
+            None
+        );
+    }
 
     #[test]
     fn stripe_livemode_is_live_only_on_an_exact_one() {
