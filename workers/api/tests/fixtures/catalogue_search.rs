@@ -89,6 +89,11 @@ fn search_query_string_follows_the_documented_contract() {
     assert_eq!(tagged.q, "Artist:\"Taylor Swift\" year:2019 lover foo:bar");
     assert_eq!((tagged.text.as_str(), tagged.filters.artist.as_deref()), ("lover foo:bar", Some("Taylor Swift")));
     assert_eq!(tagged.filters.years, Some((2019, 2019)));
+    let kinds = parse("q=genre%3A%22Hip+Hop%22+label%3Awarp+lover").unwrap();
+    assert_eq!((kinds.filters.genre.as_deref(), kinds.filters.label.as_deref()), (Some("Hip Hop"), Some("warp")));
+    assert_eq!(kinds.text, "lover");
+    assert_ne!(kinds.cache_key(), parse("q=lover").unwrap().cache_key());
+    assert_ne!(kinds.cache_key(), parse("q=genre%3A%22Hip+Hop%22+lover").unwrap().cache_key());
     // The cache key follows what is searched: the same tags in another case or order share it.
     let reordered = parse("q=lover+foo%3Abar+YEAR%3A2019+artist%3A%22Taylor+Swift%22").unwrap();
     assert_eq!(tagged.cache_key(), reordered.cache_key());
