@@ -84,6 +84,8 @@ pub mod lyrics_search;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 mod lyrics_store;
 mod magic_redemption;
+#[cfg(not(feature = "browser-playback-worker"))]
+pub mod member_devices;
 pub mod meter_sink;
 pub mod music_source_runtime;
 pub mod native_rest;
@@ -122,7 +124,6 @@ mod private_trial_dispatch_wasm;
 mod production_smoke;
 pub mod random;
 pub mod rate_limit;
-pub mod realtime_presence;
 pub mod request_fulfilment;
 pub mod rotation;
 pub mod session;

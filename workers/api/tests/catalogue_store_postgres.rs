@@ -2962,3 +2962,179 @@ async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
     accounts.cleanup().await;
     result.unwrap();
 }
+
+#[tokio::test]
+async fn member_devices_sync_command_cap_and_isolation() {
+    use nntune_api::member_devices::{Command, Sync, SyncOutcome, SyncReply};
+
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (alice, bob) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let db = &accounts.observer;
+    let result: Result<(), String> = async {
+        let fresh = || async {
+            Ok::<_, String>(catalogue_store_for_postgres_test(
+                private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)),
+            ))
+        };
+        let sync = |id: &str, state: bool| {
+            let state = if state {
+                r#","state":{"track_id":"track-1","position_ms":9000,"paused":false,"volume":70}"#
+            } else {
+                ""
+            };
+            Sync::parse(format!(r#"{{"device_id":"{id}","label":"Device {id}","kind":"phone"{state}}}"#).as_bytes())
+                .ok_or_else(|| "sync body".to_string())
+        };
+        let run = |user: &str, id: &str, state: bool| {
+            let (user, id) = (user.to_owned(), id.to_owned());
+            let (fresh, sync) = (&fresh, &sync);
+            async move {
+                match fresh().await?.device_sync(&user, &sync(&id, state)?).await.map_err(|_| "sync failed")? {
+                    SyncOutcome::Synced(reply) => Ok::<SyncReply, String>(reply),
+                    SyncOutcome::Throttled => Err("throttled".to_string()),
+                }
+            }
+        };
+        let ids = |reply: &SyncReply| reply.devices.iter().map(|d| d.device_id.clone()).collect::<Vec<_>>();
+        // Every call reads "now" from the database, so age rows by moving them back.
+        let both = vec![alice.clone(), bob.clone()];
+        let age = |seconds: f64| {
+            let both = &both;
+            async move {
+                db.execute("UPDATE public.member_devices SET seen_at = seen_at - make_interval(secs => $1) WHERE user_id = ANY($2)", &[&seconds, both])
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        };
+
+        // A first device sees only itself and polls slowly.
+        let first = run(&alice, "d-a", true).await?;
+        if ids(&first) != ["d-a"] || first.poll_hint_ms() != 15_000 || !first.devices[0].is_self {
+            return Err("first sync should list only itself".into());
+        }
+        let state = first.devices[0].state.as_ref().ok_or("state kept")?;
+        if (state.track_id.as_deref(), state.position_ms, state.paused, state.volume) != (Some("track-1"), Some(9000), false, 70) {
+            return Err("state not stored".into());
+        }
+
+        // A second device sees both, without state, and both poll fast.
+        let second = run(&alice, "d-b", false).await?;
+        if ids(&second) != ["d-a", "d-b"] || second.poll_hint_ms() != 2_000 || second.devices[1].state.is_some() {
+            return Err("second device view wrong".into());
+        }
+        // The same device again within 250 ms writes nothing (a seen_at in the
+        // future keeps this independent of how fast the test runs).
+        db.execute("UPDATE public.member_devices SET seen_at = now() + interval '10 seconds' WHERE user_id = $1 AND device_id = 'd-b'", &[&alice]).await.map_err(|e| e.to_string())?;
+        let again = fresh().await?.device_sync(&alice, &sync("d-b", false)?).await.map_err(|_| "resync failed")?;
+        if again != SyncOutcome::Throttled {
+            return Err("a rapid resync was not throttled".into());
+        }
+        db.execute("UPDATE public.member_devices SET seen_at = now() - interval '2 seconds' WHERE user_id = $1 AND device_id = 'd-b'", &[&alice]).await.map_err(|e| e.to_string())?;
+        age(2.0).await?;
+
+        // Another member never sees, commands or is commanded by these devices.
+        let stranger = run(&bob, "d-x", true).await?;
+        if ids(&stranger) != ["d-x"] {
+            return Err("account isolation: foreign devices listed".into());
+        }
+        let volume = Command::parse(br#"{"kind":"volume","args":{"level":30}}"#).ok_or("volume")?;
+        if fresh().await?.device_command(&bob, "d-b", &volume).await.map_err(|_| "cmd")? {
+            return Err("account isolation: foreign command accepted".into());
+        }
+        if fresh().await?.device_command(&alice, "d-x", &volume).await.map_err(|_| "cmd")? {
+            return Err("account isolation: foreign target accepted".into());
+        }
+        if fresh().await?.device_command(&alice, "d-missing", &volume).await.map_err(|_| "cmd")? {
+            return Err("unknown target accepted".into());
+        }
+
+        // A command is delivered once, to its target only.
+        if !fresh().await?.device_command(&alice, "d-b", &volume).await.map_err(|_| "cmd")? {
+            return Err("command to a live device refused".into());
+        }
+        let own = run(&alice, "d-a", true).await?;
+        if !own.commands.is_empty() {
+            return Err("command delivered to the wrong device".into());
+        }
+        let target = run(&alice, "d-b", false).await?;
+        let got: Vec<_> = target.commands.iter().map(|c| (c.kind.as_str(), c.args.to_string())).collect();
+        if got != [("volume", r#"{"level":30}"#.to_string())] {
+            return Err(format!("command not delivered: {got:?}"));
+        }
+        age(2.0).await?;
+        if !run(&alice, "d-b", false).await?.commands.is_empty() {
+            return Err("command delivered twice".into());
+        }
+
+        // A command older than 30 s is ignored and purged.
+        let transfer = Command::parse(br#"{"kind":"transfer","args":{"track_id":"t","position_ms":1,"paused":true,"queue":["u"]}}"#)
+            .ok_or("transfer")?;
+        fresh().await?.device_command(&alice, "d-b", &transfer).await.map_err(|_| "cmd")?;
+        db.execute("UPDATE public.device_commands SET created_at = created_at - interval '31 seconds'", &[]).await.map_err(|e| e.to_string())?;
+        age(2.0).await?;
+        if !run(&alice, "d-b", false).await?.commands.is_empty() {
+            return Err("an expired command was delivered".into());
+        }
+        let left: i64 = db.query_one("SELECT count(*) FROM public.device_commands WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
+        if left != 0 {
+            return Err("expired command not purged".into());
+        }
+
+        // A device unseen for 45 s is gone: not listed, not commandable.
+        db.execute("UPDATE public.member_devices SET seen_at = seen_at - interval '60 seconds' WHERE user_id = $1 AND device_id = 'd-a'", &[&alice]).await.map_err(|e| e.to_string())?;
+        if fresh().await?.device_command(&alice, "d-a", &volume).await.map_err(|_| "cmd")? {
+            return Err("a dead device accepted a command".into());
+        }
+        age(2.0).await?;
+        if ids(&run(&alice, "d-b", false).await?) != ["d-b"] {
+            return Err("a dead device was listed".into());
+        }
+
+        // The ninth live device evicts the one seen longest ago.
+        for id in ["e-1", "e-2", "e-3", "e-4", "e-5", "e-6"] {
+            run(&alice, id, false).await?;
+            age(1.0).await?;
+        }
+        let live = ids(&run(&alice, "e-7", false).await?);
+        if live.len() != 8 || !live.contains(&"d-b".to_string()) {
+            return Err(format!("eight devices should be live: {live:?}"));
+        }
+        let live = ids(&run(&alice, "e-8", false).await?);
+        if live.len() != 8 || !live.contains(&"e-8".to_string()) || live.contains(&"d-b".to_string()) {
+            return Err(format!("cap or eviction wrong: {live:?}"));
+        }
+        let rows: i64 = db.query_one("SELECT count(*) FROM public.member_devices WHERE user_id = $1", &[&alice]).await.map_err(|e| e.to_string())?.get(0);
+        if rows != 8 {
+            return Err("surplus device rows kept".into());
+        }
+
+        // Removal is scoped to the caller.
+        fresh().await?.device_remove(&bob, "e-8").await.map_err(|_| "remove")?;
+        let kept = db.query("SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = 'e-8'", &[&alice]).await.map_err(|e| e.to_string())?;
+        if kept.len() != 1 {
+            return Err("another member removed a device".into());
+        }
+        fresh().await?.device_remove(&alice, "e-8").await.map_err(|_| "remove")?;
+        let gone = db.query("SELECT 1 FROM public.member_devices WHERE user_id = $1 AND device_id = 'e-8'", &[&alice]).await.map_err(|e| e.to_string())?;
+        if !gone.is_empty() {
+            return Err("remove did not delete the device".into());
+        }
+
+        // A deleting account cannot sync, and its rows go with the account.
+        db.execute("UPDATE public.users SET deleting_at = now() WHERE id = $1", &[&bob]).await.map_err(|e| e.to_string())?;
+        if fresh().await?.device_sync(&bob, &sync("d-x", false)?).await.is_ok() {
+            return Err("a deleting account synced".into());
+        }
+        db.execute("INSERT INTO public.device_commands (user_id, target_device_id, kind, args, created_at) VALUES ($1, 'd-x', 'pause', '{}', now())", &[&bob]).await.map_err(|e| e.to_string())?;
+        db.execute("DELETE FROM public.users WHERE id = $1", &[&bob]).await.map_err(|e| e.to_string())?;
+        let orphans: i64 = db
+            .query_one("SELECT (SELECT count(*) FROM public.member_devices WHERE user_id = $1) + (SELECT count(*) FROM public.device_commands WHERE user_id = $1)", &[&bob])
+            .await.map_err(|e| e.to_string())?.get(0);
+        if orphans != 0 {
+            return Err("account deletion left device rows".into());
+        }
+        Ok(())
+    }.await;
+    accounts.cleanup().await;
+    result.unwrap();
+}

@@ -1,0 +1,76 @@
+#[test]
+fn member_device_routes_are_cookie_only_and_validate_before_the_store() {
+    let (h, cookie, secret) = play_bearer_harness("library:read", false);
+    let sync_body = r#"{"device_id":"tab-1","label":"Chrome on Mac","kind":"desktop"}"#;
+    let command_body = r#"{"kind":"volume","args":{"level":40}}"#;
+    let routes = [
+        ("POST", "/v1/me/devices/sync", sync_body),
+        ("POST", "/v1/me/devices/tab-2/commands", command_body),
+        ("DELETE", "/v1/me/devices/tab-2", ""),
+    ];
+    for (method, path, body) in routes {
+        let call = |cookie: Option<String>, origin: Option<&str>| {
+            h.call_full(method, path, Some(body.to_string()), cookie, origin).status
+        };
+        assert_eq!(call(None, Some(ORIGIN)), 401, "{path} needs a session");
+        assert_eq!(call(Some(cookie.clone()), None), 401, "{path} needs the exact Origin");
+        // The fixture store keeps no devices, so a request that clears every
+        // gate reaches it and answers the unavailable envelope.
+        assert_eq!(call(Some(cookie.clone()), Some(ORIGIN)), 503, "{path}");
+        assert_eq!(
+            h.call_full("OPTIONS", path, None, None, Some(ORIGIN)).status,
+            204,
+            "{path} preflight"
+        );
+        let bearer = Request {
+            method: method.into(),
+            path: path.into(),
+            cookie: None,
+            origin: None,
+            authorization: Some(format!("Bearer {secret}")),
+            stripe_signature: None,
+            body: body.as_bytes().to_vec(),
+        };
+        assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 404, "{path} bearer");
+    }
+    for bad in [
+        r#"{"device_id":"tab-1","label":"Chrome","kind":"watch"}"#,
+        r#"{"device_id":"a/b","label":"Chrome","kind":"phone"}"#,
+        "[]",
+    ] {
+        let sync = h.call_full(
+            "POST",
+            "/v1/me/devices/sync",
+            Some(bad.into()),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(sync.status, 400, "{bad}");
+    }
+    for bad in [r#"{"kind":"stop"}"#, r#"{"kind":"volume","args":{"level":101}}"#, ""] {
+        let command = h.call_full(
+            "POST",
+            "/v1/me/devices/tab-2/commands",
+            Some(bad.into()),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(command.status, 400, "{bad}");
+    }
+    // An id that cannot be a device id is no route at all.
+    for path in [
+        "/v1/me/devices/a%2Fb/commands",
+        "/v1/me/devices/a/b/commands",
+        "/v1/me/devices/",
+        "/v1/me/devices",
+    ] {
+        let resp = h.call_full(
+            "POST",
+            path,
+            Some(command_body.into()),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(resp.status, 404, "{path}");
+    }
+}
