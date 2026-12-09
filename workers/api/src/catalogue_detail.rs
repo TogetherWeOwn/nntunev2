@@ -216,6 +216,7 @@ fn candidate(
         release_mbid: Some(release_mbid),
         available: false,
         track_id: None,
+        explicit: None,
     }
 }
 

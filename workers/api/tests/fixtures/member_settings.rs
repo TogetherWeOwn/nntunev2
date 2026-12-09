@@ -206,6 +206,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OTHER), hit(OWNED), hit(SECOND)],

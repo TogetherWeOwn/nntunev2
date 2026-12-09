@@ -2900,6 +2900,15 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError>> {
         async { Ok(Vec::new()) }
     }
+    /// Stored `explicit` flags by recording; `None` is a lookup with no answer.
+    /// Recordings absent from the map are unknown.
+    fn explicit_flags(
+        &self,
+        _mbids: &[&str],
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, Option<bool>>, StoreError>>
+    {
+        async { Ok(Default::default()) }
+    }
     fn catalogue_page(
         &self,
         _kind: crate::catalogue_detail::Kind,
@@ -6775,6 +6784,11 @@ where
     if let Ok(Some(credit)) = credit {
         (track.artists, track.artist_credit) = (credit.artists, credit.artist_credit);
     }
+    track.explicit = explicit_flags(ctx.store, &[&lower])
+        .await
+        .get(&lower)
+        .copied()
+        .flatten();
     catalogue_response(&track)
 }
 
@@ -6828,10 +6842,11 @@ where
         }
         Err(_) => return unavailable(),
     };
-    found
-        .tracks
-        .iter_mut()
-        .for_each(|t| t.set_playable(&available));
+    let flags = explicit_flags(ctx.store, &mbids).await;
+    found.tracks.iter_mut().for_each(|t| {
+        t.set_playable(&available);
+        t.explicit = flags.get(&t.mbid).copied().flatten();
+    });
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
     if kept {
         found.tracks.retain(|t| t.available);
@@ -6980,22 +6995,25 @@ where
     let Ok(found) = ctx.store.catalogue_suggest(&parsed, scope.as_deref()).await else {
         return unavailable();
     };
+    let ids = found
+        .iter()
+        .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
+    let ids: Vec<&str> = ids.map(|s| s.mbid.as_str()).collect();
     let available = match only {
         Some(available) => available,
-        None => {
-            let ids = found
-                .iter()
-                .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
-            let ids: Vec<&str> = ids.map(|s| s.mbid.as_str()).collect();
-            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await {
-                Ok(available) => available,
-                Err(_) => return unavailable(),
-            }
-        }
+        None => match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await {
+            Ok(available) => available,
+            Err(_) => return unavailable(),
+        },
     };
+    let flags = explicit_flags(ctx.store, &ids).await;
+    let mut items = crate::catalogue_suggest::compose(found, &available);
+    items
+        .iter_mut()
+        .for_each(|s| s.explicit = flags.get(&s.mbid).copied().flatten());
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
-        "items": crate::catalogue_suggest::compose(found, &available),
+        "items": items,
     }))
 }
 
@@ -7268,6 +7286,20 @@ where
         Ok(None) => not_found(),
         Err(_) => unavailable(),
     }
+}
+
+/// Stored explicit flags for the tracks. A failed read leaves them unknown
+/// rather than failing the search.
+async fn explicit_flags(
+    store: &impl Store,
+    mbids: &[&str],
+) -> std::collections::HashMap<String, Option<bool>> {
+    // The browser playback Worker stays under a Wasm size ceiling and leaves
+    // flags to the general API.
+    if cfg!(feature = "browser-playback-worker") || mbids.is_empty() {
+        return Default::default();
+    }
+    store.explicit_flags(mbids).await.unwrap_or_default()
 }
 
 /// What a `playable=1` read keeps: every recording the caller can play, each
@@ -12890,6 +12922,7 @@ pub(crate) mod tests {
         new_releases: RefCell<crate::catalogue_new_releases::Feed>,
         new_releases_queries: RefCell<Vec<crate::catalogue_new_releases::NewReleasesQuery>>,
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
+        explicit: RefCell<HashMap<String, Option<bool>>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
@@ -15591,6 +15624,12 @@ pub(crate) mod tests {
         ) -> Result<crate::catalogue_new_releases::Feed, StoreError> {
             self.new_releases_queries.borrow_mut().push(query.clone());
             Ok(self.new_releases.borrow().clone())
+        }
+        async fn explicit_flags(
+            &self,
+            _: &[&str],
+        ) -> Result<HashMap<String, Option<bool>>, StoreError> {
+            Ok(self.explicit.borrow().clone())
         }
         async fn catalogue_page(
             &self,

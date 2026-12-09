@@ -327,6 +327,7 @@ mod tests {
             art_url: None,
             available: false,
             track_id: None,
+            explicit: None,
         }
     }
 

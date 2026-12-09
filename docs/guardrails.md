@@ -91,3 +91,17 @@ Do not extend the spike, and do not copy its approach into new code.
   1 request/second per IP and a descriptive `User-Agent` of the form
   `nntune/<version> ( <contact> )`. Serve product reads from the
   mirror, not the live API.
+
+## Deezer (explicit flag)
+
+- Deezer's public API terms are non-commercial and forbid building a
+  content database, and NNTune is a paid product. The lookup is built but
+  off (`explicit_flag::DEEZER_LOOKUP`) until the owner approves its terms
+  and records what ends that approval, for example the first paid plan.
+  Until then the flag comes only from a bracketed "(Explicit)" or
+  "(Clean)" in the MusicBrainz titles.
+- When it is on, one ISRC goes out (User-Agent `nntune`, no member data, no account) and
+  one boolean comes back. Store the boolean by recording MBID with the
+  time of the lookup; never a Deezer title, id or payload. An answer is
+  kept until something needs it re-checked; only a lookup with no answer
+  is asked again.

@@ -47,6 +47,7 @@ pub mod catalogue_share;
 pub mod catalogue_suggest;
 pub mod credential_session_store;
 pub mod daylist_plan;
+pub mod explicit_flag;
 pub mod export_archive;
 mod field_envelope;
 pub mod handlers;
@@ -245,9 +246,17 @@ pub async fn main(
         if worker_entry::use_general_api(&req, &env) {
             return worker_entry::forward_general_api(&req, &env).await;
         }
-        boxed(worker_entry::dispatch(req, env))
-            .await
-            .map(Into::into)
+        let response = boxed(worker_entry::dispatch(req, env.clone())).await;
+        // The browser playback Worker forwards catalogue reads to the general
+        // API and stays under a Wasm size ceiling, so it never fills flags.
+        #[cfg(not(feature = "browser-playback-worker"))]
+        {
+            let misses = explicit_flag::take_misses();
+            if !misses.is_empty() {
+                _ctx.wait_until(worker_entry::fill_explicit(env, misses));
+            }
+        }
+        response.map(Into::into)
     }
     #[cfg(not(target_arch = "wasm32"))]
     worker_entry::dispatch(worker::Request::from(req), env)

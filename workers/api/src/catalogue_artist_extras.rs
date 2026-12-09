@@ -182,6 +182,7 @@ impl PickCandidates {
             art_url: release_art_path(&recording.release_mbid),
             available: true,
             track_id: Some(track_id),
+            explicit: None,
         })
     }
 }

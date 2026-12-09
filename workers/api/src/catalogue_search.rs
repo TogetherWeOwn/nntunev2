@@ -205,6 +205,9 @@ pub struct TrackHit {
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
+    /// Applied per request after the shared cache, never stored in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<bool>,
 }
 
 impl Credited for TrackHit {
@@ -392,6 +395,7 @@ pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
         duration_ms: row.try_get("duration_ms")?,
         available: false,
         track_id: None,
+        explicit: None,
     })
 }
 

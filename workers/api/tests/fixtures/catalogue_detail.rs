@@ -35,6 +35,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     let artist_page = Page::Artist(ArtistPage {
         albums: vec![album_hit(300)],

@@ -353,6 +353,8 @@ pub struct TrackResponse {
     /// The track id playback opens, when the caller plays by track.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<bool>,
 }
 
 /// Caller-visible library entry: the M1 row (`id`, `recording_mbids`,
@@ -450,6 +452,7 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
         cover_dominant_color: None,
         available,
         track_id: None,
+        explicit: None,
     }
     .single_credit()
 }
@@ -599,6 +602,7 @@ pub fn assemble_release_detail(
                 cover_dominant_color: detail.cover_dominant_color.clone(),
                 available: available.contains(&track.recording_mbid),
                 track_id: available.track_id(&track.recording_mbid, Some(&release.mbid)),
+                explicit: None,
             })
             .map(TrackResponse::single_credit)
             .collect(),
