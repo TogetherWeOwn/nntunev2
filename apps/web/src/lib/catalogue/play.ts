@@ -77,13 +77,24 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	}
 }
 
+/** The artist fields of a table row: the whole credit to read, and the first credited artist to link and block. */
+export function creditFields(track: CatalogueTrack) {
+	const mbid = track.artists?.[0]?.mbid ?? track.artist_mbid;
+	return {
+		artist: track.artist_credit ?? track.artist,
+		...(track.artists && track.artists.length > 1 && { credits: track.artists }),
+		...(mbid && { artistMbid: mbid, artistHref: `/artist/${mbid}` })
+	};
+}
+
 export function queuedTrack(track: CatalogueTrack): Track {
 	const art = track.art_url;
+	const row = creditFields(track);
 	return {
-		id: playId(track), recordingMbid: track.mbid, title: track.title, artist: track.artist_credit ?? track.artist ?? '', streamUrl: '',
+		id: playId(track), recordingMbid: track.mbid, title: track.title, artist: row.artist ?? '', streamUrl: '',
 		...(track.release ? { album: track.release } : {}), ...(art ? { artworkUrl: art } : {}),
-		...(track.artists?.[0]?.mbid ?? track.artist_mbid ? { artistMbid: track.artists?.[0]?.mbid ?? track.artist_mbid! } : {}),
-		...(track.artists && track.artists.length > 1 ? { artistName: track.artists[0]!.name } : {}),
+		...(row.artistMbid ? { artistMbid: row.artistMbid } : {}),
+		...(row.credits ? { artistName: row.credits[0]!.name } : {}),
 		...(track.duration_ms ? { durationMs: track.duration_ms } : {})
 	};
 }

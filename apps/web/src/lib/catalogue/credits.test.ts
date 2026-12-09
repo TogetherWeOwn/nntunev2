@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countryName, creditGroups, formatPartialDate, releaseFacts } from './credit-text.js';
+import { countryName, creditGroups, formatPartialDate, releaseFacts } from './TrackCredits.svelte';
 import type { ReleaseInfo, TrackCredits } from './client.js';
 
 const MBID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;

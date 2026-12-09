@@ -18,7 +18,7 @@
 	import MixCover from './MixCover.svelte';
 	import { mixPlaylistName, mixTint } from './mixes.js';
 	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
-	import { playId, playTracks, shuffled } from './play.js';
+	import { playId, playTracks, shuffled, creditFields } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 
 	let { id }: { id: string } = $props();
@@ -33,8 +33,7 @@
 	onMount(() => void memberPlaylists.load());
 
 	const row = (track: CatalogueTrack): TrackRow => ({
-		key: track.mbid, id: playId(track), title: track.title, artist: track.artist,
-		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
+		key: track.mbid, id: playId(track), title: track.title, ...creditFields(track),
 		album: track.release, ...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: track.art_url, durationMs: track.duration_ms, playable: track.available
 	});

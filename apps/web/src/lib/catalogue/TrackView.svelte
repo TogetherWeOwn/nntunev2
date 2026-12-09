@@ -19,7 +19,6 @@
 	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import { radioAction } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
-	import TrackCredits from './TrackCredits.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
@@ -96,7 +95,7 @@
 			onqueue={() => enqueueTracks(player, [track])}
 			onshare={() => shareTrack(track)}
 		/>
-		<section class="credits" aria-label="Credits"><h2>Credits</h2><TrackCredits mbid={track.mbid} /></section>
+		<section class="credits" aria-label="Credits"><h2>Credits</h2>{#await import('./TrackCredits.svelte') then { default: Credits }}<Credits mbid={track.mbid} />{/await}</section>
 	{:else if view.kind === 'loading'}
 		<div class="hero" role="status"><span class="nt-visually-hidden">Loading song</span><div class="cover skeleton"></div><div class="head"><i class="skeleton line short"></i><i class="skeleton line"></i></div></div>
 		<i class="skeleton play"></i>
