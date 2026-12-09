@@ -288,6 +288,11 @@
 	.playback-settings > :global(div:has(> select)) { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .45rem; }
 	.playback-settings :global(select), .playback-settings :global(summary) { min-block-size: 1.9rem; }
 	.playback-settings :global(p) { grid-column: 1 / -1; margin: .3rem 0 0; }
+	@media (width >= 44rem) {
+		.media-view:has(:global(details.lyrics[open])) { block-size: max(calc(100dvh - var(--nt-topbar-h)), 34rem); grid-template-rows: minmax(0, 1fr); }
+		.media-view:has(:global(details.lyrics[open])) .track-details { display: flex; flex-direction: column; align-self: safe center; max-block-size: 100%; }
+		.track-details > :global(details.lyrics[open]) { min-block-size: 8rem; }
+	}
 	@media (width <= 55rem) { .media-view { gap: 1.65rem; } }
 	@media (width < 50rem) { .fullscreen-unavailable .fullscreen-control { display: none; } }
 	@media (width < 44rem) {
@@ -295,6 +300,7 @@
 		.artwork { inline-size: min(100%, 20.5rem); margin-inline: auto; }
 		.artwork figcaption { display: none; }
 		.track-details { margin-block: 1.12rem 0; }
+		.track-details > :global(details.lyrics[open]) { max-block-size: calc(100dvh - var(--nt-topbar-h) - 1rem); }
 	}
 	.queue-link, .back-chevron { display: none; }
 	@media (width < 50rem) {
