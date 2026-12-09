@@ -3,7 +3,8 @@ import { ApiClient } from '../api/client.js';
 import { createDevicesApi, type DeviceSync, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack } from './queue.js';
-import { setup } from './fixtures/browserPlayback.js';
+import { binding, initial, setup } from './fixtures/browserPlayback.js';
+import { createPlayerController } from './controller.svelte.js';
 
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
@@ -234,4 +235,18 @@ test('a pause sent from here shows at once and keeps the bar so the other player
 	// The other player has not reported yet, so the next read still says playing.
 	await tick(2_000);
 	expect(connect.remote?.state?.paused).toBe(true);
+});
+
+test('a tab that has not played is already a device, and keeps its id when it plays', () => {
+	const lifetime = new AbortController();
+	const account = { generation: 'first', signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, run: async <T>(work: () => T) => work() };
+	const player = createPlayerController(initial, { flush: async () => {} }, undefined, {});
+	onTestFinished(() => player.destroy());
+	expect(player.device).toBeUndefined();
+	player.registerDevice(account, binding);
+	const { id } = player.device!;
+	player.bindBrowserPlayback(account, binding);
+	expect(player.device?.id).toBe(id);
+	lifetime.abort();
+	expect(player.device).toBeUndefined();
 });
