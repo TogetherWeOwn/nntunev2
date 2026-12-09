@@ -27,6 +27,7 @@ export interface SavedItem {
 export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
 
 export const MAX_SAVED_ITEMS = 500;
+export const MAX_PLAYLIST_TRACKS = 2000;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
 const KINDS: readonly string[] = ['album', 'artist', 'playlist'];
 
@@ -75,16 +76,32 @@ const toWire = (item: SavedItem): MemberLibraryWrite => ({
 	title: item.title.slice(0, 300),
 	subtitle: item.subtitle.slice(0, 300),
 	art_path: item.artPath && item.artPath.length <= 512 ? item.artPath : null,
-	...(item.kind === 'playlist' && { track_ids: (item.trackIds ?? []).filter((id) => id.length <= 128).slice(0, 2000) })
+	...(item.kind === 'playlist' && { track_ids: (item.trackIds ?? []).filter((id) => id.length <= 128).slice(0, MAX_PLAYLIST_TRACKS) })
 });
 
 /** Only what the account would accept; one bad row must not sink the whole import. */
 const importable = (item: SavedItem) => item.title !== '' && item.title.length <= 300 && UUID.test(item.id);
 
+const LIBRARY_FULL = 'Your library is full. Remove something to save more.';
 const failure = (cause: unknown) =>
-	cause instanceof ApiError && cause.code === 'library_full'
-		? 'Your library is full. Remove something to save more.'
-		: 'Could not update your library. Try again.';
+	cause instanceof ApiError && cause.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
+
+// The account refuses an import body over 320 KiB, so a library full of long playlists goes up in parts.
+const IMPORT_BATCH_BYTES = 200_000;
+function importBatches<T>(rows: readonly T[]): T[][] {
+	const batches: T[][] = [];
+	let size = 0;
+	for (const row of rows) {
+		const bytes = JSON.stringify(row).length;
+		if (!batches.length || size + bytes > IMPORT_BATCH_BYTES) {
+			batches.push([]);
+			size = 0;
+		}
+		batches[batches.length - 1]!.push(row);
+		size += bytes;
+	}
+	return batches;
+}
 
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
 const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
@@ -167,6 +184,7 @@ function createSavedStore() {
 		const key = loadedKey;
 		if (!key || key === hydratedKey || typeof window === 'undefined') return;
 		hydratedKey = key;
+		touched = false;
 		const queued = writes;
 		const session = browserStorage('session');
 		const imported = `${IMPORTED_KEY}.${key}`;
@@ -174,13 +192,12 @@ function createSavedStore() {
 			try {
 				await queued;
 				const api = await client();
-				touched = false;
 				let list = (await api.getMemberLibrary()).map(fromWire);
 				if (!session?.getItem(imported)) {
 					const held = new Set(list.map((entry) => `${entry.kind}:${entry.id}`));
 					const missing = items.map((entry) => ({ ...entry, id: norm(entry.kind, entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
-					if (missing.length) {
-						list = (await api.importMemberLibrary(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))).map(fromWire);
+					for (const batch of importBatches(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))) {
+						list = (await api.importMemberLibrary(batch)).map(fromWire);
 					}
 					session?.setItem(imported, '1');
 				}
@@ -222,6 +239,7 @@ function createSavedStore() {
 		sync();
 		const id = norm(target.kind, target.id);
 		const existing = items.find(sameItem(target.kind, id));
+		if (!existing && items.length >= MAX_SAVED_ITEMS) return void pushToast(LIBRARY_FULL);
 		const item: SavedItem = {
 			kind: target.kind, id, title: target.title, subtitle: target.subtitle, artPath: target.artPath,
 			...(target.trackIds && { trackIds: target.trackIds }),

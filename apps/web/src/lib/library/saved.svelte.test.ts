@@ -163,13 +163,6 @@ describe('saved items', () => {
 		expect(saved.items.map((item) => item.id)).toEqual(['ok']);
 	});
 
-	it('caps the list at the newest 500 items', () => {
-		for (let i = 0; i < MAX_SAVED_ITEMS + 3; i++) saved.upsert(album(`${i}`));
-		expect(saved.items).toHaveLength(MAX_SAVED_ITEMS);
-		expect(saved.has('album', '0')).toBe(false);
-		expect(saved.has('album', `${MAX_SAVED_ITEMS + 2}`)).toBe(true);
-	});
-
 	it('keeps in-memory state when storage fails, and holds nothing without a context', () => {
 		local.setItem = () => {
 			throw new Error('quota');
@@ -260,6 +253,32 @@ describe('saved items on the account', () => {
 		saved.toggle(album(uuid(2)));
 		expect(saved.has('album', uuid(2))).toBe(true);
 		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(false));
+		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
+	});
+	it('keeps a save made after a failed write, even though the account is read again first', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'after-failure');
+		const server = accountServer([]);
+		saved.reload();
+		await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+		server.down();
+		saved.toggle(album(uuid(1)));
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(false));
+		server.up();
+		saved.toggle(album(uuid(2)));
+		await vi.waitFor(() => expect(server.calls.filter((call) => call.method === 'PUT').length).toBeGreaterThan(0));
+		await settle();
+		expect(saved.has('album', uuid(2))).toBe(true);
+	});
+
+	it('refuses a new save at the cap without dropping the oldest item', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'full');
+		const server = accountServer([]);
+		saved.reload();
+		await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+		for (let n = 1; n <= MAX_SAVED_ITEMS; n++) saved.upsert(album(uuid(n)));
+		saved.upsert(album(uuid(MAX_SAVED_ITEMS + 1)));
+		expect(saved.items).toHaveLength(MAX_SAVED_ITEMS);
+		expect(saved.has('album', uuid(1))).toBe(true);
 		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
 	});
 });
