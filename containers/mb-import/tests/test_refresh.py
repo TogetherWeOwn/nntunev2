@@ -143,14 +143,23 @@ class RefreshTest(unittest.TestCase):
 
 class SearchViewsTest(unittest.TestCase):
     def test_rebuild_runs_at_most_daily(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(refresh, "psql") as psql:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(refresh, "psql", return_value="t") as psql:
             work = Path(directory)
             self.assertTrue(refresh.refresh_search_views(work))
             self.assertFalse(refresh.refresh_search_views(work))
             old = time.time() - refresh.SEARCH_VIEWS_INTERVAL - 1
             os.utime(work / "search-views.refreshed", (old, old))
             self.assertTrue(refresh.refresh_search_views(work))
+            self.assertEqual([call.kwargs["statement"].split()[0] for call in psql.call_args_list],
+                             ["SELECT", "SELECT", "VACUUM"] * 2)
+
+    def test_missing_vacuum_grant_fails_loudly_without_a_second_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(refresh, "psql", side_effect=["", "f"]) as psql:
+            work = Path(directory)
+            with self.assertRaisesRegex(refresh.RefreshError, "search_views_vacuum_not_granted"):
+                refresh.refresh_search_views(work)
             self.assertEqual(psql.call_count, 2)
+            self.assertFalse(refresh.refresh_search_views(work))
 
 
 if __name__ == "__main__":

@@ -4,10 +4,10 @@
 //!
 //! Only CC0 mirror data is read; MusicBrainz tags, genres and ratings are
 //! CC BY-NC-SA and never are. "Fans also like" is therefore the artists who
-//! share recording credits with this one. `mb_recording_credit` has no index
-//! on `artist_mbid` yet (PARITY-MB-DATA wishlist): until it has one, a loaded
-//! table makes the two credit reads scan it. Credits are capped at `CREDITS`
-//! recordings, in recording order, so a prolific artist costs a bounded join.
+//! share recording credits with this one. Both credit reads start from
+//! `mb_recording_credit_artist_idx` (migration 0100); without it they scan the
+//! whole table. Credits are capped at `CREDITS` recordings, in recording
+//! order, so a prolific artist costs a bounded join.
 
 use std::collections::{HashMap, HashSet};
 
