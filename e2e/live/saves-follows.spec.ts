@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, liveSuite, LOVER, test } from './fixtures.js';
 
-const shots = process.env.NNTUNE_LIVE_SHOTS;
+const shots = process.env.NNTUNE_LIVE_SHOTS ?? '/tmp/nnt/shots';
 const sizes = [['desktop', 1440, 900], ['foldable', 884, 1104], ['phone', 390, 844]] as const;
 type Item = { kind: string; id: string; pinned_at: number | null };
 const library = async (request: import('@playwright/test').APIRequestContext) =>
