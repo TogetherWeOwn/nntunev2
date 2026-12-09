@@ -1,3 +1,5 @@
+import { MARK_PATHS } from './mark.js';
+
 /**
  * Inline-SVG icon subset for the shell and player (R1/R2 surfaces).
  * 24-unit grid, `currentColor`: stroked chrome at weight 2 with round
@@ -107,7 +109,7 @@ export const ICON_PATHS: Record<IconName, string> = {
 	'refresh-cw':
 		'<path d="M20 12a8 8 0 0 1-14.2 5M4 12a8 8 0 0 1 14.2-5"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/>',
 	video: '<rect x="2.5" y="6.5" width="13" height="11" rx="2"/><path d="m15.5 10.5 6-3v9l-6-3"/>',
-	mark: '<path d="M4 15V9m5 10V5m5 11V3m5 11V7" stroke-width="2.15"/>',
+	mark: MARK_PATHS,
 	moon: '<path d="M20.6 14.7A8.6 8.6 0 0 1 9.3 3.4a8.8 8.8 0 1 0 11.3 11.3Z"/>',
 	sun: '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
 	pin: '<path d="M9 3.5h6l-1 6 3 3.5H7l3-3.5zM12 13v7.5"/>',
