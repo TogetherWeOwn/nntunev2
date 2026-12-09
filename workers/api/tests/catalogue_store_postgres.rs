@@ -2770,6 +2770,12 @@ async fn artist_pick_needs_two_members_and_ignores_private_plays() {
         }
         if pick(&["quiet"]).await? != Some(track("quiet")) || pick(&[]).await? != None {
             return Err("two members qualify; nothing to pick from is none".into());
+        }
+        Ok(())
+    }.await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
 
 #[tokio::test]
 async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
