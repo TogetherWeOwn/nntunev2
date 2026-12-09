@@ -2,6 +2,7 @@ import { playQueue } from '../catalogue/play.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
 import { buildShareQuery } from '../player/shareTimestamp.js';
 import { addTrack, currentTrack, type Track } from '../player/queue.js';
+import { hidden } from '../settings/hidden.svelte.js';
 import { pushToast } from '../shell/toasts.js';
 import { artAt } from './art.js';
 import type { TrackRow } from '../ui/track-table.js';
@@ -24,10 +25,10 @@ export function playableRow(player: Player, row: TrackRow): Track {
 
 const unique = (rows: readonly TrackRow[]) => [...new Map(rows.filter((row) => row.playable).map((row) => [row.id, row])).values()];
 
-/** Plays `rows` from the one with `startId`; the rest queue up behind it. */
+/** Plays `rows` from the one with `startId`, else the first that is not hidden; the rest queue up behind it. */
 export async function playRows(player: Player, rows: readonly TrackRow[], startId?: string): Promise<void> {
 	const playable = unique(rows);
-	const start = playable.find((row) => row.id === startId) ?? playable[0];
+	const start = playable.find((row) => row.id === startId) ?? playable.find((row) => !hidden.isBlocked(row)) ?? playable[0];
 	if (start) await playQueue(player, playable.map(queuedRow), start.id);
 }
 
