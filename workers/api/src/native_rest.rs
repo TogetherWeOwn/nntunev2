@@ -872,6 +872,8 @@ pub fn scope_for_operation_with(
                 || path == "/v1/subsonic-credentials"
                 || path == "/v1/auth/passkey/login/start"
                 || path == "/v1/session/refresh"
+                || path == "/v1/session/dbsc/start"
+                || path == "/v1/session/dbsc/refresh"
                 || path == "/v1/session/revoke-all"
                 || path == "/v1/billing/checkout"
                 || path == "/v1/billing/portal"

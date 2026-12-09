@@ -549,6 +549,7 @@ impl PrivatePlayback<'_> {
                     .map_err(|_| StoreError)?,
             )
             .map_err(|_| StoreError)?,
+            dbsc: false,
         }))
     }
 

@@ -1215,6 +1215,38 @@ It is built, and off:
   20 minutes; a hidden page (locked phone, background tab) may keep going on an older pass for up to 3 hours and
   the player solves the next challenge when the page is visible again. Failed challenges are not a ripping signal.
 
+## Device-bound sessions (Chrome)
+
+Apply migration `0102`, then deploy. The feature is off: with no `dbsc_enabled` row the API reads it as off,
+and sign-in is exactly as before. To turn it on, a reauthenticated administrator sends
+`PUT /v1/admin/settings/dbsc_enabled` with `{"value":1}`; `{"value":0}` turns it off.
+
+On, a sign-in response offers Chrome a registration. Chrome (Windows with a TPM, from Chrome 145) proves a device
+key, and that session's cookie becomes a 10-minute cookie that only the key can renew, so a copied cookie
+stops working within about 11 minutes. Firefox, Safari and Chrome without secure key storage ignore the offer and keep the
+24-hour cookie. Sessions that were signed in before the switch stay as they are; only new sign-ins are offered.
+Turning it off needs no clean-up: a bound session's next renewal swaps in an ordinary cookie and tells Chrome to stop.
+
+The cookie rule lives in this build. Before reverting to a build without the feature after the setting has been on,
+revoke every session that has a device key (`UPDATE sessions SET revoked = TRUE WHERE dbsc_public_key IS NOT NULL`,
+through the normal operations lane): an older build does not know the rule and would accept a copied bound cookie
+until its session ends. Turning the setting off alone is safe. Separately, the 10-minute freshness window for
+credential minting runs from sign-in, so a cookie copied in the first 10 minutes after sign-in can still mint an
+API key or Subsonic credential; binding does not change that.
+
+Two limits of the first release. The registration challenge travels in a sign-in response header that page JavaScript can
+read, so script running on the site during sign-in could bind its own key (script on the site can already act as the member;
+binding does not defend against it). And the sign-in cookie dies when Chrome's registration lands, so a request still carrying
+it at that moment gets a 401; a lost registration response leaves the member to sign in again.
+
+A bound session depends on Chrome renewing the cookie. If Chrome cannot (key store busy, refresh endpoint failing), the
+member is signed out until they sign in again. Watch sign-in errors after turning it on.
+
+The test method without Windows hardware: `handlers::tests::dbsc_*` signs the same proofs Chrome does, from the spec. A real-browser pass needs
+Chrome on Windows: sign in on a `preview:site` build with the setting on, confirm the `__Host-nntune-session` cookie in DevTools
+(Application, Cookies) is renewed every 10 minutes without a sign-in prompt, then copy the cookie value into `curl` and confirm a
+call to `/v1/plans` answers 401 after 11 minutes.
+
 ## API-key playback approval
 
 Migration `0101` adds `api_playback_approvals`. Approval is off until a

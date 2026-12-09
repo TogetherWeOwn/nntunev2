@@ -71,6 +71,7 @@ pub(super) async fn with_playback_account(test: impl AsyncFnOnce(&PlaybackAccoun
             issued_at: now,
             expires_at: now + 3600,
             rotation_counter: 0,
+            dbsc: false,
         });
         test(&PlaybackAccount { observer, user, cfg, now, cookie: format!("{COOKIE_NAME}={signed}") }).await;
     }).catch_unwind().await;

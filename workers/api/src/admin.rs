@@ -63,6 +63,8 @@ pub enum SettingKey {
     TurnstileSignin,
     /// Turnstile challenge at play start. Defaults off.
     TurnstilePlay,
+    /// Chrome device-bound sessions at sign-in. Defaults off.
+    DbscEnabled,
     /// While on, a member's API key starts plays only once an admin approved
     /// that member (`api_playback_approvals`). Defaults off.
     ApiPlaybackApprovalRequired,
@@ -76,6 +78,7 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::LyricsEnabled,
     SettingKey::TurnstileSignin,
     SettingKey::TurnstilePlay,
+    SettingKey::DbscEnabled,
     SettingKey::ApiPlaybackApprovalRequired,
 ];
 
@@ -88,6 +91,7 @@ impl SettingKey {
             SettingKey::LyricsEnabled => "lyrics_enabled",
             SettingKey::TurnstileSignin => "turnstile_signin_enabled",
             SettingKey::TurnstilePlay => "turnstile_play_enabled",
+            SettingKey::DbscEnabled => "dbsc_enabled",
             SettingKey::ApiPlaybackApprovalRequired => "api_playback_approval_required",
         }
     }
@@ -109,6 +113,7 @@ impl SettingKey {
             SettingKey::InviteMemberPerWindow => 2,
             SettingKey::LyricsEnabled => 1,
             SettingKey::TurnstileSignin | SettingKey::TurnstilePlay => 0,
+            SettingKey::DbscEnabled => 0,
             SettingKey::ApiPlaybackApprovalRequired => 0,
         }
     }
@@ -124,6 +129,7 @@ impl SettingKey {
             SettingKey::LyricsEnabled
             | SettingKey::TurnstileSignin
             | SettingKey::TurnstilePlay
+            | SettingKey::DbscEnabled
             | SettingKey::ApiPlaybackApprovalRequired => (0, 1),
         }
     }
