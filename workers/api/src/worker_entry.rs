@@ -12042,7 +12042,6 @@ where
     snapshot(auth.await?).await
 }
 
-#[allow(dead_code)] // Used by the mount in the next slice.
 /// getAlbum reads its own release, which can be older than the newest-tracks snapshot.
 /// Params merge as the app's dispatch does (query first, then a POST body), so both see one id;
 /// the mirror returns ids lowercase and the app matches them exactly.
