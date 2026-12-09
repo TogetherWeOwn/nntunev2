@@ -13,7 +13,7 @@ describe('forwardTarget', () => {
 		expect(await forwardTarget(reading({}), 'track', MBID, null, signal)).toBe(`/track/${MBID}`);
 		expect(await forwardTarget(reading({}), 'track', MBID, 'nope', signal)).toBe(`/track/${MBID}`);
 		expect(await forwardTarget(reading({ track_id: TRACK_ID }), 'track', MBID, '1:30', signal)).toBe(`/library/tracks?track=${TRACK_ID}&t=90`);
-		expect(await forwardTarget(reading({}), 'track', MBID, '90', signal)).toBe(`/library/tracks?track=${MBID}&t=90`);
+		expect(await forwardTarget(reading({}), 'track', MBID, '90', signal)).toBe(`/track/${MBID}`);
 	});
 
 	it('keeps an unknown or unplayable song on the landing', async () => {

@@ -15,7 +15,7 @@ export type ShareSource = { fetch: (input: URL, init?: RequestInit) => Promise<R
 export class ShareUnavailableError extends Error {}
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const ART = /^\/v1\/art\/[a-z-]+\/[a-f0-9-]{36}\/\d+$/;
+const ART = /^\/v1\/art\/(?:placeholder|[a-z-]+\/[a-f0-9-]{36}\/\d+)$/;
 const TIMEOUT_MS = 5_000;
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value : null);

@@ -25,6 +25,6 @@ export async function forwardTarget(client: Reader, kind: ShareKind, id: string,
 	if (body.available === false) return null;
 	const seconds = parseTimestampParam(t);
 	if (seconds === null) return realPage(kind, id);
-	const trackId = typeof body.track_id === 'string' && MBID.test(body.track_id) ? body.track_id.toLowerCase() : id;
-	return `/library/tracks?${buildShareQuery(trackId, seconds)}`;
+	if (typeof body.track_id !== 'string' || !MBID.test(body.track_id)) return realPage(kind, id);
+	return `/library/tracks?${buildShareQuery(body.track_id.toLowerCase(), seconds)}`;
 }
