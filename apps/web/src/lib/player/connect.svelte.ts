@@ -11,6 +11,14 @@ import { selectTrack, type QueueState } from './queue.js';
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
 
+// Devices name a track by its recording, which the catalogue resolves, then the queue's own id when that
+// differs, so an edition survives the hand-off. The server keeps it as an opaque key of letters, digits, '-' and '_'.
+const wireId = ({ id, recordingMbid }: { id: string; recordingMbid?: string }) => recordingMbid && recordingMbid !== id ? `${recordingMbid}_${id}` : id;
+const parseWire = (wire: string) => {
+	const at = wire.indexOf('_');
+	return at < 0 ? { recording: wire } : { recording: wire.slice(0, at), edition: wire.slice(at + 1) };
+};
+
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
 const THROTTLED_MS = 1_000;
@@ -81,7 +89,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const track = player.selection.track;
 		if (!track) return undefined;
 		const seconds = media.audio?.currentTime;
-		return { track_id: track.id, position_ms: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000),
+		return { track_id: wireId(track), position_ms: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000),
 			paused: !playing, volume: Math.round(sound.current.volume * 100) };
 	}
 
@@ -205,22 +213,26 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		player.ensurePlaybackSession();
 		player.stopPlayback();
 		let base: QueueState;
-		const held = queue.snapshot.tracks.findIndex((track) => track.id === trackId);
+		const held = queue.snapshot.tracks.findIndex((track) => track.id === trackId || wireId(track) === trackId);
 		if (!ids && held >= 0) {
 			base = selectTrack(queue.snapshot, held);
 		} else {
-			const wanted = [...new Set([trackId, ...(ids ?? [])])];
-			const found = await readTracks(client, wanted, lifetime.signal, known).catch(() => known);
+			const wanted = [...new Set([trackId, ...(ids ?? [])])].map(parseWire);
+			const found = await readTracks(client, wanted.map(({ recording }) => recording), lifetime.signal, known).catch(() => known);
 			if (!here()) return;
-			const tracks = wanted.flatMap((id) => { const row = found.get(id); return row?.available ? [queuedTrack(row)] : []; });
-			if (tracks[0]?.id !== trackId) return void player.announceQueue('Could not start playback.', true);
+			const tracks = wanted.flatMap(({ recording, edition }) => {
+				const row = found.get(recording);
+				return row?.available ? [{ ...queuedTrack(row), ...(edition && { id: edition }) }] : [];
+			});
+			if (tracks[0]?.recordingMbid !== parseWire(trackId).recording) return void player.announceQueue('Could not start playback.', true);
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
 		}
 		if (!player.replaceQueue(base)) return;
-		const source = queue.sourceForQueuedPlay(trackId);
-		if (!source) return;
-		media.captureShareSeek(media.beginShareInput(), { trackId, seconds: positionMs / 1000 }, here);
+		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
+		const source = current && queue.sourceForQueuedPlay(current.id);
+		if (!current || !source) return;
+		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
 		// A browser can refuse to start audio nobody tapped; the tap this player still needs is offered.
 		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
@@ -252,7 +264,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				// A report older than the command cannot be its result.
 				check: (rows: MemberDevice[]) => {
 					const state = rows.find((row) => row.device_id === target.device_id)?.state;
-					if (state && state.track_id === trackId && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
+					if (state && state.track_id && parseWire(state.track_id).recording === parseWire(trackId).recording && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
 				},
 				cancel: () => finish(undefined)
 			};
@@ -282,7 +294,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		track: async (id: string): Promise<CatalogueTrack | null> => {
 			const client = api;
 			if (!client) return null;
-			return (await readTracks(client, [id], lifetime.signal, known).catch(() => known)).get(id) ?? null;
+			const { recording } = parseWire(id);
+			return (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording) ?? null;
 		},
 
 		/**
@@ -295,13 +308,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const from = remote;
 			if (device.device_id === from?.device_id) return;
 			const { tracks, currentIndex } = queue.snapshot;
-			const trackId = from ? from.state?.track_id : tracks[currentIndex]?.id;
+			const current = tracks[currentIndex];
+			const trackId = from ? from.state?.track_id : current && wireId(current);
 			if (!trackId) return;
 			const wasPlaying = from ? isPlaying(from) : playing;
 			const seconds = media.audio?.currentTime;
 			const position_ms = from ? positionAfter(from, performance.now() - receivedAt)
 				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
-			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(({ id }) => id);
+			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(wireId);
 			let moved: boolean | undefined = false;
 			moving = true;
 			try {
