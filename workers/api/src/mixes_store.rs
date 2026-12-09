@@ -10,34 +10,6 @@ use crate::{
     postgres::PgQuery,
 };
 
-/// Plays per published track from the member's newest 20,000 finished plays,
-/// folded onto the recording they play. The web writes the published track id
-/// (what `Track.track_id` and `/v1/plays/media/` carry) as `track_id`; ids
-/// that are no published track (demo ids) fold to nothing, and so do tracks the
-/// member keeps out of their taste profile (listed, or held by an excluded
-/// playlist). `$2` is the start of the last 30 days.
-const HISTORY_SQL: &str = "\
-WITH recent AS (SELECT track_id, event, recorded_at FROM public.listen_events \
-    WHERE user_id = $1 AND phase = 1 ORDER BY id DESC LIMIT 20000), \
-agg AS (SELECT track_id, \
-    count(*) FILTER (WHERE event = 'complete') AS plays, \
-    count(*) FILTER (WHERE event = 'skip') AS skips, \
-    max(recorded_at) AS last, \
-    count(*) FILTER (WHERE event = 'complete' AND recorded_at >= $2) AS recent \
-  FROM recent GROUP BY track_id) \
-SELECT t.mbid::text AS mbid, sum(a.plays)::int8 AS plays, sum(a.skips)::int8 AS skips, \
-    max(a.last) AS last, sum(a.recent)::int8 AS recent \
-FROM agg a JOIN public.tracks t ON t.id = CASE WHEN a.track_id ~* \
-    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN a.track_id::uuid END \
-WHERE t.mbid IS NOT NULL \
-AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x WHERE x.user_id = $1 \
-    AND x.kind = 'track' AND x.target_id IN (a.track_id, t.mbid::text)) \
-AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x \
-    JOIN public.member_playlists p ON p.user_id = x.user_id AND p.id = x.target_id \
-    JOIN public.member_playlist_tracks e ON e.playlist_id = p.id \
-    WHERE x.user_id = $1 AND x.kind = 'playlist' AND e.track_mbid IN (a.track_id, t.mbid::text)) \
-GROUP BY t.mbid";
-
 /// The member's likes, then what they hid, banned, disliked or snoozed. A track
 /// target is a recording MBID or a published track id; a published track id
 /// is folded onto its recording here, because the playable set that used to
@@ -104,26 +76,34 @@ SELECT * FROM (SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
   LEFT JOIN mb_artist a ON a.mbid = pick.artist_mbid) songs \
 WHERE k <= CASE pass WHEN 0 THEN $3 ELSE $4 END ORDER BY rank, pass, k";
 
-fn count(row: &Row, column: &str) -> Result<u32, Error> {
-    Ok(u32::try_from(row.try_get::<_, i64>(column)?).unwrap_or(u32::MAX))
+/// The member's finished listens, from the play ledger (a stream of 30 seconds
+/// or more that they did not mark private, minus what they keep out of their
+/// taste), folded onto the recording. The ledger holds no skips.
+pub async fn history(db: &impl PgQuery, user: &str, now: u64) -> Result<Vec<Listen>, Error> {
+    let until = i64::try_from(now).unwrap_or(i64::MAX).saturating_add(1);
+    let plays = crate::play_counts::history(db, user, 0, until).await?;
+    Ok(fold(&plays, now.saturating_sub(30 * 86_400)))
 }
 
-pub async fn history(db: &impl PgQuery, user: &str, now: u64) -> Result<Vec<Listen>, Error> {
-    let since = i64::try_from(now.saturating_sub(30 * 86_400)).unwrap_or(0);
-    let rows = db
-        .query_typed(HISTORY_SQL, &[(&user, Type::TEXT), (&since, Type::INT8)])
-        .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(Listen {
-                mbid: row.try_get("mbid")?,
-                plays: count(row, "plays")?,
-                skips: count(row, "skips")?,
-                last: u64::try_from(row.try_get::<_, i64>("last")?).unwrap_or(0),
-                recent: count(row, "recent")?,
-            })
-        })
-        .collect()
+/// Plays per recording, the newest, and how many fall at or after `since`.
+fn fold(plays: &[crate::daylist_plan::Play], since: u64) -> Vec<Listen> {
+    let mut by: HashMap<&str, Listen> = HashMap::new();
+    for play in plays {
+        let at = u64::try_from(play.recorded_at).unwrap_or(0);
+        let entry = by.entry(&play.mbid).or_insert_with(|| Listen {
+            mbid: play.mbid.clone(),
+            plays: 0,
+            skips: 0,
+            last: 0,
+            recent: 0,
+        });
+        entry.plays = entry.plays.saturating_add(1);
+        entry.last = entry.last.max(at);
+        entry.recent += u32::from(at >= since);
+    }
+    let mut listens: Vec<Listen> = by.into_values().collect();
+    listens.sort_by(|a, b| a.mbid.cmp(&b.mbid));
+    listens
 }
 
 pub async fn marks(db: &impl PgQuery, user: &str, now: u64) -> Result<Vec<Mark>, Error> {
@@ -199,4 +179,44 @@ pub async fn more_songs(
         )
         .await?;
     rows.iter().map(song).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daylist_plan::Play;
+
+    #[test]
+    fn plays_fold_onto_their_recording_with_the_newest_and_the_recent_count() {
+        let play = |mbid: &str, recorded_at: i64| Play {
+            track_id: format!("track-{mbid}"),
+            mbid: mbid.to_string(),
+            recorded_at,
+        };
+        let plays = [
+            play("b", 500),
+            play("a", 900),
+            play("b", 100),
+            play("b", 800),
+        ];
+        assert_eq!(
+            fold(&plays, 400),
+            vec![
+                Listen {
+                    mbid: "a".into(),
+                    plays: 1,
+                    skips: 0,
+                    last: 900,
+                    recent: 1
+                },
+                Listen {
+                    mbid: "b".into(),
+                    plays: 3,
+                    skips: 0,
+                    last: 800,
+                    recent: 2
+                },
+            ]
+        );
+    }
 }

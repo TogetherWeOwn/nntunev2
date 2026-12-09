@@ -65,13 +65,13 @@ pub struct Song {
     pub track_no: Option<i16>,
 }
 
-/// What the member's completed and skipped plays say about one recording.
+/// What the member's finished plays say about one recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listen {
     pub mbid: String,
     pub plays: u32,
     pub skips: u32,
-    /// Unix seconds of the newest completed or skipped play.
+    /// Unix seconds of the newest play.
     pub last: u64,
     /// Completed plays in the last 30 days.
     pub recent: u32,
