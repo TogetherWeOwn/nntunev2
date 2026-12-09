@@ -85,6 +85,14 @@ fn search_query_string_follows_the_documented_contract() {
     let some = parse("q=ab&type=album&type=track&limit=25").unwrap();
     assert!(!some.artists && some.albums && some.tracks);
     assert_eq!(some.limit, 25);
+    let tagged = parse("q=Artist%3A%22Taylor+Swift%22++year%3A2019+lover+foo%3Abar").unwrap();
+    assert_eq!(tagged.q, "Artist:\"Taylor Swift\" year:2019 lover foo:bar");
+    assert_eq!((tagged.text.as_str(), tagged.filters.artist.as_deref()), ("lover foo:bar", Some("Taylor Swift")));
+    assert_eq!(tagged.filters.years, Some((2019, 2019)));
+    // The cache key follows what is searched: the same tags in another case or order share it.
+    let reordered = parse("q=lover+foo%3Abar+YEAR%3A2019+artist%3A%22Taylor+Swift%22").unwrap();
+    assert_eq!(tagged.cache_key(), reordered.cache_key());
+    assert_ne!(tagged.cache_key(), parse("q=lover+foo%3Abar").unwrap().cache_key());
     let pattern = crate::catalogue_search::like_pattern;
     assert_eq!(pattern("Anti-Hero"), "anti_hero");
     assert_eq!(pattern("Short n' Sweet"), "short n_ sweet");
@@ -135,4 +143,53 @@ fn suggest_lists_artists_then_albums_then_playable_tracks() {
             ("track", "aaaaaaaa-0000-4000-8000-000000000002", Some(false)),
         ]
     );
+}
+
+#[test]
+fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
+    const OWNED: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const OTHER: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+    let (h, cookie, _) = play_bearer_harness("library:read", false);
+    seed_catalogue(&h);
+    let hit = |mbid: &str| crate::lyrics_search::LyricsHit {
+        track: crate::catalogue_search::TrackHit {
+            mbid: mbid.into(),
+            title: "Time".into(),
+            artist_mbid: None,
+            artist: None,
+            artists: vec![],
+            artist_credit: None,
+            release_mbid: None,
+            release: None,
+            year: None,
+            duration_ms: None,
+            art_url: None,
+            available: false,
+            track_id: None,
+        },
+        snippet: "a line of the song".into(),
+    };
+    h.store.lyrics_hits.replace(vec![hit(OTHER), hit(OWNED)]);
+    h.store.track_shared_audio.borrow_mut().insert(OWNED.into());
+    // Through `route_path`, as the Worker sees it: the runtime path arrives without its query.
+    let get = |path: &str, cookie: Option<String>| {
+        let url = || url::Url::parse(&format!("https://example.test{path}")).ok();
+        let path = crate::worker_entry::route_path(worker::Method::Get, path.split('?').next().unwrap().into(), url);
+        h.call_full("GET", &path, None, cookie, Some(ORIGIN))
+    };
+    let words = "/v1/search/lyrics?q=a+line+of";
+    assert_eq!(get(words, None).status, 401);
+    for short in ["/v1/search/lyrics", "/v1/search/lyrics?q=a+line", "/v1/search/lyrics?q=a+b+c&limit=11"] {
+        assert_eq!(get(short, Some(cookie.clone())).status, 422, "{short}");
+    }
+    let response = get(words, Some(cookie));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let items: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["mbid"].as_str().unwrap(), i["available"].as_bool().unwrap(), i["snippet"].as_str().unwrap()))
+        .collect();
+    assert_eq!(items, [(OTHER, false, "a line of the song"), (OWNED, true, "a line of the song")]);
 }

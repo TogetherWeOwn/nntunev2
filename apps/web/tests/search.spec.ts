@@ -92,3 +92,61 @@ test('a failed search shows its error reference and can be retried', async ({ pa
 	await alert.getByRole('button', { name: 'Try again' }).click();
 	await expect(page.getByRole('main').getByRole('status')).toHaveText('7 results for “Fjord”.');
 });
+
+test('a query of three words also lists lyrics matches, and the Lyrics chip shows them all', async ({ page }) => {
+	await installSearchMocks(page);
+	const lyrics: string[] = [];
+	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search/lyrics') lyrics.push(new URL(request.url()).search); });
+	await page.goto('/search?q=quiet+water+tonight');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('heading', { name: 'Lyrics match' })).toBeVisible();
+	const section = main.getByRole('group', { name: 'Lyrics match' });
+	await expect(section.getByRole('listitem')).toHaveCount(3);
+	await expect(section.getByText('“northern drift on the quiet water”')).toBeVisible();
+	await expect(section.getByRole('button', { name: '1. Play Northern Drift' })).toBeVisible();
+	expect(lyrics).toEqual(['?q=quiet+water+tonight&limit=3']);
+
+	await section.getByRole('link', { name: 'Show all lyrics matches' }).click();
+	await expect(page).toHaveURL('/search?q=quiet+water+tonight&type=lyrics');
+	await expect(main.getByRole('list', { name: 'Lyrics match' }).getByRole('listitem')).toHaveCount(4);
+	await expect(main.getByRole('list', { name: 'Lyrics match' }).getByRole('button', { name: 'Request Glass Harbor' })).toBeVisible();
+	expect(lyrics.at(-1)).toBe('?q=quiet+water+tonight&limit=10');
+
+	await page.goto('/search?q=quiet+water&type=lyrics');
+	await expect(main.getByText('Lyrics search needs 3 or more words.')).toBeVisible();
+	await page.goto('/search?q=quiet+water');
+	await expect(main.getByRole('heading', { name: 'Lyrics match' })).toHaveCount(0);
+	expect(lyrics).toHaveLength(2);
+});
+
+test('a failed lyrics search never hides the normal results', async ({ page }) => {
+	await installSearchMocks(page);
+	await page.route('**/v1/search/lyrics*', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'down', retryable: true } }));
+	await page.route('**/v1/search?*', (route) => route.fulfill({ json: { query: 'fjord ensemble live', artists: [{ mbid: artists[2].mbid, name: artists[2].name, type: 'Group', country: 'NO' }], albums: [], tracks: [] } }));
+	await page.goto('/search?q=fjord+ensemble+live');
+	const main = page.getByRole('main');
+	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
+	await expect(main.getByRole('heading', { name: 'Lyrics match' })).toHaveCount(0);
+	await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('the box hints search tags, inserts one without leaving, and skips suggestions once a tag is typed', async ({ page }) => {
+	await installSearchMocks(page);
+	const suggested: string[] = [];
+	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search/suggest') suggested.push(new URL(request.url()).searchParams.get('q') ?? ''); });
+	await page.goto('/search');
+	const field = page.getByRole('main').getByRole('combobox', { name: 'Search songs, artists and albums' });
+	const listbox = page.getByRole('listbox', { name: /suggestions/ }).last();
+	await field.pressSequentially('fjord ye');
+	await expect(listbox.getByRole('option', { name: /year:/ })).toBeVisible();
+	await listbox.getByRole('option', { name: /year:/ }).click();
+	await expect(field).toHaveValue('fjord year:');
+	await expect(field).toBeFocused();
+	await expect(page).not.toHaveURL(/\/artist\//);
+	await field.pressSequentially('1997 ');
+	await expect(listbox.getByRole('option')).toHaveText([/artist:/, /album:/, /track:/, /tag:new/]);
+	await field.press('ArrowDown');
+	await field.press('Enter');
+	await expect(field).toHaveValue('fjord year:1997 artist:');
+	expect(suggested.every((q) => !/year:|artist:/.test(q))).toBe(true);
+});

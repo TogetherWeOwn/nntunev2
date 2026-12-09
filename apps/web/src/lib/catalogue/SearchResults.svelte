@@ -1,5 +1,5 @@
 <script module lang="ts">
-	export type Tab = 'all' | 'songs' | 'artists' | 'albums';
+	export type Tab = 'all' | 'songs' | 'artists' | 'albums' | 'lyrics';
 </script>
 
 <script lang="ts">
@@ -14,8 +14,8 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
 
-	let { results, tab, tabHref, playingId, playing = false, onplay }: {
-		results: SearchResults; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
+	let { results, lyrics = [], tab, tabHref, playingId, playing = false, onplay }: {
+		results: SearchResults; lyrics?: readonly CatalogueTrack[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
 		onplay: (tracks: readonly CatalogueTrack[], index: number) => void;
 	} = $props();
 
@@ -31,6 +31,12 @@
 {#snippet songTable()}
 	<TrackTable rows={songs.map((track, index) => catalogueRow(track, index))} label="Songs" {playingId} {playing}
 		onplay={(row) => onplay(songs, songs.findIndex((track) => playId(track) === row.id))}>
+		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+	</TrackTable>
+{/snippet}
+{#snippet lyricsTable()}
+	<TrackTable rows={lyrics.map((track, index) => catalogueRow(track, index))} label="Lyrics match" {playingId} {playing}
+		onplay={(row) => onplay(lyrics, lyrics.findIndex((track) => playId(track) === row.id))}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>
 {/snippet}
@@ -66,10 +72,18 @@
 			</div>
 		{/if}
 	</div>
+	{#if lyrics.length}
+		<div role="group" aria-labelledby="lyrics-result">
+			<header><h2 id="lyrics-result">Lyrics match</h2><a href={tabHref('lyrics')} aria-label="Show all lyrics matches">Show all</a></header>
+			{@render lyricsTable()}
+		</div>
+	{/if}
 	{#if artists.length}<Shelf title="Artists" href={tabHref('artists')}>{@render artistCards()}</Shelf>{/if}
 	{#if albums.length}<Shelf title="Albums" href={tabHref('albums')}>{@render albumCards()}</Shelf>{/if}
 {:else if tab === 'songs'}
 	{@render songTable()}
+{:else if tab === 'lyrics'}
+	{@render lyricsTable()}
 {:else}
 	<div class="grid">{@render (tab === 'artists' ? artistCards : albumCards)()}</div>
 {/if}
@@ -77,6 +91,10 @@
 <style>
 	.lead { display: grid; gap: var(--nt-space-px-24); }
 	h2 { margin: 0 0 var(--nt-space-px-8); font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-strong); }
+	header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--nt-space-px-16); }
+	header h2 { margin: 0 0 var(--nt-space-px-8); }
+	header a { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); text-decoration: none; }
+	header a:hover { text-decoration: underline; }
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, 11rem); gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); }
 	@media (min-width: 56rem) { .lead { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
 </style>

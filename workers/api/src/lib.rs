@@ -79,6 +79,7 @@ pub mod listen_history;
 pub mod live_play_relay;
 #[doc(hidden)]
 pub mod lyrics;
+pub mod lyrics_search;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 mod lyrics_store;
 mod magic_redemption;

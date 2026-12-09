@@ -61,6 +61,10 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				...albums.filter((row) => hit(row.title)).map((row) => ({ kind: 'album', mbid: row.mbid, title: row.title, subtitle: `Album · ${row.artist}` }))
 			].slice(0, 8) });
 		}
+		if (pathname === '/v1/search/lyrics') {
+			const limit = Number(searchParams.get('limit') ?? 5);
+			return json(route, { items: tracks.slice(0, 4).map((row) => ({ ...strip(row), snippet: `${row.title.toLowerCase()} on the quiet water` })).slice(0, limit) });
+		}
 		if (pathname === '/v1/search') {
 			const q = (searchParams.get('q') ?? '').toLowerCase();
 			const type = searchParams.get('type');

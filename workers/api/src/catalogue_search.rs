@@ -5,10 +5,17 @@
 //! entity's release count. Entities below the views' release-count cut-offs
 //! are not searchable: the whole-mirror trigram search that once filled short
 //! pages took seconds. The handler adds `available`.
+//!
+//! `q` may carry tags (see [`Filters`]); they narrow the same views and the
+//! rest of `q` is the free text. A kind a tag cannot describe yields no rows:
+//! `track:` has no artists or albums, `year:` and `tag:new` have no artists.
 
 use futures_util::future::{try_join3, try_join4};
 use serde::{Deserialize, Serialize};
-use tokio_postgres::{types::Type, Error, Row};
+use tokio_postgres::{
+    types::{ToSql, Type},
+    Error, Row,
+};
 
 use crate::{
     catalogue::release_art_path,
@@ -17,14 +24,22 @@ use crate::{
     postgres::PgQuery,
 };
 
+mod filters;
+pub use filters::Filters;
+
 const SEARCH_MAX_LIMIT: usize = 25;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
 const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
+const RECORDINGS_SQL: &str = include_str!("catalogue_search/recordings.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
+    /// The whole query as typed, tags included.
     pub q: String,
+    /// `q` without its tags.
+    pub text: String,
+    pub filters: Filters,
     pub artists: bool,
     pub albums: bool,
     pub tracks: bool,
@@ -40,11 +55,29 @@ impl SearchQuery {
             .map(|wanted| if wanted { '1' } else { '0' })
             .iter()
             .collect();
-        url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("q", &self.q)
+        let mut key = url::form_urlencoded::Serializer::new(String::new());
+        key.append_pair("q", &self.text)
             .append_pair("kinds", &kinds)
-            .append_pair("limit", &self.limit.to_string())
-            .finish()
+            .append_pair("limit", &self.limit.to_string());
+        let Filters {
+            artist,
+            album,
+            track,
+            years,
+            new,
+        } = &self.filters;
+        for (name, value) in [("artist", artist), ("album", album), ("track", track)] {
+            if let Some(value) = value {
+                key.append_pair(name, value);
+            }
+        }
+        if let Some((from, to)) = years {
+            key.append_pair("years", &format!("{from}-{to}"));
+        }
+        if *new {
+            key.append_pair("new", "1");
+        }
+        key.finish()
     }
 }
 
@@ -69,6 +102,7 @@ pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
         q.filter(|q| (2..=100).contains(&q.chars().count()) && !q.contains(char::is_control))?;
     let wants = |kind: &str| types.is_empty() || types.iter().any(|t| t == kind);
     let limit = limit.unwrap_or(10);
+    let (filters, text) = Filters::split(&q);
     (1..=SEARCH_MAX_LIMIT)
         .contains(&limit)
         .then(|| SearchQuery {
@@ -78,6 +112,8 @@ pub fn parse_search_query(raw: &str) -> Option<SearchQuery> {
             limit,
             playable,
             q,
+            text,
+            filters,
         })
 }
 
@@ -202,10 +238,32 @@ pub(crate) fn like_pattern(q: &str) -> String {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Artists,
+    Albums,
+    Tracks,
+}
+
+impl Kind {
+    fn statement(self) -> &'static str {
+        match self {
+            Self::Artists => ARTISTS_SQL,
+            Self::Albums => ALBUMS_SQL,
+            Self::Tracks => TRACKS_SQL,
+        }
+    }
+}
+
+/// `%value%` as an ILIKE pattern, punctuation as `_` like [`like_pattern`].
+fn contains(value: &str) -> String {
+    format!("%{}%", like_pattern(value))
+}
+
 async fn run<T>(
     db: &impl PgQuery,
     wanted: bool,
-    statement: &str,
+    kind: Kind,
     query: &SearchQuery,
     only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, Error>,
@@ -214,22 +272,51 @@ async fn run<T>(
         return Ok(Vec::new());
     }
     let bound = i64::try_from(query.limit).map_err(|_| StoreError)?;
-    let pattern = like_pattern(&query.q);
-    db.query_typed(
-        statement,
-        &[
-            (&query.q, Type::TEXT),
-            (&bound, Type::INT8),
-            (&pattern, Type::TEXT),
-            (&only, Type::TEXT_ARRAY),
+    let pattern = like_pattern(&query.text);
+    let filters = &query.filters;
+    let [artist, album, track] = [&filters.artist, &filters.album, &filters.track]
+        .map(|value| value.as_deref().map(contains));
+    let (from, to) = filters.years.map_or((None, None), |(from, to)| {
+        (Some(i32::from(from)), Some(i32::from(to)))
+    });
+    // With a tag the text may sit anywhere in "title artist": the tag has
+    // already cut the candidates down.
+    let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
+    let new = filters.new;
+    let base = [
+        (&query.text as &(dyn ToSql + Sync), Type::TEXT),
+        (&bound, Type::INT8),
+        (&pattern, Type::TEXT),
+        (&only, Type::TEXT_ARRAY),
+    ];
+    let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
+        Kind::Artists => vec![(&artist, Type::TEXT), (&wide, Type::TEXT)],
+        Kind::Albums => vec![
+            (&artist, Type::TEXT),
+            (&album, Type::TEXT),
+            (&from, Type::INT4),
+            (&to, Type::INT4),
+            (&new, Type::BOOL),
+            (&wide, Type::TEXT),
         ],
-    )
-    .await
-    .map_err(|_| StoreError)?
-    .iter()
-    .map(hit)
-    .collect::<Result<_, _>>()
-    .map_err(|_| StoreError)
+        Kind::Tracks => vec![
+            (&artist, Type::TEXT),
+            (&album, Type::TEXT),
+            (&track, Type::TEXT),
+            (&from, Type::INT4),
+            (&to, Type::INT4),
+            (&new, Type::BOOL),
+            (&wide, Type::TEXT),
+        ],
+    };
+    let params: Vec<_> = base.into_iter().chain(own).collect();
+    db.query_typed(kind.statement(), &params)
+        .await
+        .map_err(|_| StoreError)?
+        .iter()
+        .map(hit)
+        .collect::<Result<_, _>>()
+        .map_err(|_| StoreError)
 }
 
 pub(crate) fn artist(row: &Row) -> Result<ArtistHit, Error> {
@@ -254,7 +341,7 @@ pub(crate) fn album(row: &Row) -> Result<AlbumHit, Error> {
     })
 }
 
-fn track(row: &Row) -> Result<TrackHit, Error> {
+pub(crate) fn track(row: &Row) -> Result<TrackHit, Error> {
     let release_mbid: Option<String> = row.try_get("release_mbid")?;
     let artist_mbid: Option<String> = row.try_get("artist_mbid")?;
     let artist: Option<String> = row.try_get("artist")?;
@@ -279,6 +366,20 @@ fn track(row: &Row) -> Result<TrackHit, Error> {
     })
 }
 
+/// The recordings among `mbids` that the mirror knows, as search hits.
+pub(crate) async fn recordings(
+    db: &impl PgQuery,
+    mbids: &[String],
+) -> Result<Vec<TrackHit>, StoreError> {
+    db.query_typed(RECORDINGS_SQL, &[(&mbids, Type::TEXT_ARRAY)])
+        .await
+        .map_err(|_| StoreError)?
+        .iter()
+        .map(track)
+        .collect::<Result<_, _>>()
+        .map_err(|_| StoreError)
+}
+
 async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreError> {
     let Some(floor) = floor else {
         return Ok(());
@@ -300,7 +401,7 @@ pub(crate) async fn search_mirror(
     query: &SearchQuery,
     only: Option<&[String]>,
 ) -> Result<SearchResults, StoreError> {
-    if !query.q.chars().any(char::is_alphanumeric) {
+    if !query.text.chars().any(char::is_alphanumeric) && query.filters.is_empty() {
         return Ok(SearchResults::default());
     }
     let only = match only {
@@ -313,12 +414,23 @@ pub(crate) async fn search_mirror(
         keep(|o| &o.groups),
         keep(|o| &o.recordings),
     );
-    let several = query.q.contains(' ');
+    let several = query.text.contains(' ');
+    let filters = &query.filters;
+    let wants_artists = query.artists && filters.fits_artists();
+    let wants_albums = query.albums && filters.fits_albums();
+    let wants_tracks = query.tracks && filters.fits_tracks(&query.text);
     let (_, artists, albums, tracks) = try_join4(
         word_floor(db, several.then_some("0.8")),
-        run(db, query.artists, ARTISTS_SQL, query, artists_only, artist),
-        run(db, query.albums, ALBUMS_SQL, query, albums_only, album),
-        run(db, query.tracks, TRACKS_SQL, query, tracks_only, track),
+        run(
+            db,
+            wants_artists,
+            Kind::Artists,
+            query,
+            artists_only,
+            artist,
+        ),
+        run(db, wants_albums, Kind::Albums, query, albums_only, album),
+        run(db, wants_tracks, Kind::Tracks, query, tracks_only, track),
     )
     .await?;
     let mut results = SearchResults {
@@ -326,13 +438,13 @@ pub(crate) async fn search_mirror(
         albums,
         tracks,
     };
-    let short_albums = query.albums && results.albums.len() < query.limit;
-    let short_tracks = query.tracks && results.tracks.len() < query.limit;
+    let short_albums = wants_albums && results.albums.len() < query.limit;
+    let short_tracks = wants_tracks && results.tracks.len() < query.limit;
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
-            run(db, short_albums, ALBUMS_SQL, query, albums_only, album),
-            run(db, short_tracks, TRACKS_SQL, query, tracks_only, track),
+            run(db, short_albums, Kind::Albums, query, albums_only, album),
+            run(db, short_tracks, Kind::Tracks, query, tracks_only, track),
         )
         .await?;
         if short_albums {

@@ -148,6 +148,7 @@
 						{#if row.artist}
 							<span class="artist">{#if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}</span>
 						{/if}
+						{#if row.snippet}<span class="snippet">“{row.snippet}”</span>{/if}
 					</span>
 				</span>
 				{#if hasAlbum}<span class="album-cell">{#if row.album && row.albumHref}<a href={row.albumHref}>{row.album}</a>{:else}{row.album ?? ''}{/if}</span>{/if}
@@ -205,10 +206,11 @@
 	.compact .title-cell :global(.art) { display: none; }
 	.text { display: grid; min-inline-size: 0; }
 	.compact .text { display: flex; align-items: baseline; gap: var(--nt-space-px-8); }
-	.title, .artist, .album-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.title, .artist, .snippet, .album-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.title { font-size: var(--nt-text-base); line-height: var(--nt-leading-base); }
 	.current .title { color: var(--nt-accent); }
-	.artist, .album-cell, .date-cell { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.artist, .snippet, .album-cell, .date-cell { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.snippet { font-style: italic; }
 	.row a { color: inherit; text-decoration: none; }
 	.row a:hover { color: var(--nt-fg); text-decoration: underline; }
 	.dim .title { color: var(--nt-fg-muted); }

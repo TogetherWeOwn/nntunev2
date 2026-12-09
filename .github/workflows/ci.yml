@@ -2346,8 +2346,8 @@ jobs:
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/browser-playback-api.log"
           git diff --exit-code -- workers/api/Cargo.lock
           compressed=$(gzip -9nc "$bundle/index_bg.wasm" | wc -c)
-          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 920000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$compressed" -le 920000
+          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 935000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$compressed" -le 935000
       - id: pnpm-setup
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true

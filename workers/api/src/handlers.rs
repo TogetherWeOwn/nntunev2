@@ -2651,6 +2651,14 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::catalogue_search::SearchResults, StoreError>> {
         async { Ok(Default::default()) }
     }
+    /// Tracks whose lyrics hold every word of the query, best first.
+    fn search_lyrics(
+        &self,
+        _query: &crate::lyrics_search::LyricsQuery,
+        _only: Option<&[String]>,
+    ) -> impl Future<Output = Result<Vec<crate::lyrics_search::LyricsHit>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
     fn catalogue_suggest(
         &self,
         _query: &crate::catalogue_suggest::SuggestQuery,
@@ -6342,6 +6350,52 @@ where
         "albums": found.albums,
         "tracks": found.tracks,
     }))
+}
+
+/// `GET /v1/search/lyrics`: tracks whose lyrics hold every word of a query of
+/// three or more words, each with the one line that matched. A bad query is a
+/// 422 after authentication.
+async fn lyrics_search<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let Some(parsed) = crate::lyrics_search::parse_lyrics_query(query) else {
+        return validation_failed("lyrics search needs 3 or more words");
+    };
+    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
+        Ok(only) => only,
+        Err(_) => return unavailable(),
+    };
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let Ok(mut found) = ctx.store.search_lyrics(&parsed, scope.as_deref()).await else {
+        return unavailable();
+    };
+    let available = match only {
+        Some(available) => available,
+        None => {
+            let mbids: Vec<&str> = found.iter().map(|hit| hit.track.mbid.as_str()).collect();
+            match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
+                Ok(available) => available,
+                Err(_) => return unavailable(),
+            }
+        }
+    };
+    found
+        .iter_mut()
+        .for_each(|hit| hit.track.set_playable(&available));
+    catalogue_response(&serde_json::json!({ "items": found }))
 }
 
 /// `GET /v1/search/suggest`: up to eight typeahead suggestions; each track
@@ -10870,6 +10924,7 @@ pub fn is_known_path(path: &str) -> bool {
             | "/v1/tracks"
             | "/v1/search"
             | "/v1/search/suggest"
+            | "/v1/search/lyrics"
     )
 }
 
@@ -11315,6 +11370,13 @@ where
         ("GET", _) if bare_path == "/v1/search/suggest" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_suggest(ctx, req, bearer, query)).await;
+        }
+        // Size-capped like the artist route above: lyrics search is not part of browser playback.
+        ("GET", _)
+            if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/search/lyrics" =>
+        {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| lyrics_search(ctx, req, bearer, query)).await;
         }
         ("GET", _) if bare_path == "/v1/search" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -11927,6 +11989,7 @@ pub(crate) mod tests {
         member_show_unavailable: RefCell<HashMap<String, bool>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
+        lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::Extras>>,
         artist_pick_id: RefCell<Option<String>>,
@@ -14399,6 +14462,16 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(only.map(<[String]>::to_vec));
             Ok(self.search_results.borrow().clone())
+        }
+        async fn search_lyrics(
+            &self,
+            _: &crate::lyrics_search::LyricsQuery,
+            only: Option<&[String]>,
+        ) -> Result<Vec<crate::lyrics_search::LyricsHit>, StoreError> {
+            self.catalogue_only
+                .borrow_mut()
+                .push(only.map(<[String]>::to_vec));
+            Ok(self.lyrics_hits.borrow().clone())
         }
         async fn catalogue_suggest(
             &self,

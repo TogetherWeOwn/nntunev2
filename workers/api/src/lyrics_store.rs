@@ -88,6 +88,29 @@ async fn save(
     )
     .await
     .map_err(|_| StoreError)?;
+    // Search keeps the words past the cache's hour. The old words go first: a lookup
+    // that finds nothing (withdrawn, instrumental) or only a taken-down record leaves none.
+    tx.execute_typed(
+        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid",
+        &[(&id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    // The takedown check repeats the `CASE` above: a record taken down by id is never indexed.
+    if let Some((record, body)) = lyrics.and_then(|l| Some((l.lrclib_id, l.index_body()?))) {
+        tx.execute_typed(
+            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
+             SELECT $1::text::uuid, $2, $3
+             WHERE NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns WHERE lrclib_id = $2)",
+            &[
+                (&id, Type::TEXT),
+                (&record, Type::INT8),
+                (&body, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    }
     read(tx, id, key).await?.ok_or(StoreError)
 }
 
@@ -120,11 +143,15 @@ pub(crate) async fn remove(
     tx.execute_typed(
         "WITH affected AS (
              SELECT lrclib_id FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lrclib_id IS NOT NULL
+             UNION SELECT lrclib_id FROM public.track_lyrics_index WHERE track_id = $1::text::uuid
              UNION SELECT lrclib_id FROM public.lrclib_takedowns WHERE track_id = $1::text::uuid
              UNION SELECT $2::bigint WHERE $2 IS NOT NULL
          ), recorded AS (
              INSERT INTO public.lrclib_takedowns (lrclib_id, track_id)
              SELECT lrclib_id, $1::text::uuid FROM affected ON CONFLICT (lrclib_id) DO NOTHING
+         ), unindexed AS (
+             DELETE FROM public.track_lyrics_index
+             WHERE track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected)
          )
          UPDATE public.track_lyrics SET lyrics = NULL WHERE lyrics IS NOT NULL AND
              (track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected))",
@@ -287,6 +314,21 @@ mod tests {
                 Lookup::Found(record.clone())
             );
         }
+        // The index holds each cached hit's words, and search finds both tracks.
+        let query = crate::lyrics_search::LyricsQuery {
+            words: vec!["synthetic".into(), "lyric".into()],
+            limit: 5,
+            playable: false,
+        };
+        let found = crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap();
+        let mut found: Vec<_> = found
+            .iter()
+            .map(|(track, snippet)| (track.as_str(), snippet.as_str()))
+            .collect();
+        found.sort();
+        assert_eq!(found, [(id, "Synthetic lyric"), (alias, "Synthetic lyric")]);
         assert_eq!(save(&tx, id, "b", None).await.unwrap(), Lookup::Missing);
         assert_eq!(read(&tx, id, "b").await.unwrap(), Some(Lookup::Missing));
         tx.commit().await.unwrap();
@@ -327,6 +369,21 @@ mod tests {
             assert_eq!(read(&tx, track, "a").await.unwrap(), Some(Lookup::Removed));
         }
 
+        // The takedown purged the index rows of the track and of the alias sharing its record.
+        let indexed: i64 = tx
+            .query_typed_one(
+                "SELECT count(*) FROM public.track_lyrics_index WHERE track_id IN ($1::text::uuid, $2::text::uuid)",
+                &[(&id, Type::TEXT), (&alias, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(indexed, 0);
+        assert!(crate::lyrics_search::matches(&tx, &query, None)
+            .await
+            .unwrap()
+            .is_empty());
+
         let mut late_lyrics = lyrics;
         late_lyrics.lrclib_id = 44;
         let late_fill = tokio::spawn(async move {
@@ -355,6 +412,10 @@ mod tests {
         .expect("cache fill must wait on the takedown");
         tx.commit().await.unwrap();
         assert_eq!(late_fill.await.unwrap().unwrap(), Lookup::Removed);
+        assert!(crate::lyrics_search::matches(&client, &query, None)
+            .await
+            .unwrap()
+            .is_empty());
         let purged: bool = client.query_one(
             "SELECT NOT EXISTS (SELECT FROM public.track_lyrics WHERE track_id IN ($1::text::uuid, $2::text::uuid) AND lyrics IS NOT NULL)",
             &[&id, &alias],
