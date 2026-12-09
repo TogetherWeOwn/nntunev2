@@ -49,9 +49,7 @@ export const ICON_NAMES = [
 	'moon',
 	'sun',
 	'pin',
-	'house-filled',
-	'sliders-vertical',
-	'picture-in-picture'
+	'house-filled'
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -110,6 +108,4 @@ export const ICON_PATHS: Record<IconName, string> = {
 	sun: '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
 	pin: '<path d="M9 3.5h6l-1 6 3 3.5H7l3-3.5zM12 13v7.5"/>',
 	'house-filled': `<path d="M12 3 2.8 11.2h2.7V21h5v-5.5h3V21h5v-9.8h2.7z"${F}/>`,
-	'sliders-vertical': '<path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="14" r="2.2"/><circle cx="12" cy="8" r="2.2"/><circle cx="18" cy="15" r="2.2"/>',
-	'picture-in-picture': `<rect x="3" y="4.5" width="18" height="15" rx="2"/><rect x="12" y="11.5" width="7" height="5" rx="1"${F}/>`
 };

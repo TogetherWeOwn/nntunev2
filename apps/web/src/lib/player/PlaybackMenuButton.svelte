@@ -1,5 +1,4 @@
 <script lang="ts">
-	import Icon from '../design/Icon.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
 
 	const { sleepTimer } = getAppPlayer().media;
@@ -8,7 +7,7 @@
 
 <button class="nt-player-icon trigger" type="button" id="nt-player-options" popovertarget="nt-playback-options"
 	aria-label="Playback options" title="Playback options" aria-describedby={$sleepTimer.armed ? 'nt-player-options-sleep' : undefined}>
-	<Icon name="sliders-vertical" size={18} />
+	<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"><path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="14" r="2.2"/><circle cx="12" cy="8" r="2.2"/><circle cx="18" cy="15" r="2.2"/></svg>
 	{#if $sleepTimer.armed}
 		<span class="badge" class:dot={!clock} aria-hidden="true">{clock}</span>
 		<span id="nt-player-options-sleep" class="nt-visually-hidden">Sleep timer on: {$sleepTimer.remaining}</span>

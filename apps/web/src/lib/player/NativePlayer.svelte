@@ -136,7 +136,7 @@
 			{#if sticky && tools?.miniPlayerSupported}
 				<button class="nt-player-icon" class:active={tools.miniPlayerOpen} type="button" id="nt-player-mini"
 					aria-label="Mini player" title="Mini player" aria-pressed={tools.miniPlayerOpen} onclick={tools.toggleMiniPlayer}>
-					<Icon name="picture-in-picture" size={18} />
+					<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2"/><rect x="12" y="11.5" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>
 				</button>
 			{/if}
 			{#if sticky}
