@@ -26,7 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_postgres::{
     types::{ToSql, Type},
     Error,
@@ -143,14 +143,80 @@ const GROUP_EDITIONS_SQL: &str = concat!(
     " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
 );
 
-/// An artist with their albums and the tracks `top_tracks` ranks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An artist with their albums and the tracks `top_tracks` ranks. Cached as
+/// [`StoredArtist`]: a candidate is only its recording, release and year.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredArtist", into = "StoredArtist")]
 pub struct ArtistPage {
     pub artist: ArtistHit,
     pub albums: Vec<AlbumHit>,
     pub candidates: Vec<TrackHit>,
     /// The recordings monthly listeners count over: the same set whatever `playable` says.
     pub pool: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredArtist {
+    artist: ArtistHit,
+    albums: Vec<AlbumHit>,
+    /// Recording, release, year.
+    tracks: Vec<(String, String, Option<i16>)>,
+    /// `None` when the pool is the candidates' recordings, as on a plain page.
+    pool: Option<Vec<String>>,
+}
+
+impl From<ArtistPage> for StoredArtist {
+    fn from(page: ArtistPage) -> Self {
+        let same = page.pool.iter().eq(page.candidates.iter().map(|t| &t.mbid));
+        Self {
+            artist: page.artist,
+            albums: page.albums,
+            tracks: (page.candidates.into_iter())
+                .filter_map(|t| Some((t.mbid, t.release_mbid?, t.year)))
+                .collect(),
+            pool: (!same).then_some(page.pool),
+        }
+    }
+}
+
+impl From<StoredArtist> for ArtistPage {
+    fn from(stored: StoredArtist) -> Self {
+        let candidates: Vec<TrackHit> = (stored.tracks.into_iter())
+            .map(|(mbid, release_mbid, year)| candidate(&stored.artist, mbid, release_mbid, year))
+            .collect();
+        let pool = stored
+            .pool
+            .unwrap_or_else(|| candidates.iter().map(|t| t.mbid.clone()).collect());
+        Self {
+            artist: stored.artist,
+            albums: stored.albums,
+            candidates,
+            pool,
+        }
+    }
+}
+
+fn candidate(
+    artist: &ArtistHit,
+    mbid: String,
+    release_mbid: String,
+    year: Option<i16>,
+) -> TrackHit {
+    TrackHit {
+        art_url: release_art_path(&release_mbid),
+        mbid,
+        title: String::new(),
+        artist_mbid: Some(artist.mbid.clone()),
+        artist: Some(artist.name.clone()),
+        artists: Vec::new(),
+        artist_credit: None,
+        release: None,
+        year,
+        duration_ms: None,
+        release_mbid: Some(release_mbid),
+        available: false,
+        track_id: None,
+    }
 }
 
 impl ArtistPage {
@@ -164,14 +230,14 @@ impl ArtistPage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumInfo {
     #[serde(flatten)]
     pub hit: AlbumHit,
     pub release_mbid: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumTrack {
     pub mbid: String,
     pub title: String,
@@ -182,17 +248,17 @@ pub struct AlbumTrack {
     pub artist_mbid: Option<String>,
     pub release_mbid: String,
     pub available: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
     /// Not on this edition, but another version of the album plays it: a
     /// request for it is a request for this edition.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_version: bool,
 }
 
 /// One version of an album: the releases sharing one tracklist and year, by
 /// id, and that tracklist.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edition {
     pub releases: Vec<String>,
     pub title: String,
@@ -213,7 +279,7 @@ pub struct Version {
 }
 
 /// An album with every edition of its release group, earliest first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumPage {
     pub album: AlbumInfo,
     /// The release the page was opened by, when it was one.
@@ -335,7 +401,7 @@ pub enum Kind {
     ReleaseGroup,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Page {
     Artist(ArtistPage),
     Album(AlbumPage),
@@ -547,21 +613,12 @@ async fn artist_page(
             continue;
         }
         let release_mbid: String = row.try_get("release_mbid")?;
-        candidates.push(TrackHit {
-            art_url: release_art_path(&release_mbid),
-            mbid: recording,
-            title: String::new(),
-            artist_mbid: Some(artist.mbid.clone()),
-            artist: Some(artist.name.clone()),
-            artists: Vec::new(),
-            artist_credit: None,
-            release: None,
-            year: row.try_get("year")?,
-            duration_ms: None,
-            release_mbid: Some(release_mbid),
-            available: false,
-            track_id: None,
-        });
+        candidates.push(candidate(
+            &artist,
+            recording,
+            release_mbid,
+            row.try_get("year")?,
+        ));
     }
     // A playable-only page lists other recordings than the plain one; listeners count over the plain set either way.
     let pool = match only {
@@ -649,4 +706,73 @@ async fn album_page(db: &impl PgQuery, mbid: &&str) -> Result<Option<AlbumPage>,
         editions,
         group,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A page the edge cache cannot read back is a silent miss, so every cached
+    // shape must survive its own round trip.
+    #[test]
+    fn cached_pages_read_back_as_written() {
+        let artist = ArtistHit {
+            mbid: "a".into(),
+            name: "Artist".into(),
+            r#type: Some("Group".into()),
+            country: None,
+        };
+        let candidates = vec![candidate(&artist, "r1".into(), "e1".into(), Some(1999))];
+        let page = Page::Artist(ArtistPage {
+            albums: Vec::new(),
+            pool: vec!["r1".into()],
+            candidates: candidates.clone(),
+            artist: artist.clone(),
+        });
+        let playable_pool = Page::Artist(ArtistPage {
+            albums: Vec::new(),
+            pool: vec!["r1".into(), "r2".into()],
+            candidates,
+            artist,
+        });
+        let album = Page::Album(AlbumPage {
+            album: AlbumInfo {
+                hit: AlbumHit {
+                    mbid: "g".into(),
+                    title: "Album".into(),
+                    r#type: None,
+                    year: Some(2001),
+                    artist_mbid: None,
+                    artist: None,
+                    art_url: "/art".into(),
+                },
+                release_mbid: None,
+            },
+            requested: Some("e1".into()),
+            editions: vec![Edition {
+                releases: vec!["e1".into()],
+                title: "Album".into(),
+                year: Some(2001),
+                countries: vec!["XW".into()],
+                tracks: vec![AlbumTrack {
+                    mbid: "r1".into(),
+                    title: "Song".into(),
+                    medium_no: 1,
+                    track_no: 2,
+                    duration_ms: None,
+                    artist: None,
+                    artist_mbid: None,
+                    release_mbid: "e1".into(),
+                    available: false,
+                    track_id: None,
+                    other_version: false,
+                }],
+            }],
+            group: vec!["e1".into(), "e2".into()],
+        });
+        for page in [page, playable_pool, album] {
+            let json = serde_json::to_string(&page).unwrap();
+            assert_eq!(serde_json::from_str::<Page>(&json).unwrap(), page);
+        }
+    }
 }
