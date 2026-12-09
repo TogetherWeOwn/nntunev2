@@ -209,6 +209,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	}
 	await expect(page.getByText('Stale line', { exact: true })).toHaveCount(0);
 
+	await summary.click();
 	await expect(page.getByText('New track line', { exact: true })).toBeVisible();
 	await summary.click();
 	await page.clock.fastForward(interval);

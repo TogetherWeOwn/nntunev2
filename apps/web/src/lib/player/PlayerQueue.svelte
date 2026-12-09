@@ -18,7 +18,7 @@
 
 	interface Props {
 		state: QueueState;
-		/** Side-panel presentation: art rows, Now playing and Next in queue, no workbench strip. */
+		/** Side-panel presentation: art rows, Now playing and Next up, no workbench strip. */
 		panel?: boolean;
 		/** Transport stays with the host page: called when Next is activated. */
 		onnext?: () => void;
@@ -858,7 +858,7 @@
 		store guarantees uniqueness: addTrack dedupes and restoreQueue rejects duplicates. -->
 	{#each shown as { track, index } (track.id)}
 		{#if panel && (index === selectedIndex || index === selectedIndex + 1)}
-			<li class="queue-label">{index === selectedIndex ? 'Now playing' : 'Next in queue'}</li>
+			<li class="queue-label">{index === selectedIndex ? 'Now playing' : 'Next up'}</li>
 		{/if}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions: rows are programmatic targets, not tab stops; modifier-click selects without activating controls. -->
 		<li
@@ -1094,13 +1094,13 @@
 
 <style>
 	ol.panel { margin: 0; padding: 0; list-style: none; }
-	.panel .queue-label { margin-block: var(--nt-space-3) var(--nt-space-1); padding-inline: var(--nt-space-3); font-weight: var(--nt-weight-strong); }
-	.panel .queue-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; padding-inline-end: var(--nt-space-1); border-radius: var(--nt-radius); }
-	.panel .queue-row:hover { background: var(--nt-surface-hover); }
+	.panel .queue-label { margin-block: var(--nt-space-4) var(--nt-space-px-4); padding-inline: var(--nt-space-px-16); font-size: var(--nt-text-lg); font-weight: var(--nt-weight-display); }
+	.panel .queue-row { clear: inline-end; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; padding-inline-end: var(--nt-space-px-8); border-radius: var(--nt-radius-sm); }
+	.panel .queue-row:is(:hover, :focus-within) { background: var(--nt-shell-hover); }
 	.panel .queue-row > button { border: 0; background: none; color: var(--nt-fg-muted); font: inherit; cursor: pointer; }
 	.panel .queue-row > button:is(:hover, :focus-visible) { color: var(--nt-fg); }
-	.panel .queue-row > .queue-play { display: grid; grid-template-columns: 3rem minmax(0, 1fr) auto; align-items: center; gap: var(--nt-space-2); min-height: 3.5rem; padding: var(--nt-space-1) var(--nt-space-2); color: var(--nt-fg); text-align: start; }
-	.queue-art :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--nt-radius-md); }
+	.panel .queue-row > .queue-play { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; align-items: center; gap: var(--nt-space-px-12); min-height: 3.5rem; padding: var(--nt-space-px-8) var(--nt-space-px-16); color: var(--nt-fg); text-align: start; }
+	.queue-art :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--nt-radius-sm); }
 	.queue-text { display: grid; min-inline-size: 0; }
 	.queue-text :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.queue-text small, .queue-time { color: var(--nt-fg-muted); }
@@ -1114,7 +1114,8 @@
 	.panel .queue-row > button:disabled { visibility: hidden; }
 	.queue-up { display: inline-grid; transform: rotate(180deg); }
 	@media (hover: none) { .panel .queue-row > button:not(.queue-play) { inline-size: 2rem; opacity: 1; } }
-	.queue-clear { float: inline-end; margin-inline-start: var(--nt-space-3); padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; text-decoration: underline; cursor: pointer; }
+	.queue-clear { float: inline-end; margin-inline-start: var(--nt-space-3); padding: var(--nt-space-px-4) var(--nt-space-px-8); border: 0; background: none; color: var(--nt-fg-muted); font: inherit; font-weight: var(--nt-weight-strong); cursor: pointer; }
+	.queue-clear:hover { color: var(--nt-fg); text-decoration: underline; }
 	.queue-clear:disabled { display: none; }
 	.queue-empty { display: grid; justify-items: center; gap: var(--nt-space-2); padding: var(--nt-space-5) var(--nt-space-3); text-align: center; }
 	.queue-empty :is(h3, p) { margin: 0; }

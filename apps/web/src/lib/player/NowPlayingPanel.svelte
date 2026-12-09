@@ -100,14 +100,15 @@
 	.close { display: inline-grid; place-items: center; min-inline-size: 2.25rem; min-block-size: 2.25rem; border-radius: 50%; }
 	.close:hover { background: var(--nt-shell-hover); }
 	.cover :global(img), .portrait :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; background: var(--nt-shell-elevated); }
-	.cover :global(img) { border-radius: var(--nt-radius-pane); }
+	.cover { inline-size: min(100%, 26dvh); margin-inline: auto; }
+	.cover :global(img) { border-radius: var(--nt-radius-sm); box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); }
 	.text { display: grid; min-inline-size: 0; }
 	.identity strong { font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-display); }
 	.text :is(a, span) { color: var(--nt-fg-muted); text-decoration: none; }
 	.card a { color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; }
 	.text a:hover, .card a:hover { color: var(--nt-fg); text-decoration: underline; }
 	.card { display: grid; gap: var(--nt-space-2); padding: var(--nt-space-3); border-radius: var(--nt-radius-pane); background: var(--nt-shell-elevated); }
-	.portrait :global(img) { aspect-ratio: 3 / 2; border-radius: var(--nt-radius-sm); }
+	.portrait :global(img) { aspect-ratio: 2 / 1; border-radius: var(--nt-radius-sm); }
 	.open { padding: var(--nt-space-1) 0; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); }
 	.next { display: grid; grid-template-columns: 3rem minmax(0, 1fr); align-items: center; gap: var(--nt-space-2); }
 	.next :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--nt-radius-sm); }
