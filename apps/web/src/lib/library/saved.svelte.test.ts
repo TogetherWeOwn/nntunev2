@@ -54,10 +54,16 @@ beforeEach(async () => {
 	accountServer([]).down();
 	session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 	saved.reload();
+	// The first read of the account loads the API client on first use, which can outlast a tick.
 	await settle();
+	await saved.settled();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// The store is a singleton and every test shares one context key: a save from this test that is still
+	// being sent would otherwise fail against the next test's server and put its item back there.
+	await settle();
+	await saved.settled();
 	vi.unstubAllGlobals();
 	clearToasts();
 });
