@@ -7,6 +7,7 @@ import filecmp
 import gzip
 import hashlib
 import io
+import itertools
 import os
 import re
 import sqlite3
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import uuid
 import zlib
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 # These 1-based positions and field counts follow the official CreateTables.sql:
@@ -23,31 +24,39 @@ from pathlib import Path
 # extract must use the schema revision matching these pinned declarations.
 ARTIST_ID, ARTIST_GID, ARTIST_NAME, ARTIST_SORT_NAME = 1, 2, 3, 4
 ARTIST_TYPE_ID, ARTIST_AREA_ID = 11, 12
+ARTIST_BEGIN_DATE, ARTIST_END_DATE, ARTIST_ENDED, ARTIST_BEGIN_AREA = (5, 6, 7), (8, 9, 10), 17, 18
 ALIAS_ID, ALIAS_ENTITY_ID, ALIAS_NAME, ALIAS_LOCALE, ALIAS_SORT_NAME, ALIAS_PRIMARY = 1, 2, 3, 4, 8, 15
 ARTIST_TYPE_LOOKUP_ID, ARTIST_TYPE_NAME = 1, 2
-AREA_ID = 1
+AREA_ID, AREA_GID, AREA_NAME = 1, 2, 3
 ISO_AREA_ID, ISO_CODE = 1, 2
 CREDIT_ID, CREDIT_POSITION, CREDIT_ARTIST_ID, CREDIT_NAME, CREDIT_JOIN_PHRASE = 1, 2, 3, 4, 5
 RELEASE_ID, RELEASE_GID, RELEASE_NAME = 1, 2, 3
 RELEASE_CREDIT_ID, RELEASE_GROUP_ID = 4, 5
 GROUP_ID, GROUP_GID, GROUP_NAME, GROUP_CREDIT_ID, GROUP_TYPE_ID = 1, 2, 3, 4, 5
 PRIMARY_TYPE_ID, PRIMARY_TYPE_NAME = 1, 2
-RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_YEAR = 1, 3
-RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, RELEASE_UNKNOWN_COUNTRY_YEAR = 1, 2
+RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_COUNTRY, RELEASE_COUNTRY_DATE = 1, 2, (3, 4, 5)
+RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, RELEASE_UNKNOWN_COUNTRY_DATE = 1, (2, 3, 4)
+SECONDARY_TYPE_ID, SECONDARY_TYPE_NAME = 1, 2
+SECONDARY_JOIN_GROUP, SECONDARY_JOIN_TYPE = 1, 2
+GENRE_ID, GENRE_GID, GENRE_NAME = 1, 2, 3
 RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_CREDIT_ID, RECORDING_LENGTH = 1, 2, 3, 4, 5
 REDIRECT_GID, REDIRECT_NEW_ID = 1, 2
 MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION = 1, 2, 3
 TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION = 1, 3, 4, 5
 URL_ID, URL_GID, URL_URL = 1, 2, 3
 LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1, LINK_TYPE_NAME = 1, 4, 5, 6, 7
+LINK_TYPE_DEPRECATED = 13
 LINK_ID, LINK_LINK_TYPE_ID = 1, 2
-ATTR_TYPE_ID, ATTR_TYPE_GID = 1, 5
+ATTR_TYPE_ID, ATTR_TYPE_GID, ATTR_TYPE_NAME = 1, 5, 6
 LINK_ATTR_LINK_ID, LINK_ATTR_ATTR_TYPE_ID = 1, 2
 L_ARTIST_URL_LINK_ID, L_ARTIST_URL_ARTIST_ID, L_ARTIST_URL_URL_ID = 2, 3, 4
 L_RECORDING_URL_LINK_ID, L_RECORDING_URL_RECORDING_ID, L_RECORDING_URL_URL_ID = 2, 3, 4
 RELATION_LINK_ID, RELATION_ENTITY0_ID, RELATION_ENTITY1_ID = 2, 3, 4
 # Fixed SQL dispatch: never infer these identifiers from dump data.
 ENTITY_RELATIONS = (("artist", "recording"), ("artist", "release"), ("artist", "work"), ("recording", "work"))
+# Read only with MB_ETL_KEEP_DIR (see EXTRAS below).
+EXTRA_RELATIONS = (("artist", "artist"),)
+EXTRA_TABLES = ("genre", "release_group_secondary_type", "release_group_secondary_type_join", "l_genre_url")
 ISRC_RECORDING_ID, ISRC_CODE = 2, 3
 WORK_ID, WORK_GID, WORK_NAME, WORK_TYPE_ID = 1, 2, 3, 4
 WORK_TYPE_LOOKUP_ID, WORK_TYPE_NAME = 1, 2
@@ -81,7 +90,11 @@ FIELD_COUNTS = {
     "l_artist_url": 9,
     "l_recording_url": 9,
     "l_recording_recording": 9,
-    **{f"l_{source}_{target}": 9 for source, target in ENTITY_RELATIONS},
+    **{f"l_{source}_{target}": 9 for source, target in (*ENTITY_RELATIONS, *EXTRA_RELATIONS)},
+    "l_genre_url": 9,
+    "genre": 6,
+    "release_group_secondary_type": 6,
+    "release_group_secondary_type_join": 3,
     # Upstream isrc is (id, recording, isrc, edits_pending, created): five
     # columns since upstream dropped `source` (the real 20261104 dump has
     # five). The curated projection only keeps the (recording, isrc) pair
@@ -168,6 +181,32 @@ CONSUME_INPUTS = os.environ.get("MB_ETL_CONSUME_INPUTS") == "1"
 GZIP_OUTPUT = os.environ.get("MB_ETL_GZIP_OUTPUT") == "1"
 IMPORT_ONLY = os.environ.get("MB_ETL_IMPORT_ONLY") == "1"
 OUTPUT_SUFFIX = ".tsv.gz" if GZIP_OUTPUT else ".tsv"
+# Extras mode (parity mirror tables): MB_ETL_KEEP_DIR names a directory of
+# artists.txt, release_groups.txt and recordings.txt (lowercase MBIDs, one per
+# line, taken from the live mirror's search views). Only with it are the new
+# sidecars written, and the scoped ones (artist_alias, label, release_label,
+# work, artist_recording, artist_work, recording_work) are limited to it and
+# change shape. Without it the ETL writes exactly the legacy sidecar set, so a
+# new sidecar can never silently be written at full dump scale.
+KEEP_DIR = os.environ.get("MB_ETL_KEEP_DIR") or None
+EXTRAS = KEEP_DIR is not None
+KEEP_FILES = {"artist": "artists.txt", "release_group": "release_groups.txt", "recording": "recordings.txt"}
+
+# bit = 1 << (release_group_secondary_type.id - 1) in release_group_info
+# (smallint, so ids 1..15). The dump must carry exactly these id/name pairs;
+# a new upstream type refuses publication until this table, the API and the
+# docs are extended together.
+SECONDARY_TYPE_NAMES = {
+    1: "Compilation", 2: "Soundtrack", 3: "Spokenword", 4: "Interview", 5: "Audiobook", 6: "Live",
+    7: "Remix", 8: "DJ-mix", 9: "Mixtape/Street", 10: "Demo", 11: "Audio drama", 12: "Field recording",
+}
+# Artist-URL link_type.name -> mb_artist_link.kind, pinned against dump 20261205.
+# Owner scope: only the official site is kept, so every other artist-URL type
+# (and every deprecated one) is dropped. More kinds return by extending this map.
+ARTIST_LINK_KINDS = {"official homepage": "official_site"}
+ARTIST_LINK_CAP = 40  # per artist, lowest URL text first
+WIKIDATA_URL = re.compile(r"https?://(?:www\.)?wikidata\.org/(?:wiki|entity)/(Q[1-9][0-9]*)")
+MBID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def resolve_input(path: Path) -> Path:
@@ -302,14 +341,18 @@ def validate_timestamp(timestamp: str) -> str:
         raise ValueError("DUMP_TS must be representable as a UTC timestamp") from exc
 
 
-def insert_select(db: sqlite3.Connection, query: str, output_path: Path, updated_at: str, row_transform=None) -> int:
+def write_rows(rows, output_path: Path, updated_at: str) -> int:
     count = 0
     with open_output(output_path) as output:
-        for row in db.execute(query):
-            fields = row_transform(row) if row_transform else row
+        for fields in rows:
             output.write("\t".join(NULL if item is None else str(item) for item in (*fields, updated_at)) + "\n")
             count += 1
     return count
+
+
+def insert_select(db: sqlite3.Connection, query: str, output_path: Path, updated_at: str, row_transform=None) -> int:
+    return write_rows((row_transform(row) if row_transform else row for row in db.execute(query)),
+                      output_path, updated_at)
 
 
 COPY_ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|[bfnrtv\\])?")
@@ -369,7 +412,7 @@ def load_aliases(db: sqlite3.Connection, dump_dir: Path, entity: str) -> int:
     return db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?,?,?)", aliases()).rowcount
 
 
-def project_aliases(db: sqlite3.Connection, entity: str, output_dir: Path, updated_at: str) -> int:
+def project_aliases(db: sqlite3.Connection, entity: str, output_dir: Path, updated_at: str, scope: str = "") -> int:
     table = f"{entity}_alias"
     # Pick a whole raw COPY row for each decoded key. Prefer a primary
     # alias, then the greatest raw sort name, then the lowest alias ID.
@@ -381,7 +424,7 @@ def project_aliases(db: sqlite3.Connection, entity: str, output_dir: Path, updat
                 PARTITION BY {gid},al.name_key,al.locale_key
                 ORDER BY al.primary_flag DESC,al.sort_name DESC,al.id
             ) AS rank
-            FROM {table} al JOIN {entity} e ON e.id=al.entity
+            FROM {table} al JOIN {entity} e ON e.id=al.entity {scope}
         )
         SELECT gid,name,locale,sort_name,primary_flag FROM ranked
         WHERE rank=1 ORDER BY gid,name_key,locale_key
@@ -449,17 +492,22 @@ def load_entity_relation(db, dump_dir, source, target):
     )
 
 
-def project_entity_relation(db, source, target, output_dir, updated_at):
-    family = f"l_{source}_{target}"
-    # Work IDs are already validated by the work loader.
-    valid_target = "1" if target == "work" else "t.canonical_id"
-    joins = f"""
+def relation_joins(source, target):
+    return f"""
         FROM entity_relation l
         LEFT JOIN {source} s ON s.id=l.entity0
         LEFT JOIN {target} t ON t.id=l.entity1
         LEFT JOIN entity_relation_link k ON k.id=l.link
         LEFT JOIN link_type lt ON lt.id=k.link_type
     """
+
+
+def check_entity_relation(db, source, target):
+    """Refuse a relation family with a dangling endpoint, link or link type, or the wrong direction."""
+    family = f"l_{source}_{target}"
+    # Work IDs are already validated by the work loader.
+    valid_target = "1" if target == "work" else "t.canonical_id"
+    joins = relation_joins(source, target)
     bad = db.execute(f"""
         SELECT CASE
             WHEN s.id IS NULL THEN 'references missing {source} ' || l.entity0
@@ -480,6 +528,12 @@ def project_entity_relation(db, source, target, output_dir, updated_at):
     """).fetchone()
     if bad:
         raise ValueError(f"{family}: {bad[0]}")
+
+
+def project_entity_relation(db, source, target, output_dir, updated_at):
+    family = f"l_{source}_{target}"
+    joins = relation_joins(source, target)
+    check_entity_relation(db, source, target)
 
     # Decode only referenced type names. The URL/video projections still use
     # the raw name and GID, never this sidecar-only key.
@@ -559,6 +613,337 @@ def release_label_output(row):
     return release_gid, label_gid, number_key.translate(COPY_ENCODE)
 
 
+# ---- Extras mode: sidecars for the parity mirror tables (MB_ETL_KEEP_DIR) ----
+
+EXTRA_SCHEMA = """
+    CREATE TABLE genre (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL);
+    CREATE TABLE secondary_type (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE rg_secondary (grp INTEGER NOT NULL, type INTEGER NOT NULL, PRIMARY KEY (grp, type)) WITHOUT ROWID;
+    CREATE TABLE l_genre_url (link INTEGER NOT NULL, genre INTEGER NOT NULL, url INTEGER NOT NULL);
+    CREATE TABLE genre_url_link (id INTEGER PRIMARY KEY, link_type INTEGER NOT NULL);
+    CREATE TABLE l_artist_link (artist INTEGER NOT NULL, url INTEGER NOT NULL, type INTEGER NOT NULL);
+    CREATE TABLE link_url (id INTEGER PRIMARY KEY, url TEXT NOT NULL);
+"""
+# Fixed SQL: scoped relation sidecar -> (source, target, scope on the kept_* tables, joins attribute names).
+SCOPED_RELATIONS = {
+    "artist_recording": ("artist", "recording", "t.id IN (SELECT id FROM kept_recording)", True),
+    "artist_work": ("artist", "work", "t.id IN (SELECT id FROM kept_work)", False),
+    "recording_work": ("recording", "work", "s.id IN (SELECT id FROM kept_recording)", False),
+}
+# Earliest release event first: padded date, then finer precision.
+EARLIEST = "y, COALESCE(m,1), CASE WHEN m IS NULL THEN 1 ELSE COALESCE(d,1) END, m IS NULL, d IS NULL"
+# Releases and groups dated by their earliest release_country / release_unknown_country event.
+RELEASE_GROUP_INFO_QUERY = f"""
+    WITH ev AS (
+        SELECT r.group_id AS grp, c.year AS y, c.month AS m, c.day AS d
+        FROM release_country c JOIN release r ON r.id=c.release JOIN kept_release_group k ON k.id=r.group_id
+        WHERE c.year IS NOT NULL
+        UNION ALL
+        SELECT r.group_id, u.year, u.month, u.day
+        FROM release_unknown_country u JOIN release r ON r.id=u.release JOIN kept_release_group k ON k.id=r.group_id
+        WHERE u.year IS NOT NULL
+    ), first AS (
+        SELECT grp,y,m,d,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY {EARLIEST}) AS rank FROM ev
+    )
+    SELECT g.gid,f.y,f.m,f.d,
+           COALESCE((SELECT SUM(1 << (j.type-1)) FROM rg_secondary j WHERE j.grp=g.id),0)
+    FROM release_group g JOIN kept_release_group k ON k.id=g.id
+    LEFT JOIN first f ON f.grp=g.id AND f.rank=1
+    WHERE f.grp IS NOT NULL OR EXISTS (SELECT 1 FROM rg_secondary j WHERE j.grp=g.id)
+    ORDER BY g.id
+"""
+RELEASE_INFO_QUERY = f"""
+    WITH ev AS (
+        SELECT c.release AS rel, c.year AS y, c.month AS m, c.day AS d, i.code AS code
+        FROM release_country c JOIN kept_release k ON k.id=c.release
+        LEFT JOIN iso_3166_1 i ON i.area=c.country WHERE c.year IS NOT NULL
+        UNION ALL
+        SELECT u.release, u.year, u.month, u.day, NULL
+        FROM release_unknown_country u JOIN kept_release k ON k.id=u.release WHERE u.year IS NOT NULL
+    ), first AS (
+        SELECT rel,y,m,d,code,ROW_NUMBER() OVER (PARTITION BY rel ORDER BY {EARLIEST}, code IS NULL, code) AS rank
+        FROM ev
+    )
+    SELECT r.gid,f.y,f.m,f.d,f.code FROM first f JOIN release r ON r.id=f.rel WHERE f.rank=1 ORDER BY r.id
+"""
+
+
+class RowSink:
+    """Batched INSERTs into one side table."""
+
+    def __init__(self, db, table, width):
+        self.db, self.rows = db, []
+        self.statement = f"INSERT OR IGNORE INTO {table} VALUES ({','.join('?' * width)})"
+
+    def add(self, row):
+        self.rows.append(row)
+        if len(self.rows) >= BATCH_SIZE:
+            self.flush()
+
+    def flush(self):
+        if self.rows:
+            self.db.executemany(self.statement, self.rows)
+            self.rows.clear()
+
+
+def date_fields(year, month, day, context):
+    """(date, precision) for COPY year/month/day fields: the date is padded to a full day, precision is 4, 7 or 10."""
+    if year is None:
+        return None, None
+    try:
+        number = lambda field: field if isinstance(field, int) else required_int(field, context)
+        y = number(year)
+        if y < 1:  # BC years (a dozen artists) do not fit the mirror's date column
+            return None, None
+        m = None if month is None else number(month)
+        d = None if day is None or m is None else number(day)
+        return date(y, m or 1, d or 1).isoformat(), 4 if m is None else 7 if d is None else 10
+    except ValueError as exc:
+        raise ValueError(f"{context}: invalid date {year}-{month}-{day}") from exc
+
+
+def copy_bool(field, context):
+    if field not in ("t", "f"):
+        raise ValueError(f"{context}: invalid boolean")
+    return field
+
+
+def mbid_checker(context, *positions):
+    def check(row):
+        for position in positions:
+            if row[position] is not None and not MBID.fullmatch(row[position].lower()):
+                raise ValueError(f"{context}: invalid MBID")
+        return row
+    return check
+
+
+def stage_keep(db):
+    for kind, name in KEEP_FILES.items():
+        path = Path(KEEP_DIR) / name
+        if not path.is_file():
+            raise ValueError(f"MB_ETL_KEEP_DIR: missing {name}")
+
+        def gids():
+            with path.open("rb") as source:
+                for number, line in enumerate(source, 1):
+                    gid = line.strip().decode("ascii", "replace").lower()
+                    if gid:
+                        if not MBID.fullmatch(gid):
+                            raise ValueError(f"{path}: line {number} is not an MBID")
+                        yield (gid,)
+
+        db.execute(f"CREATE TABLE keep_{kind} (gid TEXT PRIMARY KEY) WITHOUT ROWID")
+        db.executemany(f"INSERT OR IGNORE INTO keep_{kind} VALUES (?)", gids())
+        if not db.execute(f"SELECT 1 FROM keep_{kind}").fetchone():
+            raise ValueError(f"{path}: no MBIDs")
+
+
+def build_kept(db):
+    """Dump ids of the keep-list entities; releases follow their release group."""
+    for kind in KEEP_FILES:
+        db.execute(f"CREATE TABLE kept_{kind} (id INTEGER PRIMARY KEY)")
+        db.execute(f"INSERT INTO kept_{kind} SELECT e.id FROM {kind} e JOIN keep_{kind} k ON k.gid=lower(e.gid)")
+        if not db.execute(f"SELECT 1 FROM kept_{kind}").fetchone():
+            raise ValueError(f"none of the {KEEP_FILES[kind]} MBIDs is in the dump")
+    db.execute("CREATE TABLE kept_release (id INTEGER PRIMARY KEY)")
+    db.execute("INSERT INTO kept_release SELECT r.id FROM release r JOIN kept_release_group g ON g.id=r.group_id")
+    db.execute("CREATE TABLE kept_label (id INTEGER PRIMARY KEY)")
+    db.execute("""
+        INSERT OR IGNORE INTO kept_label
+        SELECT rl.label FROM release_label rl JOIN kept_release k ON k.id=rl.release WHERE rl.label IS NOT NULL
+    """)
+
+
+def build_kept_work(db):
+    db.execute("CREATE TABLE kept_work (id INTEGER PRIMARY KEY)")
+    db.execute("""
+        INSERT OR IGNORE INTO kept_work
+        SELECT l.entity1 FROM entity_relation l JOIN kept_recording k ON k.id=l.entity0
+        WHERE l.family='l_recording_work'
+    """)
+
+
+def load_extra_inputs(db, dump_dir, counts):
+    def run(table, key, positions, columns, convert):
+        counts[key] = load(db, dump_dir / table, FIELD_COUNTS[table], positions, key, columns, convert)
+
+    run("genre", "genre", (GENRE_ID, GENRE_GID, GENRE_NAME), "id,gid,name", as_ints("genre.id", (0,)))
+    counts["secondary_type"] = load(
+        db, dump_dir / "release_group_secondary_type", FIELD_COUNTS["release_group_secondary_type"],
+        (SECONDARY_TYPE_ID, SECONDARY_TYPE_NAME), "secondary_type", "id,name", as_ints("secondary_type.id", (0,)))
+    counts["rg_secondary"] = load(
+        db, dump_dir / "release_group_secondary_type_join", FIELD_COUNTS["release_group_secondary_type_join"],
+        (SECONDARY_JOIN_GROUP, SECONDARY_JOIN_TYPE), "rg_secondary", "grp,type", as_ints("secondary_type_join", (0, 1)))
+    run("l_genre_url", "l_genre_url", (RELATION_LINK_ID, RELATION_ENTITY0_ID, RELATION_ENTITY1_ID),
+        "link,genre,url", as_ints("l_genre_url", (0, 1, 2)))
+
+
+def check_extras(db):
+    """Dangling references among the extras inputs refuse publication."""
+    checks = (
+        ("artist {} references missing begin area {}", """
+            SELECT x.id,x.begin_area FROM artist x LEFT JOIN area a ON a.id=x.begin_area
+            WHERE x.begin_area IS NOT NULL AND a.id IS NULL LIMIT 1"""),
+        ("release_group {} has missing secondary type {}", """
+            SELECT j.grp,j.type FROM rg_secondary j LEFT JOIN secondary_type t ON t.id=j.type WHERE t.id IS NULL LIMIT 1"""),
+        ("secondary type join references missing release group {} (type {})", """
+            SELECT j.grp,j.type FROM rg_secondary j LEFT JOIN release_group g ON g.id=j.grp WHERE g.id IS NULL LIMIT 1"""),
+        ("release {} has a country area {} with no iso_3166_1 code", """
+            SELECT c.release,c.country FROM release_country c LEFT JOIN iso_3166_1 i ON i.area=c.country
+            WHERE i.area IS NULL LIMIT 1"""),
+        ("l_genre_url link {} references missing genre {}", """
+            SELECT x.link,x.genre FROM l_genre_url x LEFT JOIN genre g ON g.id=x.genre WHERE g.id IS NULL LIMIT 1"""),
+        ("l_genre_url references missing link {} (genre {})", """
+            SELECT x.link,x.genre FROM l_genre_url x LEFT JOIN genre_url_link k ON k.id=x.link WHERE k.id IS NULL LIMIT 1"""),
+        ("artist-url link of artist {} references missing url {}", """
+            SELECT x.artist,x.url FROM l_artist_link x LEFT JOIN link_url u ON u.id=x.url WHERE u.id IS NULL LIMIT 1"""),
+        ("genre-url link {} references missing url {}", """
+            SELECT x.link,x.url FROM l_genre_url x JOIN genre_url_link k ON k.id=x.link
+            LEFT JOIN link_url u ON u.id=x.url WHERE k.link_type=? AND u.id IS NULL LIMIT 1"""),
+    )
+    wikidata = genre_wikidata_type(db)
+    for message, query in checks:
+        found = db.execute(query, (wikidata,) if "?" in query else ()).fetchone()
+        if found:
+            raise ValueError(message.format(*found))
+    for type_id, name in db.execute("SELECT id,name FROM secondary_type"):
+        if SECONDARY_TYPE_NAMES.get(type_id) != decode_copy_text(name):
+            raise ValueError(f"release_group_secondary_type {type_id} {name!r} is not in SECONDARY_TYPE_NAMES")
+    for (code,) in db.execute("SELECT code FROM iso_3166_1"):
+        if code is None or not re.fullmatch(r"[A-Z]{2}", code):
+            raise ValueError("iso_3166_1: code is not two uppercase letters")
+
+
+def genre_wikidata_type(db):
+    found = db.execute(
+        "SELECT id FROM link_type WHERE entity0='genre' AND entity1='url' AND name='wikidata'").fetchall()
+    if len(found) != 1:
+        raise ValueError("link_type input must hold exactly one genre-url 'wikidata' type")
+    return found[0][0]
+
+
+def project_scoped_relation(db, source, target, output_dir, updated_at, scope, detail):
+    """Directed (source, target, upstream link_type.id) rows within the keep scope; detail joins attribute names."""
+    check_entity_relation(db, source, target)
+    attributes = ("LEFT JOIN link_attribute la ON la.link=l.link "
+                  "LEFT JOIN link_attribute_type lat ON lat.id=la.attribute_type") if detail else ""
+    query = f"""
+        SELECT s.gid,t.gid,k.link_type,{'lat.name' if detail else 'NULL'}
+        FROM entity_relation l
+        JOIN {source} s ON s.id=l.entity0 JOIN {target} t ON t.id=l.entity1
+        JOIN entity_relation_link k ON k.id=l.link {attributes}
+        WHERE l.family='l_{source}_{target}' AND {scope}
+        ORDER BY s.gid,t.gid,k.link_type
+    """
+    check = mbid_checker(f"{source}_{target}", 0, 1)
+
+    def rows():
+        for key, group in itertools.groupby(db.execute(query), key=lambda row: row[:3]):
+            names = {decode_copy_text(row[3]) for row in group if row[3] is not None}
+            check(key)
+            yield (*key, ", ".join(sorted(names)).translate(COPY_ENCODE) or None) if detail else key
+    return write_rows(rows(), output_dir / curated_name(f"{source}_{target}"), updated_at)
+
+
+def artist_links(db):
+    """At most ARTIST_LINK_CAP unique URLs per artist, with the kind its link type maps to."""
+    query = """
+        SELECT a.gid,lt.name,u.url FROM l_artist_link x
+        JOIN artist a ON a.id=x.artist JOIN link_type lt ON lt.id=x.type JOIN link_url u ON u.id=x.url
+        ORDER BY a.gid
+    """
+    for gid, group in itertools.groupby(db.execute(query), key=lambda row: row[0]):
+        kinds = {url: ARTIST_LINK_KINDS[decode_copy_text(name)] for _, name, url in group}
+        for url in sorted(kinds)[:ARTIST_LINK_CAP]:
+            yield gid, kinds[url], url
+
+
+def wikidata_ids(rows, context):
+    """Dedup (MBID, Q-id) rows ordered by MBID; the URL must be a canonical Wikidata entity page."""
+    for gid, group in itertools.groupby(rows, key=lambda row: row[0]):
+        ids = set()
+        for _, url in group:
+            found = WIKIDATA_URL.fullmatch(decode_copy_text(url))
+            if not found:
+                raise ValueError(f"{context}: {gid} has a non-entity Wikidata URL")
+            ids.add(found[1])
+        for qid in sorted(ids, key=lambda q: int(q[1:])):
+            yield gid, qid
+
+
+def write_extras(db, output_dir, updated_at):
+    """Write the new sidecars (everything but the scoped relation sidecars); returns row counts."""
+    out = lambda name: output_dir / curated_name(name)
+    counts = {}
+
+    def areas():
+        for area_id, gid, name, code in db.execute(
+                "SELECT a.id,a.gid,a.name,i.code FROM area a LEFT JOIN iso_3166_1 i ON i.area=a.id ORDER BY a.id"):
+            validate_copy_name(name, f"area {area_id}")
+            yield mbid_checker("area", 0)((gid, name, code))
+    counts["area"] = write_rows(areas(), out("area"), updated_at)
+
+    def artist_info():
+        check = mbid_checker("artist_info", 0, 1, 2)
+        for row in db.execute("""
+            SELECT a.gid,ar.gid,ba.gid,a.begin_y,a.begin_m,a.begin_d,a.end_y,a.end_m,a.end_d,a.ended
+            FROM artist a JOIN kept_artist k ON k.id=a.id
+            LEFT JOIN area ar ON ar.id=a.area_id LEFT JOIN area ba ON ba.id=a.begin_area
+            WHERE a.area_id IS NOT NULL OR a.begin_area IS NOT NULL OR a.begin_y IS NOT NULL
+               OR a.end_y IS NOT NULL OR a.ended='t'
+            ORDER BY a.id
+        """):
+            context = f"artist {row[0]}"
+            begin, end = date_fields(*row[3:6], context), date_fields(*row[6:9], context)
+            yield (*check(row[:3]), *begin, *end, copy_bool(row[9], context))
+    counts["artist_info"] = write_rows(artist_info(), out("artist_info"), updated_at)
+
+    def with_dates(rows, mbid_positions, context):
+        check = mbid_checker(context, *mbid_positions)
+        for gid, year, month, day, *rest in rows:
+            yield (*check((gid,)), *date_fields(year, month, day, f"{context} {gid}"), *rest)
+    counts["release_group_info"] = write_rows(
+        with_dates(db.execute(RELEASE_GROUP_INFO_QUERY), (0,), "release_group_info"), out("release_group_info"), updated_at)
+    counts["release_info"] = write_rows(
+        with_dates(db.execute(RELEASE_INFO_QUERY), (0,), "release_info"), out("release_info"), updated_at)
+
+    def genres():
+        for gid, name in db.execute("SELECT gid,name FROM genre ORDER BY id"):
+            validate_copy_name(name, f"genre {gid}")
+            yield mbid_checker("genre", 0)((gid, name))
+    counts["genre"] = write_rows(genres(), out("genre"), updated_at)
+
+    def link_types():
+        for type_id, e0, e1, name in db.execute("SELECT id,entity0,entity1,name FROM link_type ORDER BY id"):
+            if not 0 < type_id < 2**15:
+                raise ValueError(f"link_type {type_id} does not fit a smallint")
+            yield type_id, f"{e0}-{e1}", name
+    counts["link_type"] = write_rows(link_types(), out("link_type"), updated_at)
+
+    counts["artist_relation"] = write_rows(map(mbid_checker("artist_relation", 0, 1), db.execute("""
+        SELECT s.gid,t.gid,k.link_type
+        FROM entity_relation l JOIN artist s ON s.id=l.entity0 JOIN artist t ON t.id=l.entity1
+        JOIN entity_relation_link k ON k.id=l.link
+        WHERE l.family='l_artist_artist'
+          AND (l.entity0 IN (SELECT id FROM kept_artist) OR l.entity1 IN (SELECT id FROM kept_artist))
+        GROUP BY s.gid,t.gid,k.link_type ORDER BY s.gid,t.gid,k.link_type
+    """)), out("artist_relation"), updated_at)
+
+    counts["artist_link"] = write_rows(artist_links(db), out("artist_link"), updated_at)
+    counts["artist_wikidata"] = write_rows(wikidata_ids(db.execute("""
+        SELECT DISTINCT a.gid,u.url
+        FROM l_artist_url l JOIN kept_artist ka ON ka.id=l.artist JOIN artist a ON a.id=l.artist
+        JOIN link k ON k.id=l.link JOIN link_type lt ON lt.id=k.link_type JOIN url u ON u.id=l.url
+        WHERE lt.gid=? ORDER BY a.gid
+    """, (ARTIST_URL_WIKIDATA_GID,)), "artist_wikidata"), out("artist_wikidata"), updated_at)
+    counts["genre_wikidata"] = write_rows(wikidata_ids(db.execute("""
+        SELECT DISTINCT g.gid,u.url
+        FROM l_genre_url x JOIN genre g ON g.id=x.genre JOIN genre_url_link k ON k.id=x.link
+        JOIN link_url u ON u.id=x.url WHERE k.link_type=? ORDER BY g.gid
+    """, (genre_wikidata_type(db),)), "genre_wikidata"), out("genre_wikidata"), updated_at)
+    return counts
+
+
 def main() -> int:
     if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
         print("Usage: DUMP_TS=<ISO-8601 timestamp> ./etl.sh <mbdump-dir>", file=sys.stderr)
@@ -572,11 +957,17 @@ def main() -> int:
         curated_link = dump_dir / "curated"
         if curated_link.exists() and not curated_link.is_symlink():
             raise ValueError(f"refusing to replace non-symlink output path: {curated_link}")
+        if EXTRAS and IMPORT_ONLY:
+            raise ValueError("MB_ETL_KEEP_DIR cannot be combined with MB_ETL_IMPORT_ONLY")
         families = () if IMPORT_ONLY else ENTITY_RELATIONS
+        if EXTRAS:
+            families = (*families, *EXTRA_RELATIONS)
         if CONSUME_INPUTS:
             # Reject incomplete or ambiguous relationship inputs before rows() can unlink anything.
             for source, target in (*families, ("recording", "recording")):
                 resolve_input(dump_dir / f"l_{source}_{target}")
+            for table in EXTRA_TABLES if EXTRAS else ():
+                resolve_input(dump_dir / table)
 
         with tempfile.TemporaryDirectory(prefix="mb-etl-", dir=dump_dir) as work:
             work_dir = Path(work)
@@ -587,7 +978,12 @@ def main() -> int:
             try:
                 db.executescript("""
                     PRAGMA temp_store = FILE;
-                    CREATE TABLE artist (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, sort_name TEXT NOT NULL, type_id INTEGER, area_id INTEGER, canonical_id INTEGER NOT NULL);
+                    CREATE TABLE artist (
+                        id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, sort_name TEXT NOT NULL,
+                        type_id INTEGER, area_id INTEGER, begin_area INTEGER,
+                        begin_y TEXT, begin_m TEXT, begin_d TEXT, end_y TEXT, end_m TEXT, end_d TEXT, ended TEXT,
+                        canonical_id INTEGER NOT NULL
+                    );
                     CREATE TABLE artist_alias (
                         id INTEGER PRIMARY KEY, entity INTEGER NOT NULL, name TEXT NOT NULL,
                         locale TEXT NOT NULL, sort_name TEXT NOT NULL, primary_flag TEXT NOT NULL,
@@ -609,7 +1005,7 @@ def main() -> int:
                         name_key TEXT NOT NULL, locale_key TEXT NOT NULL
                     );
                     CREATE TABLE artist_type (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-                    CREATE TABLE area (id INTEGER PRIMARY KEY);
+                    CREATE TABLE area (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL);
                     CREATE TABLE iso_3166_1 (area INTEGER PRIMARY KEY, code TEXT);
                     CREATE TABLE artist_credit_name (
                         credit INTEGER NOT NULL,
@@ -621,9 +1017,9 @@ def main() -> int:
                     );
                     CREATE TABLE release_group_primary_type (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
                     CREATE TABLE release_group (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, credit INTEGER, type_id INTEGER);
-                    CREATE TABLE release_country (release INTEGER NOT NULL, year INTEGER);
+                    CREATE TABLE release_country (release INTEGER NOT NULL, country INTEGER NOT NULL, year INTEGER, month INTEGER, day INTEGER);
                     CREATE INDEX release_country_id ON release_country(release);
-                    CREATE TABLE release_unknown_country (release INTEGER NOT NULL, year INTEGER);
+                    CREATE TABLE release_unknown_country (release INTEGER NOT NULL, year INTEGER, month INTEGER, day INTEGER);
                     CREATE INDEX release_unknown_country_id ON release_unknown_country(release);
                     CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, credit INTEGER NOT NULL, group_id INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
                     CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, length INTEGER, credit INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
@@ -633,10 +1029,10 @@ def main() -> int:
                     CREATE TABLE url (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, url TEXT NOT NULL);
                     CREATE TABLE link_type (
                         id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL,
-                        entity0 TEXT, entity1 TEXT, canonical_id INTEGER NOT NULL, name_key TEXT
+                        entity0 TEXT, entity1 TEXT, deprecated TEXT, canonical_id INTEGER NOT NULL, name_key TEXT
                     );
                     CREATE TABLE link (id INTEGER PRIMARY KEY, link_type INTEGER NOT NULL);
-                    CREATE TABLE link_attribute_type (id INTEGER PRIMARY KEY, gid TEXT NOT NULL);
+                    CREATE TABLE link_attribute_type (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL);
                     CREATE TABLE link_attribute (link INTEGER NOT NULL, attribute_type INTEGER NOT NULL);
                     CREATE INDEX link_attribute_link ON link_attribute(link);
                     CREATE TABLE l_artist_url (link INTEGER NOT NULL, artist INTEGER NOT NULL, url INTEGER NOT NULL);
@@ -667,12 +1063,15 @@ def main() -> int:
                     );
                     CREATE TABLE release_label (id INTEGER PRIMARY KEY, release INTEGER NOT NULL, label INTEGER, number_key TEXT NOT NULL);
                 """)
+                if EXTRAS:
+                    db.executescript(EXTRA_SCHEMA)
+                    stage_keep(db)
 
                 counts = {}
                 counts["artist_type"] = load(db, dump_dir / "artist_type", FIELD_COUNTS["artist_type"], (ARTIST_TYPE_LOOKUP_ID, ARTIST_TYPE_NAME), "artist_type", "id,name", as_ints("artist_type.id", (0,)))
-                counts["area"] = load(db, dump_dir / "area", FIELD_COUNTS["area"], (AREA_ID,), "area", "id", as_ints("area.id", (0,)))
+                counts["area"] = load(db, dump_dir / "area", FIELD_COUNTS["area"], (AREA_ID, AREA_GID, AREA_NAME), "area", "id,gid,name", as_ints("area.id", (0,)))
                 counts["iso_3166_1"] = load(db, dump_dir / "iso_3166_1", FIELD_COUNTS["iso_3166_1"], (ISO_AREA_ID, ISO_CODE), "iso_3166_1", "area,code", as_ints("iso_3166_1.area", (0,)))
-                counts["artist"] = load(db, dump_dir / "artist", FIELD_COUNTS["artist"], (ARTIST_ID, ARTIST_GID, ARTIST_NAME, ARTIST_SORT_NAME, ARTIST_TYPE_ID, ARTIST_AREA_ID), "artist", "id,gid,name,sort_name,type_id,area_id,canonical_id", as_ints("artist.id", (0, 4, 5), (4, 5), mark_canonical_id=True))
+                counts["artist"] = load(db, dump_dir / "artist", FIELD_COUNTS["artist"], (ARTIST_ID, ARTIST_GID, ARTIST_NAME, ARTIST_SORT_NAME, ARTIST_TYPE_ID, ARTIST_AREA_ID, ARTIST_BEGIN_AREA, *ARTIST_BEGIN_DATE, *ARTIST_END_DATE, ARTIST_ENDED), "artist", "id,gid,name,sort_name,type_id,area_id,begin_area,begin_y,begin_m,begin_d,end_y,end_m,end_d,ended,canonical_id", as_ints("artist.id", (0, 4, 5, 6), (4, 5, 6), mark_canonical_id=True))
                 if not IMPORT_ONLY:
                     counts["artist_alias"] = load_aliases(db, dump_dir, "artist")
                     counts["work_type"] = load(
@@ -707,8 +1106,8 @@ def main() -> int:
                 )
                 counts["release_group_primary_type"] = load(db, dump_dir / "release_group_primary_type", FIELD_COUNTS["release_group_primary_type"], (PRIMARY_TYPE_ID, PRIMARY_TYPE_NAME), "release_group_primary_type", "id,name", as_ints("release_group_primary_type.id", (0,)))
                 counts["release_group"] = load(db, dump_dir / "release_group", FIELD_COUNTS["release_group"], (GROUP_ID, GROUP_GID, GROUP_NAME, GROUP_CREDIT_ID, GROUP_TYPE_ID), "release_group", "id,gid,name,credit,type_id", as_ints("release_group.id", (0, 3, 4), (3, 4)))
-                counts["release_country"] = load(db, dump_dir / "release_country", FIELD_COUNTS["release_country"], (RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_YEAR), "release_country", "release,year", as_ints("release_country", (0, 1), (1,)))
-                counts["release_unknown_country"] = load(db, dump_dir / "release_unknown_country", FIELD_COUNTS["release_unknown_country"], (RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, RELEASE_UNKNOWN_COUNTRY_YEAR), "release_unknown_country", "release,year", as_ints("release_unknown_country", (0, 1), (1,)))
+                counts["release_country"] = load(db, dump_dir / "release_country", FIELD_COUNTS["release_country"], (RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_COUNTRY, *RELEASE_COUNTRY_DATE), "release_country", "release,country,year,month,day", as_ints("release_country", (0, 1, 2, 3, 4), (2, 3, 4)))
+                counts["release_unknown_country"] = load(db, dump_dir / "release_unknown_country", FIELD_COUNTS["release_unknown_country"], (RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, *RELEASE_UNKNOWN_COUNTRY_DATE), "release_unknown_country", "release,year,month,day", as_ints("release_unknown_country", (0, 1, 2, 3), (1, 2, 3)))
                 counts["release"] = load(db, dump_dir / "release", FIELD_COUNTS["release"], (RELEASE_ID, RELEASE_GID, RELEASE_NAME, RELEASE_CREDIT_ID, RELEASE_GROUP_ID), "release", "id,gid,name,credit,group_id,canonical_id", as_ints("release.id", (0, 3, 4), mark_canonical_id=True))
                 if not IMPORT_ONLY:
                     counts["release_alias"] = load_aliases(db, dump_dir, "release")
@@ -723,6 +1122,10 @@ def main() -> int:
                     counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
                 counts["medium"] = load(db, dump_dir / "medium", FIELD_COUNTS["medium"], (MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION), "medium", "id,release,position", as_ints("medium.id", (0, 1, 2)))
                 counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION), "track", "id,recording,medium,position", as_ints("track.id", (0, 1, 2, 3)))
+                kept_artist_ids: set[int] = set()
+                if EXTRAS:
+                    build_kept(db)
+                    kept_artist_ids = {row[0] for row in db.execute("SELECT id FROM kept_artist")}
                 # Relationship slice: resolve the allowlisted link-type and
                 # attribute GIDs to table ids (fail closed when a pinned GID
                 # is absent), then stream the giant link tables once, keeping
@@ -731,10 +1134,10 @@ def main() -> int:
                 # filters are set lookups, not joins.
                 counts["link_type"] = load(
                     db, dump_dir / "link_type", FIELD_COUNTS["link_type"],
-                    (LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_NAME, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1),
-                    "link_type", "id,gid,name,entity0,entity1,canonical_id", as_ints("link_type.id", (0,), mark_canonical_id=True),
+                    (LINK_TYPE_ID, LINK_TYPE_GID, LINK_TYPE_NAME, LINK_TYPE_ENTITY0, LINK_TYPE_ENTITY1, LINK_TYPE_DEPRECATED),
+                    "link_type", "id,gid,name,entity0,entity1,deprecated,canonical_id", as_ints("link_type.id", (0,), mark_canonical_id=True),
                 )
-                counts["link_attribute_type"] = load(db, dump_dir / "link_attribute_type", FIELD_COUNTS["link_attribute_type"], (ATTR_TYPE_ID, ATTR_TYPE_GID), "link_attribute_type", "id,gid", as_ints("link_attribute_type.id", (0,)))
+                counts["link_attribute_type"] = load(db, dump_dir / "link_attribute_type", FIELD_COUNTS["link_attribute_type"], (ATTR_TYPE_ID, ATTR_TYPE_GID, ATTR_TYPE_NAME), "link_attribute_type", "id,gid,name", as_ints("link_attribute_type.id", (0,)))
 
                 def link_type_id(gid: str, what: str) -> int:
                     found = db.execute("SELECT id FROM link_type WHERE gid=?", (gid,)).fetchone()
@@ -758,6 +1161,22 @@ def main() -> int:
                 counts["l_recording_recording"] = load_entity_relation(db, dump_dir, "recording", "recording")
                 db.execute("CREATE INDEX entity_relation_link_lookup ON entity_relation(link, family)")
                 db.execute("CREATE INDEX entity_relation_family ON entity_relation(family)")
+                # Extras: link ids the scan below must remember. Artist-URL links of
+                # non-deprecated types feed artist_link; links of genre URLs feed
+                # genre_wikidata; attributes of artist-recording links feed `detail`.
+                artist_link_types: dict[int, int] = {}
+                detail_link_ids: set[int] = set()
+                genre_url_link_ids: set[int] = set()
+                artist_url_type_ids: set[int] = set()
+                artist_link_sink = RowSink(db, "l_artist_link", 3)
+                link_url_sink = RowSink(db, "link_url", 2)
+                if EXTRAS:
+                    load_extra_inputs(db, dump_dir, counts)
+                    build_kept_work(db)
+                    genre_url_link_ids = {row[0] for row in db.execute("SELECT link FROM l_genre_url")}
+                    artist_url_type_ids = {row[0] for row in db.execute(
+                        "SELECT id,name FROM link_type WHERE entity0='artist' AND entity1='url' AND deprecated='f'")
+                        if decode_copy_text(row[1]) in ARTIST_LINK_KINDS}
                 any_relations = counts["l_recording_recording"] or any(relation_counts.values())
                 kept_link_ids: set[int] = set()
                 referenced_url_ids: set[int] = set()
@@ -772,11 +1191,17 @@ def main() -> int:
                             "SELECT family FROM entity_relation WHERE link=? LIMIT 1", (link_id,),
                         ).fetchone()
                         if referenced:
+                            if referenced[0] == "l_artist_recording":
+                                detail_link_ids.add(link_id)
                             context = f"{referenced[0]} link"
                             db.execute("INSERT INTO entity_relation_link VALUES (?,?)", (
                                 positive_key(selected[0], context, "id"),
                                 positive_key(selected[1], context, "link_type"),
                             ))
+                    if link_id in genre_url_link_ids:
+                        db.execute("INSERT INTO genre_url_link VALUES (?,?)", (link_id, type_id))
+                    if type_id in artist_url_type_ids:
+                        artist_link_types[link_id] = type_id
                     if type_id in allowlisted_type_ids:
                         kept_link_ids.add(link_id)
                         return True
@@ -791,7 +1216,8 @@ def main() -> int:
                     raise ValueError("link input projects zero allowlisted links; refusing an empty relationship slice")
 
                 def keep_kept_link(selected) -> bool:
-                    return required_int(selected[0], "link_attribute.link") in kept_link_ids
+                    link_id = required_int(selected[0], "link_attribute.link")
+                    return link_id in kept_link_ids or link_id in detail_link_ids
 
                 counts["link_attribute"] = load_filtered(
                     db, dump_dir / "link_attribute", FIELD_COUNTS["link_attribute"],
@@ -800,8 +1226,16 @@ def main() -> int:
                     as_ints("link_attribute", (0, 1)),
                 )
 
+                extra_url_ids: set[int] = set()
+
                 def keep_l_artist_url(selected) -> bool:
-                    if required_int(selected[0], "l_artist_url.link") not in kept_link_ids:
+                    link_id = required_int(selected[0], "l_artist_url.link")
+                    artist_id = required_int(selected[1], "l_artist_url.artist")
+                    if link_id in artist_link_types and artist_id in kept_artist_ids:
+                        url_id = required_int(selected[2], "l_artist_url.url")
+                        artist_link_sink.add((artist_id, url_id, artist_link_types[link_id]))
+                        extra_url_ids.add(url_id)
+                    if link_id not in kept_link_ids:
                         return False
                     referenced_url_ids.add(required_int(selected[2], "l_artist_url.url"))
                     return True
@@ -824,15 +1258,27 @@ def main() -> int:
                     "l_recording_url", "link,recording,url", keep_l_recording_url,
                     as_ints("l_recording_url", (0, 1, 2)),
                 )
+                artist_link_sink.flush()
+                if EXTRAS:
+                    extra_url_ids.update(row[0] for row in db.execute(
+                        "SELECT x.url FROM l_genre_url x JOIN genre_url_link k ON k.id=x.link WHERE k.link_type=?",
+                        (genre_wikidata_type(db),)))
+
+                def keep_url(selected) -> bool:
+                    url_id = required_int(selected[0], "url.id")
+                    if url_id in extra_url_ids:
+                        link_url_sink.add((url_id, selected[2]))
+                    return url_id in referenced_url_ids
+
                 # Only URLs targeted by a kept relationship row are stored:
                 # the upstream url table is far larger than the allowlisted
-                # slice the mirror serves.
+                # slice the mirror serves. Extras also keep the URL text of
+                # artist links and genre links in a side table.
                 counts["url"] = load_filtered(
                     db, dump_dir / "url", FIELD_COUNTS["url"], (URL_ID, URL_GID, URL_URL),
-                    "url", "id,gid,url",
-                    lambda selected: required_int(selected[0], "url.id") in referenced_url_ids,
-                    as_ints("url.id", (0,)),
+                    "url", "id,gid,url", keep_url, as_ints("url.id", (0,)),
                 )
+                link_url_sink.flush()
                 # ISRCs load whole (like track/medium): the recording join in
                 # the projection drops codes for unknown recordings, and the
                 # validator rejects malformed codes row by row downstream.
@@ -847,6 +1293,8 @@ def main() -> int:
                         redirect, "gid,new_id", as_ints(f"{redirect}.new_id", (1,)),
                     )
                 db.commit()
+                if EXTRAS:
+                    check_extras(db)
 
                 if counts["recording"] and counts["track"] == 0:
                     raise ValueError("recording input is non-empty but track input is empty")
@@ -1020,7 +1468,8 @@ def main() -> int:
                 """
                 artist_count = insert_select(db, artist_query, output_dir / curated_name("artist"), updated_at)
                 if not IMPORT_ONLY:
-                    artist_alias_count = project_aliases(db, "artist", output_dir, updated_at)
+                    artist_alias_count = project_aliases(
+                        db, "artist", output_dir, updated_at, "JOIN kept_artist ka ON ka.id=e.id" if EXTRAS else "")
                     recording_alias_count = project_aliases(db, "recording", output_dir, updated_at)
                 release_group_query = """
                     SELECT g.gid,g.name,a.gid,pt.name
@@ -1222,9 +1671,10 @@ def main() -> int:
                 }
 
                 if not IMPORT_ONLY:
-                    work_query = """
+                    work_query = f"""
                         SELECT w.gid,w.name,t.name
                         FROM work w LEFT JOIN work_type t ON t.id=w.type_id
+                        {"WHERE w.id IN (SELECT id FROM kept_work)" if EXTRAS else ""}
                         ORDER BY w.id
                     """
                     work_count = insert_select(db, work_query, output_dir / curated_name("work"), updated_at)
@@ -1233,14 +1683,22 @@ def main() -> int:
                     relation_outputs = {}
                     for (source, target), input_count in relation_counts.items():
                         name = f"{source}_{target}"
-                        output_count = project_entity_relation(db, source, target, output_dir, updated_at)
-                        if input_count and not output_count:
-                            raise ValueError(f"{name} input is non-empty but curated output is empty")
-                        relation_outputs[name] = output_count
+                        if name in SCOPED_RELATIONS and EXTRAS:
+                            _, _, scope, detail = SCOPED_RELATIONS[name]
+                            relation_outputs[name] = project_scoped_relation(
+                                db, source, target, output_dir, updated_at, scope, detail)
+                        elif (source, target) in EXTRA_RELATIONS:
+                            check_entity_relation(db, source, target)
+                        else:
+                            output_count = project_entity_relation(db, source, target, output_dir, updated_at)
+                            if input_count and not output_count:
+                                raise ValueError(f"{name} input is non-empty but curated output is empty")
+                            relation_outputs[name] = output_count
 
-                    label_query = """
+                    label_query = f"""
                         SELECT l.gid,l.name,l.code,t.name
                         FROM label l LEFT JOIN label_type t ON t.id=l.type_id
+                        {"WHERE l.id IN (SELECT id FROM kept_label)" if EXTRAS else ""}
                         ORDER BY l.id
                     """
                     label_count = insert_select(db, label_query, output_dir / curated_name("label"), updated_at)
@@ -1248,11 +1706,12 @@ def main() -> int:
 
                     # An absent label is not an edge. A real label with no number
                     # uses empty text. Sort and deduplicate before re-escaping COPY.
-                    release_label_query = """
+                    release_label_query = f"""
                         SELECT DISTINCT LOWER(r.gid),l.gid,rl.number_key
                         FROM release_label rl
                         JOIN release r ON r.id=rl.release
                         JOIN label l ON l.id=rl.label
+                        {"JOIN kept_release k ON k.id=r.id" if EXTRAS else ""}
                         ORDER BY 1,2,3
                     """
                     release_label_count = insert_select(
@@ -1266,10 +1725,12 @@ def main() -> int:
                     artist_alias_count = release_alias_count = release_group_alias_count = 0
                     work_alias_count = label_alias_count = recording_alias_count = 0
 
+                # Scoped work and label sidecars are subsets by design.
+                extras_counts = write_extras(db, output_dir, updated_at) if EXTRAS else {}
                 for table, input_count, output_count in (
                     ("artist", counts["artist"], artist_count),
-                    ("work", counts.get("work", 0), work_count),
-                    ("label", counts.get("label", 0), label_count),
+                    ("work", work_count if EXTRAS else counts.get("work", 0), work_count),
+                    ("label", label_count if EXTRAS else counts.get("label", 0), label_count),
                     ("release_group", counts["release_group"], release_group_count),
                     ("release", counts["release"], release_count),
                     ("recording", counts["recording"], recording_count),
@@ -1297,6 +1758,7 @@ def main() -> int:
                     ("recording_recording", 0 if IMPORT_ONLY else counts["l_recording_recording"] - music_video_input, recording_recording_count),
                     ("recording_isrc", counts["isrc"], isrc_count),
                     ("recording_artist", counts["recording"], recording_artist_count),
+                    *([("genre", counts["genre"], extras_counts["genre"])] if EXTRAS else []),
                 ):
                     if input_count and output_count == 0:
                         raise ValueError(f"{table} input is non-empty but curated output is empty")
@@ -1321,6 +1783,7 @@ def main() -> int:
             os.symlink(snapshot_name, link_tmp)
             os.replace(link_tmp, curated_link)
 
+        extras_summary = "".join(f", {name}={count}" for name, count in extras_counts.items())
         credit_summary = (f"recording_artist={recording_artist_count}, recording_redirect={redirect_counts['recording']}, "
                           f"artist_redirect={redirect_counts['artist']}")
         if IMPORT_ONLY:
@@ -1333,7 +1796,7 @@ def main() -> int:
             print(f"etl: published {snapshot_name} via curated (artist={artist_count}, artist_alias={artist_alias_count}, release_group={release_group_count}, release={release_count}, release_credit={release_credit_count}, recording={recording_count}, track={track_count}, url={url_count}, artist_url={artist_url_count}, recording_url={recording_url_count}, recording_music_video={music_video_count}, recording_isrc={isrc_count}, work={work_count}, "
                   f"recording_alias={recording_alias_count}, release_alias={release_alias_count}, release_group_alias={release_group_alias_count}, "
                   f"work_alias={work_alias_count}, label={label_count}, label_alias={label_alias_count}, release_label={release_label_count}, {relation_summary}, "
-                  f"recording_recording={recording_recording_count}, {credit_summary})")
+                  f"recording_recording={recording_recording_count}, {credit_summary}{extras_summary})")
         return 0
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"etl: {exc}", file=sys.stderr)

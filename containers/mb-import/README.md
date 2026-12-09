@@ -136,6 +136,65 @@ label MBID, COPY-decoded name, and COPY-decoded locale. An empty input emits
 an empty sidecar; malformed projected fields or dangling label IDs refuse
 publication. Disk-bounded mode emits the same TSV content under `.tsv.gz`.
 
+### Parity sidecars (`MB_ETL_KEEP_DIR`)
+
+`MB_ETL_KEEP_DIR=<dir>` (a directory of `artists.txt`, `release_groups.txt` and
+`recordings.txt`: lowercase MBIDs, one per line, taken from the live mirror's
+search views) switches on the sidecars for the `mb_*` parity tables. Without it
+the ETL writes exactly the sidecars described above, in their old shapes, so a
+new sidecar is never silently written at full dump scale. It cannot be combined
+with `MB_ETL_IMPORT_ONLY`. An empty or missing keep file, a malformed MBID, or a
+list that matches nothing in the dump refuses publication. Disk-bounded mode
+needs the extra inputs `l_artist_artist`, `l_genre_url`, `genre`,
+`release_group_secondary_type` and `release_group_secondary_type_join`, which
+`stream_extract.py` admits. Every row ends with the dump timestamp.
+
+New sidecars (columns before the timestamp; dates are `YYYY-MM-DD` padded to a
+full day followed by a precision of `4`, `7` or `10`; a year before 1 AD is no
+date, since the mirror's `date` column cannot hold it):
+
+| Sidecar | Columns | Scope |
+| --- | --- | --- |
+| `area` | MBID, name, ISO 3166-1 code or `\N` | all areas |
+| `artist_info` | artist, area, begin area, begin date, precision, end date, precision, ended (`t`/`f`) | keep artists with any of those values |
+| `genre` | MBID, name | all genres |
+| `link_type` | upstream id, `<entity0>-<entity1>`, name | all link types |
+| `release_group_info` | group, first release date, precision, secondary-type bitmask | keep groups with a date or a type |
+| `release_info` | release, earliest release-event date, precision, country code or `\N` | releases of keep groups with a dated event |
+| `artist_relation` | source artist, target artist, link type id | `l_artist_artist` rows with either end in the keep artists |
+| `artist_link` | artist, kind, URL (COPY text) | keep artists, see below |
+| `artist_wikidata` | artist, Wikidata Q-id | keep artists |
+| `genre_wikidata` | genre, Wikidata Q-id | all genres |
+
+- `first release date` is the earliest padded date across the group's releases in
+  `release_country` and `release_unknown_country`; the finer precision wins a tie.
+  `release_info` takes its earliest event the same way, preferring an event with
+  a country on a tie. Country codes are the dump's own `iso_3166_1` codes, so
+  `XW` and `XE` stay. A country area with no code refuses publication.
+- The bitmask is `1 << (release_group_secondary_type.id - 1)`. `etl.py`
+  `SECONDARY_TYPE_NAMES` pins the twelve id and name pairs of dump 20261205 and
+  refuses a dump that differs, so the table, the Rust side and the docs change together.
+- `artist_link` keeps one kind, `official_site` (upstream `official homepage`),
+  from `ARTIST_LINK_KINDS`; every other artist-URL type and every deprecated type is
+  dropped. URLs are deduplicated per artist and capped at 40.
+  `artist_wikidata` and `genre_wikidata` read the `wikidata` links; a URL that is
+  not an entity page refuses publication.
+- `artist_genre` is not written here. The Wikidata step joins these two files.
+
+Shape changes for sidecars the ETL already wrote (extras mode only):
+
+- `artist_recording`: artist, recording, upstream `link_type.id`, `detail`
+  (attribute names joined by `, `, sorted, `\N` when none), timestamp. Only
+  recordings in `recordings.txt`. `recording_work`: recording, work, link type id;
+  only recordings in `recordings.txt`. `artist_work`: artist, work, link type id;
+  only works linked to a keep recording. Rows are deduplicated by endpoints and
+  type id.
+- `work` is limited to those works. `artist_alias` is limited to keep artists.
+  `release_label` is limited to releases of keep groups and `label` to the labels
+  those rows use.
+
+`mb-import-validate` accepts the old shapes only.
+
 `import.sh` still loads only its existing ten files; no database table or read
 route consumes the sidecars yet. To regenerate an older snapshot with the
 sidecars, use a fresh dump directory and keep the original dump timestamp. An

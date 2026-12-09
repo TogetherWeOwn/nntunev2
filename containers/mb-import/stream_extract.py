@@ -37,6 +37,9 @@ REQUIRED_TABLES = (
     "l_recording_url", "l_recording_recording", "l_recording_work",
     "isrc", "work", "work_alias", "work_type", "label", "label_alias", "label_type", "release_label",
     "recording_gid_redirect", "artist_gid_redirect",
+    # Extras (MB_ETL_KEEP_DIR) inputs.
+    "l_artist_artist", "l_genre_url", "genre",
+    "release_group_secondary_type", "release_group_secondary_type_join",
 )
 META_FILES = ("TIMESTAMP", "SCHEMA_SEQUENCE", "REPLICATION_SEQUENCE")
 CHUNK = 1 << 20
