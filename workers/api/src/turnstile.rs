@@ -55,20 +55,45 @@ struct Siteverify {
     success: bool,
     #[serde(default)]
     action: Option<String>,
+    #[serde(default, rename = "error-codes")]
+    error_codes: Vec<String>,
 }
 
-/// Whether a `siteverify` reply body accepts the token for `action`.
-/// Turnstile's own widget settings already pin the hostname. A reply that
-/// names an action must name this one, so a sign-in token cannot start a
-/// play; the documented test keys reply with no action.
-pub fn accepts(reply: &str, action: &str) -> bool {
-    serde_json::from_str::<Siteverify>(reply).is_ok_and(|reply| {
-        reply.success
-            && reply
-                .action
-                .as_deref()
-                .is_none_or(|got| got.is_empty() || got == action)
-    })
+/// What a `siteverify` reply says about a token.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Accepted,
+    Refused,
+    /// Cloudflare rejected our secret, not the token. Refusing every token
+    /// would lock every member and the owner out of sign-in, so the caller
+    /// lets the request through.
+    SecretRejected,
+}
+
+/// Judge a `siteverify` reply body for `action`. Turnstile's own widget
+/// settings already pin the hostname. A reply that names an action must name
+/// this one, so a sign-in token cannot start a play; the documented test keys
+/// reply with no action.
+pub fn judge(reply: &str, action: &str) -> Verdict {
+    let Ok(reply) = serde_json::from_str::<Siteverify>(reply) else {
+        return Verdict::Refused;
+    };
+    if reply
+        .error_codes
+        .iter()
+        .any(|code| code == "invalid-input-secret" || code == "missing-input-secret")
+    {
+        return Verdict::SecretRejected;
+    }
+    let action_ok = reply
+        .action
+        .as_deref()
+        .is_none_or(|got| got.is_empty() || got == action);
+    if reply.success && action_ok {
+        Verdict::Accepted
+    } else {
+        Verdict::Refused
+    }
 }
 
 fn pass_mac(secret: &[u8], user_id: &str, issued_at: u64) -> Option<HmacSha256> {
@@ -123,16 +148,28 @@ mod tests {
 
     #[test]
     fn siteverify_reply_must_succeed_for_this_action() {
-        assert!(accepts(r#"{"success":true}"#, ACTION_PLAY));
-        assert!(accepts(r#"{"success":true,"action":""}"#, ACTION_PLAY));
-        assert!(accepts(r#"{"success":true,"action":"play"}"#, ACTION_PLAY));
-        assert!(!accepts(
-            r#"{"success":true,"action":"signin"}"#,
-            ACTION_PLAY
-        ));
-        assert!(!accepts(r#"{"success":false}"#, ACTION_PLAY));
-        assert!(!accepts("{}", ACTION_PLAY));
-        assert!(!accepts("not json", ACTION_PLAY));
+        let play = |reply: &str| judge(reply, ACTION_PLAY);
+        assert_eq!(play(r#"{"success":true}"#), Verdict::Accepted);
+        assert_eq!(play(r#"{"success":true,"action":""}"#), Verdict::Accepted);
+        assert_eq!(
+            play(r#"{"success":true,"action":"play"}"#),
+            Verdict::Accepted
+        );
+        assert_eq!(
+            play(r#"{"success":true,"action":"signin"}"#),
+            Verdict::Refused
+        );
+        assert_eq!(play(r#"{"success":false}"#), Verdict::Refused);
+        assert_eq!(play("{}"), Verdict::Refused);
+        assert_eq!(play("not json"), Verdict::Refused);
+        assert_eq!(
+            play(r#"{"success":false,"error-codes":["invalid-input-response"]}"#),
+            Verdict::Refused
+        );
+        assert_eq!(
+            play(r#"{"success":false,"error-codes":["invalid-input-secret"]}"#),
+            Verdict::SecretRejected
+        );
     }
 
     #[test]

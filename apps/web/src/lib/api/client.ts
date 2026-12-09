@@ -40,6 +40,8 @@ const widgetChallenge: SolveChallenge = (siteKey, action) =>
 
 const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
+const PRESOLVE_BEFORE_END_MS = 90_000;
+
 /** A solved play-start token stays usable for 300 s; drop it a little early. */
 const CHALLENGE_TOKEN_MS = 240_000;
 
@@ -711,7 +713,12 @@ export class ApiClient {
 		if (typeof data !== 'object' || data === null || !('turnstile' in data)) return reply;
 		const { turnstile, ...rest } = data as { turnstile?: { pass?: unknown; due?: unknown; site_key?: unknown } } & Record<string, unknown>;
 		if (typeof turnstile?.pass === 'string') this.playPass = turnstile.pass;
-		if (turnstile?.due === true && typeof turnstile.site_key === 'string') this.presolve(turnstile.site_key);
+		if (turnstile?.due === true && typeof turnstile.site_key === 'string') {
+			// A token lives 300 s: solve it about a minute before the track ends, not at the boundary.
+			const duration = (rest as { durationMs?: unknown }).durationMs;
+			const ahead = typeof duration === 'number' ? Math.max(0, duration - PRESOLVE_BEFORE_END_MS) : 0;
+			setTimeout(() => this.presolve(turnstile.site_key as string), ahead);
+		}
 		return { ...reply, data: rest };
 	}
 

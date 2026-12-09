@@ -1203,7 +1203,8 @@ It is built, and off:
 
 - The API Worker takes the widget's secret key as the secret `TURNSTILE_SECRET_KEY` and its public site
   key as the var `TURNSTILE_SITE_KEY`, both or neither. With neither, the two switches below cannot be
-  turned on and nothing changes. Previews carry Cloudflare's published test pair, which always passes.
+  turned on and nothing changes. A secret Cloudflare rejects lets requests through unchallenged rather than lock
+  everyone out, so check a new key by reading a sign-in start with a bad token. Previews carry Cloudflare's published test pair, which always passes.
 - The production deploy does not upload these yet. Wire the secret and the var into
   `deploy-production.yml` in the change that hands over the real widget keys (create the widget for
   `nntune.com` in managed mode); never `wrangler secret put` from a laptop.

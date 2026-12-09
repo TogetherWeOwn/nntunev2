@@ -76,11 +76,27 @@ describe('play-start challenge', () => {
 			.mockResolvedValueOnce(Response.json({ ...receipt, turnstile: { pass: 'pass-2', due: false, site_key: 'site-key' } }));
 		const solve = vi.fn<SolveChallenge>(async () => 'ahead');
 		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve });
+		vi.useFakeTimers();
 		await start(client);
-		await vi.waitFor(() => expect(solve).toHaveBeenCalledWith('site-key', 'play'));
-		await Promise.resolve();
+		// A 1000 ms track is short, so the next challenge is solved at once; a long one waits until near its end.
+		await vi.advanceTimersByTimeAsync(0);
+		expect(solve).toHaveBeenCalledWith('site-key', 'play');
+		vi.useRealTimers();
 		await start(client);
 		expect(bodyOf(fetchFn, 1).challenge).toEqual({ token: 'ahead', pass: 'pass-1', hidden: false });
+	});
+
+	it('waits until near the end of a long track before solving ahead', async () => {
+		vi.useFakeTimers();
+		const fetchFn = vi.fn<typeof fetch>(async () =>
+			Response.json({ ...receipt, durationMs: 200_000, turnstile: { pass: 'p', due: true, site_key: 'site-key' } }));
+		const solve = vi.fn<SolveChallenge>(async () => 'ahead');
+		await start(new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding }, solveChallenge: solve }));
+		await vi.advanceTimersByTimeAsync(100_000);
+		expect(solve).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(solve).toHaveBeenCalledTimes(1);
+		vi.useRealTimers();
 	});
 
 	it('does not try to show a widget on a hidden page', async () => {

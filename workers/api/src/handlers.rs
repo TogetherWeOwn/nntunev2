@@ -4419,10 +4419,11 @@ where
             .verify(token, &self.source_ip)
             .await
             .map_err(|()| unavailable())?;
-        if crate::turnstile::accepts(&reply, action) {
-            Ok(())
-        } else {
-            Err(turnstile_required(&turnstile.site_key))
+        match crate::turnstile::judge(&reply, action) {
+            crate::turnstile::Verdict::Accepted | crate::turnstile::Verdict::SecretRejected => {
+                Ok(())
+            }
+            crate::turnstile::Verdict::Refused => Err(turnstile_required(&turnstile.site_key)),
         }
     }
 
@@ -36193,6 +36194,9 @@ pub(crate) mod tests {
                 match token {
                     "solved" => Ok(r#"{"success":true}"#.to_string()),
                     "unreachable" => Err(()),
+                    "wrong-secret" => Ok(
+                        r#"{"success":false,"error-codes":["invalid-input-secret"]}"#.to_string(),
+                    ),
                     _ => Ok(r#"{"success":false}"#.to_string()),
                 }
             })
@@ -36244,6 +36248,9 @@ pub(crate) mod tests {
                 assert_eq!(body["code"], "turnstile_required");
                 assert_eq!(body["site_key"], "site-key");
             }
+            // A secret Cloudflare rejects must not lock everyone out.
+            let misconfigured = start(path, serde_json::json!({"turnstile_token": "wrong-secret"}));
+            assert_eq!(misconfigured.status, 200, "{path}");
             let down = start(path, serde_json::json!({"turnstile_token": "unreachable"}));
             assert_eq!(down.status, 503, "{path}");
             let ok = start(path, serde_json::json!({"turnstile_token": "solved"}));
