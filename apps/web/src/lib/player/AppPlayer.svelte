@@ -98,9 +98,11 @@
 	$effect(() => {
 		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
 			? autoplaySeeds($queue, player.transportStatus, $repeat, isQueueTrackBlocked) : null;
-		if (!seeds || seeds.key === autoplayed) return;
+		// Leaving the last song forgets it, so playing the same song last again asks again.
+		if (!seeds) return void (autoplayed = undefined);
+		if (seeds.key === autoplayed) return;
 		autoplayed = seeds.key;
-		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids));
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids, seeds.key));
 	});
 	// Retire the decoder before the mounted Library handles the same signal.
 	$effect.pre(() => {

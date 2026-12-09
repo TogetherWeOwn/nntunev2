@@ -10,6 +10,8 @@ export type RadioSeed = { kind: 'track' | 'artist' | 'album'; mbid: string };
 /** The most seeds `GET /v1/radio` takes. */
 const MAX_SEEDS = 10;
 const RADIO_LENGTH = 50;
+/** The most songs `GET /v1/radio` answers with. */
+const MAX_LIMIT = 100;
 /** Smart Shuffle puts one suggestion after every this many songs of the playlist. */
 const SMART_SHUFFLE_EVERY = 3;
 
@@ -51,7 +53,7 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 	if (!playable.length) return;
 	let suggestions: CatalogueTrack[] = [];
 	try {
-		suggestions = await readRadio(trackSeeds(playable.map((song) => song.mbid)), Math.ceil(playable.length / SMART_SHUFFLE_EVERY) + 2);
+		suggestions = await readRadio(trackSeeds(playable.map((song) => song.mbid)), Math.min(MAX_LIMIT, Math.ceil(playable.length / SMART_SHUFFLE_EVERY) + 2));
 	} catch {
 		pushToast('We couldn’t add suggestions, so this is a plain shuffle.');
 	}
@@ -62,9 +64,11 @@ export async function smartShuffle(player: AppPlayer, songs: readonly CatalogueT
 }
 
 /** Autoplay: queues radio songs after the last one, marked as autoplay. A failure leaves the queue as it is. */
-export async function continueWithRadio(player: AppPlayer, recordings: readonly string[]): Promise<void> {
+export async function continueWithRadio(player: AppPlayer, recordings: readonly string[], lastId: string): Promise<void> {
 	try {
-		await enqueueTracks(player, await readRadio(recordings.map((mbid) => ({ kind: 'track', mbid }))), 'autoplay');
+		const songs = await readRadio(recordings.map((mbid) => ({ kind: 'track', mbid })));
+		// The member may have started something else while this loaded.
+		if (player.queue.snapshot.tracks.at(-1)?.id === lastId) await enqueueTracks(player, songs, 'autoplay');
 	} catch {
 		// The music just ends, as it did before Autoplay.
 	}
