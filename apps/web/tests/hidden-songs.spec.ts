@@ -8,8 +8,9 @@ type Hidden = { tracks: { id: string; title: string; artist: string }[]; artists
 async function installHiddenMock(page: Page, state: Hidden) {
 	const writes: string[] = [];
 	await page.route((url) => url.pathname.startsWith('/v1/me/hidden'), async (route) => {
-		const { method } = route.request();
-		const { pathname } = new URL(route.request().url());
+		const request = route.request();
+		const method = request.method();
+		const { pathname } = new URL(request.url());
 		if (method === 'GET') return route.fulfill({ json: state });
 		writes.push(`${method} ${pathname}`);
 		const [, , , , kind, id] = pathname.split('/');
@@ -17,7 +18,7 @@ async function installHiddenMock(page: Page, state: Hidden) {
 		const at = list.findIndex((item) => item.id === id);
 		if (method === 'DELETE' && at >= 0) list.splice(at, 1);
 		if (method === 'PUT' && at < 0) {
-			const body = route.request().postDataJSON() as { title?: string; artist?: string; name?: string };
+			const body = request.postDataJSON() as { title?: string; artist?: string; name?: string };
 			if (kind === 'tracks') state.tracks.unshift({ id, title: body.title!, artist: body.artist! });
 			else state.artists.unshift({ id, name: body.name! });
 		}
