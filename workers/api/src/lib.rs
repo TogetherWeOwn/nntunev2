@@ -1,13 +1,7 @@
 //! NNTune v2 accounts/auth/session/vault/library: security-critical core
 //! (`auth`, `session`, `vault`, `webauthn`, `library`), the
 //! framework-agnostic HTTP handlers (`handlers`, native-tested against
-//! fake stores), the Worker + Hyperdrive entry (`worker_entry`), and the
-//! Subsonic-compatible `/rest/*` surface (wasm32 only), which adapts to
-//! the transport-free `nntune-subsonic` dispatcher.
-//!
-//! The disabled Subsonic mount serves the public capability document and
-//! refuses credentials without loading the catalogue dispatcher. The armed
-//! async mount resolves per-client `apiKey` credentials in Hyperdrive.
+//! fake stores) and the Worker + Hyperdrive entry (`worker_entry`).
 
 // The synthetic ledger artifact selects the pinned wasm System allocator. A
 // second active Rust global allocator in its linked graph is a compiler error.
@@ -144,19 +138,6 @@ pub mod session_retry_store;
 mod slow_steps;
 pub mod storage_digest_read;
 pub mod stripe;
-pub mod subsonic_auth;
-pub mod subsonic_config;
-pub mod subsonic_dispatch;
-pub mod subsonic_experiment_gate;
-pub mod subsonic_http;
-pub mod subsonic_lifecycle;
-#[cfg(target_arch = "wasm32")]
-pub mod subsonic_request_metadata;
-pub mod subsonic_snapshot_plan;
-#[cfg(any(test, target_arch = "wasm32"))]
-pub mod subsonic_staging;
-#[cfg(any(test, target_arch = "wasm32"))]
-pub mod subsonic_staging_response;
 pub mod target_identity;
 pub mod taste_signal;
 pub mod track_requests;
@@ -207,16 +188,6 @@ mod logging_tests {
 #[cfg(all(target_arch = "wasm32", feature = "span-runtime-test"))]
 mod span_runtime_probe;
 
-#[cfg(target_arch = "wasm32")]
-use futures_util::StreamExt;
-#[cfg(target_arch = "wasm32")]
-use nntune_subsonic::{
-    app::disabled_mount_response, oversized_body_response, unreadable_body_response, BodyFault,
-    FormBody,
-};
-#[cfg(target_arch = "wasm32")]
-use worker::*;
-
 #[cfg(all(target_arch = "wasm32", feature = "ledger-wasm-test"))]
 mod ledger_wasm_test {
     use worker::wasm_bindgen::{self, prelude::*};
@@ -224,44 +195,11 @@ mod ledger_wasm_test {
     #[wasm_bindgen]
     pub fn run_ledger_tests() {
         assert_eq!(std::mem::size_of::<String>(), 12);
-        crate::subsonic_auth::verification_uses_the_carried_charge();
-        nntune_subsonic::construction_budget::tests::rounds_each_allocation_and_fails_closed_at_limit();
-        nntune_subsonic::construction_budget::tests::rejects_alignment_and_arithmetic_overflow_without_changing_charge();
-        nntune_subsonic::construction_budget::tests::exact_vector_reservation_checks_limit_and_overflow();
-        crate::worker_entry::subsonic_pg_page::streamed_projection_enforces_admission();
-        nntune_subsonic::value::charged_values_check_owned_storage_limits();
-        nntune_subsonic::staging_endpoints::basic_documents_match_dispatch_and_charge_exact_capacity();
-        nntune_subsonic::endpoints::charged_params_preserve_order_and_lossy_decoding();
-        nntune_subsonic::staging_browse::member_browse_boundaries();
-        nntune_subsonic::staging_browse::album_list_boundaries();
-        nntune_subsonic::staging_browse::search_boundaries();
-        nntune_subsonic::staging_browse::search_matches_dispatch();
-        crate::subsonic_http::staging_decode_charges_encoded_capacity_and_keeps_errors();
-        crate::worker_entry::account_fields_use_the_carried_charge();
-        crate::worker_entry::subsonic_membership::membership_projection_charges_capacity_before_copying();
     }
 }
 
-#[cfg(all(
-    target_arch = "wasm32",
-    any(
-        feature = "encrypted-upload-caller",
-        feature = "staging-body-wasm-test",
-        feature = "billing-owned-wasm-test",
-        feature = "subsonic-staging-measurement"
-    )
-))]
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 mod staging_runner_auth;
-
-#[cfg(all(
-    target_arch = "wasm32",
-    any(
-        feature = "staging-body-wasm-test",
-        feature = "billing-owned-wasm-test",
-        feature = "subsonic-staging-measurement"
-    )
-))]
-mod subsonic_measurement;
 
 mod request_reference;
 
@@ -300,35 +238,10 @@ pub async fn main(
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
             Box::pin(future)
         }
-        let start_ms = worker_entry::now_millis();
-        // Experiment builds admit measurement before the SDK copies the URL.
-        #[cfg(feature = "subsonic-staging-measurement")]
-        if subsonic_measurement::leased(&env) {
-            if let Some(response) = boxed(subsonic_measurement::mount(&req, &env)).await {
-                let ray = req.headers().get("cf-ray").ok().flatten();
-                let trace_id = logging::resolve_request_trace(ray.as_deref(), None);
-                return finish_subsonic(response, &trace_id, "/rest/{measurement}", &env, start_ms)
-                    .map(Into::into);
-            }
-        }
-        let mut req = worker::Request::from(req);
+        let req = worker::Request::from(req);
         #[cfg(feature = "browser-playback-worker")]
         if worker_entry::use_general_api(&req, &env) {
             return worker_entry::forward_general_api(&req, &env).await;
-        }
-        if !cfg!(feature = "browser-playback-worker") && is_subsonic_request(&req) {
-            use nntune_subsonic::routes::{route, Route};
-            let trace_id = worker_entry::request_trace(&req);
-            let operation = match route(&req.path()) {
-                Route::Endpoint(name) | Route::PublicEndpoint(name) | Route::Unsupported(name) => {
-                    name
-                }
-                Route::Hls => "hls.m3u8",
-                Route::Unknown => "{unknown}",
-            };
-            let route = format!("{} /rest/{operation}", req.method());
-            let response = boxed(subsonic_response(&mut req, &env, &trace_id)).await;
-            return finish_subsonic(response, &trace_id, &route, &env, start_ms).map(Into::into);
         }
         boxed(worker_entry::dispatch(req, env))
             .await
@@ -394,13 +307,6 @@ pub async fn billing_owned_test_entry(
 ) -> worker::Result<worker::Response> {
     if req.method() == worker::Method::Post {
         match req.path().as_str() {
-            #[cfg(not(feature = "staging-body-wasm-test"))]
-            "/subsonic-connect-deadline-proof" => {
-                return match subsonic_measurement::test_connect_deadline().await {
-                    Ok(()) => worker::Response::ok("subsonic-connect-deadline-ok"),
-                    Err(message) => worker::Response::error(message, 500),
-                };
-            }
             path @ ("/billing-webhook-ack-proof"
             | "/billing-webhook-retry-proof"
             | "/billing-checkout-hourly-overlap-proof") => {
@@ -556,219 +462,4 @@ pub async fn billing_owned_test_entry(
         }
         Err(message) => worker::Response::error(message, 500),
     }
-}
-
-/// True when this request targets the Subsonic `/rest/*` surface.
-#[cfg(target_arch = "wasm32")]
-fn is_subsonic_request(req: &Request) -> bool {
-    req.url().is_ok_and(|url| is_subsonic_path(url.path()))
-}
-
-/// Pure path predicate behind [`is_subsonic_request`]. Compiled natively
-/// for tests so the routing boundary the wasm32 entry depends on is
-/// pinned without a Worker runtime.
-#[cfg(any(test, target_arch = "wasm32"))]
-fn is_subsonic_path(path: &str) -> bool {
-    path == "/rest" || path.starts_with("/rest/")
-}
-
-#[cfg(any(test, target_arch = "wasm32"))]
-fn subsonic_rest_enabled(value: Option<&str>) -> bool {
-    value == Some("1")
-}
-
-// The fetch macro logs returned errors. A runtime error may carry request
-// input, so expose only a fixed diagnostic for either Subsonic branch.
-#[cfg(any(test, target_arch = "wasm32"))]
-fn opaque_subsonic_result<T>(result: worker::Result<T>) -> worker::Result<T> {
-    result.map_err(|_| worker::Error::RustError("Subsonic request failed".into()))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn finish_subsonic(
-    result: Result<Response>,
-    trace_id: &str,
-    route: &str,
-    env: &Env,
-    start_ms: u64,
-) -> Result<Response> {
-    let response = opaque_subsonic_result(result).or_else(|_| {
-        use nntune_subsonic::staging_rejection::{
-            RejectionFormat::Xml, StagingRejection::Unavailable,
-        };
-        subsonic_staging_response::respond_fixed_rejection(Unavailable, Xml)
-            .map(|response| response.with_status(500))
-    });
-    request_reference::finish(
-        response,
-        logging::RequestLog {
-            trace_id,
-            route,
-            build_sha: &worker_entry::build_sha_from_env(env),
-            start_ms,
-        },
-        true,
-    )
-}
-
-#[cfg(test)]
-mod subsonic_routing_tests {
-    use super::{is_subsonic_path, opaque_subsonic_result, subsonic_rest_enabled};
-
-    #[test]
-    fn subsonic_fetch_errors_are_opaque() {
-        let raw_error = worker::Error::RustError(
-            "/rest/ping?p=canary1&t=canary2&s=canary3&u=canary4&apiKey=canary5&password=canary6&token=canary7"
-                .into(),
-        );
-        let safe = opaque_subsonic_result::<()>(Err(raw_error)).unwrap_err();
-        assert_eq!(safe.to_string(), "Subsonic request failed");
-        assert_eq!(opaque_subsonic_result(Ok(42)).unwrap(), 42);
-
-        // The native test can't run the wasm-only fetch branches. Pin each
-        // return so bypassing the error mapping fails here too.
-        let fetch = include_str!("lib.rs")
-            .split_once("pub async fn main(")
-            .unwrap()
-            .1
-            .split_once("\n}\n")
-            .unwrap()
-            .0;
-        assert_eq!(fetch.matches("return finish_subsonic(response,").count(), 2);
-        assert!(include_str!("lib.rs").contains("let response = opaque_subsonic_result(result)"));
-    }
-
-    #[test]
-    fn authenticated_mount_requires_explicit_arming() {
-        for value in [None, Some(""), Some("true"), Some("0"), Some(" 1")] {
-            assert!(!subsonic_rest_enabled(value));
-        }
-        assert!(subsonic_rest_enabled(Some("1")));
-    }
-
-    #[test]
-    fn rest_prefix_claims_subsonic_paths_only() {
-        for claimed in ["/rest", "/rest/", "/rest/ping", "/rest/getArtists.view"] {
-            assert!(is_subsonic_path(claimed), "{claimed} routes to Subsonic");
-        }
-        for unclaimed in [
-            "/",
-            "/healthz",
-            "/v1/auth/magic/start",
-            "/restless",
-            "/api/rest/ping",
-            "/REST/ping",
-        ] {
-            assert!(!is_subsonic_path(unclaimed), "{unclaimed} keeps dispatch");
-        }
-    }
-}
-
-/// Serve one Subsonic request with bounded query and POST form input.
-#[cfg(target_arch = "wasm32")]
-async fn subsonic_response(req: &mut Request, env: &Env, trace_id: &str) -> Result<Response> {
-    let value = env
-        .var("SUBSONIC_REST_ENABLED")
-        .ok()
-        .map(|var| var.to_string());
-    let enabled = subsonic_rest_enabled(value.as_deref());
-    let url = req.url()?;
-    let path = url.path().to_string();
-    let query = url.query().unwrap_or("");
-    if enabled && query.len() > crate::subsonic_http::STAGING_SOURCE_BYTES {
-        return respond(&oversized_body_response(query));
-    }
-    let method = if enabled {
-        req.inner().method()
-    } else {
-        req.method().to_string()
-    };
-
-    // v1 reads params from query plus POST form body (`$request->input()`).
-    let content_type = req
-        .headers()
-        .get("content-type")
-        .unwrap_or_default()
-        .unwrap_or_default();
-    let form_type = "application/x-www-form-urlencoded";
-    let is_form_post = method.eq_ignore_ascii_case("POST")
-        && if enabled {
-            content_type
-                .split(';')
-                .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case(form_type))
-        } else {
-            content_type.contains(form_type)
-        };
-    let declared = req
-        .headers()
-        .get("content-length")
-        .unwrap_or_default()
-        .and_then(|value| value.trim().parse::<usize>().ok());
-    let fault_response = |fault: BodyFault| match fault {
-        BodyFault::Oversized => oversized_body_response(query),
-        BodyFault::Unreadable => unreadable_body_response(query),
-    };
-    let mut form = if enabled {
-        FormBody::with_cap(declared, crate::subsonic_http::STAGING_SOURCE_BYTES)
-    } else {
-        FormBody::new(declared)
-    };
-    // Refuse a declared oversize body before buffering.
-    if is_form_post {
-        if let Err(fault) = form.check_declared() {
-            return respond(&fault_response(fault));
-        }
-    }
-    let body = if is_form_post
-        // Request::stream() errors on a null JS body. That is a valid empty
-        // form POST, distinct from a stream that exists but cannot be read.
-        && req.inner().body().is_some()
-    {
-        let mut stream = match req.stream() {
-            Ok(stream) => stream,
-            Err(_) => return respond(&unreadable_body_response(query)),
-        };
-        while let Some(chunk) = stream.next().await {
-            let pushed = match chunk {
-                Ok(chunk) => form.push(&chunk),
-                Err(_) => Err(BodyFault::Unreadable),
-            };
-            if let Err(fault) = pushed {
-                return respond(&fault_response(fault));
-            }
-        }
-        match form.finish() {
-            Ok(body) => body,
-            Err(fault) => return respond(&fault_response(fault)),
-        }
-    } else {
-        String::new()
-    };
-
-    if enabled {
-        return worker_entry::subsonic_mount(
-            &method,
-            &path,
-            query,
-            &body,
-            env.clone(),
-            Some(trace_id.to_owned()),
-            req,
-        )
-        .await;
-    }
-    let res = disabled_mount_response(&method, &path, query, &body);
-    respond(&res)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn respond(res: &nntune_subsonic::HttpResponse) -> Result<Response> {
-    let headers = Headers::new();
-    headers.set("Content-Type", &res.content_type)?;
-    headers.set("Cache-Control", "private, no-store")?;
-    let mut response = Response::from_bytes(res.body.clone())?;
-    response = response.with_status(res.status);
-    *response.headers_mut() = headers;
-    Ok(response)
 }

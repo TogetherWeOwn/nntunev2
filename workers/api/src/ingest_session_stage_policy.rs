@@ -308,7 +308,7 @@ pub mod worker {
     pub fn database_target(env: &Env) -> Option<&'static DatabaseTarget> {
         crate::ingest_session_http::database_target(
             // Presence-aware: a non-string stage marker still counts as a stage and blocks production.
-            arm_flag(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref(),
+            arm_flag(env, "NNTUNE_STAGE").as_deref(),
             arm_flag(env, "INGEST_STAGING_ENABLED").as_deref(),
             var(env, "RP_ORIGIN").as_deref(),
             var(env, "PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),

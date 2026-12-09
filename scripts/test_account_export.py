@@ -30,7 +30,7 @@ OTHER = "acct-2"
 SENTINEL = "SENTINEL-SECRET-7f3a"
 MBID_A = "0123abcd-0123-4abc-8def-0123456789ab"
 MBID_B = "FEDCBA98-7654-3210-ABCD-EF0123456789"
-FUTURE = ("subsonic_credentials", "listenbrainz_links", "follows")
+FUTURE = ("listenbrainz_links", "follows")
 
 
 def track(**kw):

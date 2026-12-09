@@ -25,8 +25,8 @@
 //!   order. `pub enum Scope { LibraryRead, PlaylistsWrite, PlaysWrite,
 //!   StreamRead, IngestSubmit }` (`Debug + Clone + Copy + PartialEq + Eq +
 //!   Hash`) with `as_str() -> &'static str` and `parse(&str) ->
-//!   Option<Scope>`: exact, case-sensitive, no trimming — `"subsonic"`,
-//!   `""`, `"Library:Read"` and `"library:read "` are all `None`.
+//!   Option<Scope>`: exact, case-sensitive, no trimming — `""`,
+//!   `"Library:Read"` and `"library:read "` are all `None`.
 //! - Credential shape: `pub const CREDENTIAL_PREFIX: &str = "ntk_";`
 //!   `pub const KEY_PREFIX_LEN: usize = 8;` `pub const
 //!   MAX_CREDENTIAL_TTL_SECS: u64 = 31_536_000;` (365 days).
@@ -113,8 +113,8 @@
 //!   reachable by bearer, enforced by the auth layer): `/v1/me`,
 //!   `/v1/indexers`, `/v1/operations` reads, library membership writes
 //!   and deletes, credential issuance/revocation (`/v1/credentials*`), auth/session/
-//!   account/billing/step-up paths. Everything else — `/rest/*` in both
-//!   directions, unlisted methods on listed routes, unknown paths — is
+//!   account/billing/step-up paths. Everything else — unlisted methods on
+//!   listed routes, unknown paths — is
 //!   `Deny`. An endpoint added after ADR 0010 stays `Deny` until the map
 //!   is explicitly updated.
 //!
@@ -199,12 +199,11 @@ fn scope_vocabulary_parses_and_round_trips() {
         assert_eq!(scope.as_str(), text, "must render back to {text}");
     }
 
-    // Exact match only: cross-surface, empty, case and whitespace variants
+    // Exact match only: empty, case and whitespace variants
     // are not scopes (a scope allowlist that trims or folds admits forged
     // scope strings past the check).
     for bad in [
         "",
-        "subsonic",
         "Library:Read",
         "LIBRARY:READ",
         "library:read ",
@@ -666,9 +665,7 @@ fn route_map_is_exhaustive_and_default_deny() {
             SessionOnly,
         ),
         ("PUT", "/v1/admin/users/u_1/role", SessionOnly),
-        // Default-deny: cross-surface use, unlisted methods, unknown paths.
-        ("GET", "/rest/getArtists.view", Deny),
-        ("POST", "/rest/ping.view", Deny),
+        // Default-deny: unlisted methods, unknown paths.
         // Retired user-credential routes are no longer classified.
         ("GET", "/v1/vault", Deny),
         ("PUT", "/v1/vault", Deny),

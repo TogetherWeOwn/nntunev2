@@ -1,38 +1,12 @@
-from copy import deepcopy
 from io import BytesIO
-from pathlib import Path
 import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
 
 import deploy_test_site as site
-from test_site_subsonic import Trial
 
 
 class SiteConfig(unittest.TestCase):
-    def test_subsonic_callbacks_use_private_api_and_signed_workers_dev_origin(self):
-        config = site.site_settings('r159test', 'a' * 40, 'nntune')
-        config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': 'b' * 32}]
-        uploads = {}
-
-        def capture(worker, secrets, **options):
-            uploads[worker['name']] = deepcopy(worker)
-
-        with patch.dict('os.environ', {'RUNNER_TEMP': '/tmp'}):
-            Trial(Path('/tmp'), Path('/tmp'), b'').bind('ts-nntunev2-r159test', config, {}, capture)
-
-        stream = uploads['ts-nntunev2-r159test-stream']
-        self.assertEqual(stream['services'], [
-            {'binding': 'API', 'service': 'ts-nntunev2-r159test-app', 'entrypoint': 'SiteApi'},
-        ])
-        self.assertFalse(stream['workers_dev'])
-        self.assertEqual(stream['routes'], [])
-        self.assertIn('global_fetch_strictly_public', stream['compatibility_flags'])
-        self.assertEqual(stream['vars']['PRIVATE_PLAYBACK_S3_ENDPOINT'],
-                         'https://ts-nntunev2-r159test-origin.nntune.workers.dev')
-        self.assertEqual(config['services'][1],
-                         {'binding': 'ART_MB', 'service': 'ts-nntunev2-r159test-origin'})
-
     def test_isolated_workers_dev_config(self):
         cfg = site.site_settings('pr8', 'a' * 40, 'nntune')
         self.assertEqual(cfg['name'], 'ts-nntunev2-pr8-app')

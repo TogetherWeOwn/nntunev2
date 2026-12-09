@@ -81,47 +81,6 @@ fn selection(url: &url::Url, target: Target<'_>) -> Option<(&'static str, bool)>
     Some((size.unwrap_or("500"), credit))
 }
 
-/// Subsonic cover art is limited to the shared catalogue's playable releases.
-async fn authorized_target(
-    store: &PgStore,
-    user: &str,
-    policy: &crate::private_listening::PrivateListening,
-    target: Target<'_>,
-) -> Result<bool, StoreError> {
-    let id = target.mbid.to_ascii_lowercase();
-    PgStore::bounded(async {
-        let db = store.connect().await?;
-        let settings = private_browser_worker::Settings::load(store.env.as_ref().ok_or(StoreError)?)
-            .ok_or(StoreError)?;
-        let releases = match target.kind {
-            Kind::Release => vec![id],
-            Kind::Group | Kind::Artist => {
-                let filter = if target.kind == Kind::Group {
-                    "release_group_mbid"
-                } else {
-                    "artist_mbid"
-                };
-                let mirror = store.connect_mirror().await?;
-                mirror
-                    .query_typed(
-                        &format!("SELECT mbid::text FROM mb_release WHERE {filter} = $1::text::uuid LIMIT 20000"),
-                        &[(&id, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?
-                    .iter()
-                    .map(|row| row.try_get(0).map_err(|_| StoreError))
-                    .collect::<Result<Vec<String>, _>>()?
-            }
-        };
-        if releases.is_empty() {
-            return Ok(false);
-        }
-        crate::private_library::shared_has_release(&db, user, policy, settings.scope(), &releases)
-            .await
-    }, TOTAL_TIMEOUT_MS).await
-}
-
 async fn fetch(env: &Env, target: Target<'_>, size: &str, mode: &str) -> WorkerResult<Response> {
     let url = format!(
         "https://nntune-mb/internal/art/{}/{}?size={size}{mode}",
@@ -330,50 +289,6 @@ where
         response.headers_mut().set(name, &value)?;
     }
     Ok(response)
-}
-pub(super) async fn subsonic(
-    env: &Env,
-    store: &PgStore,
-    user: &str,
-    policy: &crate::private_listening::PrivateListening,
-    params: &str,
-) -> WorkerResult<Response> {
-    use nntune_subsonic::{endpoints::Params, envelope::code};
-    let refuse = |code, message| {
-        respond_document(&crate::subsonic_dispatch::render_error(
-            params, code, message,
-        ))
-    };
-    let query = Params::parse(params);
-    let Some(id) = query.get("id").filter(|id| !id.is_empty()) else {
-        return refuse(
-            code::REQUIRED_PARAM_MISSING,
-            "Required parameter is missing.",
-        );
-    };
-    let (kind, mbid) = id
-        .strip_prefix("artist:")
-        .map_or((Kind::Release, id), |id| (Kind::Artist, id));
-    if !crate::catalogue::is_catalogue_mbid(mbid) {
-        return placeholder("private, max-age=60");
-    }
-    let size = match query.get("size").map(str::parse::<u32>).transpose() {
-        Ok(None) => "500",
-        Ok(Some(1..=250)) => "250",
-        Ok(Some(251..=500)) => "500",
-        Ok(Some(501..)) => "1200",
-        _ => return refuse(code::GENERIC, "Invalid cover art size."),
-    };
-    let target = Target { kind, mbid };
-    match authorized_target(store, user, policy, target).await {
-        Ok(true) => {}
-        Ok(false) => return refuse(code::NOT_FOUND, "Cover art not found."),
-        Err(_) => return refuse(code::GENERIC, "Cover art unavailable."),
-    }
-    match fetch(env, target, size, "").await {
-        Ok(response) if image_type(&response).is_some() => Ok(response),
-        _ => placeholder("private, max-age=60"),
-    }
 }
 
 fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static str)> {

@@ -19,7 +19,6 @@ BASE = {
     "DEPLOY_SHA": "c" * 40,
     "PRODUCTION_API_HYPERDRIVE_ID": APP_DB,
     "PRODUCTION_INVITES_REQUIRED": "true",
-    "PRODUCTION_SUBSONIC_ENABLED": "false",
 }
 KOFRA = {
     "KOFRA_S3_ENDPOINT": "https://s3.kofra.app",
@@ -206,7 +205,6 @@ class ProductionLaunchConfig(unittest.TestCase):
             "HYPERDRIVE_CACHING_DISABLED": "1",
             "INVITES_REQUIRED": "true",
             "PRIVATE_PLAYBACK_ENABLED": "false",
-            "SUBSONIC_REST_ENABLED": "0",
         })
 
     def test_ingest_custody_stays_out_of_the_disarmed_launch(self):
@@ -488,27 +486,13 @@ class ProductionLaunchConfig(unittest.TestCase):
                     launch.kofra_storage(KOFRA | {key: bad})
 
     def test_first_release_switches_are_explicit(self):
-        for missing in ("PRODUCTION_INVITES_REQUIRED", "PRODUCTION_SUBSONIC_ENABLED"):
-            with self.subTest(missing=missing):
-                env = {key: value for key, value in BASE.items() if key != missing}
-                with self.assertRaisesRegex(ValueError, missing):
-                    launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
-        with self.assertRaisesRegex(ValueError, "PRODUCTION_SUBSONIC_ENABLED"):
-            launch.edge_plan({"PRODUCTION_SUBSONIC_ENABLED": "1"})
+        env = {key: value for key, value in BASE.items() if key != "PRODUCTION_INVITES_REQUIRED"}
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_INVITES_REQUIRED"):
+            launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
 
-    def test_edge_bypass_matches_api_subsonic_mount(self):
-        disarmed = launch.edge_plan(BASE)
-        self.assertEqual(disarmed["access"], {"owner": {"domain": "nntune.com", "decision": "allow"}})
-        self.assertNotIn("nntune.com/rest/*", {route["pattern"] for route in disarmed["routes"]})
-        env = BASE | {"PRODUCTION_SUBSONIC_ENABLED": "true"}
-        plan = launch.edge_plan(env)
-        self.assertEqual(
-            launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))["vars"]["SUBSONIC_REST_ENABLED"], "1",
-        )
-        self.assertEqual(plan["access"], {
-            "owner": {"domain": "nntune.com", "decision": "allow"},
-            "subsonic": {"domain": "nntune.com/rest/*", "decision": "bypass"},
-        })
+    def test_edge_plan_routes_the_api_paths(self):
+        plan = launch.edge_plan(BASE)
+        self.assertEqual(plan["access"], {"owner": {"domain": "nntune.com", "decision": "allow"}})
         self.assertEqual(plan["dns"], {
             "name": "nntune.com", "type": "AAAA", "content": "100::", "ttl": 1, "proxied": True,
         })
@@ -517,7 +501,6 @@ class ProductionLaunchConfig(unittest.TestCase):
             "nntune.com/v1/*": "nntune-api",
             "nntune.com/healthz": "nntune-api",
             "nntune.com/api/library": "nntune-api",
-            "nntune.com/rest/*": "nntune-api",
         })
 
 

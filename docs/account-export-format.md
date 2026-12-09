@@ -33,7 +33,7 @@ rows. Times are ISO 8601 UTC with six fractional digits and `Z`.
 | `saved_library` | collected | kind, item_id, title, subtitle, art_path, track_ids, saved_at, pinned_at; the member's own playlists are rows of kind `playlist` (description as subtitle, no cover or folder) |
 | `hidden` | collected | kind, mbid, title, artist, created_at |
 | `taste_signals` | collected | kind, target_id, signal, snooze_until, created_at, updated_at |
-| `sessions`, `app_keys`, `libraries`, `legacy_library`, `playlists`, `genres`, `usage_totals`, `billing_accounts`, `subscriptions`, `invoices`, `billing_operations`, `deletion_state`, `security_activity`, `legacy_provider_vault`, `subsonic_credentials`, `listenbrainz_links`, `follows` | not_collected | none |
+| `sessions`, `app_keys`, `libraries`, `legacy_library`, `playlists`, `genres`, `usage_totals`, `billing_accounts`, `subscriptions`, `invoices`, `billing_operations`, `deletion_state`, `security_activity`, `legacy_provider_vault`, `listenbrainz_links`, `follows` | not_collected | none |
 
 `likes`, `settings`, `taste_exclusions`, `saved_library`, `hidden` and `taste_signals` exist only in the Worker's format;
 the offline reference does not model them, and its playlist files and its

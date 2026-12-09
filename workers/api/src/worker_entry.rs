@@ -116,8 +116,7 @@ fn trial_database_armed(env: &Env) -> Option<bool> {
     match arm.as_deref() {
         None | Some("false") => Some(false),
         Some("true") => {
-            let staging = env_string(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref()
-                == Some("staging")
+            let staging = env_string(env, "NNTUNE_STAGE").as_deref() == Some("staging")
                 && env_string(env, "RP_ORIGIN").as_deref() == Some("https://staging.nntune.com");
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
             if !staging && crate::production_smoke::production_smoke_deadline(env).is_some() {
@@ -375,14 +374,6 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         }
         (None, Some(_)) | (Some(_), None) => return None,
     };
-    let mut config = config;
-    // Dedicated Worker secret only: ordinary vars and the native pepper may
-    // never supply compatibility key material. Missing/invalid stays disabled
-    // per request, without taking unrelated native endpoints down.
-    config.subsonic_index = env.secret("SUBSONIC_INDEX_PEPPER").ok().and_then(|raw| {
-        let raw = zeroize::Zeroizing::new(raw.to_string());
-        crate::subsonic_config::SubsonicIndexConfig::parse(&raw).ok()
-    });
     // Stripe test-mode secrets (Checkout-shape slice): both optional at
     // startup — unprovisioned paths fail closed per-request (the webhook
     // 500s so Stripe retries it; purchases refuse without a Stripe call)
@@ -964,7 +955,7 @@ pub(crate) async fn acquire_browser_lease(
     }
 }
 
-/// One-lease acquisition (private listening, browser and Subsonic
+/// One-lease acquisition (private listening and browser
 /// playback) on slot 0. Call under the account lock: while any extra slot
 /// is still live from an ordinary multi-stream plan, the account already
 /// holds its one stream, so this reads as `Held` until that lease lapses.
@@ -1546,24 +1537,6 @@ impl MirrorBinding {
     }
 }
 
-#[allow(dead_code)] // Unmounted; the bounded mirror consumer follows separately.
-#[path = "subsonic_membership.rs"]
-pub(crate) mod subsonic_membership;
-#[allow(dead_code)] // Unmounted until the bounded adapter is wired.
-#[path = "subsonic_mirror.rs"]
-pub(crate) mod subsonic_mirror;
-#[path = "subsonic_pg.rs"]
-mod subsonic_pg;
-pub use subsonic_pg::{load_staging_credential, mutate_staging_credential};
-// Unmounted until the staging membership and mirror readers adopt it.
-#[allow(dead_code)]
-#[path = "subsonic_pg_page.rs"]
-pub(crate) mod subsonic_pg_page;
-
-#[cfg(all(target_arch = "wasm32", feature = "ledger-wasm-test"))]
-pub(crate) use subsonic_pg::account_fields_use_the_carried_charge;
-pub use subsonic_pg::load_staging_account;
-
 #[path = "private_browser_custody.rs"]
 pub(crate) mod private_browser_custody;
 #[path = "private_browser_worker.rs"]
@@ -1630,96 +1603,29 @@ type TestConnectFuture =
 struct CatalogueTestMirror {
     client: std::cell::RefCell<Option<Result<PgClient, StoreError>>>,
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
-    membership_hook: std::cell::RefCell<Option<MembershipTestHook>>,
-    mirror_hook: std::cell::RefCell<Option<MembershipTestHook>>,
-    preflight_hook: std::cell::RefCell<Option<(&'static str, MembershipTestHook)>>,
+    preflight_hook: std::cell::RefCell<Option<(&'static str, PreflightTestHook)>>,
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-pub type MembershipTestHook =
+pub type PreflightTestHook =
     Box<dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = Result<(), StoreError>>>>>;
 
-/// Test-only seam for the Subsonic mount's snapshot read: the postgres
-/// harness drives the production `PgStore::subsonic_member_catalogue`
-/// through the injected connections (see
-/// `catalogue_store_for_postgres_test`).
+/// Test seam: run a hook at a named point inside the production store method,
+/// so a second writer can be raced against it.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-pub trait SubsonicSnapshotCatalogueStore {
-    fn set_membership_hook(&self, hook: MembershipTestHook);
-    fn set_mirror_hook(&self, hook: MembershipTestHook);
-    fn set_preflight_hook(&self, phase: &'static str, hook: MembershipTestHook);
-
-    async fn subsonic_snapshot_catalogue_with_cap(
-        &self,
-        user_id: &str,
-        cap: i64,
-    ) -> Result<
-        (
-            Vec<crate::catalogue::ArtistDbRow>,
-            Vec<crate::catalogue::ReleaseDbRow>,
-            Vec<crate::catalogue::TrackDbRow>,
-        ),
-        StoreError,
-    >;
-
-    async fn subsonic_snapshot_catalogue(
-        &self,
-        user_id: &str,
-    ) -> Result<
-        (
-            Vec<crate::catalogue::ArtistDbRow>,
-            Vec<crate::catalogue::ReleaseDbRow>,
-            Vec<crate::catalogue::TrackDbRow>,
-        ),
-        StoreError,
-    > {
-        self.subsonic_snapshot_catalogue_with_cap(user_id, SUBSONIC_SNAPSHOT_CAP)
-            .await
-    }
+pub trait PreflightHookStore {
+    fn set_preflight_hook(&self, phase: &'static str, hook: PreflightTestHook);
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-impl SubsonicSnapshotCatalogueStore for PgStore {
-    fn set_preflight_hook(&self, phase: &'static str, hook: MembershipTestHook) {
+impl PreflightHookStore for PgStore {
+    fn set_preflight_hook(&self, phase: &'static str, hook: PreflightTestHook) {
         *self
             .test_mirror
             .as_ref()
             .expect("test mirror")
             .preflight_hook
             .borrow_mut() = Some((phase, hook));
-    }
-
-    fn set_mirror_hook(&self, hook: MembershipTestHook) {
-        *self
-            .test_mirror
-            .as_ref()
-            .expect("test mirror")
-            .mirror_hook
-            .borrow_mut() = Some(hook);
-    }
-
-    fn set_membership_hook(&self, hook: MembershipTestHook) {
-        *self
-            .test_mirror
-            .as_ref()
-            .expect("test mirror")
-            .membership_hook
-            .borrow_mut() = Some(hook);
-    }
-
-    async fn subsonic_snapshot_catalogue_with_cap(
-        &self,
-        user_id: &str,
-        cap: i64,
-    ) -> Result<
-        (
-            Vec<crate::catalogue::ArtistDbRow>,
-            Vec<crate::catalogue::ReleaseDbRow>,
-            Vec<crate::catalogue::TrackDbRow>,
-        ),
-        StoreError,
-    > {
-        self.subsonic_member_catalogue_with_cap(user_id, cap).await
     }
 }
 
@@ -1731,7 +1637,7 @@ pub fn catalogue_store_for_postgres_test(
     mirror_configured: bool,
     mirror: Result<tokio_postgres::Client, StoreError>,
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
-) -> impl Store + SubsonicSnapshotCatalogueStore {
+) -> impl Store + PreflightHookStore {
     PgStore {
         // One injected client, then none: these fixtures never pool.
         app_client: crate::postgres::AppClientSlot::unpooled(),
@@ -1747,8 +1653,6 @@ pub fn catalogue_store_for_postgres_test(
         test_mirror: Some(CatalogueTestMirror {
             client: std::cell::RefCell::new(Some(mirror.map(PgClient::new))),
             attempts,
-            membership_hook: std::cell::RefCell::new(None),
-            mirror_hook: std::cell::RefCell::new(None),
             preflight_hook: std::cell::RefCell::new(None),
         }),
     }
@@ -1996,29 +1900,6 @@ impl PgStore {
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
         let page = crate::private_library::page(db, user_id, policy, max_title_bytes, None).await;
-        self.finish_private_page(page).await
-    }
-
-    /// The Subsonic mount's view of the shared catalogue: the newest tracks any member can play.
-    async fn shared_library_with_title_limit(
-        &self,
-        db: &PgClient,
-        user_id: &str,
-        policy: &crate::private_listening::PrivateListening,
-        scope: crate::private_playback::browser::BrowserScope<'_>,
-        max_title_bytes: Option<i32>,
-        release: Option<&str>,
-    ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
-        let page = crate::private_library::shared_page(
-            db,
-            user_id,
-            policy,
-            scope,
-            max_title_bytes,
-            SUBSONIC_SNAPSHOT_CAP,
-            release,
-        )
-        .await;
         self.finish_private_page(page).await
     }
 
@@ -2446,257 +2327,6 @@ impl PgStore {
                     return Err(StoreError);
                 }
                 rows[0].try_get(0).map_err(|_| StoreError)
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
-    /// One account row for the Subsonic mount's identity: email drives
-    /// `getLicense`, role drives the `getUser` admin/manager flags. A
-    /// single query keeps one Hyperdrive connect per request.
-    #[allow(dead_code)] // Used by the mount in the next slice.
-    async fn subsonic_account(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<(String, String)>, StoreError> {
-        Self::bounded(
-            async {
-                let client = self.connect().await?;
-                let rows = client
-                    .query_typed(
-                        "SELECT email, role FROM users WHERE id = $1",
-                        &[(&user_id, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.subsonic_account")
-                    })?;
-                if rows.len() > 1 {
-                    return Err(StoreError);
-                }
-                rows.first()
-                    .map(|row| {
-                        Ok::<(String, String), StoreError>((
-                            row.try_get("email").map_err(|_| StoreError)?,
-                            row.try_get("role").map_err(|_| StoreError)?,
-                        ))
-                    })
-                    .transpose()
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
-    /// Member catalogue for the Subsonic mount's per-request snapshot:
-    /// one membership probe feeds all three mirror reads, bound by
-    /// `SUBSONIC_SNAPSHOT_CAP` instead of the native page size.
-    #[allow(dead_code)] // Used by the mount in the next slice.
-    async fn subsonic_member_catalogue(
-        &self,
-        user_id: &str,
-    ) -> Result<
-        (
-            Vec<crate::catalogue::ArtistDbRow>,
-            Vec<crate::catalogue::ReleaseDbRow>,
-            Vec<crate::catalogue::TrackDbRow>,
-        ),
-        StoreError,
-    > {
-        self.subsonic_member_catalogue_with_cap(user_id, SUBSONIC_SNAPSHOT_CAP)
-            .await
-    }
-
-    async fn subsonic_member_catalogue_with_cap(
-        &self,
-        user_id: &str,
-        cap: i64,
-    ) -> Result<
-        (
-            Vec<crate::catalogue::ArtistDbRow>,
-            Vec<crate::catalogue::ReleaseDbRow>,
-            Vec<crate::catalogue::TrackDbRow>,
-        ),
-        StoreError,
-    > {
-        Self::bounded(
-            async {
-                // Unnamed via `query_typed` (TWO-539, Hyperdrive pooled
-                // backends).
-                let membership_cap = cap.checked_mul(2).filter(|n| *n > 0).ok_or(StoreError)?;
-                let membership_limit = membership_cap.checked_add(1).ok_or(StoreError)?;
-                let limit = cap.checked_add(1).ok_or(StoreError)?;
-                let mut client = self.connect().await?;
-                let tx = client.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await.map_err(|_| StoreError)?;
-                let releases_sql = format!(
-                    "SELECT CASE WHEN octet_length(release_mbid) <= 36 THEN release_mbid ELSE '' END AS release_mbid FROM ({}) AS membership LIMIT $2",
-                    crate::catalogue::catalogue_member_releases_statement()
-                );
-                // Count at most cap + 1 rows in the database; reject the
-                // sentinel before transferring membership rows.
-                let admitted: bool = tx
-                    .query_typed(
-                        &subsonic_page_probe(&releases_sql),
-                        &[(&user_id, Type::TEXT), (&membership_limit, Type::INT8)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.subsonic_member_catalogue")
-                    })?
-                    .first().ok_or(StoreError)?.try_get(0).map_err(|_| StoreError)?;
-                if !admitted { return Err(StoreError); }
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                self.run_preflight_hook("membership-release").await?;
-                let member = tx
-                    .query_typed(
-                        &releases_sql,
-                        &[(&user_id, Type::TEXT), (&membership_limit, Type::INT8)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.subsonic_member_catalogue")
-                    })?;
-                require_complete_snapshot_page(member.len(), membership_cap)?;
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                {
-                    let hook = self.test_mirror.as_ref().and_then(|m| m.membership_hook.borrow_mut().take());
-                    if let Some(hook) = hook { hook().await?; }
-                }
-                let member: Vec<crate::catalogue::MembershipReleaseRow> = member
-                    .iter()
-                    .map(catalogue_member_release_from_row)
-                    .collect::<Result<_, _>>()?;
-                let member_releases = crate::catalogue::member_release_mbids(&member);
-                let pairs_sql = format!(
-                    "SELECT CASE WHEN octet_length(release_mbid) <= 36 THEN release_mbid ELSE '' END AS release_mbid, \
-                     CASE WHEN octet_length(recording_mbid) <= 36 THEN recording_mbid ELSE '' END AS recording_mbid \
-                     FROM ({}) AS membership LIMIT $2",
-                    crate::catalogue::catalogue_member_track_pairs_statement()
-                );
-                let admitted: bool = tx
-                    .query_typed(
-                        &subsonic_page_probe(&pairs_sql),
-                        &[(&user_id, Type::TEXT), (&membership_limit, Type::INT8)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.subsonic_member_catalogue")
-                    })?
-                    .first().ok_or(StoreError)?.try_get(0).map_err(|_| StoreError)?;
-                if !admitted { return Err(StoreError); }
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                self.run_preflight_hook("membership-pairs").await?;
-                let pairs = tx
-                    .query_typed(
-                        &pairs_sql,
-                        &[(&user_id, Type::TEXT), (&membership_limit, Type::INT8)],
-                    )
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.subsonic_member_catalogue")
-                    })?;
-                require_complete_snapshot_page(pairs.len(), membership_cap)?;
-                let pairs: Vec<crate::catalogue::MembershipTrackPairRow> = pairs
-                    .iter()
-                    .map(catalogue_member_pair_from_row)
-                    .collect::<Result<_, _>>()?;
-                tx.commit().await.map_err(|_| StoreError)?;
-                let member_pairs = crate::catalogue::member_pair_arrays(&pairs);
-                if member_releases.is_empty() && member_pairs.is_empty() {
-                    return Ok((Vec::new(), Vec::new(), Vec::new()));
-                }
-                self.require_mirror()?;
-                let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await.map_err(|_| StoreError)?;
-                let statement_failed =
-                    || self.statement_failed("api.db.statement_failed.subsonic_member_catalogue");
-                let artist_preflight = subsonic_text_preflight(
-                    crate::catalogue::artists_list_statement(),
-                    &["mbid", "name", "sort_name", "type", "country"],
-                    "$2",
-                );
-                let admitted: bool = tx.query_typed(&artist_preflight, &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)])
-                    .await.map_err(|_| statement_failed())?.first().ok_or(StoreError)?.try_get(0).map_err(|_| StoreError)?;
-                if !admitted { return Err(StoreError); }
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                self.run_preflight_hook("artist").await?;
-                let artist_rows = tx
-                    .query_typed(
-                        crate::catalogue::artists_list_statement(),
-                        &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
-                    )
-                    .await
-                    .map_err(|_| statement_failed())?;
-                require_complete_snapshot_page(artist_rows.len(), cap)?;
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                {
-                    let hook = self.test_mirror.as_ref().and_then(|m| m.mirror_hook.borrow_mut().take());
-                    if let Some(hook) = hook { hook().await?; }
-                }
-                let artist_rows: Vec<crate::catalogue::ArtistDbRow> = artist_rows
-                    .iter()
-                    .map(catalogue_artist_from_row)
-                    .collect::<Result<_, _>>()?;
-                let release_preflight = subsonic_text_preflight(
-                    crate::catalogue::releases_list_statement(),
-                    &["mbid", "title", "release_type", "artist_mbid", "artist_name"],
-                    "$2",
-                );
-                let admitted: bool = tx.query_typed(&release_preflight, &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)])
-                    .await.map_err(|_| statement_failed())?.first().ok_or(StoreError)?.try_get(0).map_err(|_| StoreError)?;
-                if !admitted { return Err(StoreError); }
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                self.run_preflight_hook("release").await?;
-                let release_rows = tx
-                    .query_typed(
-                        crate::catalogue::releases_list_statement(),
-                        &[(&member_releases, Type::TEXT_ARRAY), (&limit, Type::INT8)],
-                    )
-                    .await
-                    .map_err(|_| statement_failed())?;
-                require_complete_snapshot_page(release_rows.len(), cap)?;
-                let release_rows: Vec<crate::catalogue::ReleaseDbRow> = release_rows
-                    .iter()
-                    .map(catalogue_release_from_row)
-                    .collect::<Result<_, _>>()?;
-                let (pair_releases, pair_recordings) =
-                    crate::catalogue::member_pair_columns(&member_pairs);
-                let track_preflight = subsonic_text_preflight(
-                    crate::catalogue::tracks_list_statement(),
-                    &["release_mbid", "recording_mbid", "title", "release_title", "artist_mbid", "artist_name"],
-                    "$3",
-                );
-                let admitted: bool = tx.query_typed(&track_preflight, &[(&pair_releases, Type::TEXT_ARRAY), (&pair_recordings, Type::TEXT_ARRAY), (&limit, Type::INT8)])
-                    .await.map_err(|_| statement_failed())?.first().ok_or(StoreError)?.try_get(0).map_err(|_| StoreError)?;
-                if !admitted { return Err(StoreError); }
-                #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-                self.run_preflight_hook("track").await?;
-                let track_rows = tx
-                    .query_typed(
-                        crate::catalogue::tracks_list_statement(),
-                        &[
-                            (&pair_releases, Type::TEXT_ARRAY),
-                            (&pair_recordings, Type::TEXT_ARRAY),
-                            (&limit, Type::INT8),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| statement_failed())?;
-                require_complete_snapshot_page(track_rows.len(), cap)?;
-                let track_rows: Vec<crate::catalogue::TrackDbRow> = track_rows
-                    .iter()
-                    .map(catalogue_track_from_row)
-                    .collect::<Result<_, _>>()?;
-                tx.commit().await.map_err(|_| StoreError)?;
-                let mut track_rows =
-                    crate::catalogue::retain_member_track_occurrences(track_rows, &member_pairs);
-                crate::subsonic_dispatch::link_album_artists(&release_rows, &mut track_rows);
-                Ok((artist_rows, release_rows, track_rows))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8038,65 +7668,6 @@ impl Store for PgStore {
         .await
     }
 
-    async fn insert_subsonic_credential(
-        &self,
-        row: &crate::subsonic_lifecycle::PreparedCredential,
-        session: Option<&crate::session::SessionClaims>,
-    ) -> Result<bool, StoreError> {
-        Self::bounded(
-            async {
-                let mut client = self.connect().await?;
-                subsonic_pg::insert_for(&mut client, row, session).await
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-    async fn subsonic_credentials_for_user(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<crate::subsonic_lifecycle::ListedCredential>, StoreError> {
-        Self::bounded(
-            async {
-                let mut client = self.connect().await?;
-                subsonic_pg::list(&mut client, user_id).await
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-    async fn revoke_subsonic_credential(
-        &self,
-        id: &str,
-        user_id: &str,
-        now: u64,
-    ) -> Result<bool, StoreError> {
-        Self::bounded(
-            async {
-                let mut client = self.connect().await?;
-                subsonic_pg::revoke(&mut client, Some(id), user_id, now)
-                    .await
-                    .map(|count| count == 1)
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-    async fn revoke_all_subsonic_credentials(
-        &self,
-        user_id: &str,
-        now: u64,
-    ) -> Result<u64, StoreError> {
-        Self::bounded(
-            async {
-                let mut client = self.connect().await?;
-                subsonic_pg::revoke(&mut client, None, user_id, now).await
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
     // --- Native REST credentials (ADR 0010, migration 0019) -------------------------------
     //
     // Every statement is parameterized; the secret itself never reaches the
@@ -12224,542 +11795,6 @@ pub(crate) fn emit_record(
     Some(line)
 }
 
-/// Worker `fetch` entry: adapts the runtime request into the handlers'
-/// framework-agnostic shape. Misconfiguration (missing/invalid env)
-/// answers the same generic 500 as any store outage.
-/// Member-collection cap for the Subsonic mount's per-request snapshot.
-/// The native paged reads bind `CATALOGUE_MAX_PAGE_SIZE` (50), which would
-/// truncate every library past the first page and make those songs
-/// unstreamable; the snapshot reads the whole member collection under this
-/// far larger but still bounded cap (rows are in-memory only).
-#[allow(dead_code)] // Used by the mount in the next slice.
-const SUBSONIC_SNAPSHOT_CAP: i64 = 1_024;
-
-// Only static, developer-owned column names and statements may be passed.
-// Numeric aggregation avoids overflow even for pathological stored values.
-// `cap_param` is the statement's LIMIT placeholder, bound to cap + 1.
-// A full sentinel page is refused inside the database before row transfer.
-fn subsonic_text_preflight(statement: &str, columns: &[&str], cap_param: &str) -> String {
-    let lengths: Vec<String> = columns
-        .iter()
-        .map(|column| format!("COALESCE(octet_length({column}), 0)::bigint"))
-        .collect();
-    let per_field = lengths
-        .iter()
-        .map(|length| format!("{length} <= 1024"))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let row_bytes = lengths.join(" + ");
-    format!(
-        "SELECT count(*) < {cap_param}::bigint AND \
-         COALESCE(bool_and({per_field}), true) AND \
-         COALESCE(sum(({row_bytes})::numeric), 0) <= 262144 \
-         FROM ({statement}) AS snapshot_rows"
-    )
-}
-
-// The membership LIMIT is cap + 1; a full sentinel page is over cap.
-fn subsonic_page_probe(statement: &str) -> String {
-    format!("SELECT count(*) < $2::bigint FROM (SELECT 1 FROM ({statement}) AS probe_rows LIMIT $2) AS page")
-}
-
-// A sentinel row means the page exceeds the admitted cap.
-fn require_complete_snapshot_page(len: usize, cap: i64) -> Result<(), StoreError> {
-    if cap <= 0 || len > cap as usize {
-        Err(StoreError)
-    } else {
-        Ok(())
-    }
-}
-
-#[allow(dead_code)] // Used by the mount in the next slice.
-async fn after_auth<A, T, E, F, S, R>(auth: A, snapshot: F) -> Result<R, E>
-where
-    A: std::future::Future<Output = Result<T, E>>,
-    F: FnOnce(T) -> S,
-    S: std::future::Future<Output = Result<R, E>>,
-{
-    snapshot(auth.await?).await
-}
-
-/// getAlbum reads its own release, which can be older than the newest-tracks snapshot.
-/// Params merge as the app's dispatch does (query first, then a POST body), so both see one id;
-/// the mirror returns ids lowercase and the app matches them exactly.
-fn subsonic_album_filter(method: &str, path: &str, query: &str, body: &str) -> Option<String> {
-    use nntune_subsonic::routes::{route, Route};
-    if !matches!(route(path), Route::Endpoint("getAlbum")) {
-        return None;
-    }
-    let merged = if method == "POST" && !body.is_empty() {
-        format!("{query}&{body}")
-    } else {
-        query.to_string()
-    };
-    nntune_subsonic::endpoints::Params::parse(&merged)
-        .get("id")
-        .filter(|id| crate::catalogue::is_catalogue_mbid(id))
-        .map(str::to_ascii_lowercase)
-}
-
-async fn catalogue_for_route<F, S, R, E>(path: &str, load: F) -> Result<R, E>
-where
-    F: FnOnce() -> S,
-    S: std::future::Future<Output = Result<R, E>>,
-    R: Default,
-{
-    if matches!(
-        nntune_subsonic::routes::route(path),
-        nntune_subsonic::routes::Route::Endpoint(
-            "ping" | "getLicense" | "getInternetRadioStations"
-        )
-    ) {
-        Ok(R::default())
-    } else {
-        load().await
-    }
-}
-
-#[allow(dead_code)] // Used by the mount in the next slice.
-fn pre_auth_subsonic_response(
-    method: &str,
-    path: &str,
-    query: &str,
-    body: &str,
-) -> Option<nntune_subsonic::HttpResponse> {
-    use nntune_subsonic::routes::{route, Route};
-    use nntune_subsonic::{MemStore, SubsonicApp};
-
-    (!matches!(method, "GET" | "POST")
-        || matches!(
-            route(path),
-            Route::PublicEndpoint(_) | Route::Hls | Route::Unknown | Route::Unsupported(_)
-        ))
-    .then(|| SubsonicApp::production(MemStore::empty()).handle(method, path, query, body))
-}
-
-#[allow(dead_code)] // Used by the mount in the next slice.
-fn respond_document(res: &nntune_subsonic::HttpResponse) -> WorkerResult<Response> {
-    let headers = Headers::new();
-    headers.set("Content-Type", &res.content_type)?;
-    headers.set("Cache-Control", "private, no-store")?;
-    let mut response = Response::from_bytes(res.body.clone())?.with_status(res.status);
-    *response.headers_mut() = headers;
-    Ok(response)
-}
-
-#[derive(Clone, Copy)]
-struct SubsonicSnapshotLimits {
-    allocation_bytes: usize,
-    row_text_bytes: usize,
-    total_text_bytes: usize,
-    order_work: crate::subsonic_dispatch::snapshot_order::OrderWork,
-}
-
-const SUBSONIC_ROW_TEXT_BYTES: i32 = 8 * 1024;
-
-// Construction limits. PostgreSQL separately caps the source row count and
-// title widths before transfer. The limits here cover snapshot construction.
-const PRODUCTION_SNAPSHOT_LIMITS: SubsonicSnapshotLimits = SubsonicSnapshotLimits {
-    allocation_bytes: 8 * 1024 * 1024,
-    row_text_bytes: SUBSONIC_ROW_TEXT_BYTES as usize,
-    total_text_bytes: 1024 * 1024,
-    order_work: crate::subsonic_dispatch::snapshot_order::OrderWork {
-        // The SQL row caps bound pairwise comparisons but allow much larger
-        // artist lookup work (a row scan per comparison operand).
-        comparisons: 7_000_000,
-        artist_row_probes: 16_000_000,
-    },
-};
-
-fn subsonic_catalogue_error(query: &str) -> nntune_subsonic::HttpResponse {
-    crate::subsonic_dispatch::render_error(
-        query,
-        nntune_subsonic::envelope::code::GENERIC,
-        "Internal server error.",
-    )
-}
-
-pub(crate) async fn with_production_snapshot<T>(
-    query: &str,
-    prepare_response: impl Future<Output = T>,
-) -> Result<T, nntune_subsonic::HttpResponse> {
-    let _permit = nntune_subsonic::construction_permit::CONSTRUCTION_SLOT
-        .try_acquire()
-        .ok_or_else(|| subsonic_catalogue_error(query))?;
-    Ok(prepare_response.await)
-}
-
-fn construct_production_subsonic_snapshot(
-    artists: &[crate::catalogue::ArtistDbRow],
-    releases: &[crate::catalogue::ReleaseDbRow],
-    tracks: &[crate::catalogue::TrackDbRow],
-    query: &str,
-    limits: SubsonicSnapshotLimits,
-) -> Result<crate::subsonic_snapshot_plan::Snapshot, nntune_subsonic::HttpResponse> {
-    let mut budget =
-        nntune_subsonic::construction_budget::ConstructionBudget::new(limits.allocation_bytes);
-    crate::subsonic_snapshot_plan::build_owned_bounded_snapshot(
-        &mut budget,
-        artists,
-        releases,
-        tracks,
-        limits.order_work,
-        limits.row_text_bytes,
-        limits.total_text_bytes,
-    )
-    .map_err(|_| subsonic_catalogue_error(query))
-}
-
-fn parse_subsonic_mount_credentials(
-    method: &str,
-    query: &str,
-    body: &str,
-) -> Result<nntune_subsonic::auth::Credentials, crate::subsonic_http::CredentialParseError> {
-    let form_body =
-        (method.eq_ignore_ascii_case("POST") && !body.is_empty()).then_some(body.as_bytes());
-    crate::subsonic_http::validate_staging_sources(Some(query), form_body)?;
-    crate::subsonic_http::parse_credentials(Some(query), form_body)
-}
-
-fn subsonic_mount_credentials(
-    method: &str,
-    query: &str,
-    body: &str,
-    format: &str,
-) -> Result<nntune_subsonic::auth::Credentials, nntune_subsonic::HttpResponse> {
-    use crate::subsonic_dispatch as core;
-
-    let credentials = parse_subsonic_mount_credentials(method, query, body)
-        .map_err(|err| core::parse_error_response(format, err))?;
-    if credentials.password.is_some() {
-        return Err(core::auth_error_response(
-            format,
-            crate::subsonic_auth::AuthError::Unsupported,
-        ));
-    }
-    Ok(credentials)
-}
-
-/// Authenticate before constructing the member-scoped dispatch store or
-/// obtaining a private FLAC grant.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub async fn subsonic_mount(
-    method: &str,
-    path: &str,
-    query: &str,
-    body: &str,
-    env: Env,
-    trace_id: Option<String>,
-    req: &Request,
-) -> WorkerResult<Response> {
-    use crate::subsonic_dispatch as core;
-    use nntune_subsonic::envelope::code;
-    use nntune_subsonic::{Identity, SubsonicApp, UserAccount};
-
-    if let Some(response) = pre_auth_subsonic_response(method, path, query, body) {
-        return respond_document(&response);
-    }
-    let merged = core::merged_query_params(method, query, body);
-    let credentials = match subsonic_mount_credentials(method, query, body, &merged) {
-        Ok(credentials) => credentials,
-        Err(response) => return respond_document(&response),
-    };
-    let config = match config_from_env(&env) {
-        Some(config) => config,
-        None => {
-            return respond_document(&core::render_error(
-                &merged,
-                code::GENERIC,
-                "Internal server error.",
-            ))
-        }
-    };
-    let keyring = match config
-        .subsonic_index
-        .as_ref()
-        .and_then(|cfg| cfg.keyring().ok())
-    {
-        Some(keyring) => keyring,
-        None => {
-            return respond_document(&core::auth_error_response(
-                &merged,
-                crate::subsonic_auth::AuthError::Unavailable,
-            ))
-        }
-    };
-    let store = PgStore {
-        app_client: Default::default(),
-        env: Some(env.clone()),
-        trace_id: crate::logging::resolve_trace_id(trace_id.as_deref()),
-        mirror_binding: MirrorBinding::from_env(&env),
-        #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
-        work_deadline_observer: None,
-        #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
-        cancel_token_observer: None,
-        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-        test_client: std::cell::RefCell::new(None),
-        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-        test_connect: None,
-        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-        test_mirror: None,
-    };
-    let now_millis = worker::Date::now().as_millis();
-    let auth = async {
-        crate::subsonic_auth::authenticate(
-            &store,
-            &credentials,
-            &keyring,
-            &config,
-            now_millis / 1000,
-        )
-        .await
-        .map_err(|err| core::auth_error_response(&merged, err))
-    };
-    let response = after_auth(auth, async |principal| {
-        let store = &store;
-        let merged = &merged;
-        let (email, role) = match store.subsonic_account(principal.user_id()).await {
-            Ok(Some(pair)) => pair,
-            _ => return Ok(respond_document(&subsonic_catalogue_error(merged))),
-        };
-        if let Some(refusal) = core::member_refusal(&role, merged) {
-            return Ok(respond_document(&refusal));
-        }
-        let policy = config.private_listening.as_ref();
-        let denied = || {
-            respond_document(&core::render_error(
-                merged,
-                code::NOT_AUTHORIZED,
-                "Private listening access required.",
-            ))
-        };
-        let Some(policy) = policy.filter(|policy| now_millis / 1000 < policy.expires_at) else {
-            return Ok(denied());
-        };
-        if !store
-            .private_listening_access(
-                principal.user_id(),
-                &policy.owner_user_id,
-                &policy.invite_ids,
-            )
-            .await
-            .unwrap_or(false)
-        {
-            return Ok(denied());
-        }
-        if matches!(
-            nntune_subsonic::routes::route(path),
-            nntune_subsonic::routes::Route::Endpoint("stream")
-        ) {
-            return Ok(
-                subsonic_stream(&env, store, &config, &principal, req, query, body, merged).await,
-            );
-        }
-        let art_origin = catalogue_art::origin(&env);
-        if art_origin.is_some()
-            && matches!(
-                nntune_subsonic::routes::route(path),
-                nntune_subsonic::routes::Route::Endpoint("getCoverArt")
-            )
-        {
-            let input = format!("{query}&{body}");
-            return Ok(
-                catalogue_art::subsonic(&env, store, principal.user_id(), policy, &input).await,
-            );
-        }
-        let album = subsonic_album_filter(method, path, query, body);
-        let album = album.as_deref();
-        with_production_snapshot(merged, async move {
-            let catalogue = catalogue_for_route(path, || async {
-                let settings = private_browser_worker::Settings::load(&env).ok_or(StoreError)?;
-                PgStore::bounded(
-                    async {
-                        store
-                            .shared_library_with_title_limit(
-                                &*store.connect().await?,
-                                principal.user_id(),
-                                policy,
-                                settings.scope(),
-                                Some(SUBSONIC_ROW_TEXT_BYTES),
-                                album,
-                            )
-                            .await
-                            .map(Option::unwrap_or_default)
-                    },
-                    TOTAL_TIMEOUT_MS,
-                )
-                .await
-                .map(core::private_catalogue)
-            })
-            .await;
-            let (artist_rows, release_rows, track_rows) = match catalogue {
-                Ok(rows) => rows,
-                Err(_) => return respond_document(&subsonic_catalogue_error(merged)),
-            };
-            let is_admin = role == "admin";
-            let identity = Identity {
-                username: principal.username().to_string(),
-                email: email.clone(),
-                is_admin,
-            };
-            let account = UserAccount {
-                email,
-                is_admin,
-                is_manager: role == "manager",
-            };
-            let (artists, albums, songs) = match construct_production_subsonic_snapshot(
-                &artist_rows,
-                &release_rows,
-                &track_rows,
-                merged,
-                PRODUCTION_SNAPSHOT_LIMITS,
-            ) {
-                Ok(snapshot) => snapshot,
-                Err(response) => return respond_document(&response),
-            };
-            let snapshot = core::ProductionStore::new(
-                identity,
-                account,
-                artists,
-                albums,
-                songs,
-                track_rows,
-                now_millis as i64,
-            );
-            let app = SubsonicApp::production(snapshot.with_art_origin(art_origin));
-            respond_document(&app.handle(method, path, query, body))
-        })
-        .await
-    })
-    .await;
-    match response {
-        Ok(response) => response,
-        Err(response) => respond_document(&response),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn subsonic_stream(
-    env: &Env,
-    store: &PgStore,
-    config: &Config,
-    principal: &crate::subsonic_auth::Principal,
-    req: &Request,
-    query: &str,
-    body: &str,
-    format: &str,
-) -> WorkerResult<Response> {
-    use crate::subsonic_dispatch as core;
-    use nntune_subsonic::endpoints::Params;
-
-    let params = Params::parse(&format!("{query}&{body}"));
-    let unavailable = || respond_document(&core::upstream_refusal_response(format, 404));
-    let range = req.headers().get("range")?;
-    let track = match subsonic_stream_track(&params, range.as_deref()) {
-        Ok(track) => track,
-        Err(StreamRefusal::Transcode) => {
-            return respond_document(&core::transcode_refusal_response(format))
-        }
-        Err(StreamRefusal::Unavailable) => return unavailable(),
-    };
-    let (Some(settings), Some(playback)) = (
-        private_browser_worker::Settings::load(env),
-        private_browser_worker::service(config),
-    ) else {
-        return unavailable();
-    };
-    if !private_browser_custody::can_open(env) {
-        return unavailable();
-    }
-    let opened = PgStore::bounded(
-        async {
-            let mut db = store.connect().await?;
-            playback
-                .open_subsonic(
-                    &mut db,
-                    principal,
-                    track,
-                    range.is_some(),
-                    settings.scope(),
-                    private_browser_worker::now,
-                )
-                .await
-        },
-        TOTAL_TIMEOUT_MS,
-    )
-    .await;
-    let receipt = match opened {
-        Ok(Some(receipt)) => receipt,
-        Ok(None) => return unavailable(),
-        Err(_) => return respond_document(&core::upstream_refusal_response(format, 500)),
-    };
-    let grant = &receipt.relay().grant;
-    let get = handlers::browser_playback_relay::StreamGet {
-        path: format!("/play/{track}"),
-        authorization: crate::play_grant::bearer(&grant.token),
-        range: range.as_deref(),
-    };
-    let response = stream_service_get(env, req, &store.trace_id, get).await?;
-    let status = response.status_code();
-    let content_type = response.headers().get("content-type")?;
-    let Some(allowed) = subsonic_flac_headers(status, content_type.as_deref()) else {
-        return respond_document(&core::upstream_refusal_response(format, status));
-    };
-    let headers = Headers::new();
-    for name in allowed {
-        if let Some(value) = response.headers().get(name)? {
-            headers.set(name, &value)?;
-        }
-    }
-    Ok(response.with_headers(headers))
-}
-
-#[derive(Debug, Eq, PartialEq)]
-enum StreamRefusal {
-    Transcode,
-    Unavailable,
-}
-
-fn subsonic_stream_track<'a>(
-    params: &'a nntune_subsonic::endpoints::Params,
-    range: Option<&str>,
-) -> Result<&'a str, StreamRefusal> {
-    if crate::subsonic_dispatch::rejects_transcode(params)
-        || params
-            .get_all("timeOffset")
-            .into_iter()
-            .any(|value| value != "0")
-    {
-        return Err(StreamRefusal::Transcode);
-    }
-    if range.is_some_and(|value| {
-        value.len() > 128
-            || !value
-                .bytes()
-                .all(|byte| byte == b' ' || byte.is_ascii_graphic())
-    }) {
-        return Err(StreamRefusal::Unavailable);
-    }
-    params
-        .get("id")
-        .filter(|id| crate::catalogue::is_catalogue_mbid(id))
-        .ok_or(StreamRefusal::Unavailable)
-}
-
-fn subsonic_flac_headers(status: u16, content_type: Option<&str>) -> Option<[&'static str; 7]> {
-    (matches!(status, 200 | 206)
-        && content_type == Some(crate::subsonic_dispatch::FLAC_CONTENT_TYPE))
-    .then_some([
-        "content-type",
-        "content-length",
-        "content-range",
-        "accept-ranges",
-        "cache-control",
-        "x-content-type-options",
-        crate::logging::TRACE_HEADER,
-    ])
-}
-
 async fn stream_service_get(
     env: &Env,
     req: &Request,
@@ -13135,7 +12170,6 @@ pub(crate) async fn forward_general_api(
             build_sha: &build_sha_from_env(env),
             start_ms,
         },
-        false,
     )
     .map(Into::into)
 }
@@ -13188,7 +12222,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
                 build_sha: &build_sha,
                 start_ms,
             },
-            false,
         )
     };
     if path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
@@ -13540,32 +12573,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn subsonic_get_album_filters_to_the_requested_release() {
-        const ID: &str = "1de625a1-55a5-4f8a-96f9-6d0a2a37ddcd";
-        let upper = ID.to_ascii_uppercase();
-        let auth = "u=m&apiKey=k&c=probe&v=1.16.1&f=json";
-        let filter = |method, path, query: &str, body: &str| {
-            subsonic_album_filter(method, path, query, body)
-        };
-        let want = Some(ID.to_string());
-        let get = format!("{auth}&id={upper}");
-        assert_eq!(filter("GET", "/rest/getAlbum.view", &get, ""), want);
-        assert_eq!(
-            filter("POST", "/rest/getAlbum", auth, &format!("id={ID}")),
-            want
-        );
-        assert_eq!(filter("GET", "/rest/getSong.view", &get, ""), None);
-        assert_eq!(
-            filter("GET", "/rest/getAlbum.view", &format!("{auth}&id=al-1"), ""),
-            None
-        );
-        assert_eq!(
-            filter("GET", "/rest/getAlbum.view", auth, &format!("id={ID}")),
-            None
-        );
-    }
-
-    #[test]
     fn stripe_livemode_is_live_only_on_an_exact_one() {
         let with = |v: Option<&'static str>| stripe_livemode(move |_| v.map(str::to_string));
         assert!(with(Some("1")));
@@ -13639,337 +12646,6 @@ mod tests {
         }
     }
 
-    fn snapshot_track() -> crate::catalogue::TrackDbRow {
-        crate::catalogue::TrackDbRow {
-            release_mbid: "release".into(),
-            recording_mbid: "recording".into(),
-            title: "café".into(),
-            duration_ms: Some(1_234),
-            medium_no: Some(1),
-            track_no: Some(2),
-            release_title: String::new(),
-            artist_mbid: None,
-            artist_name: None,
-        }
-    }
-
-    fn assert_snapshot_refusal(response: nntune_subsonic::HttpResponse) {
-        assert_eq!(response.status, 200);
-        assert_eq!(response.content_type, "application/json");
-        assert!(response.body.len() <= 1024);
-        let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({"subsonic-response": {
-                "status": "failed",
-                "version": nntune_subsonic::envelope::API_VERSION,
-                "type": nntune_subsonic::envelope::SERVER_TYPE,
-                "serverVersion": nntune_subsonic::envelope::SERVER_VERSION,
-                "openSubsonic": true,
-                "error": {"code": 0, "message": "Internal server error."}
-            }})
-        );
-    }
-
-    #[test]
-    fn production_mount_returns_snapshot_refusal_before_dispatch() {
-        // The native tests exercise the constructor without a Worker Env.
-        // Pin the mount separately so bypassing it can't keep those tests green.
-        let (mount, _) = include_str!("worker_entry.rs")
-            .split_once("\npub async fn subsonic_mount(")
-            .expect("production mount must exist")
-            .1
-            .split_once("\n}\n")
-            .expect("production mount must have a closing brace");
-        let (before_admission, admitted) = mount
-            .split_once("with_production_snapshot(merged, async move {")
-            .expect("mount delegates preparation to the construction guard");
-        assert!(before_admission.contains("after_auth(auth, async |principal| {"));
-        assert!(!before_admission.contains("catalogue_for_route("));
-        let (gate, streams) = before_admission
-            .split_once("core::member_refusal(")
-            .expect("mount refuses non-admin accounts after authentication");
-        assert!(
-            gate.contains("subsonic_account(")
-                && !gate.contains("subsonic_stream(")
-                && !gate.contains("catalogue_art::")
-        );
-        assert!(
-            streams.contains("subsonic_stream(") && streams.contains("private_listening_access(")
-        );
-        let (admitted, finish) = admitted
-            .split_once("\n        })\n        .await\n    })")
-            .expect("construction guard ends inside the authentication callback");
-        assert!(admitted.contains("catalogue_for_route("));
-        assert!(admitted.contains(".shared_library_with_title_limit("));
-        assert!(admitted.contains("Some(SUBSONIC_ROW_TEXT_BYTES)"));
-        assert!(before_admission.contains(
-            "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"
-        ));
-        assert!(!admitted.contains("subsonic_account("));
-        assert!(admitted
-            .trim_end()
-            .ends_with("respond_document(&app.handle(method, path, query, body))"));
-        assert!(!finish.contains("app.handle("));
-
-        let (before_store, before_dispatch) = admitted
-            .split_once("ProductionStore::new(")
-            .expect("dispatch store");
-        assert!(!before_store.contains("app.handle("));
-        assert!(before_dispatch.contains("app.handle("));
-        assert!(!mount.contains("build_snapshot("));
-
-        // Compare the entire account-to-store span, not a substring that could be commented out.
-        let construction: String = before_store
-            .split_once("let account = UserAccount {")
-            .expect("account setup")
-            .1
-            .split_ascii_whitespace()
-            .collect();
-        let checked: String = r#"
-            email, is_admin, is_manager: role == "manager",
-            };
-            let (artists, albums, songs) = match construct_production_subsonic_snapshot(
-                &artist_rows, &release_rows, &track_rows, merged, PRODUCTION_SNAPSHOT_LIMITS,
-            ) {
-                Ok(snapshot) => snapshot,
-                Err(response) => return respond_document(&response),
-            };
-            let snapshot = core::
-        "#
-        .split_ascii_whitespace()
-        .collect();
-        assert_eq!(construction, checked);
-    }
-
-    #[test]
-    fn production_snapshot_preserves_empty_and_occurrence_identity() {
-        use crate::subsonic_dispatch::ProductionStore;
-
-        let snapshot = |tracks: &[crate::catalogue::TrackDbRow]| {
-            construct_production_subsonic_snapshot(&[], &[], tracks, "", PRODUCTION_SNAPSHOT_LIMITS)
-                .unwrap()
-        };
-        let (artists, albums, songs) = snapshot(&[]);
-        assert!(artists.is_empty() && albums.is_empty() && songs.is_empty());
-
-        let track = snapshot_track();
-        let duplicate = crate::catalogue::TrackDbRow {
-            medium_no: Some(2),
-            ..track.clone()
-        };
-        let unique = crate::catalogue::TrackDbRow {
-            recording_mbid: "other".into(),
-            track_no: Some(3),
-            ..track.clone()
-        };
-        let tracks = [duplicate, unique, track];
-        let (_, _, songs) = snapshot(&tracks);
-        assert_eq!(
-            songs
-                .iter()
-                .map(|s| (s.id.as_str(), s.disc, s.track))
-                .collect::<Vec<_>>(),
-            [("recording", 1, 2), ("other", 1, 3), ("recording", 2, 2),]
-        );
-        assert!(ProductionStore::resolve_song_occurrence(&tracks, &songs, "recording").is_none());
-        let resolved = ProductionStore::resolve_song_occurrence(&tracks, &songs, "other").unwrap();
-        assert!(std::ptr::eq(resolved, &songs[1]));
-    }
-
-    #[test]
-    fn mount_routes_terminal_paths_before_authentication() {
-        for (path, status, body) in [
-            ("/rest/hls.m3u8", 410, "Gone"),
-            ("/rest/not-a-route.view", 404, "Not Found"),
-            ("/rest/jukeboxControl.view", 200, "not supported"),
-        ] {
-            let response = pre_auth_subsonic_response("GET", path, "f=json", "").unwrap();
-            assert_eq!(response.status, status, "{path}");
-            assert!(String::from_utf8(response.body).unwrap().contains(body));
-        }
-        for endpoint in [
-            "ping",
-            "createPlaylist",
-            "updatePlaylist",
-            "deletePlaylist",
-            "scrobble",
-            "star",
-            "unstar",
-            "setRating",
-            "savePlayQueue",
-            "refreshPodcasts",
-            "createPodcastChannel",
-            "deletePodcastChannel",
-        ] {
-            let path = format!("/rest/{endpoint}.view");
-            assert!(pre_auth_subsonic_response("GET", &path, "f=json", "").is_none());
-        }
-        assert!(pre_auth_subsonic_response(
-            "GET",
-            "/rest/getOpenSubsonicExtensions.view",
-            "f=json",
-            ""
-        )
-        .is_some());
-    }
-
-    #[test]
-    fn production_snapshot_and_response_ceiling_fail_closed_without_catalogue_leak() {
-        use crate::catalogue::{ReleaseDbRow, TrackDbRow};
-        use crate::subsonic_dispatch::ProductionStore;
-        use nntune_subsonic::{Identity, SubsonicApp, UserAccount};
-
-        let releases = [ReleaseDbRow {
-            mbid: "release".into(),
-            title: "Canary Album".into(),
-            release_type: None,
-            year: Some(2026),
-            artist_mbid: None,
-            artist_name: Some("Canary Artist".into()),
-        }];
-        let base = snapshot_track();
-        let over_row = TrackDbRow {
-            title: format!(
-                "Canary Track {}",
-                "z".repeat(PRODUCTION_SNAPSHOT_LIMITS.row_text_bytes)
-            ),
-            ..base.clone()
-        };
-        let lim = PRODUCTION_SNAPSHOT_LIMITS;
-        let refused =
-            construct_production_subsonic_snapshot(&[], &releases, &[over_row], "f=json", lim)
-                .unwrap_err();
-        let txt = String::from_utf8(refused.body.clone()).unwrap();
-        assert_snapshot_refusal(refused);
-        assert!(!txt.contains("Canary") && !txt.contains("release"));
-
-        let id = Identity {
-            username: "nsu_synth".into(),
-            email: "s@example.invalid".into(),
-            is_admin: false,
-        };
-        let acct = UserAccount {
-            email: "s@example.invalid".into(),
-            is_admin: false,
-            is_manager: false,
-        };
-        // Escaping inflates a title past the 1 MiB ceiling while the raw rows
-        // stay inside the snapshot text budget. XML refuses control characters.
-        let build = |unit: &str, repeat: usize| {
-            let tracks: Vec<_> = (0..300)
-                .map(|i| TrackDbRow {
-                    recording_mbid: format!("rec-{i}"),
-                    title: format!("Canary Track {}", unit.repeat(repeat)),
-                    track_no: Some((i + 1) as i16),
-                    ..base.clone()
-                })
-                .collect();
-            let (a, al, s) =
-                construct_production_subsonic_snapshot(&[], &releases, &tracks, "f=json", lim)
-                    .unwrap();
-            SubsonicApp::production(ProductionStore::new(
-                id.clone(),
-                acct.clone(),
-                a,
-                al,
-                s,
-                tracks,
-                1,
-            ))
-        };
-        let json_app = build("\"\u{1}\"", 400);
-        let xml_app = build("\"", 700);
-        for (sel, ct, app) in [
-            ("f=json", "application/json", &json_app),
-            ("f=xml", "application/xml", &xml_app),
-            ("f=jsonp&callback=safe.cb", "application/json", &json_app),
-        ] {
-            let q = format!("apiKey=ok&id=release&{sel}");
-            let res = app.handle("GET", "/rest/getAlbum", &q, "");
-            let txt = String::from_utf8(res.body).unwrap();
-            assert!(
-                (res.status, res.content_type.as_str()) == (413, ct) && txt.len() <= 1024,
-                "{sel}: {} {} {}",
-                res.status,
-                res.content_type,
-                txt.len()
-            );
-            assert!(!txt.starts_with("/**/") && !txt.contains("safe.cb"));
-            assert!(!txt.contains("Canary") && !txt.contains("release"));
-        }
-        let app = json_app;
-        let ok = app.handle(
-            "GET",
-            "/rest/getAlbumList2",
-            "apiKey=ok&type=newest&f=json",
-            "",
-        );
-        assert!(
-            ok.status == 200 && ok.body.len() <= nntune_subsonic::MAX_PRODUCTION_RESPONSE_BYTES
-        );
-        let json: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
-        let response = &json["subsonic-response"];
-        assert_eq!(response["status"], "ok");
-        assert_eq!(response["albumList2"]["album"][0]["id"], "release");
-        assert_eq!(response["albumList2"]["album"][0]["name"], "Canary Album");
-    }
-
-    #[tokio::test]
-    async fn dormant_auth_refusals_block_catalogue_load() {
-        use crate::subsonic_auth::AuthError;
-        use crate::subsonic_dispatch::{auth_error_response, parse_error_response};
-        use crate::subsonic_http::CredentialParseError;
-
-        for (err, code) in [
-            (AuthError::Unsupported, 42),
-            (AuthError::Conflicting, 43),
-            (AuthError::MissingSalt, 10),
-            (AuthError::InvalidKey, 44),
-            (AuthError::InvalidToken, 40),
-            (AuthError::Unavailable, 0),
-        ] {
-            let loads = std::cell::Cell::new(0usize);
-            let loads_ref = &loads;
-            let res = after_auth(
-                async { Err::<(), _>(auth_error_response("f=json&apiKey=nsk_synth", err)) },
-                |_| async {
-                    loads_ref.set(loads_ref.get() + 1);
-                    Ok("Canary")
-                },
-            )
-            .await
-            .unwrap_err();
-            let txt = String::from_utf8(res.body).unwrap();
-            assert!(
-                loads.get() == 0 && txt.len() <= 1024 && txt.contains(&format!("\"code\":{code}"))
-            );
-            assert!(!txt.contains("Canary") && !txt.contains("nsk_synth"));
-        }
-        for bad in ["apiKey=a&apiKey=b", "apiKey=%ZZ", "u[]=nsu_synth"] {
-            let err = parse_subsonic_mount_credentials("GET", bad, "").unwrap_err();
-            let txt = String::from_utf8(parse_error_response("f=json", err).body).unwrap();
-            assert!(txt.len() <= 1024 && txt.contains("\"code\":0") && !txt.contains("nsu_synth"));
-        }
-        let query = "apiKey=query-synthetic";
-        let body = "apiKey=body-synthetic";
-        let get = parse_subsonic_mount_credentials("GET", query, body).unwrap();
-        assert_eq!(get.api_key.as_deref(), Some("query-synthetic"));
-        assert_eq!(
-            parse_subsonic_mount_credentials("POST", query, body).unwrap_err(),
-            CredentialParseError::DuplicateCredential,
-        );
-        for (method, query, body) in [
-            ("GET", "p=", ""),
-            ("GET", "apiKey=synthetic&p=enc%3A74657374", ""),
-            ("POST", "apiKey=synthetic", "%70=enc%3A74657374"),
-        ] {
-            let response = subsonic_mount_credentials(method, query, body, "f=json").unwrap_err();
-            let document: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
-            assert_eq!(document["subsonic-response"]["error"]["code"], 42);
-        }
-    }
-
     const REQUEST_TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 
     /// Test-only driver errors: the hostile string models a driver error
@@ -13996,7 +12672,7 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 24] = [
+    const DB_FAILURE_EVENTS: [&str; 22] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -14019,8 +12695,6 @@ mod tests {
         "api.db.statement_failed.create_checkout_operation",
         "api.db.statement_failed.checkout_operation_by_id",
         "api.db.statement_failed.update_checkout_operation",
-        "api.db.statement_failed.subsonic_account",
-        "api.db.statement_failed.subsonic_member_catalogue",
     ];
 
     #[test]
@@ -14227,15 +12901,7 @@ mod tests {
                 .split_once("\n    async fn ")
                 .expect("a following method must bound it")
                 .0;
-            let method = if operation == "subsonic_member_catalogue" {
-                assert!(method.contains(
-                    "self.subsonic_member_catalogue_with_cap(user_id, SUBSONIC_SNAPSHOT_CAP)"
-                ));
-                let (_, helper) = production
-                    .split_once("async fn subsonic_member_catalogue_with_cap(")
-                    .unwrap();
-                helper.split_once("\n    async fn ").unwrap().0
-            } else if operation == "load_reconcile_input" {
+            let method = if operation == "load_reconcile_input" {
                 assert!(method.contains("self.load_reconcile_input_on("));
                 let (_, helper) = production
                     .split_once("async fn load_reconcile_input_on(")
@@ -15672,7 +14338,3 @@ async fn reaper_selection_pause() {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/atomic_registration_store_acceptance.rs"]
 mod atomic_registration_store_acceptance;
-
-#[cfg(test)]
-#[path = "../tests/fixtures/subsonic_private_stream.rs"]
-mod subsonic_private_stream_tests;

@@ -92,43 +92,9 @@ pub async fn stage_admission(
     .map_err(|_| StoreError)
 }
 
-/// A live Subsonic credential of a member in the listening cohort. Which tracks it can
-/// play is the shared catalogue, decided where playback resolves the track.
-pub(crate) async fn subsonic_access(
-    db: &impl PgQuery,
-    user: &str,
-    credential: &str,
-    track: &str,
-    policy: &PrivateListening,
-) -> Result<bool, StoreError> {
-    if !canonical_uuid(credential) || !canonical_uuid(track) {
-        return Ok(false);
-    }
-    db.query_typed_one(
-        concat!(
-            "WITH access(allowed) AS (",
-            include_str!("private_listening_access.sql"),
-            ") ",
-            "SELECT (SELECT allowed FROM access) AND EXISTS (SELECT FROM public.subsonic_credentials c ",
-            "WHERE c.id = $4::text::uuid AND c.user_id = $1 AND c.scope = 'subsonic' ",
-            "AND c.revoked_at IS NULL)"
-        ),
-        &[
-            (&user, Type::TEXT),
-            (&policy.owner_user_id, Type::TEXT),
-            (&policy.invite_ids, Type::INT8_ARRAY),
-            (&credential, Type::TEXT),
-        ],
-    )
-    .await
-    .map_err(|_| StoreError)?
-    .try_get(0)
-    .map_err(|_| StoreError)
-}
-
 /// A service account's live `stream:read` native key may play only the
 /// tracks the owner admitted to that account, under the same invitation,
-/// publication and retention rules as [`subsonic_access`]. Member upload
+/// publication and retention rules as a member's own playback. Member upload
 /// namespaces never match (`owner_id IS NULL`).
 pub(crate) async fn service_key_access(
     db: &impl PgQuery,
@@ -429,91 +395,4 @@ fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, St
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
-}
-
-/// The newest `limit` playable tracks of the shared catalogue for a caller in the listening
-/// cohort: every track browser play opens, whoever published it. `release` narrows the page
-/// to one release, so an album older than the newest `limit` tracks still opens by id.
-pub(crate) async fn shared_page(
-    db: &impl PgQuery,
-    user: &str,
-    policy: &PrivateListening,
-    scope: BrowserScope<'_>,
-    max_title_bytes: Option<i32>,
-    limit: i64,
-    release: Option<&str>,
-) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
-    let publication = scope.publication;
-    let expires = i64::try_from(policy.expires_at).map_err(|_| StoreError)?;
-    let rows = db
-        .query_typed(
-            concat!(
-                "WITH access(allowed) AS (",
-                include_str!("private_listening_access.sql"),
-                "), page AS (SELECT * FROM (SELECT DISTINCT ON (s.track_id) ",
-                "t.id::text, t.mbid::text, t.release_id::text, ",
-                "CASE WHEN octet_length(t.title) > $9 THEN NULL ELSE t.title END AS title, ",
-                "t.duration_ms, t.track_no, t.medium_no, s.accepted_seq, s.track_id ",
-                include_str!("private_library_shared.sql"),
-                " AND ($12::text IS NULL OR t.release_id = $12::text::uuid)",
-                ") d ORDER BY accepted_seq DESC, track_id LIMIT $8) ",
-                "SELECT page.*, access.allowed FROM access LEFT JOIN page ON true ",
-                "ORDER BY page.accepted_seq DESC, page.track_id"
-            ),
-            &[
-                (&user, Type::TEXT),
-                (&policy.owner_user_id, Type::TEXT),
-                (&policy.invite_ids, Type::INT8_ARRAY),
-                (&expires, Type::INT8),
-                (&uuid_text(publication.environment), Type::TEXT),
-                (&uuid_text(publication.library), Type::TEXT),
-                (&uuid_text(scope.root_version), Type::TEXT),
-                (&limit, Type::INT8),
-                (&max_title_bytes, Type::INT4),
-                (&uuid_text(publication.provider_configuration), Type::TEXT),
-                (&publication.bucket, Type::TEXT),
-                (&release, Type::TEXT),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    entries(&rows)
-}
-
-/// Whether the shared catalogue has a playable track on any of `releases`.
-pub(crate) async fn shared_has_release(
-    db: &impl PgQuery,
-    user: &str,
-    policy: &PrivateListening,
-    scope: BrowserScope<'_>,
-    releases: &[String],
-) -> Result<bool, StoreError> {
-    let publication = scope.publication;
-    let expires = i64::try_from(policy.expires_at).map_err(|_| StoreError)?;
-    db.query_typed_one(
-        concat!(
-            "WITH access(allowed) AS (",
-            include_str!("private_listening_access.sql"),
-            ") SELECT EXISTS (SELECT 1 ",
-            include_str!("private_library_shared.sql"),
-            " AND t.release_id = ANY($8::text[]::uuid[]))",
-        ),
-        &[
-            (&user, Type::TEXT),
-            (&policy.owner_user_id, Type::TEXT),
-            (&policy.invite_ids, Type::INT8_ARRAY),
-            (&expires, Type::INT8),
-            (&uuid_text(publication.environment), Type::TEXT),
-            (&uuid_text(publication.library), Type::TEXT),
-            (&uuid_text(scope.root_version), Type::TEXT),
-            (&releases, Type::TEXT_ARRAY),
-            (&None::<i32>, Type::INT4),
-            (&uuid_text(publication.provider_configuration), Type::TEXT),
-            (&publication.bucket, Type::TEXT),
-        ],
-    )
-    .await
-    .map_err(|_| StoreError)?
-    .try_get(0)
-    .map_err(|_| StoreError)
 }

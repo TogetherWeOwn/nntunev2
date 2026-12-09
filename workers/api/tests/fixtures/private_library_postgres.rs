@@ -1,8 +1,7 @@
 use super::*;
 use crate::{
     private_library::{
-        art_releases, page, shared_has_release, shared_page, stage_admission, subsonic_access,
-        Admission,
+        art_releases, page, stage_admission, Admission,
     },
     worker_entry::playback_store_for_postgres_test,
 };
@@ -284,29 +283,8 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .await
         .unwrap()
         .is_empty());
-    let credential: String = writer
-        .query_one(
-            "INSERT INTO public.subsonic_credentials
-          (user_id, subsonic_username, api_key_hmac, pepper_version)
-          VALUES ($1, 'fixture-apikey', repeat('a', 64), 1) RETURNING id::text",
-            &[&RECIPIENT],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(
-        subsonic_access(&writer, RECIPIENT, &credential, &track, policy)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !subsonic_access(&writer, OTHER_MEMBER, &credential, &track, policy)
-            .await
-            .unwrap()
-    );
     use crate::private_catalogue_read::{lookup_scoped, PublicationScope};
     use crate::private_playback::{browser::BrowserScope, PrivatePlayback};
-    use crate::subsonic_auth::Principal;
     use std::time::{Duration, SystemTime};
 
     writer
@@ -358,116 +336,10 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .is_some(),
         "the fixture must resolve the attached publication"
     );
-    // The shared catalogue needs no admission: the owner and the invitee list and play it alike,
-    // and a caller outside the cohort gets nothing.
-    for user in [ISSUER, RECIPIENT] {
-        let entries = shared_page(&writer, user, policy, scope, None, 50, None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(entries.iter().any(|e| e.id == track));
-        for (release, listed) in [(MBID, true), (OTHER_RELEASE, false)] {
-            let entries = shared_page(&writer, user, policy, scope, None, 50, Some(release))
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(entries.iter().any(|e| e.id == track), listed, "{release}");
-        }
-        assert!(
-            shared_has_release(&writer, user, policy, scope, &[MBID.to_owned()])
-                .await
-                .unwrap()
-        );
-    }
-    assert!(shared_page(&writer, "catalogue-other", policy, scope, None, 50, None)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(
-        !shared_has_release(&writer, "catalogue-other", policy, scope, &[MBID.to_owned()])
-            .await
-            .unwrap()
-    );
-    assert!(
-        !shared_has_release(&writer, ISSUER, policy, scope, &[OTHER_RELEASE.to_owned()])
-            .await
-            .unwrap()
-    );
     let service = PrivatePlayback {
         policy: Some(policy),
         grant_secret: &[42; 32],
     };
-    let principal = Principal::postgres_test_fixture(RECIPIENT, &credential, "fixture-apikey");
-    let receipt = service
-        .open_subsonic(
-            &mut writer,
-            &principal,
-            &track,
-            false,
-            scope,
-            SystemTime::now,
-        )
-        .await
-        .unwrap()
-        .expect("admitted credential issues a private receipt");
-    let grant = receipt.relay().grant.token.as_str();
-    let lease = &receipt.relay().lease;
-    let resumed = service
-        .open_subsonic(
-            &mut writer,
-            &principal,
-            &track,
-            true,
-            scope,
-            SystemTime::now,
-        )
-        .await
-        .unwrap()
-        .expect("ranged retry shares the admitted play");
-    assert_eq!(&resumed.relay().lease, lease);
-    let route = format!("{track}/{}/{}", lease.session_id, lease.play_id);
-    let (browser, _) = ctx.authenticate(&request, false).await.unwrap();
-    assert!(service
-        .load_browser(&writer, &browser, &route, scope, SystemTime::now)
-        .await
-        .unwrap()
-        .is_none());
-    let load = async |enabled| {
-        service
-            .load_for_stream(&writer, grant, scope, SystemTime::now, enabled, false)
-            .await
-            .unwrap()
-    };
-    assert!(load(false).await.is_none());
-    assert_eq!(&load(true).await.unwrap().relay().lease, lease);
-
-    let other: String = writer.query_one(
-        "INSERT INTO public.subsonic_credentials (user_id, subsonic_username, api_key_hmac, pepper_version)
-         VALUES ($1, 'fixture-other-key', repeat('b', 64), 1) RETURNING id::text", &[&RECIPIENT],
-    ).await.unwrap().get(0);
-    let change_credential = async |id: &str| {
-        writer.execute(
-        "UPDATE public.playback_leases SET browser_receipt = jsonb_set(browser_receipt, '{subsonic_credential}', to_jsonb($2::text)) WHERE user_id = $1",
-        &[&RECIPIENT, &id],
-    ).await.unwrap()
-    };
-    assert_eq!(change_credential(&other).await, 1);
-    assert!(load(true).await.is_none());
-    assert_eq!(change_credential(&credential).await, 1);
-    assert!(load(true).await.is_some());
-    writer
-        .execute(
-            "UPDATE public.subsonic_credentials SET revoked_at = now() WHERE id = $1::text::uuid",
-            &[&credential],
-        )
-        .await
-        .unwrap();
-    assert!(
-        !subsonic_access(&writer, RECIPIENT, &credential, &track, policy)
-            .await
-            .unwrap()
-    );
-    assert!(load(true).await.is_none());
     service_key::exercise(
         &mut writer,
         &service,

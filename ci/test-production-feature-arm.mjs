@@ -58,7 +58,6 @@ const base = [
   { name: 'HYPERDRIVE', type: 'hyperdrive', id: app },
   { name: 'HYPERDRIVE_CACHING_DISABLED', type: 'plain_text', text: '1' },
   { name: 'PRIVATE_PLAYBACK_ENABLED', type: 'plain_text', text: 'false' },
-  { name: 'SUBSONIC_REST_ENABLED', type: 'plain_text', text: '0' },
 ];
 const armed = [
   ...base,
@@ -412,17 +411,6 @@ test('MusicBrainz Worker admission requires the reader configuration and active 
   assert.equal((await featureArm('mb-verify:arm', phase, fixture())).version, 'absent');
   await assert.rejects(featureArm('mb-verify:arm', phase, fixture({ caActive: false })), /CA association/);
   await assert.rejects(featureArm('mb-verify:arm', phase, fixture({ cap: 6 })), /pool differs/);
-});
-
-test('arm readback accepts an armed Subsonic mount only with its keyring', async () => {
-  const on = { ...env, PRODUCTION_SUBSONIC_ENABLED: 'true' };
-  const flag = text => armed.map(row => row.name === 'SUBSONIC_REST_ENABLED' ? { ...row, text } : row);
-  const keyring = { name: 'SUBSONIC_INDEX_PEPPER', type: 'secret_text' };
-  assert.equal((await checkFeatureApi(provider([...flag('1'), keyring]), on, true)).version, version);
-  await assert.rejects(checkFeatureApi(provider(flag('1')), on, true), /Subsonic arm differs/);
-  await assert.rejects(checkFeatureApi(provider([...flag('1'), keyring]), env, true), /Subsonic arm differs/);
-  await assert.rejects(checkFeatureApi(provider(armed.filter(row => row.name !== 'SUBSONIC_REST_ENABLED')), env, true),
-    /Subsonic arm differs/);
 });
 
 test('arm readback requires both production ingest bindings, the arm and every ingest secret', async () => {

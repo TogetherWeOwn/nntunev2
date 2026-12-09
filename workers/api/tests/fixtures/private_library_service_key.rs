@@ -180,7 +180,7 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-    // Slot 0 still holds the live Subsonic play: two more fill the plan's 3.
+    // Slot 0 still holds the live play: two more fill the plan's 3.
     let first = opened(open(writer, bot, BOT_KEY, track, "guild-1", false).await);
     let second = opened(open(writer, bot, BOT_KEY, recording, "guild-2", false).await);
     assert_eq!(second.relay().lease.track_id, track);
@@ -208,12 +208,12 @@ pub(super) async fn exercise(
     );
     let load = async |writer: &Client, grant: &str, headless| {
         service
-            .load_for_stream(writer, grant, scope, SystemTime::now, true, headless)
+            .load_for_stream(writer, grant, scope, SystemTime::now, headless)
             .await
             .unwrap()
     };
     // The production resolver authorizes against the receipt's own extra
-    // slot while slot 0 holds the Subsonic play.
+    // slot while slot 0 holds the browser play.
     let (music, row) = lookup_scoped(&*writer, track, scope.publication, None, None)
         .await
         .unwrap()

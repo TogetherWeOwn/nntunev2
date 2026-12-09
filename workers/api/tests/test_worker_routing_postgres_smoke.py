@@ -30,35 +30,18 @@ class Helpers(unittest.TestCase):
 
     def test_classification(self):
         c = smoke.classify
-        self.assertEqual(c(404, "text/plain; charset=UTF-8", "Not Found"), "subsonic-text-404")
-        self.assertEqual(c(200, "application/json", '{"subsonic-response":{}}'), "subsonic-envelope")
         self.assertEqual(c(404, "application/json", '{"code":"not_found"}'), smoke.NOT_FOUND)
         self.assertEqual(c(500, "application/json", '{"error":"internal error"}'), "other")
+        self.assertEqual(c(404, "text/plain; charset=UTF-8", "Not Found"), "other")
         for status in (200, 500):
             self.assertEqual(c(status, "application/json", '{"code":"not_found"}'), "other")
-        for body in ('{"error":"subsonic-response unavailable"}',
-                     '{"subsonic-response":null}', '{"subsonic-response":[]}',
-                     '[{"subsonic-response":{}}]', 'subsonic-response'):
-            self.assertEqual(c(200, "application/json", body), "other")
-        self.assertEqual(c(500, "application/json", '{"subsonic-response":{}}'), "other")
-
-    def test_ping_requires_failure_on_the_successful_http_response(self):
-        ok = '{"subsonic-response":{"status":"ok"}}'
-        failed = '{"subsonic-response":{"status":"failed"}}'
-        smoke.check_ping(200, "application/json", failed)
-        for status, body in ((200, ok), (500, failed)):
-            with self.assertRaises(smoke.Failure):
-                smoke.check_ping(status, "application/json", body)
 
     def test_mirror_files_match_manifest_mirror_targets(self):
         with open(smoke.MANIFEST, "rb") as fh:
             mirror = [m["file"] for m in tomllib.load(fh)["migration"] if m["target"] == "mirror"]
-        self.assertEqual(list(smoke.fixture.mirror_files()), mirror)
+        self.assertEqual(smoke.mirror_files(), mirror)
 
-    def test_fixture_refuses_unsafe_flags_and_external_targets(self):
-        with patch.object(smoke, "prerequisites") as pre, patch.object(smoke.sys, "stderr"):
-            self.assertEqual(smoke.main(["--no-fixture", "--mirror-fixture"]), 1)
-            pre.assert_not_called()
+    def test_refuses_external_database_targets(self):
         with patch.dict(smoke.os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                                            "DATABASE_URL": "postgresql://x"}):
             with self.assertRaises(smoke.Failure):

@@ -2,7 +2,7 @@
 name = "nntune-api"
 version = "0.1.0"
 edition = "2021"
-description = "NNTune v2 API worker: Subsonic-compatible surface, accounts/auth, sessions and BYOP credential vault (native + wasm32)"
+description = "NNTune v2 API worker: accounts/auth, sessions and BYOP credential vault (native + wasm32)"
 license = "MIT"
 
 [lib]
@@ -28,8 +28,6 @@ serde_json = "1"
 # The api Worker's HTTP entry (fetch boundary) lands in a follow-up slice;
 # this exposes the emitter the entry will use.
 nntune-logging = { version = "0.1.0", path = "../../crates/nntune-logging" }
-# Transport-free protocol types and token checksum, also exercised natively.
-nntune-subsonic = { version = "0.1.0", path = "../../crates/nntune-subsonic" }
 # Shared SSRF address guard + test vectors (single owner with the ingest
 # fetch guards; never fork the predicate).
 nntune-ssrf-guard = { version = "0.1.0", path = "../../crates/nntune-ssrf-guard" }
@@ -73,8 +71,6 @@ encrypted-upload-caller = ["dep:nntune-ingest"]
 # Primary API profile for private browser playback. Other routes use API_GENERAL.
 browser-playback-worker = []
 staging-fixture-cleanup = ["encrypted-upload-caller"]
-# For separately authorized synthetic measurement builds only.
-subsonic-staging-measurement = []
 postgres-tests = []
 # Exposes the fulfilment worker's in-memory store and ingest fake to tests.
 request-fulfilment-test-support = []
@@ -84,7 +80,7 @@ staging-body-wasm-test = []
 catalogue-playback-wasm-test = ["staging-body-wasm-test"]
 # Only for a separately bundled test Worker; never enabled in releases.
 billing-owned-wasm-test = []
-ledger-wasm-test = ["nntune-subsonic/ledger-wasm-test"]
+ledger-wasm-test = []
 # Test-only real-workerd entry for Worker 0.9 span identity; replaces `main`
 # in that build only (`.github/scripts/worker_span_runtime.py`). No lock change.
 span-runtime-test = []
@@ -103,10 +99,6 @@ required-features = ["postgres-tests"]
 
 [[test]]
 name = "credential_session_postgres"
-required-features = ["postgres-tests"]
-
-[[test]]
-name = "subsonic_deadlock_postgres"
 required-features = ["postgres-tests"]
 
 [[test]]

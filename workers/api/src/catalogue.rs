@@ -179,8 +179,7 @@ pub struct ReleaseDbRow {
 }
 
 /// A [`ReleaseDbRow`] plus its release group, as the native `/v1/releases`
-/// reads return it. The group rides beside the row instead of inside it
-/// because Subsonic's memory budget charges `size_of::<ReleaseDbRow>()` per row.
+/// reads return it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseWithGroup {
     pub row: ReleaseDbRow,
@@ -1000,9 +999,6 @@ pub fn artists_list_statement() -> &'static str {
 /// ordered by MBID. Parameters: the caller's well-formed member release
 /// MBIDs ($1, same cast and pre-filter as above), row bound ($2,
 /// [`CATALOGUE_MAX_PAGE_SIZE`]).
-///
-/// Subsonic reads this one: its per-row byte charge stays exact, so the
-/// release group column lives only in [`releases_list_with_group_statement`].
 pub fn releases_list_statement() -> &'static str {
     "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
      r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
