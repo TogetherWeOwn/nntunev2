@@ -157,6 +157,7 @@
 		{:else}
 			<p class="empty">Nothing to play from this album yet. <a href="/settings">Show songs we don’t have yet</a></p>
 		{/if}
+		{#await import('./TrackCredits.svelte') then { default: Credits }}<Credits footer mbid={album.release_mbid ?? album.mbid} />{/await}
 		{@const others = data.versions.filter((v) => v.release_mbid !== album.release_mbid)}
 		{#if others.length}
 			<Shelf title="Other versions">

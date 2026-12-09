@@ -81,6 +81,24 @@ liveSuite('live catalogue', () => {
     await journey.step('play button', () => expect(page.getByRole('button', { name: 'Play Lover', exact: true })).toBeEnabled());
   });
 
+  test('album page: the footer names the release and a song opens its credits', async ({ page, journey }) => {
+    await journey.step('open Lover', () => page.goto(LOVER));
+    await journey.step('footer shows the label and a ℗ line', async () => {
+      const footer = page.getByLabel('Release details');
+      await expect(footer).toBeVisible();
+      await expect(footer).toContainText('℗');
+    });
+    await journey.step('Show credits from the first row menu', async () => {
+      await page.getByTestId('track-more').first().click();
+      await page.getByRole('menuitem', { name: 'Show credits' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { level: 3, name: 'Performed by' })).toBeVisible();
+      await expect(dialog.getByRole('heading', { level: 3, name: 'Source' })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await expect(dialog).toHaveCount(0);
+    });
+  });
+
   test('album page: a release id opens that version and keeps its address', async ({ page, journey }) => {
     await journey.step('open Lover by release id', () => page.goto(LOVER_RELEASE));
     await journey.step('resolves', async () => {

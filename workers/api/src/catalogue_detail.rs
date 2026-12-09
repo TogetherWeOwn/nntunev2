@@ -34,7 +34,7 @@ use tokio_postgres::{
 
 use crate::{
     catalogue::{display_title, display_title_join, release_art_path, Audio, Playable},
-    catalogue_credit::{Credit, Credited},
+    catalogue_credit::{Credit, Credited, Credits},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     play_counts::Plays,
     postgres::PgQuery,
@@ -414,6 +414,9 @@ struct Played<T> {
     row: T,
     #[serde(skip_serializing_if = "Option::is_none")]
     plays: Option<i64>,
+    /// Every credited artist of an album row, when the mirror holds them.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    credit: Option<Credit>,
 }
 
 #[derive(Serialize)]
@@ -448,6 +451,18 @@ impl Page {
                 ids(page.pool.iter().map(String::as_str).collect()),
             ),
             Self::Album(_) => (ids(self.recordings()), Vec::new()),
+        }
+    }
+
+    /// The recordings whose full artist credit the response shows.
+    pub fn credit_targets(&self, available: &Playable) -> Vec<String> {
+        match self {
+            Self::Artist(page) => page
+                .top_tracks(available)
+                .into_iter()
+                .map(|t| t.mbid)
+                .collect(),
+            Self::Album(_) => self.recordings().into_iter().map(String::from).collect(),
         }
     }
 
@@ -486,11 +501,12 @@ impl Page {
         titles: &Titles,
         playable_only: bool,
         plays: &Plays,
+        credits: &Credits,
     ) -> serde_json::Value {
         match self {
             Self::Artist(page) => {
                 let mut tracks = page.top_tracks(available);
-                // These are the artist's own tracks: the page does not read credits.
+                // The artist's own tracks; a recording with credit rows is overwritten below.
                 let credit = Credit::single(Some(&page.artist.mbid), Some(&page.artist.name));
                 for track in &mut tracks {
                     track.set_credit(credit.clone());
@@ -501,10 +517,12 @@ impl Page {
                     }
                 }
                 tracks.retain(|t| !t.title.is_empty());
+                credits.apply(&mut tracks);
                 let tracks: Vec<_> = tracks
                     .into_iter()
                     .map(|t| Played {
                         plays: plays_of(plays, &t.track_id),
+                        credit: None,
                         row: t,
                     })
                     .collect();
@@ -525,6 +543,7 @@ impl Page {
                     .into_iter()
                     .map(|t| Played {
                         plays: plays_of(plays, &t.track_id),
+                        credit: credits.get(&t.mbid).cloned(),
                         row: t,
                     })
                     .collect();
@@ -774,5 +793,71 @@ mod tests {
             let json = serde_json::to_string(&page).unwrap();
             assert_eq!(serde_json::from_str::<Page>(&json).unwrap(), page);
         }
+    }
+
+    #[test]
+    fn an_album_row_shows_every_credited_artist() {
+        let album = Page::Album(AlbumPage {
+            album: AlbumInfo {
+                hit: AlbumHit {
+                    mbid: "g".into(),
+                    title: "Album".into(),
+                    r#type: None,
+                    year: None,
+                    artist_mbid: None,
+                    artist: None,
+                    art_url: "/art".into(),
+                },
+                release_mbid: None,
+            },
+            requested: None,
+            editions: vec![Edition {
+                releases: vec!["e1".into()],
+                title: "Album".into(),
+                year: None,
+                countries: Vec::new(),
+                tracks: ["r1", "r2"]
+                    .map(|mbid| AlbumTrack {
+                        mbid: mbid.into(),
+                        title: "Song".into(),
+                        medium_no: 1,
+                        track_no: 1,
+                        duration_ms: None,
+                        artist: Some("Release Artist".into()),
+                        artist_mbid: None,
+                        release_mbid: "e1".into(),
+                        available: false,
+                        track_id: None,
+                        other_version: false,
+                    })
+                    .into(),
+            }],
+            group: vec!["e1".into()],
+        });
+        let credits: Credits = [
+            ("r1".to_owned(), "A", " feat. "),
+            ("r1".to_owned(), "B", ""),
+        ]
+        .map(|(recording, name, join_phrase)| {
+            let artist = crate::catalogue_credit::CreditedArtist {
+                mbid: format!("00000000-0000-4000-8000-{:012}", name.len()),
+                name: name.into(),
+                join_phrase: join_phrase.into(),
+            };
+            (recording, artist)
+        })
+        .into_iter()
+        .collect();
+        let page = album.render(
+            &Default::default(),
+            &Default::default(),
+            false,
+            &Default::default(),
+            &credits,
+        );
+        assert_eq!(page["tracks"][0]["artist_credit"], "A feat. B");
+        assert_eq!(page["tracks"][0]["artists"][1]["name"], "B");
+        assert!(page["tracks"][1].get("artist_credit").is_none());
+        assert_eq!(page["tracks"][1]["artist"], "Release Artist");
     }
 }

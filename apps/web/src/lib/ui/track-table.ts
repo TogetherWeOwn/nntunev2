@@ -10,6 +10,8 @@ export interface TrackRow {
 	mbid?: string;
 	title: string;
 	artist: string | null;
+	/** Every credited artist, when there is more than one: each links to their page and keeps its join phrase. */
+	credits?: readonly { mbid: string; name: string; join_phrase: string }[];
 	artistHref?: string;
 	album: string | null;
 	albumHref?: string;
