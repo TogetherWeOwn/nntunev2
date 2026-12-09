@@ -6956,11 +6956,11 @@ mod listen_history_controls;
 #[path = "member_library.rs"]
 mod member_library;
 
-#[path = "member_hidden.rs"]
-mod member_hidden;
 #[cfg(not(feature = "browser-playback-worker"))]
 #[path = "member_devices_http.rs"]
 mod member_devices_http;
+#[path = "member_hidden.rs"]
+mod member_hidden;
 #[path = "member_settings.rs"]
 mod member_settings;
 
