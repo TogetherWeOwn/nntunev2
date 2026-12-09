@@ -481,6 +481,72 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
         (found[0].track_id.as_str(), found[0].mbid.as_str()),
         (track.as_str(), recording.as_str())
     );
+    // Taste exclusions: a listed track, and a track held by an excluded playlist of the member's.
+    let held = client
+        .query_one(
+            "INSERT INTO public.tracks (mbid, release_id, title, medium_no, track_no) \
+             VALUES (gen_random_uuid(), gen_random_uuid(), 'H', 1, 1) RETURNING id::text",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, String>(0);
+    play(0, &held, 60, 1800).await;
+    assert_eq!(
+        crate::play_counts::history(&client, &members[0], 0, 2000)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let public_id = format!("excl-playlist-{suffix:x}");
+    client
+        .execute(
+            "INSERT INTO public.member_playlists (id, user_id, name, created_at, updated_at) \
+             VALUES ($1, $2, 'P', 0, 0)",
+            &[&public_id, &members[0]],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
+             SELECT $1, mbid::text, 0, 0 FROM public.tracks WHERE id = $2::text::uuid",
+            &[&public_id, &held],
+        )
+        .await
+        .unwrap();
+    for (kind, target) in [("track", &track), ("playlist", &public_id)] {
+        client
+            .execute(
+                "INSERT INTO public.taste_exclusions (user_id, kind, target_id, created_at) \
+                 VALUES ($1, $2, $3, 0)",
+                &[&members[0], &kind, target],
+            )
+            .await
+            .unwrap();
+        let left = crate::play_counts::history(&client, &members[0], 0, 2000)
+            .await
+            .unwrap();
+        assert_eq!(left.len(), if kind == "track" { 1 } else { 0 });
+    }
+    // The account export lists the member's own playlists with the saved items.
+    let saved = client
+        .query(
+            crate::preference_rows::export_saved_statement(),
+            &[&members[0]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].get::<_, String>("item_id"), public_id);
+    assert_eq!(
+        saved[0]
+            .get::<_, String>("track_ids")
+            .split('\u{1f}')
+            .count(),
+        1
+    );
     for member in &members {
         client
             .execute("DELETE FROM public.users WHERE id = $1", &[member])

@@ -1,0 +1,569 @@
+//! Member playlists: the data layer behind `/v1/me/playlists`. Every write runs
+//! in one transaction that first locks the member's account row, so a member's
+//! writes are serialized and the counts below cannot be raced past, and a
+//! deleting account writes nothing. A playlist that is not the caller's is
+//! never told apart from one that does not exist.
+
+use serde_json::{json, Value};
+use tokio_postgres::types::{ToSql, Type};
+
+use crate::{
+    handlers::StoreError,
+    postgres::{PgConnect, PgQuery},
+};
+
+pub const MAX_PLAYLISTS: i64 = 500;
+pub const MAX_FOLDERS: i64 = 100;
+pub const MAX_TRACKS: usize = 5000;
+/// Tracks across all of one member's playlists.
+pub const MAX_MEMBER_TRACKS: i64 = 50_000;
+pub const MAX_COVER_BYTES: usize = 100 * 1024;
+
+type Arg<'a> = (&'a (dyn ToSql + Sync), Type);
+
+pub struct ImportRow {
+    pub local_id: String,
+    pub name: String,
+    pub tracks: Vec<String>,
+}
+
+/// One operation, already validated by the HTTP layer: names are trimmed,
+/// track ids are lower-case MBIDs and list sizes are within the limits.
+pub enum Command<'a> {
+    List,
+    Create {
+        name: String,
+        description: String,
+        folder_id: Option<String>,
+        tracks: Vec<String>,
+    },
+    Read(&'a str),
+    ReadPublic(&'a str),
+    Patch {
+        id: &'a str,
+        name: Option<String>,
+        description: Option<String>,
+        is_public: Option<bool>,
+        folder_id: Option<Option<String>>,
+    },
+    Delete(&'a str),
+    Duplicate(&'a str),
+    AddTracks(&'a str, Vec<String>),
+    RemoveTrack(&'a str, String),
+    Reorder(&'a str, Vec<String>),
+    SetCover(&'a str, Vec<u8>),
+    ClearCover(&'a str),
+    ReadCover(&'a str),
+    CreateFolder(String),
+    RenameFolder(&'a str, String),
+    DeleteFolder(&'a str),
+    Import(Vec<ImportRow>),
+}
+
+pub enum Outcome {
+    /// The response body; `null` for a command that answers 204.
+    Done(Value),
+    Cover(Vec<u8>),
+    NotFound,
+    Conflict,
+    Invalid(&'static str),
+}
+
+/// A JPEG of exactly 512x512 that is at most [`MAX_COVER_BYTES`], read from its
+/// first frame header.
+pub fn is_cover(bytes: &[u8]) -> bool {
+    if bytes.len() > MAX_COVER_BYTES
+        || !bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || !bytes.ends_with(&[0xff, 0xd9])
+    {
+        return false;
+    }
+    let mut at = 2;
+    while at + 4 <= bytes.len() {
+        let marker = bytes[at + 1];
+        if bytes[at] != 0xff {
+            return false;
+        }
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+        if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            return bytes.get(at + 5..at + 9) == Some(&[2, 0, 2, 0]);
+        }
+        if marker == 0xda || length < 2 {
+            return false;
+        }
+        at += 2 + length;
+    }
+    false
+}
+
+macro_rules! summary {
+    () => {
+        "jsonb_build_object('id', p.id, 'name', p.name, 'description', p.description, \
+         'is_public', p.is_public, 'folder_id', p.folder_id, \
+         'track_count', (SELECT count(*) FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), \
+         'cover_url', CASE WHEN p.cover IS NULL THEN NULL \
+           ELSE '/v1/playlist-covers/' || p.id || '/' || p.cover_version END, \
+         'updated_at', p.updated_at)"
+    };
+}
+
+macro_rules! track_list {
+    () => {
+        "jsonb_build_object('track_mbids', COALESCE((SELECT jsonb_agg(t.track_mbid ORDER BY t.position) \
+         FROM public.member_playlist_tracks t WHERE t.playlist_id = p.id), '[]'::jsonb))"
+    };
+}
+
+const LIST: &str = concat!(
+    "SELECT jsonb_build_object('folders', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name) \
+       ORDER BY f.created_at, f.id) FROM public.member_playlist_folders f WHERE f.user_id = $1), '[]'::jsonb), \
+     'playlists', COALESCE((SELECT jsonb_agg(",
+    summary!(),
+    " ORDER BY p.created_at DESC, p.id) FROM public.member_playlists p WHERE p.user_id = $1), '[]'::jsonb))::text"
+);
+const READ: &str = concat!(
+    "SELECT (",
+    summary!(),
+    " || ",
+    track_list!(),
+    ")::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.id = $2"
+);
+const SUMMARY: &str = concat!(
+    "SELECT ",
+    summary!(),
+    "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.id = $2"
+);
+// The owner's folder is theirs alone, and a deleting owner's playlist is gone.
+const READ_PUBLIC: &str = concat!(
+    "SELECT ((",
+    summary!(),
+    " - 'folder_id') || ",
+    track_list!(),
+    ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
+     WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
+);
+const READ_COVER: &str = "SELECT p.cover FROM public.member_playlists p \
+    WHERE p.id = $2 AND p.cover IS NOT NULL AND (p.user_id = $1 OR (p.is_public AND EXISTS \
+      (SELECT 1 FROM public.users u WHERE u.id = p.user_id AND u.deleting_at IS NULL)))";
+
+const FENCE: &str =
+    "SELECT 1 FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
+const OWNS_FOLDER: &str =
+    "SELECT EXISTS (SELECT 1 FROM public.member_playlist_folders WHERE id = $2 AND user_id = $1)";
+const COUNT_PLAYLISTS: &str = "SELECT count(*) FROM public.member_playlists WHERE user_id = $1";
+const COUNT_FOLDERS: &str =
+    "SELECT count(*) FROM public.member_playlist_folders WHERE user_id = $1";
+const COUNT_TRACKS: &str =
+    "SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1";
+const COUNT_MEMBER_TRACKS: &str = "SELECT count(*) FROM public.member_playlist_tracks t \
+    JOIN public.member_playlists p ON p.id = t.playlist_id WHERE p.user_id = $1";
+const INSERT_PLAYLIST: &str = "INSERT INTO public.member_playlists \
+    (id, user_id, folder_id, name, description, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)";
+const TOUCH: &str =
+    "UPDATE public.member_playlists SET updated_at = $3 WHERE user_id = $1 AND id = $2";
+const PATCH: &str = "UPDATE public.member_playlists SET name = COALESCE($3, name), \
+    description = COALESCE($4, description), is_public = COALESCE($5, is_public), \
+    folder_id = CASE WHEN $6 THEN $7 ELSE folder_id END, updated_at = $8 \
+    WHERE user_id = $1 AND id = $2";
+const DELETE: &str = "DELETE FROM public.member_playlists WHERE user_id = $1 AND id = $2";
+const DUPLICATE: &str = "INSERT INTO public.member_playlists \
+    (id, user_id, folder_id, name, description, cover, cover_version, created_at, updated_at) \
+    SELECT $3, user_id, folder_id, left(name, 93) || ' (copy)', description, cover, cover_version, $4, $4 \
+    FROM public.member_playlists WHERE user_id = $1 AND id = $2";
+const COPY_TRACKS: &str =
+    "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
+    SELECT $2, track_mbid, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
+// New tracks follow the last one in request order; ones already in are skipped.
+const APPEND: &str =
+    "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
+    SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
+      WHERE playlist_id = $1) + row_number() OVER (ORDER BY m.ord) - 1, $3 \
+    FROM (SELECT DISTINCT ON (u.mbid) u.mbid, u.ord \
+      FROM unnest($2::text[]) WITH ORDINALITY AS u(mbid, ord) ORDER BY u.mbid, u.ord) m \
+    WHERE NOT EXISTS (SELECT 1 FROM public.member_playlist_tracks t \
+      WHERE t.playlist_id = $1 AND t.track_mbid = m.mbid)";
+const REMOVE: &str =
+    "DELETE FROM public.member_playlist_tracks WHERE playlist_id = $1 AND track_mbid = $2";
+const IS_PERMUTATION: &str = "SELECT (SELECT count(*) FROM unnest($2::text[])) \
+      = (SELECT count(DISTINCT m) FROM unnest($2::text[]) AS m) \
+    AND (SELECT count(*) FROM unnest($2::text[])) \
+      = (SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1) \
+    AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS m WHERE NOT EXISTS \
+      (SELECT 1 FROM public.member_playlist_tracks t WHERE t.playlist_id = $1 AND t.track_mbid = m))";
+const REORDER: &str = "UPDATE public.member_playlist_tracks t SET position = r.ord - 1 \
+    FROM unnest($2::text[]) WITH ORDINALITY AS r(mbid, ord) \
+    WHERE t.playlist_id = $1 AND t.track_mbid = r.mbid";
+const SET_COVER: &str =
+    "UPDATE public.member_playlists SET cover = $3, cover_version = cover_version + 1, \
+    updated_at = $4 WHERE user_id = $1 AND id = $2";
+const INSERT_FOLDER: &str =
+    "INSERT INTO public.member_playlist_folders (id, user_id, name, created_at) VALUES ($1, $2, $3, $4)";
+const RENAME_FOLDER: &str = "UPDATE public.member_playlist_folders SET name = $3 \
+    WHERE user_id = $1 AND id = $2 RETURNING jsonb_build_object('id', id, 'name', name)::text";
+const DELETE_FOLDER: &str =
+    "DELETE FROM public.member_playlist_folders WHERE user_id = $1 AND id = $2";
+// A retried import finds the playlist its first run made, so it adds nothing.
+const IMPORT_PLAYLIST: &str = "WITH made AS (INSERT INTO public.member_playlists \
+      (id, user_id, name, import_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5) \
+      ON CONFLICT (user_id, import_key) DO NOTHING RETURNING id) \
+    SELECT id, true FROM made UNION ALL \
+    SELECT id, false FROM public.member_playlists \
+      WHERE user_id = $2 AND import_key = $4 AND NOT EXISTS (SELECT 1 FROM made)";
+
+fn text<'a, T: ToSql + Sync>(value: &'a T) -> Arg<'a> {
+    (value, Type::TEXT)
+}
+
+async fn document(
+    db: &impl PgQuery,
+    sql: &str,
+    args: &[Arg<'_>],
+) -> Result<Option<Value>, StoreError> {
+    let Some(row) = db
+        .query_typed_opt(sql, args)
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(None);
+    };
+    let body: &str = row.try_get(0).map_err(|_| StoreError)?;
+    serde_json::from_str(body).map(Some).map_err(|_| StoreError)
+}
+
+async fn count(db: &impl PgQuery, sql: &str, key: &str) -> Result<i64, StoreError> {
+    let row = db
+        .query_typed_one(sql, &[text(&key)])
+        .await
+        .map_err(|_| StoreError)?;
+    row.try_get(0).map_err(|_| StoreError)
+}
+
+async fn changed(db: &impl PgQuery, sql: &str, args: &[Arg<'_>]) -> Result<bool, StoreError> {
+    Ok(db.execute_typed(sql, args).await.map_err(|_| StoreError)? > 0)
+}
+
+async fn touch(db: &impl PgQuery, user: &str, id: &str, now: i64) -> Result<bool, StoreError> {
+    changed(db, TOUCH, &[text(&user), text(&id), (&now, Type::INT8)]).await
+}
+
+async fn playlist(db: &impl PgQuery, user: &str, id: &str) -> Result<Outcome, StoreError> {
+    Ok(
+        match document(db, SUMMARY, &[text(&user), text(&id)]).await? {
+            Some(playlist) => Outcome::Done(playlist),
+            None => Outcome::NotFound,
+        },
+    )
+}
+
+async fn folder_is_theirs(db: &impl PgQuery, user: &str, folder: &str) -> Result<bool, StoreError> {
+    let row = db
+        .query_typed_one(OWNS_FOLDER, &[text(&user), text(&folder)])
+        .await
+        .map_err(|_| StoreError)?;
+    row.try_get(0).map_err(|_| StoreError)
+}
+
+/// Why the member's playlists no longer fit, once a write has landed in the
+/// open transaction; the caller drops the transaction to undo it.
+async fn over_track_limit(
+    db: &impl PgQuery,
+    user: &str,
+) -> Result<Option<&'static str>, StoreError> {
+    Ok(
+        (count(db, COUNT_MEMBER_TRACKS, user).await? > MAX_MEMBER_TRACKS)
+            .then_some("too many tracks across playlists"),
+    )
+}
+
+async fn append(
+    db: &impl PgQuery,
+    user: &str,
+    id: &str,
+    tracks: &[String],
+    now: i64,
+) -> Result<Option<&'static str>, StoreError> {
+    let args = [text(&id), (&tracks, Type::TEXT_ARRAY), (&now, Type::INT8)];
+    db.execute_typed(APPEND, &args)
+        .await
+        .map_err(|_| StoreError)?;
+    let total = count(db, COUNT_TRACKS, id).await?;
+    if !usize::try_from(total).is_ok_and(|total| total <= MAX_TRACKS) {
+        return Ok(Some("playlist is full"));
+    }
+    over_track_limit(db, user).await
+}
+
+async fn insert_playlist(
+    db: &impl PgQuery,
+    user: &str,
+    folder: Option<&str>,
+    name: &str,
+    description: &str,
+    now: i64,
+) -> Result<String, StoreError> {
+    let id = crate::library::new_public_id().map_err(|_| StoreError)?;
+    let args = [
+        text(&id),
+        text(&user),
+        (&folder, Type::TEXT),
+        text(&name),
+        text(&description),
+        (&now, Type::INT8),
+    ];
+    db.execute_typed(INSERT_PLAYLIST, &args)
+        .await
+        .map_err(|_| StoreError)?;
+    Ok(id)
+}
+
+pub async fn execute(
+    db: &mut impl PgConnect,
+    user: &str,
+    now: u64,
+    cmd: Command<'_>,
+) -> Result<Outcome, StoreError> {
+    match cmd {
+        Command::List => {
+            let list = document(&*db, LIST, &[text(&user)]).await?;
+            return Ok(list.map_or(Outcome::NotFound, Outcome::Done));
+        }
+        Command::Read(id) => {
+            let found = document(&*db, READ, &[text(&user), text(&id)]).await?;
+            return Ok(found.map_or(Outcome::NotFound, Outcome::Done));
+        }
+        Command::ReadPublic(id) => {
+            let found = document(&*db, READ_PUBLIC, &[text(&id)]).await?;
+            return Ok(found.map_or(Outcome::NotFound, Outcome::Done));
+        }
+        Command::ReadCover(id) => {
+            let row = db
+                .query_typed_opt(READ_COVER, &[text(&user), text(&id)])
+                .await
+                .map_err(|_| StoreError)?;
+            return Ok(match row {
+                Some(row) => Outcome::Cover(row.try_get(0).map_err(|_| StoreError)?),
+                None => Outcome::NotFound,
+            });
+        }
+        _ => {}
+    }
+    let now = i64::try_from(now).map_err(|_| StoreError)?;
+    let tx = db.read_committed().await.map_err(|_| StoreError)?;
+    let account = tx.query_typed_opt(FENCE, &[text(&user)]).await;
+    if account.map_err(|_| StoreError)?.is_none() {
+        return Ok(Outcome::NotFound);
+    }
+    let outcome = write(&tx, user, now, cmd).await?;
+    // Anything else leaves the transaction to roll back on drop.
+    if matches!(outcome, Outcome::Done(_)) {
+        tx.commit().await.map_err(|_| StoreError)?;
+    }
+    Ok(outcome)
+}
+
+async fn write(
+    tx: &impl PgQuery,
+    user: &str,
+    now: i64,
+    cmd: Command<'_>,
+) -> Result<Outcome, StoreError> {
+    Ok(match cmd {
+        Command::Create {
+            name,
+            description,
+            folder_id,
+            tracks,
+        } => {
+            if let Some(folder) = &folder_id {
+                if !folder_is_theirs(tx, user, folder).await? {
+                    return Ok(Outcome::Invalid("unknown folder"));
+                }
+            }
+            let id =
+                insert_playlist(tx, user, folder_id.as_deref(), &name, &description, now).await?;
+            if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
+                return Ok(Outcome::Invalid("too many playlists"));
+            }
+            if let Some(why) = append(tx, user, &id, &tracks, now).await? {
+                return Ok(Outcome::Invalid(why));
+            }
+            return playlist(tx, user, &id).await;
+        }
+        Command::Patch {
+            id,
+            name,
+            description,
+            is_public,
+            folder_id,
+        } => {
+            if let Some(Some(folder)) = &folder_id {
+                if !folder_is_theirs(tx, user, folder).await? {
+                    return Ok(Outcome::Invalid("unknown folder"));
+                }
+            }
+            let (moves, folder) = (folder_id.is_some(), folder_id.flatten());
+            let args = [
+                text(&user),
+                text(&id),
+                (&name, Type::TEXT),
+                (&description, Type::TEXT),
+                (&is_public, Type::BOOL),
+                (&moves, Type::BOOL),
+                (&folder, Type::TEXT),
+                (&now, Type::INT8),
+            ];
+            if !changed(tx, PATCH, &args).await? {
+                return Ok(Outcome::NotFound);
+            }
+            return playlist(tx, user, id).await;
+        }
+        Command::Delete(id) => {
+            if !changed(tx, DELETE, &[text(&user), text(&id)]).await? {
+                return Ok(Outcome::NotFound);
+            }
+            Outcome::Done(Value::Null)
+        }
+        Command::Duplicate(id) => {
+            let copy = crate::library::new_public_id().map_err(|_| StoreError)?;
+            let args = [text(&user), text(&id), text(&copy), (&now, Type::INT8)];
+            if !changed(tx, DUPLICATE, &args).await? {
+                return Ok(Outcome::NotFound);
+            }
+            let args = [text(&id), text(&copy), (&now, Type::INT8)];
+            tx.execute_typed(COPY_TRACKS, &args)
+                .await
+                .map_err(|_| StoreError)?;
+            if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
+                return Ok(Outcome::Invalid("too many playlists"));
+            }
+            if let Some(why) = over_track_limit(tx, user).await? {
+                return Ok(Outcome::Invalid(why));
+            }
+            return playlist(tx, user, &copy).await;
+        }
+        Command::AddTracks(id, tracks) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            if let Some(why) = append(tx, user, id, &tracks, now).await? {
+                return Ok(Outcome::Invalid(why));
+            }
+            return playlist(tx, user, id).await;
+        }
+        Command::RemoveTrack(id, mbid) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            if !changed(tx, REMOVE, &[text(&id), text(&mbid)]).await? {
+                return Ok(Outcome::NotFound);
+            }
+            Outcome::Done(Value::Null)
+        }
+        Command::Reorder(id, tracks) => {
+            if !touch(tx, user, id, now).await? {
+                return Ok(Outcome::NotFound);
+            }
+            let args = [text(&id), (&tracks, Type::TEXT_ARRAY)];
+            let valid = tx.query_typed_one(IS_PERMUTATION, &args).await;
+            if !valid
+                .map_err(|_| StoreError)?
+                .try_get::<_, bool>(0)
+                .map_err(|_| StoreError)?
+            {
+                return Ok(Outcome::Conflict);
+            }
+            tx.execute_typed(REORDER, &args)
+                .await
+                .map_err(|_| StoreError)?;
+            Outcome::Done(Value::Null)
+        }
+        Command::SetCover(id, jpeg) => {
+            let cover = Some(jpeg);
+            let args = [
+                text(&user),
+                text(&id),
+                (&cover, Type::BYTEA),
+                (&now, Type::INT8),
+            ];
+            if !changed(tx, SET_COVER, &args).await? {
+                return Ok(Outcome::NotFound);
+            }
+            return playlist(tx, user, id).await;
+        }
+        Command::ClearCover(id) => {
+            let cover: Option<Vec<u8>> = None;
+            let args = [
+                text(&user),
+                text(&id),
+                (&cover, Type::BYTEA),
+                (&now, Type::INT8),
+            ];
+            if !changed(tx, SET_COVER, &args).await? {
+                return Ok(Outcome::NotFound);
+            }
+            return playlist(tx, user, id).await;
+        }
+        Command::CreateFolder(name) => {
+            let id = crate::library::new_public_id().map_err(|_| StoreError)?;
+            let args = [text(&id), text(&user), text(&name), (&now, Type::INT8)];
+            tx.execute_typed(INSERT_FOLDER, &args)
+                .await
+                .map_err(|_| StoreError)?;
+            if count(tx, COUNT_FOLDERS, user).await? > MAX_FOLDERS {
+                return Ok(Outcome::Invalid("too many folders"));
+            }
+            Outcome::Done(json!({"id": id, "name": name}))
+        }
+        Command::RenameFolder(id, name) => {
+            let args = [text(&user), text(&id), text(&name)];
+            document(tx, RENAME_FOLDER, &args)
+                .await?
+                .map_or(Outcome::NotFound, Outcome::Done)
+        }
+        Command::DeleteFolder(id) => {
+            if !changed(tx, DELETE_FOLDER, &[text(&user), text(&id)]).await? {
+                return Ok(Outcome::NotFound);
+            }
+            Outcome::Done(Value::Null)
+        }
+        Command::Import(items) => {
+            let mut mapping = Vec::with_capacity(items.len());
+            for item in items {
+                let fresh = crate::library::new_public_id().map_err(|_| StoreError)?;
+                let args = [
+                    text(&fresh),
+                    text(&user),
+                    text(&item.name),
+                    text(&item.local_id),
+                    (&now, Type::INT8),
+                ];
+                let row = tx
+                    .query_typed_one(IMPORT_PLAYLIST, &args)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let id: String = row.try_get(0).map_err(|_| StoreError)?;
+                if row.try_get::<_, bool>(1).map_err(|_| StoreError)? {
+                    if let Some(why) = append(tx, user, &id, &item.tracks, now).await? {
+                        return Ok(Outcome::Invalid(why));
+                    }
+                }
+                mapping.push(json!({"local_id": item.local_id, "id": id}));
+            }
+            if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
+                return Ok(Outcome::Invalid("too many playlists"));
+            }
+            Outcome::Done(json!({"playlists": mapping}))
+        }
+        Command::List | Command::Read(_) | Command::ReadPublic(_) | Command::ReadCover(_) => {
+            return Err(StoreError);
+        }
+    })
+}
+
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[path = "member_playlists_postgres_tests.rs"]
+mod postgres_tests;

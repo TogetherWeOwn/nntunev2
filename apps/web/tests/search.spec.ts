@@ -189,7 +189,7 @@ test('the results page offers search tags, adds one to the box, and hides the on
 	await page.goto('/search');
 	const field = box(page);
 	const tags = page.getByRole('group', { name: 'Narrow a search with a tag' });
-	await expect(tags.getByRole('button')).toHaveText(['artist:', 'album:', 'track:', 'year:', 'tag:new']);
+	await expect(tags.getByRole('button')).toHaveText(['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new']);
 	await field.fill('fjord');
 	await tags.getByRole('button', { name: 'year:' }).click();
 	await expect(field).toHaveValue('fjord year:');

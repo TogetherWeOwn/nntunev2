@@ -43,8 +43,7 @@
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'lyrics', label: 'Lyrics' }
 	];
-	// The API takes 2, but an uncached 2-letter prefix can take seconds there; the old suggest box also waited for 3.
-	const QUERY_MIN = 3, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
+	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
@@ -76,7 +75,7 @@
 	const query = $derived(applied.trim().slice(0, QUERY_MAX));
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
-	const TAGS = ['artist:', 'album:', 'track:', 'year:', 'tag:new'];
+	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
 	const unused = $derived(TAGS.filter((tag) => !searchBox.text.toLowerCase().split(/\s+/).some((word) => word.startsWith(tag))));
 	function addTag(tag: string) {
 		const text = searchBox.text.trim();

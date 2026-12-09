@@ -96,7 +96,7 @@ function credits(value: unknown): CatalogueCredit[] {
 	});
 }
 
-function track(row: Json): CatalogueTrack | null {
+export function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
 	const release_mbid = id(row.release_mbid), track_id = id(row.track_id), plays = count(row.plays);
@@ -162,8 +162,8 @@ export async function searchCatalogue(client: Reader, q: string, type: 'artist' 
 	return { ...found, tracks: playable(found.tracks, playableOnly) };
 }
 
-/** Query tags (`artist:x`, `year:1997`, `tag:new`) say nothing about lyrics. */
-const TAG = /(?:^|\s)(?:(?:artist|album|track):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
+/** Query tags (`artist:x`, `genre:rock`, `year:1997`, `tag:new`) say nothing about lyrics. */
+const TAG = /(?:^|\s)(?:(?:artist|album|track|genre|label):(?:"[^"]*"|\S+)|year:\d{4}(?:-\d{4})?|tag:new)(?=\s|$)/gi;
 const LYRICS_WORDS = 3;
 const lyricsText = (q: string) => q.replace(TAG, ' ').trim().replace(/\s+/g, ' ');
 /** Lyrics search needs three words once the tags are set aside; the API refuses fewer. */

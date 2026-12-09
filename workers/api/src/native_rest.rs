@@ -469,6 +469,57 @@ pub(crate) fn like_track_target(path: &str) -> Option<&str> {
         .filter(|target| !target.is_empty() && !target.contains('/'))
 }
 
+/// A member-playlist path. Handles are the 22-character url-safe ids the API
+/// mints; the handler validates track MBIDs.
+pub(crate) enum PlaylistRoute<'a> {
+    Playlists,
+    Import,
+    Playlist(&'a str),
+    Duplicate(&'a str),
+    Tracks(&'a str),
+    Track(&'a str, &'a str),
+    Order(&'a str),
+    Cover(&'a str),
+    Recommendations(&'a str),
+    Folders,
+    Folder(&'a str),
+    Public(&'a str),
+    CoverImage(&'a str),
+}
+
+pub(crate) fn playlist_route(path: &str) -> Option<PlaylistRoute<'_>> {
+    use PlaylistRoute::*;
+    // The browser-playback profile forwards these paths to the general API.
+    if cfg!(feature = "browser-playback-worker") {
+        return None;
+    }
+    let handle = |id: &str| {
+        id.len() == 22
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    let parts: Vec<&str> = path.strip_prefix("/v1/")?.split('/').collect();
+    Some(match parts[..] {
+        ["me", "playlists"] => Playlists,
+        ["me", "playlists", "import"] => Import,
+        ["me", "playlists", id] if handle(id) => Playlist(id),
+        ["me", "playlists", id, "duplicate"] if handle(id) => Duplicate(id),
+        ["me", "playlists", id, "tracks"] if handle(id) => Tracks(id),
+        ["me", "playlists", id, "tracks", "order"] if handle(id) => Order(id),
+        ["me", "playlists", id, "tracks", mbid] if handle(id) => Track(id, mbid),
+        ["me", "playlists", id, "cover"] if handle(id) => Cover(id),
+        ["me", "playlists", id, "recommendations"] if handle(id) => Recommendations(id),
+        ["me", "playlist-folders"] => Folders,
+        ["me", "playlist-folders", id] if handle(id) => Folder(id),
+        ["public-playlists", id] if handle(id) => Public(id),
+        ["playlist-covers", id, n] if handle(id) && n.bytes().all(|b| b.is_ascii_digit()) => {
+            CoverImage(id)
+        }
+        _ => return None,
+    })
+}
+
 /// Exact browser session contracts for preferences and optional playback binding.
 /// The remaining cookie-only operations use their existing authentication policies.
 #[derive(Clone, Copy)]
@@ -596,6 +647,9 @@ pub(crate) fn member_library_item(
     Some((kind, id, pin))
 }
 pub(crate) const DAYLIST_PATH: &str = "/v1/me/daylist";
+pub(crate) const MEMBER_TASTE_EXCLUSIONS_PATH: &str = "/v1/me/taste-exclusions";
+pub(crate) const MEMBER_EXPORT_PATH: &str = "/v1/me/export";
+pub(crate) const MEMBER_MIXES_PATH: &str = "/v1/me/mixes";
 pub(crate) const MEMBER_INVITES_PATH: &str = "/v1/me/invites";
 pub(crate) const MEMBER_INVITE_HISTORY_PATH: &str = "/v1/me/invites/history";
 pub(crate) const ADMIN_INVITE_BATCH_PATH: &str = "/v1/admin/invites/batch";
@@ -655,6 +709,11 @@ pub fn scope_for_operation_with(
             | BrowserSessionRoute::PlayEnd(_) => Bearer(Scope::StreamRead),
             _ => SessionOnly,
         };
+    }
+    if matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+        && playlist_route(path).is_some()
+    {
+        return SessionOnly;
     }
     /// `/prefix/{single-segment}` (no deeper nesting). Callers pass a
     /// slash-terminated prefix, so the remainder never starts with `/`.
@@ -716,6 +775,8 @@ pub fn scope_for_operation_with(
                     | MEMBER_LIBRARY_PATH
                     | MEMBER_HIDDEN_PATH
                     | DAYLIST_PATH
+                    | MEMBER_TASTE_EXCLUSIONS_PATH
+                    | MEMBER_MIXES_PATH
                     | MEMBER_INVITES_PATH
                     | MEMBER_INVITE_HISTORY_PATH
             ) {
@@ -815,6 +876,7 @@ pub fn scope_for_operation_with(
                 || path == "/v1/admin/ingest"
                 || path == MEMBER_INVITES_PATH
                 || path == MEMBER_LIBRARY_IMPORT_PATH
+                || path == MEMBER_EXPORT_PATH
             {
                 return SessionOnly;
             }
@@ -848,8 +910,10 @@ pub fn scope_for_operation_with(
             if target_after("/v1/playlists/", path) {
                 return Bearer(Scope::PlaylistsWrite);
             }
-            if matches!(path, "/v1/me" | MEMBER_SETTINGS_PATH)
-                || member_library_item(path).is_some()
+            if matches!(
+                path,
+                "/v1/me" | MEMBER_SETTINGS_PATH | MEMBER_TASTE_EXCLUSIONS_PATH
+            ) || member_library_item(path).is_some()
                 || hidden_item(path)
             {
                 return SessionOnly;
@@ -885,7 +949,7 @@ pub fn scope_for_operation_with(
             if one_segment_after("/v1/libraries/", path) {
                 return SessionOnly;
             }
-            if path == "/v1/account"
+            if matches!(path, "/v1/account" | MEMBER_TASTE_EXCLUSIONS_PATH)
                 || member_library_item(path).is_some_and(|(_, _, pin)| !pin)
                 || hidden_item(path)
             {

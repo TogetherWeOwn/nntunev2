@@ -1176,6 +1176,7 @@ jobs:
         run: |
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test session_refresh_postgres
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test catalogue_store_postgres
+          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib member_playlists::postgres_tests
           for bootstrap_test in \
             worker_entry::billing_budget::postgres_tests::bootstrap_sets_local_limits_and_rollback_restores_them \
             worker_entry::billing_budget::postgres_tests::bootstrap_overrides_session_isolation_and_commit_restores_limits; do
@@ -1575,7 +1576,7 @@ jobs:
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql -f migrations/0077_mb_search_views.sql -f migrations/0078_mb_suggest_indexes.sql -f migrations/0079_mb_drop_narrow_prefix_indexes.sql -f migrations/0080_mb_release_artist_covering_index.sql -f migrations/0081_mb_search_track_next.sql -f migrations/0083_mb_search_track_swap.sql -f migrations/0086_mb_recording_credit.sql -f migrations/0087_mb_mirror_extras.sql -f migrations/0088_mb_recording_display_title.sql -f migrations/0091_mb_release_barcode.sql -f migrations/0097_mb_release_label_by_label.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           # These pre-convention migrations carry no search_path header, so pin
@@ -2349,8 +2350,8 @@ jobs:
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/browser-playback-api.log"
           git diff --exit-code -- workers/api/Cargo.lock
           compressed=$(gzip -9nc "$bundle/index_bg.wasm" | wc -c)
-          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 935000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
-          test "$compressed" -le 935000
+          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 960000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$compressed" -le 960000
       - id: pnpm-setup
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true

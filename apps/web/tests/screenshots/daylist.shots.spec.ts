@@ -3,6 +3,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { daylist, emptyDaylist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
+import { installPlaylistMocks } from '../fixtures/playlist-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
 const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
@@ -31,6 +32,7 @@ const failure = (status: number) => ({ status, headers: { 'x-request-id': '01234
 /** `reply` replaces the default Daylist: a body, or an error status. */
 async function open(page: Page, origin: string, reply?: object | number) {
 	await installCatalogueMocks(page);
+	await installPlaylistMocks(page);
 	if (typeof reply === 'number') await page.route('**/v1/me/daylist**', (route) => route.fulfill(failure(reply)));
 	else if (reply) await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: reply }));
 	await page.goto(origin);
@@ -53,7 +55,7 @@ test('the Daylist asks for the local UTC offset, lists its songs and saves them 
 	await expect(page.getByRole('button', { name: 'Play Wednesday morning' })).toBeEnabled();
 	await page.getByRole('button', { name: 'Save as playlist' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', /^\/playlist\/[0-9a-f-]{36}$/);
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', /^\/playlist\/p\d+$/);
 	await expect(page.getByRole('button', { name: 'Save as playlist' })).toHaveCount(0);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);

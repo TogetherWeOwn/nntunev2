@@ -108,7 +108,6 @@ pub const CATALOGUE_MAX_PAGE_SIZE: usize = 50;
 pub const CATALOGUE_RELEASE_TRACKS_MAX: u32 = 1000;
 
 /// MusicBrainz's "Various Artists", the credit of every compilation release.
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
 /// Validate an MBID string (UUID shape `8-4-4-4-12` hex). Keeps malformed

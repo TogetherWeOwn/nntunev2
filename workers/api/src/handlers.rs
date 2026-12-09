@@ -66,6 +66,9 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
         INGEST_BODY_LIMIT_BYTES
     } else if method == "POST" && path == "/v1/admin/ingest" {
         admin_ingest::ADMIN_INGEST_BODY_LIMIT_BYTES
+    } else if method != "GET" && path.starts_with("/v1/me/playlists") {
+        // A full playlist's track list is 5000 MBIDs.
+        320 * 1024
     } else if method == "POST" && path == "/v1/me/likes/import" {
         // A compact batch of 500 maximum-length track IDs exceeds 32 KiB.
         320 * 1024
@@ -961,18 +964,60 @@ pub trait Store {
         async { Ok(None) }
     }
 
-    /// Whether the member lists songs the catalogue cannot play yet; true
-    /// until they save otherwise.
-    fn show_unavailable(&self, _user_id: &str) -> impl Future<Output = Result<bool, StoreError>> {
-        async { Ok(true) }
-    }
-
-    fn put_show_unavailable(
+    /// The member's saved settings; every default until they save.
+    fn member_settings(
         &self,
         _user_id: &str,
-        _show: bool,
+    ) -> impl Future<Output = Result<crate::preference_rows::MemberSettings, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+
+    /// Apply a partial update and return the saved settings.
+    fn put_member_settings(
+        &self,
+        _user_id: &str,
+        _patch: &crate::preference_rows::SettingsPatch,
         _now: u64,
-    ) -> impl Future<Output = Result<(), StoreError>> {
+    ) -> impl Future<Output = Result<crate::preference_rows::MemberSettings, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Everything the account export collects, read as one snapshot; `None`
+    /// when the account is gone.
+    fn account_export_data(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Option<crate::preference_rows::AccountExportData>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+
+    /// Newest first, at most `TASTE_EXCLUSIONS_MAX`.
+    fn taste_exclusions_list(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::ExclusionRow>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
+
+    /// Idempotent; `None` when the member already holds the cap.
+    fn taste_exclusion_put(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::ExclusionKind,
+        _target_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<Option<crate::preference_rows::ExclusionRow>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+
+    fn taste_exclusion_delete(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::ExclusionKind,
+        _target_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -1022,6 +1067,25 @@ pub trait Store {
         _drafts: &[crate::preference_rows::LibraryDraft],
     ) -> impl Future<Output = Result<Vec<crate::preference_rows::LibraryItem>, StoreError>> {
         async { Err(StoreError) }
+    }
+
+    /// One member-playlist operation for the caller.
+    fn member_playlists(
+        &self,
+        _user_id: &str,
+        _now: u64,
+        _command: crate::member_playlists::Command<'_>,
+    ) -> impl Future<Output = Result<crate::member_playlists::Outcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// The artists these recordings sit on most often in the mirror, most
+    /// represented first.
+    fn catalogue_playlist_artists(
+        &self,
+        _recordings: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
+        async { Ok(Vec::new()) }
     }
 
     /// The member's hidden songs and artists, newest first.
@@ -2839,6 +2903,17 @@ pub trait Store {
         >,
     > {
         async { Ok(Default::default()) }
+    }
+    /// What `GET /v1/me/mixes` ranks, before anything is known to be playable:
+    /// the member's plays and marks, and the mirror's facts for at most
+    /// `mixes::MAX_CANDIDATES` recordings they played, liked or may want.
+    fn member_mix_candidates(
+        &self,
+        _user_id: &str,
+        _now: u64,
+        _follow: &[String],
+    ) -> impl Future<Output = Result<crate::mixes::Candidates, StoreError>> {
+        async { Err(StoreError) }
     }
     fn service_catalogue_tracks(
         &self,
@@ -6457,29 +6532,48 @@ where
     let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
         return validation_failed("invalid search query");
     };
-    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
-        Ok(only) => only,
-        Err(_) => return unavailable(),
+    // `playable=1` reads a wider page of the same cached search, then asks only about the
+    // recordings that page found. A service key gets the whole catalogue, as before.
+    let wanted = parsed.playable && bearer.is_none();
+    let window = crate::catalogue_search::SearchQuery {
+        limit: if wanted {
+            crate::catalogue_search::PLAYABLE_WINDOW
+        } else {
+            parsed.limit
+        },
+        ..parsed.clone()
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let Ok(mut found) = ctx.store.catalogue_search(&parsed, scope.as_deref()).await else {
+    let Ok(mut found) = ctx.store.catalogue_search(&window, None).await else {
         return unavailable();
     };
-    let available = match only {
-        Some(available) => available,
-        None => {
-            let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+    let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+    let browser = match wanted {
+        true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
+        false => Ok(None),
+    };
+    let (available, kept) = match browser {
+        Ok(Some(available)) => (available, true),
+        Ok(None) => {
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-                Ok(available) => available,
+                Ok(available) => (available, false),
                 Err(_) => return unavailable(),
             }
         }
+        Err(_) => return unavailable(),
     };
     found
         .tracks
         .iter_mut()
         .for_each(|t| t.set_playable(&available));
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
+    if kept {
+        found.tracks.retain(|t| t.available);
+    }
+    if wanted {
+        found.tracks.truncate(parsed.limit);
+        found.albums.truncate(parsed.limit);
+        found.artists.truncate(parsed.limit);
+    }
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
         "artists": found.artists,
@@ -6914,6 +7008,16 @@ pub(crate) async fn available_recordings(
         .collect())
 }
 
+/// The private-listening policy, when browser playback is on.
+fn browser_playback_policy<'c>(
+    store: &impl Store,
+    cfg: &'c Config,
+) -> Option<&'c crate::private_listening::PrivateListening> {
+    cfg.private_listening
+        .as_ref()
+        .filter(|_| store.browser_playback_enabled())
+}
+
 /// Recording to the track id browser play opens, or `None` when browser
 /// playback is off and the library ledger answers instead. With no `mbids`,
 /// the whole playable catalogue.
@@ -6923,11 +7027,7 @@ async fn browser_playable(
     user_id: &str,
     mbids: Option<&[&str]>,
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
-    let Some(policy) = cfg
-        .private_listening
-        .as_ref()
-        .filter(|_| store.browser_playback_enabled())
-    else {
+    let Some(policy) = browser_playback_policy(store, cfg) else {
         return Ok(None);
     };
     let valid: Option<Vec<&str>> = mbids.map(|mbids| {
@@ -7101,13 +7201,24 @@ mod listen_history_controls;
 #[path = "member_library.rs"]
 mod member_library;
 
+#[path = "account_export.rs"]
+pub(crate) mod account_export;
+#[path = "member_playlists_http.rs"]
+pub(crate) mod member_playlists_http;
+
 #[cfg(not(feature = "browser-playback-worker"))]
 #[path = "member_devices_http.rs"]
 mod member_devices_http;
 #[path = "member_hidden.rs"]
 mod member_hidden;
+
+#[path = "member_mixes.rs"]
+mod member_mixes;
+
 #[path = "member_settings.rs"]
 mod member_settings;
+#[path = "taste_exclusions.rs"]
+mod taste_exclusions;
 
 #[path = "daylist.rs"]
 mod daylist;
@@ -11199,6 +11310,9 @@ fn is_fixed_path(path: &str) -> bool {
             | crate::native_rest::MEMBER_LIBRARY_PATH
             | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
             | daylist::PATH
+            | taste_exclusions::PATH
+            | account_export::PATH
+            | member_mixes::PATH
             | "/v1/library"
             | "/api/library"
             | "/v1/artists"
@@ -11654,7 +11768,8 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
-        // The browser playback Worker is size-capped and serves no artist page.
+        // The browser playback Worker is size-capped: artist pages, search and
+        // suggest go to the general API, so none of them is compiled in.
         ("GET", _)
             if !cfg!(feature = "browser-playback-worker")
                 && crate::catalogue_artist_extras::route(bare_path).is_some() =>
@@ -11662,7 +11777,6 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| artist_extras(ctx, req, bearer)).await;
         }
-        // The playback Worker forwards artist and album pages to the general API.
         ("GET", _)
             if !cfg!(feature = "browser-playback-worker")
                 && crate::native_rest::catalogue_page_id(bare_path).is_some() =>
@@ -11674,7 +11788,9 @@ where
         ("GET", _) if crate::catalogue_extras::Route::parse(bare_path).is_some() => {
             return heap_route(|| catalogue_extra(ctx, req, bearer_user.as_deref(), query)).await;
         }
-        ("GET", _) if bare_path == "/v1/search/suggest" => {
+        ("GET", _)
+            if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/search/suggest" =>
+        {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_suggest(ctx, req, bearer, query)).await;
         }
@@ -11685,7 +11801,7 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| lyrics_search(ctx, req, bearer, query)).await;
         }
-        ("GET", _) if bare_path == "/v1/search" => {
+        ("GET", _) if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/search" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_search(ctx, req, bearer, query)).await;
         }
@@ -11720,6 +11836,9 @@ where
         crate::native_rest::admin_invite_tree_user(bare_path),
     ) {
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
+    }
+    if let Some(route) = crate::native_rest::playlist_route(bare_path) {
+        return heap_route(|| member_playlists_http::serve(ctx, req, route, query)).await;
     }
     if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
         let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -11767,6 +11886,9 @@ where
         ("POST", "/v1/session/logout") => heap_route(|| session_logout(ctx, req)).await,
         ("POST", "/v1/session/revoke-all") => heap_route(|| session_revoke_all(ctx, req)).await,
         ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
+        ("GET", _) if bare_path == member_mixes::PATH => {
+            heap_route(|| member_mixes::get(ctx, req, query)).await
+        }
         ("GET", member_settings::PATH) => heap_route(|| member_settings::get(ctx, req)).await,
         ("PUT", member_settings::PATH) => heap_route(|| member_settings::put(ctx, req)).await,
         ("GET", member_hidden::PATH) => heap_route(|| member_hidden::list(ctx, req)).await,
@@ -11781,6 +11903,11 @@ where
         }
         ("GET", _) if bare_path == daylist::PATH => {
             heap_route(|| daylist::get(ctx, req, query)).await
+        }
+        ("GET", taste_exclusions::PATH) => heap_route(|| taste_exclusions::get(ctx, req)).await,
+        ("PUT", taste_exclusions::PATH) => heap_route(|| taste_exclusions::put(ctx, req)).await,
+        ("DELETE", taste_exclusions::PATH) => {
+            heap_route(|| taste_exclusions::delete(ctx, req)).await
         }
         ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
         ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
@@ -12310,9 +12437,17 @@ pub(crate) mod tests {
         chart_reads: RefCell<Vec<(crate::catalogue_charts::Chart, u64)>>,
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
-        member_show_unavailable: RefCell<HashMap<String, bool>>,
+        /// The limit each mirror search was asked for, and each browser playable
+        /// read's recording list (`None` is the whole catalogue).
+        search_limits: RefCell<Vec<usize>>,
+        playable_reads: RefCell<Vec<Option<Vec<String>>>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
+        member_settings: RefCell<HashMap<String, crate::preference_rows::MemberSettings>>,
+        taste_exclusions: RefCell<Vec<(String, crate::preference_rows::ExclusionRow)>>,
+        mix_candidates: RefCell<Option<crate::mixes::Candidates>>,
+        /// The size of each playable lookup's recording list; `None` is the whole catalogue.
+        playable_asked: RefCell<Vec<Option<usize>>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         new_releases: RefCell<crate::catalogue_new_releases::Feed>,
         new_releases_queries: RefCell<Vec<crate::catalogue_new_releases::NewReleasesQuery>>,
@@ -12740,24 +12875,110 @@ pub(crate) mod tests {
             self.browser_playback_armed.get()
         }
 
-        async fn show_unavailable(&self, user: &str) -> Result<bool, StoreError> {
-            Ok(*self
-                .member_show_unavailable
-                .borrow()
-                .get(user)
-                .unwrap_or(&true))
-        }
-
-        async fn put_show_unavailable(
+        async fn member_settings(
             &self,
             user: &str,
-            show: bool,
+        ) -> Result<crate::preference_rows::MemberSettings, StoreError> {
+            Ok(self
+                .member_settings
+                .borrow()
+                .get(user)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        async fn put_member_settings(
+            &self,
+            user: &str,
+            patch: &crate::preference_rows::SettingsPatch,
             _: u64,
-        ) -> Result<(), StoreError> {
-            self.member_show_unavailable
-                .borrow_mut()
-                .insert(user.into(), show);
-            Ok(())
+        ) -> Result<crate::preference_rows::MemberSettings, StoreError> {
+            let mut all = self.member_settings.borrow_mut();
+            let settings = all.entry(user.into()).or_default();
+            patch.apply(settings);
+            Ok(settings.clone())
+        }
+
+        async fn taste_exclusions_list(
+            &self,
+            user: &str,
+        ) -> Result<Vec<crate::preference_rows::ExclusionRow>, StoreError> {
+            let mut rows: Vec<_> = self
+                .taste_exclusions
+                .borrow()
+                .iter()
+                .filter(|(owner, _)| owner == user)
+                .map(|(_, row)| row.clone())
+                .collect();
+            rows.sort_by(|a, b| {
+                b.created_at
+                    .cmp(&a.created_at)
+                    .then_with(|| a.target_id.cmp(&b.target_id))
+            });
+            Ok(rows)
+        }
+
+        async fn taste_exclusion_put(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::ExclusionKind,
+            target: &str,
+            now: u64,
+        ) -> Result<Option<crate::preference_rows::ExclusionRow>, StoreError> {
+            let mut rows = self.taste_exclusions.borrow_mut();
+            let held = |(owner, row): &(String, crate::preference_rows::ExclusionRow)| {
+                owner == user && row.kind == kind.as_str() && row.target_id == target
+            };
+            if let Some((_, row)) = rows.iter().find(|r| held(r)) {
+                return Ok(Some(row.clone()));
+            }
+            let mine = rows.iter().filter(|(owner, _)| owner == user).count();
+            if mine >= crate::preference_rows::TASTE_EXCLUSIONS_MAX as usize {
+                return Ok(None);
+            }
+            let row = crate::preference_rows::ExclusionRow {
+                kind: kind.as_str().into(),
+                target_id: target.into(),
+                created_at: now as i64,
+            };
+            rows.push((user.into(), row.clone()));
+            Ok(Some(row))
+        }
+
+        async fn taste_exclusion_delete(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::ExclusionKind,
+            target: &str,
+        ) -> Result<bool, StoreError> {
+            let mut rows = self.taste_exclusions.borrow_mut();
+            let before = rows.len();
+            rows.retain(|(owner, row)| {
+                !(owner == user && row.kind == kind.as_str() && row.target_id == target)
+            });
+            Ok(rows.len() != before)
+        }
+
+        async fn account_export_data(
+            &self,
+            user: &str,
+        ) -> Result<Option<crate::preference_rows::AccountExportData>, StoreError> {
+            Ok(Some(crate::preference_rows::AccountExportData {
+                account: crate::preference_rows::ExportAccount {
+                    id: user.into(),
+                    email: "member@example.test".into(),
+                    created_at: 1,
+                    deleting_at: None,
+                },
+                sign_in_methods: Vec::new(),
+                likes: Vec::new(),
+                listens: Vec::new(),
+                settings: self.member_settings(user).await?,
+                exclusions: self.taste_exclusions_list(user).await?,
+                saved: Vec::new(),
+                hidden: Vec::new(),
+                signals: Vec::new(),
+            }))
         }
 
         async fn library_list(
@@ -12902,13 +13123,30 @@ pub(crate) mod tests {
             Ok(())
         }
 
+        async fn member_mix_candidates(
+            &self,
+            _: &str,
+            _: u64,
+            follow: &[String],
+        ) -> Result<crate::mixes::Candidates, StoreError> {
+            let mut candidates = self.mix_candidates.borrow().clone().ok_or(StoreError)?;
+            candidates.follow = follow.to_vec();
+            Ok(candidates)
+        }
+
         async fn browser_playable_tracks(
             &self,
             _: &str,
             _: &crate::private_listening::PrivateListening,
             recordings: Option<&[&str]>,
         ) -> Result<crate::catalogue::Playable, StoreError> {
+            self.playable_reads
+                .borrow_mut()
+                .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
             let playable = self.browser_playable.borrow();
+            self.playable_asked
+                .borrow_mut()
+                .push(recordings.map(|recordings| recordings.len()));
             let wanted = |mbid: &str| recordings.is_none_or(|r| r.contains(&mbid));
             Ok(playable
                 .iter()
@@ -14846,12 +15084,10 @@ pub(crate) mod tests {
         }
         async fn catalogue_search(
             &self,
-            _: &crate::catalogue_search::SearchQuery,
-            only: Option<&[String]>,
+            query: &crate::catalogue_search::SearchQuery,
+            _: Option<&[String]>,
         ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
-            self.catalogue_only
-                .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
+            self.search_limits.borrow_mut().push(query.limit);
             Ok(self.search_results.borrow().clone())
         }
         async fn search_lyrics(
@@ -24104,7 +24340,9 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_devices.rs");
     include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
+    include!("../tests/fixtures/member_playlists.rs");
     include!("../tests/fixtures/play_counts_daylist.rs");
+    include!("../tests/fixtures/member_mixes.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

@@ -4,11 +4,17 @@
 //! similarity of the title and "title artist" text plus the log of the
 //! entity's release count. Entities below the views' release-count cut-offs
 //! are not searchable: the whole-mirror trigram search that once filled short
-//! pages took seconds. The handler adds `available`.
+//! pages took seconds. Each statement scores the 300 most released names that
+//! start with the query, read from the covering prefix indexes without visiting
+//! the heap (a trigram match costs a random heap read per row, ~0.7 ms cold);
+//! trigram matches join them only where the `.sql` file says. The handler adds
+//! `available`.
 //!
 //! `q` may carry tags (see [`Filters`]); they narrow the same views and the
 //! rest of `q` is the free text. A kind a tag cannot describe yields no rows:
-//! `track:` has no artists or albums, `year:` and `tag:new` have no artists.
+//! `track:` has no artists or albums, `label:`, `year:` and `tag:new` have no
+//! artists. A genre belongs to an artist, so `genre:` keeps the artist's albums
+//! and tracks too.
 
 use futures_util::future::{try_join3, try_join4};
 use serde::{Deserialize, Serialize};
@@ -28,6 +34,10 @@ mod filters;
 pub use filters::Filters;
 
 const SEARCH_MAX_LIMIT: usize = 25;
+/// A `playable=1` search reads this many of the best matches, keeps the ones the caller can
+/// play and trims to `limit`. The playable lookup then covers only those recordings, never the
+/// whole catalogue, and the read is the same cached one every caller shares.
+pub(crate) const PLAYABLE_WINDOW: usize = 100;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
 const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
@@ -63,10 +73,18 @@ impl SearchQuery {
             artist,
             album,
             track,
+            genre,
+            label,
             years,
             new,
         } = &self.filters;
-        for (name, value) in [("artist", artist), ("album", album), ("track", track)] {
+        for (name, value) in [
+            ("artist", artist),
+            ("album", album),
+            ("track", track),
+            ("genre", genre),
+            ("label", label),
+        ] {
             if let Some(value) = value {
                 key.append_pair(name, value);
             }
@@ -283,6 +301,9 @@ async fn run<T>(
     // already cut the candidates down.
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
+    // A genre or label is a whole name, so no `%`.
+    let [genre, label] =
+        [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
     let base = [
         (&query.text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
@@ -290,7 +311,11 @@ async fn run<T>(
         (&only, Type::TEXT_ARRAY),
     ];
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
-        Kind::Artists => vec![(&artist, Type::TEXT), (&wide, Type::TEXT)],
+        Kind::Artists => vec![
+            (&artist, Type::TEXT),
+            (&wide, Type::TEXT),
+            (&genre, Type::TEXT),
+        ],
         Kind::Albums => vec![
             (&artist, Type::TEXT),
             (&album, Type::TEXT),
@@ -298,6 +323,8 @@ async fn run<T>(
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
+            (&genre, Type::TEXT),
+            (&label, Type::TEXT),
         ],
         Kind::Tracks => vec![
             (&artist, Type::TEXT),
@@ -307,6 +334,8 @@ async fn run<T>(
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
+            (&genre, Type::TEXT),
+            (&label, Type::TEXT),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
@@ -438,8 +467,10 @@ pub(crate) async fn search_mirror(
         albums,
         tracks,
     };
-    let short_albums = wants_albums && results.albums.len() < query.limit;
-    let short_tracks = wants_tracks && results.tracks.len() < query.limit;
+    // A widened `playable=1` page must not run the second pass for rows nobody will see.
+    let page = query.limit.min(SEARCH_MAX_LIMIT);
+    let short_albums = wants_albums && results.albums.len() < page;
+    let short_tracks = wants_tracks && results.tracks.len() < page;
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),

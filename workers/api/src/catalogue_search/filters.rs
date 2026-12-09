@@ -1,4 +1,4 @@
-//! Query tags: `artist:`, `album:`, `track:`, `year:` and `tag:new` inside `q`.
+//! Query tags: `artist:`, `album:`, `track:`, `genre:`, `label:`, `year:` and `tag:new` inside `q`.
 
 /// What the tags of a query ask for. A word that is not a well-formed tag
 /// (`foo:bar`, `year:97`, `artist:`) stays free text, so no query is refused
@@ -8,6 +8,10 @@ pub struct Filters {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub track: Option<String>,
+    /// The whole name of an artist's MusicBrainz genre.
+    pub genre: Option<String>,
+    /// The whole name of a label that released the album.
+    pub label: Option<String>,
     /// `year:YYYY` or `year:YYYY-YYYY`, inclusive.
     pub years: Option<(i16, i16)>,
     /// `tag:new`: released this calendar year. The mirror keeps only a year, so
@@ -20,9 +24,13 @@ impl Filters {
         *self == Self::default()
     }
 
-    /// Only an artist's name says anything about an artist.
+    /// Only an artist's name and genres say anything about an artist.
     pub(super) fn fits_artists(&self) -> bool {
-        self.album.is_none() && self.track.is_none() && self.years.is_none() && !self.new
+        self.album.is_none()
+            && self.track.is_none()
+            && self.label.is_none()
+            && self.years.is_none()
+            && !self.new
     }
 
     /// A track title says nothing about an album.
@@ -30,11 +38,12 @@ impl Filters {
         self.track.is_none()
     }
 
-    /// A year alone would probe every recording in the mirror, which takes
-    /// seconds; tracks need a word, a name or a title to start from.
+    /// A year, genre or label alone would probe every recording in the mirror,
+    /// which takes seconds; tracks need a word, a name or a title to start from.
     pub(super) fn fits_tracks(&self, text: &str) -> bool {
-        let dated = self.years.is_some() || self.new;
-        !dated
+        let broad =
+            self.years.is_some() || self.new || self.genre.is_some() || self.label.is_some();
+        !broad
             || !text.is_empty()
             || self.artist.is_some()
             || self.album.is_some()
@@ -76,6 +85,8 @@ impl Filters {
             "artist" => &mut self.artist,
             "album" => &mut self.album,
             "track" => &mut self.track,
+            "genre" => &mut self.genre,
+            "label" => &mut self.label,
             "year" if self.years.is_none() => {
                 let (word, after) = value.split_once(' ').unwrap_or((value, ""));
                 self.years = Some(years(word)?);
@@ -140,11 +151,22 @@ mod tests {
     }
 
     #[test]
+    fn genre_and_label_take_a_word_or_a_quoted_name() {
+        let (filters, text) = split("genre:\"Hip Hop\" label:warp lover");
+        assert_eq!(filters.genre.as_deref(), Some("Hip Hop"));
+        assert_eq!(filters.label.as_deref(), Some("warp"));
+        assert_eq!(text, "lover");
+        let (filters, text) = split("GENRE:post-punk");
+        assert_eq!(filters.genre.as_deref(), Some("post-punk"));
+        assert_eq!(text, "");
+    }
+
+    #[test]
     fn what_is_not_a_tag_stays_text() {
         for q in [
             "foo:bar",
-            "genre:rock",
-            "label:warp",
+            "genre:",
+            "label:\"\"",
             "artist:",
             "artist:\"\"",
             "artist:\" \"",
@@ -192,6 +214,11 @@ mod tests {
         assert!(artist.fits_artists() && artist.fits_albums() && artist.fits_tracks(""));
         let track = tags("artist:a track:b");
         assert!(!track.fits_artists() && !track.fits_albums() && track.fits_tracks(""));
+        let genre = tags("genre:rock");
+        assert!(genre.fits_artists() && genre.fits_albums() && !genre.fits_tracks(""));
+        assert!(genre.fits_tracks("creep") && tags("genre:rock artist:a").fits_tracks(""));
+        let label = tags("label:warp");
+        assert!(!label.fits_artists() && label.fits_albums() && !label.fits_tracks(""));
         let year = tags("year:2000");
         assert!(!year.fits_artists() && year.fits_albums() && !year.fits_tracks(""));
         assert!(year.fits_tracks("creep"));

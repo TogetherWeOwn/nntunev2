@@ -84,6 +84,14 @@ const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        ORDER BY t.recording_mbid, (r.release_type = 'Album') DESC NULLS LAST, \
          r.year ASC NULLS LAST, r.mbid ASC) p \
      ORDER BY year ASC NULLS LAST, release_mbid ASC, mbid ASC LIMIT 2000";
+// The release artists of the given recordings, most represented first. A
+// "Various Artists" compilation is not an artist to recommend from.
+#[cfg(not(feature = "browser-playback-worker"))]
+const PLAYLIST_ARTISTS_SQL: &str = "SELECT r.artist_mbid::text AS mbid FROM mb_track t \
+     JOIN mb_release r ON r.mbid = t.release_mbid \
+     WHERE t.recording_mbid = ANY($1::text[]::uuid[]) AND r.artist_mbid IS NOT NULL \
+       AND r.artist_mbid <> '89ad4ac3-39f7-470e-963a-56509c546377' \
+     GROUP BY r.artist_mbid ORDER BY count(DISTINCT t.recording_mbid) DESC, r.artist_mbid LIMIT 5";
 const TITLES_SQL: &str = concat!(
     "SELECT split_part(w.k, ' ', 1) AS mbid, ",
     display_title!(),
@@ -547,6 +555,18 @@ pub(crate) async fn titles(db: &impl PgQuery, wanted: &[String]) -> Result<Title
             ))
         })
         .collect()
+}
+
+/// The artists a set of recordings is most often released by.
+#[cfg(not(feature = "browser-playback-worker"))]
+pub(crate) async fn playlist_artists(
+    db: &impl PgQuery,
+    recordings: &[String],
+) -> Result<Vec<String>, Error> {
+    let rows = db
+        .query_typed(PLAYLIST_ARTISTS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
+        .await?;
+    rows.iter().map(|row| row.try_get("mbid")).collect()
 }
 
 /// Read a page on one mirror transaction; `None` when the id is unknown.

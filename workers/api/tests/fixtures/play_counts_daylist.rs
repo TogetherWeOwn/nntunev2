@@ -145,3 +145,22 @@ fn daylist_needs_a_session_a_valid_offset_and_enough_playable_history() {
     };
     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 404);
 }
+
+#[test]
+fn daylist_stays_empty_and_unread_while_tailored_recommendations_is_off() {
+    let (h, cookie, _) = counts_harness();
+    seed_daylist(&h, 1..=12);
+    let path = "/v1/me/daylist?utc_offset=0";
+    h.store
+        .member_settings
+        .borrow_mut()
+        .entry("user-plays-1".into())
+        .or_default()
+        .tailored_recommendations = false;
+    let response = routed_get(&h, &cookie, path);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(body["reason"], "tailored_off");
+    assert_eq!(body["tracks"].as_array().unwrap().len(), 0);
+    assert!(h.store.daylist_reads.borrow().is_empty(), "history was read while tailored recommendations is off");
+}
