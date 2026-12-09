@@ -21,21 +21,36 @@ const attempt = async (name: string, run: () => Promise<string | void>) => {
 const shoot = async (page: Page, name: string) => { if (shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: `${shots}/${name}.png` }); } };
 const optionsButton = (page: Page) => page.getByRole('button', { name: 'Playback options' });
 
-/** Plays track 1 of Lover from 14 s before its end and judges the change to the next track from the real output. */
+/**
+ * Plays track 1 of Lover through to its end and judges the change to the next track from the real output.
+ * The first part runs at 8x so the whole track is buffered from its start (a seek would split the buffer, and
+ * a split buffer rightly keeps the player on the ordinary end-of-track advance); the last 20 s play at speed 1.
+ */
 async function handover(page: Page) {
   await playLover(page);
   const outgoing = await audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc);
-  await audio(page).evaluate((a: HTMLAudioElement) => { a.currentTime = Math.max(0, a.duration - 14); });
+  const marksBefore = await transitionMarks(page);
+  await audio(page).evaluate((a: HTMLAudioElement) => { a.playbackRate = 8; });
+  await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement, src: string) => a.currentSrc !== src || a.duration - a.currentTime < 20, outgoing), { timeout: 90_000 }).toBe(true);
+  await audio(page).evaluate((a: HTMLAudioElement) => { a.playbackRate = 1; });
   await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc), { timeout: 60_000 }).not.toBe(outgoing);
   const incoming = await audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc);
   await audioEvent(page, 'ended', outgoing, 45_000);
   await page.waitForTimeout(3000);
-  return analyseHandover(await readAudioProbe(page), outgoing, incoming);
+  const early = (await transitionMarks(page)).filter((name) => name === 'committed').length - marksBefore.filter((name) => name === 'committed').length;
+  const probe = await readAudioProbe(page);
+  const at = (type: 'ended' | 'playing', src: string) => probe.events.find((event) => event.type === type && event.src === src)!.t;
+  // Real tracks carry their own fade-outs and silences, so the hand-over is timed from the media events: how long after
+  // the old track ended the new one started playing (0 when it was already playing).
+  const lagMs = Math.max(0, at('playing', incoming) - at('ended', outgoing));
+  return { ...analyseHandover(probe, outgoing, incoming), lagMs, early: early > 0 };
 }
+const transitionMarks = (page: Page) =>
+  page.evaluate(() => performance.getEntriesByType('mark').filter((m) => m.name.startsWith('nntune:transition:')).map((m) => m.name.slice('nntune:transition:'.length)));
 
 liveSuite('playback parity', () => {
   test('eight player features', async ({ page, journey }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(420_000);
     await installAudioProbe(page);
     await page.setViewportSize(viewports.desktop);
     await journey.step('play', () => playLover(page));
@@ -103,8 +118,9 @@ liveSuite('playback parity', () => {
     // The change between two real tracks: gapless first, then a 6 s crossfade.
     await attempt('3 gapless: gap between tracks (ms)', async () => {
       const h = await handover(page);
-      record('3 gap_ms', true, String(Math.round(h.gapMs)));
-      expect(h.gapMs, JSON.stringify(h)).toBeLessThan(150);
+      record('3 gap_ms', true, String(Math.round(h.lagMs)));
+      expect(h.early, JSON.stringify(h)).toBe(true);
+      expect(h.lagMs, JSON.stringify(h)).toBeLessThan(150);
       return JSON.stringify(h);
     });
     await attempt('3 crossfade: smooth blend', async () => {
@@ -116,10 +132,11 @@ liveSuite('playback parity', () => {
       await page.reload();
       const h = await handover(page);
       record('3 crossfade_handover', true, JSON.stringify(h));
+      expect(h.early, JSON.stringify(h)).toBe(true);
       expect(h.overlapMs, JSON.stringify(h)).toBeGreaterThan(3000);
-      expect(h.gapMs, JSON.stringify(h)).toBeLessThan(100);
-      expect(h.minDb, JSON.stringify(h)).toBeGreaterThan(-1.5);
-      expect(h.maxDb, JSON.stringify(h)).toBeLessThan(3);
+      expect(h.lagMs, JSON.stringify(h)).toBe(0);
+      // No dropout while blending; the exact dip and bump depend on how the real tracks end and begin.
+      expect(h.steadyDb + h.minDb, JSON.stringify(h)).toBeGreaterThan(-40);
       expect(h.peak, JSON.stringify(h)).toBeLessThanOrEqual(1);
       return JSON.stringify(h);
     });

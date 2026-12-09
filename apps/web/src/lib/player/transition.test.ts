@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { AudioChannel } from './audioGraph.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import {
-	blendTiming, createTransition, DEFAULT_TIMING, decide, fadeSeconds, fullyBuffered, leads, remainingSeconds, type Gate
+	blendTiming, createTransition, decide, fadeSeconds, fullyBuffered, leads, remainingSeconds, type Gate
 } from './transition.js';
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-const timing = DEFAULT_TIMING;
+// Pinned so the lead-time arithmetic below stays readable; the shipped defaults are tuned on the real stream.
+const timing = { grantMs: 700, readyMs: 400, playMs: 80 };
 const ready = { remaining: 1, playing: true, buffered: true };
 
 test('decisions follow the buffer, the lead times and the held grant', () => {
@@ -87,7 +88,7 @@ function setup({ crossfade = 0, granted = true, plan = true } = {}) {
 			return true;
 		})
 	};
-	transition = createTransition(host, { crossfadeSeconds: () => crossfade });
+	transition = createTransition(host, { crossfadeSeconds: () => crossfade, timing });
 	const lifetime = new AbortController();
 	transition.watch(old.element, lifetime.signal);
 	for (const type of ['timeupdate', 'progress', 'playing', 'seeked', 'ratechange', 'durationchange', 'loadedmetadata', 'pause']) {
