@@ -7,7 +7,7 @@ use nntune_music_source::{
 };
 
 use super::matching::match_target;
-use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SECS};
+use super::transitions::{fail, retry, source_failure, transition, wait, NOT_ON_SOURCE, POLL_SECS};
 use super::{
     is_follow_up, Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps,
     FulfilmentJob as Job, FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff,
@@ -419,6 +419,12 @@ async fn step<D: FulfilmentDeps>(
                 None if !pending => fail(job, "ingest_failed", now),
                 None => later(job, now + POLL_SECS),
             }
+        }
+        State::Failed { reason } if reason == NOT_ON_SOURCE => {
+            // A new attempt: the week it was parked must not count against its throttle window.
+            let mut job = job;
+            job.created_at = now;
+            transition(job, State::Queued, now, now)
         }
         State::NeedsReview { .. } | State::Playable | State::Failed { .. } => job,
     })

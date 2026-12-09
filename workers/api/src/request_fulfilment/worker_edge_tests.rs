@@ -102,7 +102,7 @@ fn a_follow_up_waits_behind_requested_work_and_records_why_it_cannot_be_fetched(
     let waiting = d.store.job(&wanted.request_id).unwrap();
     assert_eq!(waiting.last_error.as_deref(), Some("waiting_for_slot"));
 
-    // No candidate: no reviewer exists, so the job fails with the reason.
+    // No candidate: the source does not carry it, so the job is parked.
     let unmatched = follow_up(REC3, 0);
     let hints = d.mirror.hints[REC].clone();
     d.mirror.hints.insert(
@@ -114,7 +114,7 @@ fn a_follow_up_waits_behind_requested_work_and_records_why_it_cannot_be_fetched(
     );
     block_on(d.store.insert(&unmatched)).unwrap();
     block_on(run_tick(&d, 0)).unwrap();
-    let reason = "no_source_candidates".to_string();
+    let reason = "not_on_source".to_string();
     let state = d.store.job(&unmatched.request_id).unwrap().state;
     assert_eq!(state, State::Failed { reason });
     assert!(d.store.fulfilled().is_empty() && d.store.notices().is_empty());
@@ -471,4 +471,30 @@ fn a_link_expired_on_arrival_is_never_handed_off() {
     assert_eq!(job.state.as_str(), "pulling");
     assert_eq!(job.last_error.as_deref(), Some("link_unusable"));
     assert!(d.ingest.submitted.borrow().is_empty());
+}
+
+#[test]
+fn a_job_not_on_the_source_is_matched_again_after_a_week() {
+    let mut d = deps(isrc_match());
+    d.source.results.clear();
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    let parked = d.store.job("r1").unwrap();
+    let reason = "not_on_source".to_string();
+    assert_eq!(parked.state, State::Failed { reason });
+    assert_eq!(parked.due_at, 7 * 86_400);
+
+    // Nothing happens before the recheck is due.
+    block_on(run_tick(&d, 7 * 86_400 - 1)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap(), parked);
+
+    // The source has it by then: the same job is fetched.
+    d.source
+        .results
+        .insert("GBAAA0000001".into(), vec![track("t1", 1)]);
+    block_on(run_tick(&d, 7 * 86_400)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert_eq!(job.state.as_str(), "fetching");
+    // A new attempt: the parked week is not part of its throttle window.
+    assert_eq!(job.created_at, 7 * 86_400);
 }

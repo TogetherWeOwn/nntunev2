@@ -283,12 +283,14 @@ impl State {
         }
     }
 
-    /// Jobs the worker advances: not terminal and not waiting for review.
+    /// Jobs the worker advances: not terminal and not waiting for review. A
+    /// job parked as not on the source is advanced once its recheck is due.
     pub fn is_workable(&self) -> bool {
-        !matches!(
-            self,
-            Self::NeedsReview { .. } | Self::Playable | Self::Failed { .. }
-        )
+        match self {
+            Self::Failed { reason } => reason == transitions::NOT_ON_SOURCE,
+            Self::NeedsReview { .. } | Self::Playable => false,
+            _ => true,
+        }
     }
 
     /// Whether this job occupies one of the simultaneous source slots: only

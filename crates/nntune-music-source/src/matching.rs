@@ -407,6 +407,135 @@ fn artist_title_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths:
     }
 }
 
+/// Words that name an edition of an album, not a different album.
+const EDITION_WORDS: [&str; 10] = [
+    "explicit",
+    "edited",
+    "clean",
+    "deluxe",
+    "remaster",
+    "remastered",
+    "expanded",
+    "anniversary",
+    "bonus",
+    "edition",
+];
+
+fn has_edition_word(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut words = lower.split(|c: char| !c.is_alphanumeric());
+    words.any(|w| EDITION_WORDS.contains(&w))
+}
+
+/// An album title without its edition labels: bracketed groups and a
+/// trailing " - " part that carry an edition word ("(Explicit)", "(Deluxe)",
+/// " - Remastered 2011"). A " - " part without one stays, as it is part of
+/// the name. Never returns an empty title.
+pub fn without_edition(title: &str) -> String {
+    let (mut out, mut group, mut depth) = (String::new(), String::new(), 0_u32);
+    for c in title.chars() {
+        match c {
+            '(' | '[' => {
+                depth += 1;
+                group.push(c);
+            }
+            ')' | ']' if depth > 0 => {
+                depth -= 1;
+                group.push(c);
+                if depth == 0 {
+                    if !has_edition_word(&group) {
+                        out.push_str(&group);
+                    }
+                    group.clear();
+                }
+            }
+            c if depth > 0 => group.push(c),
+            c => out.push(c),
+        }
+    }
+    out.push_str(&group);
+    let mut kept = out.trim();
+    if let Some((head, tail)) = kept.rsplit_once(" - ") {
+        if has_edition_word(tail) {
+            kept = head.trim();
+        }
+    }
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kept.is_empty() {
+        title.trim().to_owned()
+    } else {
+        kept
+    }
+}
+
+/// One track of a release the mirror knows no ISRC for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MbListedTrack {
+    pub medium_no: u32,
+    pub track_no: u32,
+    pub recording_mbid: String,
+    pub title: String,
+    pub length_ms: Option<u32>,
+}
+
+/// A release whose tracks carry no ISRC at all, and its album artist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MbTracklist {
+    pub release_mbid: String,
+    pub artist: String,
+    pub tracks: Vec<MbListedTrack>,
+}
+
+/// Whether a source album (all the tracks sharing one barcode) is exactly
+/// the release: the same artist, the same positions, every title folding
+/// equal and every length known on both sides and within the artist + title
+/// tolerance. Anything less is not a confirmation.
+pub fn tracklist_confirms(album: &[crate::SourceTrack], release: &MbTracklist) -> bool {
+    if release.tracks.is_empty() || album.len() != release.tracks.len() {
+        return false;
+    }
+    let artist = fold(&release.artist);
+    release.tracks.iter().all(|mb| {
+        let mut here = album
+            .iter()
+            .filter(|s| s.disc_number == Some(mb.medium_no) && s.track_number == Some(mb.track_no));
+        let (Some(s), None) = (here.next(), here.next()) else {
+            return false;
+        };
+        let near = s
+            .duration_ms
+            .zip(mb.length_ms)
+            .is_some_and(|(a, b)| a.abs_diff(b) <= ARTIST_TITLE_LENGTH_TOLERANCE_MS);
+        near && fold(&s.title) == fold(&mb.title) && fold(&s.artist) == artist
+    }) && {
+        let mut at: Vec<_> = release
+            .tracks
+            .iter()
+            .map(|t| (t.medium_no, t.track_no))
+            .collect();
+        at.sort_unstable();
+        at.windows(2).all(|w| w[0] != w[1])
+    }
+}
+
+/// The source track at the release position of `recording`.
+pub fn track_of_recording<'a>(
+    album: &'a [crate::SourceTrack],
+    release: &MbTracklist,
+    recording: &str,
+) -> Option<&'a crate::SourceTrack> {
+    let mut at = release
+        .tracks
+        .iter()
+        .filter(|t| t.recording_mbid.eq_ignore_ascii_case(recording));
+    let (Some(mb), None) = (at.next(), at.next()) else {
+        return None;
+    };
+    album
+        .iter()
+        .find(|s| s.disc_number == Some(mb.medium_no) && s.track_number == Some(mb.track_no))
+}
+
 #[cfg(test)]
 #[path = "matching_tests.rs"]
 mod tests;

@@ -23,6 +23,19 @@ pub(super) fn fail(job: Job, reason: &str, now: i64) -> Job {
     transition(job, State::Failed { reason }, now, now)
 }
 
+/// The failure reason of a job whose target the source does not carry (yet).
+pub(super) const NOT_ON_SOURCE: &str = "not_on_source";
+/// How long a job parked as not on the source waits before it is matched again.
+pub(super) const NOT_ON_SOURCE_RECHECK_SECS: i64 = 7 * 86_400;
+
+/// Parks a job whose target the source does not carry. It is matched again
+/// after a week, when the source may have it.
+pub(super) fn not_on_source(job: Job, now: i64) -> Job {
+    let reason = NOT_ON_SOURCE.to_owned();
+    let due = now + NOT_ON_SOURCE_RECHECK_SECS;
+    transition(job, State::Failed { reason }, due, now)
+}
+
 /// Waits without spending an attempt (a capped or rate-limited key).
 pub(super) fn wait(mut job: Job, s: Option<u32>, code: &str, now: i64) -> Job {
     job.due_at = now + s.map_or(POLL_SECS, |s| i64::from(s.clamp(1, 3600)));
