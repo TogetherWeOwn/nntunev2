@@ -1188,7 +1188,7 @@ keyring JSON described in `workers/api/src/subsonic_config.rs`. Then each deploy
 The route is added by a separate call because a `routes` key in the API's Wrangler config would
 replace every route the API holds. The token `PRODUCTION_CLOUDFLARE_API_TOKEN` needs Workers Routes
 edit on the `nntune.com` zone for that step. The nntune.com apex has no Access policy, so no bypass
-is needed. A member still needs the private-listening cohort and an `apiKey` minted with
+is needed. The admin account also needs the private-listening cohort and an `apiKey` minted with
 `POST /v1/subsonic-credentials`: [Subsonic client smoke procedure](subsonic-client-smoke.md).
 
 To switch it off, set the variable to `false` and redeploy: the mount stops serving. Delete
