@@ -51,7 +51,7 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
         serde_json::json!({
             "show_unavailable": true, "tailored_recommendations": true, "streaming_quality": "auto",
             "mono_audio": false, "country": null, "birthday": null, "gender": null,
-            "email_news": false, "email_new_music": false,
+            "email_news": false, "email_new_music": false, "autoplay": true,
         })
     );
     let saved = json(put(r#"{"country":"NZ","birthday":"2000-02-29","gender":"non_binary","tailored_recommendations":false}"#));
@@ -64,6 +64,11 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
     assert_eq!((next["mono_audio"].clone(), next["streaming_quality"].clone()), (true.into(), "data_saver".into()));
     assert_eq!((next["country"].clone(), next["birthday"].clone()), (serde_json::Value::Null, "2000-02-29".into()));
     assert_eq!(next["tailored_recommendations"], false);
+    // Autoplay saves alone and leaves the other choices as they were.
+    let off = json(put(r#"{"autoplay":false}"#));
+    assert_eq!((off["autoplay"].clone(), off["mono_audio"].clone()), (false.into(), true.into()));
+    let next = json(put(r#"{"mono_audio":false}"#));
+    assert_eq!(next["autoplay"], false);
     for bad in [
         r#"{"country":"nz"}"#,
         r#"{"country":"NZL"}"#,
@@ -74,6 +79,7 @@ fn member_settings_save_part_at_a_time_and_refuse_bad_values() {
         r#"{"gender":"other"}"#,
         r#"{"streaming_quality":"hifi"}"#,
         r#"{"mono_audio":null}"#,
+        r#"{"autoplay":null}"#,
         r#"{"email_news":"yes"}"#,
         r#"{"theme":"dark"}"#,
     ] {

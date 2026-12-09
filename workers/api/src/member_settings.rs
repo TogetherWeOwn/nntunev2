@@ -31,6 +31,8 @@ struct Body {
     email_news: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     email_new_music: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    autoplay: Option<bool>,
 }
 
 // A key that is present must carry a value; an explicit null is not "unset".
@@ -94,6 +96,7 @@ fn parse_patch(raw: &[u8], now: u64) -> Option<SettingsPatch> {
         gender: body.gender,
         email_news: body.email_news,
         email_new_music: body.email_new_music,
+        autoplay: body.autoplay,
     };
     if patch == SettingsPatch::default() {
         return None;

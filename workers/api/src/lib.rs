@@ -131,6 +131,9 @@ mod private_trial_dispatch_wasm;
     )
 ))]
 mod production_smoke;
+pub mod radio;
+pub mod radio_cache;
+pub mod radio_mirror;
 pub mod random;
 pub mod rate_limit;
 pub mod request_fulfilment;

@@ -54,7 +54,7 @@ pub fn private_session_upsert_statement() -> &'static str {
     "INSERT INTO public.private_sessions (user_id, session_id, expires_at) VALUES ($1, $2, $3) ON CONFLICT (user_id, session_id) DO UPDATE SET expires_at = EXCLUDED.expires_at"
 }
 
-const SETTINGS_COLUMNS: &str = "show_unavailable, tailored_recommendations, streaming_quality, mono_audio, country, to_char(birthday, 'YYYY-MM-DD') AS birthday, gender, email_news, email_new_music";
+const SETTINGS_COLUMNS: &str = "show_unavailable, tailored_recommendations, streaming_quality, mono_audio, country, to_char(birthday, 'YYYY-MM-DD') AS birthday, gender, email_news, email_new_music, autoplay";
 
 /// No row means every default (`MemberSettings::default`).
 pub fn member_settings_statement() -> String {
@@ -65,12 +65,12 @@ pub fn member_settings_statement() -> String {
 /// column, and a nullable column's `set_*` flag says whether the NULL clears
 /// it. One row back when the account exists and is not being deleted. Params:
 /// $1 user, $2 now, $3..$8 the plain columns, then a value and a flag each
-/// for country, birthday and gender.
+/// for country, birthday and gender, then autoplay ($15).
 pub fn put_member_settings_statement() -> String {
     format!(
         "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE) \
-         INSERT INTO public.member_settings AS m (user_id, updated_at, show_unavailable, tailored_recommendations, streaming_quality, mono_audio, email_news, email_new_music, country, birthday, gender) \
-         SELECT id, $2, COALESCE($3, TRUE), COALESCE($4, TRUE), COALESCE($5, 'auto'), COALESCE($6, FALSE), COALESCE($7, FALSE), COALESCE($8, FALSE), $9, $11::text::date, $13 FROM account \
+         INSERT INTO public.member_settings AS m (user_id, updated_at, show_unavailable, tailored_recommendations, streaming_quality, mono_audio, email_news, email_new_music, country, birthday, gender, autoplay) \
+         SELECT id, $2, COALESCE($3, TRUE), COALESCE($4, TRUE), COALESCE($5, 'auto'), COALESCE($6, FALSE), COALESCE($7, FALSE), COALESCE($8, FALSE), $9, $11::text::date, $13, COALESCE($15, TRUE) FROM account \
          ON CONFLICT (user_id) DO UPDATE SET updated_at = EXCLUDED.updated_at, \
          show_unavailable = COALESCE($3, m.show_unavailable), \
          tailored_recommendations = COALESCE($4, m.tailored_recommendations), \
@@ -80,7 +80,8 @@ pub fn put_member_settings_statement() -> String {
          email_new_music = COALESCE($8, m.email_new_music), \
          country = CASE WHEN $10 THEN $9 ELSE m.country END, \
          birthday = CASE WHEN $12 THEN $11::text::date ELSE m.birthday END, \
-         gender = CASE WHEN $14 THEN $13 ELSE m.gender END \
+         gender = CASE WHEN $14 THEN $13 ELSE m.gender END, \
+         autoplay = COALESCE($15, m.autoplay) \
          RETURNING {SETTINGS_COLUMNS}"
     )
 }
@@ -392,6 +393,7 @@ pub struct MemberSettings {
     pub gender: Option<Gender>,
     pub email_news: bool,
     pub email_new_music: bool,
+    pub autoplay: bool,
 }
 
 impl Default for MemberSettings {
@@ -406,6 +408,7 @@ impl Default for MemberSettings {
             gender: None,
             email_news: false,
             email_new_music: false,
+            autoplay: true,
         }
     }
 }
@@ -423,6 +426,7 @@ pub struct SettingsPatch {
     pub gender: Option<Option<Gender>>,
     pub email_news: Option<bool>,
     pub email_new_music: Option<bool>,
+    pub autoplay: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -444,7 +448,8 @@ impl SettingsPatch {
             birthday,
             gender,
             email_news,
-            email_new_music
+            email_new_music,
+            autoplay
         );
     }
 }
