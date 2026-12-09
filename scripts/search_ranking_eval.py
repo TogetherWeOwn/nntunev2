@@ -42,6 +42,9 @@ CASES = [
     ("mana", "artists", "Maná", None, 10),
     ("who", "artists", "The Who", None),
     ("xx", "artists", "Jamie xx", None, 4),
+    # Short words: the trigram search stays on while few names start with the query.
+    ("u2 war", "albums", "War", "U2"),
+    ("the w", "artists", "The Who", None),
 ]
 # Parameter types after $1 text, $2 limit and $3 pattern, and the values that leave the
 # `only`, tag and year filters off, as the API binds a query with no tags.

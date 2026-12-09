@@ -6,7 +6,10 @@
 -- start with the query, read from the covering prefix index (migration 0078) without visiting
 -- the heap, so a short prefix costs the same as a long one. Several words add what `<%` finds
 -- inside "title artist" (either order), which is how "taylor swift" reaches her albums past the
--- karaoke titles that start with it; a single word never does: it would score tens of thousands of rows ("lover"). Score is the best of the title,
+-- karaoke titles that start with it; a single word never does: it would score tens of thousands
+-- of rows ("lover"). Nor does a query whose words are all under 4 characters ("the w", "the we":
+-- ~11,000 heap blocks, a tenth of the view) while the prefix list fills the page ("u2 war" has
+-- none, so it still searches). Score is the best of the title,
 -- whole-text and in-text similarities, bonuses for a prefix and an exact title, and the log of
 -- the release count. The tag filters appear twice, once before the 300 cut.
 WITH starts AS MATERIALIZED (
@@ -26,7 +29,9 @@ cand AS (
     UNION
     SELECT s.mbid, s.name, s.artist_name, s.releases, s.search_text
     FROM public.mb_search_album s
-    WHERE ((position(' ' in $1) > 0 AND $1 <% s.search_text) OR s.search_text ILIKE $10)
+    WHERE ((position(' ' in $1) > 0 AND ($1 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
+            AND $1 <% s.search_text)
+           OR s.search_text ILIKE $10)
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR (s.search_text ILIKE $5 AND s.artist_name ILIKE $5))
       AND ($6::text IS NULL OR (s.search_text ILIKE $6 AND s.name ILIKE $6))

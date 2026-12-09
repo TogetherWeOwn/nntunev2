@@ -2,12 +2,13 @@
 -- for all, $5 the `artist:` ILIKE pattern or NULL, $6 as albums.sql's $10. Empty text matches every name
 -- and ranks by release count alone. Candidates are the 300 most released names that
 -- start with the query or with "The " and the query, read from the covering prefix index
--- without visiting the heap ("who": The Who). From 4 characters, trigram matches (the pg_trgm
--- thresholds stay at their defaults) join them, as the famous artist often does not start with
--- the query ("killers": The Killers; "mana": Maná). Below 4 a trigram match reads tens of
--- thousands of names ("zq": 4,153), so a short query adds only the names with a word that
--- starts with it ("xx": Jamie xx), and only when fewer than 50 names start with it: those
--- are about as many as the word-start ones, so the heap reads stay in the tens.
+-- without visiting the heap ("who": The Who). Trigram matches (the pg_trgm thresholds stay at
+-- their defaults) join them from 4 characters, when a word has 4 or the prefix names do not fill
+-- the page, as the famous artist often does not start with the query ("killers": The Killers;
+-- "mana": Maná). Otherwise a trigram match reads thousands of names ("zq": 4,153; "the w"), so
+-- the query adds only the names with a word that starts with it ("xx": Jamie xx), and only when
+-- fewer than 50 names start with it: those are about as many as the word-start ones, so the
+-- heap reads stay in the tens.
 -- Score is similarity, bonuses for a prefix and an exact name, and the log of the artist's
 -- release count.
 WITH starts AS MATERIALIZED (
@@ -27,12 +28,24 @@ WITH starts AS MATERIALIZED (
 cand AS (
     SELECT mbid, name, releases FROM starts
     UNION
+    -- One arm each, so a closed gate skips its scan: inside an OR it would not.
     SELECT s.mbid, s.name, s.releases
     FROM public.mb_search_artist s
-    WHERE ((char_length($3) >= 4 AND s.name % $1)
-           OR (char_length($3) < 4 AND (SELECT count(*) FROM starts) < 50
-               AND s.name ILIKE '% ' || $3 || '%')
-           OR s.name ILIKE $6)
+    WHERE char_length($3) >= 4 AND ($3 ~ '[^ ]{4}' OR (SELECT count(*) FROM starts) < $2)
+      AND s.name % $1
+      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
+      AND ($5::text IS NULL OR s.name ILIKE $5)
+    UNION
+    SELECT s.mbid, s.name, s.releases
+    FROM public.mb_search_artist s
+    WHERE $3 !~ '[^ ]{4}' AND (SELECT count(*) FROM starts) < 50
+      AND s.name ILIKE '% ' || $3 || '%'
+      AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
+      AND ($5::text IS NULL OR s.name ILIKE $5)
+    UNION
+    SELECT s.mbid, s.name, s.releases
+    FROM public.mb_search_artist s
+    WHERE s.name ILIKE $6
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR s.name ILIKE $5))
 SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country
