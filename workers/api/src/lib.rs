@@ -37,6 +37,7 @@ pub mod billing_sweep;
 pub mod billing_transaction_sql;
 pub mod catalogue;
 pub mod catalogue_artist_extras;
+#[cfg(not(feature = "browser-playback-worker"))]
 pub mod catalogue_charts;
 pub mod catalogue_credit;
 pub mod catalogue_detail;

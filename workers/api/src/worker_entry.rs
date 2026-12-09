@@ -8424,6 +8424,7 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
     async fn chart_tracks(
         &self,
         chart: crate::catalogue_charts::Chart,
@@ -8518,6 +8519,7 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
     async fn chart_albums(
         &self,
         chart: crate::catalogue_charts::Chart,

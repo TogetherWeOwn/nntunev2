@@ -2814,6 +2814,7 @@ pub trait Store {
         async { Ok(Vec::new()) }
     }
     /// The ranked rows of a track or trending chart, shared by every caller.
+    #[cfg(not(feature = "browser-playback-worker"))]
     fn chart_tracks(
         &self,
         _chart: crate::catalogue_charts::Chart,
@@ -2826,6 +2827,7 @@ pub trait Store {
     > {
         async { Ok(Default::default()) }
     }
+    #[cfg(not(feature = "browser-playback-worker"))]
     fn chart_albums(
         &self,
         _chart: crate::catalogue_charts::Chart,
@@ -6613,6 +6615,7 @@ where
 
 /// `GET /v1/charts/...`: what members play, as counts. The ranked rows are
 /// shared and cached; only what this caller can play is theirs.
+#[cfg(not(feature = "browser-playback-worker"))]
 async fn catalogue_chart<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -11147,7 +11150,11 @@ where
 /// (TWO-70 A-AC1): their callers are first-party and same-origin, so
 /// nothing needs a preflight answer, and log lines name them `unknown`.
 pub fn is_known_path(path: &str) -> bool {
-    crate::catalogue_charts::Chart::from_path(path).is_some() || is_fixed_path(path)
+    #[cfg(not(feature = "browser-playback-worker"))]
+    if crate::catalogue_charts::Chart::from_path(path).is_some() {
+        return true;
+    }
+    is_fixed_path(path)
 }
 
 fn is_fixed_path(path: &str) -> bool {
@@ -11590,6 +11597,7 @@ where
         })
         .await;
     }
+    #[cfg(not(feature = "browser-playback-worker"))]
     if req.method == "GET" {
         if let Some(chart) = crate::catalogue_charts::Chart::from_path(&req.path) {
             return heap_route(|| catalogue_chart(ctx, req, chart)).await;

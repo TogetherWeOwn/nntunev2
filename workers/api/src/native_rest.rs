@@ -723,6 +723,7 @@ pub fn scope_for_operation_with(
             }
             // Member play charts: no API-key scope yet (ADR 0010 wants a
             // scope-map entry first), so they are session-only.
+            #[cfg(not(feature = "browser-playback-worker"))]
             if crate::catalogue_charts::Chart::from_path(path).is_some() {
                 return SessionOnly;
             }
