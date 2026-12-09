@@ -27,7 +27,7 @@ test('typing in the top bar updates the URL and the whole results page live, in 
 
 	await main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Songs' }).click();
 	await expect(page).toHaveURL('/search?q=Fjord&type=songs');
-	expect(searches.at(-1)).toBe('?q=Fjord&type=track&limit=25');
+	await expect.poll(() => searches.at(-1)).toBe('?q=Fjord&type=track&limit=25');
 	await expect(main.getByRole('list', { name: 'Songs' }).getByRole('button', { name: 'Request Static Bloom' })).toBeVisible();
 	await box(page).press('End');
 	await box(page).press('Backspace');

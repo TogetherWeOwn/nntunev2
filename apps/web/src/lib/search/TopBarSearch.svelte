@@ -19,7 +19,7 @@
 
 <form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={(event) => { event.preventDefault(); submit(); }}>
 	<Icon name="search" size={20} />
-	<input id={SEARCH_BOX_ID} type="search" name="q" aria-label="Search" placeholder="What do you want to play?" maxlength={100}
+	<input id={SEARCH_BOX_ID} type="search" name="q" aria-label="Search" placeholder="Search artists, albums and tracks" maxlength={100}
 		autocomplete="off" spellcheck="false" bind:value={searchBox.text} oninput={typed} onkeydown={keydown} />
 	{#if searchBox.text}
 		<button type="button" class="nt-clear" aria-label="Clear search" title="Clear search"
