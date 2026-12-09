@@ -1,5 +1,5 @@
 <script lang="ts">
-	import '#lib/design/signed-in.css';
+	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue, type InvitePolicyKey } from '#lib/api/client.js';
@@ -101,47 +101,38 @@
 <svelte:window onpagehide={() => clear()} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Invite policy</title></svelte:head>
 
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+<main class="nt-page nt-page--wide" id="main-content">
 	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Invite policy</h1>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if rows.length}
-		<p><a href="/admin/invite-windows">Invite windows</a></p>
-		<p>Save each setting separately.</p>
-		{#each rows as row (row.key)}
-			{@const [min, max] = INVITE_POLICY_BOUNDS[row.key]}
-			<form class="nt-signed-card" aria-labelledby={`${row.key}-label`} onsubmit={(event) => save(event, row)}>
-				<label id={`${row.key}-label`} for={row.key}>{row.label} ({row.unit})</label>
-				<div id={`${row.key}-help`}>{row.help} Range: {min}–{max}.</div>
-				<div class="controls">
-					<input id={row.key} inputmode="numeric" bind:value={row.draft} readonly={saving === row.key}
-						aria-describedby={`${row.key}-help${row.error ? ` ${row.key}-error` : ''}`}
-						aria-invalid={!!row.error} oninput={() => { row.error = ''; row.saved = false; }} />
-					<button class="nt-button" aria-label={`Save ${row.label.toLowerCase()}`}
-						aria-disabled={!!request || parseDraft(row.draft) === row.confirmed}>Save</button>
-				</div>
-				{#if row.error}<div id={`${row.key}-error`} role="alert">{row.error}</div>{/if}
-				<div role="status">{saving === row.key ? 'Saving…' : row.saved ? `Saved ${row.confirmed} ${row.unit}.` : ''}</div>
-			</form>
-		{/each}
+		<section>
+			<p><a href="/admin/invite-windows">Invite windows</a></p>
+			<p>Save each setting separately.</p>
+			{#each rows as row (row.key)}
+				{@const [min, max] = INVITE_POLICY_BOUNDS[row.key]}
+				<form class="nt-panel" aria-labelledby={`${row.key}-label`} onsubmit={(event) => save(event, row)}>
+					<label class="nt-field" id={`${row.key}-label`} for={row.key}>{row.label} ({row.unit})</label>
+					<div id={`${row.key}-help`}>{row.help} Range: {min}–{max}.</div>
+					<div class="controls">
+						<input id={row.key} inputmode="numeric" bind:value={row.draft} readonly={saving === row.key}
+							aria-describedby={`${row.key}-help${row.error ? ` ${row.key}-error` : ''}`}
+							aria-invalid={!!row.error} oninput={() => { row.error = ''; row.saved = false; }} />
+						<button class="nt-button" aria-label={`Save ${row.label.toLowerCase()}`}
+							aria-disabled={!!request || parseDraft(row.draft) === row.confirmed}>Save</button>
+					</div>
+					{#if row.error}<div id={`${row.key}-error`} role="alert">{row.error}</div>{/if}
+					<div role="status">{saving === row.key ? 'Saving…' : row.saved ? `Saved ${row.confirmed} ${row.unit}.` : ''}</div>
+				</form>
+			{/each}
+		</section>
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
 </main>
 
 <style>
-	form { max-width: 32rem; border-top: 1px solid var(--nt-border); padding-block: var(--nt-space-3); }
-	label { display: block; font-weight: 600; }
-	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); margin-block: var(--nt-space-2); }
-	input, button { min-height: 44px; font: inherit; }
-	input {
-		width: 8rem;
-		max-width: 100%;
-		padding-inline: var(--nt-space-2);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-	}
-	button { font-weight: 600; }
+	form { max-inline-size: 32rem; }
+	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
 </style>
