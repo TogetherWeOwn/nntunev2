@@ -32,7 +32,8 @@
 				<ReleaseChips tabs={artist.tabs} {current} onpick={artist.pick} />
 				<div class="grid">
 					{#each detail.albums.filter(current.match) as album (album.mbid)}
-						<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
+						<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`}
+						save={{ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? detail.artist.name, artPath: album.art_url }} />
 					{/each}
 				</div>
 			</section>

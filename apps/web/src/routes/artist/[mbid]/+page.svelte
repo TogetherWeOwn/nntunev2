@@ -94,7 +94,8 @@
 			<Shelf title="Discography" href={`/artist/${mbid}/discography`}>
 				{#snippet controls()}<ReleaseChips tabs={artist.tabs} {current} onpick={artist.pick} />{/snippet}
 				{#each albums.filter(current.match) as album (album.mbid)}
-					<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
+					<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`}
+						save={{ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? head.name, artPath: album.art_url }} />
 				{/each}
 			</Shelf>
 		{:else if !popular.length}
