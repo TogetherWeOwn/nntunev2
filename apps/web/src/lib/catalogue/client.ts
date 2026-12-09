@@ -34,6 +34,10 @@ export type CatalogueTrack = {
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
 export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
+export type ChartPeriod = 'day' | 'week';
+/** One chart row: `plays` is a count only. The API sends playable items, so an unplayable row is dropped. */
+export type ChartTrack = { rank: number; plays: number; track: CatalogueTrack };
+export type ChartAlbum = { rank: number; plays: number; album: CatalogueAlbum };
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const isMbid = (value: string) => MBID.test(value);
@@ -117,6 +121,23 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	const tracks = rows(body.tracks, track).map((row) => ({ ...row, release: row.release ?? head.title, art_url: row.art_url ?? head.art_url }));
 	return { album: head, tracks };
 }
+
+const CHART_LIMIT = 50;
+
+/** Rank order, whatever order the rows arrive in; rows that fail to parse are dropped. */
+function chartRows<T extends { rank: number }>(value: unknown, parse: (row: Json) => T | null): T[] {
+	return rows(obj(value)?.items, parse).sort((a, b) => a.rank - b.rank).slice(0, CHART_LIMIT);
+}
+
+export const parseTrackChart = (value: unknown): ChartTrack[] => chartRows(value, (row) => {
+	const rank = count(row.rank), plays = count(row.plays), item = track(obj(row.track) ?? {});
+	return rank && plays !== null && item?.available ? { rank, plays, track: item } : null;
+});
+
+export const parseAlbumChart = (value: unknown): ChartAlbum[] => chartRows(value, (row) => {
+	const rank = count(row.rank), plays = count(row.plays), item = album(obj(row.album) ?? {});
+	return rank && plays !== null && item ? { rank, plays, album: item } : null;
+});
 
 export type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
@@ -414,4 +435,16 @@ export async function readArtistPick(client: Reader, mbid: string, signal: Abort
 export async function readArtistSection(client: Reader, mbid: string, section: ArtistSection['section'], signal: AbortSignal) {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
 	return parseArtistSection(await client.get(`/v1/artists/${mbid}/sections/${section}`, undefined, signal));
+}
+
+export async function readTrackChart(client: Reader, period: ChartPeriod, signal: AbortSignal) {
+	return parseTrackChart(await client.get(`/v1/charts/tracks/${period}`, undefined, signal));
+}
+
+export async function readAlbumChart(client: Reader, period: ChartPeriod, signal: AbortSignal) {
+	return parseAlbumChart(await client.get(`/v1/charts/albums/${period}`, undefined, signal));
+}
+
+export async function readTrending(client: Reader, signal: AbortSignal) {
+	return parseTrackChart(await client.get('/v1/charts/trending', undefined, signal));
 }
