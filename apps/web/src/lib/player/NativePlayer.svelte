@@ -12,13 +12,14 @@
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 
 	let {
-		decoder, favoriteAction, playbackMenu, sticky = false, expanded = false, openNowPlaying, volumeControls
+		decoder, favoriteAction, connectAction, playbackMenu, sticky = false, expanded = false, openNowPlaying, volumeControls
 	}: {
 		decoder: Snippet;
 		playbackMenu?: Snippet;
 		volumeControls: Snippet<['controls' | 'status']>;
 		openNowPlaying?: (event: MouseEvent) => void;
 		favoriteAction?: Snippet<[statusOnly: boolean, compact?: boolean]>;
+		connectAction?: Snippet;
 		sticky?: boolean;
 		expanded?: boolean;
 	} = $props();
@@ -113,6 +114,7 @@
 				{/if}
 			{/if}
 			{#if sticky}{@render playbackMenu?.()}{/if}
+			{@render connectAction?.()}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
 			<div role="group" aria-label="Sound" onkeydown={closeVolume}
 				onfocusin={(event) => { volumeFocused = event.target !== volumeTrigger; }}

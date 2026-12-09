@@ -26,13 +26,6 @@ export type CatalogueTrack = {
 	snippet?: string;
 };
 export type SearchResults = { query: string; artists: CatalogueArtist[]; albums: CatalogueAlbum[]; tracks: CatalogueTrack[] };
-/** One `GET /v1/search/suggest` row; a track's `album_mbid` is where selecting it goes. */
-export type CatalogueSuggestion = {
-	kind: 'artist' | 'album' | 'track'; mbid: string; title: string; subtitle: string;
-	album_mbid?: string; available?: boolean;
-	/** A track's credited artists, as on `CatalogueTrack`; `subtitle` already shows `artist_credit`. */
-	artists?: CatalogueCredit[]; artist_credit?: string;
-};
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
 export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
 

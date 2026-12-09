@@ -77,7 +77,7 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	}
 }
 
-function queuedTrack(track: CatalogueTrack): Track {
+export function queuedTrack(track: CatalogueTrack): Track {
 	const art = track.art_url;
 	return {
 		id: playId(track), recordingMbid: track.mbid, title: track.title, artist: track.artist ?? '', streamUrl: '',

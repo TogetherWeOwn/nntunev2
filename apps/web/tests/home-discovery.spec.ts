@@ -51,19 +51,17 @@ test('Home previews catalogue rows as cards in order and links to Search', async
 	const topBarSearch = page
 		.getByTestId('shell-topbar')
 		.getByRole('search', { name: 'Top bar', exact: true });
-	const field = main.getByRole('combobox', { name: 'Search songs, artists and albums' });
-	await expect(page.getByRole('search')).toHaveCount(2);
+	await expect(page.getByRole('search')).toHaveCount(1);
 	await expect(topBarSearch).toBeVisible();
-	await expect(field).toBeVisible();
 	await expect(main.getByRole('group', { name: 'Recent searches' }).getByRole('link', { name: 'Charlie' })).toHaveAttribute(
 		'href', '/search?q=Charlie'
 	);
 
-	const topBarField = topBarSearch.getByRole('combobox', { name: 'Search', exact: true });
+	const topBarField = topBarSearch.getByRole('searchbox', { name: 'Search', exact: true });
 	await topBarField.fill('Example Artist');
 	await topBarField.press('Enter');
-	await expect(page).toHaveURL('/search?q=Example%20Artist');
-	await expect(field).toHaveValue('Example Artist');
+	await expect(page).toHaveURL('/search?q=Example+Artist');
+	await expect(topBarField).toHaveValue('Example Artist');
 	await expect(main.getByRole('status')).toHaveText('0 results for “Example Artist”.');
 });
 
