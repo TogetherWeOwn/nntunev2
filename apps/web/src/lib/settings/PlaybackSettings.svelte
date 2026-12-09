@@ -55,5 +55,5 @@
 	.nt-row label { font-weight: var(--nt-weight-strong); }
 	.nt-row p { margin: var(--nt-space-px-4) 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.block { display: grid; justify-content: stretch; gap: var(--nt-space-px-4); }
-	select.speed { flex: none; inline-size: auto; min-inline-size: 6rem; }
+	.nt-row select.speed.speed { flex: none; inline-size: auto; min-inline-size: 6rem; }
 </style>
