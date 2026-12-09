@@ -6,9 +6,11 @@
 		<meta name="color-scheme" content="light dark" />
 		<meta name="text-scale" content="scale" />
 		<link rel="apple-touch-icon" href="/icons/icon-192.png" />
-		<!-- Render-blocking same-origin init: applies a saved Light/Dark
-			override before first paint. External file, so the strict CSP
-			(script-src 'self', no unsafe-inline) is unchanged. -->
+		<!-- Render-blocking same-origin init: applies the saved choice before
+			first paint (Dark unless Light or System is saved; reads only the
+			validated enum, never writes). External file, so the strict CSP
+			(script-src 'self', no unsafe-inline) is unchanged. It counts
+			toward the initial JS budget, so it carries no comments. -->
 		<script src="/appearance-init.js"></script>
 		%sveltekit.head%
 	</head>

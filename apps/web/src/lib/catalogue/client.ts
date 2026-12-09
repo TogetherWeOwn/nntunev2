@@ -39,16 +39,16 @@ export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const isMbid = (value: string) => MBID.test(value);
 const ROW_LIMIT = 500;
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-const obj = (value: unknown): Json | null =>
+export const obj = (value: unknown): Json | null =>
 	typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : null;
-const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
-const id = (value: unknown) => (typeof value === 'string' && MBID.test(value) ? value.toLowerCase() : null);
+export const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
+export const id = (value: unknown) => (typeof value === 'string' && MBID.test(value) ? value.toLowerCase() : null);
 const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
 
 /** Rows that fail to parse are dropped; one bad row never hides the rest. */
-function rows<T>(value: unknown, parse: (row: Json) => T | null): T[] {
+export function rows<T>(value: unknown, parse: (row: Json) => T | null): T[] {
 	if (!Array.isArray(value)) return [];
 	return value.slice(0, ROW_LIMIT).flatMap((entry) => {
 		const row = obj(entry);
@@ -62,7 +62,7 @@ function artist(row: Json): CatalogueArtist | null {
 	return mbid && name ? { mbid, name, type: text(row.type), country: text(row.country) } : null;
 }
 
-function album(row: Json): CatalogueAlbum | null {
+export function album(row: Json): CatalogueAlbum | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title) return null;
 	return {
@@ -114,7 +114,7 @@ export function parseAlbum(value: unknown): AlbumDetail {
 	return { album: head, tracks };
 }
 
-type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
+export type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
 /** With `playableOnly`, the API leaves unplayable items out; rows it still sends are dropped here too. */
 const playable = (tracks: CatalogueTrack[], only: boolean) => (only ? tracks.filter((row) => row.available) : tracks);

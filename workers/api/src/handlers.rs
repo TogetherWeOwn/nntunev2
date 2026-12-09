@@ -2674,6 +2674,12 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
+    fn new_releases(
+        &self,
+        _query: &crate::catalogue_new_releases::NewReleasesQuery,
+    ) -> impl Future<Output = Result<crate::catalogue_new_releases::Feed, StoreError>> {
+        async { Ok(Default::default()) }
+    }
     fn artist_extras(
         &self,
         _mbid: &str,
@@ -6450,6 +6456,37 @@ where
         "query": parsed.q,
         "items": crate::catalogue_suggest::compose(found, &available),
     }))
+}
+
+/// `GET /v1/new-releases`: release groups from the whole mirror, newest first;
+/// each says whether the caller can play any recording of it.
+async fn catalogue_new_releases<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    query: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let parsed = match crate::catalogue_new_releases::parse_new_releases_query(query, ctx.now) {
+        Ok(parsed) => parsed,
+        Err(message) => return validation_failed(message),
+    };
+    let Ok(feed) = ctx.store.new_releases(&parsed).await else {
+        return unavailable();
+    };
+    match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &feed.recordings()).await {
+        Ok(available) => catalogue_response(&feed.render(&available)),
+        Err(_) => unavailable(),
+    }
 }
 
 /// `GET /v1/artists/{mbid}` and `GET /v1/release-groups/{mbid}`: a page from
@@ -10943,6 +10980,7 @@ pub fn is_known_path(path: &str) -> bool {
             | "/v1/tracks"
             | "/v1/search"
             | "/v1/search/suggest"
+            | "/v1/new-releases"
             | "/v1/search/lyrics"
     )
 }
@@ -11420,6 +11458,10 @@ where
         } else {
             not_found()
         };
+    }
+    if req.method == "GET" && bare_path == "/v1/new-releases" {
+        let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+        return heap_route(|| catalogue_new_releases(ctx, req, bearer, query)).await;
     }
     use listen_history_controls as listens;
     use track_requests_http as requests;
@@ -12008,6 +12050,8 @@ pub(crate) mod tests {
         member_show_unavailable: RefCell<HashMap<String, bool>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
+        new_releases: RefCell<crate::catalogue_new_releases::Feed>,
+        new_releases_queries: RefCell<Vec<crate::catalogue_new_releases::NewReleasesQuery>>,
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
@@ -14502,6 +14546,13 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(only.map(<[String]>::to_vec));
             Ok(self.suggestions.borrow().clone())
+        }
+        async fn new_releases(
+            &self,
+            query: &crate::catalogue_new_releases::NewReleasesQuery,
+        ) -> Result<crate::catalogue_new_releases::Feed, StoreError> {
+            self.new_releases_queries.borrow_mut().push(query.clone());
+            Ok(self.new_releases.borrow().clone())
         }
         async fn catalogue_page(
             &self,
@@ -23654,6 +23705,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/service_key_catalogue.rs");
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
+    include!("../tests/fixtures/new_releases.rs");
     include!("../tests/fixtures/member_settings.rs");
     include!("../tests/fixtures/member_library.rs");
 

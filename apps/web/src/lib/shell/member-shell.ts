@@ -41,3 +41,4 @@ export function moveMenuFocus(event: KeyboardEvent): void {
 			: items[(at - 1 + items.length) % items.length];
 	next?.focus();
 }
+export { default as WhatsNew } from './WhatsNewLoader.svelte';

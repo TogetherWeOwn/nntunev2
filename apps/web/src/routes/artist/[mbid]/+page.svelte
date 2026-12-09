@@ -3,6 +3,8 @@
 	import { artistImagePath } from '#lib/catalogue/client.js';
 	import { artistView } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
+	import LatestRelease from '#lib/catalogue/LatestRelease.svelte';
+	import { latestRelease } from '#lib/catalogue/new-releases.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { artAt } from '#lib/library/art.js';
 	import ArtistExtras from '#lib/artist/ArtistExtras.svelte';
@@ -92,6 +94,8 @@
 				{/if}
 			</section>
 		{/if}
+		{@const latest = latestRelease(albums)}
+		{#if latest}<LatestRelease album={latest} />{/if}
 		{#if artist.current}
 			{@const current = artist.current}
 			<Shelf title="Discography" href={`/artist/${mbid}/discography`}>

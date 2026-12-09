@@ -197,6 +197,7 @@
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
 	{:else if !query}
+		<nav class="chips" aria-label="Browse"><a href="/new-releases">New releases</a></nav>
 		{#if recents.length}
 			<div class="recents" role="group" aria-labelledby="recent-searches">
 				<header>

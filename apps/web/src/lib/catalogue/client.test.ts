@@ -1,6 +1,7 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
 import { artistImagePath, parseAlbum, parseArtist, parseArtistExtras, parseArtistPick, parseArtistSection, parseSearch, readAlbum, readArtist, readArtistExtras, readArtistPick, readArtistSection, lyricsSearchable, readTrack, readTracks, searchCatalogue, searchLyrics } from './client.js';
+import { parseNewReleases, readNewReleases } from './new-releases.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -117,6 +118,31 @@ describe('reading tracks by id', () => {
 		expect(get).toHaveBeenCalledTimes(9);
 		expect(peak).toBe(4);
 		expect(cache.size).toBe(9);
+	});
+});
+
+describe('new releases', () => {
+	it('keeps rows with a boolean availability, validates the date and carries the cursor', () => {
+		const page = parseNewReleases({
+			items: [
+				{ mbid: A, title: 'Glass', type: 'Album', year: 2026, release_date: '2026-12-05', artist: 'Aurora', artist_mbid: B, release_mbid: C, art_url: null, available: true },
+				{ mbid: B, title: 'Soon', release_date: 'December', available: false },
+				{ mbid: C, title: 'No flag' }
+			],
+			next_cursor: 'abc'
+		});
+		expect(page.items.map((row) => [row.mbid, row.release_date, row.available])).toEqual([[A, '2026-12-05', true], [B, null, false]]);
+		expect(page.next_cursor).toBe('abc');
+		expect(parseNewReleases(null)).toEqual({ items: [], next_cursor: null });
+	});
+
+	it('asks for a type, followed artists and a cursor, and drops bad ids', async () => {
+		const get = vi.fn().mockResolvedValue({ items: [], next_cursor: null });
+		const signal = new AbortController().signal;
+		await readNewReleases({ get }, {}, signal);
+		await readNewReleases({ get }, { type: 'ep', artists: [A.toUpperCase(), 'nope', B], cursor: 'c1', limit: 12 }, signal);
+		expect(get.mock.calls[0]![0]).toBe('/v1/new-releases');
+		expect(get.mock.calls[1]![0]).toBe(`/v1/new-releases?type=ep&artists=${A}%2C${B}&cursor=c1&limit=12`);
 	});
 });
 
