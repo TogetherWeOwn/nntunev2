@@ -1142,6 +1142,7 @@ jobs:
           for test_name in \
             listen_history::postgres_tests::clear_and_terminal_write_share_owner_fence \
             listen_history::postgres_tests::history_uses_the_grant_privacy_decision \
+            catalogue_credit::postgres_tests::reads_every_position_in_order_and_skips_unloaded_recordings \
             handlers::tests::unmounted_history_receiver_writes_through_pg_store \
             lyrics_store::tests::cache_expiry_and_takedown_refuse_late_fill; do
             inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --list)"

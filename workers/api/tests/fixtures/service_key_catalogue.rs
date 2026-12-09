@@ -105,6 +105,22 @@ fn service_key_catalogue_routes_preserve_the_bare_array_and_page_by_recording() 
     let service_track = format!("/v1/tracks/{}", bare[0]["mbid"].as_str().unwrap());
     assert_eq!(json(&service_track), bare[0]);
     assert_eq!(json(&member_track)["available"], false);
+    // Only the one-track read looks credits up; it adds to the release artist.
+    assert_eq!(json(&service_track)["artist_credit"], "Fixture Artist");
+    let credit = crate::catalogue_credit::Credit {
+        artists: vec![crate::catalogue_credit::CreditedArtist {
+            mbid: "ffffffff-1111-2222-3333-444444444444".into(),
+            name: "Fixture Artist".into(),
+            join_phrase: " & ".into(),
+        }],
+        artist_credit: Some("Fixture Artist & Guest".into()),
+    };
+    h.store.mirror_credit.replace(Some(credit));
+    let credited = json(&service_track);
+    assert_eq!(credited["artist_credit"], "Fixture Artist & Guest");
+    assert_eq!(credited["artists"][0]["join_phrase"], " & ");
+    assert_eq!(credited["artist"], "Fixture Artist");
+    assert_eq!(json("/v1/tracks")[0], bare[0]);
     assert_eq!(call("/v1/tracks?cursor=").status, 422);
 
     h.store.service_catalogue.unavailable.set(true);

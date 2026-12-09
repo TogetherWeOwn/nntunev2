@@ -26,6 +26,8 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         title: format!("Song {n}"),
         artist_mbid: Some(artist.mbid.clone()),
         artist: Some(artist.name.clone()),
+        artists: vec![],
+        artist_credit: None,
         release_mbid: Some(mbid(200)),
         release: None,
         year: None,

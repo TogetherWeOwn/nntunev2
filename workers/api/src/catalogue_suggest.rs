@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error, Row};
 
 use crate::{
-    catalogue::release_art_path, catalogue_search::Only, handlers::StoreError, postgres::PgQuery,
+    catalogue::release_art_path,
+    catalogue_credit::{Credit, Credited, CreditedArtist},
+    catalogue_search::Only,
+    handlers::StoreError,
+    postgres::PgQuery,
 };
 
 pub const SUGGEST_LIMIT: usize = 8;
@@ -23,15 +27,16 @@ pub const SUGGEST_LIMIT: usize = 8;
 /// eights, more than the slots, so the caller's playable ones can move up.
 const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
-   NULL::text AS release_mbid, NULL::text AS group_mbid \
+   NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
  FROM mb_search_artist WHERE lower(name) LIKE $2 \
    AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[])) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
-UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL \
+UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
  FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 \
    AND ($5::text[] IS NULL OR mbid = ANY($5::text[]::uuid[])) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
-UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text \
+UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text, \
+   artist_mbid::text \
  FROM mb_search_track WHERE $3 >= 5 AND lower(title) LIKE $2 \
    AND ($6::text[] IS NULL OR mbid = ANY($6::text[]::uuid[])) \
  ORDER BY similarity(title, $1) + 0.3 * ln(1 + pop) DESC, title, mbid LIMIT 8)";
@@ -107,6 +112,24 @@ pub struct Suggestion {
     pub album_mbid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub available: Option<bool>,
+    /// A track's credited artists; `subtitle` shows them as `artist_credit`.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub artists: Vec<CreditedArtist>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub artist_credit: Option<String>,
+}
+
+impl Credited for Suggestion {
+    fn recording(&self) -> Option<&str> {
+        (self.kind == Kind::Track).then_some(&self.mbid)
+    }
+
+    fn set_credit(&mut self, credit: Credit) {
+        if let Some(shown) = &credit.artist_credit {
+            self.subtitle = format!("Song · {shown}");
+        }
+        (self.artists, self.artist_credit) = (credit.artists, credit.artist_credit);
+    }
 }
 
 fn suggestion(row: &Row) -> Result<Suggestion, Error> {
@@ -124,6 +147,8 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
             art_url: None,
             album_mbid: None,
             available: None,
+            artists: Vec::new(),
+            artist_credit: None,
             mbid,
         },
         1 => {
@@ -135,11 +160,18 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 art_url: Some(format!("/v1/release-groups/{mbid}/art")),
                 album_mbid: None,
                 available: None,
+                artists: Vec::new(),
+                artist_credit: None,
                 mbid,
             }
         }
         _ => {
             let release: Option<String> = row.try_get("release_mbid")?;
+            let artist_mbid: Option<String> = row.try_get("artist_mbid")?;
+            let Credit {
+                artists,
+                artist_credit,
+            } = Credit::single(artist_mbid.as_deref(), artist.as_deref());
             Suggestion {
                 kind: Kind::Track,
                 title: row.try_get("title")?,
@@ -147,6 +179,8 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 art_url: release.as_deref().and_then(release_art_path),
                 album_mbid: row.try_get("group_mbid")?,
                 available: Some(false),
+                artists,
+                artist_credit,
                 mbid,
             }
         }

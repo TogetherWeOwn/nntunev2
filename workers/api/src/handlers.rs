@@ -2668,6 +2668,13 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue::TrackDbRow>, StoreError>> {
         async { Ok(None) }
     }
+    /// A recording's credited artists, when the mirror holds them.
+    fn mirror_credit(
+        &self,
+        _recording_mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue_credit::Credit>, StoreError>> {
+        async { Ok(None) }
+    }
 }
 
 /// Magic-link delivery. The token is passed only to the mailer; it must
@@ -6183,17 +6190,27 @@ where
         Err(_) => return unavailable(),
     };
     let mut track = crate::catalogue::track_response(&row, available);
-    if !serviced {
-        // Same answer the album page gives: what browser play would open.
-        let lower = mbid.to_ascii_lowercase();
-        match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&[&lower])).await {
-            Ok(Some(found)) => {
-                track.track_id = found.get(&lower).cloned().flatten();
-                track.available = track.track_id.is_some();
-            }
-            Ok(None) => {}
-            Err(_) => return unavailable(),
+    let lower = mbid.to_ascii_lowercase();
+    // Same answer the album page gives: what browser play would open.
+    let playable = async {
+        match serviced {
+            true => Ok(None),
+            false => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&[&lower])).await,
         }
+    };
+    let (playable, credit) =
+        futures_util::future::join(playable, ctx.store.mirror_credit(&lower)).await;
+    match playable {
+        Ok(Some(found)) => {
+            track.track_id = found.get(&lower).cloned().flatten();
+            track.available = track.track_id.is_some();
+        }
+        Ok(None) => {}
+        Err(_) => return unavailable(),
+    }
+    // Credits only add to the track: without them it keeps its release artist.
+    if let Ok(Some(credit)) = credit {
+        (track.artists, track.artist_credit) = (credit.artists, credit.artist_credit);
     }
     catalogue_response(&track)
 }
@@ -11726,6 +11743,7 @@ pub(crate) mod tests {
         track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         search_results: RefCell<crate::catalogue_search::SearchResults>,
+        mirror_credit: RefCell<Option<crate::catalogue_credit::Credit>>,
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
         member_show_unavailable: RefCell<HashMap<String, bool>>,
@@ -14204,6 +14222,12 @@ pub(crate) mod tests {
                 .iter()
                 .find(|row| row.recording_mbid.eq_ignore_ascii_case(recording_mbid))
                 .cloned())
+        }
+        async fn mirror_credit(
+            &self,
+            _recording_mbid: &str,
+        ) -> Result<Option<crate::catalogue_credit::Credit>, StoreError> {
+            Ok(self.mirror_credit.borrow().clone())
         }
         async fn account_deleting(&self, user_id: &str) -> Result<bool, StoreError> {
             if *self.fail_deleting_probe.borrow() {

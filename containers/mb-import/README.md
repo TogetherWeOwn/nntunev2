@@ -659,7 +659,8 @@ tables it needs in SQLite under `--scratch` (a few GB) and writes the TSV.
 transaction each, pausing between chunks. It skips recordings absent from
 `mb_recording` and deletes the stale positions of recordings it writes, so
 rerunning is safe. Credentials come from the `PG*` environment. For a URL
-file: `( DATABASE_URL="$(cat url-file)"; . ./pg-env.sh; configure_pg_env_from_database_url; python3 recording_credit_load.py load credits.tsv )`.
+file: `( export DATABASE_URL="$(cat url-file)"; . ./pg-env.sh; configure_pg_env_from_database_url; unset DATABASE_URL; python3 recording_credit_load.py load credits.tsv )`.
+Run `load` as the table owner (the migrator role, not the replay role) with `nntunev2-mb-replay.timer` stopped, so replay deletes cannot contend with its row locks.
 To refresh, rerun both steps with a newer dump. Rollback is to stop running the
 loader and ship a forward migration dropping the table.
 

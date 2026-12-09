@@ -2962,6 +2962,22 @@ impl PgStore {
         StoreError
     }
 
+    /// One more read on the response's mirror transaction. Credits only add to
+    /// a hit, so a failed read is recorded and each keeps its release artist.
+    async fn attach_credits<T: crate::catalogue_credit::Credited>(
+        &self,
+        db: &impl crate::postgres::PgQuery,
+        hits: &mut [T],
+    ) {
+        let recordings: Vec<&str> = hits.iter().filter_map(|hit| hit.recording()).collect();
+        let read = crate::catalogue_credit::Credits::read(db, &recordings).await;
+        if let Ok(credits) = read.inspect_err(|_| {
+            self.statement_failed("api.db.statement_failed.catalogue_credit");
+        }) {
+            credits.apply(hits);
+        }
+    }
+
     /// Fixed-shape Postgres error class for a dead driver task: the 5-char
     /// `SqlState` code only, never the message/detail (which can carry host,
     /// role or other identifiers). Anything that is not exactly five ASCII
@@ -7782,7 +7798,8 @@ impl Store for PgStore {
                         .await
                         .map_err(|_| StoreError)
                 };
-                let (_, found) = futures_util::future::try_join(timeout, search).await?;
+                let (_, mut found) = futures_util::future::try_join(timeout, search).await?;
+                self.attach_credits(&tx, &mut found.tracks).await;
                 drop(tx);
                 let ttl = catalogue_cache::SEARCH_TTL_SECS;
                 catalogue_cache::put(key.as_deref(), ttl, &found).await;
@@ -7814,11 +7831,12 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                let found = crate::catalogue_suggest::suggest_mirror(&tx, query, only)
+                let mut found = crate::catalogue_suggest::suggest_mirror(&tx, query, only)
                     .await
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_suggest");
                     })?;
+                self.attach_credits(&tx, &mut found).await;
                 catalogue_cache::put(cache, suggest_cache::TTL_SECONDS, &found).await;
                 Ok(found)
             },
@@ -8161,6 +8179,37 @@ impl Store for PgStore {
                     catalogue_cache::put(key.as_deref(), ttl, row).await;
                 }
                 Ok(row)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn mirror_credit(
+        &self,
+        recording_mbid: &str,
+    ) -> Result<Option<crate::catalogue_credit::Credit>, StoreError> {
+        Self::bounded(
+            async {
+                let path = format!("credit/{recording_mbid}");
+                let key = catalogue_cache::key(self.env.as_ref(), &path);
+                if let Some(credit) = catalogue_cache::get(key.as_deref()).await {
+                    return Ok(Some(credit));
+                }
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                let credits = crate::catalogue_credit::Credits::read(&mirror, &[recording_mbid])
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_credit");
+                    })?;
+                // A recording with no rows may be loaded later: not kept.
+                let credit = credits.get(recording_mbid).cloned();
+                if let Some(credit) = &credit {
+                    let ttl = catalogue_cache::LOOKUP_TTL_SECS;
+                    catalogue_cache::put(key.as_deref(), ttl, credit).await;
+                }
+                Ok(credit)
             },
             TOTAL_TIMEOUT_MS,
         )
