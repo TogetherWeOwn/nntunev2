@@ -116,7 +116,7 @@ fn shown<T>(found: &Candidates<T>, title: impl Fn(&T) -> &str) -> Vec<(String, u
 async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
     let mut client = connect().await;
     let tx = client.transaction().await.unwrap();
-    for n in 1..=5 {
+    for n in 1..=6 {
         tx.execute(
             "INSERT INTO public.users (id, email, created_at) VALUES ($1, $2, 1000)",
             &[&format!("chart-u{n}"), &format!("chart-u{n}@example.test")],
@@ -124,6 +124,13 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
         .await
         .unwrap();
     }
+    // Member 6 is a bot: its plays never count toward the floor.
+    tx.execute(
+        "INSERT INTO public.service_accounts (user_id, created_at) VALUES ('chart-u6', 1)",
+        &[],
+    )
+    .await
+    .unwrap();
     // The table exists only in production's database; the statements read these two columns.
     tx.batch_execute("CREATE TABLE public.catalogue_s3_sources (track_id uuid PRIMARY KEY, accepted_seq bigint NOT NULL)")
         .await
@@ -204,6 +211,7 @@ async fn charts_count_public_plays_of_enough_members_and_nothing_else() {
         play(&tx, user, 4, 200, 0, false).await;
     }
     play(&tx, 3, 4, 200, 0, true).await;
+    play(&tx, 6, 4, 200, 0, false).await; // a bot is no third member
 
     let tracks_day = read_tracks(&tx, &tx, Chart::TracksDay, NOW).await.unwrap();
     // Only recordings of at least three members, however many plays the rest have.
