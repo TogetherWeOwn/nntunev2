@@ -3,7 +3,8 @@ use nntune_core::{
     media_envelope::{wrap_scheme2, EnvelopeContext},
     origin_sealer::OriginSealer,
     playback_custody::{
-        play_open_signature, signature, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH,
+        play_open_signature, play_open_verify, signature, CustodySnapshot, PlayClock, LEASE_PATH,
+        MAX_PLAY_OPEN_BODY_BYTES, RESOLVE_PATH,
     },
     s3_signing::{encode_query_value, S3SigningKey},
 };
@@ -186,6 +187,14 @@ fn custody_macs_require_a_bounded_bearer_and_bind_the_operation() {
     );
     assert!(play_open_signature(&secret, b"").is_none());
     assert!(play_open_signature(&secret[..31], b"{}").is_none());
+    let body = br#"{"play_id":"p"}"#;
+    let tag = play_open_signature(&secret, body).unwrap();
+    assert!(play_open_verify(&secret, body, &tag));
+    assert!(!play_open_verify(&secret, br#"{"play_id":"q"}"#, &tag));
+    assert!(!play_open_verify(&[4; 32], body, &tag));
+    assert!(!play_open_verify(&secret, body, &tag[..31]));
+    let long = vec![b'x'; MAX_PLAY_OPEN_BODY_BYTES + 1];
+    assert!(play_open_signature(&secret, &long).is_none());
 }
 
 #[test]

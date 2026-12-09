@@ -77,17 +77,29 @@ pub fn signature(secret: &[u8], path: &str, bearer: &str) -> Option<[u8; 32]> {
     Some(mac.finalize().into_bytes().into())
 }
 
+/// Largest play-open body the MAC covers.
+pub const MAX_PLAY_OPEN_BODY_BYTES: usize = 1024;
+
 /// MAC for [`PLAY_OPEN_PATH`]: the same key and `path`, `\n`, then the exact
 /// body bytes, which Stream must verify before parsing them.
 pub fn play_open_signature(secret: &[u8], body: &[u8]) -> Option<[u8; 32]> {
-    if secret.len() < 32 || !(1..=1024).contains(&body.len()) {
+    Some(play_open_mac(secret, body)?.finalize().into_bytes().into())
+}
+
+/// Constant-time check of a play-open request's tag, before the body is parsed.
+pub fn play_open_verify(secret: &[u8], body: &[u8], tag: &[u8]) -> bool {
+    play_open_mac(secret, body).is_some_and(|mac| mac.verify_slice(tag).is_ok())
+}
+
+fn play_open_mac(secret: &[u8], body: &[u8]) -> Option<Hmac<Sha256>> {
+    if secret.len() < 32 || !(1..=MAX_PLAY_OPEN_BODY_BYTES).contains(&body.len()) {
         return None;
     }
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).ok()?;
     mac.update(PLAY_OPEN_PATH.as_bytes());
     mac.update(b"\n");
     mac.update(body);
-    Some(mac.finalize().into_bytes().into())
+    Some(mac)
 }
 
 /// Successful resolve response (200 JSON). Lease rechecks return empty 204.
