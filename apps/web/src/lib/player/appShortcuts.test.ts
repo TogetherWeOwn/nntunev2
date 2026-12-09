@@ -1,0 +1,127 @@
+import { writable } from 'svelte/store';
+import { describe, expect, it, vi } from 'vitest';
+import type { AppPlayer } from './appPlayerContext.js';
+import { handleAppShortcut, type ShortcutHelpHost } from './appShortcuts.js';
+
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$app/navigation', () => ({ goto }));
+
+function fixture(status = 'paused') {
+	const media = {
+		playbackStatus: writable(status),
+		playCurrent: vi.fn(),
+		pauseCurrent: vi.fn(),
+		repeat: writable('off'),
+		setRepeat: vi.fn(),
+		sound: { state: writable({ volume: 0.5, muted: false, restricted: false, ready: true }), setVolume: vi.fn(), toggleMute: vi.fn() }
+	};
+	const player = { media, queue: writable({ currentIndex: 0, tracks: [{}, {}] }) } as unknown as AppPlayer;
+	const help: ShortcutHelpHost = { isOpen: () => false, open: vi.fn() };
+	return { media, player, help };
+}
+
+function press(key: string, player: AppPlayer, help: ShortcutHelpHost, flags: object = {}, scope: object = {}) {
+	const event = { key, target: { tagName: 'BODY' }, preventDefault: vi.fn(), ...flags } as unknown as KeyboardEvent;
+	handleAppShortcut(event, player, help, { querySelector: () => null, querySelectorAll: () => [], ...scope } as unknown as Document);
+	return event;
+}
+const hit = { altKey: true, shiftKey: true };
+
+describe('app shortcuts', () => {
+	it('Space plays when paused and pauses when playing, without the page scrolling', () => {
+		const idle = fixture();
+		expect(press(' ', idle.player, idle.help).preventDefault).toHaveBeenCalled();
+		expect(idle.media.playCurrent).toHaveBeenCalled();
+		const live = fixture('playing');
+		press(' ', live.player, live.help);
+		expect(live.media.pauseCurrent).toHaveBeenCalled();
+	});
+
+	it('leaves Space alone when nothing can play', () => {
+		const { player, help } = fixture('unavailable');
+		expect(press(' ', player, help).preventDefault).not.toHaveBeenCalled();
+	});
+
+	it('steps the volume by five percent with Shift and an arrow', () => {
+		const { media, player, help } = fixture();
+		press('ArrowUp', player, help, { shiftKey: true });
+		expect(media.sound.setVolume).toHaveBeenLastCalledWith(0.55);
+		press('ArrowDown', player, help, { shiftKey: true });
+		expect(media.sound.setVolume).toHaveBeenLastCalledWith(0.45);
+		press('ArrowDown', player, help);
+		expect(media.sound.setVolume).toHaveBeenCalledTimes(2);
+	});
+
+	it('cycles repeat through queue and one, and opens help on ?', () => {
+		const { media, player, help } = fixture();
+		press('r', player, help);
+		expect(media.setRepeat.mock.lastCall?.[0]).toBe('queue');
+		media.repeat.set('one');
+		press('r', player, help);
+		expect(media.setRepeat.mock.lastCall?.[0]).toBe('off');
+		press('?', player, help, { shiftKey: true });
+		expect(help.open).toHaveBeenCalled();
+	});
+
+	it('does nothing while the help dialog is open or a key repeats', () => {
+		const { media, player } = fixture();
+		const open: ShortcutHelpHost = { isOpen: () => true, open: vi.fn() };
+		press('k', player, open);
+		press('k', player, { isOpen: () => false, open: vi.fn() }, { repeat: true });
+		expect(media.playCurrent).not.toHaveBeenCalled();
+	});
+
+	it('opens pages client-side with Alt+Shift and Mod+comma', () => {
+		const { player, help } = fixture();
+		goto.mockClear();
+		for (const [key, code, href] of [['H', 'KeyH', '/home'], ['J', 'KeyJ', '/now-playing'], ['S', 'KeyS', '/library/liked'],
+			['Q', 'KeyQ', '/queue'], ['0', 'Digit0', '/library']] as const) {
+			expect(press(key, player, help, { ...hit, code }).preventDefault).toHaveBeenCalled();
+			expect(goto).toHaveBeenLastCalledWith(href);
+		}
+		press(',', player, help, { ctrlKey: true });
+		expect(goto).toHaveBeenLastCalledWith('/settings');
+	});
+
+	it('uses the Library chips when they are on screen and the Library page otherwise', () => {
+		const { player, help } = fixture();
+		goto.mockClear();
+		const chip = { getClientRects: () => [{}], getAttribute: () => 'false', click: vi.fn() };
+		press('2', player, help, { ...hit, code: 'Digit2' }, { querySelector: (selector: string) => selector.includes('Filter artists') ? chip : null });
+		expect(chip.click).toHaveBeenCalled();
+		expect(goto).not.toHaveBeenCalled();
+		press('3', player, help, { ...hit, code: 'Digit3' });
+		expect(goto).toHaveBeenLastCalledWith('/library');
+	});
+
+	it('acts on Ctrl+F, Ctrl+S and Ctrl+R only when there is something to act on', () => {
+		const { media, player, help } = fixture();
+		expect(press('f', player, help, { ctrlKey: true }).preventDefault).not.toHaveBeenCalled();
+		const input = { getClientRects: () => [{}], focus: vi.fn(), select: vi.fn() };
+		const found = press('f', player, help, { ctrlKey: true }, { querySelector: (selector: string) => selector.includes('Search in list') ? input : null });
+		expect(found.preventDefault).toHaveBeenCalled();
+		expect(input.focus).toHaveBeenCalled();
+		expect(press('s', player, help, { ctrlKey: true }).preventDefault).not.toHaveBeenCalled();
+		expect(press('r', player, help, { ctrlKey: true }).preventDefault).toHaveBeenCalled();
+		expect(media.setRepeat.mock.lastCall?.[0]).toBe('queue');
+	});
+
+	it('Ctrl+K focuses the search box even from a text field', () => {
+		const { player, help } = fixture();
+		const input = { getClientRects: () => [{}], focus: vi.fn(), select: vi.fn() };
+		const event = press('k', player, help, { ctrlKey: true, target: { tagName: 'INPUT', type: 'search' } }, { querySelector: (selector: string) => selector.includes('topbar') ? input : null });
+		expect(event.preventDefault).toHaveBeenCalled();
+		expect(input.select).toHaveBeenCalled();
+	});
+
+	it('Ctrl+/ opens help and Alt+J opens the focused row menu', () => {
+		const { player, help } = fixture();
+		press('/', player, help, { ctrlKey: true });
+		expect(help.open).toHaveBeenCalled();
+		const more = { click: vi.fn() };
+		const row = { querySelector: () => more };
+		press('j', player, help, { altKey: true, code: 'KeyJ' }, { activeElement: { closest: () => row } });
+		expect(more.click).toHaveBeenCalled();
+		expect(press('j', player, help, { altKey: true, code: 'KeyJ' }).preventDefault).not.toHaveBeenCalled();
+	});
+});

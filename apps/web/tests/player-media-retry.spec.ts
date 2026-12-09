@@ -1,3 +1,4 @@
+import { openPlaybackOptions } from './helpers/playback-options.js';
 import { expect, test, type Page } from '@playwright/test';
 import { nextButton, openQueue, queueSong } from './helpers/library-page.js';
 import { queuedPlayName } from './helpers/private-music-fixture.js';
@@ -38,6 +39,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 	const { audio, status, retry, pause } = await openPlayer(page);
 	try {
 		await expect(retry).toBeEnabled();
+		await openPlaybackOptions(page);
 		const speed = page.getByRole('combobox', { name: 'Playback speed', exact: true });
 		await speed.selectOption('0.5');
 		const node = (await audio.elementHandle())!;
@@ -65,7 +67,7 @@ test('keyboard Retry resumes real audio on the same decoder without automatic or
 		await page.keyboard.press('Shift+Slash');
 		await expect(page.getByTestId('shortcuts-close')).toBeFocused();
 		await page.keyboard.press('Escape');
-		await expect(page.getByTestId('shortcuts-button')).toBeFocused();
+		await expect(page.locator('#nt-player-options')).toBeFocused();
 		await retry.focus();
 		release.resolve();
 		await expect(status).toHaveText('Playing');

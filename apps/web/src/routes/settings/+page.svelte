@@ -18,6 +18,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { shortcutsRequest } from '#lib/shell/shortcuts-request.svelte.js';
 	import HiddenSettings from '#lib/settings/HiddenSettings.svelte';
+	import PlaybackSettings from '#lib/settings/PlaybackSettings.svelte';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 
@@ -124,6 +125,8 @@
 		<SwitchRow id="show-now-playing" label={t('settings.nowPlaying.label')} hint={`${t('settings.nowPlaying.hint')} ${t('settings.thisBrowser')}`}
 			checked={preferences.showNowPlaying} onclick={() => preferences.set({ showNowPlaying: !preferences.showNowPlaying })} />
 	</section>
+
+	<PlaybackSettings />
 
 	<section aria-labelledby="settings-install-heading">
 		<h2 class="nt-workbench-heading" id="settings-install-heading">{t('settings.install')}</h2>

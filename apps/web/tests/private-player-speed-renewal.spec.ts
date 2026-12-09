@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { expectPlaybackRefusal, fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 test('same-track Retry keeps the chosen speed after the private playback grant expires', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -66,6 +67,7 @@ test('same-track Retry keeps the chosen speed after the private playback grant e
 	await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)));
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	await openPlaybackOptions(page);
 	await speed.selectOption(String(rate));
 	await expectRate();
 	const node = await audio.evaluateHandle((element: HTMLAudioElement) => element);

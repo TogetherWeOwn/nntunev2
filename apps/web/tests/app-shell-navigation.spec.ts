@@ -564,13 +564,16 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 	const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts', exact: true });
 	await libraryLink.focus();
 	await expect(libraryLink).toBeFocused();
-	await page.keyboard.press('n');
 	await page.keyboard.press('k');
-	await page.keyboard.press('?');
-	await expect(libraryLink).toBeFocused();
-	await expect(current).toHaveAttribute(playerHooks.queueId, first.id);
+	await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+	await page.keyboard.press('k');
 	await expect(pause).toBeVisible();
+	await expect(current).toHaveAttribute(playerHooks.queueId, first.id);
+	await page.keyboard.press('?');
+	await expect(shortcuts).toBeVisible();
+	await page.keyboard.press('Escape');
 	await expect(shortcuts).toBeHidden();
+	await expect(libraryLink).toBeFocused();
 
 	const search = page.getByTestId('shell-topbar').getByRole('combobox', { name: 'Search', exact: true });
 	await search.focus();

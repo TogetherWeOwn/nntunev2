@@ -12,9 +12,10 @@
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 
 	let {
-		decoder, favoriteAction, sticky = false, expanded = false, openNowPlaying, volumeControls
+		decoder, favoriteAction, playbackMenu, sticky = false, expanded = false, openNowPlaying, volumeControls
 	}: {
 		decoder: Snippet;
+		playbackMenu?: Snippet;
 		volumeControls: Snippet<['controls' | 'status']>;
 		openNowPlaying?: (event: MouseEvent) => void;
 		favoriteAction?: Snippet<[statusOnly: boolean, compact?: boolean]>;
@@ -22,7 +23,7 @@
 		expanded?: boolean;
 	} = $props();
 	const player = getAppPlayer();
-	const { media } = player;
+	const { media, tools } = player;
 	const { absoluteSeek: seekState, seek, seekFeedback, restart: restartCurrentTrack, jump: jumpRelative } = media;
 	const { track: currentTrack, streamUrl } = $derived(player.selection);
 	const playbackStatus = $derived(player.transportStatus);
@@ -111,6 +112,7 @@
 					<a class="nt-player-icon" href="/queue" id="nt-player-queue" aria-label="Queue" title="Queue"><Icon name="list-music" size={18} /></a>
 				{/if}
 			{/if}
+			{#if sticky}{@render playbackMenu?.()}{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
 			<div role="group" aria-label="Sound" onkeydown={closeVolume}
 				onfocusin={(event) => { volumeFocused = event.target !== volumeTrigger; }}
@@ -131,6 +133,12 @@
 					{@render volumeControls('controls')}
 				</div>
 			</div>
+			{#if sticky && tools?.miniPlayerSupported}
+				<button class="nt-player-icon" class:active={tools.miniPlayerOpen} type="button" id="nt-player-mini"
+					aria-label="Mini player" title="Mini player" aria-pressed={tools.miniPlayerOpen} onclick={tools.toggleMiniPlayer}>
+					<Icon name="picture-in-picture" size={18} />
+				</button>
+			{/if}
 			{#if sticky}
 				<a class="nt-player-icon nt-player-expand" id="nt-player-expand" href="/now-playing"
 					aria-label="Expand to Now Playing" title="Expand to Now Playing" onclick={openNowPlaying}>
