@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { CROSSFADE_MAX_SECONDS, playbackPrefs } from '../player/playbackPrefs.js';
 
-	let { label = 'Crossfade songs' }: { label?: string } = $props();
+	let { label = 'Crossfade songs', off = 'Off' }: { label?: string; off?: string } = $props();
 	const id = $props.id();
 	const seconds = $derived($playbackPrefs.crossfadeSeconds);
-	const text = $derived(seconds === 0 ? 'Off' : `${seconds} s`);
+	const text = $derived(seconds === 0 ? off : `${seconds} s`);
 </script>
 
 <div class="field">
@@ -12,7 +12,7 @@
 	<div class="control">
 		<input {id} type="range" class="nt-player-range range" min="0" max={CROSSFADE_MAX_SECONDS} step="1"
 			value={seconds} style:--nt-range-fill={`${(seconds / CROSSFADE_MAX_SECONDS) * 100}%`}
-			aria-valuetext={seconds === 0 ? 'Off' : `${seconds} seconds`}
+			aria-valuetext={seconds === 0 ? off : `${seconds} s`}
 			oninput={(event) => playbackPrefs.update((prefs) => ({ ...prefs, crossfadeSeconds: event.currentTarget.valueAsNumber }))} />
 		<output for={id}>{text}</output>
 	</div>

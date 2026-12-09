@@ -3,8 +3,10 @@
 		EQ_BANDS_HZ, EQ_MAX_DB, EQ_PRESETS, playbackPrefs, type EqGains, type EqPresetId
 	} from '../player/playbackPrefs.js';
 	import Switch from './Switch.svelte';
+	import SwitchRow from './SwitchRow.svelte';
 
-	let { bands = false }: { bands?: boolean } = $props();
+	type Labels = { name: string; hint: string; preset: string; reset: string };
+	let { bands = false, labels = { name: 'Equalizer', hint: '', preset: 'Preset', reset: 'Reset' } }: { bands?: boolean; labels?: Labels } = $props();
 	const id = $props.id();
 	const eq = $derived($playbackPrefs.eq);
 	const hz = (value: number) => (value >= 1000 ? `${value / 1000} kHz` : `${value} Hz`);
@@ -25,13 +27,18 @@
 </script>
 
 <div class="eq">
+	{#if bands}
+		<SwitchRow id="{id}-switch" label={labels.name} hint={labels.hint} checked={eq.enabled}
+			onclick={() => playbackPrefs.update((prefs) => ({ ...prefs, eq: { ...prefs.eq, enabled: !prefs.eq.enabled } }))} />
+	{:else}
+		<div class="row">
+			<span id="{id}-label" class="name">{labels.name}</span>
+			<Switch labelledby="{id}-label" checked={eq.enabled} testid="equalizer-switch"
+				onchange={(enabled) => playbackPrefs.update((prefs) => ({ ...prefs, eq: { ...prefs.eq, enabled } }))} />
+		</div>
+	{/if}
 	<div class="row">
-		<span id="{id}-label" class="name">Equalizer</span>
-		<Switch labelledby="{id}-label" checked={eq.enabled} testid="equalizer-switch"
-			onchange={(enabled) => playbackPrefs.update((prefs) => ({ ...prefs, eq: { ...prefs.eq, enabled } }))} />
-	</div>
-	<div class="row">
-		<label for="{id}-preset">Preset</label>
+		<label for="{id}-preset">{labels.preset}</label>
 		<select id="{id}-preset" value={eq.preset} disabled={!eq.enabled} onchange={(event) => setPreset(event.currentTarget.value as EqPresetId | 'custom')}>
 			{#each Object.entries(EQ_PRESETS) as [key, preset] (key)}
 				<option value={key}>{preset.label}</option>
@@ -52,7 +59,7 @@
 				</li>
 			{/each}
 		</ul>
-		<button type="button" class="reset" disabled={!eq.enabled} onclick={() => setPreset('flat')}>Reset</button>
+		<button type="button" class="nt-button nt-button--ghost reset" disabled={!eq.enabled} onclick={() => setPreset('flat')}>{labels.reset}</button>
 	{/if}
 </div>
 
@@ -77,19 +84,7 @@
 	.bands output { text-align: end; font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; color: var(--nt-fg-muted); }
 	.bands input.range.range { min-inline-size: 0; min-block-size: 1.75rem; padding: 0; border: 0; background: transparent; }
 	.bands input:disabled { opacity: .5; }
-	.reset.reset {
-		justify-self: start;
-		min-block-size: 2.75rem;
-		padding-inline: var(--nt-space-4);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius-pill);
-		background: transparent;
-		color: var(--nt-fg);
-		font: var(--nt-weight-strong) var(--nt-text-sm) / 1 var(--nt-font);
-		cursor: pointer;
-	}
-	.reset.reset:hover:enabled { background: var(--nt-surface-hover); }
-	.reset:disabled { opacity: .5; cursor: default; }
-	:is(select, input, .reset):focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
+	.reset { justify-self: start; }
+	:is(select, input):focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
 	@media (pointer: coarse) { .bands input { min-block-size: var(--nt-target-coarse); } }
 </style>
