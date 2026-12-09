@@ -84,6 +84,7 @@ emit the code.
 | `not_found` | 404 | false | api, ingest, mb, stream | No such (visible) resource. Invisible private rows are 404, never 403. |
 | `conflict` | 409 | false | api, ingest | The request conflicts with existing state (for example an overlapping invite window or re-posting a failed ingest job inside its replay window). Nothing was accepted; inspect the existing resource instead of retrying unchanged. |
 | `account_deleting` | 409 | false | api | An account the write targets — the caller's own, or an admin write's subject — is being deleted (`users.deleting_at` is set), so the write is fenced off (ADR 0002 rule 3). Nothing was written; do not retry unchanged. |
+| `library_full` | 409 | false | api | A new item cannot be saved because the member already keeps the maximum 500 saved albums, followed artists and saved playlists. Nothing was written; remove an item first. Saving an item already held still succeeds. |
 | `invalid_request` | 400 | false | api, ingest, mb, stream | Malformed body, bad identifier shape, or out-of-range parameter. |
 | `MB_SEARCH_EMPTY_QUERY` | 400 | false | mb | Empty or whitespace-only `q` on `GET /v1/mb/search`; returned before `type` validation without touching the mirror or the cache. Send a non-empty `q` of at least 2 chars. |
 | `payload_too_large` | 413 | false | api, ingest | Body, NZB, or element counts exceed the intake caps. The api worker emits it only for admin NZB uploads that breach the admin caps. |

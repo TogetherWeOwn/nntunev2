@@ -2770,6 +2770,116 @@ async fn artist_pick_needs_two_members_and_ignores_private_plays() {
         }
         if pick(&["quiet"]).await? != Some(track("quiet")) || pick(&[]).await? != None {
             return Err("two members qualify; nothing to pick from is none".into());
+
+#[tokio::test]
+async fn member_library_keeps_saves_pins_and_the_cap_per_member() {
+    use nntune_api::preference_rows::{LibraryDraft, LibraryKind, LIBRARY_MAX_ITEMS};
+
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (owner, other) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let db = &accounts.observer;
+    let id = |n: u32| format!("aaaaaaaa-0000-4000-8000-{n:012}");
+    let draft = |kind, n: u32, title: &str, saved_at: Option<i64>| LibraryDraft {
+        kind,
+        id: id(n),
+        title: title.into(),
+        subtitle: String::new(),
+        art_path: None,
+        saved_at,
+        track_ids: (kind == LibraryKind::Playlist).then(|| vec!["t1".into(), "t2".into()]),
+    };
+    let count = |user: String| async move {
+        let sql = "SELECT count(*) FROM public.member_library_items WHERE user_id = $1";
+        db.query_one(sql, &[&user])
+            .await
+            .map(|row| row.get::<_, i64>(0))
+    };
+    let fresh = || async {
+        Ok::<_, String>(catalogue_store_for_postgres_test(
+            private_client().await?,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        ))
+    };
+    let result: Result<(), String> = async {
+        let (album, artist, playlist) = (LibraryKind::Album, LibraryKind::Artist, LibraryKind::Playlist);
+        // A save stamps saved_at; saving again and pinning keep it, and a
+        // re-save keeps the pin.
+        let first = fresh().await?.library_save(&owner, &draft(album, 1, "One", None)).await.map_err(|_| "save")?.ok_or("full")?;
+        let pinned = fresh().await?.library_pin(&owner, album, &id(1), true).await.map_err(|_| "pin")?.ok_or("pin missing")?;
+        let again = fresh().await?.library_save(&owner, &draft(album, 1, "Renamed", None)).await.map_err(|_| "re-save")?.ok_or("full")?;
+        if first.saved_at <= 0 || first.pinned_at.is_some() || pinned.pinned_at.is_none() {
+            return Err("save or pin stamps wrong".into());
+        }
+        if (again.saved_at, again.pinned_at, again.title.as_str()) != (first.saved_at, pinned.pinned_at, "Renamed") {
+            return Err("re-save lost its stamps".into());
+        }
+        let repinned = fresh().await?.library_pin(&owner, album, &id(1), true).await.map_err(|_| "re-pin")?.ok_or("pin missing")?;
+        let unpinned = fresh().await?.library_pin(&owner, album, &id(1), false).await.map_err(|_| "unpin")?.ok_or("pin missing")?;
+        if repinned.pinned_at != pinned.pinned_at || unpinned.pinned_at.is_some() {
+            return Err("pin is not idempotent".into());
+        }
+        // Pinning what is not saved, or someone else's item, finds nothing.
+        for (user, kind, n) in [(&owner, album, 9), (&owner, artist, 1), (&other, album, 1)] {
+            if fresh().await?.library_pin(user, kind, &id(n), true).await.map_err(|_| "pin absent")?.is_some() {
+                return Err("pinned an item the member has not saved".into());
+            }
+        }
+        fresh().await?.library_save(&owner, &draft(playlist, 2, "Mix", None)).await.map_err(|_| "playlist")?;
+        // Import keeps device times, adds only what is absent and never overwrites.
+        let imported = fresh().await?.library_import(&owner, &[
+            draft(album, 1, "Device copy", Some(5)),
+            draft(artist, 3, "Band", Some(300)),
+            draft(album, 4, "Old", Some(100)),
+        ]).await.map_err(|_| "import")?;
+        let listed: Vec<_> = imported.iter().map(|i| (i.id.clone(), i.saved_at)).collect();
+        if imported.len() != 4 || listed[2] != (id(3), 300) || listed[3] != (id(4), 100) {
+            return Err(format!("import order or keys wrong: {listed:?}"));
+        }
+        let kept = imported.iter().find(|i| i.id == id(1)).ok_or("album missing")?;
+        if kept.title != "Renamed" || kept.saved_at != first.saved_at {
+            return Err("import overwrote a held item".into());
+        }
+        let list = fresh().await?.library_list(&owner).await.map_err(|_| "list")?;
+        if list != imported || !fresh().await?.library_list(&other).await.map_err(|_| "other list")?.is_empty() {
+            return Err("list differs from import or leaks across members".into());
+        }
+        // The cap: a new item is refused at 500, a held one still updates, and
+        // import fills only what room is left.
+        let cap = LIBRARY_MAX_ITEMS;
+        db.execute("DELETE FROM public.member_library_items WHERE user_id = $1", &[&owner]).await.map_err(|e| e.to_string())?;
+        db.execute("INSERT INTO public.member_library_items (user_id, kind, item_id, title, subtitle, saved_at) SELECT $1, 'album', gen_random_uuid()::text, 'x', '', n FROM generate_series(1, $2::int - 1) AS n", &[&owner, &(cap as i32)]).await.map_err(|e| e.to_string())?;
+        let room = fresh().await?.library_save(&owner, &draft(artist, 5, "Last", None)).await.map_err(|_| "last")?;
+        if room.is_none() || count(owner.clone()).await.map_err(|e| e.to_string())? != cap {
+            return Err("the 500th item was refused".into());
+        }
+        if fresh().await?.library_save(&owner, &draft(artist, 6, "Over", None)).await.map_err(|_| "over")?.is_some() {
+            return Err("a new item was saved past the cap".into());
+        }
+        if fresh().await?.library_save(&owner, &draft(artist, 5, "Held", None)).await.map_err(|_| "held")?.is_none() {
+            return Err("a held item was refused at the cap".into());
+        }
+        if fresh().await?.library_import(&owner, &[draft(artist, 7, "Extra", Some(1))]).await.map_err(|_| "full import")?.len() != cap as usize {
+            return Err("import grew past the cap".into());
+        }
+        fresh().await?.library_remove(&owner, artist, &id(5)).await.map_err(|_| "remove")?;
+        fresh().await?.library_remove(&owner, artist, &id(5)).await.map_err(|_| "repeat remove")?;
+        let two = [draft(artist, 7, "Newer", Some(9_000_000_000_000)), draft(artist, 8, "Older", Some(2))];
+        let after = fresh().await?.library_import(&owner, &two).await.map_err(|_| "room import")?;
+        if after.len() != cap as usize || after[0].id != id(7) || after.iter().any(|i| i.id == id(8)) {
+            return Err("import did not take only what fits, newest first".into());
+        }
+        // A deleting account takes no writes; deleting the account removes the rows.
+        db.execute("UPDATE public.users SET deleting_at = now() WHERE id = $1", &[&other]).await.map_err(|e| e.to_string())?;
+        if fresh().await?.library_save(&other, &draft(album, 1, "Late", None)).await.is_ok()
+            || fresh().await?.library_import(&other, &[draft(album, 1, "Late", Some(1))]).await.is_ok()
+        {
+            return Err("a deleting account saved".into());
+        }
+        db.execute("DELETE FROM public.users WHERE id = $1", &[&owner]).await.map_err(|e| e.to_string())?;
+        if count(owner.clone()).await.map_err(|e| e.to_string())? != 0 {
+            return Err("library outlived the account".into());
         }
         Ok(())
     }.await;

@@ -69,6 +69,12 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
     } else if method == "POST" && path == "/v1/me/likes/import" {
         // A compact batch of 500 maximum-length track IDs exceeds 32 KiB.
         320 * 1024
+    } else if (method == "POST" && path == crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH)
+        || (method == "PUT"
+            && crate::native_rest::member_library_item(path).is_some_and(|(_, _, pin)| !pin))
+    {
+        // A playlist keeps up to 2000 track ids.
+        320 * 1024
     } else if method == "POST"
         && matches!(
             path,
@@ -967,6 +973,54 @@ pub trait Store {
         _show: bool,
         _now: u64,
     ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// The member's saved albums, followed artists and saved playlists,
+    /// newest saved first.
+    fn library_list(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::LibraryItem>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Save or refresh one item, keeping its `saved_at` and `pinned_at`.
+    /// `None` when the item is new and the member is at the cap.
+    fn library_save(
+        &self,
+        _user_id: &str,
+        _draft: &crate::preference_rows::LibraryDraft,
+    ) -> impl Future<Output = Result<Option<crate::preference_rows::LibraryItem>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    fn library_remove(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::LibraryKind,
+        _id: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// `None` when the item is not saved.
+    fn library_pin(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::LibraryKind,
+        _id: &str,
+        _pinned: bool,
+    ) -> impl Future<Output = Result<Option<crate::preference_rows::LibraryItem>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Add what is absent and return the whole library after.
+    fn library_import(
+        &self,
+        _user_id: &str,
+        _drafts: &[crate::preference_rows::LibraryDraft],
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::LibraryItem>, StoreError>> {
         async { Err(StoreError) }
     }
 
@@ -6726,6 +6780,9 @@ where
 #[path = "listen_history_controls.rs"]
 mod listen_history_controls;
 
+#[path = "member_library.rs"]
+mod member_library;
+
 #[path = "member_settings.rs"]
 mod member_settings;
 
@@ -10804,6 +10861,8 @@ pub fn is_known_path(path: &str) -> bool {
             | crate::native_rest::MEMBER_INVITE_HISTORY_PATH
             | "/v1/me/private-session"
             | member_settings::PATH
+            | crate::native_rest::MEMBER_LIBRARY_PATH
+            | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
             | "/v1/library"
             | "/api/library"
             | "/v1/artists"
@@ -11299,6 +11358,16 @@ where
     ) {
         return heap_route(|| admin_remove_lyrics(ctx, req, &id)).await;
     }
+    if let Some((kind, id, pin)) = crate::native_rest::member_library_item(bare_path) {
+        match (req.method.as_str(), pin) {
+            ("PUT", false) => return heap_route(|| member_library::save(ctx, req, kind, id)).await,
+            ("PUT", true) => return heap_route(|| member_library::pin(ctx, req, kind, id)).await,
+            ("DELETE", false) => {
+                return heap_route(|| member_library::remove(ctx, req, kind, id)).await
+            }
+            _ => {}
+        }
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET" | "POST", ADMIN_INVITE_WINDOWS_PATH) => {
             heap_route(|| admin_invite_windows(ctx, req)).await
@@ -11327,6 +11396,12 @@ where
         ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
         ("GET", member_settings::PATH) => heap_route(|| member_settings::get(ctx, req)).await,
         ("PUT", member_settings::PATH) => heap_route(|| member_settings::put(ctx, req)).await,
+        ("GET", crate::native_rest::MEMBER_LIBRARY_PATH) => {
+            heap_route(|| member_library::list(ctx, req)).await
+        }
+        ("POST", crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH) => {
+            heap_route(|| member_library::import(ctx, req)).await
+        }
         ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
         ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
         ("GET", _) if bare_path == crate::native_rest::MEMBER_INVITE_HISTORY_PATH => {
@@ -11850,6 +11925,7 @@ pub(crate) mod tests {
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
         member_show_unavailable: RefCell<HashMap<String, bool>>,
+        member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::Extras>>,
@@ -12283,6 +12359,92 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .insert(user.into(), show);
             Ok(())
+        }
+
+        async fn library_list(
+            &self,
+            user: &str,
+        ) -> Result<Vec<crate::preference_rows::LibraryItem>, StoreError> {
+            let mut items: Vec<_> = (self.member_library.borrow().iter())
+                .filter(|(owner, _)| owner == user)
+                .map(|(_, item)| item.clone())
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse(item.saved_at));
+            Ok(items)
+        }
+
+        async fn library_save(
+            &self,
+            user: &str,
+            draft: &crate::preference_rows::LibraryDraft,
+        ) -> Result<Option<crate::preference_rows::LibraryItem>, StoreError> {
+            let mut rows = self.member_library.borrow_mut();
+            let held = rows
+                .iter()
+                .position(|(o, i)| o == user && (i.kind, &i.id) == (draft.kind, &draft.id));
+            let owned = rows.iter().filter(|(o, _)| o == user).count();
+            let item = crate::preference_rows::LibraryItem {
+                kind: draft.kind,
+                id: draft.id.clone(),
+                title: draft.title.clone(),
+                subtitle: draft.subtitle.clone(),
+                art_path: draft.art_path.clone(),
+                saved_at: held.map_or(draft.saved_at.unwrap_or(1_000), |at| rows[at].1.saved_at),
+                pinned_at: held.and_then(|at| rows[at].1.pinned_at),
+                track_ids: draft.track_ids.clone(),
+            };
+            match held {
+                Some(at) => rows[at].1 = item.clone(),
+                None if owned as i64 >= crate::preference_rows::LIBRARY_MAX_ITEMS => {
+                    return Ok(None)
+                }
+                None => rows.push((user.into(), item.clone())),
+            }
+            Ok(Some(item))
+        }
+
+        async fn library_remove(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::LibraryKind,
+            id: &str,
+        ) -> Result<(), StoreError> {
+            (self.member_library.borrow_mut())
+                .retain(|(o, i)| !(o == user && i.kind == kind && i.id == id));
+            Ok(())
+        }
+
+        async fn library_pin(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::LibraryKind,
+            id: &str,
+            pinned: bool,
+        ) -> Result<Option<crate::preference_rows::LibraryItem>, StoreError> {
+            let mut rows = self.member_library.borrow_mut();
+            let Some((_, item)) = rows
+                .iter_mut()
+                .find(|(o, i)| o == user && i.kind == kind && i.id == id)
+            else {
+                return Ok(None);
+            };
+            item.pinned_at = pinned.then_some(item.pinned_at.unwrap_or(2_000));
+            Ok(Some(item.clone()))
+        }
+
+        async fn library_import(
+            &self,
+            user: &str,
+            drafts: &[crate::preference_rows::LibraryDraft],
+        ) -> Result<Vec<crate::preference_rows::LibraryItem>, StoreError> {
+            for draft in drafts {
+                let held = (self.library_list(user).await?.iter())
+                    .any(|i| (i.kind, &i.id) == (draft.kind, &draft.id));
+                if !held {
+                    self.library_save(user, draft).await?;
+                }
+            }
+            self.library_list(user).await
         }
 
         async fn browser_playable_tracks(
@@ -23398,6 +23560,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
     include!("../tests/fixtures/member_settings.rs");
+    include!("../tests/fixtures/member_library.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

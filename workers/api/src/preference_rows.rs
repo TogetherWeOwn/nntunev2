@@ -102,3 +102,121 @@ pub struct HistoryDbRow {
     pub played_at: i64,
     pub stream_seconds: i64,
 }
+
+/// Most items one member keeps saved.
+pub const LIBRARY_MAX_ITEMS: i64 = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryKind {
+    Album,
+    Artist,
+    Playlist,
+}
+
+impl LibraryKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "album" => Some(Self::Album),
+            "artist" => Some(Self::Artist),
+            "playlist" => Some(Self::Playlist),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Album => "album",
+            Self::Artist => "artist",
+            Self::Playlist => "playlist",
+        }
+    }
+}
+
+/// An account library item as stored and as sent on the wire. Only playlists
+/// carry `track_ids`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryItem {
+    pub kind: LibraryKind,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub art_path: Option<String>,
+    pub saved_at: i64,
+    pub pinned_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_ids: Option<Vec<String>>,
+}
+
+/// An item to save. `saved_at` is the client's time on import and the database
+/// clock when absent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryDraft {
+    pub kind: LibraryKind,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub art_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_ids: Option<Vec<String>>,
+}
+
+macro_rules! library_columns {
+    () => {
+        "kind, item_id, title, subtitle, art_path, saved_at, pinned_at, track_ids"
+    };
+}
+
+/// Milliseconds since the epoch on the database clock.
+macro_rules! library_now_ms {
+    () => {
+        "(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint"
+    };
+}
+
+pub fn library_list_statement() -> &'static str {
+    concat!(
+        "SELECT ",
+        library_columns!(),
+        " FROM public.member_library_items WHERE user_id = $1 ORDER BY saved_at DESC, kind, item_id LIMIT 500"
+    )
+}
+
+/// Serializes one member's library writers; no row means the account is gone or being deleted.
+pub fn library_account_fence_statement() -> &'static str {
+    "SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE"
+}
+
+/// `$1` user, `$2` kind, `$3` id, `$4` title, `$5` subtitle, `$6` art path,
+/// `$7` track ids, `$8` saved-at override, `$9` cap. Saving again keeps
+/// `saved_at` and `pinned_at`; no row back means a new item at the cap.
+pub fn library_save_statement() -> &'static str {
+    concat!(
+        "INSERT INTO public.member_library_items (user_id, kind, item_id, title, subtitle, art_path, track_ids, saved_at) SELECT $1, $2, $3, $4, $5, $6, $7, COALESCE($8, ",
+        library_now_ms!(),
+        ") WHERE EXISTS (SELECT 1 FROM public.member_library_items WHERE user_id = $1 AND kind = $2 AND item_id = $3) OR (SELECT count(*) FROM public.member_library_items WHERE user_id = $1) < $9 ON CONFLICT (user_id, kind, item_id) DO UPDATE SET title = EXCLUDED.title, subtitle = EXCLUDED.subtitle, art_path = EXCLUDED.art_path, track_ids = EXCLUDED.track_ids RETURNING ",
+        library_columns!()
+    )
+}
+
+/// `$1` user, `$2` the drafts as a JSON array, `$3` cap. Inserts only what is
+/// absent, newest first, up to the cap; an existing row is never touched.
+pub fn library_import_statement() -> &'static str {
+    "INSERT INTO public.member_library_items (user_id, kind, item_id, title, subtitle, art_path, track_ids, saved_at) SELECT $1, draft.kind, draft.id, draft.title, draft.subtitle, draft.art_path, CASE WHEN draft.track_ids IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(draft.track_ids)) END, draft.saved_at FROM jsonb_to_recordset($2::text::jsonb) AS draft(kind text, id text, title text, subtitle text, art_path text, saved_at bigint, track_ids jsonb) WHERE NOT EXISTS (SELECT 1 FROM public.member_library_items AS held WHERE held.user_id = $1 AND held.kind = draft.kind AND held.item_id = draft.id) ORDER BY draft.saved_at DESC LIMIT GREATEST($3 - (SELECT count(*) FROM public.member_library_items WHERE user_id = $1), 0)"
+}
+
+pub fn library_remove_statement() -> &'static str {
+    "DELETE FROM public.member_library_items WHERE user_id = $1 AND kind = $2 AND item_id = $3"
+}
+
+/// Pinning an already pinned item keeps its `pinned_at`.
+pub fn library_pin_statement() -> &'static str {
+    concat!(
+        "UPDATE public.member_library_items SET pinned_at = CASE WHEN $4 THEN COALESCE(pinned_at, ",
+        library_now_ms!(),
+        ") END WHERE user_id = $1 AND kind = $2 AND item_id = $3 RETURNING ",
+        library_columns!()
+    )
+}
