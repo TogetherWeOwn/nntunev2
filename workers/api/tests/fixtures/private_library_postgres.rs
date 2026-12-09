@@ -24,6 +24,10 @@ mod service_key {
     include!("private_library_service_key.rs");
 }
 
+mod shared_browse {
+    include!("private_library_browse.rs");
+}
+
 const DB: &str = "postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_private_library_ci";
 const ISSUER: &str = "catalogue-owner";
 const RECIPIENT: &str = "library-invitee";
@@ -386,6 +390,15 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .await
             .unwrap()
     );
+    let mirror = connect().await;
+    Box::pin(shared_browse::exercise(
+        &mut writer,
+        &mirror,
+        policy,
+        scope,
+        (ISSUER, "catalogue-other", &track),
+    ))
+    .await;
     let service = PrivatePlayback {
         policy: Some(policy),
         grant_secret: &[42; 32],

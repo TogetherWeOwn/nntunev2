@@ -399,7 +399,10 @@ fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, St
     {
         return Ok(Some(Vec::new()));
     }
-    rows.iter().map(entry).collect::<Result<Vec<_>, _>>().map(Some)
+    rows.iter()
+        .map(entry)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// A shared-catalogue track row: id, recording, release, title, duration, track and disc number.

@@ -12224,6 +12224,97 @@ mod tests {
         assert_eq!(response["albumList2"]["album"][0]["name"], "Canary Album");
     }
 
+    #[test]
+    fn a_paged_browse_keeps_read_order_and_is_not_capped_by_the_sort_budget() {
+        use crate::catalogue::{ArtistDbRow, ReleaseDbRow};
+        use crate::subsonic_browse::Browse;
+        use crate::subsonic_dispatch::{BrowsePage, ProductionStore};
+        use nntune_subsonic::{Identity, SubsonicApp, UserAccount};
+
+        let app = |browse: Browse| {
+            let (artists, albums, songs) =
+                construct_browse_snapshot(&browse, "f=json", PRODUCTION_SNAPSHOT_LIMITS).unwrap();
+            let identity = Identity {
+                username: "nsu_synth".into(),
+                email: "s@example.invalid".into(),
+                is_admin: false,
+            };
+            let account = UserAccount {
+                email: "s@example.invalid".into(),
+                is_admin: false,
+                is_manager: false,
+            };
+            let store =
+                ProductionStore::new(identity, account, artists, albums, songs, browse.tracks, 1);
+            SubsonicApp::production(store.with_browse(browse.page))
+        };
+        let get = |app: &SubsonicApp<ProductionStore>, path: &str, query: &str| {
+            let res = app.handle("GET", path, &format!("apiKey=ok&f=json&{query}"), "");
+            let json: serde_json::Value = serde_json::from_slice(&res.body).unwrap();
+            json["subsonic-response"].clone()
+        };
+
+        // Far more artists than the capped snapshot's pairwise sort budget admits.
+        let mut browse = Browse::default();
+        let mut page = BrowsePage::default();
+        for i in 0..3_000 {
+            let id = format!("artist-{i:04}");
+            page.artist_albums.insert(id.clone(), i % 7 + 1);
+            browse.artists.push(ArtistDbRow {
+                mbid: id,
+                name: format!("A{i:04}"),
+                sort_name: format!("A{i:04}"),
+                artist_type: None,
+                country: None,
+            });
+        }
+        browse.page = Some(page);
+        let response = get(&app(browse), "/rest/getArtists", "");
+        let index = response["artists"]["index"].as_array().unwrap();
+        let listed: usize = index
+            .iter()
+            .map(|g| g["artist"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(listed, 3_000);
+        assert_eq!(index[0]["artist"][1]["albumCount"], 2);
+
+        // An album page is rendered in the order the read gave, with the read's totals.
+        let mut browse = Browse::default();
+        let mut page = BrowsePage::default();
+        for (id, title, songs, seconds) in [("r2", "Zed", 31, 900), ("r1", "Alpha", 1_200, 7)] {
+            page.album_songs.insert(id.into(), songs);
+            browse.seconds.insert(id.into(), seconds);
+            browse.releases.push(ReleaseDbRow {
+                mbid: id.into(),
+                title: title.into(),
+                release_type: None,
+                year: None,
+                artist_mbid: Some("a".into()),
+                artist_name: Some("Artist".into()),
+            });
+        }
+        page.songs = 1_231;
+        browse.page = Some(page);
+        let app = app(browse);
+        let response = get(&app, "/rest/getAlbumList2", "type=newest&size=2");
+        let albums = response["albumList2"]["album"].as_array().unwrap();
+        let shown: Vec<_> = albums
+            .iter()
+            .map(|a| {
+                (
+                    a["id"].as_str().unwrap(),
+                    a["songCount"].as_i64().unwrap(),
+                    a["duration"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(shown, [("r2", 31, 900), ("r1", 1_200, 7)]);
+        let response = get(&app, "/rest/getAlbumList2", "type=frequent&size=2");
+        assert_eq!(response["status"], "failed");
+        let response = get(&app, "/rest/getScanStatus", "");
+        assert_eq!(response["scanStatus"]["count"], 1_231);
+    }
+
     #[tokio::test]
     async fn dormant_auth_refusals_block_catalogue_load() {
         use crate::subsonic_auth::AuthError;

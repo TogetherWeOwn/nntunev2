@@ -27,7 +27,7 @@ pub(crate) struct Browse {
     pub releases: Vec<ReleaseDbRow>,
     pub tracks: Vec<TrackDbRow>,
     pub page: Option<BrowsePage>,
-    seconds: HashMap<String, i64>,
+    pub(crate) seconds: HashMap<String, i64>,
 }
 
 impl Browse {
@@ -293,7 +293,10 @@ async fn songs(
 }
 
 /// How many playable tracks there are. Needs no mirror.
-pub(crate) async fn scan_count(db: &impl PgQuery, shared: &Shared<'_>) -> Result<Browse, StoreError> {
+pub(crate) async fn scan_count(
+    db: &impl PgQuery,
+    shared: &Shared<'_>,
+) -> Result<Browse, StoreError> {
     let count = shared_read::track_count(db, shared).await?;
     let mut browse = Browse::paged();
     browse.page = Some(BrowsePage {
@@ -395,9 +398,8 @@ pub(crate) async fn read(
         }) => {
             let mut browse = Browse::paged();
             let contains = (!query.is_empty()).then_some(query.as_str());
-            let needs_releases = artists.count > 0
-                || albums.count > 0
-                || (window.count > 0 && contains.is_some());
+            let needs_releases =
+                artists.count > 0 || albums.count > 0 || (window.count > 0 && contains.is_some());
             let playable = if needs_releases {
                 Some(Playable::load(db, shared).await?)
             } else {

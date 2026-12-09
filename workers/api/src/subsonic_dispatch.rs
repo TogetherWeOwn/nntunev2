@@ -439,11 +439,17 @@ impl Library for ProductionStore {
     }
 
     fn song_count(&self) -> usize {
-        self.browse.as_ref().map_or(self.songs.len(), |page| page.songs)
+        self.browse
+            .as_ref()
+            .map_or(self.songs.len(), |page| page.songs)
     }
 
     fn album_song_count(&self, album_id: &str) -> usize {
-        match self.browse.as_ref().and_then(|page| page.album_songs.get(album_id)) {
+        match self
+            .browse
+            .as_ref()
+            .and_then(|page| page.album_songs.get(album_id))
+        {
             Some(count) => *count,
             None => self.songs_for_album(album_id).len(),
         }

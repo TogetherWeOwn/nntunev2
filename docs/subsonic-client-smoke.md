@@ -61,9 +61,12 @@ across query and form inputs and returns error 42 for `p=` and `p=enc:`
 before loading the keyring or calling the credential store.
 
 The mount requires private-listening entitlement. It lists the shared catalogue, the same
-tracks browser play opens (the newest 1,024), whoever published them, with canonical NNTune
-track IDs and release groups with fallback labels where metadata is absent. No per-member
-admission is needed. Playback rechecks the credential and entitlement before using the shared
+tracks browser play opens, whoever published them, with canonical NNTune track IDs and release
+groups with fallback labels where metadata is absent. `getArtists`, `getIndexes`, `getArtist`,
+`getAlbum`, `getAlbumList2`, `search3` and `getScanStatus` cover the whole playable catalogue and
+page in the database, so a client's full library sync reaches every track, artist and album with
+a playable track. Other browse routes (`getSong`, `getRandomSongs`, `getGenres`, `search2`,
+`getStarred2`) still answer from the newest 1,024 tracks. No per-member admission is needed. Playback rechecks the credential and entitlement before using the shared
 Stream binding, lease and FLAC meter. Same-track Range requests reuse the credential's live
 lease. Verify seeks and track changes in Amperfy, Feishin and Symfonium in the authorized window.
 
