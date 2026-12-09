@@ -88,6 +88,8 @@ liveSuite('live member', () => {
       await expect(page).toHaveURL(/\/library$/);
     };
     const rows = () => page.getByRole('list', { name: `${name} tracks` }).getByRole('listitem');
+    const titleAt = async (index: number) =>
+      ((await rows().nth(index).getByRole('button', { name: /^\d+\. Play / }).getAttribute('aria-label')) ?? '').replace(/^\d+\. Play /, '');
     const addFromAlbum = async (index: number) => {
       await page.locator('main li button[aria-label^="More options for"]').nth(index).click();
       await page.getByRole('menuitem', { name: /^Add to playlist/ }).click();
@@ -121,16 +123,16 @@ liveSuite('live member', () => {
         await page.locator(`main a[href="/playlist/${ids[0]}"]`).first().click();
         await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
         await expect(rows()).toHaveCount(2);
-        return (await rows().first().getByRole('button', { name: /^Play / }).getAttribute('aria-label')) ?? '';
+        return titleAt(0);
       });
       await journey.step('reorder from the keyboard, kept after a reload', async () => {
         await rows().first().getByRole('button', { name: /^Reorder / }).focus();
         await page.keyboard.press('Alt+ArrowDown');
-        await expect(rows().nth(1).getByRole('button', { name: /^Play / })).toHaveAttribute('aria-label', first);
+        await expect.poll(() => titleAt(1)).toBe(first);
         await page.waitForLoadState('networkidle');
         await page.reload();
         await expect(rows()).toHaveCount(2);
-        await expect(rows().nth(1).getByRole('button', { name: /^Play / })).toHaveAttribute('aria-label', first);
+        await expect.poll(() => titleAt(1)).toBe(first);
       });
       await journey.step('make public and private again', async () => {
         await more();
@@ -142,11 +144,18 @@ liveSuite('live member', () => {
         await page.getByRole('menuitem', { name: /^Make private/ }).click();
         await page.waitForLoadState('networkidle');
       });
+      await journey.step('edit details opens on a phone, where the rail is hidden', async () => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.getByRole('button', { name: 'Edit details' }).first().click();
+        await expect(page.getByRole('dialog').getByLabel('Name')).toBeVisible();
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await page.setViewportSize({ width: 1280, height: 720 });
+      });
       await journey.step('duplicate', async () => {
         await more();
         await page.getByRole('menuitem', { name: 'Duplicate' }).click();
         await expect(page.getByText(/^Made /).first()).toBeVisible();
-        await page.getByRole('button', { name: 'View' }).click();
+        await page.getByRole('button', { name: 'View', exact: true }).click();
         await expect(page).not.toHaveURL(new RegExp(`/playlist/${ids[0]}$`));
         ids.push(idOf());
         await expect(page.getByRole('list', { name: /tracks$/ }).getByRole('listitem')).toHaveCount(2);

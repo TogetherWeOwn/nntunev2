@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { mount, onMount, unmount } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import Icon from '../design/Icon.svelte';
@@ -96,6 +96,21 @@
 		refresh();
 		if (to) noteVisit(to.url.pathname);
 	});
+	// The rail is display:none below 800px and a modal inside it never shows, so the dialogs live on the body.
+	const asking = $derived(playlistDialogs.request !== null);
+	$effect(() => {
+		if (!asking) return;
+		let host: ReturnType<typeof mount> | undefined;
+		let stale = false;
+		void import('../library/PlaylistDialogs.svelte').then(({ default: PlaylistDialogs }) => {
+			if (!stale) host = mount(PlaylistDialogs, { target: document.body });
+		});
+		return () => {
+			stale = true;
+			if (host) void unmount(host);
+		};
+	});
+
 	onMount(() => {
 		prefs = readLibraryPrefs(browserStorage('local'));
 		const onStorage = (event: StorageEvent) => {
@@ -116,9 +131,6 @@
 	}}
 />
 
-{#if playlistDialogs.request}
-	{#await import('../library/PlaylistDialogs.svelte') then { default: PlaylistDialogs }}<PlaylistDialogs />{/await}
-{/if}
 <div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
 	<div class="head">
 		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>
