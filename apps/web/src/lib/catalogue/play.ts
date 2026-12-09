@@ -1,7 +1,7 @@
 import { captureAuthFence } from '../auth-fence.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, type Track } from '../player/queue.js';
+import { insertTracks, insertTracksNext, type Track } from '../player/queue.js';
 import { type CatalogueTrack } from './client.js';
 
 /** The id the player queues and plays: the Library's track id when the API gave one. */
@@ -45,6 +45,19 @@ export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tra
 	player.queue.adoptCatalogueTracks(added.map(playId));
 	if (player.replaceQueue(insertTracks(player.queue.snapshot, added.map(queuedTrack)))) {
 		player.announceQueue(added.length === 1 ? `Added ${added[0]!.title} to the queue.` : `Added ${added.length} songs to the queue.`, true);
+	}
+}
+
+/** Puts the available tracks right after the one playing, so they play next. */
+export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): Promise<void> {
+	await bindBrowserSession(player);
+	const available = tracks.filter((track) => track.available);
+	if (!available.length) return;
+	player.queue.adoptCatalogueTracks(available.map(playId));
+	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
+	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
+	if (player.replaceQueue(next)) {
+		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
 	}
 }
 

@@ -19,10 +19,10 @@
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
-	import { enqueueTracks, playId, playTracks, shuffled } from './play.js';
+	import { enqueueNext, enqueueTracks, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
-	import { catalogueRow, copyTrackLink } from './track-rows.js';
+	import { albumRows, copyTrackLink } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
@@ -39,7 +39,7 @@
 	const data = $derived(view.kind === 'ready' ? view.data : null);
 	const tracks = $derived(data?.tracks ?? []);
 	const open = $derived(tracks.filter((track) => track.available));
-	const rows = $derived(tracks.map((track, index) => catalogueRow(track, index, { album: false })));
+	const rows = $derived(albumRows(tracks));
 	const trackOf = $derived(new Map(rows.map((row, index) => [row.key, tracks[index]!])));
 	const sorts = $derived(sortChoices(rows).filter((id) => id !== 'album'));
 	let query = $state('');
@@ -138,6 +138,7 @@
 				<TrackTable
 					rows={shown} label={`${album.title} tracks`} view={layout} {playingId} {playing} {request}
 					onplay={(row) => void startAt(trackOf.get(row.key))}
+					onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
 					onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
 					oncopylink={(row) => copyTrackLink(trackOf.get(row.key))}
 				/>
