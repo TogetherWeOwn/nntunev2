@@ -1,6 +1,6 @@
 import { ApiError } from '../api/errors.js';
 import { describe, expect, it, vi } from 'vitest';
-import { artistImagePath, parseAlbum, parseArtist, parseSearch, readAlbum, readArtist, readTrack, readTracks, searchCatalogue } from './client.js';
+import { artistImagePath, parseAlbum, parseArtist, parseArtistExtras, parseArtistSection, parseSearch, readAlbum, readArtist, readArtistExtras, readArtistSection, readTrack, readTracks, searchCatalogue } from './client.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -104,5 +104,41 @@ describe('reading tracks by id', () => {
 		expect(get).toHaveBeenCalledTimes(9);
 		expect(peak).toBe(4);
 		expect(cache.size).toBe(9);
+	});
+});
+
+describe('artist extras', () => {
+	it('keeps only web links and the About fields it is sent, and tolerates a missing part', () => {
+		const extras = parseArtistExtras({
+			about: {
+				type: 'Group', country: 'NO', area: ' ', life_span: { begin: '1998', ended: false }, aliases: ['Alias', 3, ''],
+				links: [{ label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/A' }, { label: 'Bad', url: 'javascript:alert(1)' }, { label: 'Odd', url: 'ftp://a.example/' }, { url: 'https://nolabel.example/' }]
+			},
+			pick: { mbid: A, title: 'Drift', release_mbid: B, release: 'Glass', available: true, track_id: C, art_url: `/v1/releases/${B}/art` },
+			appears_on: { items: [{ mbid: B, title: 'Glass', year: 2025, art_url: `/v1/release-groups/${B}/art` }, { mbid: 'nope', title: 'Bad' }], more: true },
+			fans_also_like: { items: [{ mbid: C, name: 'Neighbour' }] }
+		});
+		expect(extras.about).toEqual({
+			type: 'Group', country: 'NO', area: null, life_span: { begin: '1998', end: null, ended: false }, aliases: ['Alias'],
+			links: [{ label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/A' }]
+		});
+		expect(extras.pick).toMatchObject({ mbid: A, track_id: C, available: true, art_url: `/v1/art/release/${B}/500` });
+		expect(extras.appears_on.items.map((row) => row.mbid)).toEqual([B]);
+		expect([extras.appears_on.more, extras.fans_also_like.more, extras.fans_also_like.items.length]).toEqual([true, false, 1]);
+		expect(parseArtistExtras(null)).toEqual({
+			about: { type: null, country: null, links: [], life_span: null, area: null, aliases: [] }, pick: null,
+			appears_on: { items: [], more: false }, fans_also_like: { items: [], more: false }
+		});
+	});
+
+	it('reads both routes by path segment and requires a known section with its artist', async () => {
+		const get = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({ artist: { mbid: A, name: 'Aurora' }, section: 'appears-on', items: [{ mbid: B, title: 'Glass' }] });
+		const signal = new AbortController().signal;
+		await readArtistExtras({ get }, A, signal);
+		const found = await readArtistSection({ get }, A, 'appears-on', signal);
+		expect(get.mock.calls.map(([path]) => path)).toEqual([`/v1/artists/${A}/extras`, `/v1/artists/${A}/sections/appears-on`]);
+		expect(found.items.map((row) => row.mbid)).toEqual([B]);
+		expect(() => parseArtistSection({ artist: { mbid: A, name: 'Aurora' }, section: 'popular', items: [] })).toThrow('Invalid artist section');
+		expect(() => parseArtistSection({ section: 'appears-on', items: [] })).toThrow('Invalid artist section');
 	});
 });

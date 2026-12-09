@@ -2655,3 +2655,184 @@ async fn track_read_store_returns_the_first_member_occurrence_only() {
         .unwrap();
     assert_eq!(absent, None);
 }
+
+async fn credits_mirror() -> Client {
+    let id = |kind: u32, n: u32| synthetic_uuid(kind, n);
+    let (me, other, third) = (id(1, 1), id(1, 2), id(1, 3));
+    let (own_release, own_group, own_recording) = (id(2, 1), id(3, 1), id(4, 1));
+    let mirror = mirror_client().await;
+    mirror
+        .batch_execute(&format!(
+            "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+             CREATE TEMP TABLE mb_recording_credit (recording_mbid uuid, position smallint, artist_mbid uuid, credited_name text NOT NULL DEFAULT '', join_phrase text NOT NULL DEFAULT '', PRIMARY KEY (recording_mbid, position));
+             CREATE TEMP TABLE mb_url (mbid uuid PRIMARY KEY, url text);
+             CREATE TEMP TABLE mb_artist_url (artist_mbid uuid, url_mbid uuid, link_name text);
+             INSERT INTO mb_artist VALUES ('{me}', 'Me', 'Me', 'Group', 'NO'), ('{other}', 'Other', 'Other', 'Person', 'US'), ('{third}', 'Third', 'Third', NULL, NULL);
+             INSERT INTO mb_release_group VALUES ('{own_group}', 'Own', 'Album', '{me}');
+             INSERT INTO mb_release VALUES ('{own_release}', 'Own', 'Album', 2001, '{me}', '{own_group}');
+             INSERT INTO mb_recording VALUES ('{own_recording}', 'Own song', 1000);
+             INSERT INTO mb_track VALUES ('{own_release}', '{own_recording}', 1, 1);
+             INSERT INTO mb_recording_credit VALUES ('{own_recording}', 0, '{me}'), ('{own_recording}', 1, '{other}');
+             INSERT INTO mb_url VALUES ('{u1}', 'https://wiki.example/me'), ('{u2}', 'javascript:alert(1)');
+             INSERT INTO mb_artist_url VALUES ('{me}', '{u1}', 'wikipedia'), ('{me}', '{u2}', 'official homepage');",
+            u1 = id(5, 1),
+            u2 = id(5, 2),
+        ))
+        .await
+        .unwrap();
+    // Eight other artists' albums, each holding one recording `me` is credited on;
+    // `other` shares the first two of them and `third` the first.
+    let n = |kind: &str, n: &str| {
+        format!("('{kind}0000000-0000-4000-8000-' || lpad({n}::text, 12, '0'))::uuid")
+    };
+    let (group, release, recording) = (n("0", "n"), n("1", "n"), n("2", "n"));
+    mirror
+        .batch_execute(&format!(
+            "INSERT INTO mb_release_group SELECT {group}, 'Group ' || n, 'Album', '{other}' FROM generate_series(1, 8) n;
+             INSERT INTO mb_release SELECT {release}, 'Release ' || n, 'Album', 2010 + n, '{other}', {group} FROM generate_series(1, 8) n;
+             INSERT INTO mb_recording SELECT {recording}, 'Song ' || n, 1000 FROM generate_series(1, 8) n;
+             INSERT INTO mb_track SELECT {release}, {recording}, 1, 1 FROM generate_series(1, 8) n;
+             INSERT INTO mb_recording_credit SELECT {recording}, 0, '{me}' FROM generate_series(1, 8) n;
+             INSERT INTO mb_recording_credit SELECT {recording}, 1, '{other}' FROM generate_series(1, 2) n;
+             INSERT INTO mb_recording_credit SELECT {recording}, 2, '{third}' FROM generate_series(1, 1) n;"
+        ))
+        .await
+        .unwrap();
+    mirror
+}
+
+#[tokio::test]
+async fn artist_extras_rank_credits_cap_the_summary_and_link_only_web_urls() {
+    use nntune_api::catalogue_artist_extras::{Items, Section};
+    let id = |kind: u32, n: u32| synthetic_uuid(kind, n);
+    let (me, other, third) = (id(1, 1), id(1, 2), id(1, 3));
+    let (own_release, own_group, own_recording) = (id(2, 1), id(3, 1), id(4, 1));
+    let store = || async {
+        catalogue_store_for_postgres_test(
+            client(false).await,
+            true,
+            Ok(credits_mirror().await),
+            Default::default(),
+        )
+    };
+    let playable = vec![own_recording.clone(), id(4, 99)];
+    let extras = store()
+        .await
+        .artist_extras(&me, Some(&playable))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(extras.about.r#type.as_deref(), Some("Group"));
+    assert_eq!(
+        extras
+            .about
+            .links
+            .iter()
+            .map(|l| (l.label, l.url.as_str()))
+            .collect::<Vec<_>>(),
+        [("Wikipedia", "https://wiki.example/me")]
+    );
+    let years: Vec<_> = extras.appears_on.items.iter().map(|a| a.year).collect();
+    assert_eq!(
+        years,
+        (2013..=2018).rev().map(Some).collect::<Vec<_>>(),
+        "newest first, 6 of 8"
+    );
+    assert!(extras.appears_on.more);
+    let fans: Vec<_> = extras
+        .fans_also_like
+        .items
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(
+        fans,
+        ["Other", "Third"],
+        "most shared recordings first, never the artist itself"
+    );
+    assert!(!extras.fans_also_like.more);
+    assert_eq!(extras.playable.len(), 1);
+    assert_eq!(
+        (
+            extras.playable[0].mbid.as_str(),
+            extras.playable[0].release_mbid.as_str()
+        ),
+        (own_recording.as_str(), own_release.as_str())
+    );
+
+    let page = store()
+        .await
+        .artist_section(&me, Section::AppearsOn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&page.items, Items::Albums(albums) if albums.len() == 8 && albums.iter().all(|a| a.mbid != own_group))
+    );
+    let page = store()
+        .await
+        .artist_section(&me, Section::FansAlsoLike)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&page.items, Items::Artists(artists) if artists.len() == 2));
+    assert!(store()
+        .await
+        .artist_section(&id(1, 9), Section::AppearsOn)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store()
+        .await
+        .artist_extras(&id(1, 9), None)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn artist_pick_needs_two_members_and_ignores_private_plays() {
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (first, second) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let db = &accounts.observer;
+    let result: Result<(), String> = async {
+        let track = |name: &str| format!("pick-{first}-{name}");
+        let play = |user: &str, name: &str, n: u32| format!("play:{user}:{}:{n}", track(name));
+        let insert = "INSERT INTO public.stream_play_ledger (idempotency_key,user_id,track_id,period_month,stream_seconds,bytes_served,recorded_at) VALUES ($1,$2,$3,'2026-11',12,100,10)";
+        // `shared` has two members and three plays, `single` one member with five,
+        // `hidden` two members one of whom marked the play private, `quiet` two members.
+        for (name, user, n) in [
+            ("shared", &first, 1), ("shared", &first, 2), ("shared", &second, 3),
+            ("single", &first, 1), ("single", &first, 2), ("single", &first, 3), ("single", &first, 4), ("single", &first, 5),
+            ("hidden", &first, 1), ("hidden", &second, 2),
+            ("quiet", &first, 1), ("quiet", &second, 2),
+        ] {
+            db.execute(insert, &[&play(user, name, n), user, &track(name)]).await.map_err(|e| e.to_string())?;
+        }
+        db.execute(
+            "INSERT INTO public.private_plays (user_id, play_key, marked_at) VALUES ($1, $2, 10)",
+            &[&second, &play(&second, "hidden", 2)],
+        ).await.map_err(|e| e.to_string())?;
+        let pick = |names: &[&str]| {
+            let ids: Vec<String> = names.iter().map(|n| track(n)).collect();
+            async move {
+                let store = catalogue_store_for_postgres_test(
+                    private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)),
+                );
+                store.artist_pick(&ids).await.map_err(|_| "pick".to_owned())
+            }
+        };
+        if pick(&["single", "hidden", "quiet", "shared"]).await? != Some(track("shared")) {
+            return Err("most plays among two-member tracks must win".into());
+        }
+        if pick(&["single", "hidden"]).await? != None {
+            return Err("one member, or one public member, must not qualify".into());
+        }
+        if pick(&["quiet"]).await? != Some(track("quiet")) || pick(&[]).await? != None {
+            return Err("two members qualify; nothing to pick from is none".into());
+        }
+        Ok(())
+    }.await;
+    accounts.cleanup().await;
+    result.unwrap();
+}

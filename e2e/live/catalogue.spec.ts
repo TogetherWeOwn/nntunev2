@@ -87,6 +87,7 @@ liveSuite('live catalogue', () => {
     await journey.step('heading and play', async () => {
       await expect(page.getByRole('heading', { level: 1, name: 'Taylor Swift', exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Play Taylor Swift', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: 'About', exact: true })).toBeVisible();
     });
   });
 

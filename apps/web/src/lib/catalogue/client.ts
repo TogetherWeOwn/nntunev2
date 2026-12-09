@@ -159,3 +159,67 @@ export async function readTracks(client: Reader, ids: readonly string[], signal:
 }
 
 export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('artist', mbid, size);
+
+export type ArtistLink = { label: string; url: string };
+export type ArtistAbout = {
+	type: string | null; country: string | null; links: ArtistLink[];
+	/** Not sent yet; the card shows each of these once the API carries it. */
+	life_span: { begin: string | null; end: string | null; ended: boolean } | null; area: string | null; aliases: string[];
+};
+export type ArtistShelf<T> = { items: T[]; more: boolean };
+export type ArtistExtras = {
+	about: ArtistAbout; pick: CatalogueTrack | null;
+	appears_on: ArtistShelf<CatalogueAlbum>; fans_also_like: ArtistShelf<CatalogueArtist>;
+};
+export type ArtistSection =
+	| { artist: CatalogueArtist; section: 'appears-on'; items: CatalogueAlbum[] }
+	| { artist: CatalogueArtist; section: 'fans-also-like'; items: CatalogueArtist[] };
+
+const webLink = (row: Json): ArtistLink | null => {
+	const label = text(row.label), url = text(row.url);
+	return label && url && URL.canParse(url) && /^https?:$/.test(new URL(url).protocol) ? { label, url } : null;
+};
+
+function about(row: Json): ArtistAbout {
+	const span = obj(row.life_span);
+	const begin = text(span?.begin), end = text(span?.end);
+	return {
+		type: text(row.type), country: text(row.country), links: rows(row.links, webLink).slice(0, 12),
+		life_span: begin || end ? { begin, end, ended: span?.ended === true } : null,
+		area: text(row.area), aliases: Array.isArray(row.aliases) ? row.aliases.flatMap((alias) => text(alias) ?? []).slice(0, 5) : []
+	};
+}
+
+function shelf<T>(value: unknown, parse: (row: Json) => T | null): ArtistShelf<T> {
+	const body = obj(value);
+	return { items: rows(body?.items, parse), more: body?.more === true };
+}
+
+/** Every part is optional on the page, so a malformed part is empty instead of an error. */
+export function parseArtistExtras(value: unknown): ArtistExtras {
+	const body = obj(value) ?? {};
+	const pick = obj(body.pick);
+	return {
+		about: about(obj(body.about) ?? {}), pick: pick && track(pick),
+		appears_on: shelf(body.appears_on, album), fans_also_like: shelf(body.fans_also_like, artist)
+	};
+}
+
+export function parseArtistSection(value: unknown): ArtistSection {
+	const body = obj(value) ?? {};
+	const head = artist(obj(body.artist) ?? {});
+	if (!head) throw new Error('Invalid artist section');
+	if (body.section === 'appears-on') return { artist: head, section: 'appears-on', items: rows(body.items, album) };
+	if (body.section === 'fans-also-like') return { artist: head, section: 'fans-also-like', items: rows(body.items, artist) };
+	throw new Error('Invalid artist section');
+}
+
+export async function readArtistExtras(client: Reader, mbid: string, signal: AbortSignal) {
+	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
+	return parseArtistExtras(await client.get(`/v1/artists/${mbid}/extras`, undefined, signal));
+}
+
+export async function readArtistSection(client: Reader, mbid: string, section: ArtistSection['section'], signal: AbortSignal) {
+	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
+	return parseArtistSection(await client.get(`/v1/artists/${mbid}/sections/${section}`, undefined, signal));
+}
