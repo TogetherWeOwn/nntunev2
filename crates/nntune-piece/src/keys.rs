@@ -98,6 +98,12 @@ impl TransportKey {
 pub struct PieceKey(Zeroizing<[u8; 32]>);
 
 impl PieceKey {
+    /// For a caller holding a derived key, such as Stream sealing with the
+    /// key its Durable Object derived.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
     pub fn derive(transport: &TransportKey, slot: &PieceSlot<'_>, salt: &Salt) -> Result<Self> {
         let mut info = Vec::new();
         lp(&mut info, slot.play_id.as_bytes());
