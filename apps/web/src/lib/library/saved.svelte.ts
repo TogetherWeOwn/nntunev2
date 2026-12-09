@@ -121,6 +121,7 @@ function createSavedStore() {
 	// them when the first context appears under the same auth generation (a page restored from
 	// the back/forward cache can miss the transition signal). A transition always drops them.
 	function reload(adopt = false) {
+		if (!adopt) attempted = false;
 		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
 		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
 		loadedKey = currentKey();
@@ -148,12 +149,16 @@ function createSavedStore() {
 		});
 	}
 
+	// Loaded on use: it needs the app environment, which shared components and first loads skip.
+	let scoping: Promise<string | undefined> | undefined;
+	const ensureScope = () =>
+		(scoping ??= import('./scope.js').then((scope) => scope.ensureLibraryScope()).finally(() => (scoping = undefined)));
+
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
 		if (!loadedKey) {
-			// Loaded on use: it needs the app environment, which shared components and first loads skip.
-			return void import('./scope.js').then(async (scope) => {
-				unsavedGeneration ??= await scope.ensureLibraryScope();
+			return void ensureScope().then((generation) => {
+				unsavedGeneration ??= generation;
 				sync();
 			}, () => {});
 		}
@@ -167,6 +172,17 @@ function createSavedStore() {
 	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
 		else hydrate();
+	}
+
+	// A browser with no device scope yet (a new tab or device) gets one here, so the account copy loads
+	// without waiting for a save. Only the Library page asks: every other page would add a request.
+	// A failed or signed-out attempt may run again on the next visit.
+	let attempted = false;
+	function acquire() {
+		if (loadedKey || attempted || typeof window === 'undefined') return;
+		attempted = true;
+		const retry = () => void (attempted = false);
+		void ensureScope().then(() => void (currentKey() ? reload(true) : retry()), retry);
 	}
 
 	async function client() {
@@ -291,7 +307,8 @@ function createSavedStore() {
 		pin,
 		isPinned: (kind: SavedKind, id: string) => items.some((entry) => sameItem(kind, norm(kind, id))(entry) && !!entry.pinnedAt),
 		reload: () => reload(),
-		sync
+		sync,
+		acquire
 	};
 }
 
