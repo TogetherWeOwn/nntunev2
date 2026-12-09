@@ -40,8 +40,7 @@ clear the address limit.
 answers `403 api_playback_not_approved` unless an admin approved that member.
 Heartbeat, end and a renewal naming a live play stay open, so a play in
 flight finishes; a service account and cookie sessions are never gated; a store
-error answers `503`. It covers `ntk_` keys only: Subsonic credentials are a
-separate switch-off. Admins read `GET /v1/admin/api-playback` (the switch, members with an
+error answers `503`. Admins read `GET /v1/admin/api-playback` (the switch, members with an
 active `stream:read` key or an approval, and totals; no key material) and write
 `PUT /v1/admin/api-playback/{user_id}` `{"approved": true|false}` (audited as
 `api_playback.approved` / `api_playback.revoked`, idempotent, `422` for an
