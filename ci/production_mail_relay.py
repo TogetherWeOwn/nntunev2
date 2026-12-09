@@ -23,7 +23,9 @@ SHA = re.compile(r"[0-9a-f]{40}")
 REFERENCE = re.compile(r"[0-9a-f]{16}")
 VERSION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SECRETS = ("MAIL_RELAY_BEARER", "MAIL_RELAY_RECIPIENT")
-KEPT = ("compatibility_date", "compatibility_flags", "observability", "subdomain", "domains")
+# Settings a deploy would reset if they were set live and left out of the config: refuse rather than lose them.
+EXTRAS_DEFAULT = {"placement": ({}, None), "tail_consumers": ([], None), "logpush": (False, None), "limits": ({}, None)}
+KEPT = ("compatibility_date", "compatibility_flags", "observability", "extras", "subdomain", "domains")
 OBSERVABILITY = {
     "enabled": True,
     "head_sampling_rate": 1,
@@ -79,6 +81,7 @@ def read_live(fetch=cloudflare, account=None):
         "compatibility_date": settings["compatibility_date"],
         "compatibility_flags": settings.get("compatibility_flags") or [],
         "observability": settings.get("observability"),
+        "extras": {key: settings.get(key) for key in EXTRAS_DEFAULT},
         "bindings": sorted(settings["bindings"], key=lambda binding: binding["name"]),
         "subdomain": {"enabled": edge["enabled"], "previews_enabled": edge["previews_enabled"]},
         "domains": sorted(row.get("hostname", "") for row in domains),
@@ -108,6 +111,8 @@ def check_live(state):
             all(names[secret]["type"] == "secret_text" for secret in SECRETS),
             "A live relay binding has an unexpected type")
     require(state["observability"] == OBSERVABILITY, "The live relay telemetry is not the reviewed full-rate setting")
+    require(all(state["extras"][key] in allowed for key, allowed in EXTRAS_DEFAULT.items()),
+            "The live relay has a placement, tail consumer, log push or limit that a redeploy would reset")
     require(state["subdomain"] == {"enabled": True, "previews_enabled": False} and state["domains"] == [],
             "The live relay exposure is not workers.dev only")
     require(re.fullmatch(r"[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+", names["EMAIL"]["destination_address"] or ""),
@@ -222,8 +227,15 @@ def rollback(state, fetch=cloudflare, account=None, sleep=time.sleep):
     """Put the version that was serving before the deploy back at 100%."""
     account = account or os.environ["CLOUDFLARE_ACCOUNT_ID"]
     require(VERSION.fullmatch(state["version_id"]), "The recorded relay version is invalid")
-    fetch(f"/accounts/{account}/workers/scripts/{NAME}/deployments", "POST",
-          {"strategy": "percentage", "versions": [{"version_id": state["version_id"], "percentage": 100}]})
+    for attempt in range(3):
+        try:
+            fetch(f"/accounts/{account}/workers/scripts/{NAME}/deployments", "POST",
+                  {"strategy": "percentage", "versions": [{"version_id": state["version_id"], "percentage": 100}]})
+            break
+        except Refused:
+            if attempt == 2:
+                raise
+            sleep(3)
     for _ in range(5):
         restored = read_live(fetch, account)
         if restored["version_id"] == state["version_id"]:

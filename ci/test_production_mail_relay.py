@@ -17,6 +17,7 @@ def live(build=OLD, version=BEFORE, deployment="d1", **changes):
     state = {
         "compatibility_date": "2026-10-01", "compatibility_flags": [],
         "observability": json.loads(json.dumps(relay.OBSERVABILITY)),
+        "extras": {"placement": {}, "tail_consumers": [], "logpush": False, "limits": None},
         "bindings": [
             {"name": "BUILD_SHA", "type": "plain_text", "text": build},
             {"name": "EMAIL", "type": "send_email", "destination_address": OWNER},
@@ -40,7 +41,7 @@ def api(state):
             return {"success": True}
         if path.endswith("/settings"):
             return {"result": {"compatibility_date": state["compatibility_date"], "compatibility_flags": [],
-                               "observability": state["observability"], "bindings": state["bindings"]}}
+                               "observability": state["observability"], **state["extras"], "bindings": state["bindings"]}}
         if path.endswith("/deployments"):
             return {"result": {"deployments": [{"id": state["deployment_id"],
                                                 "versions": [{"version_id": state["version_id"], "percentage": 100}]}]}}
@@ -70,6 +71,8 @@ class RenderAndPlanTests(unittest.TestCase):
             live(domains=["mail.example.invalid"]),
             live(subdomain={"enabled": True, "previews_enabled": True}),
             live(observability={**relay.OBSERVABILITY, "enabled": False}),
+            live(extras={"placement": {"mode": "smart"}, "tail_consumers": [], "logpush": False, "limits": None}),
+            live(extras={"placement": {}, "tail_consumers": [{"service": "x"}], "logpush": False, "limits": None}),
         ):
             with self.assertRaises(relay.Refused):
                 relay.render(broken, NEW, "/work/worker.mjs")
@@ -160,6 +163,18 @@ class RollbackTests(unittest.TestCase):
         restored = relay.rollback(live(), api(now), "a" * 32, lambda _: None)
         self.assertEqual(now["version_id"], BEFORE)
         self.assertEqual(restored["version_id"], BEFORE)
+
+    def test_a_transient_refusal_of_the_restore_is_retried(self):
+        now = live(build=NEW, version=AFTER, deployment="d2")
+        inner, posts = api(now), []
+
+        def flaky(path, method="GET", body=None):
+            if method == "POST":
+                posts.append(1)
+                if len(posts) < 3:
+                    raise relay.Refused("HTTP 503")
+            return inner(path, method, body)
+        self.assertEqual(relay.rollback(live(), flaky, "a" * 32, lambda _: None)["version_id"], BEFORE)
 
     def test_a_rollback_that_cannot_be_confirmed_is_refused(self):
         now = live(build=NEW, version=AFTER, deployment="d2")

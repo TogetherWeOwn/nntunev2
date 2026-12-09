@@ -18,9 +18,9 @@ on:
 permissions:
   contents: read
 
-# The same group as deploy-production, so the two never overlap.
+# Its own group: sharing deploy-production's would let the next merge cancel a pending relay deploy.
 concurrency:
-  group: nntune-production
+  group: nntune-production-mail
   cancel-in-progress: false
 
 env:
@@ -82,10 +82,14 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/mail-relay-wrangler.log"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --no-bundle --config "$RUNNER_TEMP/mail-relay-config.json"
+          # Wrangler prints the mail destination, so its output stays off the job log.
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --no-bundle --config "$RUNNER_TEMP/mail-relay-config.json" \
+            > "$RUNNER_TEMP/mail-relay-wrangler.out" 2>&1 ||
+            { echo '::error::Mail relay deploy failed; the previous version is restored'; exit 1; }
 
       - name: Prove the new relay keeps its bindings and returns a request ID
         id: verify
@@ -93,11 +97,14 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
           MAIL_RELAY_BEARER: ${{ secrets.PRODUCTION_MAIL_RELAY_BEARER }}
-        run: python3 -I ci/production_mail_relay.py verify "$RUNNER_TEMP/mail-relay-state.json" "$DEPLOY_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -I ci/production_mail_relay.py verify "$RUNNER_TEMP/mail-relay-state.json" "$DEPLOY_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # A failed deploy may or may not have published a version, so restore whenever either step failed.
+      # A failed, timed-out or cancelled deploy may or may not have published a version, so restore unless verify passed.
       - name: Restore the previous relay version
-        if: failure() && (steps.deploy.outcome == 'failure' || steps.verify.outcome == 'failure')
+        if: (failure() || cancelled()) && steps.deploy.outcome != 'skipped' && steps.verify.outcome != 'success'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
