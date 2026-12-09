@@ -7767,6 +7767,93 @@ impl Store for PgStore {
         .await
     }
 
+    async fn dbsc_register(
+        &self,
+        id: &str,
+        user_id: &str,
+        expected_counter: u32,
+        public_key: &str,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        "UPDATE sessions SET dbsc_public_key = $4, rotation_counter = rotation_counter + 1, \
+                 refresh_retry_hash = NULL, refresh_issued_at = NULL, refresh_claimed_at = NULL \
+                 WHERE id = $1 AND user_id = $2 AND rotation_counter = $3 AND revoked = FALSE \
+                 AND dbsc_public_key IS NULL AND expires_at > $5 RETURNING id",
+                        &[
+                            (&id, Type::TEXT),
+                            (&user_id, Type::TEXT),
+                            (
+                                &i32::try_from(expected_counter).map_err(|_| StoreError)?,
+                                Type::INT4,
+                            ),
+                            (&public_key, Type::TEXT),
+                            (&i64_of(now)?, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(rows.len() == 1)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn dbsc_session(&self, id: &str) -> Result<Option<(SessionRecord, String)>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        "SELECT id, user_id, created_at, expires_at, rotation_counter, revoked, \
+                 dbsc_public_key FROM sessions WHERE id = $1 AND dbsc_public_key IS NOT NULL",
+                        &[(&id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                let Some(record) = one_session(&rows)? else {
+                    return Ok(None);
+                };
+                let key = rows[0].try_get("dbsc_public_key").map_err(|_| StoreError)?;
+                Ok(Some((record, key)))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn dbsc_unbind(&self, id: &str, expected_counter: u32) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        "UPDATE sessions SET dbsc_public_key = NULL, rotation_counter = rotation_counter + 1, \
+                 refresh_retry_hash = NULL, refresh_issued_at = NULL, refresh_claimed_at = NULL \
+                 WHERE id = $1 AND rotation_counter = $2 AND revoked = FALSE \
+                 AND dbsc_public_key IS NOT NULL RETURNING id",
+                        &[
+                            (&id, Type::TEXT),
+                            (
+                                &i32::try_from(expected_counter).map_err(|_| StoreError)?,
+                                Type::INT4,
+                            ),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(rows.len() == 1)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn rotate_session_row(
         &self,
         id: &str,
@@ -11866,6 +11953,9 @@ where
     if let Some(rejection) = handlers::refresh_transport_rejection(&request, refresh_content_type) {
         return rejection;
     }
+    if let Some(response) = handlers::dbsc::route(ctx, &request, headers).await {
+        return response;
+    }
     let expected_session_binding = headers
         .get(handlers::SESSION_BINDING_HEADER)
         .map(String::as_str);
@@ -12866,6 +12956,8 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "if-none-match",
         "range",
         "sec-fetch-site",
+        "sec-secure-session-id",
+        "secure-session-response",
         "stripe-signature",
         handlers::SESSION_BINDING_HEADER,
         "x-nntune-browser-playback",

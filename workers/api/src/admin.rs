@@ -59,6 +59,8 @@ pub enum SettingKey {
     InviteMemberPerWindow,
     /// Global lyrics switch. Defaults off until release admission.
     LyricsEnabled,
+    /// Chrome device-bound sessions at sign-in. Defaults off.
+    DbscEnabled,
     /// While on, a member's API key starts plays only once an admin approved
     /// that member (`api_playback_approvals`). Defaults off.
     ApiPlaybackApprovalRequired,
@@ -70,6 +72,7 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
     SettingKey::LyricsEnabled,
+    SettingKey::DbscEnabled,
     SettingKey::ApiPlaybackApprovalRequired,
 ];
 
@@ -80,6 +83,7 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
             SettingKey::LyricsEnabled => "lyrics_enabled",
+            SettingKey::DbscEnabled => "dbsc_enabled",
             SettingKey::ApiPlaybackApprovalRequired => "api_playback_approval_required",
         }
     }
@@ -100,6 +104,7 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
             SettingKey::LyricsEnabled => 1,
+            SettingKey::DbscEnabled => 0,
             SettingKey::ApiPlaybackApprovalRequired => 0,
         }
     }
@@ -112,7 +117,9 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => (1, 30),
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
-            SettingKey::LyricsEnabled | SettingKey::ApiPlaybackApprovalRequired => (0, 1),
+            SettingKey::LyricsEnabled
+            | SettingKey::DbscEnabled
+            | SettingKey::ApiPlaybackApprovalRequired => (0, 1),
         }
     }
 

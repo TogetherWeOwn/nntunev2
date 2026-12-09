@@ -18,6 +18,9 @@ type HmacSha256 = Hmac<Sha256>;
 pub const CLOCK_SKEW_SECS: u64 = 60;
 /// Absolute lifetime from authentication, not refreshed by rotation (one day).
 pub const MAX_SESSION_SECS: u64 = 86_400;
+/// How long a device-bound session cookie lives (`Max-Age`) before the
+/// browser must prove its key to get the next one.
+pub const DBSC_COOKIE_TTL_SECS: u64 = 600;
 // Browser cookie size budget. Real session IDs are 22 bytes and user IDs
 // are generated server-side, so ordinary signed tokens are far smaller.
 const MAX_TOKEN_BYTES: usize = 4096;
@@ -80,6 +83,12 @@ pub struct SessionClaims {
     pub issued_at: u64,
     pub expires_at: u64,
     pub rotation_counter: u32,
+    /// Set only on the short-lived cookie of a device-bound session (Chrome
+    /// DBSC). Such a token is accepted for [`DBSC_COOKIE_TTL_SECS`] after
+    /// `issued_at` and is only re-issued against a proof of the device key,
+    /// so a copied cookie stops working within minutes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dbsc: bool,
 }
 
 fn new_session_id() -> Result<String, SessionError> {
@@ -266,6 +275,69 @@ pub(crate) fn verify_listen_context(
     matches(keys.primary) || keys.previous.is_some_and(matches)
 }
 
+/// Lifetime of a DBSC challenge. Registration waits on the browser creating a
+/// key; a refresh is answered at once, and a proof replayed after this long is dead.
+fn dbsc_challenge_ttl(purpose: &str) -> u64 {
+    if purpose == "refresh" {
+        30
+    } else {
+        120
+    }
+}
+
+fn dbsc_challenge_tag(
+    secret: &[u8],
+    purpose: &str,
+    session_id: &str,
+    expires_at: u64,
+) -> Option<String> {
+    let label = format!("nntune:dbsc-challenge:v1:{purpose}:{session_id}:{expires_at}");
+    sign(secret, &label)
+        .ok()
+        .map(|tag| crate::b64::encode(&tag))
+}
+
+/// Stateless challenge for one DBSC `purpose` on one session:
+/// `<session id>.<expiry>.<mac>`. Only a caller that was handed it (the
+/// sign-in response, or the refresh 403) holds a valid one, and it names
+/// exactly one session and one step.
+pub(crate) fn dbsc_challenge(
+    keys: &SessionKeys<'_>,
+    purpose: &str,
+    session_id: &str,
+    now: u64,
+) -> Result<String, SessionError> {
+    let expires_at = now.saturating_add(dbsc_challenge_ttl(purpose));
+    let tag = dbsc_challenge_tag(keys.primary, purpose, session_id, expires_at)
+        .ok_or(SessionError::Misconfigured)?;
+    Ok(format!("{session_id}.{expires_at}.{tag}"))
+}
+
+/// Check a challenge the browser echoed back as the proof's `jti` and return
+/// the session it names. Accepts the same secrets as cookies, so a secret
+/// rotation does not strand a live step.
+pub(crate) fn verify_dbsc_challenge<'c>(
+    keys: &SessionKeys<'_>,
+    purpose: &str,
+    challenge: &'c str,
+    now: u64,
+) -> Option<&'c str> {
+    let mut parts = challenge.split('.');
+    let (session_id, expiry, tag) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || session_id.is_empty() {
+        return None;
+    }
+    let expires_at = expiry.parse::<u64>().ok()?;
+    if now >= expires_at || expires_at > now.saturating_add(dbsc_challenge_ttl(purpose)) {
+        return None;
+    }
+    let matches = |secret: &[u8]| {
+        dbsc_challenge_tag(secret, purpose, session_id, expires_at)
+            .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(tag.as_bytes())))
+    };
+    (matches(keys.primary) || keys.previous.is_some_and(matches)).then_some(session_id)
+}
+
 /// Issue a new session token for `user_id` valid for `ttl_secs` from `now`.
 /// Fails closed on a short secret — callers surface the error, never a
 /// token minted under a weak key.
@@ -285,6 +357,7 @@ pub fn issue_session(
         issued_at: now,
         expires_at: now.saturating_add(ttl_secs.min(MAX_SESSION_SECS)),
         rotation_counter: 0,
+        dbsc: false,
     };
     sign_refreshed_claims(secret, &claims)
 }
@@ -322,6 +395,10 @@ pub fn verify_session(secret: &[u8], token: &str, now: u64) -> Result<SessionCla
         return Err(SessionError::Invalid);
     }
     if claims.issued_at > now.saturating_add(CLOCK_SKEW_SECS) {
+        return Err(SessionError::Invalid);
+    }
+    if claims.dbsc && now.saturating_sub(claims.issued_at) > DBSC_COOKIE_TTL_SECS + CLOCK_SKEW_SECS
+    {
         return Err(SessionError::Invalid);
     }
     Ok(claims)
@@ -442,7 +519,9 @@ pub fn rotate_session(
     // Dual path: a pre-cutover token verifies here and is re-signed below
     // with the primary, so rotation migrates sessions onto the new secret.
     let claims = verify_session_dual(keys, token, now)?;
-    if now < claims.created_at {
+    // A device-bound cookie is only re-issued against a proof of the device
+    // key (`mint_token`); a cookie-only refresh would let a copy renew itself.
+    if now < claims.created_at || claims.dbsc {
         return Err(SessionError::Invalid);
     }
     let next = SessionClaims {
@@ -457,6 +536,7 @@ pub fn rotate_session(
             .rotation_counter
             .checked_add(1)
             .ok_or(SessionError::Invalid)?,
+        dbsc: false,
     };
     // Always re-sign with the primary: rotation migrates, never mints
     // under the previous secret.
@@ -525,6 +605,33 @@ pub(crate) fn sign_refreshed_claims(
     }
     let sig = sign(secret, &payload_b64)?;
     Ok(format!("{}.{}", payload_b64, crate::b64::encode(&sig)))
+}
+
+/// Token for an existing row at `rotation_counter`, signed under the primary
+/// key. `dbsc` marks the short-lived cookie of a device-bound session. The row's
+/// expiry is kept, so the token still matches [`SessionRecord`].
+pub(crate) fn mint_token(
+    secret: &[u8],
+    record: &SessionRecord,
+    rotation_counter: u32,
+    now: u64,
+    dbsc: bool,
+) -> Result<String, SessionError> {
+    if now < record.created_at || now >= record.expires_at {
+        return Err(SessionError::Invalid);
+    }
+    sign_refreshed_claims(
+        secret,
+        &SessionClaims {
+            session_id: record.id.clone(),
+            user_id: record.user_id.clone(),
+            created_at: record.created_at,
+            issued_at: now,
+            expires_at: record.expires_at,
+            rotation_counter,
+            dbsc,
+        },
+    )
 }
 
 /// Privilege gate: like [`verify_stored_session`], plus a freshness check
@@ -620,6 +727,7 @@ pub fn reauthenticate_session(
         issued_at: now,
         expires_at: now.saturating_add(ttl_secs.min(MAX_SESSION_SECS)),
         rotation_counter: 0,
+        dbsc: false,
     };
     // Always mint under the primary: re-auth migrates off the previous
     // secret, never mints under it.
@@ -1412,6 +1520,7 @@ mod tests {
             issued_at: now + 10,
             expires_at: now + 3600,
             rotation_counter: 0,
+            dbsc: false,
         };
         // Control: the forger produces tokens the verifier accepts.
         assert_eq!(

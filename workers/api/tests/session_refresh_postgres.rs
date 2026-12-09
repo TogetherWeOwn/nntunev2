@@ -197,6 +197,7 @@ impl Fixture {
             issued_at: now as u64,
             expires_at: (now + 3600) as u64,
             rotation_counter: 0,
+            dbsc: false,
         };
         let next = SessionClaims {
             rotation_counter: 1,

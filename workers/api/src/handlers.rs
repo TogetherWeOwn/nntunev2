@@ -1884,6 +1884,37 @@ pub trait Store {
         }
     }
 
+    /// Store a browser's device key on a live, unbound session and advance its
+    /// rotation counter, in one conditional `UPDATE` (the pre-registration
+    /// cookie stops verifying). True iff exactly one row changed. The default
+    /// fails closed for stores without device-bound sessions.
+    fn dbsc_register(
+        &self,
+        _id: &str,
+        _user_id: &str,
+        _expected_counter: u32,
+        _public_key: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// The row and device key of a session that has one; `None` when the
+    /// session is missing or was never bound.
+    fn dbsc_session(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<(SessionRecord, String)>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Drop a session's device key and advance its counter, so its next cookie
+    /// is an ordinary one. True iff exactly one bound, live row changed.
+    fn dbsc_unbind(
+        &self,
+        _id: &str,
+        _expected_counter: u32,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
     /// Conditional `UPDATE ... WHERE id AND rotation_counter = expected
     /// AND revoked = FALSE`: true iff exactly one row rotated.
     fn rotate_session_row(
@@ -4199,6 +4230,7 @@ where
             &token,
             record.expires_at.saturating_sub(self.now),
         ));
+        self.offer_dbsc(&mut resp, &record.id).await;
         Ok(resp)
     }
 
@@ -5572,6 +5604,8 @@ where
         &replacement.token,
         replacement.new_record.expires_at.saturating_sub(ctx.now),
     ));
+    ctx.offer_dbsc(&mut response, &replacement.new_record.id)
+        .await;
     response
 }
 
@@ -5739,6 +5773,7 @@ where
         &token,
         session.expires_at.saturating_sub(ctx.now),
     ));
+    ctx.offer_dbsc(&mut resp, &session.id).await;
     resp
 }
 
@@ -7365,6 +7400,9 @@ where
         Err(_) => unavailable(),
     }
 }
+
+#[path = "dbsc.rs"]
+pub(crate) mod dbsc;
 
 #[path = "listen_history_controls.rs"]
 mod listen_history_controls;
@@ -11460,6 +11498,8 @@ fn is_fixed_path(path: &str) -> bool {
             | "/v1/auth/magic/start"
             | "/v1/auth/magic/finish"
             | "/v1/session/refresh"
+            | dbsc::START_PATH
+            | dbsc::REFRESH_PATH
             | "/v1/session/logout"
             | "/v1/session/revoke-all"
             | "/v1/plays"
@@ -12488,6 +12528,7 @@ pub(crate) mod tests {
         listen_failure: std::cell::Cell<Option<&'static str>>,
         listen_rows: RefCell<Vec<(String, crate::listen_history::ListenRow)>>,
         sessions: RefCell<HashMap<String, SessionRecord>>,
+        dbsc_keys: RefCell<HashMap<String, String>>,
         refresh_retries: RefCell<HashMap<String, (String, u64)>>,
         lose_next_refresh_ack: RefCell<bool>,
         native_credentials: RefCell<HashMap<String, NativeCredentialRow>>,
@@ -14598,6 +14639,54 @@ pub(crate) mod tests {
             }
             Ok(self.sessions.borrow().get(id).cloned())
         }
+        async fn dbsc_register(
+            &self,
+            id: &str,
+            user_id: &str,
+            expected_counter: u32,
+            public_key: &str,
+            now: u64,
+        ) -> Result<bool, StoreError> {
+            let mut sessions = self.sessions.borrow_mut();
+            match sessions.get_mut(id) {
+                Some(row)
+                    if row.user_id == user_id
+                        && row.rotation_counter == expected_counter
+                        && !row.revoked
+                        && now < row.expires_at
+                        && !self.dbsc_keys.borrow().contains_key(id) =>
+                {
+                    row.rotation_counter += 1;
+                    self.dbsc_keys
+                        .borrow_mut()
+                        .insert(id.to_string(), public_key.to_string());
+                    self.refresh_retries.borrow_mut().remove(id);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
+        async fn dbsc_session(
+            &self,
+            id: &str,
+        ) -> Result<Option<(SessionRecord, String)>, StoreError> {
+            let key = self.dbsc_keys.borrow().get(id).cloned();
+            Ok(key.and_then(|key| Some((self.sessions.borrow().get(id)?.clone(), key))))
+        }
+        async fn dbsc_unbind(&self, id: &str, expected_counter: u32) -> Result<bool, StoreError> {
+            let mut sessions = self.sessions.borrow_mut();
+            match sessions.get_mut(id) {
+                Some(row)
+                    if row.rotation_counter == expected_counter
+                        && !row.revoked
+                        && self.dbsc_keys.borrow_mut().remove(id).is_some() =>
+                {
+                    row.rotation_counter += 1;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
         async fn rotate_session_row(
             &self,
             id: &str,
@@ -14666,6 +14755,7 @@ pub(crate) mod tests {
                 issued_at,
                 expires_at: row.expires_at,
                 rotation_counter: row.rotation_counter,
+                dbsc: false,
             }))
         }
         async fn replace_session_after_reauthentication(
@@ -36405,5 +36495,354 @@ pub(crate) mod tests {
         // The victim row is untouched by the foreign probe.
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert_eq!(rows[0].record.revoked_at, None);
+    }
+
+    /// A Chrome that registers and refreshes a device-bound session: the same
+    /// ES256 proofs the browser signs, built from the spec.
+    struct FakeChrome(p256::ecdsa::SigningKey);
+
+    impl FakeChrome {
+        fn new(seed: u8) -> Self {
+            Self(p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap())
+        }
+
+        fn jwk(&self) -> serde_json::Value {
+            let point = self.0.verifying_key().to_sec1_point(false);
+            serde_json::json!({
+                "kty": "EC",
+                "crv": "P-256",
+                "x": b64url_encode(point.x().unwrap()),
+                "y": b64url_encode(point.y().unwrap()),
+            })
+        }
+
+        fn proof(&self, header_extra: Option<serde_json::Value>, challenge: &str) -> String {
+            use p256::ecdsa::signature::Signer;
+            let mut header = serde_json::json!({"alg": "ES256", "typ": "dbsc+jwt"});
+            if let Some(jwk) = header_extra {
+                header["jwk"] = jwk;
+            }
+            let payload = serde_json::json!({"jti": challenge, "aud": "https://example.com/x"});
+            let input = format!(
+                "{}.{}",
+                b64url_encode(header.to_string().as_bytes()),
+                b64url_encode(payload.to_string().as_bytes())
+            );
+            let signature: p256::ecdsa::Signature = self.0.sign(input.as_bytes());
+            format!("{input}.{}", b64url_encode(signature.to_bytes().as_slice()))
+        }
+    }
+
+    fn dbsc_switch(h: &Harness, value: &str) {
+        h.store
+            .app_settings_rows
+            .borrow_mut()
+            .insert("dbsc_enabled".into(), value.into());
+    }
+
+    fn dbsc_sign_in(h: &Harness) -> Response {
+        seed_user(h, "u1", "a@example.com");
+        h.call(
+            "POST",
+            "/v1/auth/magic/start",
+            serde_json::json!({"email": "a@example.com"}),
+        );
+        let token = h.mailer.sent.borrow().last().unwrap().1.clone();
+        let resp = h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": token}),
+        );
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        resp
+    }
+
+    fn dbsc_header(resp: &Response, name: &str) -> Option<String> {
+        resp.extra_headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// The challenge a registration offer or a 403 carries.
+    fn dbsc_challenge_of(value: &str) -> String {
+        value
+            .split("challenge=\"")
+            .nth(1)
+            .unwrap_or_else(|| value.trim_start_matches('"'))
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    fn dbsc_post(h: &Harness, now: u64, path: &str, headers: &[(&str, &str)]) -> Response {
+        let ctx = Ctx { now, ..h.ctx() };
+        let request = Request {
+            method: "POST".into(),
+            path: path.into(),
+            cookie: None,
+            origin: None,
+            authorization: None,
+            stripe_signature: None,
+            body: Vec::new(),
+        };
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        block_on(crate::worker_entry::handle_with_transport_headers(
+            &ctx, request, &headers,
+        ))
+    }
+
+    fn dbsc_status_at(h: &Harness, now: u64, cookie: &str) -> u16 {
+        let ctx = Ctx { now, ..h.ctx() };
+        let request = Request {
+            method: "GET".into(),
+            path: "/v1/plans".into(),
+            cookie: Some(cookie.to_string()),
+            origin: None,
+            authorization: None,
+            stripe_signature: None,
+            body: Vec::new(),
+        };
+        block_on(handle(&ctx, &request)).status
+    }
+
+    /// Sign in with the setting on and let `chrome` register; returns the
+    /// session id and the bound cookie.
+    fn dbsc_registered(h: &Harness, chrome: &FakeChrome) -> (String, String) {
+        dbsc_switch(h, "1");
+        let sign_in = dbsc_sign_in(h);
+        let offer = dbsc_header(&sign_in, "secure-session-registration").expect("offer");
+        assert!(offer.starts_with("(ES256);path=\"/v1/session/dbsc/start\";challenge=\""));
+        let challenge = dbsc_challenge_of(&offer);
+        let proof = chrome.proof(Some(chrome.jwk()), &challenge);
+        let started = dbsc_post(
+            h,
+            NOW,
+            "/v1/session/dbsc/start",
+            &[("secure-session-response", &format!("\"{proof}\""))],
+        );
+        assert_eq!(started.status, 200, "{}", started.body);
+        let config: serde_json::Value = serde_json::from_str(&started.body).unwrap();
+        assert_eq!(config["refresh_url"], "/v1/session/dbsc/refresh");
+        assert_eq!(config["scope"]["origin"], ORIGIN);
+        assert_eq!(config["scope"]["include_site"], false);
+        assert_eq!(config["credentials"][0]["name"], session::COOKIE_NAME);
+        let cookie = started.set_cookie.clone().unwrap();
+        assert!(cookie.contains("Max-Age=600"), "{cookie}");
+        // Registering retires the cookie the sign-in response handed out.
+        assert_eq!(dbsc_status_at(h, NOW, &cookie_of(&sign_in)), 401);
+        (
+            config["session_identifier"].as_str().unwrap().to_string(),
+            cookie_of(&started),
+        )
+    }
+
+    fn dbsc_refresh(h: &Harness, chrome: &FakeChrome, now: u64, session_id: &str) -> Response {
+        let id = format!("\"{session_id}\"");
+        let asked = dbsc_post(
+            h,
+            now,
+            "/v1/session/dbsc/refresh",
+            &[("sec-secure-session-id", &id)],
+        );
+        assert_eq!(asked.status, 403, "{}", asked.body);
+        let challenge =
+            dbsc_challenge_of(&dbsc_header(&asked, "secure-session-challenge").unwrap());
+        let proof = chrome.proof(None, &challenge);
+        dbsc_post(
+            h,
+            now,
+            "/v1/session/dbsc/refresh",
+            &[
+                ("sec-secure-session-id", &id),
+                ("secure-session-response", &format!("\"{proof}\"")),
+            ],
+        )
+    }
+
+    #[test]
+    fn dbsc_setting_off_leaves_sign_in_alone() {
+        let h = harness();
+        let sign_in = dbsc_sign_in(&h);
+        assert!(dbsc_header(&sign_in, "secure-session-registration").is_none());
+        assert!(sign_in.set_cookie.unwrap().contains("Max-Age=3600"));
+        let refused = dbsc_post(&h, NOW, "/v1/session/dbsc/start", &[]);
+        assert_eq!(refused.status, 404);
+    }
+
+    #[test]
+    fn dbsc_binds_a_session_to_the_browsers_key_and_renews_it_on_proof() {
+        let h = harness();
+        let chrome = FakeChrome::new(7);
+        let (session_id, bound) = dbsc_registered(&h, &chrome);
+
+        // The cookie from before registration no longer works; the bound one does.
+        // It lives ten minutes and a copy of it is dead after that.
+        let sign_in_cookie = h.store.sessions.borrow().get(&session_id).unwrap().clone();
+        assert_eq!(sign_in_cookie.rotation_counter, 1);
+        assert_eq!(dbsc_status_at(&h, NOW + 599, &bound), 200);
+        assert_eq!(dbsc_status_at(&h, NOW + 661, &bound), 401);
+
+        // A cookie-only refresh must not renew a bound cookie.
+        let ctx = Ctx {
+            now: NOW + 30,
+            ..h.ctx()
+        };
+        let cookie_refresh = block_on(handle(
+            &ctx,
+            &Request {
+                method: "POST".into(),
+                path: "/v1/session/refresh".into(),
+                cookie: Some(bound.clone()),
+                origin: Some(ORIGIN.into()),
+                authorization: None,
+                stripe_signature: None,
+                body: Vec::new(),
+            },
+        ));
+        assert_eq!(cookie_refresh.status, 401);
+
+        // The browser's own key renews it, and the renewed cookie works later.
+        let later = NOW + 700;
+        let renewed = dbsc_refresh(&h, &chrome, later, &session_id);
+        assert_eq!(renewed.status, 200, "{}", renewed.body);
+        assert!(renewed.body.is_empty());
+        assert!(renewed.set_cookie.clone().unwrap().contains("Max-Age=600"));
+        let fresh = cookie_of(&renewed);
+        assert_eq!(dbsc_status_at(&h, later + 599, &fresh), 200);
+        assert_eq!(dbsc_status_at(&h, later + 661, &fresh), 401);
+        // Renewal re-signs the same row, so it never touches the counter; the old cookie lapsed.
+        assert_eq!(dbsc_status_at(&h, later, &bound), 401);
+        assert_eq!(
+            h.store
+                .sessions
+                .borrow()
+                .get(&session_id)
+                .unwrap()
+                .rotation_counter,
+            1
+        );
+    }
+
+    #[test]
+    fn dbsc_refuses_proofs_from_any_other_key_or_step() {
+        let h = harness();
+        let chrome = FakeChrome::new(7);
+        let thief = FakeChrome::new(9);
+        let (session_id, _) = dbsc_registered(&h, &chrome);
+        let id = format!("\"{session_id}\"");
+        let challenge = |now| {
+            let asked = dbsc_post(
+                &h,
+                now,
+                "/v1/session/dbsc/refresh",
+                &[("sec-secure-session-id", &id)],
+            );
+            dbsc_challenge_of(&dbsc_header(&asked, "secure-session-challenge").unwrap())
+        };
+        let answer = |now, proof: String| {
+            dbsc_post(
+                &h,
+                now,
+                "/v1/session/dbsc/refresh",
+                &[
+                    ("sec-secure-session-id", &id),
+                    ("secure-session-response", &proof),
+                ],
+            )
+        };
+
+        // Signed by another key.
+        let forged = thief.proof(None, &challenge(NOW + 10));
+        let denied = answer(NOW + 10, forged);
+        assert_eq!(denied.status, 401);
+        assert!(denied.set_cookie.is_none());
+
+        // The challenge of the registration step is not a refresh challenge.
+        let start_challenge = dbsc_challenge_of(
+            &dbsc_header(&dbsc_sign_in_again(&h), "secure-session-registration").unwrap(),
+        );
+        let wrong_step = answer(NOW + 10, chrome.proof(None, &start_challenge));
+        assert_eq!(wrong_step.status, 403);
+        assert!(wrong_step.set_cookie.is_none());
+
+        // A challenge that has expired asks again instead of renewing.
+        let stale = challenge(NOW + 10);
+        let expired = answer(NOW + 10 + 31, chrome.proof(None, &stale));
+        assert_eq!(expired.status, 403);
+        assert!(expired.set_cookie.is_none());
+
+        // A registration answers its own challenge once: replayed with another
+        // key, it finds the session already bound.
+        let register = |signer: &FakeChrome| {
+            dbsc_post(
+                &h,
+                NOW + 10,
+                "/v1/session/dbsc/start",
+                &[(
+                    "secure-session-response",
+                    &signer.proof(Some(signer.jwk()), &start_challenge),
+                )],
+            )
+        };
+        assert_eq!(register(&chrome).status, 200);
+        assert_eq!(register(&thief).status, 401);
+
+        // A revoked session cannot be renewed.
+        let good = chrome.proof(None, &challenge(NOW + 20));
+        h.store
+            .sessions
+            .borrow_mut()
+            .get_mut(&session_id)
+            .unwrap()
+            .revoked = true;
+        assert_eq!(answer(NOW + 20, good).status, 401);
+    }
+
+    /// A second sign-in on the same harness, for a registration offer that
+    /// names a different session.
+    fn dbsc_sign_in_again(h: &Harness) -> Response {
+        h.call(
+            "POST",
+            "/v1/auth/magic/start",
+            serde_json::json!({"email": "a@example.com"}),
+        );
+        let token = h.mailer.sent.borrow().last().unwrap().1.clone();
+        h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": token}),
+        )
+    }
+
+    #[test]
+    fn dbsc_turned_off_hands_the_member_an_ordinary_cookie_on_the_next_proof() {
+        let h = harness();
+        let chrome = FakeChrome::new(7);
+        let (session_id, _) = dbsc_registered(&h, &chrome);
+        dbsc_switch(&h, "0");
+        let later = NOW + 700;
+        let ended = dbsc_refresh(&h, &chrome, later, &session_id);
+        assert_eq!(ended.status, 200, "{}", ended.body);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&ended.body).unwrap(),
+            serde_json::json!({"continue": false})
+        );
+        let ordinary = cookie_of(&ended);
+        // Not a short-lived cookie: it works for the rest of the session, with no proof.
+        assert_eq!(dbsc_status_at(&h, NOW + 3_000, &ordinary), 200);
+        // The binding is gone, so the key can no longer ask for anything.
+        let id = format!("\"{session_id}\"");
+        let asked = dbsc_post(
+            &h,
+            later,
+            "/v1/session/dbsc/refresh",
+            &[("sec-secure-session-id", &id)],
+        );
+        assert_eq!(asked.status, 401);
     }
 }

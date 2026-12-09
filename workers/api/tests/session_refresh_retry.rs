@@ -39,6 +39,7 @@ fn fixture() -> (Connection, SessionClaims) {
             issued_at: NOW,
             expires_at: NOW + 3600,
             rotation_counter: 0,
+            dbsc: false,
         },
     )
 }
@@ -69,6 +70,7 @@ fn rotate(db: &Connection, old: &SessionClaims, hash: &str, now: u64) -> Option<
                 expires_at: r.get::<_, i64>(3)? as u64,
                 rotation_counter: r.get(4)?,
                 issued_at: r.get::<_, i64>(5)? as u64,
+                dbsc: false,
             })
         },
     )
