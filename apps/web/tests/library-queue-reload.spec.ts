@@ -68,7 +68,7 @@ test('Library restores arranged order and selection only after authorization', a
 		verifying.resolve();
 		await release.promise;
 		await route.fulfill({ json: { session_binding: sessionA } });
-	});
+	}, { times: 1 });
 	playback.length = 0;
 	await page.reload();
 	await verifying.promise;
@@ -102,7 +102,7 @@ test('share verification preserves a pending route navigation and consumes the L
 		verifying.resolve();
 		await releaseVerification.promise;
 		await route.fulfill({ json: { session_binding: sessionA } });
-	});
+	}, { times: 1 });
 	await page.route('**/v1/me/subscription', async (route) => {
 		loadingDestination.resolve();
 		await releaseDestination.promise;

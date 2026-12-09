@@ -65,10 +65,12 @@
 		return () => { active = false; };
 	});
 	let ShortcutHelpView = $state.raw<typeof import('./ShortcutHelp.svelte').default>();
-	// Any signed-in tab is a Connect target, not only one that has played.
+	// Any signed-in tab is a Connect target, not only one that has played. A page that binds the
+	// account itself does so first, so the extra session check is only spent on tabs that did not.
 	$effect(() => {
 		if (signedOut || controller.device) return;
-		void import('./registerIdleDevice.js').then(({ registerIdleDevice }) => registerIdleDevice(controller));
+		const timer = setTimeout(() => void import('./registerIdleDevice.js').then(({ registerIdleDevice }) => registerIdleDevice(controller)), 2_500);
+		return () => clearTimeout(timer);
 	});
 	let shortcutHelp = $state.raw<ReturnType<typeof ShortcutHelp>>();
 	async function openShortcutHelp(from?: HTMLElement) {
