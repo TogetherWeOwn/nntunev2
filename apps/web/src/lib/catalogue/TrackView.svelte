@@ -12,12 +12,14 @@
 	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
+	import { openCredits } from './openCredits.js';
 	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { readTrack, type CatalogueTrack } from './client.js';
 	import { enqueueNext, enqueueTracks, playId, playTracks } from './play.js';
 	import { radioAction } from './radio-actions.js';
 	import RequestButton from './RequestButton.svelte';
+	import TrackCredits from './TrackCredits.svelte';
 	import { catalogueRow, shareTrack, trackShareTarget } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
@@ -66,7 +68,8 @@
 		{@const { track } = view}
 		{@const current = track.available && playId(track) === playingId}
 		{#snippet meta()}
-			{#if track.artist}<span>{#if track.artist_mbid}<a href={`/artist/${track.artist_mbid}`}>{track.artist}</a>{:else}<strong>{track.artist}</strong>{/if}</span>{/if}
+			{#if track.artists && track.artists.length > 1}<span>{#each track.artists as credit (credit.mbid + credit.join_phrase)}<a href={`/artist/${credit.mbid}`}>{credit.name}</a>{credit.join_phrase}{/each}</span>
+			{:else if track.artist}<span>{#if track.artist_mbid}<a href={`/artist/${track.artist_mbid}`}>{track.artist}</a>{:else}<strong>{track.artist}</strong>{/if}</span>{/if}
 			{#if track.release}<span>{#if track.release_mbid}<a href={`/album/${track.release_mbid}`}>{track.release}</a>{:else}{track.release}{/if}</span>{/if}
 			{#if track.year}<span>{track.year}</span>{/if}
 			{#if track.duration_ms}<span>{formatTrackDuration(track.duration_ms)}</span>{/if}
@@ -81,6 +84,7 @@
 				...(track.available ? [{ label: 'Add to queue', run: () => enqueueTracks(player, [track]) }] : []),
 				...(track.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${track.artist_mbid}`) }] : []),
 				...(track.release_mbid ? [{ label: 'Go to album', run: () => void goto(`/album/${track.release_mbid}`) }] : []),
+				{ label: 'Show credits', run: () => void openCredits(track.mbid) },
 				...(track.available ? [radioAction(player, 'Go to song radio', [{ kind: 'track', mbid: track.mbid }], track.title)] : []),
 				shareMenuAction(trackShareTarget(track))
 			]}
@@ -92,6 +96,7 @@
 			onqueue={() => enqueueTracks(player, [track])}
 			onshare={() => shareTrack(track)}
 		/>
+		<section class="credits" aria-label="Credits"><h2>Credits</h2><TrackCredits mbid={track.mbid} /></section>
 	{:else if view.kind === 'loading'}
 		<div class="hero" role="status"><span class="nt-visually-hidden">Loading song</span><div class="cover skeleton"></div><div class="head"><i class="skeleton line short"></i><i class="skeleton line"></i></div></div>
 		<i class="skeleton play"></i>
@@ -116,6 +121,8 @@
 <style>
 	main.track { max-inline-size: none; display: grid; align-content: start; gap: var(--nt-space-px-24); }
 	section.notice { display: grid; justify-items: start; gap: var(--nt-space-px-12); margin: 0; padding: var(--nt-space-px-64) 0; border: 0; background: none; }
+	.credits { display: grid; gap: var(--nt-space-px-12); max-inline-size: 36rem; }
+	.credits h2 { margin: 0; font-size: var(--nt-text-xl); }
 	.notice h1 { font-size: var(--nt-text-3xl); line-height: var(--nt-leading-3xl); }
 	.notice p { margin: 0; color: var(--nt-fg-muted); }
 	.hero { display: grid; grid-template-columns: 14.5rem 1fr; align-items: end; gap: var(--nt-space-px-24); }

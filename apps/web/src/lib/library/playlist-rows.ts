@@ -15,7 +15,8 @@ export const recordingIds = (songs: readonly ({ mbid?: string; recordingMbid?: s
 
 export function trackRow(track: CatalogueTrack): TrackRow {
 	return {
-		key: track.mbid, id: playId(track), mbid: track.mbid, title: track.title, artist: track.artist,
+		key: track.mbid, id: playId(track), mbid: track.mbid, title: track.title, artist: track.artist_credit ?? track.artist,
+		...(track.artists && track.artists.length > 1 && { credits: track.artists }),
 		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }), album: track.release,
 		...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }), artUrl: track.art_url,
 		durationMs: track.duration_ms, playable: track.available

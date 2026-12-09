@@ -1654,6 +1654,7 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
             &Default::default(),
             false,
             &Default::default(),
+            &Default::default(),
         );
         assert_eq!(page["album"]["mbid"], GROUP);
         assert_eq!(page["album"]["release_mbid"], shown, "{page}");

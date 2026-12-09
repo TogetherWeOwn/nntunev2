@@ -2989,6 +2989,13 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue::TrackDbRow>, StoreError>> {
         async { Ok(None) }
     }
+    /// The credited artists of several recordings, those the mirror holds.
+    fn mirror_credits(
+        &self,
+        _recordings: &[String],
+    ) -> impl Future<Output = Result<crate::catalogue_credit::Credits, StoreError>> {
+        async { Ok(Default::default()) }
+    }
     /// A recording's credited artists, when the mirror holds them.
     fn mirror_credit(
         &self,
@@ -6898,7 +6905,13 @@ where
         return unavailable();
     };
     let plays = plays.unwrap_or_default();
-    catalogue_response(&page.render(&available, &titles, playable_only, &plays))
+    // Credits only add to a row: a failed read leaves each its release artist.
+    let credits = ctx
+        .store
+        .mirror_credits(&page.credit_targets(&available))
+        .await
+        .unwrap_or_default();
+    catalogue_response(&page.render(&available, &titles, playable_only, &plays, &credits))
 }
 
 /// `GET /v1/artists/{mbid}/extras`, `/pick` and `/sections/{section}`: the

@@ -9441,6 +9441,26 @@ impl Store for PgStore {
         .await
     }
 
+    async fn mirror_credits(
+        &self,
+        recordings: &[String],
+    ) -> Result<crate::catalogue_credit::Credits, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mirror = self.connect_mirror().await?;
+                let wanted: Vec<&str> = recordings.iter().map(String::as_str).collect();
+                crate::catalogue_credit::Credits::read(&mirror, &wanted)
+                    .await
+                    .inspect_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_credit");
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn mirror_credit(
         &self,
         recording_mbid: &str,

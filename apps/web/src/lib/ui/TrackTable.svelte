@@ -23,6 +23,7 @@
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
+	import { openCredits } from '../catalogue/openCredits.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { recordingIds } from '../library/playlist-rows.js';
 	import { tasteExclusionActions } from '../library/taste-exclusion-menu.js';
@@ -89,6 +90,7 @@
 			...(onradio && row.playable && songs.length ? [{ label: 'Go to song radio', run: () => onradio(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
+			...(songs.length ? [{ label: 'Show credits', run: () => void openCredits(songs[0]!) }] : []),
 			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...tasteExclusionActions('track', row.id),
@@ -255,7 +257,7 @@
 						{#if row.playable}<span class="title">{row.title}{#if current}<span class="nt-visually-hidden">, now playing</span>{/if}</span>
 						{:else}<span class="title">{row.title}</span>{/if}
 						{#if row.artist}
-							<span class="artist">{#if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}{#if row.plays !== undefined}<span class="inline-plays" aria-hidden="true"> · {formatCountShort(row.plays)}</span>{/if}</span>
+							<span class="artist">{#if row.credits}{#each row.credits as credit (credit.mbid + credit.join_phrase)}<a href={`/artist/${credit.mbid}`}>{credit.name}</a>{credit.join_phrase}{/each}{:else if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}{#if row.plays !== undefined}<span class="inline-plays" aria-hidden="true"> · {formatCountShort(row.plays)}</span>{/if}</span>
 						{:else if row.plays !== undefined}
 							<span class="artist inline-plays" aria-hidden="true">{formatCountShort(row.plays)}</span>
 						{/if}

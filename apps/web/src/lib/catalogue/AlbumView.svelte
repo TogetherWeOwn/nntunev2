@@ -22,6 +22,7 @@
 	import MediaCard from './MediaCard.svelte';
 	import { radioAction } from './radio-actions.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
+	import AlbumFooter from './AlbumFooter.svelte';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
 	import { albumRows, shareTrack } from './track-rows.js';
@@ -157,6 +158,7 @@
 		{:else}
 			<p class="empty">Nothing to play from this album yet. <a href="/settings">Show songs we don’t have yet</a></p>
 		{/if}
+		<AlbumFooter mbid={album.release_mbid ?? album.mbid} />
 		{@const others = data.versions.filter((v) => v.release_mbid !== album.release_mbid)}
 		{#if others.length}
 			<Shelf title="Other versions">
