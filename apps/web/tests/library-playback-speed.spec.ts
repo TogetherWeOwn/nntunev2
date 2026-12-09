@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { queueSong } from './helpers/library-page.js';
-import { openPlaybackOptions } from './helpers/playback-options.js';
+import { closePlaybackOptions, openPlaybackOptions } from './helpers/playback-options.js';
 
 const tracks = [
 	{ id: 'lib-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/lib-coral' },
@@ -20,6 +20,7 @@ async function openLibrary(page: Page) {
 
 async function enqueue(page: Page, index: number) {
 	const track = tracks[index]!;
+	await closePlaybackOptions(page);
 	await queueSong(page.locator(`[data-testid="library-item"][data-id="${track.id}"]`));
 }
 

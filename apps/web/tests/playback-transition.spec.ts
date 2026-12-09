@@ -7,6 +7,7 @@ import { PLAYBACK_PREFS_STORAGE_KEY } from '../src/lib/player/playbackPrefs.js';
 import {
 	fixtureCookie, hasFixtureSession, privateListeningRefusal, serveRangedAudio, test
 } from './helpers/private-music-fixture.js';
+import { nextButton, queueSong } from './helpers/library-page.js';
 
 // Measures the sound that reaches the audio destination, not the element's own events, so a gap or a
 // dip that only the listener would hear is visible. Run: pnpm --dir apps/web exec playwright test playback-transition
@@ -96,9 +97,7 @@ const setPrefs = (page: Page, prefs: { normalise: boolean; crossfadeSeconds: num
 async function play({ page, origin }: Env, clips: readonly Clip[], grantUrl: string, { early = true } = {}) {
 	await page.goto(origin + library.path);
 	if (!early) await page.evaluate(() => { (globalThis as { __nntuneEarlyTransition?: boolean }).__nntuneEarlyTransition = false; });
-	for (const { id } of clips) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
-	}
+	for (const { id } of clips) await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	const active = page.locator(player.currentQueueItem);
 	await expect(active).toHaveAttribute(player.queueId, clips[0]!.id);
 	const firstGrant = page.waitForRequest(grantUrl);
@@ -211,7 +210,7 @@ for (const normalise of [false, true]) {
 		const { source } = await play(env, clips, grantUrl);
 		const levels: number[] = [];
 		for (const [i, clip] of clips.entries()) {
-			if (i > 0) await page.getByTestId(player.next).click();
+			if (i > 0) await nextButton(page).click();
 			const started = await audioEvent(page, 'playing', source(clip));
 			await waitForPageTime(page, started.t + 12_100);
 			levels.push(levelDb((await readAudioProbe(page)).samples, started.t + 8000, started.t + 12_000));
