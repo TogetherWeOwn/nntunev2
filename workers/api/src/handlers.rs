@@ -6532,29 +6532,48 @@ where
     let Some(parsed) = crate::catalogue_search::parse_search_query(query) else {
         return validation_failed("invalid search query");
     };
-    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
-        Ok(only) => only,
-        Err(_) => return unavailable(),
+    // `playable=1` reads a wider page of the same cached search, then asks only about the
+    // recordings that page found. A service key gets the whole catalogue, as before.
+    let wanted = parsed.playable && bearer.is_none();
+    let window = crate::catalogue_search::SearchQuery {
+        limit: if wanted {
+            crate::catalogue_search::PLAYABLE_WINDOW
+        } else {
+            parsed.limit
+        },
+        ..parsed.clone()
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let Ok(mut found) = ctx.store.catalogue_search(&parsed, scope.as_deref()).await else {
+    let Ok(mut found) = ctx.store.catalogue_search(&window, None).await else {
         return unavailable();
     };
-    let available = match only {
-        Some(available) => available,
-        None => {
-            let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+    let mbids: Vec<&str> = found.tracks.iter().map(|hit| hit.mbid.as_str()).collect();
+    let browser = match wanted {
+        true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&mbids)).await,
+        false => Ok(None),
+    };
+    let (available, kept) = match browser {
+        Ok(Some(available)) => (available, true),
+        Ok(None) => {
             match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &mbids).await {
-                Ok(available) => available,
+                Ok(available) => (available, false),
                 Err(_) => return unavailable(),
             }
         }
+        Err(_) => return unavailable(),
     };
     found
         .tracks
         .iter_mut()
         .for_each(|t| t.set_playable(&available));
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
+    if kept {
+        found.tracks.retain(|t| t.available);
+    }
+    if wanted {
+        found.tracks.truncate(parsed.limit);
+        found.albums.truncate(parsed.limit);
+        found.artists.truncate(parsed.limit);
+    }
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
         "artists": found.artists,
@@ -12418,6 +12437,10 @@ pub(crate) mod tests {
         chart_reads: RefCell<Vec<(crate::catalogue_charts::Chart, u64)>>,
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
+        /// The limit each mirror search was asked for, and each browser playable
+        /// read's recording list (`None` is the whole catalogue).
+        search_limits: RefCell<Vec<usize>>,
+        playable_reads: RefCell<Vec<Option<Vec<String>>>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         member_settings: RefCell<HashMap<String, crate::preference_rows::MemberSettings>>,
@@ -13117,6 +13140,9 @@ pub(crate) mod tests {
             _: &crate::private_listening::PrivateListening,
             recordings: Option<&[&str]>,
         ) -> Result<crate::catalogue::Playable, StoreError> {
+            self.playable_reads
+                .borrow_mut()
+                .push(recordings.map(|r| r.iter().map(ToString::to_string).collect()));
             let playable = self.browser_playable.borrow();
             self.playable_asked
                 .borrow_mut()
@@ -15058,12 +15084,10 @@ pub(crate) mod tests {
         }
         async fn catalogue_search(
             &self,
-            _: &crate::catalogue_search::SearchQuery,
-            only: Option<&[String]>,
+            query: &crate::catalogue_search::SearchQuery,
+            _: Option<&[String]>,
         ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
-            self.catalogue_only
-                .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
+            self.search_limits.borrow_mut().push(query.limit);
             Ok(self.search_results.borrow().clone())
         }
         async fn search_lyrics(

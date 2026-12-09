@@ -32,6 +32,10 @@ mod filters;
 pub use filters::Filters;
 
 const SEARCH_MAX_LIMIT: usize = 25;
+/// A `playable=1` search reads this many of the best matches, keeps the ones the caller can
+/// play and trims to `limit`. The playable lookup then covers only those recordings, never the
+/// whole catalogue, and the read is the same cached one every caller shares.
+pub(crate) const PLAYABLE_WINDOW: usize = 100;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
 const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
@@ -442,8 +446,10 @@ pub(crate) async fn search_mirror(
         albums,
         tracks,
     };
-    let short_albums = wants_albums && results.albums.len() < query.limit;
-    let short_tracks = wants_tracks && results.tracks.len() < query.limit;
+    // A widened `playable=1` page must not run the second pass for rows nobody will see.
+    let page = query.limit.min(SEARCH_MAX_LIMIT);
+    let short_albums = wants_albums && results.albums.len() < page;
+    let short_tracks = wants_tracks && results.tracks.len() < page;
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
