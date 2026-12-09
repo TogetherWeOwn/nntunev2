@@ -43,8 +43,7 @@
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'lyrics', label: 'Lyrics' }
 	];
-	// The API takes 2, but an uncached 2-letter prefix can take seconds there; the old suggest box also waited for 3.
-	const QUERY_MIN = 3, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
+	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
