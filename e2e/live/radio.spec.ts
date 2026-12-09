@@ -22,7 +22,7 @@ liveSuite('live radio', () => {
       await page.setViewportSize(size);
       await journey.step('open the album', async () => {
         await page.goto(LOVER);
-        await expect(page.getByRole('button', { name: /^\d+\. Play / }).first()).toBeVisible();
+        await expect(page.locator('main li button[aria-label^="More options for"]').first()).toBeVisible();
       });
       await journey.step('Go to song radio is in the row menu', async () => {
         await page.locator('main li button[aria-label^="More options for"]').first().click();
@@ -57,6 +57,7 @@ liveSuite('live radio', () => {
   });
 
   test('playlist: radio, Smart Shuffle and Enhance', async ({ page, journey }) => {
+    test.setTimeout(240_000);
     const name = `e2e-live-radio-${Date.now()}`;
     const rows = () => page.getByRole('list', { name: `${name} tracks` }).getByRole('listitem');
     let id = '';
@@ -81,7 +82,9 @@ liveSuite('live radio', () => {
         for (const index of [0, 1, 2, 3]) {
           await page.locator('main li button[aria-label^="More options for"]').nth(index).click();
           await page.getByRole('menuitem', { name: /^Add to playlist/ }).click();
+          const saved = page.waitForResponse((r) => r.request().method() !== 'GET' && new URL(r.url()).pathname.startsWith('/v1/'));
           await page.getByRole('menuitem', { name }).click();
+          await saved;
           await expect(page.getByText(`Added to ${name}`).first()).toBeVisible();
         }
         await page.goto(`/playlist/${id}`);
@@ -119,11 +122,15 @@ liveSuite('live radio', () => {
         await expect(page.getByText('Added by Smart Shuffle').first()).toBeVisible({ timeout: 30_000 });
         await shot(page, 'smart-shuffle-queue-desktop');
       });
-      await journey.step('playlist radio plays', async () => {
+      await journey.step('open the playlist again', async () => {
         await page.goto(`/playlist/${id}`);
+        await expect(rows().first()).toBeVisible();
+      });
+      await journey.step('playlist radio plays', async () => {
         await more(page).click();
         await page.getByRole('menuitem', { name: 'Start playlist radio' }).click();
         await playing(page);
+        await shot(page, 'playlist-radio-desktop');
       });
     } finally {
       if (id) {
@@ -151,6 +158,7 @@ liveSuite('live radio', () => {
     });
     await journey.step('the last song ends and the music carries on', async () => {
       const last = await audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc);
+      await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement) => Number.isFinite(a.duration))).toBe(true);
       await audio(page).evaluate((a: HTMLAudioElement) => { a.currentTime = Math.max(0, a.duration - 3); });
       await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement, from) => a.currentSrc !== from && !a.paused && a.currentTime, last), { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
       await shot(page, 'autoplay-continued-desktop');

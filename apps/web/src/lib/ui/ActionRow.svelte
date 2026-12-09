@@ -103,7 +103,7 @@
 	.actions button:disabled { opacity: 0.5; cursor: default; }
 	.actions button.round { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; }
 	.actions button.round.on { color: var(--nt-accent); }
-	.actions :global(button.pill) { min-block-size: var(--nt-control-sm); padding: 0 var(--nt-space-px-16); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: 700; cursor: pointer; }
+	.actions :global(button.pill) { flex: none; min-block-size: var(--nt-control-sm); padding: 0 var(--nt-space-px-16); border: 1px solid var(--nt-fg-muted); white-space: nowrap; border-radius: var(--nt-radius-pill); background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: 700; cursor: pointer; }
 	.actions :global(button.pill:hover:not(:disabled)) { border-color: var(--nt-fg); }
 	.actions :global(button.pill:disabled) { opacity: 0.5; cursor: default; }
 	.lead :global(:is(button.ask, .state)) { min-block-size: var(--nt-control-lg); padding-inline: var(--nt-space-px-24); border-radius: var(--nt-radius-pill); font-size: var(--nt-text-base); }
@@ -115,6 +115,6 @@
 	.find input { inline-size: min(14rem, 40vw); min-block-size: 2rem; padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); outline: none; }
 	.find:focus-within { outline: 2px solid var(--nt-focus-ring); }
 	.actions button.sort { display: flex; align-items: center; gap: var(--nt-space-px-4); padding-inline: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); font-size: var(--nt-text-sm); }
-	@media (width <= 40rem) { .actions { gap: var(--nt-space-px-4); } .tools { gap: var(--nt-space-px-4); } }
+	@media (width <= 40rem) { .actions { flex-wrap: wrap; gap: var(--nt-space-px-4); } .tools { gap: var(--nt-space-px-4); } }
 	@media (prefers-reduced-motion: reduce) { .actions button.play:hover:not(:disabled) { transform: none; } }
 </style>
