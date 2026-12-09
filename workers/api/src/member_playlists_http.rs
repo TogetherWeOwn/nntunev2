@@ -219,6 +219,35 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
     })
 }
 
+/// `q` once (2 to 100 characters, no control characters) and
+/// `limit` once (1 to 25, default 10); anything else is refused.
+fn search_command(raw: &str) -> Option<Command<'static>> {
+    let (mut q, mut limit) = (None, None);
+    for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        match &*name {
+            "q" if q.is_none() => q = Some(value.into_owned()),
+            "limit" if limit.is_none() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                limit = Some(value.parse().unwrap_or(0))
+            }
+            _ => return None,
+        }
+    }
+    let q =
+        q.filter(|q| (2..=100).contains(&q.chars().count()) && !q.contains(char::is_control))?;
+    let phrase = q.trim().to_lowercase();
+    let words: Vec<String> = phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let limit = limit.unwrap_or(10);
+    (1..=25).contains(&limit).then_some(Command::SearchPublic {
+        words,
+        phrase,
+        limit,
+    })
+}
+
 pub(super) async fn serve<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -235,6 +264,25 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
+    if matches!(route, PlaylistRoute::Search) {
+        return match (req.method.as_str(), search_command(query)) {
+            // Nothing but punctuation holds no word to match, so it finds nothing.
+            ("GET", Some(Command::SearchPublic { words, .. })) if words.is_empty() => {
+                json_response(200, serde_json::json!({"items": []}))
+            }
+            ("GET", Some(command)) => match ctx
+                .store
+                .member_playlists(&claims.user_id, ctx.now, command)
+                .await
+            {
+                Ok(Outcome::Done(items)) => json_response(200, serde_json::json!({"items": items})),
+                Ok(_) => not_found(),
+                Err(_) => unavailable(),
+            },
+            ("GET", None) => validation_failed("invalid query"),
+            _ => not_found(),
+        };
+    }
     if let PlaylistRoute::Recommendations(id) = route {
         return match req.method.as_str() {
             "GET" => recommendations(ctx, &claims.user_id, id, query).await,

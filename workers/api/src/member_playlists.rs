@@ -39,6 +39,13 @@ pub enum Command<'a> {
     },
     Read(&'a str),
     ReadPublic(&'a str),
+    /// Public playlists whose name holds every word, best first: `phrase` is
+    /// the whole query, lower-cased, for ranking names that start with it.
+    SearchPublic {
+        words: Vec<String>,
+        phrase: String,
+        limit: i64,
+    },
     Patch {
         id: &'a str,
         name: Option<String>,
@@ -145,6 +152,17 @@ const READ_PUBLIC: &str = concat!(
     track_list!(),
     ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
+);
+// No owner identity or folder, like READ_PUBLIC. A name matches when it holds
+// every word; the few playlists a small invite-only site has need no index.
+const SEARCH_PUBLIC: &str = concat!(
+    "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
+     FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
+    summary!(),
+    " - 'folder_id') AS summary FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
+     WHERE p.is_public AND u.deleting_at IS NULL \
+       AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE position(w IN lower(p.name)) = 0) \
+     ORDER BY prefix DESC, p.updated_at DESC, p.id LIMIT $3) s"
 );
 const READ_COVER: &str = "SELECT p.cover FROM public.member_playlists p \
     WHERE p.id = $2 AND p.cover IS NOT NULL AND (p.user_id = $1 OR (p.is_public AND EXISTS \
@@ -337,6 +355,19 @@ pub async fn execute(
         }
         Command::ReadPublic(id) => {
             let found = document(&*db, READ_PUBLIC, &[text(&id)]).await?;
+            return Ok(found.map_or(Outcome::NotFound, Outcome::Done));
+        }
+        Command::SearchPublic {
+            words,
+            phrase,
+            limit,
+        } => {
+            let args: [Arg<'_>; 3] = [
+                (&words, Type::TEXT_ARRAY),
+                text(&phrase),
+                (&limit, Type::INT8),
+            ];
+            let found = document(&*db, SEARCH_PUBLIC, &args).await?;
             return Ok(found.map_or(Outcome::NotFound, Outcome::Done));
         }
         Command::ReadCover(id) => {
@@ -558,9 +589,11 @@ async fn write(
             }
             Outcome::Done(json!({"playlists": mapping}))
         }
-        Command::List | Command::Read(_) | Command::ReadPublic(_) | Command::ReadCover(_) => {
-            return Err(StoreError);
-        }
+        Command::List
+        | Command::Read(_)
+        | Command::ReadPublic(_)
+        | Command::SearchPublic { .. }
+        | Command::ReadCover(_) => return Err(StoreError),
     })
 }
 

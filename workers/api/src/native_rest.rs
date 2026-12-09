@@ -484,6 +484,7 @@ pub(crate) enum PlaylistRoute<'a> {
     Folders,
     Folder(&'a str),
     Public(&'a str),
+    Search,
     CoverImage(&'a str),
 }
 
@@ -513,6 +514,7 @@ pub(crate) fn playlist_route(path: &str) -> Option<PlaylistRoute<'_>> {
         ["me", "playlist-folders"] => Folders,
         ["me", "playlist-folders", id] if handle(id) => Folder(id),
         ["public-playlists", id] if handle(id) => Public(id),
+        ["search", "playlists"] => Search,
         ["playlist-covers", id, n] if handle(id) && n.bytes().all(|b| b.is_ascii_digit()) => {
             CoverImage(id)
         }

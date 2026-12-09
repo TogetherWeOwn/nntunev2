@@ -72,6 +72,14 @@ export class PlaylistClient extends ApiClient {
 		return toPlaylistDetail(await this.get<unknown>(`/v1/public-playlists/${encodeURIComponent(id)}`, undefined, signal), 200);
 	}
 
+	/** Public playlists whose name holds every word of `q`; no owner is named. */
+	async searchPublicPlaylists(q: string, limit: number, signal?: AbortSignal): Promise<PlaylistSummary[]> {
+		const items = record(await this.get<unknown>(`/v1/search/playlists?${new URLSearchParams({ q, limit: String(limit) })}`, undefined, signal))?.items;
+		const rows = Array.isArray(items) ? items.map(toPlaylist) : null;
+		if (!rows?.every((row) => row)) throw invalidPlaylists(200);
+		return rows as PlaylistSummary[];
+	}
+
 	async patchPlaylist(id: string, patch: PlaylistPatch): Promise<PlaylistSummary> {
 		const row = toPlaylist(await this.playlistJson<unknown>(`${PLAYLISTS}/${encodeURIComponent(id)}`, 'PATCH', patch));
 		if (!row) throw invalidPlaylists(200);

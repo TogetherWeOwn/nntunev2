@@ -141,8 +141,18 @@ liveSuite('live member', () => {
         await page.reload();
         await more();
         await expect(page.getByRole('menuitem', { name: /^Make private/ })).toBeVisible();
+        await page.keyboard.press('Escape');
+        // Public means listed in search; private means gone from it.
+        const found = `/search?${new URLSearchParams({ q: name, type: 'playlists' })}`;
+        await page.goto(found);
+        await expect(page.locator(`main a[href="/playlist/${ids[0]}"]`)).toBeVisible();
+        await page.goto(`/playlist/${ids[0]}`);
+        await more();
         await page.getByRole('menuitem', { name: /^Make private/ }).click();
         await page.waitForLoadState('networkidle');
+        await page.goto(found);
+        await expect(page.getByText(`No playlists for “${name}”`)).toBeVisible();
+        await page.goto(`/playlist/${ids[0]}`);
       });
       await journey.step('edit details opens on a phone, where the rail is hidden', async () => {
         await page.setViewportSize({ width: 390, height: 844 });
