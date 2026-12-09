@@ -20,6 +20,7 @@ R_PRIMARY = "aaaaaaaa-0000-4000-8000-000000000002"  # sorts before R_LOWEST, ids
 R_LOWEST = "bbbbbbbb-0000-4000-8000-000000000001"
 R_ESCAPED = "cccccccc-0000-4000-8000-000000000004"
 R_NO_ALIAS = "dddddddd-0000-4000-8000-000000000003"
+R_HINT, R_ENDED = "ffffffff-0000-4000-8000-000000000008", "ffffffff-0000-4000-8000-000000000009"
 R_DIGITS, R_LETTER, R_NULL = (f"eeeeeeee-0000-4000-8000-00000000000{n}" for n in (5, 6, 7))
 
 
@@ -27,9 +28,10 @@ def recording(id, gid, name):
     return "\t".join([str(id), gid, name, *["\\N"] * 6]) + "\n"
 
 
-def alias(id, recording_id, name, primary):
+def alias(id, recording_id, name, primary, type="1", ended=False):
     fields = ["\\N"] * 16
     fields[0], fields[1], fields[2], fields[14] = str(id), str(recording_id), name, "t" if primary else "f"
+    fields[6], fields[15] = type, "t" if ended else "f"
     return "\t".join(fields) + "\n"
 
 
@@ -38,17 +40,21 @@ DUMP = {
         recording(1, R_LOWEST, "\U0001F534") + recording(2, R_PRIMARY, "???")
         + recording(3, R_NO_ALIAS, "…")
         + recording(4, R_ESCAPED, "\\xf0\\x9f\\x94\\xb4")  # the red circle, as COPY writes bytes
-        + recording(5, R_DIGITS, "1999") + recording(6, R_LETTER, "Ω") + recording(7, R_NULL, "\\N")),
+        + recording(5, R_DIGITS, "1999") + recording(6, R_LETTER, "Ω") + recording(7, R_NULL, "\\N")
+        + recording(8, R_HINT, "♡") + recording(9, R_ENDED, "♢")),
     "recording_alias": (
         alias(20, 1, "★", True)  # symbol-only alias: never a candidate, even as primary
         + alias(22, 1, "Red Bar", False) + alias(21, 1, "Crimson", False)
         + alias(32, 2, "Second primary", True) + alias(30, 2, "Not primary", False)
         + alias(31, 2, "First primary", True)
         + alias(40, 3, "★", False)
+        + alias(70, 8, "heart", False, type="2") + alias(71, 8, "Love", False)  # a search hint is not preferred
+        + alias(72, 9, "Gone", True, ended=True)  # an ended alias is never a candidate
         + alias(50, 4, "Red\\tBar", False)
         + alias(60, 5, "Nope", True) + alias(61, 6, "Omega", True) + alias(62, 7, "Never", True)),
 }
-EXPECTED = f"{R_PRIMARY}\tFirst primary\n{R_LOWEST}\tCrimson\n{R_ESCAPED}\tRed\\tBar\n"
+EXPECTED = (f"{R_PRIMARY}\tFirst primary\n{R_LOWEST}\tCrimson\n{R_ESCAPED}\tRed\\tBar\n"
+            f"{R_HINT}\tLove\n")
 
 
 def tar_bytes(members):

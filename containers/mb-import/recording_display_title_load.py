@@ -10,8 +10,9 @@ never unpacked), or `-` for an uncompressed tar on stdin.
 
 A title is symbol-only when it is not empty and holds no letter or number (see
 is_symbol_only). For each symbol-only recording `extract` picks one alias that
-does hold a letter or number: a primary alias (primary_for_locale = 't') first,
-then the lowest alias id. Recordings with no such alias get no row. It writes
+does hold a letter or number and has not ended: a primary alias (primary_for_locale
+= 't') first, then one that is not a search hint (alias type 2, meant for search,
+not display), then the lowest alias id. Recordings with no such alias get no row. It writes
 COPY text format `recording_mbid, title` ordered by recording, with the title
 as upstream wrote it, escapes included. Candidate aliases wait in a SQLite file
 under --scratch because the tar can list the alias table before the recording
@@ -38,7 +39,8 @@ from pathlib import Path
 # with each table's field count.
 FIELD_COUNTS = {"recording": 9, "recording_alias": 16}
 RECORDING_ID, RECORDING_GID, RECORDING_NAME = range(3)
-ALIAS_ID, ALIAS_RECORDING, ALIAS_NAME, ALIAS_PRIMARY = 0, 1, 2, 14
+ALIAS_ID, ALIAS_RECORDING, ALIAS_NAME, ALIAS_TYPE, ALIAS_PRIMARY, ALIAS_ENDED = 0, 1, 2, 6, 14, 15
+SEARCH_HINT = b"2"
 UUID = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ASCII_ALNUM = re.compile(rb"[A-Za-z0-9]")
 COPY_ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|[bfnrtv\\])?")
@@ -46,11 +48,11 @@ COPY_NAMED = {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b
 
 SCHEMA = """
 CREATE TABLE rec (id INTEGER PRIMARY KEY, gid TEXT NOT NULL);
-CREATE TABLE alias (id INTEGER PRIMARY KEY, rec INTEGER NOT NULL, prim INTEGER NOT NULL, name TEXT NOT NULL);
-CREATE INDEX alias_rec ON alias (rec, prim DESC, id);
+CREATE TABLE alias (id INTEGER PRIMARY KEY, rec INTEGER NOT NULL, prim INTEGER NOT NULL, hint INTEGER NOT NULL, name TEXT NOT NULL);
+CREATE INDEX alias_rec ON alias (rec, prim DESC, hint, id);
 """
 JOINED = """
-SELECT r.gid, (SELECT a.name FROM alias a WHERE a.rec = r.id ORDER BY a.prim DESC, a.id LIMIT 1) AS title
+SELECT r.gid, (SELECT a.name FROM alias a WHERE a.rec = r.id ORDER BY a.prim DESC, a.hint, a.id LIMIT 1) AS title
 FROM rec r WHERE title IS NOT NULL ORDER BY r.gid
 """
 
@@ -127,17 +129,17 @@ def recording_rows(lines):
 
 
 def alias_rows(lines):
-    """Yield (id, recording id, primary, raw name) of each alias that holds a letter or number."""
+    """Yield (id, recording id, primary, search hint, raw name) of each live alias that holds a letter or number."""
     for number, line in enumerate(lines, 1):
         f = split_exact("recording_alias", number, line)
         name = f[ALIAS_NAME]
-        if name == b"\\N":
+        if name == b"\\N" or f[ALIAS_ENDED] == b"t":
             continue
         if f[ALIAS_PRIMARY] not in (b"t", b"f"):
             fail(f"recording_alias: line {number} has an invalid primary_for_locale")
         title = decode_field("recording_alias", number, name)
         if title and not is_symbol_only(title):
-            yield int(f[ALIAS_ID]), int(f[ALIAS_RECORDING]), f[ALIAS_PRIMARY] == b"t", name.decode()
+            yield int(f[ALIAS_ID]), int(f[ALIAS_RECORDING]), f[ALIAS_PRIMARY] == b"t", f[ALIAS_TYPE] == SEARCH_HINT, name.decode()
 
 
 def table_sources(dump):
@@ -170,7 +172,7 @@ def extract(dump, out_path, scratch):
     db.executescript("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA temp_store = FILE;" + SCHEMA)
     inserts = {
         "recording": ("INSERT INTO rec VALUES (?, ?)", recording_rows),
-        "recording_alias": ("INSERT INTO alias VALUES (?, ?, ?, ?)", alias_rows),
+        "recording_alias": ("INSERT INTO alias VALUES (?, ?, ?, ?, ?)", alias_rows),
     }
     seen = set()
     for table, lines in table_sources(dump):
@@ -204,6 +206,7 @@ def rows_of(path):
             fields = line.rstrip(b"\n").split(b"\t")
             if len(fields) != 2 or not UUID.fullmatch(fields[0]) or not fields[1]:
                 fail(f"{path}: line {number} is not a display title row")
+            decode_field(str(path), number, fields[1])
             yield fields[0] + b"\t" + fields[1] + b"\n"
 
 
