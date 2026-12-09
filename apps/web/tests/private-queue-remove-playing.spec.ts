@@ -4,6 +4,7 @@ import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { nextButton, queueClick, queueSong } from './helpers/library-page.js';
+import { pinEndOfTrackAdvance } from './helpers/private-music-fixture.js';
 
 const fixtureCookie = 'private_music_fixture_session';
 const listener = `${fixtureCookie}=synthetic-listener`;
@@ -141,6 +142,7 @@ async function openInvitedQueue(page: Page, origin: string) {
 }
 
 test('removing the upcoming private track preserves the playing receipt and skips it on natural end', async ({ page, origin }) => {
+	await pinEndOfTrackAdvance(page);
 	const { first, upcoming: removed, later: survivor, grantUrl, grants, mediaPath, tab, firstSource, queue, active, audio, player, assertQueue } =
 		await openInvitedQueue(page, origin);
 	const removedRow = queue.and(page.locator(`[${contract.queueId}="${removed.id}"]`));

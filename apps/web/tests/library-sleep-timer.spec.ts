@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 test('a duration armed in Library pauses the same player on return to a visible Home tab', async ({ page }) => {
 	await page.clock.install({ time: '2026-01-01T00:00:00Z' });
@@ -24,6 +25,7 @@ test('a duration armed in Library pauses the same player on return to a visible 
 	const minutes = timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)' });
 	const arm = timer.getByRole('button', { name: 'Sleep after duration' });
 	const timerStatus = timer.getByTestId('sleep-timer-status');
+	await openPlaybackOptions(page);
 	await minutes.fill('1');
 	await arm.press('Enter');
 	await page.clock.runFor(30_000);

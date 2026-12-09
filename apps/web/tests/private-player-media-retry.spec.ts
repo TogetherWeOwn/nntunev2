@@ -4,6 +4,7 @@ import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { queueSong } from './helpers/library-page.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 const selected = { id: '00000000-0000-4000-8000-000000001101', title: 'Relay retry tone', duration_ms: 14_000 };
 const companion = { id: '00000000-0000-4000-8000-000000001102', title: 'Queue companion', duration_ms: 14_000 };
@@ -195,6 +196,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 	else expect(failedMediaRequests).toEqual([mediaUrl]);
 	expect(new Set(failedMediaRequests)).toEqual(new Set([mediaUrl]));
 	await expect(audio).toHaveAttribute('src', mediaPath);
+	await openPlaybackOptions(page);
 	await speed.selectOption(initialSpeed);
 	await expect(speed).toHaveValue(initialSpeed);
 	await expect(audio).toHaveJSProperty('playbackRate', Number(initialSpeed));
@@ -227,6 +229,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 
 		await retry.press('Enter');
 		await expect.poll(() => plays).toEqual(expectedPlays);
+		await openPlaybackOptions(page);
 		if (resumedSpeed !== initialSpeed) await speed.selectOption(resumedSpeed);
 		await expect(speed).toHaveValue(resumedSpeed);
 		await expect(audio).toHaveJSProperty('playbackRate', Number(resumedSpeed));
@@ -276,6 +279,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 	await expect.poll(() => firstPlaying.jsonValue()).toEqual({ rate: Number(resumedSpeed) });
 	await firstPlaying.dispose();
 	await expect(audio).toHaveJSProperty('playbackRate', Number(resumedSpeed));
+	await openPlaybackOptions(page);
 	await expect(speed).toHaveValue(resumedSpeed);
 	await expect(retry).toHaveCount(0);
 	await expect(audio).toHaveAttribute('src', mediaPath);

@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 
 test('natural advance keeps the selected speed when the next private track starts playing', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -70,6 +71,7 @@ test('natural advance keeps the selected speed when the next private track start
 	const secondSource = mediaUrl(second, session);
 	await expect(audio).toHaveJSProperty('currentSrc', firstSource);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	await openPlaybackOptions(page);
 	await speed.selectOption('1.5');
 	await expect(audio).toHaveJSProperty('playbackRate', 1.5);
 

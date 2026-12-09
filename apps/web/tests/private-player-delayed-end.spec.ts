@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
-import { playQueuedTrack, test } from './helpers/private-music-fixture.js';
+import { pinEndOfTrackAdvance, playQueuedTrack, test } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
 
 type DelayedEndAudio = HTMLAudioElement & {
@@ -85,6 +85,7 @@ test('a delayed private track end leaves the selected replacement playing until 
 	};
 
 	await fixture.signIn();
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const track of tracks) {
 		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));

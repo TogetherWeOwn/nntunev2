@@ -1,0 +1,124 @@
+import { expect, test, vi } from 'vitest';
+import { currentTrack } from './queue.js';
+import { setup } from './fixtures/browserPlayback.js';
+
+type Fake = ReturnType<ReturnType<typeof setup>['attach']> & { buffered?: unknown; currentTime: number };
+const wholeTrack = { length: 1, start: () => 0, end: () => 120 };
+const advance = (audio: Fake, seconds: number) => {
+	audio.currentTime = seconds;
+	audio.dispatchEvent(new Event('timeupdate'));
+};
+
+async function playing(buffered = true) {
+	const fixture = setup();
+	await fixture.play(0);
+	const first = fixture.media.audio as unknown as Fake;
+	expect(first.paused).toBe(false);
+	if (buffered) first.buffered = wholeTrack;
+	const early = (n = 1) => fixture.requests().filter((body) => body.track_id === 'second' && body.auto_advance).slice(0, n);
+	return { ...fixture, first, early };
+}
+
+test('a buffered track hands over to its successor with one early grant and keeps playing until it ends', async () => {
+	const { media, queue, requests, first, early } = await playing();
+	advance(first, 118.4);
+	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
+	expect(early()).toHaveLength(1);
+	// Still the old track: the early grant alone changes neither the queue nor the decoder.
+	expect([queue.snapshot.currentIndex, first.pause.mock.calls.length]).toEqual([0, 0]);
+
+	advance(first, 119.6);
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+	const successor = media.audio as unknown as Fake & { play: ReturnType<typeof vi.fn> };
+	expect(successor).not.toBe(first);
+	advance(first, 119.95);
+	await vi.waitFor(() => expect(successor.play).toHaveBeenCalledOnce());
+	// The old element was handed over, not paused, and its end no longer reaches the controller.
+	expect(first.pause).not.toHaveBeenCalled();
+	const before = requests().length;
+	first.ended = true;
+	first.dispatchEvent(new Event('ended'));
+	expect(first.pause).toHaveBeenCalledOnce();
+	expect(requests()).toHaveLength(before);
+	expect(media.transition.phase).toBe('idle');
+	expect(currentTrack(queue.snapshot)?.id).toBe('second');
+});
+
+test('a refused early grant changes nothing, and the ordinary end of track asks again', async () => {
+	const { player, media, queue, fetchFn, requests, first, early } = await playing();
+	fetchFn.mockResolvedValueOnce(new Response(null, { status: 409 }));
+	const announcement = player.queueAnnouncement.text;
+	advance(first, 118.4);
+	await vi.waitFor(() => expect(early()).toHaveLength(1));
+	await vi.waitFor(() => expect(media.transition.phase).toBe('idle'));
+	expect([queue.snapshot.currentIndex, first.pause.mock.calls.length, player.queueAnnouncement.text]).toEqual([0, 0, announcement]);
+	// It is not asked for again while the same element plays on.
+	advance(first, 119.5);
+	await Promise.resolve();
+	expect(early(2)).toHaveLength(1);
+
+	first.finish();
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+	expect(requests().filter((body) => body.track_id === 'second')).toHaveLength(2);
+});
+
+test('a grant already held when the track ends is used instead of asking again', async () => {
+	const { media, queue, requests, first, early } = await playing();
+	advance(first, 118.4);
+	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
+	const asked = requests().length;
+	first.finish();
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+	expect(requests()).toHaveLength(asked);
+	expect(early()).toHaveLength(1);
+});
+
+test.each([
+	['the buffer does not reach the end', async () => (await playing(false))],
+	['the start of the track is no longer buffered', async () => {
+		const f = await playing(false);
+		f.first.buffered = { length: 1, start: () => 30, end: () => 120 };
+		return f;
+	}],
+	['repeat-one is on', async () => { const f = await playing(); f.media.setRepeat('one', null); return f; }],
+	['a sleep timer will stop at the end of this track', async () => {
+		const f = await playing();
+		f.media.sleepTimer.start({ kind: 'end-of-track' }, 'Sleep after this track');
+		return f;
+	}]
+])('nothing is requested early when %s', async (_name, prepare) => {
+	const { media, first, early } = await prepare();
+	advance(first, 118.9);
+	await Promise.resolve();
+	expect(early()).toHaveLength(0);
+	expect(media.transition.phase).toBe('idle');
+});
+
+test('pausing while both tracks are playing pauses both, and the old tail is not resumed', async () => {
+	const { media, queue, first } = await playing();
+	advance(first, 118.4);
+	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
+	advance(first, 119.6);
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+	const successor = media.audio as unknown as Fake & { play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn> };
+	advance(first, 119.95);
+	await vi.waitFor(() => expect(successor.play).toHaveBeenCalledOnce());
+	media.pauseCurrent();
+	expect(first.pause).toHaveBeenCalledOnce();
+	expect(successor.pause).toHaveBeenCalledOnce();
+	expect(media.transition.phase).toBe('idle');
+});
+
+test('a pause before the new track has started cancels its start', async () => {
+	const { media, queue, first } = await playing();
+	advance(first, 118.4);
+	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
+	advance(first, 119.6);
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+	const successor = media.audio as unknown as Fake & { play: ReturnType<typeof vi.fn> };
+	media.pauseCurrent();
+	advance(first, 119.95);
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	expect(successor.play).not.toHaveBeenCalled();
+	expect(first.pause).toHaveBeenCalledOnce();
+});

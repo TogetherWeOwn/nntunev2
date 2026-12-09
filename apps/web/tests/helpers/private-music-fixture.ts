@@ -62,6 +62,12 @@ export const test = base.extend<{ origin: string; privateMediaMiddleware?: Conne
 	}
 });
 
+// Keeps only the end-of-track advance, for specs that assert what follows the native ended event.
+// The early hand-over is proven in playback-transition.spec.ts.
+export function pinEndOfTrackAdvance(page: Page) {
+	return page.addInitScript(() => { (globalThis as { __nntuneEarlyTransition?: boolean }).__nntuneEarlyTransition = false; });
+}
+
 // The private listening access check refuses new grants with this response.
 export const privateListeningRefusal = { code: 'forbidden', message: 'private listening access required', retryable: false };
 

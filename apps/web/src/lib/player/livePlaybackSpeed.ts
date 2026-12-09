@@ -71,6 +71,11 @@ export function createLivePlaybackSpeed(target: () => RateTarget | undefined) {
 			if (preference && !writePort) write(rate);
 			return get(state).rate;
 		},
+		/** Settings can choose the speed before anything is loaded; a loaded source follows at once. */
+		setDefault(rate: number): void {
+			if (target()) this.set(rate);
+			else if (!writePort) preference?.set(rate);
+		},
 		observe(current = target()): number | null {
 			if (!current || writePort) return null;
 			const rate = read(current);

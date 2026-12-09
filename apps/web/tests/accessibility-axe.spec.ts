@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
+import { openPlaybackOptions } from './helpers/playback-options.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
@@ -183,9 +184,12 @@ invitedLibraryTest.describe('Library player', () => {
 				await expect(player.getByRole('slider', { name: /^Volume \d+%$/ })).toBeVisible();
 				await expect(player.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
 			}
-			await expect(page.getByRole('combobox', { name: 'Playback speed', exact: true })).toBeVisible();
-			const timer = page.getByRole('region', { name: 'Sleep timer', exact: true });
-			await expect(timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)', exact: true })).toBeVisible();
+			if (viewport.width >= 800) {
+				await openPlaybackOptions(page);
+				await expect(page.getByRole('combobox', { name: 'Playback speed', exact: true })).toBeVisible();
+				const timer = page.getByRole('region', { name: 'Sleep timer', exact: true });
+				await expect(timer.getByRole('spinbutton', { name: 'Sleep timer (minutes)', exact: true })).toBeVisible();
+			}
 			await expectNoSeriousOrCriticalViolations(page, name);
 		});
 	}

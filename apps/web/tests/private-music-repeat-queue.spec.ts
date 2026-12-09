@@ -1,7 +1,7 @@
 import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, pinEndOfTrackAdvance, serveFlac, test } from './helpers/private-music-fixture.js';
 import { queueClick, queueSong, setRepeat } from './helpers/library-page.js';
 
 test('invited Library Repeat Queue follows the edited order and wraps with a fresh grant', async ({ page, context, origin }) => {
@@ -87,6 +87,7 @@ test('invited Library Repeat Queue follows the edited order and wraps with a fre
 		), `${track.title} plays from its new receipt near the start`).toBe(true);
 	};
 
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of catalogue) {
 		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));

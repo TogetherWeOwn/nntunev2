@@ -12,12 +12,12 @@
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { preferences, t } from '#lib/settings/preferences.svelte.js';
 	import SwitchRow from '#lib/settings/SwitchRow.svelte';
-	import ShortcutHelp from '#lib/player/ShortcutHelp.svelte';
-	import { appShortcutActions } from '#lib/player/appShortcuts.js';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { LOCALES, isLocale } from '#lib/i18n/messages.js';
 	import { onMount, untrack } from 'svelte';
 	import { shortcutsRequest } from '#lib/shell/shortcuts-request.svelte.js';
 	import HiddenSettings from '#lib/settings/HiddenSettings.svelte';
+	import PlaybackSettings from '#lib/settings/PlaybackSettings.svelte';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 
@@ -25,7 +25,7 @@
 
 	let settled = $state(false);
 	let saveFailed = $state(false);
-	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
+	const tools = (() => { try { return getAppPlayer().tools; } catch { return undefined; } })();
 	onMount(() => {
 		preferences.load();
 		void catalogueVisibility.playableOnly().then(() => (settled = true));
@@ -34,7 +34,7 @@
 	$effect(() => {
 		if (!shortcutsRequest.pending) return;
 		shortcutsRequest.take();
-		untrack(() => void shortcutHelp?.open());
+		untrack(() => tools?.openShortcuts());
 	});
 	async function toggle() {
 		saveFailed = !(await catalogueVisibility.set(!catalogueVisibility.showUnavailable));
@@ -117,12 +117,13 @@
 			checked={preferences.explicit} onclick={() => preferences.set({ explicit: !preferences.explicit })} />
 	</section>
 
-	<section aria-labelledby="settings-playback-heading">
+	<section id="playback" aria-labelledby="settings-playback-heading">
 		<h2 class="nt-workbench-heading" id="settings-playback-heading">{t('settings.playback')}</h2>
 		<SwitchRow id="autoplay" label={t('settings.autoplay.label')} hint={`${t('settings.autoplay.hint')} ${t('settings.thisBrowser')}`}
 			checked={preferences.autoplay} onclick={() => preferences.set({ autoplay: !preferences.autoplay })} />
 		<SwitchRow id="show-now-playing" label={t('settings.nowPlaying.label')} hint={`${t('settings.nowPlaying.hint')} ${t('settings.thisBrowser')}`}
 			checked={preferences.showNowPlaying} onclick={() => preferences.set({ showNowPlaying: !preferences.showNowPlaying })} />
+		<PlaybackSettings />
 	</section>
 
 	<section aria-labelledby="settings-install-heading">
@@ -136,7 +137,8 @@
 	<section aria-labelledby="settings-shortcuts-heading">
 		<h2 class="nt-workbench-heading" id="settings-shortcuts-heading">{t('settings.shortcuts')}</h2>
 		<p>{t('settings.shortcuts.hint')}</p>
-		<ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />
+		<button type="button" class="nt-button nt-button--ghost" data-testid="shortcuts-button" aria-haspopup="dialog"
+			onclick={(event) => tools?.openShortcuts(event.currentTarget)}>{t('menu.shortcuts')}</button>
 	</section>
 	<HiddenSettings />
 

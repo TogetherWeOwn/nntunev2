@@ -181,6 +181,7 @@
 									<section aria-label="Sleep timer">
 										<controls.SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
 									</section>
+									<a href="/settings#playback">Equalizer, crossfade and more in Settings</a>
 								</div>
 							{/if}
 							{#if controlsUnavailable}
