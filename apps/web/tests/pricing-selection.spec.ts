@@ -160,17 +160,21 @@ async function stubCheckout(page: Page, spec: FulfillSpec) {
 	return { requests };
 }
 
-function planButton(page: Page, rowName: RegExp): Locator {
-	return page.getByRole('row', { name: rowName }).getByRole('button');
+function planCard(page: Page, name: string): Locator {
+	return page
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('heading', { name, exact: true }) });
+}
+
+function planButton(page: Page, name: string): Locator {
+	return planCard(page, name).getByRole('button');
 }
 
 function paidPlanButtons(page: Page): Record<'plus' | 'pro' | 'max', Locator> {
 	return {
-		plus: planButton(page, /^Plus /),
-		// ^ anchors keep the Pro row distinct now that plan names share a
-		// prefix shape (Plus / Pro / Max) instead of the old 5x/20x names.
-		pro: planButton(page, /^Pro /),
-		max: planButton(page, /^Max /)
+		plus: planButton(page, 'Plus'),
+		pro: planButton(page, 'Pro'),
+		max: planButton(page, 'Max')
 	};
 }
 
@@ -398,7 +402,7 @@ test('an authoritative unmapped plan stays visible without checkout', async ({ p
 		{ id: 'plus', priceCents: 800, streamHoursMonth: 100, maxConcurrentStreams: 1, selectable: false }
 	] } }));
 	await page.goto('/pricing');
-	const plus = page.getByRole('row').filter({ hasText: 'Plus' });
+	const plus = planCard(page, 'Plus');
 	await expect(plus.getByText('Unavailable', { exact: true })).toBeVisible();
 	await expect(plus.getByRole('button')).toHaveCount(0);
 });

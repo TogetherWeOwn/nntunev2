@@ -53,7 +53,8 @@ async function assertPricingActionsResolve(page: Page): Promise<void> {
 async function choosePlus(page: Page): Promise<void> {
 	await page.goto('/pricing');
 	await page
-		.getByRole('row', { name: /Plus/ })
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('heading', { name: 'Plus', exact: true }) })
 		.getByRole('button', { name: /^Choose Plus$/ })
 		.click();
 }

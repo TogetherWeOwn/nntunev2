@@ -8,9 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
  * The account nav must tell assistive tech which section is current:
  * exactly the link matching the current page URL carries
  * `aria-current="page"`, and switching pages moves that marker. The
- * layout must also use the shared workbench page wrapper (defined with
- * the design tokens in `app.css`) instead of its own hard-coded font
- * stack, so account pages inherit the token font like every other page.
+ * layout must also render the page template `<main>` (styled by
+ * `design/page.css`) instead of its own hard-coded font stack, so
+ * account pages inherit the token font like every other page.
  *
  * The current URL is supplied through both SvelteKit page seams
  * (`$app/state`, as already used by `+error.svelte`, and the legacy
@@ -103,10 +103,10 @@ describe('account layout navigation', () => {
 });
 
 describe('account layout shared styling', () => {
-	it('renders inside the shared workbench page wrapper', () => {
+	it('renders inside the page template main landmark', () => {
 		const body = renderLayout('/account/billing');
 
-		expect(body).toMatch(/<div class="(?:[^"]* )?nt-workbench-page(?: |")/);
+		expect(body).toMatch(/<main class="nt-page" id="main-content"/);
 	});
 
 	it('carries no hard-coded system font stack', () => {
