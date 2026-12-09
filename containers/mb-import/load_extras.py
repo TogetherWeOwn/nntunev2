@@ -34,10 +34,10 @@ SIDECARS = {
     "mb_label": ("label", "mbid name - - -"),
     "mb_release_label": ("release_label", "release_mbid label_mbid catalogue_number -"),
     "mb_link_type": ("link_type", "id entity_pair name -"),
-    "mb_artist_recording": ("artist_recording", "recording_mbid link_type artist_mbid detail -"),
+    "mb_artist_recording": ("artist_recording", "artist_mbid recording_mbid link_type detail -"),
     "mb_work": ("work", "mbid name work_type -"),
     "mb_recording_work": ("recording_work", "recording_mbid work_mbid - -"),
-    "mb_artist_work": ("artist_work", "work_mbid link_type artist_mbid -"),
+    "mb_artist_work": ("artist_work", "artist_mbid work_mbid link_type -"),
     "mb_artist_relation": ("artist_relation", "source_mbid target_mbid link_type -"),
     "mb_artist_link": ("artist_link", "artist_mbid kind url -"),
 }

@@ -42,10 +42,10 @@ FIXTURE = {
     "mb_label": [[LABEL, "Quartz\\tRecords"], [LABEL2, "Untyped"]],
     "mb_release_label": [[REL, LABEL, "QZ-1"], [REL, LABEL2, ""]],
     "mb_link_type": [["1", "artist-recording", "producer"], ["2", "artist-work", "composer"]],
-    "mb_artist_recording": [[REC, "1", A, "additional"], [REC, "1", B, NULL]],
+    "mb_artist_recording": [[A, REC, "1", "additional"], [B, REC, "1", NULL]],
     "mb_work": [[WORK, "A\\tSong", "Song"], [RG, "Untyped", NULL]],
     "mb_recording_work": [[REC, WORK]],
-    "mb_artist_work": [[WORK, "2", A]],
+    "mb_artist_work": [[A, WORK, "2"]],
     "mb_artist_relation": [[A, B, "3"], [B, A, "3"]],
     "mb_artist_link": [[A, "official_site", "https://example.test/a"], [B, "official_site", "https://example.test/b"]],
 }
@@ -146,9 +146,20 @@ class PostgresTest(unittest.TestCase):
     def test_spec_columns_are_the_tables_columns(self):
         for table, (_, spec) in load_extras.SIDECARS.items():
             kept = [name for name in spec.split() if name != "-"]
-            self.assertEqual(self.sql(f"SELECT string_agg(attname, ' ' ORDER BY attnum) FROM pg_attribute "
-                                      f"WHERE attrelid = 'public.{table}'::regclass AND attnum > 0 "
-                                      f"AND NOT attisdropped").split(), kept, table)
+            columns = self.sql(f"SELECT string_agg(attname, ' ' ORDER BY attname) FROM pg_attribute "
+                               f"WHERE attrelid = 'public.{table}'::regclass AND attnum > 0 AND NOT attisdropped")
+            self.assertEqual(columns.split(), sorted(kept), table)
+
+    def test_loads_the_etl_expected_sidecars(self):
+        # The loader's column order must match what etl.py writes, not only the hand-made fixture.
+        expected = IMPORT / "tests" / "expected" / "extras"
+        for table, (sidecar, _) in load_extras.SIDECARS.items():
+            if not (expected / f"mbdump-{sidecar}.tsv").is_file():
+                continue
+            result = run(expected, "--only", table, env=self.env)
+            self.assertEqual(result.returncode, 0, f"{table}: {result.stderr}")
+            lines = (expected / f"mbdump-{sidecar}.tsv").read_text().count("\n")
+            self.assertEqual(self.count(table), lines, table)
 
     def test_load_skip_refuse_and_roll_back(self):
         result = run(self.dir, env=self.env)
