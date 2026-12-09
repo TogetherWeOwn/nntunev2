@@ -8,10 +8,14 @@ export type CatalogueAlbum = {
 	/** Same-origin art path, or null when the server sent none or an untrusted one. */
 	art_url: string | null;
 };
+/** One credited artist; `join_phrase` is what follows the name ("", " & ", " feat. ", ", "). */
+export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
 export type CatalogueTrack = {
 	mbid: string; title: string; artist: string | null; artist_mbid: string | null;
 	release_mbid: string | null; release: string | null; year: number | null; duration_ms: number | null;
 	medium_no: number | null; track_no: number | null; art_url: string | null;
+	/** Every credited artist in order, and them written out ("A, B & C"); `artist` stays the release artist. */
+	artists?: CatalogueCredit[]; artist_credit?: string;
 	/** True when the member can play it; false means show Request instead. */
 	available: boolean;
 	/** The track id playback opens, when the API plays by track; otherwise play by `mbid`. */
@@ -24,6 +28,8 @@ export type SearchResults = { query: string; artists: CatalogueArtist[]; albums:
 export type CatalogueSuggestion = {
 	kind: 'artist' | 'album' | 'track'; mbid: string; title: string; subtitle: string;
 	album_mbid?: string; available?: boolean;
+	/** A track's credited artists, as on `CatalogueTrack`; `subtitle` already shows `artist_credit`. */
+	artists?: CatalogueCredit[]; artist_credit?: string;
 };
 export type ArtistDetail = { artist: CatalogueArtist; albums: CatalogueAlbum[]; top_tracks: CatalogueTrack[] };
 export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
@@ -63,14 +69,23 @@ function album(row: Json): CatalogueAlbum | null {
 	};
 }
 
+function credits(value: unknown): CatalogueCredit[] {
+	return rows(value, (row) => {
+		const mbid = id(row.mbid), name = text(row.name);
+		return mbid && name ? { mbid, name, join_phrase: typeof row.join_phrase === 'string' ? row.join_phrase : '' } : null;
+	});
+}
+
 function track(row: Json): CatalogueTrack | null {
 	const mbid = id(row.mbid), title = text(row.title);
 	if (!mbid || !title || typeof row.available !== 'boolean') return null;
 	const release_mbid = id(row.release_mbid), track_id = id(row.track_id);
+	const artists = credits(row.artists), artist_credit = text(row.artist_credit);
 	return {
 		mbid, title, artist: text(row.artist), artist_mbid: id(row.artist_mbid), release_mbid, release: text(row.release),
 		year: count(row.year), duration_ms: count(row.duration_ms), medium_no: count(row.medium_no), track_no: count(row.track_no),
 		art_url: catalogueArt('release', release_mbid, row.art_url), available: row.available,
+		...(artists.length && { artists }), ...(artist_credit && { artist_credit }),
 		...(track_id && { track_id }), ...(row.other_edition === true && { other_edition: true as const })
 	};
 }
