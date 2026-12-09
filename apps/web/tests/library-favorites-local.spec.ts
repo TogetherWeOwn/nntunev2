@@ -427,7 +427,7 @@ test.describe('saves and playlists made before the library listing loads', () =>
 
 	test('an album saved before any library visit is still there on /library', async ({ page }) => {
 		await page.goto(`/album/${albums[0].mbid}`);
-		await page.getByRole('button', { name: 'Save to library' }).click();
+		await page.getByRole('button', { name: 'Save to Your Library' }).click();
 		await expect.poll(() => page.evaluate((base) => Object.keys(localStorage).some((key) => key.startsWith(base)), SAVED_KEY)).toBe(true);
 		await page.goto('/library');
 		await expect(page.getByRole('main').getByText(albums[0].title)).toBeVisible();

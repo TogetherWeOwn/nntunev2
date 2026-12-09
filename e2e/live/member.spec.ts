@@ -37,7 +37,7 @@ liveSuite('live member', () => {
   });
 
   test('library: save Lover, see it, unsave', async ({ page, journey }) => {
-    const save = page.getByRole('button', { name: 'Save to library' });
+    const save = page.getByRole('button', { name: 'Save to Your Library' });
     await page.goto(LOVER);
     await expect(save).toBeEnabled();
     const wasSaved = (await save.getAttribute('aria-pressed')) === 'true';

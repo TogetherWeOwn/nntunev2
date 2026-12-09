@@ -78,7 +78,7 @@ liveSuite('live catalogue', () => {
   test('covers: album hero and search tiles load real images', async ({ page, journey }) => {
     await journey.step('album hero', async () => {
       await page.goto(LOVER);
-      await expectCovers(journey, 'album-hero', page.locator('main img[alt="Lover cover"]'));
+      await expectCovers(journey, 'album-hero', page.locator('main header.collection .cover img[data-testid="track-artwork"]'));
     });
     await journey.step('search tiles', async () => {
       await page.goto(results('taylor', 'albums'));
