@@ -6,7 +6,7 @@ import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type Track } from './queue.js';
+import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
@@ -25,7 +25,7 @@ type PlaybackBinding = {
 
 export function createPlayerController(
 	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: HTMLAudioElement, source: string) => boolean,
-	browserPlayback?: { fetchFn?: typeof fetch }
+	browserPlayback?: { fetchFn?: typeof fetch }, skip?: SkipTrack
 ) {
 	const queue = createQueueController(initial);
 	const queueState = fromStore(queue);
@@ -125,7 +125,7 @@ export function createPlayerController(
 					}
 				}), autoAdvance);
 		} : undefined
-	}, matchesNative);
+	}, matchesNative, skip);
 	const playbackStatus = fromStore(media.playbackStatus);
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);

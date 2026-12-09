@@ -15,6 +15,8 @@ export interface Track {
 	artist: string;
 	album?: string;
 	artistMbid?: string;
+	/** The MusicBrainz recording, when `id` is a library track id instead. Hidden songs match on it. */
+	recordingMbid?: string;
 	streamUrl: string;
 	/** Null/missing artwork goes through the shared artwork fallback. */
 	artworkUrl?: string | null;
@@ -65,9 +67,14 @@ export function currentTrack(state: QueueState): Track | null {
 	return state.tracks[state.currentIndex] ?? null;
 }
 
-export function nextTrack(state: QueueState): QueueState {
-	if (state.currentIndex < 0 || state.currentIndex >= state.tracks.length - 1) return state;
-	return { ...state, currentIndex: state.currentIndex + 1 };
+/** True for a track that next, previous and auto-advance pass over (a hidden song or blocked artist). */
+export type SkipTrack = (track: Track) => boolean;
+const skipNone: SkipTrack = () => false;
+
+export function nextTrack(state: QueueState, skip: SkipTrack = skipNone): QueueState {
+	if (state.currentIndex < 0) return state;
+	const index = state.tracks.findIndex((track, i) => i > state.currentIndex && !skip(track));
+	return index < 0 ? state : { ...state, currentIndex: index };
 }
 
 export type RepeatMode = 'off' | 'one' | 'queue';
@@ -80,6 +87,8 @@ export interface NaturalEndContext {
 	playing: boolean;
 	validEnd: boolean;
 	sleepComplete: boolean;
+	/** Tracks natural completion passes over; a repeating queue wraps to its first unskipped track. */
+	skip?: SkipTrack;
 }
 
 export interface NaturalEndResult {
@@ -96,17 +105,21 @@ export function naturalEndPolicy(state: QueueState, context: NaturalEndContext):
 	if (context.sleepComplete) return { queue: state, action: 'stop' };
 	if (context.radioActive) return { queue: state, action: 'radio' };
 	if (context.repeat === 'one') return { queue: state, action: 'play' };
-	const advanced = nextTrack(state);
+	const skip = context.skip ?? skipNone;
+	const advanced = nextTrack(state, skip);
 	if (advanced !== state) return { queue: advanced, action: 'play' };
 	if (context.repeat === 'queue') {
-		return { queue: selectTrack(state, 0), action: 'play' };
+		const first = state.tracks.findIndex((track) => !skip(track));
+		if (first >= 0) return { queue: selectTrack(state, first), action: 'play' };
 	}
 	return { queue: state, action: context.continueRadio ? 'radio' : 'stop' };
 }
 
-export function previousTrack(state: QueueState): QueueState {
-	if (state.currentIndex <= 0) return state;
-	return { ...state, currentIndex: state.currentIndex - 1 };
+export function previousTrack(state: QueueState, skip: SkipTrack = skipNone): QueueState {
+	for (let index = state.currentIndex - 1; index >= 0; index -= 1) {
+		if (!skip(state.tracks[index]!)) return { ...state, currentIndex: index };
+	}
+	return state;
 }
 
 export function selectTrack(state: QueueState, index: number): QueueState {
