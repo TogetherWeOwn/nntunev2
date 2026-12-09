@@ -65,7 +65,7 @@ test('a verifier outage allows Retry; replacement retires the player and keeps d
 	const before = await time();
 	await expect.poll(time).toBeGreaterThan(before);
 	await again.click();
-	await expect(page.getByText('Songs you like will appear here')).toBeVisible();
+	await expect(page.getByText('Nothing liked yet')).toBeVisible();
 
 	await visitNewSongs(page);
 	await expect(page.getByTestId('library-item')).toHaveCount(1);

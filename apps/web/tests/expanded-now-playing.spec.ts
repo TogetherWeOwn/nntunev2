@@ -209,7 +209,6 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	}
 	await expect(page.getByText('Stale line', { exact: true })).toHaveCount(0);
 
-	await summary.click();
 	await expect(page.getByText('New track line', { exact: true })).toBeVisible();
 	await summary.click();
 	await page.clock.fastForward(interval);
@@ -520,4 +519,25 @@ test('Forward issued while Back is still in flight still focuses the heading', a
 	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
 	await back(page).click();
 	await expectExpanded(page);
+});
+
+test('lyrics a member closed stay closed on the next track', async ({ page }) => {
+	const first = { ...track, id: '11111111-2222-4333-8444-555555555555' };
+	const second = { ...nextTrack, id: '11111111-2222-4333-8444-555555555556', streamUrl: track.streamUrl };
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockLibraryAudio(page);
+	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
+	await page.route('**/v1/tracks/*/lyrics', (route) => route.fulfill({ json: {
+		trackId: new URL(route.request().url()).pathname.split('/')[3], source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'A lyric line'
+	} }));
+	await page.goto('/library/tracks');
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+	await page.locator('#nt-player-lyrics').click();
+	const lyrics = page.locator('details.lyrics');
+	await expect(lyrics).toHaveAttribute('open', '');
+	await lyrics.getByText('Lyrics', { exact: true }).click();
+	await expect(lyrics).not.toHaveAttribute('open', '');
+	await page.getByTestId('expanded-controls').getByRole('button', { name: 'Next track' }).click();
+	await expect(page.getByRole('heading', { name: second.title })).toBeVisible();
+	await expect(lyrics).not.toHaveAttribute('open', '');
 });

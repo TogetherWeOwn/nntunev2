@@ -45,6 +45,6 @@ test('Liked Songs with nothing hearted shows the empty state', async ({ page }) 
 	await seed(page);
 	await page.goto('/library/liked');
 	await expect(page.getByRole('heading', { name: 'Liked Songs' }).first()).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Songs you like will appear here' })).toBeVisible();
-	await expect(page.getByRole('link', { name: 'Find songs' })).toHaveAttribute('href', '/search');
+	await expect(page.getByRole('heading', { name: 'Nothing liked yet' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Browse music' })).toHaveAttribute('href', '/search');
 });

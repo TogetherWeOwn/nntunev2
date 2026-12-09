@@ -194,7 +194,7 @@ for (const result of ['partial', 'corrupt', 'all rejected'] as const) {
 		});
 		await page.goto('/library/liked');
 		const main = page.getByRole('main');
-		await expect(main.getByText('Songs you like will appear here')).toBeVisible();
+		await expect(main.getByText('Nothing liked yet')).toBeVisible();
 		expect(posts).toBe(0);
 		await main.getByRole('button', { name: 'Move to Liked Songs' }).click();
 		await expect(page.getByTestId('toast')).toContainText({
@@ -202,7 +202,7 @@ for (const result of ['partial', 'corrupt', 'all rejected'] as const) {
 			corrupt: 'Saved to Liked Songs, but this device’s old list could not be cleared.',
 			'all rejected': 'Could not move your songs. Try again.'
 		}[result]);
-		await expect(main.getByText(accepted ? 'Coral Horizon' : 'Songs you like will appear here')).toBeVisible();
+		await expect(main.getByText(accepted ? 'Coral Horizon' : 'Nothing liked yet')).toBeVisible();
 		expect(await page.evaluate((key) => localStorage.getItem(key), KEY)).toBe(result === 'partial' ? JSON.stringify([REJECTED, 'New_Job']) : before);
 	});
 }
@@ -280,7 +280,7 @@ test('track preferences replace a Like in New on NNTune and Liked Songs', async 
 	await expect(more).toBeFocused();
 	await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
 	await page.goto('/library/liked');
-	await expect(page.getByText('Songs you like will appear here')).toBeVisible();
+	await expect(page.getByText('Nothing liked yet')).toBeVisible();
 	await page.goto('/library/tracks');
 	await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
 	await preferences();

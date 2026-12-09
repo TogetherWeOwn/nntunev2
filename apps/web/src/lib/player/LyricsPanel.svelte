@@ -11,8 +11,8 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import { activeLyricIndex, isLyricsTrackId, parseTrackLyrics, type Lyrics } from './lyrics.js';
 
-	let { trackId, lyrics, positionMs, startOpen = false }: {
-		trackId: string; lyrics: TrackLyrics | null; positionMs: number; startOpen?: boolean;
+	let { trackId, lyrics, positionMs, startOpen = false, onopenchange }: {
+		trackId: string; lyrics: TrackLyrics | null; positionMs: number; startOpen?: boolean; onopenchange?: (open: boolean) => void;
 	} = $props();
 	const FOLLOW_PAUSE_MS = 5000;
 	let disclosure: HTMLDetailsElement | undefined = $state();
@@ -114,7 +114,7 @@
 </script>
 
 {#if supported || hasLines}
-	<details bind:this={disclosure} open={startOpen} class="lyrics" ontoggle={(event) => { open = event.currentTarget.open; }}>
+	<details bind:this={disclosure} open={startOpen} class="lyrics" ontoggle={(event) => { open = event.currentTarget.open; onopenchange?.(open); }}>
 		<summary><Icon name="list-music" size={17} /> Lyrics</summary>
 		{#if remote?.instrumental}
 			<p>Instrumental</p>

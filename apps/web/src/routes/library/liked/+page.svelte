@@ -97,7 +97,7 @@
 			<p role="alert" class="notice">Some songs could not be loaded. <button type="button" class="pill" onclick={() => void listing.refresh()}>Try again</button></p>
 		{/if}
 		{#if rows.length === 0}
-			<EmptyState icon="heart" title="Songs you like will appear here" hint="Save songs by tapping the heart." action={{ label: 'Find songs', href: '/search' }} />
+			<EmptyState icon="heart" title="Nothing liked yet" hint="Tap the heart beside a song to keep it here." action={{ label: 'Browse music', href: '/search' }} />
 		{:else}
 			<ActionRow
 				canPlay={shown.some((row) => row.playable)} playLabel="Play Liked Songs" playing={playing && inList}
