@@ -209,7 +209,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		player.ensurePlaybackSession();
 		player.stopPlayback();
 		let base: QueueState;
-		const held = queue.snapshot.tracks.findIndex((track) => wireId(track) === trackId);
+		const held = queue.snapshot.tracks.findIndex((track) => track.id === trackId || wireId(track) === trackId);
 		if (!ids && held >= 0) {
 			base = selectTrack(queue.snapshot, held);
 		} else {
