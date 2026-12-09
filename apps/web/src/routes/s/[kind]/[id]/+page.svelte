@@ -1,45 +1,24 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient } from '#lib/api/client.js';
-	import { observeAccountSession } from '#lib/auth-fence.js';
-	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Icon from '#lib/design/Icon.svelte';
-	import { forwardTarget, realPage } from '#lib/share-pages/forward.js';
-	import { shareCard, shareMeta } from '#lib/share-pages/meta.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	const card = $derived(shareCard(data.kind, data.share));
-	const meta = $derived(shareMeta(data.origin, data.kind, data.id, card));
-	const open = $derived(realPage(data.kind, data.id));
+	const { card, meta, open } = $derived(data);
 	const song = $derived(data.kind === 'track');
 	const signInHint = $derived(song ? 'Sign in to listen or request this song.' : 'Sign in to listen on NNTune.');
 
 	let missing = $state(false);
 
+	// Member code loads only after hydration, so a signed-out visitor never pays for it.
 	onMount(() => {
 		const lifetime = new AbortController();
-		const account = observeAccountSession(() => lifetime.abort());
-		void (async () => {
-			try {
-				const owner = await account.capture();
-				if (!owner) return;
-				const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
-				await client.readSessionBinding(lifetime.signal);
-				const to = await forwardTarget(client, data.kind, data.id, page.url.searchParams.get('t'), lifetime.signal);
-				if (lifetime.signal.aborted) return;
-				if (to) await goto(to, { replaceState: true });
-				else missing = true;
-			} catch {
-				// Signed out or unreachable: the landing already works for a visitor.
-			}
-		})();
+		const stop = import('#lib/share-pages/signed-in.js').then(({ forwardSignedIn }) =>
+			forwardSignedIn(data.kind, data.id, page.url.searchParams.get('t'), lifetime.signal, () => (missing = true)));
 		return () => {
 			lifetime.abort();
-			account.dispose();
+			void stop.then((dispose) => dispose?.());
 		};
 	});
 </script>
@@ -62,10 +41,12 @@
 			<h1>{card.title}</h1>
 			<p>{card.line}</p>
 		</hgroup>
-		{#if missing && data.share}
+		{#if missing && data.mbid && data.title}
 			<section class="request" aria-labelledby="request-heading">
 				<h2 id="request-heading">This song isn’t in NNTune yet</h2>
-				<RequestButton kind="recording" mbid={data.share.mbid} title={data.share.title} label="Request this" />
+				{#await import('#lib/catalogue/RequestButton.svelte') then { default: RequestButton }}
+					<RequestButton kind="recording" mbid={data.mbid} title={data.title} label="Request this" />
+				{/await}
 			</section>
 		{:else}
 			<p class="hint">{signInHint}</p>

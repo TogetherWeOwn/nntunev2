@@ -9,6 +9,7 @@
 	import { readOpened, recordOpened, type Opened } from '../library/opened.js';
 	import { saved, type SavedKind } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
+	import ShareHost from '../share/ShareHost.svelte';
 	import { matchesBoundary } from './public-routes.js';
 	import {
 		arrangeSaved,
@@ -95,6 +96,7 @@
 />
 
 <CreatePlaylistDialog />
+<ShareHost />
 <div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
 	<div class="head">
 		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>

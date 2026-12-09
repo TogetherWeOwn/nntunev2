@@ -1,12 +1,11 @@
 import { ApiError } from '#lib/api/errors.js';
 import { buildShareQuery, parseTimestampParam } from '#lib/player/shareTimestamp.js';
 import type { ShareKind } from '#lib/share/target.js';
+import { realPage } from './meta.js';
 
 type Reader = { get<T>(path: string, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> };
 
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-
-export const realPage = (kind: ShareKind, id: string) => `/${kind}/${id}`;
 
 /**
  * Where a signed-in member belongs. A song that is not playable returns null,

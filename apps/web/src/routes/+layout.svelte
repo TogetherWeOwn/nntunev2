@@ -23,7 +23,6 @@
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
-	import { shareDialogStore } from '#lib/share/shareDialogStore.svelte.js';
 	import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 	import '../app.css';
 	import '#lib/shell/public.css';
@@ -229,8 +228,6 @@
 	// anything by itself; the only request it can ever send is the sign-out
 	// POST behind the account menu's Sign out control.
 	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
-	// The framable embed card carries no site chrome at all.
-	const embedded = $derived(matchesBoundary(page.route.id ?? page.url.pathname, '/embed'));
 	let retainedPlayer = $state.raw<LayoutProps['data']['shellPlayer']>(null);
 	const AppPlayer = $derived(data?.shellPlayer ?? retainedPlayer);
 	$effect.pre(() => {
@@ -476,11 +473,11 @@
 
 <svelte:document onclick={onDocumentClick} />
 
-{#if page.route.id !== '/' && !embedded}
+{#if page.route.id !== '/'}
 	<a class="skip-link" href="#main-content" onclick={focusMain}>Skip to content</a>
 {/if}
 
-{#if isPublicRoute && page.route.id !== '/' && !embedded}
+{#if isPublicRoute && page.route.id !== '/'}
 	<header class="nt-public-topbar" data-testid="shell-topbar">
 		<div class="nt-public-container nt-public-topbar-inner">
 			{@render brand('/')}
@@ -630,12 +627,6 @@
 		<ToastHost {toasts} />
 	{:catch}
 		<!-- An offline chunk miss drops the toast instead of throwing an unhandled rejection. -->
-	{/await}
-{/if}
-
-{#if shareDialogStore.current}
-	{#await import('#lib/share/ShareHost.svelte') then { default: ShareHost }}
-		<ShareHost />
 	{/await}
 {/if}
 

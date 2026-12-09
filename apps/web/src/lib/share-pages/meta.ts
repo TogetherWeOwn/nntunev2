@@ -1,6 +1,8 @@
 import { shareUrl, type ShareKind } from '#lib/share/target.js';
 import type { Share } from './read-share.js';
 
+export const realPage = (kind: ShareKind, id: string) => `/${kind}/${id}`;
+
 const LABELS = { track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Playlist' } as const;
 const OG_TYPES = { track: 'music.song', album: 'music.album', artist: 'profile', playlist: 'music.playlist' } as const;
 const MAX_TEXT = 200;

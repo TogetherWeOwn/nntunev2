@@ -3,13 +3,13 @@ import { isGuestRoute, isPublicPath } from './public-routes.js';
 
 describe('public route boundary', () => {
 	it('treats the landing, auth, plans and demo trees as public', () => {
-		for (const path of ['/', '/login', '/signup', '/pricing', '/demo/player', '/auth/magic', '/s/[kind]/[id]', '/embed/track/x']) {
+		for (const path of ['/', '/login', '/signup', '/pricing', '/demo/player', '/auth/magic', '/s/[kind]/[id]']) {
 			expect(isPublicPath(path), path).toBe(true);
 		}
 	});
 
 	it('keeps app routes and boundary look-alikes out of the public shell', () => {
-		for (const path of ['/home', '/library', '/now-playing', '/account/billing', '/loginx', '/demos', '/authz', '/settings', '/embedded', '/sx']) {
+		for (const path of ['/home', '/library', '/now-playing', '/account/billing', '/loginx', '/demos', '/authz', '/settings', '/embed/track/x', '/sx']) {
 			expect(isPublicPath(path), path).toBe(false);
 		}
 	});
