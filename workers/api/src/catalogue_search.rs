@@ -4,7 +4,11 @@
 //! similarity of the title and "title artist" text plus the log of the
 //! entity's release count. Entities below the views' release-count cut-offs
 //! are not searchable: the whole-mirror trigram search that once filled short
-//! pages took seconds. The handler adds `available`.
+//! pages took seconds. Each statement scores the 300 most released names that
+//! start with the query, read from the covering prefix indexes without visiting
+//! the heap (a trigram match costs a random heap read per row, ~0.7 ms cold);
+//! trigram matches join them only where the `.sql` file says. The handler adds
+//! `available`.
 //!
 //! `q` may carry tags (see [`Filters`]); they narrow the same views and the
 //! rest of `q` is the free text. A kind a tag cannot describe yields no rows:

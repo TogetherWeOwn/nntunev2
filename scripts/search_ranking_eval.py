@@ -38,6 +38,18 @@ CASES = [
     ("ctrl sza", "albums", "Ctrl", "SZA"),
     ("hit me hard and soft", "albums", "Hit Me Hard and Soft", "Billie Eilish"),
 ]
+# Parameter types after $1 text, $2 limit and $3 pattern, and the values that leave the
+# `only`, tag and year filters off, as the API binds a query with no tags.
+TYPES = {
+    "artists": "text[], text, text",
+    "albums": "text[], text, text, int, int, bool, text",
+    "tracks": "text[], text, text, text, int, int, bool, text",
+}
+FILTERS = {
+    "artists": "NULL, NULL, NULL",
+    "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL",
+    "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL",
+}
 # Result columns holding (title, artist) per kind.
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 
@@ -58,8 +70,8 @@ def pattern(query):
 def run(dsn, kind, query, limit, runs, floor="0.6"):
     sql = (SQL / f"{kind}.sql").read_text()
     script = [f"SELECT set_config('pg_trgm.word_similarity_threshold', '{floor}', false);",
-              f"PREPARE q(text, bigint, text) AS {sql};", "\\timing on"]
-    script += [f"EXECUTE q(:'q', {limit}, :'p');"] * runs
+              f"PREPARE q(text, bigint, text, {TYPES[kind]}) AS {sql};", "\\timing on"]
+    script += [f"EXECUTE q(:'q', {limit}, :'p', {FILTERS[kind]});"] * runs
     out = subprocess.run(
         ["psql", dsn, "-X", "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-v", f"q={query}", "-v", f"p={pattern(query)}"],
         input="\n".join(script), capture_output=True, text=True, check=True,
