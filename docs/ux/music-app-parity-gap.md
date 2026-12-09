@@ -60,7 +60,7 @@ Saved albums, followed artists and playlists live on the account (`/v1/me/librar
 | G13 | Requests page is a separate form, unrelated to browsing | Requests PR |
 | G14 | Now Playing has no right-panel form, so browsing and lyrics cannot sit side by side | Now Playing PR |
 | G15 | No keyboard shortcut help for the new surfaces, no context menu on rows | later |
-| G16 | No Browse-all category grid (genres need a licence decision, see guardrails) | later |
+| G16 | Browse-all has charts, New and trending and New on NNTune tiles; genre and mood tiles stay off until the licence decision (see guardrails) | Browse PR; genres later |
 | G17 | No "fans also like", "appears on" or About sections (need ListenBrainz and Wikipedia data and attribution) | later |
 | G18 | No server-side playlists or saved items, so nothing syncs across devices | needs API |
 | G19 | No sidebar resize or collapse | later |

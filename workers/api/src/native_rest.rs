@@ -721,6 +721,12 @@ pub fn scope_for_operation_with(
             ) {
                 return SessionOnly;
             }
+            // Member play charts: no API-key scope yet (ADR 0010 wants a
+            // scope-map entry first), so they are session-only.
+            #[cfg(not(feature = "browser-playback-worker"))]
+            if crate::catalogue_charts::Chart::from_path(path).is_some() {
+                return SessionOnly;
+            }
             // Billing/usage display reads: session-only like checkout —
             // API keys never see plan, usage, or subscription state.
             if path == "/v1/plans" || path == "/v1/me/usage" || path == "/v1/me/subscription" {
