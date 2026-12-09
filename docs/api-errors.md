@@ -89,10 +89,12 @@ emit the code.
 | `library_full` | 409 | false | api | A new item cannot be saved because the member already keeps the maximum 500 saved albums, followed artists and saved playlists. Nothing was written; remove an item first. Saving an item already held still succeeds. |
 | `invalid_request` | 400 | false | api, ingest, mb, stream | Malformed body, bad identifier shape, or out-of-range parameter. |
 | `MB_SEARCH_EMPTY_QUERY` | 400 | false | mb | Empty or whitespace-only `q` on `GET /v1/mb/search`; returned before `type` validation without touching the mirror or the cache. Send a non-empty `q` of at least 2 chars. |
+| `superseded` | 409 | false | api | The play's lease no longer holds it (another start took the account's stream, or it ended or lapsed). Only the protected piece route answers it; start a new play. |
 | `payload_too_large` | 413 | false | api, ingest | Body, NZB, or element counts exceed the intake caps. The api worker emits it for admin NZB uploads that breach the admin caps and for an account export (`POST /v1/me/export`) over the format's row or size limits. |
 | `range_not_satisfiable` | 416 | false | stream | The requested byte range lies outside the track. |
 | `validation_failed` | 422 | false | api | Well-formed request whose values fail validation (names, items, provider config). |
 | `rate_limited` | 429 | true | api, ingest, stream | Too many requests or no pool connection free right now; retry after backoff. |
+| `piece_budget_exhausted` | 429 | true | stream, api | The protected piece route's listening-speed clock has no room for another piece yet; stream sends it and the API passes it through with `Retry-After`. |
 | `internal_error` | 500 | true | api, ingest, mb, stream | Generic unexpected failure, including the unknown-code fallback. |
 | `corrupt_content` | 502 | false | stream | A fetched segment could not be decoded; retrying the same bytes will not help. |
 | `transport_port_not_allowed` | 502 | false | stream | The pinned NNTP endpoint policy refused the provider dial (off-allowlist port) before any connection; redialing the same endpoint can never succeed. |

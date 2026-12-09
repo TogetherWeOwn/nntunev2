@@ -55,6 +55,44 @@ pub(super) fn service_fetcher(env: &Env, name: &str) -> WorkerResult<Fetcher> {
     })
 }
 
+/// Ask Stream to open a protected play's key agreement; its public key.
+pub(super) async fn play_open(
+    env: &Env,
+    open: &crate::protected_player::PlayOpen<'_>,
+) -> Result<String, StoreError> {
+    let body = serde_json::to_string(open).map_err(|_| StoreError)?;
+    let secret = custody_secret(env).ok_or(StoreError)?;
+    let mac = playback_custody::play_open_signature(secret.as_bytes(), body.as_bytes())
+        .ok_or(StoreError)?;
+    let authorization = format!(
+        "{} {}",
+        playback_custody::AUTH_SCHEME,
+        mac.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let headers = worker::Headers::new();
+    headers
+        .set("authorization", &authorization)
+        .and_then(|()| headers.set("content-type", "application/json"))
+        .map_err(|_| StoreError)?;
+    let mut init = worker::RequestInit::new();
+    init.with_method(worker::Method::Post)
+        .with_headers(headers)
+        .with_body(Some(body.into()))
+        .with_redirect(worker::RequestRedirect::Manual);
+    let url = format!("https://nntune-stream{}", playback_custody::PLAY_OPEN_PATH);
+    let reply = stream_service(env)
+        .map_err(|_| StoreError)?
+        .fetch(url, Some(init))
+        .await
+        .map_err(|_| StoreError)?;
+    let mut reply = Response::try_from(reply).map_err(|_| StoreError)?;
+    if reply.status_code() != 200 {
+        return Err(StoreError);
+    }
+    let reply = reply.bytes().await.map_err(|_| StoreError)?;
+    crate::protected_player::server_pub(&reply).ok_or(StoreError)
+}
+
 pub(super) fn can_open(env: &Env) -> bool {
     super::private_browser_worker::enabled(env)
         && stream_service(env).is_ok()

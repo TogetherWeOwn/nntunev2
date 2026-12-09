@@ -40,6 +40,8 @@ pub struct BrowserStart {
     /// Turnstile answer, read only for a new start while the play switch is on.
     #[serde(default)]
     pub challenge: Option<crate::handlers::PlayChallenge>,
+    /// The browser's key-agreement public key; a protected start.
+    pub client_pub: Option<String>,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
@@ -990,8 +992,10 @@ impl PrivatePlayback<'_> {
             let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
             let key =
                 derive_play_idempotency_key(user, track, &pins.play).map_err(|_| StoreError)?;
-            // A member's newest press wins the account's stream.
-            let takeover = matches!(caller, PlaybackCaller::Browser(_)) && !input.auto_advance;
+            // A member's newest press wins the account's stream. A protected
+            // start is always a press: it owns the one stream.
+            let takeover = matches!(caller, PlaybackCaller::Browser(_))
+                && (!input.auto_advance || input.client_pub.is_some());
             // Native <audio> has no heartbeat. Bound this immutable grant
             // and lease to one track's window and the existing v4 TTL cap.
             // The lease write carries the receipt; its re-checks and the

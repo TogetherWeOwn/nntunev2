@@ -369,6 +369,9 @@ pub struct Config {
     /// Turnstile keys (`TURNSTILE_SECRET_KEY` secret, `TURNSTILE_SITE_KEY`
     /// var). `None` leaves both admin switches inert and un-enableable.
     pub turnstile: Option<crate::turnstile::Turnstile>,
+    /// Protected pieces (`PROTECTED_PLAYER` var, default off): who may start a
+    /// key-agreed play and read its pieces. Off, both answer as unknown routes.
+    pub protected_player: crate::protected_player::ProtectedPlayer,
 }
 
 /// The only stream origins a play response may name, each bound to the
@@ -454,6 +457,7 @@ impl Config {
             stream_public_origin: None,
             headless_playback: false,
             turnstile: None,
+            protected_player: Default::default(),
         })
     }
 
@@ -618,6 +622,13 @@ impl Config {
     /// Provision the Turnstile widget keys ([`Config::turnstile`]).
     pub fn with_turnstile(mut self, turnstile: crate::turnstile::Turnstile) -> Self {
         self.turnstile = Some(turnstile);
+        self
+    }
+
+    /// Set who may use protected pieces ([`Config::protected_player`]). The
+    /// constructor keeps it off.
+    pub fn with_protected_player(mut self, gate: crate::protected_player::ProtectedPlayer) -> Self {
+        self.protected_player = gate;
         self
     }
 
@@ -991,6 +1002,15 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<browser_playback_relay::BrowserReceipt>, StoreError>>
     {
         async { Ok(None) }
+    }
+
+    /// Open the key agreement for a protected play on Stream; the server's
+    /// public key. Unprovisioned stores refuse.
+    fn open_protected_play(
+        &self,
+        _open: &crate::protected_player::PlayOpen<'_>,
+    ) -> impl Future<Output = Result<String, StoreError>> {
+        async { Err(StoreError) }
     }
 
     /// The member's saved settings; every default until they save.
@@ -9533,6 +9553,19 @@ where
     let Some(input) = parse_body::<BrowserStart>(req) else {
         return invalid_request();
     };
+    if let Some(key) = input.client_pub.as_deref() {
+        if !ctx
+            .cfg
+            .protected_player
+            .allows(ctx.store, &claims.user_id)
+            .await
+        {
+            return not_found();
+        }
+        if !crate::protected_player::is_public_key_hex(key) {
+            return invalid_request();
+        }
+    }
     // A new start owes the challenge; a renewal of the live play does not.
     let challenge = if input.play_id.is_none() {
         match ctx
@@ -9565,6 +9598,26 @@ where
     {
         return not_found();
     }
+    // The lease and receipt are already committed here, so a refused open
+    // leaves a lease the client never learns of; its next start takes over.
+    let server_pub = match input.client_pub.as_deref() {
+        Some(client_pub) => match ctx
+            .store
+            .open_protected_play(&crate::protected_player::PlayOpen {
+                user_id: &receipt.user_id,
+                play_id: &receipt.lease.play_id,
+                epoch: receipt.lease.epoch,
+                track_id: &receipt.lease.track_id,
+                client_pub,
+                expires_at: receipt.grant.exp_unix,
+            })
+            .await
+        {
+            Ok(key) => Some(key),
+            Err(_) => return unavailable(),
+        },
+        None => None,
+    };
     let mut reply = serde_json::json!({
         "sessionBinding": binding,
         "playbackSessionId": receipt.lease.session_id,
@@ -9574,6 +9627,10 @@ where
     });
     if let Some(challenge) = challenge {
         reply["turnstile"] = challenge;
+    }
+    if let Some(server_pub) = server_pub {
+        reply["serverPub"] = server_pub.into();
+        reply["protocol"] = crate::protected_player::PROTOCOL.into();
     }
     let mut response = json_response(200, reply);
     response
@@ -12870,6 +12927,9 @@ pub(crate) mod tests {
         browser_playback_armed: std::cell::Cell<bool>,
         browser_playable: RefCell<Vec<(String, crate::catalogue::Audio)>>,
         browser_playback_opens: std::cell::Cell<usize>,
+        /// Each protected open as Stream receives it, and the reply (none refuses).
+        protected_opens: RefCell<Vec<String>>,
+        protected_open_reply: RefCell<Option<String>>,
         /// Queued service-key outcomes (front first) and the calls taking them.
         service_opens: RefCell<
             Vec<
@@ -13534,6 +13594,16 @@ pub(crate) mod tests {
             self.browser_playback_opens
                 .set(self.browser_playback_opens.get() + 1);
             Ok(self.browser_receipt.borrow().clone())
+        }
+
+        async fn open_protected_play(
+            &self,
+            open: &crate::protected_player::PlayOpen<'_>,
+        ) -> Result<String, StoreError> {
+            self.protected_opens
+                .borrow_mut()
+                .push(serde_json::to_string(open).unwrap());
+            self.protected_open_reply.borrow().clone().ok_or(StoreError)
         }
 
         async fn browser_playback_receipt(

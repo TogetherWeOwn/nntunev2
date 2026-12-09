@@ -533,3 +533,189 @@ fn operator_source_stays_closed_without_a_bound_browser_receipt_and_reopens_clea
     }));
     assert_eq!(relayed.unwrap().ok(), Some(206));
 }
+
+#[test]
+fn protected_pieces_follow_the_switch_and_every_media_check() {
+    use crate::protected_player::ProtectedPlayer;
+    use crate::worker_entry::{relay_media, CollectedBody};
+
+    let (mut h, mut media, headers) = media_relay_fixture();
+    let (lease, bearer) = install_browser_play(&h, &mut media, 0, MEDIA_EPOCH);
+    let piece = Request {
+        path: format!("/v1/plays/pieces/track/tab-1/{}/3", lease.play_id),
+        ..media.clone()
+    };
+    let body = CollectedBody::Complete(Vec::new());
+    let serve = |h: &Harness, req: &Request, headers: &HashMap<String, String>| {
+        block_on(relay_media(
+            &media_relay_context(h),
+            req,
+            &body,
+            headers,
+            async |get| {
+                assert_eq!(get.path, "/piece/track/3");
+                // The media range never reaches Stream.
+                assert!(get.headers().eq([("authorization", bearer.as_str())]));
+                200
+            },
+        ))
+        .map(|served| served.unwrap_or_else(|refusal| refusal.status))
+    };
+
+    // Off, the piece path is not a relay route and answers like any unknown one.
+    assert_eq!(serve(&h, &piece, &headers), None);
+    assert_eq!(block_on(handle(&media_relay_context(&h), &piece)).status, 404);
+    h.config.protected_player = ProtectedPlayer::Admin(vec![]);
+    assert_eq!(serve(&h, &piece, &headers), Some(404));
+    h.config.protected_player = ProtectedPlayer::Admin(vec!["other".into()]);
+    assert_eq!(serve(&h, &piece, &headers), Some(404));
+    h.config.protected_player = ProtectedPlayer::Admin(vec!["member".into()]);
+    assert_eq!(serve(&h, &piece, &headers), Some(200));
+    h.config.protected_player = ProtectedPlayer::Admin(vec![]);
+    h.store
+        .user_roles
+        .borrow_mut()
+        .insert("member".into(), crate::admin::ROLE_ADMIN.into());
+    assert_eq!(serve(&h, &piece, &headers), Some(200));
+    h.store.user_roles.borrow_mut().clear();
+    h.config.protected_player = ProtectedPlayer::On;
+    assert_eq!(serve(&h, &piece, &headers), Some(200));
+
+    let mut cross_site = headers.clone();
+    cross_site.insert("sec-fetch-site".into(), "same-site".into());
+    assert_eq!(serve(&h, &piece, &cross_site), Some(404));
+    let with_bearer = Request {
+        authorization: Some("Bearer token".into()),
+        ..piece.clone()
+    };
+    assert_eq!(serve(&h, &with_bearer, &headers), Some(404));
+    for different in [
+        piece.path.replace("track", "other"),
+        piece.path.replace("tab-1", "other"),
+        piece.path.replace(&lease.play_id, "other"),
+        piece.path.replace("/3", "/03"),
+        piece.path.replace("/3", "/+3"),
+        piece.path.replace("/3", "/1234567"),
+        piece.path.replace("/3", "/-3"),
+        piece.path.replace("/3", "/"),
+        piece.path.replace("/3", ""),
+    ] {
+        let req = Request {
+            path: different,
+            ..piece.clone()
+        };
+        assert_eq!(serve(&h, &req, &headers), Some(404), "{}", req.path);
+    }
+
+    // A lease another start replaced answers 409 here and the media route's 404 there.
+    let replaced = LeaseRow {
+        epoch: lease.epoch + 1,
+        ..lease.clone()
+    };
+    h.store
+        .playback_leases
+        .borrow_mut()
+        .insert("member".into(), replaced);
+    let refusal = |req: &Request| {
+        let result: Option<Result<(), Response>> =
+            block_on(relay_media(&media_relay_context(&h), req, &body, &headers, async |_| {
+                panic!("a replaced lease reached Stream")
+            }));
+        result.unwrap().unwrap_err()
+    };
+    let superseded = refusal(&piece);
+    assert_eq!(superseded.status, 409);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&superseded.body).unwrap(),
+        serde_json::json!({"code": "superseded", "message": "playback lease no longer active", "retryable": false})
+    );
+    assert_eq!(refusal(&media).status, 404);
+
+    h.store.browser_receipt.take();
+    assert_eq!(serve(&h, &piece, &headers), Some(404));
+}
+
+#[test]
+fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
+    use crate::protected_player::ProtectedPlayer;
+    use crate::worker_entry::handle_with_transport_headers;
+    use serde_json::{json, Value};
+
+    let (mut h, mut media, _) = media_relay_fixture();
+    h.store.browser_playback_armed.set(true);
+    let (lease, _) = install_browser_play(&h, &mut media, 0, MEDIA_EPOCH);
+    let bind = session_binding(&block_on(media_relay_context(&h).authenticate(&media, false)).unwrap().0);
+    let issue = |h: &Harness, input: Value| {
+        let req = Request {
+            method: "POST".into(),
+            path: "/v1/plays".into(),
+            origin: Some(ORIGIN.into()),
+            body: input.to_string().into_bytes(),
+            ..media.clone()
+        };
+        let headers = HashMap::from([
+            ("x-nntune-browser-playback".into(), "1".into()),
+            (SESSION_BINDING_HEADER.into(), bind.clone()),
+        ]);
+        block_on(handle_with_transport_headers(&media_relay_context(h), req, &headers))
+    };
+    let key = format!("04{}", "ab".repeat(64));
+    let server = format!("04{}", "cd".repeat(64));
+    let protected = json!({"track_id": "track", "session_id": "tab-1", "client_pub": key});
+
+    for gate in [
+        ProtectedPlayer::Off,
+        ProtectedPlayer::Admin(vec!["other".into()]),
+    ] {
+        h.config.protected_player = gate;
+        assert_eq!(issue(&h, protected.clone()).status, 404);
+    }
+    assert_eq!(h.store.browser_playback_opens.get(), 0);
+
+    h.config.protected_player = ProtectedPlayer::Admin(vec!["member".into()]);
+    for bad in [json!("04ab"), json!(key.to_uppercase()), json!(7)] {
+        let input = json!({"track_id": "track", "session_id": "tab-1", "client_pub": bad});
+        assert_eq!(issue(&h, input).status, 400);
+    }
+    assert_eq!(h.store.browser_playback_opens.get(), 0);
+
+    // Stream refusing the open is the ordinary unavailable answer.
+    assert_eq!(issue(&h, protected.clone()).status, 503);
+    h.store.protected_open_reply.replace(Some(server.clone()));
+    let response = issue(&h, protected);
+    assert_eq!(response.status, 200);
+    let reply: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        reply,
+        json!({
+            "sessionBinding": bind,
+            "playbackSessionId": "tab-1",
+            "trackId": "track",
+            "playId": lease.play_id,
+            "durationMs": 60000,
+            "serverPub": server,
+            "protocol": 1,
+        })
+    );
+    let opens = h.store.protected_opens.borrow();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&opens[1]).unwrap(),
+        json!({
+            "user_id": "member",
+            "play_id": lease.play_id,
+            "epoch": MEDIA_EPOCH,
+            "track_id": "track",
+            "client_pub": key,
+            "expires_at": 12,
+        })
+    );
+    drop(opens);
+
+    // Without a key the start is today's start, switch or no switch.
+    let plain = issue(&h, json!({"track_id": "track", "session_id": "tab-1"}));
+    assert_eq!(plain.status, 200);
+    let plain: Value = serde_json::from_str(&plain.body).unwrap();
+    assert!(plain.get("serverPub").is_none() && plain.get("protocol").is_none());
+    assert_eq!(h.store.protected_opens.borrow().len(), 2);
+}
