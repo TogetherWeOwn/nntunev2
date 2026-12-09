@@ -1,6 +1,9 @@
 //! Internal API-to-Stream projection of a committed receipt's protected read.
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::{
+    num::NonZeroU64,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use hkdf::hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,40 @@ pub const AUTH_SCHEME: &str = "PlaybackCustody";
 /// Exact plaintext response length carried from Stream to the API service.
 pub const RELAY_LENGTH_HEADER: &str = "x-nntune-relay-length";
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// The play's lease slot, on the resolve reply only (the body is unchanged
+/// and the per-chunk lease reply stays empty).
+pub const LEASE_SLOT_HEADER: &str = "x-nntune-lease-slot";
+/// The track's length in milliseconds, on the resolve reply only.
+pub const TRACK_DURATION_HEADER: &str = "x-nntune-track-duration-ms";
+
+/// What Stream's listening clock needs to price a range of this play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayClock {
+    pub slot: u32,
+    pub duration_ms: NonZeroU64,
+}
+
+impl PlayClock {
+    pub fn headers(self) -> [(&'static str, String); 2] {
+        [
+            (LEASE_SLOT_HEADER, self.slot.to_string()),
+            (TRACK_DURATION_HEADER, self.duration_ms.to_string()),
+        ]
+    }
+
+    /// Plain decimals only; a missing or malformed header means no clock.
+    pub fn from_headers(slot: Option<&str>, duration_ms: Option<&str>) -> Option<Self> {
+        let canonical = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+        let (slot, duration_ms) = (
+            slot.filter(|v| canonical(v))?,
+            duration_ms.filter(|v| canonical(v))?,
+        );
+        Some(Self {
+            slot: slot.parse().ok()?,
+            duration_ms: duration_ms.parse().ok()?,
+        })
+    }
+}
 
 /// Both calls POST the exact v4 bearer as their body. Use an independent key
 /// on both Workers and verify the MAC and the live receipt on every request.

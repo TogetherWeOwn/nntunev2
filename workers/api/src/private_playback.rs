@@ -36,6 +36,9 @@ pub struct PrivateReceipt {
     caller: PlaybackCaller,
     accepted_seq: i64,
     music: ResolvedMusic,
+    /// The lease slot holding the play. Zero until `load_for_stream` finds
+    /// the play in an extra slot.
+    pub(crate) slot: u32,
 }
 
 #[derive(Clone)]
@@ -274,6 +277,7 @@ impl PrivatePlayback<'_> {
                 caller: PlaybackCaller::Browser(claims),
                 accepted_seq: pins.accepted_seq,
                 music,
+                slot: 0,
             };
             tx.commit().await.map_err(|_| StoreError)?;
             Ok((now() < deadline).then_some(receipt))
