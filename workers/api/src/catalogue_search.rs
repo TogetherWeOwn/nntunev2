@@ -12,7 +12,9 @@
 //!
 //! `q` may carry tags (see [`Filters`]); they narrow the same views and the
 //! rest of `q` is the free text. A kind a tag cannot describe yields no rows:
-//! `track:` has no artists or albums, `year:` and `tag:new` have no artists.
+//! `track:` has no artists or albums, `label:`, `year:` and `tag:new` have no
+//! artists. A genre belongs to an artist, so `genre:` keeps the artist's albums
+//! and tracks too.
 
 use futures_util::future::{try_join3, try_join4};
 use serde::{Deserialize, Serialize};
@@ -67,10 +69,18 @@ impl SearchQuery {
             artist,
             album,
             track,
+            genre,
+            label,
             years,
             new,
         } = &self.filters;
-        for (name, value) in [("artist", artist), ("album", album), ("track", track)] {
+        for (name, value) in [
+            ("artist", artist),
+            ("album", album),
+            ("track", track),
+            ("genre", genre),
+            ("label", label),
+        ] {
             if let Some(value) = value {
                 key.append_pair(name, value);
             }
@@ -287,6 +297,9 @@ async fn run<T>(
     // already cut the candidates down.
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
+    // A genre or label is a whole name, so no `%`.
+    let [genre, label] =
+        [&filters.genre, &filters.label].map(|value| value.as_deref().map(like_pattern));
     let base = [
         (&query.text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
@@ -294,7 +307,11 @@ async fn run<T>(
         (&only, Type::TEXT_ARRAY),
     ];
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
-        Kind::Artists => vec![(&artist, Type::TEXT), (&wide, Type::TEXT)],
+        Kind::Artists => vec![
+            (&artist, Type::TEXT),
+            (&wide, Type::TEXT),
+            (&genre, Type::TEXT),
+        ],
         Kind::Albums => vec![
             (&artist, Type::TEXT),
             (&album, Type::TEXT),
@@ -302,6 +319,8 @@ async fn run<T>(
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
+            (&genre, Type::TEXT),
+            (&label, Type::TEXT),
         ],
         Kind::Tracks => vec![
             (&artist, Type::TEXT),
@@ -311,6 +330,8 @@ async fn run<T>(
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
+            (&genre, Type::TEXT),
+            (&label, Type::TEXT),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();

@@ -486,3 +486,8 @@ sha256 = "f107c934aa4f0c7dffc4f1a5329672bf06b8ff4da5daa9201868f6661a405454"
 file = "0096_account_settings_and_taste_exclusions.sql"
 target = "app"
 sha256 = "9fa0543f451873116da8d0692c5991dd4453be1cf9cf429e6fca57f6e8296af4"
+
+[[migration]]
+file = "0097_mb_release_label_by_label.sql"
+target = "mirror"
+sha256 = "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"

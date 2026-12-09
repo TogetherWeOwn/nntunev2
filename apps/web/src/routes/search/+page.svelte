@@ -76,7 +76,7 @@
 	const query = $derived(applied.trim().slice(0, QUERY_MAX));
 	const tabHref = (id: Tab, q = query) => `/search?${new URLSearchParams({ q, ...(id !== 'all' && { type: id }) })}`;
 
-	const TAGS = ['artist:', 'album:', 'track:', 'year:', 'tag:new'];
+	const TAGS = ['artist:', 'album:', 'track:', 'genre:', 'label:', 'year:', 'tag:new'];
 	const unused = $derived(TAGS.filter((tag) => !searchBox.text.toLowerCase().split(/\s+/).some((word) => word.startsWith(tag))));
 	function addTag(tag: string) {
 		const text = searchBox.text.trim();

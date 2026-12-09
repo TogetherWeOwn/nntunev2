@@ -102,7 +102,7 @@ describe('catalogue client', () => {
 		const get = vi.fn().mockResolvedValue({ items: [
 			{ mbid: A, title: 'Here', available: true, snippet: 'a line' }, { mbid: B, title: 'No line', available: true }, { mbid: C, title: 'Gone', available: false, snippet: 'x' }
 		] });
-		const rows = await searchLyrics({ get }, 'artist:"Pink Floyd" hello is there anybody year:1979 tag:new', signal, 3, true);
+		const rows = await searchLyrics({ get }, 'artist:"Pink Floyd" genre:rock label:"Harvest" hello is there anybody year:1979 tag:new', signal, 3, true);
 		expect(get).toHaveBeenCalledWith('/v1/search/lyrics?q=hello+is+there+anybody&limit=3&playable=1', undefined, signal);
 		expect(rows.map((row) => [row.mbid, row.snippet])).toEqual([[A, 'a line']]);
 		expect(lyricsSearchable('artist:radiohead creep')).toBe(false);
