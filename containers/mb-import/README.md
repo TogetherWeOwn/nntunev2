@@ -736,6 +736,33 @@ Run `load` as the table owner (the migrator role, not the replay role) with `nnt
 To refresh, rerun both steps with a newer dump. Rollback is to stop running the
 loader and ship a forward migration dropping the table.
 
+## Display titles (0088)
+
+0088 adds `mb_recording_display_title`: the alias that replaces a recording
+whose MusicBrainz title is symbol-only (no letter or number in it, such as the
+red circle emoji titling Pearl Jam's "Red Bar"). Only those recordings that
+have an alias with a letter or number get a row (about 15k rows), so the table
+is tiny. The alias is the primary one, else the lowest alias id. Rows are
+loaded by `recording_display_title_load.py`, not by import or replay, and the
+table copies `mb_search_track`'s `SELECT` grants. Apply it through the
+protected mirror modes like `0065`. A recording with no row keeps its own
+title in the API.
+
+```
+python3 recording_display_title_load.py extract mbdump.tar.bz2 titles.tsv --scratch "$SCRATCH"
+python3 recording_display_title_load.py load titles.tsv
+```
+
+`extract` streams the CC0 core archive (or an extracted directory, or `-` for a
+tar on stdin; `lbzip2 -dc` is faster than Python's bzip2) and reads only the
+`recording` and `recording_alias` tables, keeping candidate aliases in SQLite
+under `--scratch`. `load` upserts the TSV through `psql` in 5000-row chunks,
+one transaction each, skipping recordings absent from `mb_recording`, so
+rerunning is safe. `--prune` also deletes rows whose recording is not in the
+TSV; it refuses an empty TSV. Credentials come from the `PG*` environment, as
+for 0086. To refresh, rerun both steps with a newer dump. Rollback is to stop
+running the loader and ship a forward migration dropping the table.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
