@@ -25,6 +25,7 @@ use tokio_postgres::{
 
 use crate::{
     catalogue::{release_art_path, Playable},
+    catalogue_credit::{Credit, Credited},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     postgres::PgQuery,
 };
@@ -260,7 +261,10 @@ impl Page {
         match self {
             Self::Artist(page) => {
                 let mut tracks = page.top_tracks(available);
+                // These are the artist's own tracks: the page does not read credits.
+                let credit = Credit::single(Some(&page.artist.mbid), Some(&page.artist.name));
                 for track in &mut tracks {
+                    track.set_credit(credit.clone());
                     if let Some((title, duration_ms, release)) = titles.get(&track.mbid) {
                         track.title.clone_from(title);
                         track.duration_ms = *duration_ms;
@@ -356,6 +360,8 @@ async fn artist_page(
             title: String::new(),
             artist_mbid: Some(artist.mbid.clone()),
             artist: Some(artist.name.clone()),
+            artists: Vec::new(),
+            artist_credit: None,
             release: None,
             year: row.try_get("year")?,
             duration_ms: None,

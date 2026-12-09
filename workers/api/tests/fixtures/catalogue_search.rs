@@ -15,6 +15,8 @@ fn search_marks_what_each_caller_can_play() {
         title: "Time".into(),
         artist_mbid: None,
         artist: None,
+        artists: vec![],
+        artist_credit: None,
         release_mbid: None,
         release: None,
         year: None,
