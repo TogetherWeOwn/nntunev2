@@ -88,23 +88,25 @@ async fn save(
     )
     .await
     .map_err(|_| StoreError)?;
-    // Search keeps the words past the cache's hour. The takedown check repeats the
-    // `CASE` above: a record taken down by id is never indexed.
-    // A lookup that now finds nothing (withdrawn, instrumental) drops the old words.
+    // Search keeps the words past the cache's hour. The old words go first: a lookup
+    // that finds nothing (withdrawn, instrumental) or only a taken-down record leaves none.
+    tx.execute_typed(
+        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid",
+        &[(&id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    // The takedown check repeats the `CASE` above: a record taken down by id is never indexed.
     if let Some((record, body)) = lyrics.and_then(|l| Some((l.lrclib_id, l.index_body()?))) {
         tx.execute_typed(
             "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
              SELECT $1::text::uuid, $2, $3
-             WHERE NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns WHERE lrclib_id = $2)
-             ON CONFLICT (track_id) DO UPDATE SET lrclib_id = excluded.lrclib_id, body = excluded.body",
-            &[(&id, Type::TEXT), (&record, Type::INT8), (&body, Type::TEXT)],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    } else {
-        tx.execute_typed(
-            "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid",
-            &[(&id, Type::TEXT)],
+             WHERE NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns WHERE lrclib_id = $2)",
+            &[
+                (&id, Type::TEXT),
+                (&record, Type::INT8),
+                (&body, Type::TEXT),
+            ],
         )
         .await
         .map_err(|_| StoreError)?;
