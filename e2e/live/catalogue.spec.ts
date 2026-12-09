@@ -58,19 +58,18 @@ liveSuite('live catalogue', () => {
     });
   });
 
-  test('autocomplete: suggestions within 300 ms of the last keystroke', async ({ page, journey }) => {
+  test('live search: typing in the top bar updates the URL and the results page', async ({ page, journey }) => {
     await page.goto('/home');
-    await journey.step('type "tayl" in the top bar', async () => {
-      const box = page.getByTestId('shell-topbar').getByRole('combobox', { name: 'Search', exact: true });
+    await journey.step('type "taylor" in the top bar', async () => {
+      const box = page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true });
       await box.click();
-      const controls = await box.getAttribute('aria-controls');
-      const listbox = controls ? page.locator(`[id="${controls}"]`) : page.getByRole('listbox');
-      const options = listbox.getByRole('option');
-      await box.pressSequentially('tayl');
+      await box.pressSequentially('taylor', { delay: 120 });
       const typed = Date.now();
-      await expect(options.first()).toBeVisible({ timeout: 300 });
-      await journey.attach('autocomplete-ms', { afterLastKeystroke: Date.now() - typed });
-      await expect(options.first()).toContainText('Taylor Swift');
+      await expect(page).toHaveURL(/\/search\?q=taylor$/);
+      await expect(page.getByRole('main').getByRole('status')).toHaveText(/results? for “taylor”/, { timeout: 3000 });
+      await journey.attach('live-results-ms', { afterLastKeystroke: Date.now() - typed });
+      await expect(page.getByRole('listbox')).toHaveCount(0);
+      await expect(page.getByRole('main').getByRole('link', { name: 'Taylor Swift' }).first()).toBeVisible();
     });
   });
 

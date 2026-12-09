@@ -1,61 +1,115 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { albums, artists } from './fixtures/catalogue-mocks.js';
 import { installSearchMocks } from './fixtures/search-mocks.js';
 
-test('typing searches after a pause, keeps the field, and chips pick the type', async ({ page }) => {
+const box = (page: Page) => page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true });
+const historyLength = (page: Page) => page.evaluate(() => history.length);
+
+test('typing in the top bar updates the URL and the whole results page live, in one history entry', async ({ page }) => {
 	await installSearchMocks(page);
 	const searches: string[] = [];
 	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search') searches.push(new URL(request.url()).search); });
 	await page.goto('/search');
 	const main = page.getByRole('main');
-	const field = main.getByRole('combobox', { name: 'Search songs, artists and albums' });
 	await expect(main.getByRole('heading', { name: 'Albums in your library' })).toBeVisible();
-	await expect(main.getByRole('link', { name: artists[0].name })).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
+	const entries = await historyLength(page);
 
-	await field.pressSequentially('Fjord', { delay: 30 });
+	await box(page).pressSequentially('Fjord', { delay: 30 });
 	await expect(page).toHaveURL('/search?q=Fjord');
 	await expect(main.getByRole('status')).toHaveText('7 results for “Fjord”.');
-	await expect(field).toHaveValue('Fjord');
+	await expect(page.getByRole('listbox')).toHaveCount(0);
+	await expect(box(page)).toBeFocused();
 	expect(searches).toEqual(['?q=Fjord&limit=10']);
 	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
-	await expect(main.getByRole('link', { name: 'Fjord Ensemble' }).first()).toHaveAttribute('href', `/artist/${artists[2].mbid}`);
 	await expect(main.getByRole('link', { name: 'Low Tide' })).toHaveAttribute('href', `/album/${albums[5].mbid}`);
 	await expect(main.getByRole('list', { name: 'Songs' }).getByRole('listitem')).toHaveCount(4);
 
-	await field.press('Escape');
 	await main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Songs' }).click();
 	await expect(page).toHaveURL('/search?q=Fjord&type=songs');
-	await expect(main.getByRole('link', { name: 'Songs' })).toHaveAttribute('aria-current', 'page');
 	expect(searches.at(-1)).toBe('?q=Fjord&type=track&limit=25');
 	await expect(main.getByRole('list', { name: 'Songs' }).getByRole('button', { name: 'Request Static Bloom' })).toBeVisible();
-	await expect(main.getByRole('button', { name: '1. Play Static Bloom', exact: true })).toHaveCount(0);
-	await expect(main.getByRole('button', { name: '3. Play Low Tide', exact: true })).toBeVisible();
+	await box(page).press('End');
+	await box(page).press('Backspace');
+	await expect(page).toHaveURL('/search?q=Fjor&type=songs');
+	await box(page).press('d');
+	await expect(page).toHaveURL('/search?q=Fjord&type=songs');
+	await expect(main.getByRole('status')).toHaveText(/for “Fjord”/);
+	expect(searches.slice(2), 'a query seen before comes from the cache').toEqual(['?q=Fjor&type=track&limit=25']);
+	expect(await historyLength(page)).toBe(entries + 1);
+
+	await page.goBack();
+	await expect(page).toHaveURL('/search');
+	await expect(box(page)).toHaveValue('');
+	await page.goForward();
+	await expect(page).toHaveURL('/search?q=Fjord&type=songs');
+	await expect(box(page)).toHaveValue('Fjord');
 
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
 
-test('typeahead lists artists first, works by keyboard, and Enter without a pick runs the search', async ({ page }) => {
+test('a stale search is cancelled and its late answer never replaces the newer results', async ({ page }) => {
 	await installSearchMocks(page);
+	const cancelled: string[] = [];
+	page.on('requestfailed', (request) => { if (new URL(request.url()).pathname === '/v1/search') cancelled.push(new URL(request.url()).searchParams.get('q') ?? ''); });
+	let held: () => void = () => {};
+	await page.route('**/v1/search?*', async (route) => {
+		if (new URL(route.request().url()).searchParams.get('q') !== 'Fjo') return route.fallback();
+		await new Promise<void>((resolve) => (held = resolve));
+		await route.fallback().catch(() => {});
+	});
 	await page.goto('/search');
-	const field = page.getByRole('main').getByRole('combobox', { name: 'Search songs, artists and albums' });
-	const listbox = page.getByRole('listbox', { name: /suggestions/ }).last();
-	await expect(field).toHaveAttribute('aria-expanded', 'false');
-	await field.pressSequentially('fjo');
-	await expect(field).toHaveAttribute('aria-expanded', 'true');
-	await expect(field).toHaveAttribute('aria-controls', (await listbox.getAttribute('id')) ?? '');
-	await expect(listbox.getByRole('option').first()).toHaveText(/Fjord Ensemble\s*Artist/);
-	await field.press('Escape');
-	await expect(field).toHaveAttribute('aria-expanded', 'false');
-	await field.press('ArrowDown');
-	await expect(field).toHaveAttribute('aria-expanded', 'false');
-	await field.pressSequentially('r');
-	await expect(field).toHaveAttribute('aria-expanded', 'true');
-	await field.press('ArrowDown');
-	await expect(field).toHaveAttribute('aria-activedescendant', /-0$/);
-	await field.press('Enter');
-	await expect(page).toHaveURL(`/artist/${artists[2].mbid}`);
+	const status = page.getByRole('main').getByRole('status');
+	await box(page).pressSequentially('Fjo');
+	await expect(page).toHaveURL('/search?q=Fjo');
+	await expect(status).toHaveText('Searching…');
+	await box(page).pressSequentially('rd');
+	await expect(status).toHaveText('7 results for “Fjord”.');
+	held();
+	await expect.poll(() => cancelled).toEqual(['Fjo']);
+	await page.waitForTimeout(300);
+	await expect(status).toHaveText('7 results for “Fjord”.');
+});
+
+test('Escape, clear and Enter keep the results, and an empty box shows what was opened before', async ({ page }) => {
+	await installSearchMocks(page);
+	await page.goto('/search?q=Fjord');
+	const main = page.getByRole('main');
+	await expect(box(page)).toHaveValue('Fjord');
+	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
+	const entries = await historyLength(page);
+
+	await box(page).press('Escape');
+	await expect(box(page)).toHaveValue('');
+	await expect(box(page)).toBeFocused();
+	await expect(page).toHaveURL('/search?q=Fjord');
+	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
+	await box(page).pressSequentially('Mira');
+	await expect(page).toHaveURL('/search?q=Mira');
+	await page.getByRole('button', { name: 'Clear search' }).click();
+	await expect(box(page)).toHaveValue('');
+	await expect(box(page)).toBeFocused();
+	await expect(page).toHaveURL('/search?q=Mira');
+	await box(page).press('Escape');
+	await expect(main).toBeFocused();
+
+	await box(page).fill('Fjord');
+	await box(page).press('Enter');
+	await expect(page).toHaveURL('/search?q=Fjord');
+	await expect(main).toBeFocused();
+	expect(await historyLength(page)).toBe(entries);
+	await main.getByRole('link', { name: 'Low Tide' }).click();
+	await expect(page).toHaveURL(`/album/${albums[5].mbid}`);
+	await expect(box(page)).toHaveValue('');
+	await page.goBack();
+	await expect(box(page)).toHaveValue('Fjord');
+
+	await box(page).fill('');
+	await expect(page).toHaveURL('/search');
+	const recent = main.getByRole('group', { name: 'Recent searches' });
+	await expect(recent.getByRole('link')).toHaveText(['Fjord']);
+	await expect(main.getByRole('heading', { name: 'Albums in your library' })).toBeVisible();
 });
 
 test('recent searches are device-local, clearable, and a miss says so', async ({ page }) => {
@@ -133,11 +187,10 @@ test('a failed lyrics search never hides the normal results', async ({ page }) =
 test('the results page offers search tags, adds one to the box, and hides the ones in use', async ({ page }) => {
 	await installSearchMocks(page);
 	await page.goto('/search');
-	const field = page.getByRole('main').getByRole('combobox', { name: 'Search songs, artists and albums' });
+	const field = box(page);
 	const tags = page.getByRole('group', { name: 'Narrow a search with a tag' });
 	await expect(tags.getByRole('button')).toHaveText(['artist:', 'album:', 'track:', 'year:', 'tag:new']);
 	await field.fill('fjord');
-	await page.getByRole('heading', { name: 'Search', exact: true }).click();
 	await tags.getByRole('button', { name: 'year:' }).click();
 	await expect(field).toHaveValue('fjord year:');
 	await expect(field).toBeFocused();

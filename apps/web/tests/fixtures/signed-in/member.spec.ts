@@ -77,8 +77,8 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expect(main.getByText('Harbor Lights')).toBeVisible();
 		await expectVisual(page, main, `search-results-${name}`);
 
-		await main.getByRole('combobox', { name: 'Search songs, artists and albums' }).fill('Nothing here');
-		await main.getByRole('combobox', { name: 'Search songs, artists and albums' }).press('Enter');
+		await page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true }).fill('Nothing here');
+		await page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true }).press('Enter');
 		await expect(main.getByText('No results for “Nothing here”')).toBeVisible();
 		await expectVisual(page, main, `search-empty-${name}`);
 
