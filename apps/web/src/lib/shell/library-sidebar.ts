@@ -54,11 +54,13 @@ const matches = (item: SavedItem, needle: string) => [item.title, item.subtitle]
 export function arrangeSaved(items: readonly SavedItem[], filter: SavedKind | null, sort: LibrarySort, opened: Opened = {}, query = ''): SavedItem[] {
 	const needle = query.trim().toLowerCase();
 	const shown = items.filter((item) => (!filter || item.kind === filter) && (!needle || matches(item, needle)));
-	if (sort === 'alphabetical') return shown.sort((a, b) => byText(a.title, b.title));
-	if (sort === 'creator') return shown.sort((a, b) => byText(creator(a), creator(b)) || byText(a.title, b.title));
-	if (sort === 'added') return shown.sort((a, b) => b.savedAt - a.savedAt);
+	// Pinned items lead under every sort, the most recently pinned first.
+	const pinned = (a: SavedItem, b: SavedItem) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
+	if (sort === 'alphabetical') return shown.sort((a, b) => pinned(a, b) || byText(a.title, b.title));
+	if (sort === 'creator') return shown.sort((a, b) => pinned(a, b) || byText(creator(a), creator(b)) || byText(a.title, b.title));
+	if (sort === 'added') return shown.sort((a, b) => pinned(a, b) || b.savedAt - a.savedAt);
 	const last = (item: SavedItem) => opened[openedKey(item.kind, item.id)] ?? 0;
-	return shown.sort((a, b) => last(b) - last(a) || b.savedAt - a.savedAt);
+	return shown.sort((a, b) => pinned(a, b) || last(b) - last(a) || b.savedAt - a.savedAt);
 }
 
 export const savedHref = (item: SavedItem) => `/${item.kind}/${encodeURIComponent(item.id)}`;

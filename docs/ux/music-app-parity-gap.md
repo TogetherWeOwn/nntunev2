@@ -31,7 +31,7 @@ Your Library is what the member saved: albums, artists, playlists and Liked Song
 - The track workbench is retired. `/library/tracks` is New on NNTune, a song list of the newest tracks in the catalogue, and `/library/liked` is Liked Songs. Nothing links to New on NNTune yet.
 - Home stays recommendations and recents. Library never shows recommendation shelves.
 
-Saved albums, followed artists and playlists have no server routes yet, so they are device-local to start, scoped per account the way favorites already are.
+Saved albums, followed artists and playlists live on the account (`/v1/me/library`), with the pinned order; the device keeps a per-account copy only for first paint.
 
 ## Target structure
 

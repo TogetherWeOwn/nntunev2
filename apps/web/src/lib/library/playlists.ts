@@ -1,4 +1,4 @@
-import { saved, type SavedItem } from './saved.svelte.js';
+import { MAX_PLAYLIST_TRACKS, saved, type SavedItem } from './saved.svelte.js';
 
 export type Playlist = SavedItem & { kind: 'playlist'; trackIds: string[] };
 
@@ -31,7 +31,7 @@ export const deletePlaylist = (id: string) => saved.remove('playlist', id);
 
 /** A track appears once per playlist; ids already in it are skipped. */
 export const addToPlaylist = (id: string, trackIds: readonly string[]) =>
-	update(id, ({ trackIds: have }) => ({ trackIds: [...new Set([...have, ...trackIds])] }));
+	update(id, ({ trackIds: have }) => ({ trackIds: [...new Set([...have, ...trackIds])].slice(0, MAX_PLAYLIST_TRACKS) }));
 
 export const removeFromPlaylist = (id: string, trackId: string) =>
 	update(id, ({ trackIds }) => ({ trackIds: trackIds.filter((entry) => entry !== trackId) }));

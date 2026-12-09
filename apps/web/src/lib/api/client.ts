@@ -534,6 +534,34 @@ function showUnavailable(body: unknown): boolean {
 	return value;
 }
 
+export type MemberLibraryKind = 'album' | 'artist' | 'playlist';
+export type MemberLibraryItem = {
+	kind: MemberLibraryKind; id: string; title: string; subtitle: string; art_path: string | null;
+	saved_at: number; pinned_at: number | null; track_ids?: string[];
+};
+export type MemberLibraryWrite = Pick<MemberLibraryItem, 'title' | 'subtitle' | 'art_path' | 'track_ids'>;
+const LIBRARY_KINDS: readonly unknown[] = ['album', 'artist', 'playlist'];
+
+function toLibraryItem(value: unknown): MemberLibraryItem {
+	const row = value as Record<string, unknown> | null;
+	const ids = row?.track_ids;
+	if (!row || !LIBRARY_KINDS.includes(row.kind) || !isText(row.id) || typeof row.title !== 'string' || typeof row.subtitle !== 'string' ||
+		(row.art_path !== null && !(isText(row.art_path) && row.art_path.startsWith('/') && !row.art_path.startsWith('//'))) ||
+		!isCount(row.saved_at) || (row.pinned_at !== null && !isCount(row.pinned_at)) ||
+		(ids !== undefined && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string')))) {
+		throw new Error('Invalid member library');
+	}
+	return row as MemberLibraryItem;
+}
+
+function toLibraryItems(body: unknown): MemberLibraryItem[] {
+	const items = (body as { items?: unknown } | null)?.items;
+	if (!Array.isArray(items)) throw new Error('Invalid member library');
+	return items.map(toLibraryItem);
+}
+
+const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
+
 export class ApiClient {
 	private readonly baseUrl: string;
 	private readonly fetchFn: FetchFn;
@@ -608,6 +636,28 @@ export class ApiClient {
 
 	async putMemberSettings(show: boolean): Promise<boolean> {
 		return showUnavailable(await this.put<unknown>('/v1/me/settings', { show_unavailable: show }));
+	}
+
+	/** The member's saved albums, followed artists and saved playlists, newest saved first. */
+	async getMemberLibrary(signal?: AbortSignal): Promise<MemberLibraryItem[]> {
+		return toLibraryItems(await this.get<unknown>('/v1/me/library', undefined, signal));
+	}
+
+	async putMemberLibraryItem(kind: MemberLibraryKind, id: string, item: MemberLibraryWrite): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(libraryRoute(kind, id), item));
+	}
+
+	async deleteMemberLibraryItem(kind: MemberLibraryKind, id: string): Promise<void> {
+		await this.delete<unknown>(libraryRoute(kind, id));
+	}
+
+	async pinMemberLibraryItem(kind: MemberLibraryKind, id: string, pinned: boolean): Promise<MemberLibraryItem> {
+		return toLibraryItem(await this.put<unknown>(`${libraryRoute(kind, id)}/pin`, { pinned }));
+	}
+
+	/** Adds the items the account does not have yet and returns the full list. */
+	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
+		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
 	}
 
 	/**

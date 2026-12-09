@@ -3,6 +3,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SAVED_KEY } from '../../src/lib/library/cache.js';
+import { installAccountLibrary } from '../fixtures/account-library-mock.js';
 import { installApprovedDesignFixture } from '../fixtures/approved-design.js';
 import { albums, artists, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
 import { visualBinding } from '../fixtures/signed-in-visual.js';
@@ -32,6 +33,7 @@ const savedItems = [
 
 async function open(page: Page, origin: string, items: object[] = savedItems) {
 	await installCatalogueMocks(page);
+	await installAccountLibrary(page, items);
 	await page.addInitScript(({ context, key, value }) => {
 		sessionStorage.setItem(context, 'acct');
 		localStorage.setItem(`${key}.acct`, JSON.stringify(value));

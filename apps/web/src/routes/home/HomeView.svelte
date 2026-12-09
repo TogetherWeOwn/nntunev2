@@ -135,7 +135,8 @@
 	{#if albums.length > 0}
 		<Shelf title="Albums in your library" href={shelfHref('albums')}>
 			{#each albums as row (row.id)}
-				<MediaCard title={row.title} lines={[row.creator]} art={artAt(row.artPath, 250)} color={row.color} href={albumHref(row)} />
+				<MediaCard title={row.title} lines={[row.creator]} art={artAt(row.artPath, 250)} color={row.color} href={albumHref(row)}
+					save={row.releaseGroupMbid ? { kind: 'album', id: row.releaseGroupMbid, title: row.title, subtitle: row.creator, artPath: row.artPath } : undefined} />
 			{/each}
 		</Shelf>
 	{/if}
@@ -143,7 +144,8 @@
 	{#if artists.length > 0}
 		<Shelf title="Artists in your library" href={shelfHref('artists')}>
 			{#each artists as row (row.id)}
-				<MediaCard title={row.title} lines={['Artist']} art={artistImagePath(row.id, 250)} href={`/artist/${row.id}`} round />
+				<MediaCard title={row.title} lines={['Artist']} art={artistImagePath(row.id, 250)} href={`/artist/${row.id}`} round
+					save={{ kind: 'artist', id: row.id, title: row.title, subtitle: 'Artist', artPath: artistImagePath(row.id, 250) }} />
 			{/each}
 		</Shelf>
 	{/if}

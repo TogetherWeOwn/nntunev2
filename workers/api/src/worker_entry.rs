@@ -636,6 +636,49 @@ fn magic_link_payload(origin: &str, email: &str, token: &str) -> serde_json::Val
 
 // --- Postgres over Hyperdrive ------------------------------------------------------------
 
+fn library_item(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::LibraryItem, StoreError> {
+    let kind: String = row.try_get("kind").map_err(|_| StoreError)?;
+    Ok(crate::preference_rows::LibraryItem {
+        kind: crate::preference_rows::LibraryKind::parse(&kind).ok_or(StoreError)?,
+        id: row.try_get("item_id").map_err(|_| StoreError)?,
+        title: row.try_get("title").map_err(|_| StoreError)?,
+        subtitle: row.try_get("subtitle").map_err(|_| StoreError)?,
+        art_path: row.try_get("art_path").map_err(|_| StoreError)?,
+        saved_at: row.try_get("saved_at").map_err(|_| StoreError)?,
+        pinned_at: row.try_get("pinned_at").map_err(|_| StoreError)?,
+        track_ids: row.try_get("track_ids").map_err(|_| StoreError)?,
+    })
+}
+
+async fn library_items(
+    db: &impl PgQuery,
+    user_id: &str,
+) -> Result<Vec<crate::preference_rows::LibraryItem>, StoreError> {
+    db.query_typed(
+        crate::preference_rows::library_list_statement(),
+        &[(&user_id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .iter()
+    .map(library_item)
+    .collect()
+}
+
+/// A missing or deleting account refuses the write.
+async fn library_fence(db: &impl PgQuery, user_id: &str) -> Result<(), StoreError> {
+    db.query_typed_opt(
+        crate::preference_rows::library_account_fence_statement(),
+        &[(&user_id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .map(drop)
+    .ok_or(StoreError)
+}
+
 fn i64_of(v: u64) -> Result<i64, StoreError> {
     i64::try_from(v).map_err(|_| StoreError)
 }
@@ -5641,6 +5684,152 @@ impl Store for PgStore {
                 .map_err(|_| StoreError)?
                 .map(drop)
                 .ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn library_list(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<crate::preference_rows::LibraryItem>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                library_items(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn library_save(
+        &self,
+        user_id: &str,
+        draft: &crate::preference_rows::LibraryDraft,
+    ) -> Result<Option<crate::preference_rows::LibraryItem>, StoreError> {
+        use crate::preference_rows as rows;
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                let tx = client.read_committed().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                library_fence(&tx, user_id).await?;
+                let saved = tx
+                    .query_typed_opt(
+                        rows::library_save_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&draft.kind.as_str(), Type::TEXT),
+                            (&draft.id, Type::TEXT),
+                            (&draft.title, Type::TEXT),
+                            (&draft.subtitle, Type::TEXT),
+                            (&draft.art_path, Type::TEXT),
+                            (&draft.track_ids, Type::TEXT_ARRAY),
+                            (&draft.saved_at, Type::INT8),
+                            (&rows::LIBRARY_MAX_ITEMS, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                    .map(|row| library_item(&row))
+                    .transpose()?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(saved)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn library_remove(
+        &self,
+        user_id: &str,
+        kind: crate::preference_rows::LibraryKind,
+        id: &str,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                client
+                    .execute_typed(
+                        crate::preference_rows::library_remove_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&kind.as_str(), Type::TEXT),
+                            (&id, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn library_pin(
+        &self,
+        user_id: &str,
+        kind: crate::preference_rows::LibraryKind,
+        id: &str,
+        pinned: bool,
+    ) -> Result<Option<crate::preference_rows::LibraryItem>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                client
+                    .query_typed_opt(
+                        crate::preference_rows::library_pin_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&kind.as_str(), Type::TEXT),
+                            (&id, Type::TEXT),
+                            (&pinned, Type::BOOL),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                    .map(|row| library_item(&row))
+                    .transpose()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn library_import(
+        &self,
+        user_id: &str,
+        drafts: &[crate::preference_rows::LibraryDraft],
+    ) -> Result<Vec<crate::preference_rows::LibraryItem>, StoreError> {
+        use crate::preference_rows as rows;
+        let drafts = serde_json::to_string(drafts).map_err(|_| StoreError)?;
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                let tx = client.read_committed().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                library_fence(&tx, user_id).await?;
+                tx.query_typed(
+                    rows::library_import_statement(),
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&drafts, Type::TEXT),
+                        (&rows::LIBRARY_MAX_ITEMS, Type::INT8),
+                    ],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                let items = library_items(&tx, user_id).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(items)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -10664,6 +10853,9 @@ fn served_display_path(path: &str) -> String {
         "/v1/admin/tracks/{track_id}/lyrics/takedown".to_string()
     } else if crate::native_rest::like_track_target(bare).is_some() {
         "/v1/me/likes/track/{target_id}".to_string()
+    } else if let Some((_, _, pin)) = crate::native_rest::member_library_item(bare) {
+        let pin = if pin { "/pin" } else { "" };
+        format!("/v1/me/library/{{kind}}/{{id}}{pin}")
     } else {
         "unknown".to_string()
     }

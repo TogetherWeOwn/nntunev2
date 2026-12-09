@@ -520,6 +520,28 @@ pub(crate) fn browser_route<'a>(
 }
 
 pub(crate) const MEMBER_SETTINGS_PATH: &str = "/v1/me/settings";
+pub(crate) const MEMBER_LIBRARY_PATH: &str = "/v1/me/library";
+pub(crate) const MEMBER_LIBRARY_IMPORT_PATH: &str = "/v1/me/library/import";
+
+pub(crate) fn is_library_id(id: &str) -> bool {
+    crate::catalogue::is_catalogue_mbid(id) && !id.bytes().any(|b| b.is_ascii_uppercase())
+}
+
+/// `/v1/me/library/{kind}/{id}` and `.../pin`: the kind, the lowercase UUID id
+/// and whether it is the pin route.
+pub(crate) fn member_library_item(
+    path: &str,
+) -> Option<(crate::preference_rows::LibraryKind, &str, bool)> {
+    let mut parts = path.strip_prefix("/v1/me/library/")?.split('/');
+    let kind = crate::preference_rows::LibraryKind::parse(parts.next()?)?;
+    let id = parts.next().filter(|id| is_library_id(id))?;
+    let pin = match (parts.next(), parts.next()) {
+        (None, _) => false,
+        (Some("pin"), None) => true,
+        _ => return None,
+    };
+    Some((kind, id, pin))
+}
 pub(crate) const MEMBER_INVITES_PATH: &str = "/v1/me/invites";
 pub(crate) const MEMBER_INVITE_HISTORY_PATH: &str = "/v1/me/invites/history";
 pub(crate) const ADMIN_INVITE_BATCH_PATH: &str = "/v1/admin/invites/batch";
@@ -631,6 +653,7 @@ pub fn scope_for_operation_with(
                     | "/v1/me/likes/session"
                     | "/v1/me/history"
                     | MEMBER_SETTINGS_PATH
+                    | MEMBER_LIBRARY_PATH
                     | MEMBER_INVITES_PATH
                     | MEMBER_INVITE_HISTORY_PATH
             ) {
@@ -723,6 +746,7 @@ pub fn scope_for_operation_with(
                 || path == "/v1/billing/portal"
                 || path == "/v1/admin/ingest"
                 || path == MEMBER_INVITES_PATH
+                || path == MEMBER_LIBRARY_IMPORT_PATH
             {
                 return SessionOnly;
             }
@@ -756,7 +780,9 @@ pub fn scope_for_operation_with(
             if target_after("/v1/playlists/", path) {
                 return Bearer(Scope::PlaylistsWrite);
             }
-            if matches!(path, "/v1/me" | MEMBER_SETTINGS_PATH) {
+            if matches!(path, "/v1/me" | MEMBER_SETTINGS_PATH)
+                || member_library_item(path).is_some()
+            {
                 return SessionOnly;
             }
             // Admin writes (migration 0028): one setting key, or one
@@ -790,7 +816,7 @@ pub fn scope_for_operation_with(
             if one_segment_after("/v1/libraries/", path) {
                 return SessionOnly;
             }
-            if path == "/v1/account" {
+            if path == "/v1/account" || member_library_item(path).is_some_and(|(_, _, pin)| !pin) {
                 return SessionOnly;
             }
             if one_segment_after("/v1/subsonic-credentials/", path) {

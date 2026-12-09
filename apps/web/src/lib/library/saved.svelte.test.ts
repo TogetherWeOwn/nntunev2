@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { clearToasts, readToasts } from '../shell/toasts.js';
 import { notifyLocalAuthTransition } from '../auth-transition.js';
 import {
 	invalidateLibraryCache,
@@ -12,6 +13,14 @@ import { MAX_SAVED_ITEMS, saved, type SavedItem } from './saved.svelte.js';
 import { ensureLibraryScope } from './scope.js';
 
 vi.mock('./scope.js', () => ({ ensureLibraryScope: vi.fn(async () => undefined) }));
+vi.mock('../auth-fence.js', async (original) => ({
+	...(await original<typeof import('../auth-fence.js')>()),
+	observeAccountSession: () => ({
+		prepare() {},
+		capture: async () => ({ generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() }),
+		dispose() {}
+	})
+}));
 
 function memoryStorage(): SnapshotStorage & { map: Map<string, string> } {
 	const map = new Map<string, string>();
@@ -23,6 +32,7 @@ function memoryStorage(): SnapshotStorage & { map: Map<string, string> } {
 	};
 }
 
+const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const album = (id: string): Omit<SavedItem, 'savedAt'> => ({
 	kind: 'album',
 	id,
@@ -34,16 +44,22 @@ const album = (id: string): Omit<SavedItem, 'savedAt'> => ({
 let session: ReturnType<typeof memoryStorage>;
 let local: ReturnType<typeof memoryStorage>;
 
-beforeEach(() => {
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+beforeEach(async () => {
 	session = memoryStorage();
 	local = memoryStorage();
 	vi.stubGlobal('window', { sessionStorage: session, localStorage: local });
+	// Most tests are about the device copy; the account is unreachable for them.
+	accountServer([]).down();
 	session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 	saved.reload();
+	await settle();
 });
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	clearToasts();
 });
 
 describe('saved items', () => {
@@ -147,13 +163,6 @@ describe('saved items', () => {
 		expect(saved.items.map((item) => item.id)).toEqual(['ok']);
 	});
 
-	it('caps the list at the newest 500 items', () => {
-		for (let i = 0; i < MAX_SAVED_ITEMS + 3; i++) saved.upsert(album(`${i}`));
-		expect(saved.items).toHaveLength(MAX_SAVED_ITEMS);
-		expect(saved.has('album', '0')).toBe(false);
-		expect(saved.has('album', `${MAX_SAVED_ITEMS + 2}`)).toBe(true);
-	});
-
 	it('keeps in-memory state when storage fails, and holds nothing without a context', () => {
 		local.setItem = () => {
 			throw new Error('quota');
@@ -163,5 +172,113 @@ describe('saved items', () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 		saved.reload();
 		expect(saved.items).toEqual([]);
+	});
+});
+
+/** The account library as the API serves it: one fetch stub holding the rows and the calls made. */
+function accountServer(rows: Record<string, unknown>[], refuse?: { status: number; code: string }) {
+	const calls: { method: string; path: string; body: unknown }[] = [];
+	let up = true;
+	vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+		const path = new URL(url, 'https://nntune.test').pathname;
+		const body = init.body ? JSON.parse(init.body as string) : undefined;
+		calls.push({ method: init.method ?? 'GET', path, body });
+		const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+		if (!up) return json({ code: 'service_unavailable', message: 'down', retryable: true }, 503);
+		if (init.method === 'POST') {
+			for (const item of body.items) if (!rows.some((row) => row.id === item.id)) rows.push({ pinned_at: null, ...item });
+			return json({ items: rows });
+		}
+		if (init.method === 'PUT' || init.method === 'DELETE') {
+			if (refuse) return json({ code: refuse.code, message: 'refused', retryable: false }, refuse.status);
+			return json(init.method === 'DELETE' ? {} : { kind: path.split('/')[4], id: path.split('/')[5], title: 'Saved', subtitle: '', art_path: null, saved_at: 5, pinned_at: null });
+		}
+		return json({ items: rows });
+	});
+	return { calls, down: () => (up = false), up: () => (up = true) };
+}
+const wire = (n: number, title: string, savedAt: number) => ({ kind: 'album', id: uuid(n), title, subtitle: 'Artist', art_path: null, saved_at: savedAt, pinned_at: null });
+
+describe('saved items on the account', () => {
+	it('shows the account copy and sends up only what this device alone held, once', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'import');
+		local.setItem(`${LIBRARY_SAVED_KEY}.import`, JSON.stringify([
+			{ ...album(uuid(1)), title: 'Local copy', savedAt: 1 },
+			{ ...album(uuid(2)), savedAt: 2 },
+			{ ...album('not-a-uuid'), savedAt: 3 }
+		]));
+		const server = accountServer([wire(1, 'Account copy', 10), wire(3, 'Elsewhere', 11)]);
+		saved.reload();
+		await vi.waitFor(() => expect(saved.items.map((item) => item.id).sort()).toEqual([uuid(1), uuid(2), uuid(3)].sort()));
+		expect(saved.items.find((item) => item.id === uuid(1))?.title).toBe('Account copy');
+		const imports = server.calls.filter((call) => call.method === 'POST');
+		expect(imports).toHaveLength(1);
+		expect((imports[0]!.body as { items: { id: string }[] }).items.map((item) => item.id)).toEqual([uuid(2)]);
+		expect(local.getItem(`${LIBRARY_SAVED_KEY}.import`)).toContain('Elsewhere');
+
+		saved.sync();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(server.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+	});
+
+	it('keeps the device copy when the account cannot be read and reads it on the next sync', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'retry');
+		local.setItem(`${LIBRARY_SAVED_KEY}.retry`, JSON.stringify([{ ...album(uuid(1)), savedAt: 1 }]));
+		const server = accountServer([wire(2, 'Account copy', 10)]);
+		server.down();
+		saved.reload();
+		await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(saved.items.map((item) => item.id)).toEqual([uuid(1)]);
+
+		server.up();
+		saved.sync();
+		await vi.waitFor(() => expect(saved.items.map((item) => item.id).sort()).toEqual([uuid(1), uuid(2)].sort()));
+	});
+
+	it('sends saves, pins and removals, and puts an item back with a notice when the account refuses it', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'writes');
+		const server = accountServer([]);
+		saved.reload();
+		await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+		saved.toggle(album(uuid(1)));
+		saved.pin('album', uuid(1), true);
+		saved.toggle(album(uuid(1)));
+		await vi.waitFor(() => expect(server.calls.map((call) => `${call.method} ${call.path.split('/').slice(4).join('/')}`)).toEqual([
+			'GET ', `PUT album/${uuid(1)}`, `PUT album/${uuid(1)}/pin`, `DELETE album/${uuid(1)}`
+		]));
+		expect(saved.has('album', uuid(1))).toBe(false);
+
+		accountServer([], { status: 409, code: 'library_full' });
+		saved.toggle(album(uuid(2)));
+		expect(saved.has('album', uuid(2))).toBe(true);
+		await vi.waitFor(() => expect(saved.has('album', uuid(2))).toBe(false));
+		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
+	});
+	it('keeps a save made after a failed write, even though the account is read again first', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'after-failure');
+		const server = accountServer([]);
+		saved.reload();
+		await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+		server.down();
+		saved.toggle(album(uuid(1)));
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(false));
+		server.up();
+		saved.toggle(album(uuid(2)));
+		await vi.waitFor(() => expect(server.calls.filter((call) => call.method === 'PUT').length).toBeGreaterThan(0));
+		await settle();
+		expect(saved.has('album', uuid(2))).toBe(true);
+	});
+
+	it('refuses a new save at the cap without dropping the oldest item', async () => {
+		session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'full');
+		const server = accountServer([]);
+		saved.reload();
+		await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+		for (let n = 1; n <= MAX_SAVED_ITEMS; n++) saved.upsert(album(uuid(n)));
+		saved.upsert(album(uuid(MAX_SAVED_ITEMS + 1)));
+		expect(saved.items).toHaveLength(MAX_SAVED_ITEMS);
+		expect(saved.has('album', uuid(1))).toBe(true);
+		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
 	});
 });

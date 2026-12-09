@@ -3,6 +3,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { mkdir } from 'node:fs/promises';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SAVED_KEY } from '../../src/lib/library/cache.js';
+import { installAccountLibrary } from '../fixtures/account-library-mock.js';
 import { installCatalogueMocks, tracks } from '../fixtures/catalogue-mocks.js';
 import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
 
@@ -28,6 +29,7 @@ const playlist = (id: string, title: string, trackIds: string[]) => ({ kind: 'pl
 
 async function open(page: Page, origin: string, id: string, items: object[] = [playlist('mix', 'Late night drive', mixed), playlist('empty', 'Fresh start', [])]) {
 	await installCatalogueMocks(page);
+	await installAccountLibrary(page, items);
 	await page.addInitScript(({ context, key, value }) => {
 		sessionStorage.setItem(context, 'acct');
 		localStorage.setItem(`${key}.acct`, JSON.stringify(value));
