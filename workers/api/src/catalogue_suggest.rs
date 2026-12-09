@@ -18,7 +18,8 @@ use crate::{
 pub const SUGGEST_LIMIT: usize = 8;
 
 /// One statement and one round trip: names that start with the query, ranked
-/// as `/v1/search` ranks them (similarity plus `0.3 * ln(1 + releases)`).
+/// as `/v1/search` ranks them (similarity plus `0.3 * ln(1 + releases)`); a symbol-only title
+/// is shown, and also matched, as its alias.
 /// `$1` is the lowered query, `$2` its LIKE pattern, `$3` the length of the
 /// pattern's literal prefix (the part the index narrows on); `$4`, `$5` and `$6`
 /// are the artists, release groups and recordings to keep, or NULL for all. A short prefix matches
@@ -36,10 +37,21 @@ UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
    AND ($5::text[] IS NULL OR mbid = ANY($5::text[]::uuid[])) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
 UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text, \
-   artist_mbid::text \
- FROM mb_search_track WHERE $3 >= 5 AND lower(title) LIKE $2 \
-   AND ($6::text[] IS NULL OR mbid = ANY($6::text[]::uuid[])) \
- ORDER BY similarity(title, $1) + 0.3 * ln(1 + pop) DESC, title, mbid LIMIT 8)";
+   artist_mbid::text FROM ( \
+ (SELECT s.mbid, coalesce(d.title, s.title) AS title, s.artist_name, s.release_mbid, s.release_group_mbid, \
+    s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score \
+  FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
+  WHERE $3 >= 5 AND lower(s.title) LIKE $2 \
+    AND ($6::text[] IS NULL OR s.mbid = ANY($6::text[]::uuid[])) \
+  ORDER BY score DESC, s.title, s.mbid LIMIT 8) \
+ UNION ALL \
+ (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
+    similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score \
+  FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
+  WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND NOT lower(s.title) LIKE $2 \
+    AND ($6::text[] IS NULL OR s.mbid = ANY($6::text[]::uuid[])) \
+  ORDER BY score DESC, d.title, s.mbid LIMIT 8)) t \
+ ORDER BY score DESC, title, mbid LIMIT 8)";
 
 /// Several words that no title starts with ("lover taylor swift"): `<%` finds
 /// the query inside "title artist", scored as in `catalogue_search/albums.sql`.

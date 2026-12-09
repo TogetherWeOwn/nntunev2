@@ -24,7 +24,7 @@ use tokio_postgres::{
 };
 
 use crate::{
-    catalogue::{release_art_path, Playable},
+    catalogue::{display_title, display_title_join, release_art_path, Playable},
     catalogue_credit::{Credit, Credited},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
     postgres::PgQuery,
@@ -74,10 +74,15 @@ pub(crate) const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, 
        ORDER BY t.recording_mbid, (r.release_type = 'Album') DESC NULLS LAST, \
          r.year ASC NULLS LAST, r.mbid ASC) p \
      ORDER BY year ASC NULLS LAST, release_mbid ASC, mbid ASC LIMIT 2000";
-const TITLES_SQL: &str = "SELECT split_part(w.k, ' ', 1) AS mbid, rec.title, rec.duration_ms, \
+const TITLES_SQL: &str = concat!(
+    "SELECT split_part(w.k, ' ', 1) AS mbid, ",
+    display_title!(),
+    " AS title, rec.duration_ms, \
      rel.title AS release_title FROM unnest($1::text[]) AS w(k) \
      JOIN mb_recording rec ON rec.mbid = split_part(w.k, ' ', 1)::uuid \
-     JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid";
+     JOIN mb_release rel ON rel.mbid = split_part(w.k, ' ', 2)::uuid",
+    display_title_join!()
+);
 
 /// What a shown track still needs from the mirror: its title and length and
 /// its release's title, by recording.
@@ -92,16 +97,20 @@ const GROUP_SQL: &str = "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\
 // the earliest editions alone are mostly pressings of one tracklist, and miss
 // the later expanded ones. 16, not more: these run longer, and a cold read has
 // to stay at what the 20 earliest cost.
-const GROUP_TRACKS_SQL: &str = "WITH rel AS MATERIALIZED (SELECT mbid, year FROM \
+const GROUP_TRACKS_SQL: &str = concat!(
+    "WITH rel AS MATERIALIZED (SELECT mbid, year FROM \
        (SELECT mbid, year, row_number() OVER (PARTITION BY year, title \
            ORDER BY mbid ASC) AS n \
          FROM mb_release WHERE release_group_mbid = $1::text::uuid) ed \
        ORDER BY n, year ASC NULLS LAST, mbid ASC LIMIT 16) \
-     SELECT rel.mbid::text AS release_mbid, t.recording_mbid::text AS mbid, \
-       rec.title, rec.duration_ms, t.medium_no, t.track_no \
+     SELECT rel.mbid::text AS release_mbid, t.recording_mbid::text AS mbid, ",
+    display_title!(),
+    " AS title, rec.duration_ms, t.medium_no, t.track_no \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
-     JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     ORDER BY rel.year ASC NULLS LAST, rel.mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1500";
+     JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
+    display_title_join!(),
+    " ORDER BY rel.year ASC NULLS LAST, rel.mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT 1500"
+);
 
 /// An artist with their albums and the tracks `top_tracks` ranks.
 #[derive(Debug, Clone, PartialEq, Eq)]

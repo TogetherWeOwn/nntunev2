@@ -75,6 +75,23 @@
 //!   after [`is_catalogue_mbid`] rejects it, so malformed and unknown ids
 //!   are indistinguishable (no oracle).
 
+/// The one definition of the title a member sees for recording `rec`: MusicBrainz's own
+/// title, except a symbol-only one ("🔴"), which `mb_recording_display_title` (migration 0087)
+/// replaces with the recording's alias ("Red Bar"). Every read that shows a recording's title
+/// joins [`display_title_join`] and selects [`display_title`]; matching against sources keeps
+/// `rec.title`. Macros, not functions, so `const` statements can `concat!` them.
+macro_rules! display_title {
+    () => {
+        "coalesce(dt.title, rec.title)"
+    };
+}
+macro_rules! display_title_join {
+    () => {
+        " LEFT JOIN mb_recording_display_title dt ON dt.recording_mbid = rec.mbid"
+    };
+}
+pub(crate) use {display_title, display_title_join};
+
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -698,11 +715,15 @@ pub fn library_enrichment_statement() -> &'static str {
                 "WITH releases AS (",
                 include_str!("library_release_enrichment.sql"),
                 ")\n",
-                "SELECT 'recording' AS kind, mbid::text AS recording_mbid,\n",
-                "       title AS recording_title, duration_ms, NULL::text AS release_mbid,\n",
+                "SELECT 'recording' AS kind, rec.mbid::text AS recording_mbid,\n",
+                "       ",
+                display_title!(),
+                " AS recording_title, rec.duration_ms, NULL::text AS release_mbid,\n",
                 "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
                 "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
-                "FROM mb_recording WHERE mbid = ANY($2::uuid[])\n",
+                "FROM mb_recording rec",
+                display_title_join!(),
+                " WHERE rec.mbid = ANY($2::uuid[])\n",
                 "UNION ALL\n",
             ),
             library_track_arm(),
@@ -956,13 +977,20 @@ pub(crate) fn with_artist_join(
 fn track_occurrences(cell: &'static OnceLock<String>, inner: &str) -> &'static str {
     cell.get_or_init(|| {
         let head = [
-            "SELECT t.release_mbid::text AS release_mbid, \
-             t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, t.medium_no, \
-             t.track_no, r.title AS release_title, ra.mbid::text AS artist_mbid, \
-             a.name AS artist_name FROM (",
+            concat!(
+                "SELECT t.release_mbid::text AS release_mbid, \
+                 t.recording_mbid::text AS recording_mbid, ",
+                display_title!(),
+                " AS title, rec.duration_ms, t.medium_no, \
+                 t.track_no, r.title AS release_title, ra.mbid::text AS artist_mbid, \
+                 a.name AS artist_name FROM ("
+            ),
             inner,
-            ") t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-             JOIN mb_release r ON r.mbid = t.release_mbid",
+            concat!(
+                ") t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+                 JOIN mb_release r ON r.mbid = t.release_mbid",
+                display_title_join!()
+            ),
         ]
         .concat();
         [
@@ -1022,10 +1050,15 @@ pub fn release_tracks_statement() -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
     with_artist_join(
         &SQL,
-        "SELECT t.recording_mbid::text AS recording_mbid, rec.title, rec.duration_ms, \
+        concat!(
+            "SELECT t.recording_mbid::text AS recording_mbid, ",
+            display_title!(),
+            " AS title, rec.duration_ms, \
      t.medium_no, t.track_no, ra.mbid::text AS artist_mbid, a.name AS artist_name \
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      JOIN mb_release r ON r.mbid = t.release_mbid",
+            display_title_join!()
+        ),
         "WHERE t.release_mbid = $1::text::uuid \
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2",
     )
@@ -1492,6 +1525,22 @@ mod tests {
                 !statement.contains("caa_url"),
                 "catalogue read must not select CAA URLs"
             );
+        }
+    }
+
+    #[test]
+    fn every_title_read_shows_the_display_title() {
+        // A symbol-only title ("🔴") reads as its alias ("Red Bar") on every
+        // surface; each statement that returns a recording title must use the
+        // one shared definition.
+        for statement in [
+            library_enrichment_statement(),
+            tracks_list_statement(),
+            release_tracks_statement(),
+            recording_occurrence_statement(),
+        ] {
+            assert!(statement.contains(display_title!()));
+            assert!(statement.contains(display_title_join!()));
         }
     }
 

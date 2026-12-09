@@ -22,6 +22,7 @@ use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
+use crate::catalogue::{display_title, display_title_join};
 use crate::handlers::StoreError;
 use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
@@ -1349,11 +1350,16 @@ const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, a.name AS artis
      FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      WHERE r.mbid = $1::text::uuid";
 
-const RELEASE_TRACKS_SQL: &str = "SELECT t.recording_mbid::text AS recording_mbid, rec.title, \
+const RELEASE_TRACKS_SQL: &str = concat!(
+    "SELECT t.recording_mbid::text AS recording_mbid, ",
+    display_title!(),
+    " AS title, \
      rec.duration_ms, t.medium_no, t.track_no \
-     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     WHERE t.release_mbid = $1::text::uuid \
-     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2";
+     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid",
+    display_title_join!(),
+    " WHERE t.release_mbid = $1::text::uuid \
+     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2"
+);
 
 /// One release and its tracklist, or `None` when the mirror lacks it.
 pub async fn release_on(
@@ -1396,8 +1402,13 @@ fn recording_target_sql() -> &'static str {
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     crate::catalogue::with_artist_join(
         &SQL,
-        "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
-         LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
+        concat!(
+            "SELECT ",
+            display_title!(),
+            " AS title, a.name AS artist_name FROM mb_recording rec \
+             LEFT JOIN mb_release r ON r.mbid = rec.release_mbid",
+            display_title_join!()
+        ),
         "WHERE rec.mbid = $1::text::uuid",
     )
 }
