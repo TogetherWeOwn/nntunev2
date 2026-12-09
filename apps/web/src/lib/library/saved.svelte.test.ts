@@ -286,7 +286,7 @@ describe('saved items on the account', () => {
 		saved.reload();
 		const server = accountServer([wire(1, 'Account copy', 10)]);
 		vi.mocked(ensureLibraryScope).mockImplementationOnce(async () => (session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'fresh'), undefined));
-		saved.sync();
+		saved.acquire();
 		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
 		expect(server.calls[0]).toMatchObject({ method: 'GET' });
 	});
@@ -294,10 +294,10 @@ describe('saved items on the account', () => {
 		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
 		saved.reload();
 		vi.mocked(ensureLibraryScope).mockClear().mockRejectedValueOnce(new Error('offline'));
-		saved.sync();
+		saved.acquire();
 		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledOnce());
 		await new Promise((resolve) => setTimeout(resolve));
-		saved.sync();
+		saved.acquire();
 		await vi.waitFor(() => expect(ensureLibraryScope).toHaveBeenCalledTimes(2));
 	});
 });

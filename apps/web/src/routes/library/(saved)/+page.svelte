@@ -27,7 +27,10 @@
 	let sort = $state<keyof typeof sorts>('recent');
 	let layout = $state<'grid' | 'list'>('grid');
 
-	onMount(() => void likedCount.refresh());
+	onMount(() => {
+		saved.acquire();
+		void likedCount.refresh();
+	});
 
 	const likedSongs = $derived({ key: 'liked', kind: null, id: '', pinned: false, title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });
 	const entries = $derived([

@@ -159,7 +159,7 @@ function createSavedStore() {
 		if (!loadedKey) {
 			return void ensureScope().then((generation) => {
 				unsavedGeneration ??= generation;
-				reconcile();
+				sync();
 			}, () => {});
 		}
 		try {
@@ -169,18 +169,14 @@ function createSavedStore() {
 		}
 	}
 
-	function reconcile() {
+	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
 		else hydrate();
 	}
 
-	function sync() {
-		reconcile();
-		acquire();
-	}
-
 	// A browser with no device scope yet (a new tab or device) gets one here, so the account copy loads
-	// without waiting for a save. A failed or signed-out attempt may run again on the next sync.
+	// without waiting for a save. Only the Library page asks: every other page would add a request.
+	// A failed or signed-out attempt may run again on the next visit.
 	let attempted = false;
 	function acquire() {
 		if (loadedKey || attempted || typeof window === 'undefined') return;
@@ -290,7 +286,6 @@ function createSavedStore() {
 	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(kind, id)));
 
 	reload();
-	acquire();
 
 	return {
 		get items(): SavedItem[] {
@@ -312,7 +307,8 @@ function createSavedStore() {
 		pin,
 		isPinned: (kind: SavedKind, id: string) => items.some((entry) => sameItem(kind, norm(kind, id))(entry) && !!entry.pinnedAt),
 		reload: () => reload(),
-		sync
+		sync,
+		acquire
 	};
 }
 
