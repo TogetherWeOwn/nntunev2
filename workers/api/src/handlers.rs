@@ -66,6 +66,9 @@ pub fn max_body_bytes(method: &str, path: &str) -> usize {
         INGEST_BODY_LIMIT_BYTES
     } else if method == "POST" && path == "/v1/admin/ingest" {
         admin_ingest::ADMIN_INGEST_BODY_LIMIT_BYTES
+    } else if method != "GET" && path.starts_with("/v1/me/playlists") {
+        // A full playlist's track list is 5000 MBIDs.
+        320 * 1024
     } else if method == "POST" && path == "/v1/me/likes/import" {
         // A compact batch of 500 maximum-length track IDs exceeds 32 KiB.
         320 * 1024
@@ -1022,6 +1025,25 @@ pub trait Store {
         _drafts: &[crate::preference_rows::LibraryDraft],
     ) -> impl Future<Output = Result<Vec<crate::preference_rows::LibraryItem>, StoreError>> {
         async { Err(StoreError) }
+    }
+
+    /// One member-playlist operation for the caller.
+    fn member_playlists(
+        &self,
+        _user_id: &str,
+        _now: u64,
+        _command: crate::member_playlists::Command<'_>,
+    ) -> impl Future<Output = Result<crate::member_playlists::Outcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// The artists these recordings sit on most often in the mirror, most
+    /// represented first.
+    fn catalogue_playlist_artists(
+        &self,
+        _recordings: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
+        async { Ok(Vec::new()) }
     }
 
     /// The member's hidden songs and artists, newest first.
@@ -7101,6 +7123,9 @@ mod listen_history_controls;
 #[path = "member_library.rs"]
 mod member_library;
 
+#[path = "member_playlists_http.rs"]
+pub(crate) mod member_playlists_http;
+
 #[cfg(not(feature = "browser-playback-worker"))]
 #[path = "member_devices_http.rs"]
 mod member_devices_http;
@@ -11654,7 +11679,8 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
-        // The browser playback Worker is size-capped and serves no artist page.
+        // The browser playback Worker is size-capped: artist pages, search and
+        // suggest go to the general API, so none of them is compiled in.
         ("GET", _)
             if !cfg!(feature = "browser-playback-worker")
                 && crate::catalogue_artist_extras::route(bare_path).is_some() =>
@@ -11662,7 +11688,6 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| artist_extras(ctx, req, bearer)).await;
         }
-        // The playback Worker forwards artist and album pages to the general API.
         ("GET", _)
             if !cfg!(feature = "browser-playback-worker")
                 && crate::native_rest::catalogue_page_id(bare_path).is_some() =>
@@ -11674,7 +11699,9 @@ where
         ("GET", _) if crate::catalogue_extras::Route::parse(bare_path).is_some() => {
             return heap_route(|| catalogue_extra(ctx, req, bearer_user.as_deref(), query)).await;
         }
-        ("GET", _) if bare_path == "/v1/search/suggest" => {
+        ("GET", _)
+            if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/search/suggest" =>
+        {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_suggest(ctx, req, bearer, query)).await;
         }
@@ -11685,7 +11712,7 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| lyrics_search(ctx, req, bearer, query)).await;
         }
-        ("GET", _) if bare_path == "/v1/search" => {
+        ("GET", _) if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/search" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_search(ctx, req, bearer, query)).await;
         }
@@ -11720,6 +11747,9 @@ where
         crate::native_rest::admin_invite_tree_user(bare_path),
     ) {
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
+    }
+    if let Some(route) = crate::native_rest::playlist_route(bare_path) {
+        return heap_route(|| member_playlists_http::serve(ctx, req, route, query)).await;
     }
     if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
         let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -24104,6 +24134,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_devices.rs");
     include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
+    include!("../tests/fixtures/member_playlists.rs");
     include!("../tests/fixtures/play_counts_daylist.rs");
 
     #[test]

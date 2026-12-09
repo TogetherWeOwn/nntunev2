@@ -27,6 +27,7 @@ async function mock(page: Page, respond: (route: Route, target: string) => Promi
 		const request = route.request(), { pathname, search } = new URL(request.url());
 		expect(request.method()).toBe('GET');
 		expect(await request.headerValue('authorization')).toBeNull();
+		if (pathname === '/v1/me/playlists') return route.fulfill({ json: { folders: [], playlists: [] } });
 		const target = pathname + search;
 		calls.push(target);
 		if (target === ledger) return route.fulfill({ json: { invites: [] } });

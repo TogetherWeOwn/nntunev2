@@ -3,6 +3,10 @@
 	import { ApiClient } from '../api/client.js';
 	import { artistImagePath, readTrack } from '../catalogue/client.js';
 	import Icon from '../design/Icon.svelte';
+	import ContextMenu from '../interactions/ContextMenu.svelte';
+	import { menuAt, type MenuRequest } from '../interactions/context-menu.js';
+	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import { recordingIds } from '../library/playlist-rows.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { hiddenMenuActions, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
@@ -15,6 +19,7 @@
 	const { queue } = player;
 	const titleId = $props.id();
 	let root = $state<HTMLElement>();
+	let menu = $state.raw<MenuRequest | null>(null);
 	const track = $derived(player.selection.track);
 	const trackId = $derived(track?.id);
 	const queuedArtist = $derived(track?.artistMbid);
@@ -37,6 +42,7 @@
 	});
 	const artistMbid = $derived(queuedArtist ?? (found?.trackId === trackId ? found?.artistMbid : null));
 
+	const songs = $derived(recordingIds([track ?? undefined]));
 	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist, artistMbid }) : []);
 
 	function dismiss(toggle: string): void {
@@ -68,7 +74,13 @@
 				{#if artist && artistMbid}<a href="/artist/{artistMbid}">{artist}</a>
 				{:else if artist}<span>{artist}</span>{/if}
 			</div>
-			<CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} compact />
+			<span class="tools">
+				{#if songs.length}
+					<button type="button" class="close" aria-label="More options" aria-haspopup="menu"
+						onclick={(event) => (menu = menuAt(event.currentTarget, 'More options', [addToPlaylistAction(songs)]))}><Icon name="more-horizontal" size={18} /></button>
+				{/if}
+				<CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} compact />
+			</span>
 		</div>
 		{#if hideActions.length}
 			<div class="hide">{#each hideActions as action (action.label)}<button type="button" class="open" onclick={action.run}>{action.label}</button>{/each}</div>
@@ -99,6 +111,7 @@
 		</section>
 	</section>
 {/if}
+{#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
 
 <style>
 	.now { display: grid; gap: var(--nt-space-3); line-height: var(--nt-leading-sm); overflow-wrap: anywhere; }
@@ -111,6 +124,7 @@
 	.cover :global(img), .portrait :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; background: var(--nt-shell-elevated); }
 	.cover { inline-size: min(100%, 26dvh); margin-inline: auto; }
 	.cover :global(img) { border-radius: var(--nt-radius-sm); box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); }
+	.tools { display: flex; flex: none; align-items: center; }
 	.text { display: grid; min-inline-size: 0; }
 	.identity strong { font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-display); }
 	.text :is(a, span) { color: var(--nt-fg-muted); text-decoration: none; }

@@ -11,17 +11,20 @@
 	 * view        'list' (56px rows with cover art) or 'compact' (40px, artist inline)
 	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
 	 * onqueue / oncopylink / onshare  menu entries, shown only when given
+	 * onmove      reorders the list: each row gets a grip (drag, or Alt+Up and Alt+Down) and Move up / Move down in
+	 *             its menu; the page passes it only where the rows are in the list's own order
 	 * extraActions  page-specific menu entries, added after the standard ones
 	 * dateLabel   the date column's header, "Date added" unless the list's dates mean something else
 	 * request     what an unplayable row shows in place of play (a Request button)
 	 * listTestId / itemTestId  `data-testid` for the list and its rows, for pages that keep a hook
 	 */
-	import type { Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '../design/Icon.svelte';
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import { recordingIds } from '../library/playlist-rows.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { formatCount, formatCountShort } from '../format.js';
@@ -32,12 +35,13 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onplaynext, onqueue, oncopylink, onshare, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
+		onplaynext, onqueue, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
 		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
+		onmove?: (from: number, to: number) => void;
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
@@ -74,18 +78,99 @@
 
 	function actionsFor(row: TrackRow): MenuAction[] {
 		const heart = likes?.(row);
+		const songs = recordingIds([row]);
 		return [
 			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
-			...(row.playable ? [addToPlaylistAction([row.id])] : []),
+			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...hiddenMenuActions(row),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
+			...moveActions(row),
 			...(extraActions?.(row) ?? [])
 		];
+	}
+
+	function moveActions(row: TrackRow): MenuAction[] {
+		const index = rows.indexOf(row);
+		if (!onmove || index < 0) return [];
+		return [
+			...(index > 0 ? [{ label: 'Move up', run: () => move(index, index - 1) }] : []),
+			...(index < rows.length - 1 ? [{ label: 'Move down', run: () => move(index, index + 1) }] : [])
+		];
+	}
+
+	let status = $state('');
+	let dragFrom = $state<number | null>(null);
+	let dropAt = $state<number | null>(null);
+	let pointerY = 0;
+	let frame = 0;
+
+	function move(from: number, to: number, focusGrip = false) {
+		const row = rows[from];
+		if (!onmove || !row || to === from || to < 0 || to >= rows.length) return;
+		onmove(from, to);
+		status = `Moved ${row.title} to position ${to + 1} of ${rows.length}`;
+		if (focusGrip) void tick().then(() => list?.children[to]?.querySelector<HTMLElement>('.grip')?.focus());
+	}
+
+	function insertionAt(y: number) {
+		const items = [...(list?.children ?? [])];
+		const below = items.findIndex((item) => y < item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2);
+		return below < 0 ? items.length : below;
+	}
+
+	// The nearest ancestor that scrolls takes the drag: it moves while the pointer sits near its edge.
+	function scrollParent(node: HTMLElement | null) {
+		for (let at = node?.parentElement; at; at = at.parentElement) if (/(auto|scroll)/.test(getComputedStyle(at).overflowY) && at.scrollHeight > at.clientHeight) return at;
+		return document.scrollingElement;
+	}
+
+	function autoscroll() {
+		const parent = scrollParent(list ?? null);
+		if (parent && dragFrom !== null) {
+			const box = parent === document.scrollingElement ? { top: 0, bottom: innerHeight } : parent.getBoundingClientRect();
+			const edge = Math.min(64, (box.bottom - box.top) / 4);
+			const speed = pointerY < box.top + edge ? -(box.top + edge - pointerY) : pointerY > box.bottom - edge ? pointerY - box.bottom + edge : 0;
+			if (speed) {
+				parent.scrollBy({ top: Math.max(-24, Math.min(24, speed / 2)), behavior: 'instant' });
+				dropAt = insertionAt(pointerY);
+			}
+		}
+		frame = dragFrom === null ? 0 : requestAnimationFrame(autoscroll);
+	}
+
+	function gripDown(event: PointerEvent, index: number) {
+		if (!event.isPrimary || event.button !== 0 || dragFrom !== null) return;
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		dragFrom = dropAt = index;
+		pointerY = event.clientY;
+		document.documentElement.dataset.rowDragging = '';
+		frame = requestAnimationFrame(autoscroll);
+	}
+
+	function gripMove(event: PointerEvent) {
+		if (dragFrom === null) return;
+		pointerY = event.clientY;
+		dropAt = insertionAt(event.clientY);
+	}
+
+	function gripEnd(commit: boolean) {
+		const from = dragFrom, at = dropAt;
+		dragFrom = dropAt = null;
+		cancelAnimationFrame(frame);
+		delete document.documentElement.dataset.rowDragging;
+		if (commit && from !== null && at !== null) move(from, at > from ? at - 1 : at, true);
+	}
+
+	function gripKey(event: KeyboardEvent, index: number) {
+		if (event.key === 'Escape' && dragFrom !== null) return gripEnd(false);
+		if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+		event.preventDefault();
+		move(index, index + (event.key === 'ArrowUp' ? -1 : 1), true);
 	}
 
 	function openMenu(row: TrackRow, invoker: HTMLElement, point?: { x: number; y: number }) {
@@ -116,7 +201,7 @@
 </script>
 
 <div class="wrap">
-<div class="songs" class:compact={view === 'compact'} class:asks={request && rows.some((row) => !row.playable)} class:album={hasAlbum} class:date={hasDate} class:counted={hasPlays}>
+<div class="songs" class:compact={view === 'compact'} class:asks={request && rows.some((row) => !row.playable)} class:album={hasAlbum} class:date={hasDate} class:counted={hasPlays} class:reorder={!!onmove}>
 	<div class="head" aria-hidden="true">
 		<span class="index">#</span><span>Title</span>
 		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
@@ -134,6 +219,8 @@
 			{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
 			<li class="row" class:current class:hid class:dim={!row.playable} class:selected={selectedKey === row.key} class:request={!row.playable && request}
+				class:dragging={dragFrom === index} class:drop-before={dragFrom !== null && dropAt === index && dropAt !== dragFrom && dropAt !== dragFrom + 1}
+				class:drop-after={dragFrom !== null && dropAt === rows.length && index === rows.length - 1 && dropAt !== dragFrom + 1}
 				class:highlighted={row.id === highlightId} data-highlighted={row.id === highlightId ? '' : undefined} data-id={row.id} data-testid={itemTestId}
 				aria-current={current ? 'true' : undefined} tabindex={row.key === tabKey ? 0 : -1}
 				onfocus={() => (selectedKey = row.key)}
@@ -142,6 +229,12 @@
 				onclick={(event) => rowClick(event, row)}
 				ondblclick={(event) => { if (row.playable && !(event.target as Element).closest('a, button')) onplay(row); }}
 				onkeydown={(event) => rowKey(event, row)}>
+				{#if onmove}
+					<button type="button" class="grip" aria-label={`Reorder ${row.title}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder, or press Alt and an arrow key"
+						onpointerdown={(event) => gripDown(event, index)} onpointermove={gripMove}
+						onpointerup={() => gripEnd(true)} onpointercancel={() => gripEnd(false)} onlostpointercapture={() => gripEnd(false)}
+						onkeydown={(event) => gripKey(event, index)}><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.4"/><circle cx="10.5" cy="3.5" r="1.4"/><circle cx="5.5" cy="8" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="5.5" cy="12.5" r="1.4"/><circle cx="10.5" cy="12.5" r="1.4"/></svg></button>
+				{/if}
 				<span class="index">
 					{#if row.playable}
 						<button type="button" class="start" aria-label={`${row.number ?? index + 1}. Play ${row.title}`} onclick={() => onplay(row)}>
@@ -189,6 +282,7 @@
 	</ol>
 </div>
 </div>
+{#if onmove}<p class="nt-visually-hidden" role="status">{status}</p>{/if}
 {#if menu}<ContextMenu request={menu} onclose={() => (menu = null)} />{/if}
 
 <style>
@@ -257,11 +351,22 @@
 		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
 		.row { padding-inline: var(--nt-space-px-8); }
+		.reorder .row { padding-inline-start: 2rem; }
 		.index, .heart-cell, .plays-cell, .duration:not(.ask) { display: none; }
 		.inline-plays { display: inline; }
 		.duration.ask { grid-column: 2; }
 		.more-cell { grid-column: 3; }
 		.row button.more { opacity: 1; }
 	}
+	.reorder .head, .reorder .row { padding-inline-start: 2rem; }
+	.row { position: relative; }
+	.row button.grip { position: absolute; inset-block: 0; inset-inline-start: var(--nt-space-px-6); display: grid; place-items: center; inline-size: 1.5rem; min-block-size: 0; padding: 0; border: 0; background: none; color: var(--nt-fg-muted); cursor: grab; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+	.row:hover .grip, .row:focus-within .grip, .grip:focus-visible { opacity: 1; }
+	.row.dragging { opacity: 0.55; }
+	.row.drop-before { box-shadow: 0 -2px 0 var(--nt-accent); }
+	.row.drop-after { box-shadow: 0 2px 0 var(--nt-accent); }
+	:global(html[data-row-dragging]), :global(html[data-row-dragging] *) { cursor: grabbing !important; user-select: none; }
+	@media (pointer: coarse) { .row button.grip { opacity: 1; } }
+	@media (forced-colors: active) { .row.drop-before { box-shadow: 0 -2px 0 Highlight; } .row.drop-after { box-shadow: 0 2px 0 Highlight; } }
 	@media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }
 </style>

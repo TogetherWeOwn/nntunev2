@@ -7,8 +7,7 @@
 	import { enqueueNext, enqueueTracks, isHiddenTrack, playId, playTracks, shuffled } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import Icon from '#lib/design/Icon.svelte';
-	import { addToPlaylist, createPlaylist } from '#lib/library/playlists.js';
-	import { saved } from '#lib/library/saved.svelte.js';
+	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { hidden } from '#lib/settings/hidden.svelte.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -65,7 +64,6 @@
 	});
 
 	onMount(() => {
-		saved.sync();
 		void hidden.load();
 		return subscribeLocalAuthTransition(() => attempt++);
 	});
@@ -74,12 +72,10 @@
 		if (view.kind === 'ready' && document.visibilityState === 'visible' && Date.now() - loadedAt > STALE_MS) load(true);
 	}
 
-	function saveAsPlaylist(list: Daylist) {
-		saved.sync();
+	async function saveAsPlaylist(list: Daylist) {
 		const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-		const id = createPlaylist(`${list.title}, ${day}`);
-		addToPlaylist(id, tracks.map((track) => track.mbid));
-		savedAs = { slot: list.slot, id };
+		const row = await memberPlaylists.create({ name: `${list.title}, ${day}`, tracks: tracks.map((track) => track.mbid) });
+		if (row) savedAs = { slot: list.slot, id: row.id };
 	}
 </script>
 

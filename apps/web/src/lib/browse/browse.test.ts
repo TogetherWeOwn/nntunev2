@@ -68,7 +68,7 @@ describe('chart rows', () => {
 
 	it('plays the Library id when the API gave one and links the artist and album', () => {
 		const [row] = songRows([item(1, { track_id: 't1' })]);
-		expect(row).toMatchObject({ key: '1', id: 't1', artistHref: '/artist/a1', albumHref: '/album/r1', playable: true });
+		expect(row).toMatchObject({ key: '1', id: 't1', recordingMbid: 'm1', artistMbid: 'a1', artistHref: '/artist/a1', albumHref: '/album/r1', playable: true });
 	});
 
 	it('reads the period from the query and falls back to the weekly chart', () => {

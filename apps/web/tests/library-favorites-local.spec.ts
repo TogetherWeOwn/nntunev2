@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { albums, installCatalogueMocks, tracks } from './fixtures/catalogue-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
 test.describe('saves and playlists made before the library listing loads', () => {
 	const binding = `${'a'.repeat(42)}A`;
@@ -19,27 +20,23 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await expect(page.getByText('Nothing saved here yet.')).toHaveCount(0);
 	});
 
-	test('a playlist made on the tracks page opens, persists and takes a track from the row menu', async ({ page }) => {
+	test('a playlist made from the rail opens and takes a track from the row menu', async ({ page }) => {
 		const track = tracks[0];
-		const listing = Promise.withResolvers<void>();
-		await page.route('**/api/library', async (route) => {
-			await listing.promise;
-			await route.fulfill({ json: [{ id: track.mbid, title: track.title, artist: track.artist }], headers: { 'x-nntune-session-binding': binding } });
-		});
+		const api = new PlaylistApi();
+		await installPlaylistMocks(page, api);
+		await page.route('**/api/library', (route) => route.fulfill({ json: [{ id: track.mbid, title: track.title, artist: track.artist }], headers: { 'x-nntune-session-binding': binding } }));
 		await page.goto('/library/tracks');
 		await page.getByRole('button', { name: 'Create', exact: true }).click();
-		await page.getByRole('menuitem', { name: 'New playlist' }).click();
-		await page.getByRole('dialog').getByLabel('Name').fill('Road trip');
-		await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
-		await expect(page.getByRole('heading', { name: 'Road trip' })).toBeVisible();
-		listing.resolve();
+		await page.getByRole('menuitem', { name: 'Create a new playlist' }).click();
+		await expect(page.getByRole('heading', { name: 'My playlist #1' })).toBeVisible();
 
 		await page.goto('/library/tracks');
 		await page.getByTestId('track-more').first().click();
 		await page.getByRole('menuitem', { name: /^Add to playlist/ }).click();
-		await page.getByRole('menuitem', { name: 'Road trip' }).click();
+		await page.getByRole('menuitem', { name: 'My playlist #1' }).click();
+		await expect.poll(() => [...api.playlists.values()].map((row) => row.track_mbids)).toEqual([[track.mbid]]);
 		await page.goto('/library');
-		await page.getByRole('main').getByText('Road trip').click();
-		await expect(page.getByRole('list', { name: 'Road trip tracks' })).toContainText(track.title);
+		await page.getByRole('main').getByText('My playlist #1').click();
+		await expect(page.getByRole('list', { name: 'My playlist #1 tracks' })).toContainText(track.title);
 	});
 });

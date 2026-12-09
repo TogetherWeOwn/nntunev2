@@ -23,15 +23,21 @@
 	let hover: ReturnType<typeof setTimeout> | undefined;
 	let menuScrollTop = 0;
 	let history = $state<Array<{ request: MenuRequest; parentIndex: number }>>([]);
+	let query = $state('');
+	let search = $state<HTMLInputElement>();
 	const current = $derived(history.at(-1)?.request ?? request);
-	const actions = $derived<MenuAction[]>(history.length
-		? [{ label: 'Back', run: back }, ...inlineSingleActions(current.actions)]
-		: inlineSingleActions(current.actions));
+	const shown = $derived.by(() => {
+		const needle = query.trim().toLocaleLowerCase();
+		const list = inlineSingleActions(current.actions);
+		return current.search && needle ? list.filter((action) => action.pinned || action.label.toLocaleLowerCase().includes(needle)) : list;
+	});
+	const actions = $derived<MenuAction[]>(history.length ? [{ label: 'Back', run: back }, ...shown] : shown);
 
 	function back() {
 		const previous = history.at(-1);
 		if (!previous) return;
 		history = history.slice(0, -1);
+		query = '';
 		void focus(previous.parentIndex);
 	}
 
@@ -42,10 +48,11 @@
 		const invoker = menu.querySelectorAll<HTMLButtonElement>(':scope > button')[index];
 		if (action?.disabled || !action?.children?.length || !invoker) return;
 		active = index;
-		const next = { label: action.label, actions: action.children, invoker, x: 0, y: 0 };
+		const next = { label: action.label, actions: action.children, invoker, x: 0, y: 0, search: action.search };
 		if (sheet) {
 			history = [...history, { request: next, parentIndex: index }];
-			void focus(0);
+			query = '';
+			void (next.search ? tick().then(() => search?.focus()) : focus(0));
 		} else child = next;
 	}
 
@@ -154,10 +161,15 @@
 		// Item type-ahead must never reach the player's letter shortcuts.
 		event.stopPropagation();
 		const count = actions.length;
+		const typing = event.target instanceof HTMLInputElement;
 		if ((event.key === 'Escape' || event.key === 'ArrowLeft') && history.length) { event.preventDefault(); back(); }
 		else if (event.key === 'Escape' || (event.key === 'ArrowLeft' && submenu)) { event.preventDefault(); close(); }
 		else if (event.key === 'ArrowRight' && actions[active]?.children) { event.preventDefault(); openSubmenu(active); }
 		else if (event.key === 'Tab') { finish(); }
+		else if (typing && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+			event.preventDefault();
+			void focus(event.key === 'ArrowDown' ? 0 : count - 1);
+		} else if (typing) { /* the box keeps its own keys */ }
 		else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
 			event.preventDefault();
 			void focus(event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 :
@@ -185,7 +197,9 @@
 		const initial = request.initialIndex;
 		const firstEnabled = initial !== undefined && actions[initial] && !actions[initial].disabled
 			? initial : actions.findIndex((action) => !action.disabled);
-		void focus(Math.max(0, firstEnabled));
+		// The menu stays hidden until the next flush, and a hidden input cannot take focus.
+		if (request.search) void tick().then(() => search?.focus({ preventScroll: true }));
+		else void focus(Math.max(0, firstEnabled));
 		const outside = (event: MouseEvent) => {
 			// Sheet navigation can replace the clicked item during bubbling.
 			if (!event.composedPath().includes(menu)) close();
@@ -258,6 +272,10 @@
 	style:visibility={ready ? 'visible' : 'hidden'}
 	onkeydown={keydown}
 >
+	{#if current.search}
+		<input bind:this={search} bind:value={query} type="search" class="search" placeholder={current.search} aria-label={current.search} autocomplete="off"
+			oninput={() => (active = 0)} />
+	{/if}
 	{#each actions as action, index}
 		<button
 			type="button"
@@ -274,7 +292,7 @@
 			onpointerleave={leaveItem}
 			onclick={() => activate(action, index)}
 		>
-			{action.label}{#if action.checked}<span aria-hidden="true"> ✓</span>{/if}{#if action.children}<span aria-hidden="true"> ▸</span>{/if}
+			{action.label}{#if action.checked}<span aria-hidden="true"> ✓</span>{/if}{#if action.children}<span class="more-sub" aria-hidden="true">▸</span>{/if}
 			{#if action.hint}<span class="hint">{action.hint}</span>{/if}
 		</button>
 	{/each}
@@ -302,7 +320,8 @@
 		background: var(--nt-bg-raised);
 		color: var(--nt-fg);
 	}
-	button {
+	/* Page styles for buttons would otherwise win inside a signed-in page. */
+	[role='menu'] button {
 		display: block;
 		width: 100%;
 		min-height: 40px;
@@ -315,16 +334,19 @@
 		overflow-wrap: anywhere;
 		cursor: pointer;
 	}
-	button:not([aria-disabled='true']):hover, button:not([aria-disabled='true']):focus-visible { background: var(--nt-border); }
-	button:focus-visible { outline: 2px solid var(--nt-accent); outline-offset: -2px; }
+	[role='menu'] button:not([aria-disabled='true']):hover, [role='menu'] button:not([aria-disabled='true']):focus-visible { background: var(--nt-border); }
+	[role='menu'] button:focus-visible { outline: 2px solid var(--nt-accent); outline-offset: -2px; }
+	.search { display: block; box-sizing: border-box; inline-size: 100%; min-block-size: 36px; margin-block-end: var(--nt-space-1); padding: var(--nt-space-1) var(--nt-space-3); border: 1px solid var(--nt-border); border-radius: var(--nt-radius); background: transparent; color: inherit; font: inherit; }
+	.search:focus-visible { outline: 2px solid var(--nt-accent); outline-offset: -2px; }
 	.destructive { color: var(--nt-bad); }
-	button[aria-disabled='true'], .hint { color: var(--nt-fg-muted); }
-	button[aria-disabled='true'] { cursor: default; }
+	[role='menu'] button[aria-disabled='true'], .hint { color: var(--nt-fg-muted); }
+	[role='menu'] button[aria-disabled='true'] { cursor: default; }
 	.hint { display: block; }
+	.more-sub { margin-inline-start: 0.5em; }
 	.sheet {
 		width: var(--menu-viewport-width, 100vw);
 		transform: translateY(-100%);
 		border-radius: var(--nt-radius) var(--nt-radius) 0 0;
 	}
-	@media (pointer: coarse) { button { min-height: 48px; } }
+	@media (pointer: coarse) { [role='menu'] button { min-height: 48px; } }
 </style>
