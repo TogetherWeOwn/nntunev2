@@ -154,7 +154,7 @@ test('the show-unavailable setting starts on and the member can turn it off', as
   if (!baseURL) return;
   await mintFreshAccount(page, baseURL);
   expect(await readCollection(page, baseURL, '/v1/me/settings'), 'every member starts with songs we lack shown')
-    .toEqual({ show_unavailable: true });
+    .toMatchObject({ show_unavailable: true, autoplay: true });
   await page.goto(`${baseURL}/settings`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await waitForHydration(page, 'catalogue');
   const toggle = page.getByRole('switch', { name: 'Show songs we don’t have yet' });
@@ -165,5 +165,5 @@ test('the show-unavailable setting starts on and the member can turn it off', as
   ]);
   await expect(toggle).not.toBeChecked();
   expect(await readCollection(page, baseURL, '/v1/me/settings'), 'the choice is saved on the account')
-    .toEqual({ show_unavailable: false });
+    .toMatchObject({ show_unavailable: false, autoplay: true });
 });
