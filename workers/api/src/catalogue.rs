@@ -76,7 +76,7 @@
 //!   are indistinguishable (no oracle).
 
 /// The one definition of the title a member sees for recording `rec`: MusicBrainz's own
-/// title, except a symbol-only one ("🔴"), which `mb_recording_display_title` (migration 0087)
+/// title, except a symbol-only one ("🔴"), which `mb_recording_display_title` (migration 0088)
 /// replaces with the recording's alias ("Red Bar"). Every read that shows a recording's title
 /// joins [`display_title_join`] and selects [`display_title`]; matching against sources keeps
 /// `rec.title`. Macros, not functions, so `const` statements can `concat!` them.
