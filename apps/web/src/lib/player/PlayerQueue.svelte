@@ -14,7 +14,6 @@
 	import { pointerQueueDrag } from '../interactions/pointer-queue-drag.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import { contextMenu, menuAt, type MenuRequest, type MenuAction } from '../interactions/context-menu.js';
-	import { hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '../interactions/track-drag.js';
 
 	interface Props {
@@ -47,6 +46,8 @@
 		/** Aggregate favorite mutation by stable ids (menus); preferred over ontogglefavorite when supplied. */
 		onfavoriteids?: (ids: readonly string[], remove: boolean) => void;
 		likeControls?: TrackLikeControls;
+		/** Extra menu entries for one track; the host that owns the account supplies them. */
+		rowActions?: (track: Track) => { label: string; run: () => void }[];
 		/**
 		 * Metadata-only direct selection: the host applies the validated
 		 * selectTrack transition and owns the announcement; the panel reports
@@ -122,6 +123,7 @@
 		ontogglefavorite,
 		onfavoriteids,
 		likeControls,
+		rowActions,
 		onkeepcurrentandupcoming,
 		onclearupcoming,
 		announcement = '',
@@ -668,8 +670,7 @@
 				const starred = favoriteIds.has(id);
 				actions.push({ label: starred ? 'Unstar' : 'Star', run: () => toggleFavorites([id], starred) });
 			}
-			const song = queue.tracks[index]!;
-			actions.push(...hiddenMenuActions({ recordingMbid: song.recordingMbid ?? song.id, title: displayTitle(song), artist: song.artist, artistMbid: song.artistMbid }));
+			actions.push(...(rowActions?.(queue.tracks[index]!) ?? []));
 			actions.push(addToPlaylistAction([id]));
 			if (oncopylink) actions.push({ label: 'Copy link', run: () => { if (at() >= 0) oncopylink?.(id); } });
 			if (onremove) actions.push({ label: 'Remove from queue', destructive: true, run: () => {

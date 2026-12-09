@@ -5,6 +5,7 @@
 	import Artwork from './Artwork.svelte';
 	import PlayerQueue from './PlayerQueue.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import { queueTrackMenuActions } from '../settings/hidden.svelte.js';
 
 	let { page = false }: { page?: boolean } = $props();
 	const player = getAppPlayer();
@@ -40,7 +41,7 @@
 		<PlayerQueue panel state={$queue} confirmDestructive
 			announcement={player.queueAnnouncement.text} announcementVersion={player.queueAnnouncement.version}
 			onplaynow={player.playQueued} onmove={player.moveQueuedTrack} onremove={player.removeQueuedTrack}
-			onclear={player.clearQueuedTracks} />
+			onclear={player.clearQueuedTracks} rowActions={queueTrackMenuActions} />
 	</div>
 	{#if tab === 'recent'}
 		<ul class="recent" aria-label="Recently played">
