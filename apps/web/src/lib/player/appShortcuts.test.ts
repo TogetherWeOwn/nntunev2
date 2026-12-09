@@ -106,6 +106,18 @@ describe('app shortcuts', () => {
 		expect(media.setRepeat.mock.lastCall?.[0]).toBe('queue');
 	});
 
+	it('leaves Ctrl+R and Ctrl+S to the browser when repeat and shuffle would do nothing', () => {
+		const empty = fixture();
+		(empty.player.queue as unknown as { set(value: object): void }).set({ currentIndex: -1, tracks: [] });
+		for (const [key, flags] of [['r', { ctrlKey: true }], ['s', { ctrlKey: true }], ['r', {}], ['s', {}]] as const) {
+			expect(press(key, empty.player, empty.help, flags).preventDefault).not.toHaveBeenCalled();
+		}
+		expect(empty.media.setRepeat).not.toHaveBeenCalled();
+		const queued = fixture();
+		expect(press('r', queued.player, queued.help, { ctrlKey: true }).preventDefault).toHaveBeenCalled();
+		expect(press('s', queued.player, queued.help, { ctrlKey: true }).preventDefault).not.toHaveBeenCalled();
+	});
+
 	it('Ctrl+K focuses the search box even from a text field', () => {
 		const { player, help } = fixture();
 		const input = { getClientRects: () => [{}], focus: vi.fn(), select: vi.fn() };

@@ -14,7 +14,8 @@ class Param {
 }
 class Node {
 	disconnected = 0;
-	connect(to: Node) { return to; }
+	connections: Node[] = [];
+	connect(to: Node) { this.connections.push(to); return to; }
 	disconnect() { this.disconnected++; }
 }
 class Gain extends Node { gain = new Param(); }
@@ -98,6 +99,8 @@ test('a cross-origin stream or a refused capture is never routed into the graph'
 	expect(context.sources).toEqual([]);
 	context.failSource = true;
 	expect(graph.connect(track())).toBeUndefined();
+	// A refused capture leaves nothing attached to the shared bus.
+	expect(context.gains.slice(2).flatMap((node) => node.connections)).toEqual([]);
 });
 
 test('the equalizer follows the preference live and is a zero-gain bypass while off', async () => {

@@ -75,6 +75,11 @@ test('a grant already held when the track ends is used instead of asking again',
 
 test.each([
 	['the buffer does not reach the end', async () => (await playing(false))],
+	['the start of the track is no longer buffered', async () => {
+		const f = await playing(false);
+		f.first.buffered = { length: 1, start: () => 30, end: () => 120 };
+		return f;
+	}],
 	['repeat-one is on', async () => { const f = await playing(); f.media.setRepeat('one', null); return f; }],
 	['a sleep timer will stop at the end of this track', async () => {
 		const f = await playing();

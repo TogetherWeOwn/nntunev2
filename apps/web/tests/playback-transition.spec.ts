@@ -113,7 +113,7 @@ async function play({ page, origin }: Env, clips: readonly Clip[], grantUrl: str
 
 async function seekToTail(audio: Locator, seconds: number) {
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) =>
-		node.buffered.length > 0 && node.buffered.end(node.buffered.length - 1) >= node.duration - 0.5)).toBe(true);
+		node.buffered.length > 0 && node.buffered.start(0) <= 0.05 && node.buffered.end(node.buffered.length - 1) >= node.duration - 0.5)).toBe(true);
 	await audio.evaluate((node: HTMLAudioElement, left) => { node.currentTime = node.duration - left; }, seconds);
 }
 

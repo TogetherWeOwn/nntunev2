@@ -75,7 +75,8 @@ const handlers: Partial<Record<ShortcutAction, Handler>> = {
 		if (currentIndex < 0 || tracks.length - currentIndex < 3) return false;
 		player.replaceQueue(shuffleUpcoming(player.queue.snapshot));
 	},
-	'cycle-repeat': ({ media }) => {
+	'cycle-repeat': ({ media, queue }) => {
+		if (get(queue).currentIndex < 0) return false;
 		media.setRepeat(NEXT_REPEAT[get(media.repeat)], browserStorage('local'));
 	},
 	'focus-search': (_player, _help, scope) => {

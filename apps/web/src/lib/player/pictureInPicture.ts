@@ -14,9 +14,10 @@ function documentPip(): DocumentPip | undefined {
 	return (globalThis as { documentPictureInPicture?: DocumentPip }).documentPictureInPicture;
 }
 
-/** A popup can be tried in any browser, so only a missing `window` rules it out. */
+/** Document Picture-in-Picture anywhere, or a popup on a device with a mouse; phones and tablets get neither. */
 export function miniPlayerSupported(): boolean {
-	return typeof window !== 'undefined';
+	if (typeof window === 'undefined') return false;
+	return !!documentPip() || (typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches);
 }
 
 function copyStyles(from: Document, to: Document): void {
@@ -111,11 +112,13 @@ export function createMiniPlayerHost(
 			const unmount = mount(root, win);
 			const teardown = () => {
 				win.removeEventListener('pagehide', release);
+				window.removeEventListener('pagehide', release);
 				stopMirroring();
 				try { unmount(); } catch { /* The window is already gone. */ }
 				try { if (!win.closed) win.close(); } catch { /* Closing is best effort. */ }
 			};
 			win.addEventListener('pagehide', release);
+			window.addEventListener('pagehide', release);
 			active = { win, teardown };
 			onchange(true);
 			return true;

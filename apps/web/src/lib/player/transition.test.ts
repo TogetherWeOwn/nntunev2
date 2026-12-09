@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { AudioChannel } from './audioGraph.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import {
-	blendTiming, bufferedToEnd, createTransition, DEFAULT_TIMING, decide, fadeSeconds, leads, remainingSeconds, type Gate
+	blendTiming, createTransition, DEFAULT_TIMING, decide, fadeSeconds, fullyBuffered, leads, remainingSeconds, type Gate
 } from './transition.js';
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -14,7 +14,7 @@ const ready = { remaining: 1, playing: true, buffered: true };
 test('decisions follow the buffer, the lead times and the held grant', () => {
 	const gapless = leads(0, timing);
 	expect(gapless.prepare).toBeCloseTo(0.08 + 0.4 + 0.7 + 0.5, 6);
-	// Nothing is asked for before the old element has buffered to its end, or too far from the end.
+	// Nothing is asked for before the whole old track is buffered, or too far from the end.
 	expect(decide('idle', { ...ready, buffered: false, remaining: 1 }, 0, timing)).toEqual({ step: 'wait' });
 	expect(decide('idle', { ...ready, remaining: 30 }, 0, timing)).toEqual({ step: 'wait', seconds: 30 - gapless.prepare });
 	expect(decide('idle', { ...ready, remaining: gapless.prepare }, 0, timing)).toEqual({ step: 'prepare' });
@@ -34,11 +34,14 @@ test('time and buffer readings', () => {
 	expect(remainingSeconds({ duration: 100, currentTime: 90, playbackRate: 2 })).toBe(5);
 	expect(remainingSeconds({ duration: Infinity, currentTime: 1, playbackRate: 1 })).toBeUndefined();
 	expect(remainingSeconds({ duration: Number.NaN, currentTime: 1, playbackRate: 1 })).toBeUndefined();
-	expect(bufferedToEnd({ duration: 100, currentTime: 90, buffered: range(0, 100) })).toBe(true);
-	expect(bufferedToEnd({ duration: 100, currentTime: 90, buffered: range(0, 95) })).toBe(false);
-	// Bytes behind the playhead may be gone; only the stretch ahead matters.
-	expect(bufferedToEnd({ duration: 100, currentTime: 90, buffered: range(80, 100) })).toBe(true);
-	expect(bufferedToEnd({ duration: 100, currentTime: 90, buffered: range(95, 100) })).toBe(false);
+	expect(fullyBuffered({ duration: 100, buffered: range(0, 100) })).toBe(true);
+	expect(fullyBuffered({ duration: 100, buffered: range(0.04, 99.7) })).toBe(true);
+	expect(fullyBuffered({ duration: 100, buffered: range(0, 95) })).toBe(false);
+	// The stretch from the playhead to the end is not enough: a seek or restart would need the old play's stream.
+	expect(fullyBuffered({ duration: 100, buffered: range(80, 100) })).toBe(false);
+	expect(fullyBuffered({ duration: 100, buffered: range(0.5, 100) })).toBe(false);
+	expect(fullyBuffered({ duration: Infinity, buffered: range(0, 100) })).toBe(false);
+	expect(fullyBuffered({ duration: 100, buffered: { length: 2, start: (i: number) => [0, 60][i]!, end: (i: number) => [40, 100][i]! } as unknown as TimeRanges })).toBe(false);
 	expect(fadeSeconds(8, 100, true)).toBe(8);
 	expect(fadeSeconds(8, 10, true)).toBe(4);
 	expect(fadeSeconds(8, 100, false)).toBe(0);
@@ -137,6 +140,32 @@ test('without a buffered end nothing is requested and the ordinary end of track 
 	await play(9);
 	expect(host.grant).not.toHaveBeenCalled();
 	expect(host.switchTo).not.toHaveBeenCalled();
+});
+
+test('a buffer that no longer holds the start of the track blocks the early grant', async () => {
+	const { old, host, play } = setup();
+	old.buffered = { length: 1, start: () => 120, end: () => 200 };
+	old.currentTime = 197;
+	await play(2.5);
+	expect(host.grant).not.toHaveBeenCalled();
+});
+
+test('a grant dropped after it was issued switches nothing, leaves the old element playing, and is only asked for again near the end', async () => {
+	const { old, host, transition, play } = setup();
+	old.currentTime = 198.3;
+	await play(0.25);
+	expect(transition.phase).toBe('armed');
+	expect(host.grant).toHaveBeenCalledOnce();
+	old.currentTime = 20;
+	old.emit('timeupdate');
+	expect(transition.phase).toBe('idle');
+	expect(transition.claim('next')).toBeUndefined();
+	expect([host.switchTo.mock.calls.length, old.pause.mock.calls.length]).toEqual([0, 0]);
+	await play(5);
+	expect(host.grant).toHaveBeenCalledOnce();
+	old.currentTime = 198;
+	await play(1);
+	expect(host.grant).toHaveBeenCalledTimes(2);
 });
 
 test('a refused early grant changes nothing and is not asked for again', async () => {

@@ -145,17 +145,20 @@ export function createAudioGraph(prefs: PrefsSource = playbackPrefs, createConte
 				analyser.fftSize = 2048;
 				level.gain.value = dbToGain(lastLevelDb);
 				fade.gain.value = silent ? 0 : 1;
-				level.connect(fade);
-				fade.connect(bus);
-				// Last on purpose: from here the element's sound exists only inside the graph.
+				// Once this succeeds the element's sound exists only inside the graph, so nothing is wired before it.
 				source = ctx.createMediaElementSource(audio);
 			} catch {
 				return;
 			}
 			try {
+				level.connect(fade);
+				fade.connect(bus);
 				source.connect(level);
 				source.connect(analyser);
 			} catch {
+				for (const node of [source, level, fade]) {
+					try { node.disconnect(); } catch { /* not connected */ }
+				}
 				try { source.connect(ctx.destination); } catch { /* nothing else can restore the sound */ }
 				return;
 			}

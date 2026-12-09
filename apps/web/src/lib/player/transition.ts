@@ -5,9 +5,11 @@ import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
  * Starts the next track before the current one ends, so the hand-over has no gap (gapless) or an
  * equal-power overlap (crossfade).
  *
- * The early grant takes the account's stream lease and cuts the old play's later range reads, so it is only
- * asked for once the old element has buffered to its end. Everything before the switch is advisory: a refused,
- * slow or superseded grant leaves the old track playing and the ordinary end-of-track advance in charge.
+ * An early grant moves the account's lease and cuts the old play's later range reads, so it is only asked
+ * for once the whole old track is buffered: every position then stays readable even if the switch never
+ * happens. A refused grant changes nothing. A grant that is issued and then dropped (pause, seek, queue edit)
+ * leaves the old track playing from its buffer on a replaced play; a read the buffer cannot serve then fails
+ * like any lost lease and needs Retry.
  *
  *   idle -> preparing (grant in flight) -> armed (grant held) -> starting (queue switched, new element loading)
  *        -> overlapping (both playing) -> idle
@@ -29,6 +31,7 @@ const HOLD_SLACK_S = 10;
 /** Closer to the end than this, the ordinary end handling is as fast as anything here. */
 const MIN_REMAINING_S = 0.2;
 const BUFFER_TOLERANCE_S = 0.5;
+const BUFFER_START_TOLERANCE_S = 0.05;
 const MAX_FADE_SHARE = 0.4;
 
 type Playable = Pick<HTMLMediaElement, 'duration' | 'currentTime' | 'playbackRate' | 'paused' | 'ended' | 'seeking' | 'error' | 'buffered'>;
@@ -39,11 +42,11 @@ export function remainingSeconds({ duration, currentTime, playbackRate }: Pick<P
 	return Math.max(0, duration - currentTime) / (playbackRate > 0 ? playbackRate : 1);
 }
 
-/** Whether everything from the playhead to the end is already buffered, so the stream is no longer needed. */
-export function bufferedToEnd({ duration, currentTime, buffered }: Pick<Playable, 'duration' | 'currentTime' | 'buffered'>): boolean {
+/** Whether the whole track is buffered, so no position needs the old play's stream once its lease moves on. */
+export function fullyBuffered({ duration, buffered }: Pick<Playable, 'duration' | 'buffered'>): boolean {
 	if (!(duration > 0) || !Number.isFinite(duration) || !buffered) return false;
 	for (let i = 0; i < buffered.length; i++) {
-		if (buffered.start(i) <= currentTime + 0.05 && buffered.end(i) >= duration - BUFFER_TOLERANCE_S) return true;
+		if (buffered.start(i) <= BUFFER_START_TOLERANCE_S && buffered.end(i) >= duration - BUFFER_TOLERANCE_S) return true;
 	}
 	return false;
 }
@@ -153,7 +156,7 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 		if (!out || out.audio !== watched || disabled()) return drop();
 		const { audio } = out;
 		if (refusedFor === audio) return;
-		const next = decide(phase, { remaining: remainingSeconds(audio), playing: playingNow(audio), buffered: bufferedToEnd(audio) },
+		const next = decide(phase, { remaining: remainingSeconds(audio), playing: playingNow(audio), buffered: fullyBuffered(audio) },
 			fadeFor(out), timing);
 		if (next.step === 'drop') drop();
 		else if (next.step === 'prepare') prepare(out);

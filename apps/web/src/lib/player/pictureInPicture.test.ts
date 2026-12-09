@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createMiniPlayerHost } from './pictureInPicture.js';
+import { createMiniPlayerHost, miniPlayerSupported } from './pictureInPicture.js';
 
 function fakeWindow() {
 	const listeners = new Map<string, () => void>();
@@ -30,11 +30,22 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+function fakeOpener(open: () => unknown) {
+	const listeners = new Map<string, () => void>();
+	return {
+		open,
+		addEventListener: (type: string, listener: () => void) => listeners.set(type, listener),
+		removeEventListener: (type: string) => listeners.delete(type),
+		fire: (type: string) => listeners.get(type)?.()
+	};
+}
+
 function setup(opener: () => unknown) {
-	vi.stubGlobal('window', { open: opener });
+	const page = fakeOpener(opener);
+	vi.stubGlobal('window', page);
 	const mount = vi.fn(() => vi.fn());
 	const changes: boolean[] = [];
-	return { mount, changes, host: createMiniPlayerHost(mount, (open) => changes.push(open)) };
+	return { mount, changes, page, host: createMiniPlayerHost(mount, (open) => changes.push(open)) };
 }
 
 it('opens a popup when Document Picture-in-Picture is missing and focuses it the second time', async () => {
@@ -88,4 +99,24 @@ it('opens one window when asked twice before the first is ready', async () => {
 	const { host } = setup(open);
 	await Promise.all([host.open(), host.open()]);
 	expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('closes the window when the page that opened it goes away', async () => {
+	const win = fakeWindow();
+	const { host, page, changes } = setup(() => win);
+	await host.open();
+	page.fire('pagehide');
+	expect(win.close).toHaveBeenCalled();
+	expect(changes).toEqual([true, false]);
+});
+
+it('offers the mini player with Picture-in-Picture or a mouse, and nowhere else', () => {
+	vi.stubGlobal('window', {});
+	vi.stubGlobal('matchMedia', () => ({ matches: false }));
+	expect(miniPlayerSupported()).toBe(false);
+	vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)' }));
+	expect(miniPlayerSupported()).toBe(true);
+	vi.stubGlobal('matchMedia', () => ({ matches: false }));
+	vi.stubGlobal('documentPictureInPicture', { requestWindow: vi.fn() });
+	expect(miniPlayerSupported()).toBe(true);
 });
