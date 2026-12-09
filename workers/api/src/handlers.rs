@@ -6492,6 +6492,8 @@ where
     found.tracks = crate::catalogue_search::playable_first(std::mem::take(&mut found.tracks));
     if kept {
         found.tracks.retain(|t| t.available);
+    }
+    if wanted {
         found.tracks.truncate(parsed.limit);
         found.albums.truncate(parsed.limit);
         found.artists.truncate(parsed.limit);

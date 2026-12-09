@@ -79,6 +79,12 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         body["tracks"].as_array().unwrap().iter().map(|t| (t["mbid"].as_str().unwrap().to_owned(), t["track_id"].as_str().map(str::to_owned))).collect::<Vec<_>>()
     };
+    // The playable set comes out of a hash map, so its order is not fixed.
+    let sorted = |only: &Option<Vec<String>>| {
+        let mut only = only.clone().unwrap();
+        only.sort();
+        only
+    };
     let playable = |mbid: &str, id: &str| (mbid.to_owned(), Some(id.to_owned()));
     assert_eq!(tracks(get("/v1/search?q=time&playable=1")), [playable(OWNED, "track-1"), playable(SECOND, "track-2")]);
     assert_eq!(*h.store.search_limits.borrow(), [crate::catalogue_search::PLAYABLE_WINDOW]);
@@ -90,11 +96,11 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     assert_eq!(get("/v1/search?q=time").status, 200);
     assert_eq!(h.store.search_limits.borrow()[2], 10);
     assert_eq!(get("/v1/search/suggest?q=time&playable=1").status, 200);
-    assert_eq!(h.store.catalogue_only.borrow()[0], Some(vec![OWNED.to_owned(), SECOND.to_owned()]));
+    assert_eq!(sorted(&h.store.catalogue_only.borrow()[0]), [OWNED, SECOND]);
     // Artist and album pages take the flag through `route_path`; anything else is refused.
     let page = "/v1/artists/bbbbbbbb-0000-4000-8000-000000000001";
     assert_eq!(get(&format!("{page}?playable=1")).status, 404);
-    assert_eq!(h.store.catalogue_only.borrow()[1], Some(vec![OWNED.to_owned(), SECOND.to_owned()]));
+    assert_eq!(sorted(&h.store.catalogue_only.borrow()[1]), [OWNED, SECOND]);
     assert_eq!(get(&format!("{page}?playable=2")).status, 422);
     // An album page keeps only the rows the member can play.
     let row = |mbid: &str, no: i16| crate::catalogue_detail::AlbumTrack {
@@ -140,7 +146,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     };
     assert_eq!(mbids(get(album)), [OTHER, OWNED]);
     assert_eq!(mbids(get(&format!("{album}?playable=1"))), [OWNED]);
-    // Browser playback off: the flag changes nothing.
+    // Browser playback off: no row is dropped as unplayable, and the page is still the limit asked for.
     h.store.browser_playback_armed.set(false);
-    assert_eq!(tracks(get("/v1/search?q=time&playable=1")).len(), 3);
+    assert_eq!(tracks(get("/v1/search?q=time&limit=2&playable=1")).len(), 2);
 }

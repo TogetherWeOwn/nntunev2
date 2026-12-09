@@ -424,8 +424,10 @@ pub(crate) async fn search_mirror(
         albums,
         tracks,
     };
-    let short_albums = wants_albums && results.albums.len() < query.limit;
-    let short_tracks = wants_tracks && results.tracks.len() < query.limit;
+    // A widened `playable=1` page must not run the second pass for rows nobody will see.
+    let page = query.limit.min(SEARCH_MAX_LIMIT);
+    let short_albums = wants_albums && results.albums.len() < page;
+    let short_tracks = wants_tracks && results.tracks.len() < page;
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
