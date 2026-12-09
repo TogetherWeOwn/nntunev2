@@ -5964,6 +5964,158 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_sync(
+        &self,
+        user_id: &str,
+        sync: &crate::member_devices::Sync,
+    ) -> Result<crate::member_devices::SyncOutcome, StoreError> {
+        use crate::member_devices as devices;
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let state = sync.state.as_ref();
+                let track_id = state.and_then(|state| state.track_id.as_deref());
+                let position_ms = state.and_then(|state| state.position_ms);
+                let paused = state.is_none_or(|state| state.paused);
+                let volume = state.map_or(100, |state| i16::from(state.volume));
+                let has_state = state.is_some();
+                let written = db
+                    .query_typed_one(
+                        devices::UPSERT_SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&sync.device_id, Type::TEXT),
+                            (&sync.label, Type::TEXT),
+                            (&sync.kind.as_str(), Type::TEXT),
+                            (&has_state, Type::BOOL),
+                            (&track_id, Type::TEXT),
+                            (&position_ms, Type::INT4),
+                            (&paused, Type::BOOL),
+                            (&volume, Type::INT2),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                if written
+                    .try_get::<_, i64>("accounts")
+                    .map_err(|_| StoreError)?
+                    == 0
+                {
+                    return Err(StoreError);
+                }
+                if written
+                    .try_get::<_, i64>("written")
+                    .map_err(|_| StoreError)?
+                    == 0
+                {
+                    return Ok(devices::SyncOutcome::Throttled);
+                }
+                let mut views = Vec::new();
+                for row in db
+                    .query_typed(
+                        devices::LIST_SQL,
+                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                {
+                    let state_ago_ms: Option<i64> =
+                        row.try_get("state_ago_ms").map_err(|_| StoreError)?;
+                    views.push(devices::DeviceView {
+                        device_id: row.try_get("device_id").map_err(|_| StoreError)?,
+                        label: row.try_get("label").map_err(|_| StoreError)?,
+                        kind: devices::DeviceKind::parse(
+                            &row.try_get::<_, String>("kind").map_err(|_| StoreError)?,
+                        )
+                        .ok_or(StoreError)?,
+                        is_self: row.try_get("is_self").map_err(|_| StoreError)?,
+                        seen_ago_ms: row.try_get("seen_ago_ms").map_err(|_| StoreError)?,
+                        state: match state_ago_ms {
+                            None => None,
+                            Some(state_ago_ms) => Some(devices::StateView {
+                                track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                                position_ms: row.try_get("position_ms").map_err(|_| StoreError)?,
+                                paused: row.try_get("paused").map_err(|_| StoreError)?,
+                                volume: row.try_get("volume").map_err(|_| StoreError)?,
+                                state_ago_ms,
+                            }),
+                        },
+                    });
+                }
+                let mut commands = Vec::new();
+                for row in db
+                    .query_typed(
+                        devices::POP_SQL,
+                        &[(&user_id, Type::TEXT), (&sync.device_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                {
+                    let args: String = row.try_get("args").map_err(|_| StoreError)?;
+                    commands.push(devices::PendingCommand {
+                        id: row.try_get("id").map_err(|_| StoreError)?,
+                        kind: row.try_get("kind").map_err(|_| StoreError)?,
+                        args: serde_json::from_str(&args).map_err(|_| StoreError)?,
+                    });
+                }
+                Ok(devices::SyncOutcome::Synced(devices::SyncReply {
+                    devices: views,
+                    commands,
+                }))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_command(
+        &self,
+        user_id: &str,
+        target: &str,
+        command: &crate::member_devices::Command,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                Ok(db
+                    .query_typed_opt(
+                        crate::member_devices::COMMAND_SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&target, Type::TEXT),
+                            (&command.kind(), Type::TEXT),
+                            (&command.args_json(), Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?
+                    .is_some())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn device_remove(&self, user_id: &str, device_id: &str) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                db.execute_typed(
+                    crate::member_devices::REMOVE_SQL,
+                    &[(&user_id, Type::TEXT), (&device_id, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                Ok(())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn open_service_playback(
         &self,
         user_id: &str,
@@ -11005,6 +11157,21 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/credentials/{id}".to_string()
+    } else if !cfg!(feature = "browser-playback-worker") && bare == "/v1/me/devices/sync" {
+        bare.to_string()
+    } else if !cfg!(feature = "browser-playback-worker")
+        && bare
+            .strip_prefix("/v1/me/devices/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "/v1/me/devices/{id}".to_string()
+    } else if !cfg!(feature = "browser-playback-worker")
+        && bare
+            .strip_prefix("/v1/me/devices/")
+            .and_then(|rest| rest.strip_suffix("/commands"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "/v1/me/devices/{id}/commands".to_string()
     } else if bare
         .strip_prefix("/v1/releases/")
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))

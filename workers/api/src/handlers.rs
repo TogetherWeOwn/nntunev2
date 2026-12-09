@@ -1055,6 +1055,38 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    /// Record this device's sync, evict dead or surplus devices, and return
+    /// the member's live devices with this device's pending commands.
+    fn device_sync(
+        &self,
+        _user_id: &str,
+        _sync: &crate::member_devices::Sync,
+    ) -> impl Future<Output = Result<crate::member_devices::SyncOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    /// Queue a command for one of the member's live devices; `false` when the
+    /// target is not theirs or not live.
+    fn device_command(
+        &self,
+        _user_id: &str,
+        _target: &str,
+        _command: &crate::member_devices::Command,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    #[cfg(not(feature = "browser-playback-worker"))]
+    fn device_remove(
+        &self,
+        _user_id: &str,
+        _device_id: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
     /// Start a service account's `stream:read` key play on the private
     /// library its owner admitted to it (MUSIC-P1).
     fn open_service_playback(
@@ -6926,6 +6958,9 @@ mod member_library;
 
 #[path = "member_hidden.rs"]
 mod member_hidden;
+#[cfg(not(feature = "browser-playback-worker"))]
+#[path = "member_devices_http.rs"]
+mod member_devices_http;
 #[path = "member_settings.rs"]
 mod member_settings;
 
@@ -11270,6 +11305,16 @@ where
         TastePut { .. } => me_taste_put(ctx, req, claims, binding).await,
         TasteClear { .. } => me_taste_clear(ctx, req, claims, binding).await,
         PrivateSession => me_private_session(ctx, req, claims).await,
+        #[cfg(not(feature = "browser-playback-worker"))]
+        DeviceSync => heap_route(|| member_devices_http::sync(ctx, req, &claims)).await,
+        #[cfg(not(feature = "browser-playback-worker"))]
+        DeviceCommand(target) => {
+            heap_route(|| member_devices_http::command(ctx, req, &claims, target)).await
+        }
+        #[cfg(not(feature = "browser-playback-worker"))]
+        DeviceRemove(target) => {
+            heap_route(|| member_devices_http::remove(ctx, &claims, target)).await
+        }
         PlayIssue | PlayHeartbeat | PlayEnd(_) => {
             let strict = binding.is_some();
             dispatch_playback(ctx, req, route, &claims.user_id, strict, false).await
@@ -23802,6 +23847,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/catalogue_detail.rs");
     include!("../tests/fixtures/new_releases.rs");
     include!("../tests/fixtures/member_settings.rs");
+    include!("../tests/fixtures/member_devices.rs");
     include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
 

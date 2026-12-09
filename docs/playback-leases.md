@@ -183,3 +183,30 @@ never match.
   or its end call. A track with no open live request still answers `403`. A
   source that stalls or fails answers `502` with `Retry-After`, or `404` once
   the download is gone.
+
+## Connected devices
+
+The web player's "Connect to a device" lets a member see their other live
+players and control them. These routes take a session cookie and the exact
+`Origin` only; a bearer key gets `404`, and a member only ever sees their own
+account's devices. There is no push channel: each player polls.
+
+- `POST /v1/me/devices/sync` is the poll. A player sends its `device_id`, a
+  generic `label` (browser and OS, never a name), a `kind` and optionally its
+  playback `state`. It gets back the member's live devices, its own pending
+  commands and `poll_hint_ms` (2 s while another device is live, else 15 s).
+  A device is its playback `session_id` and is live for 45 s after its last
+  sync, the lease TTL. A member keeps at most 8; a ninth evicts the one seen
+  longest ago. One device may sync at most four times a second (`429`).
+- `POST /v1/me/devices/{device_id}/commands` sends `play`, `pause`, `next`,
+  `previous`, `volume` or `transfer` to another live device (`404` when it is
+  not the member's or not live). At most 60 a minute per account. A command is
+  held 30 s and delivered once, by the target's next sync.
+- `DELETE /v1/me/devices/{device_id}` signs a closing tab off. It is best
+  effort, since a closed tab also lapses on its own.
+
+A `transfer` carries track ids and a position, never a grant, URL or receipt.
+The target starts the track through its own `POST /v1/plays`, so the plan,
+monthly hours and private-listening rules apply to it exactly as to any other
+start. The sending player must end its own play first, or the target's start
+can fail the concurrent-stream limit with `429`.

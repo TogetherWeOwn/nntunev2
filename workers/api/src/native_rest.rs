@@ -476,13 +476,38 @@ pub(crate) enum BrowserSessionRoute<'a> {
     LikesImport,
     LikeTrack(&'a str),
     UnlikeTrack(&'a str),
-    TasteList { bound: bool },
-    TastePut { bound: bool },
-    TasteClear { bound: bool },
+    TasteList {
+        bound: bool,
+    },
+    TastePut {
+        bound: bool,
+    },
+    TasteClear {
+        bound: bool,
+    },
     PrivateSession,
+    // The size-capped playback Worker serves no device routes.
+    #[cfg(not(feature = "browser-playback-worker"))]
+    DeviceSync,
+    #[cfg(not(feature = "browser-playback-worker"))]
+    DeviceCommand(&'a str),
+    #[cfg(not(feature = "browser-playback-worker"))]
+    DeviceRemove(&'a str),
     PlayIssue,
     PlayHeartbeat,
     PlayEnd(&'a str),
+}
+
+#[cfg(not(feature = "browser-playback-worker"))]
+pub(crate) const DEVICE_SYNC_PATH: &str = "/v1/me/devices/sync";
+
+/// `/v1/me/devices/{device_id}` with `rest` after the id; the id must be a
+/// valid device id, so the handlers never see another shape.
+#[cfg(not(feature = "browser-playback-worker"))]
+fn device_target<'a>(path: &'a str, rest: &str) -> Option<&'a str> {
+    path.strip_prefix("/v1/me/devices/")?
+        .strip_suffix(rest)
+        .filter(|id| crate::member_devices::valid_device_id(id))
 }
 
 /// `POST /v1/plays/{play_id}/end`: one non-empty segment. The handler
@@ -510,11 +535,25 @@ pub(crate) fn browser_route<'a>(
         ("PUT", "/v1/me/taste" | BOUND_TASTE_PATH) => Some(TastePut { bound }),
         ("DELETE", "/v1/me/taste" | BOUND_TASTE_PATH) => Some(TasteClear { bound }),
         ("PUT", "/v1/me/private-session") => Some(PrivateSession),
+        #[cfg(not(feature = "browser-playback-worker"))]
+        ("POST", DEVICE_SYNC_PATH) => Some(DeviceSync),
         ("POST", "/v1/plays") => Some(PlayIssue),
         ("POST", "/v1/plays/heartbeat") => Some(PlayHeartbeat),
-        ("POST", path) if headless_playback => play_end_target(path).map(PlayEnd),
+        ("POST", path) => {
+            let end = play_end_target(path)
+                .filter(|_| headless_playback)
+                .map(PlayEnd);
+            #[cfg(not(feature = "browser-playback-worker"))]
+            let end = device_target(path, "/commands").map(DeviceCommand).or(end);
+            end
+        }
         ("PUT", path) => like_track_target(path).map(LikeTrack),
-        ("DELETE", path) => like_track_target(path).map(UnlikeTrack),
+        ("DELETE", path) => {
+            let unlike = like_track_target(path).map(UnlikeTrack);
+            #[cfg(not(feature = "browser-playback-worker"))]
+            let unlike = unlike.or_else(|| device_target(path, "").map(DeviceRemove));
+            unlike
+        }
         _ => None,
     }
 }
