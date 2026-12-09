@@ -42,7 +42,8 @@
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
 		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'lyrics', label: 'Lyrics' }
 	];
-	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
+	// The API takes 2, but an uncached 2-letter prefix can take seconds there; the old suggest box also waited for 3.
+	const QUERY_MIN = 3, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
@@ -148,7 +149,7 @@
 	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics : []);
 	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length : tab.id === 'lyrics' ? lyrics.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
-		query.length === 0 ? '' : query.length < QUERY_MIN ? 'Keep typing: search needs at least 2 characters.'
+		query.length === 0 ? '' : query.length < QUERY_MIN ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
@@ -210,7 +211,7 @@
 			{/if}
 		</div>
 	{:else if query && query.length < QUERY_MIN}
-		<p class="notice">Keep typing: search needs at least 2 characters.</p>
+		<p class="notice">Keep typing: search needs at least {QUERY_MIN} characters.</p>
 	{:else if query}
 		<div class="notice" aria-busy="true"><p>Searching for “{query}”…</p></div>
 	{:else if !query}
