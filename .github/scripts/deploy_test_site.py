@@ -36,7 +36,9 @@ def site_settings(key, sha, subdomain):
         'compatibility_flags': ['nodejs_als'], 'workers_dev': False, 'preview_urls': False, 'routes': [],
         'assets': {'binding': 'ASSETS', 'run_worker_first': True},
         'vars': {'BUILD_SHA': sha, 'RP_ID': host, 'RP_ORIGIN': f'https://{host}',
-                 'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1'},
+                 'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1',
+                 # Cloudflare's published always-pass Turnstile site key; the switches stay off until an admin turns them on.
+                 'TURNSTILE_SITE_KEY': '1x00000000000000000000AA'},
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
     }
 
@@ -153,6 +155,8 @@ def deploy(key, sha, subdomain, artifact, mode='baseline'):
     api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
 
     api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
+    # Cloudflare's published always-pass Turnstile test secret: it checks nothing and protects nothing.
+    api_secrets['TURNSTILE_SECRET_KEY'] = '1x0000000000000000000000000000000AA'
     if trial:
         trial.bind(site, config, api_secrets, publish)
     publish(config, api_secrets)

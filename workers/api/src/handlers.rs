@@ -369,6 +369,9 @@ pub struct Config {
     /// /v1/plays/{play_id}/end` exists, and renewals that lost their play
     /// answer 409. Off, play routes behave exactly as before these landed.
     pub headless_playback: bool,
+    /// Turnstile keys (`TURNSTILE_SECRET_KEY` secret, `TURNSTILE_SITE_KEY`
+    /// var). `None` leaves both admin switches inert and un-enableable.
+    pub turnstile: Option<crate::turnstile::Turnstile>,
 }
 
 /// The only stream origins a play response may name, each bound to the
@@ -454,6 +457,7 @@ impl Config {
             build_sha: crate::logging::BUILD_SHA_UNKNOWN.to_string(),
             stream_public_origin: None,
             headless_playback: false,
+            turnstile: None,
         })
     }
 
@@ -612,6 +616,12 @@ impl Config {
     /// constructor keeps it off.
     pub fn with_headless_playback(mut self, enabled: bool) -> Self {
         self.headless_playback = enabled;
+        self
+    }
+
+    /// Provision the Turnstile widget keys ([`Config::turnstile`]).
+    pub fn with_turnstile(mut self, turnstile: crate::turnstile::Turnstile) -> Self {
+        self.turnstile = Some(turnstile);
         self
     }
 
@@ -4479,6 +4489,100 @@ where
         }
     }
 
+    /// Whether a Turnstile switch is on. Always false (with no store read)
+    /// until the Worker holds the Turnstile keys.
+    async fn turnstile_on(&self, key: crate::admin::SettingKey) -> Result<bool, Response> {
+        if self.cfg.turnstile.is_none() {
+            return Ok(false);
+        }
+        let rows = self.store.app_settings().await.map_err(|_| internal())?;
+        let stored = rows
+            .iter()
+            .find(|(name, _)| name == key.as_str())
+            .map(|(_, value)| value.as_str());
+        key.resolve(stored).map(|on| on == 1).ok_or_else(internal)
+    }
+
+    /// Check one solved token. A missing or refused token answers
+    /// `turnstile_required`; Cloudflare being unreachable answers 503.
+    async fn turnstile_token_ok(
+        &self,
+        turnstile: &crate::turnstile::Turnstile,
+        token: Option<&str>,
+        action: &str,
+    ) -> Result<(), Response> {
+        let Some(token) = token.filter(|token| !token.is_empty() && token.len() <= 2048) else {
+            return Err(turnstile_required(&turnstile.site_key));
+        };
+        let reply = turnstile
+            .verifier
+            .verify(token, &self.source_ip)
+            .await
+            .map_err(|()| unavailable())?;
+        match crate::turnstile::judge(&reply, action) {
+            crate::turnstile::Verdict::Accepted | crate::turnstile::Verdict::SecretRejected => {
+                Ok(())
+            }
+            crate::turnstile::Verdict::Refused => Err(turnstile_required(&turnstile.site_key)),
+        }
+    }
+
+    /// The sign-in challenge for `register/start`, `login/start` and
+    /// `magic/start`. Does nothing while its switch is off.
+    async fn turnstile_signin_gate(&self, token: Option<&str>) -> Result<(), Response> {
+        let Some(turnstile) = self.cfg.turnstile.as_ref() else {
+            return Ok(());
+        };
+        if !self
+            .turnstile_on(crate::admin::SettingKey::TurnstileSignin)
+            .await?
+        {
+            return Ok(());
+        }
+        self.turnstile_token_ok(turnstile, token, crate::turnstile::ACTION_SIGNIN)
+            .await
+    }
+
+    /// The challenge for a new play started with a member session. Bearer
+    /// keys (service accounts) never call this. `Ok(Some(..))` is the
+    /// `turnstile` object to put in the start response.
+    async fn turnstile_play_gate(
+        &self,
+        user_id: &str,
+        challenge: Option<&PlayChallenge>,
+    ) -> Result<Option<serde_json::Value>, Response> {
+        use crate::turnstile::{mint_pass, pass_age, play_gate, PlayGate};
+
+        let Some(turnstile) = self.cfg.turnstile.as_ref() else {
+            return Ok(None);
+        };
+        if !self
+            .turnstile_on(crate::admin::SettingKey::TurnstilePlay)
+            .await?
+        {
+            return Ok(None);
+        }
+        let secret = self.cfg.session_secret.as_slice();
+        if let Some(token) = challenge.and_then(|c| c.token.as_deref()) {
+            self.turnstile_token_ok(turnstile, Some(token), crate::turnstile::ACTION_PLAY)
+                .await?;
+            let pass = mint_pass(secret, user_id, self.now).ok_or_else(internal)?;
+            return Ok(Some(
+                serde_json::json!({"pass": pass, "due": false, "site_key": turnstile.site_key}),
+            ));
+        }
+        let age = challenge
+            .and_then(|c| c.pass.as_deref())
+            .and_then(|pass| pass_age(secret, user_id, pass, self.now));
+        let hidden = challenge.is_some_and(|c| c.hidden);
+        match play_gate(age, hidden) {
+            PlayGate::Allow { due } => Ok(Some(
+                serde_json::json!({"due": due, "site_key": turnstile.site_key}),
+            )),
+            PlayGate::Require => Err(turnstile_required(&turnstile.site_key)),
+        }
+    }
+
     async fn send_magic_link_if_allowed(&self, req: &Request, user_id: &str, email: &str) {
         // Outbound mail abuse cap BEFORE the per-email budget: one IP must
         // not email-bomb unlimited distinct victims. Any denial sends
@@ -4575,6 +4679,8 @@ where
 #[serde(deny_unknown_fields)]
 struct EmailBody {
     email: String,
+    /// Turnstile token, asked for only while its sign-in switch is on.
+    turnstile_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4586,6 +4692,8 @@ struct RegisterStartBody {
     /// a bad code fails at the code step. Consumption happens only
     /// inside `complete_registration`.
     invite_code: Option<String>,
+    /// Turnstile token, asked for only while its sign-in switch is on.
+    turnstile_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4728,6 +4836,12 @@ where
     }
     if let Err(retry_after) = ctx.admit_auth_start(req, &email).await {
         return throttled(retry_after);
+    }
+    if let Err(response) = ctx
+        .turnstile_signin_gate(body.turnstile_token.as_deref())
+        .await
+    {
+        return response;
     }
     // Invite pre-check (spec §6.3): when the signup page presents a
     // code, validate it — never consume it — before any signup row is
@@ -5255,6 +5369,12 @@ where
             }),
         );
     }
+    if let Err(response) = ctx
+        .turnstile_signin_gate(body.turnstile_token.as_deref())
+        .await
+    {
+        return response;
+    }
     if ctx.store.prune_expired_challenges(ctx.now).await.is_err() {
         return internal();
     }
@@ -5629,6 +5749,12 @@ where
     // magic row on the same shape).
     if ctx.admit_auth_start(req, &email).await.is_err() {
         return json_response(200, serde_json::json!({"ok": true}));
+    }
+    if let Err(response) = ctx
+        .turnstile_signin_gate(body.turnstile_token.as_deref())
+        .await
+    {
+        return response;
     }
     // Identical response whether or not the account exists or the atomic
     // per-email issuance budget has been exhausted.
@@ -7503,6 +7629,22 @@ fn validation_failed(message: &str) -> Response {
     }
 }
 
+/// 403 `turnstile_required`: the body carries the public site key so the
+/// page can show the widget and retry with a token.
+fn turnstile_required(site_key: &str) -> Response {
+    let error =
+        crate::api_error::ApiError::by_code("turnstile_required", "a challenge is required");
+    json_response(
+        error.status,
+        serde_json::json!({
+            "code": error.code,
+            "message": error.message,
+            "retryable": error.retryable,
+            "site_key": site_key,
+        }),
+    )
+}
+
 fn scope_forbidden() -> Response {
     // Names the outcome only: authenticated, wrong scope.
     let error = crate::api_error::ApiError::by_code("forbidden", "insufficient scope");
@@ -8178,6 +8320,11 @@ where
     let Some(value) = key.validate(body.value) else {
         return validation_failed("setting value out of range");
     };
+    // An unprovisioned Worker would otherwise report the switch on while
+    // challenging nobody.
+    if key.needs_turnstile() && value == 1 && ctx.cfg.turnstile.is_none() {
+        return validation_failed("turnstile keys are not provisioned");
+    }
     let rendered = crate::admin::SettingKey::render(value);
     let previous = match ctx
         .store
@@ -9120,6 +9267,21 @@ pub(crate) struct PlayIssueBody {
     /// session now rather than waiting out its TTL.
     #[serde(default)]
     pub(crate) takeover: bool,
+    /// Turnstile answer for a new start, asked for only while its play switch is on.
+    #[serde(default)]
+    pub(crate) challenge: Option<PlayChallenge>,
+}
+
+/// What a browser sends with a new play start while the Turnstile play
+/// switch is on: a solved `token`, or the `pass` an earlier one earned.
+/// `hidden` says the page cannot show a widget right now.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayChallenge {
+    pub token: Option<String>,
+    pub pass: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Deserialize)]
@@ -9174,19 +9336,20 @@ impl IssuedPlay {
     /// location on the configured stream origin (send the grant there as
     /// `Authorization: Bearer`), or null where no public stream origin is
     /// configured.
-    fn into_response(self, cfg: &Config) -> Response {
-        json_response(
-            200,
-            serde_json::json!({
-                "grant": self.grant.token,
-                "play_id": self.play_id,
-                "lease_epoch": self.lease_epoch,
-                "expires_at": self.grant.exp_unix,
-                "lease_expires_at": self.lease_expires_at,
-                "heartbeat_interval_secs": crate::playback::HEARTBEAT_INTERVAL_SECS,
-                "stream_url": cfg.stream_url(&self.track_id),
-            }),
-        )
+    fn into_response(self, cfg: &Config, turnstile: Option<serde_json::Value>) -> Response {
+        let mut reply = serde_json::json!({
+            "grant": self.grant.token,
+            "play_id": self.play_id,
+            "lease_epoch": self.lease_epoch,
+            "expires_at": self.grant.exp_unix,
+            "lease_expires_at": self.lease_expires_at,
+            "heartbeat_interval_secs": crate::playback::HEARTBEAT_INTERVAL_SECS,
+            "stream_url": cfg.stream_url(&self.track_id),
+        });
+        if let Some(turnstile) = turnstile {
+            reply["turnstile"] = turnstile;
+        }
+        json_response(200, reply)
     }
 }
 
@@ -9394,7 +9557,7 @@ where
 
     if !ctx.store.browser_playback_enabled()
         || ctx.cfg.private_listening.is_none()
-        || req.body.len() > 1024
+        || req.body.len() > 4096
         || req.authorization.is_some()
     {
         return not_found();
@@ -9412,6 +9575,18 @@ where
     }
     let Some(input) = parse_body::<BrowserStart>(req) else {
         return invalid_request();
+    };
+    // A new start owes the challenge; a renewal of the live play does not.
+    let challenge = if input.play_id.is_none() {
+        match ctx
+            .turnstile_play_gate(&claims.user_id, input.challenge.as_ref())
+            .await
+        {
+            Ok(reply) => reply,
+            Err(response) => return response,
+        }
+    } else {
+        None
     };
     let receipt = match ctx
         .store
@@ -9433,16 +9608,17 @@ where
     {
         return not_found();
     }
-    let mut response = json_response(
-        200,
-        serde_json::json!({
-            "sessionBinding": binding,
-            "playbackSessionId": receipt.lease.session_id,
-            "trackId": receipt.lease.track_id,
-            "playId": receipt.lease.play_id,
-            "durationMs": receipt.duration_ms,
-        }),
-    );
+    let mut reply = serde_json::json!({
+        "sessionBinding": binding,
+        "playbackSessionId": receipt.lease.session_id,
+        "trackId": receipt.lease.track_id,
+        "playId": receipt.lease.play_id,
+        "durationMs": receipt.duration_ms,
+    });
+    if let Some(challenge) = challenge {
+        reply["turnstile"] = challenge;
+    }
+    let mut response = json_response(200, reply);
     response
         .extra_headers
         .push(("cache-control".into(), "private, no-store".into()));
@@ -9467,13 +9643,27 @@ where
     N: AsyncDns,
 {
     let body = parse_body::<PlayIssueBody>(req);
+    // A member session owes the challenge for any request that can start a
+    // play. Bearer keys are service accounts and never see one.
+    let mut challenge = None;
+    if let (false, Some(body)) = (bearer, body.as_ref()) {
+        if !(binding_verified && body.play_id.is_some()) {
+            match ctx
+                .turnstile_play_gate(user_id, body.challenge.as_ref())
+                .await
+            {
+                Ok(reply) => challenge = reply,
+                Err(response) => return response,
+            }
+        }
+    }
     let issued = if binding_verified {
         issue_play(ctx, user_id, body, true, bearer).await
     } else {
         issue_play_for_user(ctx, user_id, body).await
     };
     match issued {
-        Ok(issued) => issued.into_response(ctx.cfg),
+        Ok(issued) => issued.into_response(ctx.cfg, challenge),
         Err(response) => response,
     }
 }
@@ -25040,6 +25230,7 @@ pub(crate) mod tests {
                 session_id: session_id.to_string(),
                 play_id,
                 takeover: false,
+                challenge: None,
             }),
         ))
     }
@@ -36495,6 +36686,198 @@ pub(crate) mod tests {
         // The victim row is untouched by the foreign probe.
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert_eq!(rows[0].record.revoked_at, None);
+    }
+
+    struct FakeTurnstile;
+
+    impl crate::turnstile::Verifier for FakeTurnstile {
+        fn verify<'a>(
+            &'a self,
+            token: &'a str,
+            _remote_ip: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<String, ()>> + 'a>> {
+            Box::pin(async move {
+                match token {
+                    "solved" => Ok(r#"{"success":true}"#.to_string()),
+                    "unreachable" => Err(()),
+                    "wrong-secret" => Ok(
+                        r#"{"success":false,"error-codes":["invalid-input-secret"]}"#.to_string(),
+                    ),
+                    _ => Ok(r#"{"success":false}"#.to_string()),
+                }
+            })
+        }
+    }
+
+    fn with_fake_turnstile(h: &mut Harness) {
+        let config = std::mem::replace(&mut h.config, cfg());
+        h.config = config.with_turnstile(crate::turnstile::Turnstile {
+            site_key: "site-key".to_string(),
+            verifier: Box::new(FakeTurnstile),
+        });
+    }
+
+    fn switch_on(h: &Harness, key: &str) {
+        h.store
+            .app_settings_rows
+            .borrow_mut()
+            .insert(key.to_string(), "1".to_string());
+    }
+
+    #[test]
+    fn sign_in_starts_ask_for_a_solved_token_only_while_the_switch_is_on() {
+        let mut h = harness();
+        with_fake_turnstile(&mut h);
+        seed_user(&h, "member1", "member@example.com");
+        let start = |path: &str, extra: serde_json::Value| {
+            let mut body = serde_json::json!({"email": "member@example.com"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            h.call("POST", path, body)
+        };
+        let paths = ["/v1/auth/passkey/login/start", "/v1/auth/magic/start"];
+        // Keys provisioned, switch off: nothing changes.
+        for path in paths {
+            assert_eq!(start(path, serde_json::json!({})).status, 200, "{path}");
+        }
+        switch_on(&h, "turnstile_signin_enabled");
+        for path in paths {
+            for extra in [
+                serde_json::json!({}),
+                serde_json::json!({"turnstile_token": ""}),
+                serde_json::json!({"turnstile_token": "bad"}),
+            ] {
+                let refused = start(path, extra);
+                assert_eq!(refused.status, 403, "{path} {}", refused.body);
+                let body: serde_json::Value = serde_json::from_str(&refused.body).unwrap();
+                assert_eq!(body["code"], "turnstile_required");
+                assert_eq!(body["site_key"], "site-key");
+            }
+            // A secret Cloudflare rejects must not lock everyone out.
+            let misconfigured = start(path, serde_json::json!({"turnstile_token": "wrong-secret"}));
+            assert_eq!(misconfigured.status, 200, "{path}");
+            let down = start(path, serde_json::json!({"turnstile_token": "unreachable"}));
+            assert_eq!(down.status, 503, "{path}");
+            let ok = start(path, serde_json::json!({"turnstile_token": "solved"}));
+            assert_eq!(ok.status, 200, "{path} {}", ok.body);
+        }
+    }
+
+    #[test]
+    fn sign_in_switch_does_nothing_without_the_turnstile_keys() {
+        let h = harness();
+        seed_user(&h, "member1", "member@example.com");
+        switch_on(&h, "turnstile_signin_enabled");
+        let start = h.call(
+            "POST",
+            "/v1/auth/passkey/login/start",
+            serde_json::json!({"email": "member@example.com"}),
+        );
+        assert_eq!(start.status, 200, "{}", start.body);
+    }
+
+    #[test]
+    fn a_turnstile_switch_cannot_be_turned_on_without_the_keys() {
+        let mut h = harness();
+        let admin = seed_admin(&h, "admin1", "admin@example.com");
+        let put = |h: &Harness, key: &str, value: u32| {
+            h.call_full(
+                "PUT",
+                &format!("/v1/admin/settings/{key}"),
+                Some(serde_json::json!({"value": value}).to_string()),
+                Some(admin.clone()),
+                Some(ORIGIN),
+            )
+        };
+        assert_eq!(put(&h, "turnstile_play_enabled", 1).status, 422);
+        assert_eq!(put(&h, "turnstile_play_enabled", 0).status, 200);
+        with_fake_turnstile(&mut h);
+        for key in ["turnstile_play_enabled", "turnstile_signin_enabled"] {
+            assert_eq!(put(&h, key, 1).status, 200, "{key}");
+        }
+        let listed = h.call_full(
+            "GET",
+            "/v1/admin/settings",
+            None,
+            Some(admin.clone()),
+            Some(ORIGIN),
+        );
+        let listed: serde_json::Value = serde_json::from_str(&listed.body).unwrap();
+        assert_eq!(listed["settings"]["turnstile_play_enabled"], 1);
+        assert_eq!(listed["settings"]["turnstile_signin_enabled"], 1);
+    }
+
+    #[test]
+    fn play_start_asks_for_a_challenge_and_a_pass_keeps_tracks_starting() {
+        use crate::turnstile::{mint_pass, PASS_HARD_SECS, PASS_SOFT_SECS};
+
+        let mut h = play_harness();
+        with_fake_turnstile(&mut h);
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        let start = |challenge: serde_json::Value| {
+            let mut body = serde_json::json!({"track_id": "track-9", "session_id": "tab-a"});
+            if !challenge.is_null() {
+                body["challenge"] = challenge;
+            }
+            let response = play_call(&h, &cookie, body);
+            let json = serde_json::from_str::<serde_json::Value>(&response.body).unwrap();
+            (response.status, json)
+        };
+        // Switch off: no challenge, and the response carries no turnstile object.
+        let (status, body) = start(serde_json::Value::Null);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.get("turnstile").is_none());
+
+        switch_on(&h, "turnstile_play_enabled");
+        let (status, body) = start(serde_json::Value::Null);
+        assert_eq!(
+            (status, &body["code"]),
+            (403, &serde_json::json!("turnstile_required"))
+        );
+        assert_eq!(body["site_key"], "site-key");
+        let (status, _) = start(serde_json::json!({"token": "bad"}));
+        assert_eq!(status, 403);
+
+        let (status, body) = start(serde_json::json!({"token": "solved"}));
+        assert_eq!(status, 200, "{body}");
+        let pass = body["turnstile"]["pass"]
+            .as_str()
+            .expect("a pass")
+            .to_string();
+        assert_eq!(body["turnstile"]["due"], false);
+
+        let (status, body) = start(serde_json::json!({"pass": pass}));
+        assert_eq!(status, 200, "{body}");
+        assert!(body["turnstile"].get("pass").is_none());
+
+        // Another account's pass, or a forged one, is no pass.
+        let other = mint_pass(&h.config.session_secret, "someone-else", NOW).unwrap();
+        assert_eq!(start(serde_json::json!({"pass": other})).0, 403);
+        assert_eq!(start(serde_json::json!({"pass": "1.xx"})).0, 403);
+
+        // An expired pass needs a visible page, up to the hard limit.
+        let stale = mint_pass(
+            &h.config.session_secret,
+            "user-plays-1",
+            NOW - PASS_SOFT_SECS - 1,
+        )
+        .unwrap();
+        assert_eq!(start(serde_json::json!({"pass": stale})).0, 403);
+        let (status, body) = start(serde_json::json!({"pass": stale, "hidden": true}));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["turnstile"]["due"], true);
+        let ancient = mint_pass(
+            &h.config.session_secret,
+            "user-plays-1",
+            NOW - PASS_HARD_SECS - 1,
+        )
+        .unwrap();
+        assert_eq!(
+            start(serde_json::json!({"pass": ancient, "hidden": true})).0,
+            403
+        );
     }
 
     /// A Chrome that registers and refreshes a device-bound session: the same

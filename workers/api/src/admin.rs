@@ -59,6 +59,10 @@ pub enum SettingKey {
     InviteMemberPerWindow,
     /// Global lyrics switch. Defaults off until release admission.
     LyricsEnabled,
+    /// Turnstile challenge at sign-in. Defaults off.
+    TurnstileSignin,
+    /// Turnstile challenge at play start. Defaults off.
+    TurnstilePlay,
     /// Chrome device-bound sessions at sign-in. Defaults off.
     DbscEnabled,
     /// While on, a member's API key starts plays only once an admin approved
@@ -72,6 +76,8 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
     SettingKey::LyricsEnabled,
+    SettingKey::TurnstileSignin,
+    SettingKey::TurnstilePlay,
     SettingKey::DbscEnabled,
     SettingKey::ApiPlaybackApprovalRequired,
 ];
@@ -83,6 +89,8 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
             SettingKey::LyricsEnabled => "lyrics_enabled",
+            SettingKey::TurnstileSignin => "turnstile_signin_enabled",
+            SettingKey::TurnstilePlay => "turnstile_play_enabled",
             SettingKey::DbscEnabled => "dbsc_enabled",
             SettingKey::ApiPlaybackApprovalRequired => "api_playback_approval_required",
         }
@@ -104,6 +112,7 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
             SettingKey::LyricsEnabled => 1,
+            SettingKey::TurnstileSignin | SettingKey::TurnstilePlay => 0,
             SettingKey::DbscEnabled => 0,
             SettingKey::ApiPlaybackApprovalRequired => 0,
         }
@@ -118,9 +127,20 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
             SettingKey::LyricsEnabled
+            | SettingKey::TurnstileSignin
+            | SettingKey::TurnstilePlay
             | SettingKey::DbscEnabled
             | SettingKey::ApiPlaybackApprovalRequired => (0, 1),
         }
+    }
+
+    /// True for the two Turnstile switches, which need the Worker's
+    /// Turnstile keys before they may be turned on.
+    pub fn needs_turnstile(self) -> bool {
+        matches!(
+            self,
+            SettingKey::TurnstileSignin | SettingKey::TurnstilePlay
+        )
     }
 
     /// Validate a candidate value from a request body.

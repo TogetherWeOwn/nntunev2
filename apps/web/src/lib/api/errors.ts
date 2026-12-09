@@ -25,6 +25,8 @@ export class ApiError extends Error {
 	/** Whether retrying the same request may succeed (envelope flag). */
 	readonly retryable: boolean;
 	requestId?: string;
+	/** Public Turnstile site key, carried by `turnstile_required`. */
+	siteKey?: string;
 
 	constructor(
 		status: number,
@@ -51,6 +53,7 @@ export const KNOWN_ERROR_CODES = new Set([
 	'plan_limit_exceeded',
 	'subscription_required',
 	'forbidden',
+	'turnstile_required',
 	'api_playback_not_approved',
 	'not_found',
 	'conflict',

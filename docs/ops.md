@@ -1195,6 +1195,26 @@ To switch it off, set the variable to `false` and redeploy: the mount stops serv
 the `nntune.com/rest/*` route in the dashboard too if it should not reach the Worker at all.
 Rotating the keyring means a new secret value with `previous_version` kept until old keys retire.
 
+## Turnstile
+
+Cloudflare Turnstile (free) can challenge sign-in starts (`register/start`, `login/start`,
+`magic/start`) and new play starts from a member session. Service-account bearer keys never see it.
+It is built, and off:
+
+- The API Worker takes the widget's secret key as the secret `TURNSTILE_SECRET_KEY` and its public site
+  key as the var `TURNSTILE_SITE_KEY`, both or neither. With neither, the two switches below cannot be
+  turned on and nothing changes. A secret Cloudflare rejects lets requests through unchallenged rather than lock
+  everyone out, so check a new key by reading a sign-in start with a bad token. Previews carry Cloudflare's published test pair, which always passes.
+- The production deploy does not upload these yet. Wire the secret and the var into
+  `deploy-production.yml` in the change that hands over the real widget keys (create the widget for
+  `nntune.com` in managed mode); never `wrangler secret put` from a laptop.
+- Two admin settings, both `0` until switched, each a reauthenticated
+  `PUT /v1/admin/settings/{key}` with `{"value":1}` (`0` turns it off at once, no deploy):
+  `turnstile_signin_enabled` and `turnstile_play_enabled`. A write of `1` is refused while the keys are absent.
+- A play challenge is not asked on every track. A solved token earns a pass that keeps new plays starting for
+  20 minutes; a hidden page (locked phone, background tab) may keep going on an older pass for up to 3 hours and
+  the player solves the next challenge when the page is visible again. Failed challenges are not a ripping signal.
+
 ## Device-bound sessions (Chrome)
 
 Apply migration `0102`, then deploy. The feature is off: with no `dbsc_enabled` row the API reads it as off,

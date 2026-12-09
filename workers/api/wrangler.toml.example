@@ -241,6 +241,10 @@ SESSION_TTL_SECS = "86400"
 #                                 the endpoint fails closed and the stream
 #                                 side keeps windows pending (nothing
 #                                 meters, nothing is lost permanently).
+#   TURNSTILE_SECRET_KEY          Turnstile widget secret (secret) and
+#   TURNSTILE_SITE_KEY            its public site key (var): both or
+#                                 neither. Unset, the two Turnstile admin
+#                                 switches stay off and cannot be turned on.
 #   EMAIL_API_KEY                 transactional email provider key (magic-link delivery)
 #   OWNER_BOOTSTRAP_EMAIL          protected owner mailbox for first-admin enrollment
 #   QA_AUTH_TOKEN                 bearer for POST /api/test-codes (staging QA

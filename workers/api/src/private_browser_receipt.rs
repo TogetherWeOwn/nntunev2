@@ -37,6 +37,9 @@ pub struct BrowserStart {
     /// The player moved on by itself, so it must not displace another tab.
     #[serde(default)]
     pub auto_advance: bool,
+    /// Turnstile answer, read only for a new start while the play switch is on.
+    #[serde(default)]
+    pub challenge: Option<crate::handlers::PlayChallenge>,
 }
 
 fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
@@ -599,6 +602,7 @@ impl PrivatePlayback<'_> {
             play_id: None,
             request_id: None,
             auto_advance: false,
+            challenge: None,
         };
         self.open(db, caller, user, &input, resume_range, scope, now, None)
             .await
