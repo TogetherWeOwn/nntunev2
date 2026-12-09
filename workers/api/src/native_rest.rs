@@ -629,9 +629,6 @@ pub fn scope_for_operation_with(
     fn hidden_item(path: &str) -> bool {
         hidden_item_target(path).is_some()
     }
-    fn hidden_item(path: &str) -> bool {
-        hidden_item_target(path).is_some()
-    }
     match method {
         "GET" => {
             // Catalog reads → library:read (roots and subpaths). The

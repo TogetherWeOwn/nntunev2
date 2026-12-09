@@ -1055,37 +1055,6 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
-    /// The member's hidden songs and artists, newest first.
-    fn hidden_list(
-        &self,
-        _user_id: &str,
-    ) -> impl Future<Output = Result<Vec<crate::preference_rows::HiddenRow>, StoreError>> {
-        async { Err(StoreError) }
-    }
-
-    /// Hide one item. False when the member is at the limit and the item is new.
-    fn hidden_put(
-        &self,
-        _user_id: &str,
-        _kind: crate::preference_rows::HiddenKind,
-        _mbid: &str,
-        _title: &str,
-        _artist: &str,
-        _now: u64,
-    ) -> impl Future<Output = Result<bool, StoreError>> {
-        async { Err(StoreError) }
-    }
-
-    /// Unhide one item; absent is success. A missing account is an error.
-    fn hidden_delete(
-        &self,
-        _user_id: &str,
-        _kind: crate::preference_rows::HiddenKind,
-        _mbid: &str,
-    ) -> impl Future<Output = Result<(), StoreError>> {
-        async { Err(StoreError) }
-    }
-
     /// Start a service account's `stream:read` key play on the private
     /// library its owner admitted to it (MUSIC-P1).
     fn open_service_playback(
