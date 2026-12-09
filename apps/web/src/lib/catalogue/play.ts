@@ -36,6 +36,16 @@ export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks
 	if (evidence) await media.playSelected(base, base.tracks.findIndex((track) => track.id === playId(start)), evidence);
 }
 
+/** Adds the available tracks to the end of the queue without changing what plays. */
+export function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): void {
+	const playable = tracks.filter((track) => track.available);
+	if (!playable.length) return;
+	player.queue.adoptCatalogueTracks(playable.map(playId));
+	if (player.replaceQueue(insertTracks(player.queue.snapshot, playable.map(queuedTrack)))) {
+		player.announceQueue(playable.length === 1 ? `Added ${playable[0]!.title} to the queue.` : `Added ${playable.length} songs to the queue.`, true);
+	}
+}
+
 function queuedTrack(track: CatalogueTrack): Track {
 	const art = track.art_url;
 	return {
