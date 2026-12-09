@@ -604,6 +604,7 @@ pub fn scope_for_operation_with(
                 || path == "/v1/releases"
                 || one_segment_after("/v1/releases/", path)
                 || one_segment_after("/v1/artists/", path)
+                || crate::catalogue_artist_extras::route(path).is_some()
                 || one_segment_after("/v1/release-groups/", path)
                 || path == "/v1/tracks"
                 || one_segment_after("/v1/tracks/", path)

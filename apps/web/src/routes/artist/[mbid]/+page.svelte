@@ -5,6 +5,7 @@
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { artAt } from '#lib/library/art.js';
+	import ArtistExtras from '#lib/artist/ArtistExtras.svelte';
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
@@ -48,10 +49,6 @@
 	}
 
 	const facts = $derived([detail?.artist.type, country(detail?.artist.country ?? null)].filter((part): part is string => !!part));
-	const about = $derived(
-		detail?.artist.type && facts.length > 1 ? `${facts[0]} from ${facts[1]}`
-			: detail?.artist.type ? facts[0] : facts[0] ? `From ${facts[0]}` : null
-	);
 
 	const toggleFollow = () => detail && saved.toggle({
 		kind: 'artist', id: mbid, title: detail.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250)
@@ -106,12 +103,7 @@
 				{:else}Nothing to play from this artist yet. <a href="/settings">Show songs we don’t have yet</a>{/if}
 			</p>
 		{/if}
-		{#if about}
-			<section class="block">
-				<h2>About</h2>
-				<p class="about">{about}</p>
-			</section>
-		{/if}
+		<ArtistExtras {mbid} />
 	{:else if artist.view.kind !== 'ready'}
 		<ArtistStates view={artist.view} onretry={artist.retry} />
 	{/if}
@@ -120,7 +112,7 @@
 <style>
 	.artist { display: grid; gap: var(--nt-space-px-32); align-content: start; }
 	.actions { display: grid; gap: var(--nt-space-px-8); margin-block: calc(-1 * var(--nt-space-px-8)) 0; }
-	.hint, .note, .about { margin: 0; color: var(--nt-fg-muted); }
+	.hint, .note { margin: 0; color: var(--nt-fg-muted); }
 	.hint { font-size: var(--nt-text-sm); }
 	.block { display: grid; gap: var(--nt-space-px-8); }
 	h2 { margin: 0; font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-strong); }

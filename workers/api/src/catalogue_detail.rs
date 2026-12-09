@@ -32,7 +32,8 @@ use crate::{
 
 const TOP_TRACKS: usize = 10;
 
-const ARTIST_SQL: &str = "SELECT mbid::text AS mbid, name, type, country::text AS country \
+pub(crate) const ARTIST_SQL: &str =
+    "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
 // Only the newest 200 groups (with ties) are joined to `mb_release_group`; a
 // prolific artist has up to thousands. They hold the newest 100 typed ones
@@ -65,7 +66,7 @@ const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
 // One "recording release" string per shown track, not two arrays: a second
 // array's code pushed the browser playback Worker over its Wasm ceiling.
 // The artist's playable recordings, on the earliest release that holds each.
-const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
+pub(crate) const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
        FROM mb_track t JOIN mb_release r ON r.mbid = t.release_mbid \
@@ -287,7 +288,7 @@ impl Page {
     }
 }
 
-fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
+pub(crate) fn param<'a>(mbid: &'a &str) -> (&'a (dyn ToSql + Sync), Type) {
     (mbid, Type::TEXT)
 }
 

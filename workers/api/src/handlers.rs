@@ -2612,6 +2612,29 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
     }
+    fn artist_extras(
+        &self,
+        _mbid: &str,
+        _only: Option<&[String]>,
+    ) -> impl Future<Output = Result<Option<crate::catalogue_artist_extras::Extras>, StoreError>>
+    {
+        async { Ok(None) }
+    }
+    fn artist_section(
+        &self,
+        _mbid: &str,
+        _section: crate::catalogue_artist_extras::Section,
+    ) -> impl Future<Output = Result<Option<crate::catalogue_artist_extras::SectionPage>, StoreError>>
+    {
+        async { Ok(None) }
+    }
+    /// The track id at least two members played most, among `track_ids`.
+    fn artist_pick(
+        &self,
+        _track_ids: &[String],
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> {
+        async { Ok(None) }
+    }
     /// Titles of the given (recording, release) pairs from the mirror.
     fn catalogue_titles(
         &self,
@@ -6381,6 +6404,78 @@ where
         }
     };
     catalogue_response(&page.render(&available, &titles, playable_only))
+}
+
+/// `GET /v1/artists/{mbid}/extras` and `/sections/{section}`: the artist
+/// page's About card, Artist pick, Appears on and Fans also like. The pick is
+/// optional, so a failed read of it leaves it out instead of failing the page.
+async fn artist_extras<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::catalogue_artist_extras::{route, Route};
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let (path, _) = req.path.split_once('?').unwrap_or((&req.path, ""));
+    let (mbid, section) = match route(path) {
+        Some(Route::Extras(mbid)) => (mbid, None),
+        Some(Route::Section(mbid, section)) => (mbid, Some(section)),
+        None => return not_found(),
+    };
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return not_found();
+    }
+    if let Some(section) = section {
+        return match ctx.store.artist_section(mbid, section).await {
+            Ok(Some(page)) => catalogue_response(&page.render()),
+            Ok(None) => not_found(),
+            Err(_) => unavailable(),
+        };
+    }
+    let playable = match bearer {
+        Some(_) => None,
+        None => browser_playable(ctx.store, ctx.cfg, &user_id, None)
+            .await
+            .ok()
+            .flatten(),
+    };
+    let scope: Option<Vec<String>> = playable.as_ref().map(|p| p.keys().cloned().collect());
+    let extras = match ctx.store.artist_extras(mbid, scope.as_deref()).await {
+        Ok(Some(extras)) => extras,
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let pick = match &playable {
+        Some(playable) => artist_pick(ctx.store, &extras, playable).await,
+        None => None,
+    };
+    catalogue_response(&extras.render(pick))
+}
+
+async fn artist_pick(
+    store: &impl Store,
+    extras: &crate::catalogue_artist_extras::Extras,
+    playable: &crate::catalogue::Playable,
+) -> Option<crate::catalogue_search::TrackHit> {
+    let by_track = extras.by_track_id(playable);
+    let ids: Vec<String> = by_track.keys().cloned().collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let track_id = store.artist_pick(&ids).await.ok()??;
+    let recording = by_track.get(&track_id)?;
+    let wanted = [format!("{} {}", recording.mbid, recording.release_mbid)];
+    let titles = store.catalogue_titles(&wanted).await.ok()?;
+    extras.pick_hit(recording, track_id, &titles)
 }
 
 /// What a `playable=1` read keeps: every recording the caller can play, each
@@ -11146,6 +11241,14 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
+        // The browser playback Worker is size-capped and serves no artist page.
+        ("GET", _)
+            if !cfg!(feature = "browser-playback-worker")
+                && crate::catalogue_artist_extras::route(bare_path).is_some() =>
+        {
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| artist_extras(ctx, req, bearer)).await;
+        }
         ("GET", _) if crate::native_rest::catalogue_page_id(bare_path).is_some() => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_page(ctx, req, bearer, query)).await;
@@ -11749,6 +11852,8 @@ pub(crate) mod tests {
         member_show_unavailable: RefCell<HashMap<String, bool>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
+        artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::Extras>>,
+        artist_pick_id: RefCell<Option<String>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
@@ -14153,6 +14258,33 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(only.map(<[String]>::to_vec));
             Ok(self.detail_page.borrow().clone())
+        }
+        async fn artist_extras(
+            &self,
+            _: &str,
+            only: Option<&[String]>,
+        ) -> Result<Option<crate::catalogue_artist_extras::Extras>, StoreError> {
+            self.catalogue_only
+                .borrow_mut()
+                .push(only.map(<[String]>::to_vec));
+            Ok(self.artist_extras_page.borrow().clone())
+        }
+        async fn artist_pick(&self, _: &[String]) -> Result<Option<String>, StoreError> {
+            Ok(self.artist_pick_id.borrow().clone())
+        }
+        async fn catalogue_titles(
+            &self,
+            wanted: &[String],
+        ) -> Result<crate::catalogue_detail::Titles, StoreError> {
+            Ok(wanted
+                .iter()
+                .filter_map(|w| {
+                    Some((
+                        w.split(' ').next()?.to_owned(),
+                        ("Picked".into(), Some(1000), "Album".into()),
+                    ))
+                })
+                .collect())
         }
         async fn service_catalogue_tracks(
             &self,

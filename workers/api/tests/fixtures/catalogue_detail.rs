@@ -165,3 +165,70 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     };
     assert_eq!(block_on(handle(&h.ctx(), &bearer)).status, 200);
 }
+
+#[test]
+fn artist_extras_serve_the_pick_only_to_a_cookie_caller_with_browser_play_on() {
+    use crate::catalogue_artist_extras::{About, Extras, Recording, Shelf};
+    let mbid = |n: u32| format!("bbbbbbbb-0000-4000-8000-{n:012}");
+    let (mut h, cookie, secret) = play_bearer_harness("library:read", false);
+    h.config = h.config.with_headless_playback(true);
+    let artist = crate::catalogue_search::ArtistHit {
+        mbid: mbid(1),
+        name: "Artist".into(),
+        r#type: Some("Group".into()),
+        country: None,
+    };
+    h.store.artist_extras_page.replace(Some(Extras {
+        about: About {
+            r#type: artist.r#type.clone(),
+            country: None,
+            links: Vec::new(),
+        },
+        artist,
+        appears_on: Shelf { items: Vec::new(), more: false },
+        fans_also_like: Shelf { items: Vec::new(), more: false },
+        playable: vec![Recording { mbid: mbid(2), release_mbid: mbid(3), year: Some(1999) }],
+    }));
+    h.store.artist_pick_id.replace(Some("track-2".into()));
+    let get = |h: &Harness, path: String, cookie: Option<String>, authorization: Option<String>| {
+        let req = Request {
+            method: "GET".into(),
+            path,
+            cookie,
+            origin: Some(ORIGIN.into()),
+            authorization,
+            stripe_signature: None,
+            body: Vec::new(),
+        };
+        let response = block_on(handle(&h.ctx(), &req));
+        let body = serde_json::from_str::<serde_json::Value>(&response.body).unwrap_or_default();
+        (response.status, body)
+    };
+    let path = format!("/v1/artists/{}/extras", mbid(1));
+    let cookie_get = |h: &Harness| get(h, path.clone(), Some(cookie.clone()), None);
+    let (status, body) = cookie_get(&h);
+    assert_eq!((status, &body["pick"]), (200, &serde_json::Value::Null), "{body}");
+    assert_eq!(body["about"]["type"], "Group");
+    h.config.private_listening = crate::private_listening::PrivateListening::parse(
+        &serde_json::json!({"owner_user_id": "user-plays-1", "invite_ids": [1], "expires_at": NOW + 3600}).to_string(),
+    );
+    h.store.browser_playback_armed.set(true);
+    h.store.browser_playable.borrow_mut().insert(mbid(2), "track-2".into());
+    let (status, body) = cookie_get(&h);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((body["pick"]["mbid"].clone(), body["pick"]["track_id"].clone()), (mbid(2).into(), "track-2".into()));
+    assert_eq!((body["pick"]["title"].clone(), body["pick"]["available"].clone()), ("Picked".into(), true.into()));
+    h.store.artist_pick_id.replace(None);
+    assert_eq!(cookie_get(&h).1["pick"], serde_json::Value::Null);
+    h.config.private_listening = None;
+    let bearer = Some(format!("Bearer {secret}"));
+    assert_eq!(get(&h, path, None, bearer.clone()).0, 200);
+    for bad in [
+        "/v1/artists/not-an-mbid/extras".to_owned(),
+        format!("/v1/artists/{}/sections/popular", mbid(1)),
+    ] {
+        assert_eq!(get(&h, bad.clone(), Some(cookie.clone()), None).0, 404, "{bad}");
+    }
+    h.store.artist_extras_page.replace(None);
+    assert_eq!(get(&h, format!("/v1/artists/{}/extras", mbid(9)), Some(cookie), None).0, 404);
+}
