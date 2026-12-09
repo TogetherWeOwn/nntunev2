@@ -5836,6 +5836,99 @@ impl Store for PgStore {
         .await
     }
 
+    async fn hidden_list(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<crate::preference_rows::HiddenRow>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let rows = db
+                    .query_typed(
+                        crate::preference_rows::hidden_list_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.hidden_list"))?;
+                rows.iter()
+                    .map(|row| {
+                        Ok(crate::preference_rows::HiddenRow {
+                            kind: row.try_get("kind").map_err(|_| StoreError)?,
+                            mbid: row.try_get("mbid").map_err(|_| StoreError)?,
+                            title: row.try_get("title").map_err(|_| StoreError)?,
+                            artist: row.try_get("artist").map_err(|_| StoreError)?,
+                        })
+                    })
+                    .collect()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn hidden_put(
+        &self,
+        user_id: &str,
+        kind: crate::preference_rows::HiddenKind,
+        mbid: &str,
+        title: &str,
+        artist: &str,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let row = db
+                    .query_typed_opt(
+                        crate::preference_rows::hidden_put_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&kind.as_str(), Type::TEXT),
+                            (&mbid, Type::TEXT),
+                            (&title, Type::TEXT),
+                            (&artist, Type::TEXT),
+                            (&(crate::preference_rows::HIDDEN_LIMIT as i64), Type::INT8),
+                            (&i64_of(now)?, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.hidden_put"))?;
+                row.ok_or(StoreError)?
+                    .try_get("saved")
+                    .map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn hidden_delete(
+        &self,
+        user_id: &str,
+        kind: crate::preference_rows::HiddenKind,
+        mbid: &str,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                db.query_typed_opt(
+                    crate::preference_rows::hidden_delete_statement(),
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&kind.as_str(), Type::TEXT),
+                        (&mbid, Type::TEXT),
+                    ],
+                )
+                .await
+                .map_err(|_| self.statement_failed("api.db.statement_failed.hidden_delete"))?
+                .map(drop)
+                .ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn open_browser_playback(
         &self,
         claims: &crate::session::SessionClaims,

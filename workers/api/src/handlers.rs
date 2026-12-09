@@ -1024,6 +1024,68 @@ pub trait Store {
         async { Err(StoreError) }
     }
 
+    /// The member's hidden songs and artists, newest first.
+    fn hidden_list(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::HiddenRow>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Hide one item. False when the member is at the limit and the item is new.
+    fn hidden_put(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::HiddenKind,
+        _mbid: &str,
+        _title: &str,
+        _artist: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Unhide one item; absent is success. A missing account is an error.
+    fn hidden_delete(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::HiddenKind,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// The member's hidden songs and artists, newest first.
+    fn hidden_list(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::HiddenRow>, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Hide one item. False when the member is at the limit and the item is new.
+    fn hidden_put(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::HiddenKind,
+        _mbid: &str,
+        _title: &str,
+        _artist: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
+    /// Unhide one item; absent is success. A missing account is an error.
+    fn hidden_delete(
+        &self,
+        _user_id: &str,
+        _kind: crate::preference_rows::HiddenKind,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Err(StoreError) }
+    }
+
     /// Start a service account's `stream:read` key play on the private
     /// library its owner admitted to it (MUSIC-P1).
     fn open_service_playback(
@@ -6837,6 +6899,8 @@ mod listen_history_controls;
 #[path = "member_library.rs"]
 mod member_library;
 
+#[path = "member_hidden.rs"]
+mod member_hidden;
 #[path = "member_settings.rs"]
 mod member_settings;
 
@@ -10915,6 +10979,7 @@ pub fn is_known_path(path: &str) -> bool {
             | crate::native_rest::MEMBER_INVITE_HISTORY_PATH
             | "/v1/me/private-session"
             | member_settings::PATH
+            | member_hidden::PATH
             | crate::native_rest::MEMBER_LIBRARY_PATH
             | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
             | "/v1/library"
@@ -11458,6 +11523,10 @@ where
         ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
         ("GET", member_settings::PATH) => heap_route(|| member_settings::get(ctx, req)).await,
         ("PUT", member_settings::PATH) => heap_route(|| member_settings::put(ctx, req)).await,
+        ("GET", member_hidden::PATH) => heap_route(|| member_hidden::list(ctx, req)).await,
+        ("PUT" | "DELETE", path) if crate::native_rest::hidden_item_target(path).is_some() => {
+            heap_route(|| member_hidden::item(ctx, req)).await
+        }
         ("GET", crate::native_rest::MEMBER_LIBRARY_PATH) => {
             heap_route(|| member_library::list(ctx, req)).await
         }
@@ -11987,6 +12056,7 @@ pub(crate) mod tests {
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
         member_show_unavailable: RefCell<HashMap<String, bool>>,
+        member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
@@ -12508,6 +12578,62 @@ pub(crate) mod tests {
                 }
             }
             self.library_list(user).await
+        }
+
+        async fn hidden_list(
+            &self,
+            user: &str,
+        ) -> Result<Vec<crate::preference_rows::HiddenRow>, StoreError> {
+            let rows = self.member_hidden.borrow();
+            Ok(rows
+                .iter()
+                .rev()
+                .filter(|(owner, _)| owner == user)
+                .map(|(_, row)| row.clone())
+                .collect())
+        }
+
+        async fn hidden_put(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::HiddenKind,
+            mbid: &str,
+            title: &str,
+            artist: &str,
+            _: u64,
+        ) -> Result<bool, StoreError> {
+            let mut rows = self.member_hidden.borrow_mut();
+            let row = crate::preference_rows::HiddenRow {
+                kind: kind.as_str().into(),
+                mbid: mbid.into(),
+                title: title.into(),
+                artist: artist.into(),
+            };
+            let same = |(owner, held): &(String, crate::preference_rows::HiddenRow)| {
+                owner == user && held.kind == row.kind && held.mbid == mbid
+            };
+            if let Some(held) = rows.iter_mut().find(|r| same(r)) {
+                held.1 = row;
+                return Ok(true);
+            }
+            let owned = rows.iter().filter(|(owner, _)| owner == user).count();
+            if owned >= crate::preference_rows::HIDDEN_LIMIT {
+                return Ok(false);
+            }
+            rows.push((user.into(), row));
+            Ok(true)
+        }
+
+        async fn hidden_delete(
+            &self,
+            user: &str,
+            kind: crate::preference_rows::HiddenKind,
+            mbid: &str,
+        ) -> Result<(), StoreError> {
+            self.member_hidden.borrow_mut().retain(|(owner, row)| {
+                !(owner == user && row.kind == kind.as_str() && row.mbid == mbid)
+            });
+            Ok(())
         }
 
         async fn browser_playable_tracks(
@@ -23633,6 +23759,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/catalogue_search.rs");
     include!("../tests/fixtures/catalogue_detail.rs");
     include!("../tests/fixtures/member_settings.rs");
+    include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
 
     #[test]

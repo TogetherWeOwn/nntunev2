@@ -64,6 +64,46 @@ pub fn put_show_unavailable_statement() -> &'static str {
     "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE) INSERT INTO public.member_settings (user_id, show_unavailable, updated_at) SELECT id, $2, $3 FROM account ON CONFLICT (user_id) DO UPDATE SET show_unavailable = EXCLUDED.show_unavailable, updated_at = EXCLUDED.updated_at RETURNING user_id"
 }
 
+/// Most rows a member can hold across songs and artists.
+pub const HIDDEN_LIMIT: usize = 5000;
+
+/// Newest first, bounded by `HIDDEN_LIMIT`.
+pub fn hidden_list_statement() -> &'static str {
+    "SELECT kind, mbid::text AS mbid, title, artist FROM public.member_hidden WHERE user_id = $1 ORDER BY created_at DESC, mbid LIMIT 5000"
+}
+
+/// Params: user, kind, mbid, title, artist, limit, now. No row back when the
+/// account is missing or deleting; `saved` is false when the member is at the
+/// limit and this is a new row. A repeat keeps the first `created_at`.
+pub fn hidden_put_statement() -> &'static str {
+    "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE), room AS (SELECT EXISTS (SELECT 1 FROM public.member_hidden WHERE user_id = $1 AND kind = $2 AND mbid = $3::uuid) OR (SELECT count(*) FROM public.member_hidden WHERE user_id = $1) < $6 AS ok), saved AS (INSERT INTO public.member_hidden (user_id, kind, mbid, title, artist, created_at) SELECT account.id, $2, $3::uuid, $4, $5, $7 FROM account, room WHERE room.ok ON CONFLICT (user_id, kind, mbid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist RETURNING 1) SELECT EXISTS (SELECT 1 FROM saved) AS saved FROM account"
+}
+
+/// One row back when the account exists, whether or not the item was there.
+pub fn hidden_delete_statement() -> &'static str {
+    "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE), removed AS (DELETE FROM public.member_hidden AS hidden USING account WHERE hidden.user_id = account.id AND hidden.kind = $2 AND hidden.mbid = $3::uuid RETURNING 1) SELECT EXISTS (SELECT 1 FROM removed) AS removed FROM account"
+}
+
+/// Most rows a member can hold across songs and artists.
+pub const HIDDEN_LIMIT: usize = 5000;
+
+/// Newest first, bounded by `HIDDEN_LIMIT`.
+pub fn hidden_list_statement() -> &'static str {
+    "SELECT kind, mbid::text AS mbid, title, artist FROM public.member_hidden WHERE user_id = $1 ORDER BY created_at DESC, mbid LIMIT 5000"
+}
+
+/// Params: user, kind, mbid, title, artist, limit, now. No row back when the
+/// account is missing or deleting; `saved` is false when the member is at the
+/// limit and this is a new row. A repeat keeps the first `created_at`.
+pub fn hidden_put_statement() -> &'static str {
+    "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE), room AS (SELECT EXISTS (SELECT 1 FROM public.member_hidden WHERE user_id = $1 AND kind = $2 AND mbid = $3::uuid) OR (SELECT count(*) FROM public.member_hidden WHERE user_id = $1) < $6 AS ok), saved AS (INSERT INTO public.member_hidden (user_id, kind, mbid, title, artist, created_at) SELECT account.id, $2, $3::uuid, $4, $5, $7 FROM account, room WHERE room.ok ON CONFLICT (user_id, kind, mbid) DO UPDATE SET title = EXCLUDED.title, artist = EXCLUDED.artist RETURNING 1) SELECT EXISTS (SELECT 1 FROM saved) AS saved FROM account"
+}
+
+/// One row back when the account exists, whether or not the item was there.
+pub fn hidden_delete_statement() -> &'static str {
+    "WITH account AS (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE), removed AS (DELETE FROM public.member_hidden AS hidden USING account WHERE hidden.user_id = account.id AND hidden.kind = $2 AND hidden.mbid = $3::uuid RETURNING 1) SELECT EXISTS (SELECT 1 FROM removed) AS removed FROM account"
+}
+
 pub fn private_session_delete_statement() -> &'static str {
     "DELETE FROM public.private_sessions WHERE user_id = $1 AND session_id = $2"
 }
@@ -219,4 +259,29 @@ pub fn library_pin_statement() -> &'static str {
         ") END WHERE user_id = $1 AND kind = $2 AND item_id = $3 RETURNING ",
         library_columns!()
     )
+}
+
+/// What a member can hide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiddenKind {
+    Track,
+    Artist,
+}
+
+impl HiddenKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Artist => "artist",
+        }
+    }
+}
+
+/// One hidden item as a store returns it; `artist` is empty for an artist row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenRow {
+    pub kind: String,
+    pub mbid: String,
+    pub title: String,
+    pub artist: String,
 }

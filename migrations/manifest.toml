@@ -461,3 +461,8 @@ sha256 = "000d28f637764780c235856b4680269d6f2996e59912c102a219cdfa6399ae1c"
 file = "0091_mb_release_barcode.sql"
 target = "mirror"
 sha256 = "b1a6899603a92a15d4bb891d691d46d4d5efb15086446454f3414954afc64f8e"
+
+[[migration]]
+file = "0092_member_hidden.sql"
+target = "app"
+sha256 = "aed94475eefe71b032cbe6472650f84fe3e17606bc187619aabaf7c98b4ce93d"
