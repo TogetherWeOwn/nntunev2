@@ -2,7 +2,7 @@
 	import type { CatalogueTrack, SearchResults } from '#lib/catalogue/client.js';
 
 	type Found = { results: SearchResults; lyrics: CatalogueTrack[] };
-	// Repeating a query (backspace then retype, Back to the results) costs no request, as on Spotify.
+	// Repeating a query (backspace then retype, Back to the results) costs no request.
 	const CACHE_MS = 15 * 60_000, CACHE_SIZE = 30;
 	const caches = new WeakMap<object, Map<string, { at: number; found: Found }>>();
 	const resultsCache = (owner: object) => caches.get(owner) ?? caches.set(owner, new Map()).get(owner)!;
@@ -192,7 +192,7 @@
 			<button type="button" class="nt-button" onclick={() => attempt++}>Try again</button>
 		</div>
 	{:else if view && query.length >= QUERY_MIN}
-		<!-- Spotify's recent searches are what the member opened from the results, not every prefix typed. -->
+		<!-- A recent search is one the member opened a result from, not every prefix typed. -->
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
 				<SearchResultsView results={view} {lyrics} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />

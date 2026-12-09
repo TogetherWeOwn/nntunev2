@@ -2,7 +2,7 @@ import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { untrack } from 'svelte';
 
-/** Typing settles for this long before the results page follows the box (same as Spotify's top bar). */
+/** Typing settles for this long before the results page follows the box */
 const SEARCH_DEBOUNCE_MS = 200;
 export const SEARCH_BOX_ID = 'nt-search';
 
@@ -44,7 +44,7 @@ export function focusMain() {
 	main.focus();
 }
 
-/** Enter: apply what is typed now, then hand focus to the results like Spotify does. */
+/** Enter: apply what is typed now, then hand focus to the results. */
 export function submit() {
 	void apply(true).then(focusMain);
 }
