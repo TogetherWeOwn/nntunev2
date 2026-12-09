@@ -52,6 +52,8 @@ class StreamExtractTest(unittest.TestCase):
         etl = load("etl", ROOT / "etl.py")
         extract = load("stream_extract", EXTRACT)
         self.assertEqual(set(extract.REQUIRED_TABLES), set(etl.FIELD_COUNTS))
+        self.assertLessEqual(set(extract.EXTRAS_TABLES), set(extract.REQUIRED_TABLES))
+        self.assertFalse({"track", "medium", "isrc", "artist_credit_name"} & set(extract.EXTRAS_TABLES))
 
     def run_extract(self, members):
         out = tempfile.mkdtemp()
@@ -1186,15 +1188,24 @@ class ExtrasProjectionTest(ProjectionTestCase):
         self.assertIn(error, result.stderr)
         self.assertEqual(list(self.raw.glob(".curated-*")), [])
 
-    def test_scoped_sidecars_match_expected_plain_and_streamed(self):
+    def test_only_the_extras_sidecars_are_written_from_only_the_extras_inputs(self):
+        extract = load("stream_extract", EXTRACT)
+        members = {f"mbdump/{p.name}": p.read_bytes() for p in self.raw.iterdir() if p.is_file()}
+        self.assertIn("mbdump/track", members)
+        for path in self.raw.iterdir():
+            if path.name not in extract.EXTRAS_TABLES:
+                path.unlink()
         result = self.run_keep()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name for p in self.curated.iterdir()}, {p.name for p in self.expected.iterdir()})
         self.assert_expected(self.curated)
-        members = {f"mbdump/{p.name}": p.read_bytes() for p in self.raw.iterdir() if p.is_file()}
+        self.assertNotIn("track=", result.stdout)
+
         packed = self.tmp / "packed"
-        extracted = subprocess.run([sys.executable, str(EXTRACT), str(packed)], input=tar_bytes(members),
-                                   capture_output=True, check=False)
+        extracted = subprocess.run([sys.executable, str(EXTRACT), "--extras", str(packed)],
+                                   input=tar_bytes(members), capture_output=True, check=False)
         self.assertEqual(extracted.returncode, 0, extracted.stderr)
+        self.assertEqual(sorted(p.name for p in packed.glob("*.gz")), sorted(f"{t}.gz" for t in extract.EXTRAS_TABLES))
         streamed = self.run_keep(packed, MB_ETL_CONSUME_INPUTS="1", MB_ETL_GZIP_OUTPUT="1")
         self.assertEqual(streamed.returncode, 0, streamed.stderr)
         self.assert_expected(packed / "curated", ".gz")

@@ -959,12 +959,13 @@ def main() -> int:
             raise ValueError(f"refusing to replace non-symlink output path: {curated_link}")
         if EXTRAS and IMPORT_ONLY:
             raise ValueError("MB_ETL_KEEP_DIR cannot be combined with MB_ETL_IMPORT_ONLY")
-        families = () if IMPORT_ONLY else ENTITY_RELATIONS
         if EXTRAS:
-            families = (*families, *EXTRA_RELATIONS)
+            families = (*((source, target) for source, target, _, _ in SCOPED_RELATIONS.values()), *EXTRA_RELATIONS)
+        else:
+            families = () if IMPORT_ONLY else ENTITY_RELATIONS
         if CONSUME_INPUTS:
             # Reject incomplete or ambiguous relationship inputs before rows() can unlink anything.
-            for source, target in (*families, ("recording", "recording")):
+            for source, target in (*families, *(() if EXTRAS else (("recording", "recording"),))):
                 resolve_input(dump_dir / f"l_{source}_{target}")
             for table in EXTRA_TABLES if EXTRAS else ():
                 resolve_input(dump_dir / table)
@@ -1068,7 +1069,10 @@ def main() -> int:
                     stage_keep(db)
 
                 counts = {}
-                counts["artist_type"] = load(db, dump_dir / "artist_type", FIELD_COUNTS["artist_type"], (ARTIST_TYPE_LOOKUP_ID, ARTIST_TYPE_NAME), "artist_type", "id,name", as_ints("artist_type.id", (0,)))
+                # Extras mode skips every input only a legacy sidecar reads
+                # (track alone is ~100M rows in the full dump).
+                if not EXTRAS:
+                    counts["artist_type"] = load(db, dump_dir / "artist_type", FIELD_COUNTS["artist_type"], (ARTIST_TYPE_LOOKUP_ID, ARTIST_TYPE_NAME), "artist_type", "id,name", as_ints("artist_type.id", (0,)))
                 counts["area"] = load(db, dump_dir / "area", FIELD_COUNTS["area"], (AREA_ID, AREA_GID, AREA_NAME), "area", "id,gid,name", as_ints("area.id", (0,)))
                 counts["iso_3166_1"] = load(db, dump_dir / "iso_3166_1", FIELD_COUNTS["iso_3166_1"], (ISO_AREA_ID, ISO_CODE), "iso_3166_1", "area,code", as_ints("iso_3166_1.area", (0,)))
                 counts["artist"] = load(db, dump_dir / "artist", FIELD_COUNTS["artist"], (ARTIST_ID, ARTIST_GID, ARTIST_NAME, ARTIST_SORT_NAME, ARTIST_TYPE_ID, ARTIST_AREA_ID, ARTIST_BEGIN_AREA, *ARTIST_BEGIN_DATE, *ARTIST_END_DATE, ARTIST_ENDED), "artist", "id,gid,name,sort_name,type_id,area_id,begin_area,begin_y,begin_m,begin_d,end_y,end_m,end_d,ended,canonical_id", as_ints("artist.id", (0, 4, 5, 6), (4, 5, 6), mark_canonical_id=True))
@@ -1082,7 +1086,8 @@ def main() -> int:
                         db, dump_dir / "work", FIELD_COUNTS["work"],
                         (WORK_ID, WORK_GID, WORK_NAME, WORK_TYPE_ID), "work", "id,gid,name,type_id", work_values,
                     )
-                    counts["work_alias"] = load_aliases(db, dump_dir, "work")
+                    if not EXTRAS:
+                        counts["work_alias"] = load_aliases(db, dump_dir, "work")
                     load(
                         db, dump_dir / "label_type", FIELD_COUNTS["label_type"],
                         (LABEL_TYPE_LOOKUP_ID, LABEL_TYPE_NAME), "label_type", "id,name", label_type_values,
@@ -1092,24 +1097,26 @@ def main() -> int:
                         (LABEL_ID, LABEL_GID, LABEL_NAME, LABEL_CODE, LABEL_TYPE_ID),
                         "label", "id,gid,name,code,type_id", label_values,
                     )
-                    counts["label_alias"] = load_aliases(db, dump_dir, "label")
+                    if not EXTRAS:
+                        counts["label_alias"] = load_aliases(db, dump_dir, "label")
                     load(
                         db, dump_dir / "release_label", FIELD_COUNTS["release_label"],
                         (RELEASE_LABEL_ID, RELEASE_LABEL_RELEASE_ID, RELEASE_LABEL_LABEL_ID, RELEASE_LABEL_CATNO),
                         "release_label", "id,release,label,number_key", release_label_values,
                     )
-                counts["artist_credit_name"] = load(
-                    db, dump_dir / "artist_credit_name", FIELD_COUNTS["artist_credit_name"],
-                    (CREDIT_ID, CREDIT_POSITION, CREDIT_ARTIST_ID, CREDIT_NAME, CREDIT_JOIN_PHRASE),
-                    "artist_credit_name", "credit,position,artist,name,join_phrase",
-                    as_ints("artist_credit_name", (0, 1, 2)),
-                )
-                counts["release_group_primary_type"] = load(db, dump_dir / "release_group_primary_type", FIELD_COUNTS["release_group_primary_type"], (PRIMARY_TYPE_ID, PRIMARY_TYPE_NAME), "release_group_primary_type", "id,name", as_ints("release_group_primary_type.id", (0,)))
+                if not EXTRAS:
+                    counts["artist_credit_name"] = load(
+                        db, dump_dir / "artist_credit_name", FIELD_COUNTS["artist_credit_name"],
+                        (CREDIT_ID, CREDIT_POSITION, CREDIT_ARTIST_ID, CREDIT_NAME, CREDIT_JOIN_PHRASE),
+                        "artist_credit_name", "credit,position,artist,name,join_phrase",
+                        as_ints("artist_credit_name", (0, 1, 2)),
+                    )
+                    counts["release_group_primary_type"] = load(db, dump_dir / "release_group_primary_type", FIELD_COUNTS["release_group_primary_type"], (PRIMARY_TYPE_ID, PRIMARY_TYPE_NAME), "release_group_primary_type", "id,name", as_ints("release_group_primary_type.id", (0,)))
                 counts["release_group"] = load(db, dump_dir / "release_group", FIELD_COUNTS["release_group"], (GROUP_ID, GROUP_GID, GROUP_NAME, GROUP_CREDIT_ID, GROUP_TYPE_ID), "release_group", "id,gid,name,credit,type_id", as_ints("release_group.id", (0, 3, 4), (3, 4)))
                 counts["release_country"] = load(db, dump_dir / "release_country", FIELD_COUNTS["release_country"], (RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_COUNTRY, *RELEASE_COUNTRY_DATE), "release_country", "release,country,year,month,day", as_ints("release_country", (0, 1, 2, 3, 4), (2, 3, 4)))
                 counts["release_unknown_country"] = load(db, dump_dir / "release_unknown_country", FIELD_COUNTS["release_unknown_country"], (RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, *RELEASE_UNKNOWN_COUNTRY_DATE), "release_unknown_country", "release,year,month,day", as_ints("release_unknown_country", (0, 1, 2, 3), (1, 2, 3)))
                 counts["release"] = load(db, dump_dir / "release", FIELD_COUNTS["release"], (RELEASE_ID, RELEASE_GID, RELEASE_NAME, RELEASE_CREDIT_ID, RELEASE_GROUP_ID), "release", "id,gid,name,credit,group_id,canonical_id", as_ints("release.id", (0, 3, 4), mark_canonical_id=True))
-                if not IMPORT_ONLY:
+                if not IMPORT_ONLY and not EXTRAS:
                     counts["release_alias"] = load_aliases(db, dump_dir, "release")
                     counts["release_group_alias"] = load_aliases(db, dump_dir, "release_group")
                 counts["recording"] = load(
@@ -1118,10 +1125,11 @@ def main() -> int:
                     "recording", "id,gid,name,length,credit,canonical_id",
                     as_ints("recording.id", (0, 3, 4), (3,), mark_canonical_id=True),
                 )
-                if not IMPORT_ONLY:
+                if not IMPORT_ONLY and not EXTRAS:
                     counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
-                counts["medium"] = load(db, dump_dir / "medium", FIELD_COUNTS["medium"], (MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION), "medium", "id,release,position", as_ints("medium.id", (0, 1, 2)))
-                counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION), "track", "id,recording,medium,position", as_ints("track.id", (0, 1, 2, 3)))
+                if not EXTRAS:
+                    counts["medium"] = load(db, dump_dir / "medium", FIELD_COUNTS["medium"], (MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION), "medium", "id,release,position", as_ints("medium.id", (0, 1, 2)))
+                    counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION), "track", "id,recording,medium,position", as_ints("track.id", (0, 1, 2, 3)))
                 kept_artist_ids: set[int] = set()
                 if EXTRAS:
                     build_kept(db)
@@ -1145,20 +1153,25 @@ def main() -> int:
                         raise ValueError(f"pinned link type {what} ({gid}) absent from link_type input")
                     return found[0]
 
-                music_video_type_id = link_type_id(MUSIC_VIDEO_LINK_GID, "recording-recording music video")
-                allowlisted_type_ids = {
-                    link_type_id(gid, f"{family} {name}") for gid, (family, name) in ALLOWLISTED_LINKS.items()
-                }
-                video_attr = db.execute("SELECT id FROM link_attribute_type WHERE gid=?", (VIDEO_ATTR_GID,)).fetchone()
-                if video_attr is None:
-                    raise ValueError(f'pinned link attribute "video" ({VIDEO_ATTR_GID}) absent from link_attribute_type input')
-                video_attr_id = video_attr[0]
+                if EXTRAS:
+                    # Only artist_wikidata reads the URL slice.
+                    allowlisted_type_ids = {link_type_id(ARTIST_URL_WIKIDATA_GID, "artist-url wikidata")}
+                else:
+                    music_video_type_id = link_type_id(MUSIC_VIDEO_LINK_GID, "recording-recording music video")
+                    allowlisted_type_ids = {
+                        link_type_id(gid, f"{family} {name}") for gid, (family, name) in ALLOWLISTED_LINKS.items()
+                    }
+                    video_attr = db.execute("SELECT id FROM link_attribute_type WHERE gid=?", (VIDEO_ATTR_GID,)).fetchone()
+                    if video_attr is None:
+                        raise ValueError(f'pinned link attribute "video" ({VIDEO_ATTR_GID}) absent from link_attribute_type input')
+                    video_attr_id = video_attr[0]
 
                 relation_counts = {
                     (source, target): load_entity_relation(db, dump_dir, source, target)
                     for source, target in families
                 }
-                counts["l_recording_recording"] = load_entity_relation(db, dump_dir, "recording", "recording")
+                if not EXTRAS:
+                    counts["l_recording_recording"] = load_entity_relation(db, dump_dir, "recording", "recording")
                 db.execute("CREATE INDEX entity_relation_link_lookup ON entity_relation(link, family)")
                 db.execute("CREATE INDEX entity_relation_family ON entity_relation(family)")
                 # Extras: link ids the scan below must remember. Artist-URL links of
@@ -1177,7 +1190,7 @@ def main() -> int:
                     artist_url_type_ids = {row[0] for row in db.execute(
                         "SELECT id,name FROM link_type WHERE entity0='artist' AND entity1='url' AND deprecated='f'")
                         if decode_copy_text(row[1]) in ARTIST_LINK_KINDS}
-                any_relations = counts["l_recording_recording"] or any(relation_counts.values())
+                any_relations = counts.get("l_recording_recording") or any(relation_counts.values())
                 kept_link_ids: set[int] = set()
                 referenced_url_ids: set[int] = set()
 
@@ -1252,12 +1265,13 @@ def main() -> int:
                     "l_artist_url", "link,artist,url", keep_l_artist_url,
                     as_ints("l_artist_url", (0, 1, 2)),
                 )
-                counts["l_recording_url"] = load_filtered(
-                    db, dump_dir / "l_recording_url", FIELD_COUNTS["l_recording_url"],
-                    (L_RECORDING_URL_LINK_ID, L_RECORDING_URL_RECORDING_ID, L_RECORDING_URL_URL_ID),
-                    "l_recording_url", "link,recording,url", keep_l_recording_url,
-                    as_ints("l_recording_url", (0, 1, 2)),
-                )
+                if not EXTRAS:
+                    counts["l_recording_url"] = load_filtered(
+                        db, dump_dir / "l_recording_url", FIELD_COUNTS["l_recording_url"],
+                        (L_RECORDING_URL_LINK_ID, L_RECORDING_URL_RECORDING_ID, L_RECORDING_URL_URL_ID),
+                        "l_recording_url", "link,recording,url", keep_l_recording_url,
+                        as_ints("l_recording_url", (0, 1, 2)),
+                    )
                 artist_link_sink.flush()
                 if EXTRAS:
                     extra_url_ids.update(row[0] for row in db.execute(
@@ -1282,25 +1296,27 @@ def main() -> int:
                 # ISRCs load whole (like track/medium): the recording join in
                 # the projection drops codes for unknown recordings, and the
                 # validator rejects malformed codes row by row downstream.
-                counts["isrc"] = load(
-                    db, dump_dir / "isrc", FIELD_COUNTS["isrc"], (ISRC_RECORDING_ID, ISRC_CODE),
-                    "isrc", "recording,code", as_ints("isrc.recording", (0,)),
-                )
-                for entity in ("recording", "artist"):
-                    redirect = f"{entity}_gid_redirect"
-                    counts[redirect] = load(
-                        db, dump_dir / redirect, FIELD_COUNTS[redirect], (REDIRECT_GID, REDIRECT_NEW_ID),
-                        redirect, "gid,new_id", as_ints(f"{redirect}.new_id", (1,)),
+                if not EXTRAS:
+                    counts["isrc"] = load(
+                        db, dump_dir / "isrc", FIELD_COUNTS["isrc"], (ISRC_RECORDING_ID, ISRC_CODE),
+                        "isrc", "recording,code", as_ints("isrc.recording", (0,)),
                     )
+                    for entity in ("recording", "artist"):
+                        redirect = f"{entity}_gid_redirect"
+                        counts[redirect] = load(
+                            db, dump_dir / redirect, FIELD_COUNTS[redirect], (REDIRECT_GID, REDIRECT_NEW_ID),
+                            redirect, "gid,new_id", as_ints(f"{redirect}.new_id", (1,)),
+                        )
                 db.commit()
                 if EXTRAS:
                     check_extras(db)
 
-                if counts["recording"] and counts["track"] == 0:
-                    raise ValueError("recording input is non-empty but track input is empty")
-                bad_type = db.execute("SELECT a.id FROM artist a LEFT JOIN artist_type t ON t.id=a.type_id WHERE a.type_id IS NOT NULL AND t.id IS NULL LIMIT 1").fetchone()
-                if bad_type:
-                    raise ValueError(f"artist {bad_type[0]} references missing artist_type {db.execute('SELECT type_id FROM artist WHERE id=?', bad_type).fetchone()[0]}")
+                if not EXTRAS:
+                    if counts["recording"] and counts["track"] == 0:
+                        raise ValueError("recording input is non-empty but track input is empty")
+                    bad_type = db.execute("SELECT a.id FROM artist a LEFT JOIN artist_type t ON t.id=a.type_id WHERE a.type_id IS NOT NULL AND t.id IS NULL LIMIT 1").fetchone()
+                    if bad_type:
+                        raise ValueError(f"artist {bad_type[0]} references missing artist_type {db.execute('SELECT type_id FROM artist WHERE id=?', bad_type).fetchone()[0]}")
                 bad_artist_area = db.execute("SELECT x.id,x.area_id FROM artist x LEFT JOIN area a ON a.id=x.area_id WHERE x.area_id IS NOT NULL AND a.id IS NULL LIMIT 1").fetchone()
                 if bad_artist_area:
                     raise ValueError(f"artist {bad_artist_area[0]} references missing area {bad_artist_area[1]}")
@@ -1347,18 +1363,20 @@ def main() -> int:
                     release_id, label_id, resolved_release = bad_release_label
                     missing = f"release {release_id}" if resolved_release is None else f"label {label_id}"
                     raise ValueError(f"release_label references missing {missing}")
-                bad_credit_artist = db.execute("SELECT c.credit,c.artist FROM artist_credit_name c LEFT JOIN artist a ON a.id=c.artist WHERE a.id IS NULL LIMIT 1").fetchone()
-                if bad_credit_artist:
-                    raise ValueError(f"artist credit {bad_credit_artist[0]} references missing artist {bad_credit_artist[1]}")
-                bad_group_type = db.execute("SELECT g.id,g.type_id FROM release_group g LEFT JOIN release_group_primary_type t ON t.id=g.type_id WHERE g.type_id IS NOT NULL AND t.id IS NULL LIMIT 1").fetchone()
-                if bad_group_type:
-                    raise ValueError(f"release group {bad_group_type[0]} references missing primary type {bad_group_type[1]}")
+                if not EXTRAS:
+                    bad_credit_artist = db.execute("SELECT c.credit,c.artist FROM artist_credit_name c LEFT JOIN artist a ON a.id=c.artist WHERE a.id IS NULL LIMIT 1").fetchone()
+                    if bad_credit_artist:
+                        raise ValueError(f"artist credit {bad_credit_artist[0]} references missing artist {bad_credit_artist[1]}")
+                    bad_group_type = db.execute("SELECT g.id,g.type_id FROM release_group g LEFT JOIN release_group_primary_type t ON t.id=g.type_id WHERE g.type_id IS NOT NULL AND t.id IS NULL LIMIT 1").fetchone()
+                    if bad_group_type:
+                        raise ValueError(f"release group {bad_group_type[0]} references missing primary type {bad_group_type[1]}")
                 bad_release = db.execute("SELECT r.id FROM release r LEFT JOIN release_group g ON g.id=r.group_id WHERE g.id IS NULL LIMIT 1").fetchone()
                 if bad_release:
                     raise ValueError(f"release {bad_release[0]} references a missing release group")
-                bad_credit = db.execute("SELECT r.id FROM release r LEFT JOIN artist_credit_name c ON c.credit=r.credit WHERE c.credit IS NULL LIMIT 1").fetchone()
-                if bad_credit:
-                    raise ValueError(f"release {bad_credit[0]} has no artist-credit-name rows")
+                if not EXTRAS:
+                    bad_credit = db.execute("SELECT r.id FROM release r LEFT JOIN artist_credit_name c ON c.credit=r.credit WHERE c.credit IS NULL LIMIT 1").fetchone()
+                    if bad_credit:
+                        raise ValueError(f"release {bad_credit[0]} has no artist-credit-name rows")
                 bad_year = db.execute("SELECT c.release FROM release_country c LEFT JOIN release r ON r.id=c.release WHERE r.id IS NULL LIMIT 1").fetchone()
                 if bad_year:
                     raise ValueError(f"release_country references missing release {bad_year[0]}")
@@ -1391,284 +1409,284 @@ def main() -> int:
                 bad_l_recording_url = db.execute("SELECT l.url FROM l_recording_url l LEFT JOIN url u ON u.id=l.url WHERE u.id IS NULL LIMIT 1").fetchone()
                 if bad_l_recording_url:
                     raise ValueError(f"recording-url link references missing url {bad_l_recording_url[0]}")
-                # Validate only referenced MBIDs, before either projection filters edges.
-                mbid_pattern = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
-                db.create_function("is_recording_mbid", 1,
-                                   lambda gid: gid is not None and mbid_pattern.fullmatch(gid) is not None,
-                                   deterministic=True)
-                # Import-only loads only the pinned video relation. Unresolved
-                # link/type rows still fail because their scope is unknown.
-                bad_l_rr = db.execute("""
-                    SELECT CASE
-                        WHEN r0.id IS NULL OR r1.id IS NULL THEN
-                            'references missing recording (' || l.entity0 || ', ' || l.entity1 || ')'
-                        WHEN k.id IS NULL THEN 'references missing link ' || l.link
-                        WHEN lt.id IS NULL THEN 'references missing link_type ' || k.link_type
-                        WHEN NOT r0.canonical_id OR NOT r1.canonical_id THEN 'invalid recording id'
-                        WHEN NOT is_recording_mbid(r0.gid) OR NOT is_recording_mbid(r1.gid) THEN 'invalid recording MBID'
-                        WHEN NOT lt.canonical_id THEN 'invalid link_type id ' || lt.id
-                        ELSE 'link_type ' || lt.id || ' is not recording-to-recording'
-                    END
-                    FROM entity_relation l
-                    LEFT JOIN recording r0 ON r0.id=l.entity0
-                    LEFT JOIN recording r1 ON r1.id=l.entity1
-                    LEFT JOIN entity_relation_link k ON k.id=l.link
-                    LEFT JOIN link_type lt ON lt.id=k.link_type
-                    WHERE l.family='l_recording_recording'
-                    AND (? OR k.id IS NULL OR lt.id IS NULL OR k.link_type=?)
-                    AND (
-                        r0.id IS NULL OR r1.id IS NULL OR k.id IS NULL OR lt.id IS NULL
-                        OR NOT r0.canonical_id OR NOT r1.canonical_id OR NOT lt.canonical_id
-                        OR NOT is_recording_mbid(r0.gid) OR NOT is_recording_mbid(r1.gid)
-                        OR lt.entity0 IS NOT 'recording' OR lt.entity1 IS NOT 'recording'
-                    )
-                    LIMIT 1
-                """, (not IMPORT_ONLY, music_video_type_id)).fetchone()
-                if bad_l_rr:
-                    raise ValueError(f"l_recording_recording: {bad_l_rr[0]}")
-                for type_id, gid, name in db.execute("""
-                    SELECT id,gid,name FROM link_type
-                    WHERE id IN (
-                        SELECT k.link_type FROM entity_relation l
-                        JOIN entity_relation_link k ON k.id=l.link
+                if not EXTRAS:
+                    # Validate only referenced MBIDs, before either projection filters edges.
+                    mbid_pattern = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+                    db.create_function("is_recording_mbid", 1,
+                                       lambda gid: gid is not None and mbid_pattern.fullmatch(gid) is not None,
+                                       deterministic=True)
+                    # Import-only loads only the pinned video relation. Unresolved
+                    # link/type rows still fail because their scope is unknown.
+                    bad_l_rr = db.execute("""
+                        SELECT CASE
+                            WHEN r0.id IS NULL OR r1.id IS NULL THEN
+                                'references missing recording (' || l.entity0 || ', ' || l.entity1 || ')'
+                            WHEN k.id IS NULL THEN 'references missing link ' || l.link
+                            WHEN lt.id IS NULL THEN 'references missing link_type ' || k.link_type
+                            WHEN NOT r0.canonical_id OR NOT r1.canonical_id THEN 'invalid recording id'
+                            WHEN NOT is_recording_mbid(r0.gid) OR NOT is_recording_mbid(r1.gid) THEN 'invalid recording MBID'
+                            WHEN NOT lt.canonical_id THEN 'invalid link_type id ' || lt.id
+                            ELSE 'link_type ' || lt.id || ' is not recording-to-recording'
+                        END
+                        FROM entity_relation l
+                        LEFT JOIN recording r0 ON r0.id=l.entity0
+                        LEFT JOIN recording r1 ON r1.id=l.entity1
+                        LEFT JOIN entity_relation_link k ON k.id=l.link
+                        LEFT JOIN link_type lt ON lt.id=k.link_type
                         WHERE l.family='l_recording_recording'
-                    ) AND (? OR gid=?)
-                """, (not IMPORT_ONLY, MUSIC_VIDEO_LINK_GID)).fetchall():
-                    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", gid):
-                        raise ValueError("l_recording_recording: invalid link_type GID")
-                    if gid == MUSIC_VIDEO_LINK_GID and type_id != music_video_type_id:
-                        raise ValueError("l_recording_recording: duplicate music-video link_type GID")
-                    if type_id != music_video_type_id:
-                        name_key = validate_copy_name(name, "l_recording_recording link_type")
-                        if not name_key.strip() or len(name_key) > 255:
-                            raise ValueError("l_recording_recording link_type: invalid name length")
-                        db.execute("UPDATE link_type SET name_key=? WHERE id=?", (name_key, type_id))
-                bad_isrc_recording = db.execute("SELECT i.recording FROM isrc i LEFT JOIN recording r ON r.id=i.recording WHERE r.id IS NULL LIMIT 1").fetchone()
-                if bad_isrc_recording:
-                    raise ValueError(f"isrc references missing recording {bad_isrc_recording[0]}")
-                bad_recording_credit = db.execute("SELECT r.id FROM recording r LEFT JOIN artist_credit_name c ON c.credit=r.credit WHERE c.credit IS NULL LIMIT 1").fetchone()
-                if bad_recording_credit:
-                    raise ValueError(f"recording {bad_recording_credit[0]} has no artist-credit-name rows")
-                # mb_recording_artist.position is a non-negative SMALLINT.
-                bad_position = db.execute("SELECT r.id,c.position FROM recording r JOIN artist_credit_name c ON c.credit=r.credit WHERE c.position > 32767 LIMIT 1").fetchone()
-                if bad_position:
-                    raise ValueError(f"recording {bad_position[0]} credit position {bad_position[1]} exceeds 32767")
-                for entity in ("recording", "artist"):
-                    bad_redirect = db.execute(f"SELECT r.new_id FROM {entity}_gid_redirect r LEFT JOIN {entity} e ON e.id=r.new_id WHERE e.id IS NULL LIMIT 1").fetchone()
-                    if bad_redirect:
-                        raise ValueError(f"{entity}_gid_redirect references missing {entity} {bad_redirect[0]}")
+                        AND (? OR k.id IS NULL OR lt.id IS NULL OR k.link_type=?)
+                        AND (
+                            r0.id IS NULL OR r1.id IS NULL OR k.id IS NULL OR lt.id IS NULL
+                            OR NOT r0.canonical_id OR NOT r1.canonical_id OR NOT lt.canonical_id
+                            OR NOT is_recording_mbid(r0.gid) OR NOT is_recording_mbid(r1.gid)
+                            OR lt.entity0 IS NOT 'recording' OR lt.entity1 IS NOT 'recording'
+                        )
+                        LIMIT 1
+                    """, (not IMPORT_ONLY, music_video_type_id)).fetchone()
+                    if bad_l_rr:
+                        raise ValueError(f"l_recording_recording: {bad_l_rr[0]}")
+                    for type_id, gid, name in db.execute("""
+                        SELECT id,gid,name FROM link_type
+                        WHERE id IN (
+                            SELECT k.link_type FROM entity_relation l
+                            JOIN entity_relation_link k ON k.id=l.link
+                            WHERE l.family='l_recording_recording'
+                        ) AND (? OR gid=?)
+                    """, (not IMPORT_ONLY, MUSIC_VIDEO_LINK_GID)).fetchall():
+                        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", gid):
+                            raise ValueError("l_recording_recording: invalid link_type GID")
+                        if gid == MUSIC_VIDEO_LINK_GID and type_id != music_video_type_id:
+                            raise ValueError("l_recording_recording: duplicate music-video link_type GID")
+                        if type_id != music_video_type_id:
+                            name_key = validate_copy_name(name, "l_recording_recording link_type")
+                            if not name_key.strip() or len(name_key) > 255:
+                                raise ValueError("l_recording_recording link_type: invalid name length")
+                            db.execute("UPDATE link_type SET name_key=? WHERE id=?", (name_key, type_id))
+                    bad_isrc_recording = db.execute("SELECT i.recording FROM isrc i LEFT JOIN recording r ON r.id=i.recording WHERE r.id IS NULL LIMIT 1").fetchone()
+                    if bad_isrc_recording:
+                        raise ValueError(f"isrc references missing recording {bad_isrc_recording[0]}")
+                    bad_recording_credit = db.execute("SELECT r.id FROM recording r LEFT JOIN artist_credit_name c ON c.credit=r.credit WHERE c.credit IS NULL LIMIT 1").fetchone()
+                    if bad_recording_credit:
+                        raise ValueError(f"recording {bad_recording_credit[0]} has no artist-credit-name rows")
+                    # mb_recording_artist.position is a non-negative SMALLINT.
+                    bad_position = db.execute("SELECT r.id,c.position FROM recording r JOIN artist_credit_name c ON c.credit=r.credit WHERE c.position > 32767 LIMIT 1").fetchone()
+                    if bad_position:
+                        raise ValueError(f"recording {bad_position[0]} credit position {bad_position[1]} exceeds 32767")
+                    for entity in ("recording", "artist"):
+                        bad_redirect = db.execute(f"SELECT r.new_id FROM {entity}_gid_redirect r LEFT JOIN {entity} e ON e.id=r.new_id WHERE e.id IS NULL LIMIT 1").fetchone()
+                        if bad_redirect:
+                            raise ValueError(f"{entity}_gid_redirect references missing {entity} {bad_redirect[0]}")
 
-                artist_query = """
-                    SELECT a.gid,a.name,a.sort_name,t.name,i.code
-                    FROM artist a
-                    LEFT JOIN artist_type t ON t.id=a.type_id
-                    LEFT JOIN iso_3166_1 i ON i.area=a.area_id
-                    LEFT JOIN area ar ON ar.id=i.area
-                    ORDER BY a.id
-                """
-                artist_count = insert_select(db, artist_query, output_dir / curated_name("artist"), updated_at)
-                if not IMPORT_ONLY:
-                    artist_alias_count = project_aliases(
-                        db, "artist", output_dir, updated_at, "JOIN kept_artist ka ON ka.id=e.id" if EXTRAS else "")
-                    recording_alias_count = project_aliases(db, "recording", output_dir, updated_at)
-                release_group_query = """
-                    SELECT g.gid,g.name,a.gid,pt.name
-                    FROM release_group g
-                    LEFT JOIN artist_credit_name acn ON acn.credit=g.credit
-                        AND acn.position=(SELECT MIN(acn2.position) FROM artist_credit_name acn2 WHERE acn2.credit=g.credit)
-                    LEFT JOIN artist a ON a.id=acn.artist
-                    LEFT JOIN release_group_primary_type pt ON pt.id=g.type_id
-                    ORDER BY g.id
-                """
-                release_group_count = insert_select(db, release_group_query, output_dir / curated_name("release_group"), updated_at)
-                if not IMPORT_ONLY:
-                    release_group_alias_count = project_aliases(db, "release_group", output_dir, updated_at)
-                release_query = """
-                    SELECT r.gid,a.gid,r.name,pt.name,
-                           (SELECT MIN(year) FROM (SELECT rc.year FROM release_country rc WHERE rc.release=r.id UNION ALL SELECT ruc.year FROM release_unknown_country ruc WHERE ruc.release=r.id) WHERE year IS NOT NULL),
-                           g.gid
-                    FROM release r
-                    JOIN release_group g ON g.id=r.group_id
-                    LEFT JOIN release_group_primary_type pt ON pt.id=g.type_id
-                    LEFT JOIN artist_credit_name acn ON acn.credit=r.credit
-                    LEFT JOIN artist a ON a.id=acn.artist
-                    WHERE acn.position=(SELECT MIN(acn2.position) FROM artist_credit_name acn2 WHERE acn2.credit=r.credit)
-                    ORDER BY r.id
-                """
-                release_count = insert_select(
-                    db,
-                    release_query,
-                    output_dir / curated_name("release"),
-                    updated_at,
-                    lambda row: (row[0], row[1], row[2], row[3], row[4], f"https://coverartarchive.org/release/{row[0]}/front-250", row[5]),
-                )
-                if not IMPORT_ONLY:
-                    release_alias_count = project_aliases(db, "release", output_dir, updated_at)
-                    # Release-group-only credits do not project here. Preserve
-                    # the credited spelling and join phrase as upstream COPY text.
-                    release_credit_query = """
-                        SELECT r.gid,c.position,a.gid,c.name,c.join_phrase
-                        FROM release r
-                        JOIN artist_credit_name c ON c.credit=r.credit
-                        JOIN artist a ON a.id=c.artist
-                        ORDER BY r.id,c.position
+                    artist_query = """
+                        SELECT a.gid,a.name,a.sort_name,t.name,i.code
+                        FROM artist a
+                        LEFT JOIN artist_type t ON t.id=a.type_id
+                        LEFT JOIN iso_3166_1 i ON i.area=a.area_id
+                        LEFT JOIN area ar ON ar.id=i.area
+                        ORDER BY a.id
                     """
-                    release_credit_count = insert_select(db, release_credit_query, output_dir / curated_name("release_credit"), updated_at)
-                recording_query = """
-                    WITH ranked_track AS (
-                        SELECT t.recording,t.position,m.release,
-                               ROW_NUMBER() OVER (
-                                   PARTITION BY t.recording
-                                   ORDER BY m.release,m.position,t.position,t.id
-                               ) AS rank
-                        FROM track t JOIN medium m ON m.id=t.medium
+                    artist_count = insert_select(db, artist_query, output_dir / curated_name("artist"), updated_at)
+                    if not IMPORT_ONLY:
+                        artist_alias_count = project_aliases(db, "artist", output_dir, updated_at)
+                        recording_alias_count = project_aliases(db, "recording", output_dir, updated_at)
+                    release_group_query = """
+                        SELECT g.gid,g.name,a.gid,pt.name
+                        FROM release_group g
+                        LEFT JOIN artist_credit_name acn ON acn.credit=g.credit
+                            AND acn.position=(SELECT MIN(acn2.position) FROM artist_credit_name acn2 WHERE acn2.credit=g.credit)
+                        LEFT JOIN artist a ON a.id=acn.artist
+                        LEFT JOIN release_group_primary_type pt ON pt.id=g.type_id
+                        ORDER BY g.id
+                    """
+                    release_group_count = insert_select(db, release_group_query, output_dir / curated_name("release_group"), updated_at)
+                    if not IMPORT_ONLY:
+                        release_group_alias_count = project_aliases(db, "release_group", output_dir, updated_at)
+                    release_query = """
+                        SELECT r.gid,a.gid,r.name,pt.name,
+                               (SELECT MIN(year) FROM (SELECT rc.year FROM release_country rc WHERE rc.release=r.id UNION ALL SELECT ruc.year FROM release_unknown_country ruc WHERE ruc.release=r.id) WHERE year IS NOT NULL),
+                               g.gid
+                        FROM release r
+                        JOIN release_group g ON g.id=r.group_id
+                        LEFT JOIN release_group_primary_type pt ON pt.id=g.type_id
+                        LEFT JOIN artist_credit_name acn ON acn.credit=r.credit
+                        LEFT JOIN artist a ON a.id=acn.artist
+                        WHERE acn.position=(SELECT MIN(acn2.position) FROM artist_credit_name acn2 WHERE acn2.credit=r.credit)
+                        ORDER BY r.id
+                    """
+                    release_count = insert_select(
+                        db,
+                        release_query,
+                        output_dir / curated_name("release"),
+                        updated_at,
+                        lambda row: (row[0], row[1], row[2], row[3], row[4], f"https://coverartarchive.org/release/{row[0]}/front-250", row[5]),
                     )
-                    SELECT rec.gid,rel.gid,rec.name,rt.position,rec.length
-                    FROM recording rec
-                    LEFT JOIN ranked_track rt ON rt.recording=rec.id AND rt.rank=1
-                    LEFT JOIN release rel ON rel.id=rt.release
-                    ORDER BY rec.id
-                """
-                missing_release = db.execute("""
-                    WITH ranked_track AS (
-                        SELECT t.recording,m.release,
-                               ROW_NUMBER() OVER (PARTITION BY t.recording ORDER BY m.release,m.position,t.position,t.id) AS rank
-                        FROM track t JOIN medium m ON m.id=t.medium
-                    )
-                    SELECT rt.recording,rt.release FROM ranked_track rt
-                    LEFT JOIN release r ON r.id=rt.release
-                    WHERE rt.rank=1 AND r.id IS NULL LIMIT 1
-                """).fetchone()
-                if missing_release:
-                    raise ValueError(f"recording {missing_release[0]} resolves to missing release {missing_release[1]}")
-                recording_count = insert_select(db, recording_query, output_dir / curated_name("recording"), updated_at)
-                # Every track appearance becomes one membership row, unlike
-                # the canonical single release on the recording row above:
-                # a recording shared with a reissue/compilation is listed
-                # under each release, and the medium position keeps
-                # multi-medium releases in album order downstream. The
-                # joins are total: bad_track/bad_medium_release above
-                # already rejected orphans.
-                track_query = """
-                    SELECT rel.gid,rec.gid,m.position,t.position
-                    FROM track t
-                    JOIN medium m ON m.id=t.medium
-                    JOIN release rel ON rel.id=m.release
-                    JOIN recording rec ON rec.id=t.recording
-                    ORDER BY rel.id,m.position,t.position,t.id
-                """
-                track_count = insert_select(db, track_query, output_dir / curated_name("track"), updated_at)
-                # URLs: only the allowlisted relationship targets the `url`
-                # load kept.
-                url_query = """
-                    SELECT gid,url FROM url ORDER BY id
-                """
-                url_count = insert_select(db, url_query, output_dir / curated_name("url"), updated_at)
-                # Relationship pairs, deduplicated: one curated row per
-                # (entity, url, link type). The joins are total: the
-                # reference checks above already rejected orphans, and every
-                # kept link resolves to an allowlisted link type by
-                # construction of the kept-link set.
-                artist_url_query = """
-                    SELECT DISTINCT a.gid,u.gid,lt.name
-                    FROM l_artist_url l
-                    JOIN artist a ON a.id=l.artist
-                    JOIN url u ON u.id=l.url
-                    JOIN link k ON k.id=l.link
-                    JOIN link_type lt ON lt.id=k.link_type
-                    ORDER BY a.gid,u.gid,lt.name
-                """
-                artist_url_count = insert_select(db, artist_url_query, output_dir / curated_name("artist_url"), updated_at)
-                # is_video marks links carrying the "video" attribute: the
-                # music-video -> stream join follows only those URLs. One row
-                # per (recording, url, link type): when the same triple is
-                # linked twice with and without the attribute, ANY video flag
-                # wins, so the curated key can never duplicate (the importer
-                # refuses duplicate keys within a dump).
-                recording_url_query = """
-                    SELECT rec.gid,u.gid,lt.name,
-                           MAX(CASE WHEN la.attribute_type IS NOT NULL THEN 1 ELSE 0 END)
-                    FROM l_recording_url l
-                    JOIN recording rec ON rec.id=l.recording
-                    JOIN url u ON u.id=l.url
-                    JOIN link k ON k.id=l.link
-                    JOIN link_type lt ON lt.id=k.link_type
-                    LEFT JOIN link_attribute la ON la.link=l.link AND la.attribute_type=?
-                    GROUP BY rec.gid,u.gid,lt.name
-                    ORDER BY rec.gid,u.gid,lt.name
-                """
-                recording_url_count = 0
-                with open_output(output_dir / curated_name("recording_url")) as output:
-                    for row in db.execute(recording_url_query, (video_attr_id,)):
-                        is_video = "true" if row[3] else "false"
-                        output.write("\t".join(NULL if item is None else str(item) for item in (*row[:3], is_video, updated_at)) + "\n")
-                        recording_url_count += 1
-                # Music-video pairs, canonically ordered by (lowercased) GID
-                # so one undirected link is one row whichever side the dump
-                # lists first. The read join treats both sides
-                # symmetrically.
-                music_video_query = f"""
-                    SELECT DISTINCT
-                           CASE WHEN lower(r0.gid)<lower(r1.gid) THEN r0.gid ELSE r1.gid END,
-                           CASE WHEN lower(r0.gid)<lower(r1.gid) THEN r1.gid ELSE r0.gid END
-                    FROM entity_relation l
-                    JOIN entity_relation_link k ON k.id=l.link
-                    JOIN recording r0 ON r0.id=l.entity0
-                    JOIN recording r1 ON r1.id=l.entity1
-                    WHERE l.family='l_recording_recording' AND r0.id != r1.id AND k.link_type={music_video_type_id}
-                    ORDER BY 1,2
-                """
-                music_video_count = insert_select(db, music_video_query, output_dir / curated_name("recording_music_video"), updated_at)
-                music_video_input = db.execute("""
-                    SELECT COUNT(*) FROM entity_relation l JOIN entity_relation_link k ON k.id=l.link
-                    WHERE l.family='l_recording_recording' AND k.link_type=?
-                """, (music_video_type_id,)).fetchone()[0]
-                if not IMPORT_ONLY:
-                    # Exclude by type, not endpoints: a pair can have a video and
-                    # a separate directed song relation. Keep raw COPY spelling.
-                    recording_recording_query = f"""
-                        SELECT r0.gid,r1.gid,MIN(lt.name)
+                    if not IMPORT_ONLY:
+                        release_alias_count = project_aliases(db, "release", output_dir, updated_at)
+                        # Release-group-only credits do not project here. Preserve
+                        # the credited spelling and join phrase as upstream COPY text.
+                        release_credit_query = """
+                            SELECT r.gid,c.position,a.gid,c.name,c.join_phrase
+                            FROM release r
+                            JOIN artist_credit_name c ON c.credit=r.credit
+                            JOIN artist a ON a.id=c.artist
+                            ORDER BY r.id,c.position
+                        """
+                        release_credit_count = insert_select(db, release_credit_query, output_dir / curated_name("release_credit"), updated_at)
+                    recording_query = """
+                        WITH ranked_track AS (
+                            SELECT t.recording,t.position,m.release,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY t.recording
+                                       ORDER BY m.release,m.position,t.position,t.id
+                                   ) AS rank
+                            FROM track t JOIN medium m ON m.id=t.medium
+                        )
+                        SELECT rec.gid,rel.gid,rec.name,rt.position,rec.length
+                        FROM recording rec
+                        LEFT JOIN ranked_track rt ON rt.recording=rec.id AND rt.rank=1
+                        LEFT JOIN release rel ON rel.id=rt.release
+                        ORDER BY rec.id
+                    """
+                    missing_release = db.execute("""
+                        WITH ranked_track AS (
+                            SELECT t.recording,m.release,
+                                   ROW_NUMBER() OVER (PARTITION BY t.recording ORDER BY m.release,m.position,t.position,t.id) AS rank
+                            FROM track t JOIN medium m ON m.id=t.medium
+                        )
+                        SELECT rt.recording,rt.release FROM ranked_track rt
+                        LEFT JOIN release r ON r.id=rt.release
+                        WHERE rt.rank=1 AND r.id IS NULL LIMIT 1
+                    """).fetchone()
+                    if missing_release:
+                        raise ValueError(f"recording {missing_release[0]} resolves to missing release {missing_release[1]}")
+                    recording_count = insert_select(db, recording_query, output_dir / curated_name("recording"), updated_at)
+                    # Every track appearance becomes one membership row, unlike
+                    # the canonical single release on the recording row above:
+                    # a recording shared with a reissue/compilation is listed
+                    # under each release, and the medium position keeps
+                    # multi-medium releases in album order downstream. The
+                    # joins are total: bad_track/bad_medium_release above
+                    # already rejected orphans.
+                    track_query = """
+                        SELECT rel.gid,rec.gid,m.position,t.position
+                        FROM track t
+                        JOIN medium m ON m.id=t.medium
+                        JOIN release rel ON rel.id=m.release
+                        JOIN recording rec ON rec.id=t.recording
+                        ORDER BY rel.id,m.position,t.position,t.id
+                    """
+                    track_count = insert_select(db, track_query, output_dir / curated_name("track"), updated_at)
+                    # URLs: only the allowlisted relationship targets the `url`
+                    # load kept.
+                    url_query = """
+                        SELECT gid,url FROM url ORDER BY id
+                    """
+                    url_count = insert_select(db, url_query, output_dir / curated_name("url"), updated_at)
+                    # Relationship pairs, deduplicated: one curated row per
+                    # (entity, url, link type). The joins are total: the
+                    # reference checks above already rejected orphans, and every
+                    # kept link resolves to an allowlisted link type by
+                    # construction of the kept-link set.
+                    artist_url_query = """
+                        SELECT DISTINCT a.gid,u.gid,lt.name
+                        FROM l_artist_url l
+                        JOIN artist a ON a.id=l.artist
+                        JOIN url u ON u.id=l.url
+                        JOIN link k ON k.id=l.link
+                        JOIN link_type lt ON lt.id=k.link_type
+                        ORDER BY a.gid,u.gid,lt.name
+                    """
+                    artist_url_count = insert_select(db, artist_url_query, output_dir / curated_name("artist_url"), updated_at)
+                    # is_video marks links carrying the "video" attribute: the
+                    # music-video -> stream join follows only those URLs. One row
+                    # per (recording, url, link type): when the same triple is
+                    # linked twice with and without the attribute, ANY video flag
+                    # wins, so the curated key can never duplicate (the importer
+                    # refuses duplicate keys within a dump).
+                    recording_url_query = """
+                        SELECT rec.gid,u.gid,lt.name,
+                               MAX(CASE WHEN la.attribute_type IS NOT NULL THEN 1 ELSE 0 END)
+                        FROM l_recording_url l
+                        JOIN recording rec ON rec.id=l.recording
+                        JOIN url u ON u.id=l.url
+                        JOIN link k ON k.id=l.link
+                        JOIN link_type lt ON lt.id=k.link_type
+                        LEFT JOIN link_attribute la ON la.link=l.link AND la.attribute_type=?
+                        GROUP BY rec.gid,u.gid,lt.name
+                        ORDER BY rec.gid,u.gid,lt.name
+                    """
+                    recording_url_count = 0
+                    with open_output(output_dir / curated_name("recording_url")) as output:
+                        for row in db.execute(recording_url_query, (video_attr_id,)):
+                            is_video = "true" if row[3] else "false"
+                            output.write("\t".join(NULL if item is None else str(item) for item in (*row[:3], is_video, updated_at)) + "\n")
+                            recording_url_count += 1
+                    # Music-video pairs, canonically ordered by (lowercased) GID
+                    # so one undirected link is one row whichever side the dump
+                    # lists first. The read join treats both sides
+                    # symmetrically.
+                    music_video_query = f"""
+                        SELECT DISTINCT
+                               CASE WHEN lower(r0.gid)<lower(r1.gid) THEN r0.gid ELSE r1.gid END,
+                               CASE WHEN lower(r0.gid)<lower(r1.gid) THEN r1.gid ELSE r0.gid END
                         FROM entity_relation l
                         JOIN entity_relation_link k ON k.id=l.link
-                        JOIN link_type lt ON lt.id=k.link_type
                         JOIN recording r0 ON r0.id=l.entity0
                         JOIN recording r1 ON r1.id=l.entity1
-                        WHERE l.family='l_recording_recording' AND k.link_type != {music_video_type_id}
-                        GROUP BY r0.gid,r1.gid,lt.name_key
-                        ORDER BY r0.gid,r1.gid,lt.name_key
+                        WHERE l.family='l_recording_recording' AND r0.id != r1.id AND k.link_type={music_video_type_id}
+                        ORDER BY 1,2
                     """
-                    recording_recording_count = insert_select(
-                        db, recording_recording_query, output_dir / curated_name("recording_recording"),
-                        updated_at,
+                    music_video_count = insert_select(db, music_video_query, output_dir / curated_name("recording_music_video"), updated_at)
+                    music_video_input = db.execute("""
+                        SELECT COUNT(*) FROM entity_relation l JOIN entity_relation_link k ON k.id=l.link
+                        WHERE l.family='l_recording_recording' AND k.link_type=?
+                    """, (music_video_type_id,)).fetchone()[0]
+                    if not IMPORT_ONLY:
+                        # Exclude by type, not endpoints: a pair can have a video and
+                        # a separate directed song relation. Keep raw COPY spelling.
+                        recording_recording_query = f"""
+                            SELECT r0.gid,r1.gid,MIN(lt.name)
+                            FROM entity_relation l
+                            JOIN entity_relation_link k ON k.id=l.link
+                            JOIN link_type lt ON lt.id=k.link_type
+                            JOIN recording r0 ON r0.id=l.entity0
+                            JOIN recording r1 ON r1.id=l.entity1
+                            WHERE l.family='l_recording_recording' AND k.link_type != {music_video_type_id}
+                            GROUP BY r0.gid,r1.gid,lt.name_key
+                            ORDER BY r0.gid,r1.gid,lt.name_key
+                        """
+                        recording_recording_count = insert_select(
+                            db, recording_recording_query, output_dir / curated_name("recording_recording"),
+                            updated_at,
+                        )
+                    # ISRCs, deduplicated and uppercased (the mirror CHECK
+                    # requires the canonical 12-character uppercase form).
+                    isrc_query = """
+                        SELECT DISTINCT rec.gid,UPPER(i.code)
+                        FROM isrc i
+                        JOIN recording rec ON rec.id=i.recording
+                        ORDER BY rec.gid,2
+                    """
+                    isrc_count = insert_select(db, isrc_query, output_dir / curated_name("recording_isrc"), updated_at)
+                    # Every position of the recording's own credit (not the release's).
+                    recording_artist_query = """
+                        SELECT rec.gid,c.position,a.gid
+                        FROM recording rec
+                        JOIN artist_credit_name c ON c.credit=rec.credit
+                        JOIN artist a ON a.id=c.artist
+                        ORDER BY rec.id,c.position
+                    """
+                    recording_artist_count = insert_select(
+                        db, recording_artist_query, output_dir / curated_name("recording_artist"), updated_at,
                     )
-                # ISRCs, deduplicated and uppercased (the mirror CHECK
-                # requires the canonical 12-character uppercase form).
-                isrc_query = """
-                    SELECT DISTINCT rec.gid,UPPER(i.code)
-                    FROM isrc i
-                    JOIN recording rec ON rec.id=i.recording
-                    ORDER BY rec.gid,2
-                """
-                isrc_count = insert_select(db, isrc_query, output_dir / curated_name("recording_isrc"), updated_at)
-                # Every position of the recording's own credit (not the release's).
-                recording_artist_query = """
-                    SELECT rec.gid,c.position,a.gid
-                    FROM recording rec
-                    JOIN artist_credit_name c ON c.credit=rec.credit
-                    JOIN artist a ON a.id=c.artist
-                    ORDER BY rec.id,c.position
-                """
-                recording_artist_count = insert_select(
-                    db, recording_artist_query, output_dir / curated_name("recording_artist"), updated_at,
-                )
-                # Merged-away MBID -> current MBID; bad_redirect made the joins total.
-                redirect_counts = {
-                    entity: insert_select(
-                        db, f"SELECT r.gid,e.gid FROM {entity}_gid_redirect r JOIN {entity} e ON e.id=r.new_id ORDER BY r.gid",
-                        output_dir / curated_name(f"{entity}_redirect"), updated_at,
-                    )
-                    for entity in ("recording", "artist")
-                }
+                    # Merged-away MBID -> current MBID; bad_redirect made the joins total.
+                    redirect_counts = {
+                        entity: insert_select(
+                            db, f"SELECT r.gid,e.gid FROM {entity}_gid_redirect r JOIN {entity} e ON e.id=r.new_id ORDER BY r.gid",
+                            output_dir / curated_name(f"{entity}_redirect"), updated_at,
+                        )
+                        for entity in ("recording", "artist")
+                    }
 
                 if not IMPORT_ONLY:
                     work_query = f"""
@@ -1678,7 +1696,11 @@ def main() -> int:
                         ORDER BY w.id
                     """
                     work_count = insert_select(db, work_query, output_dir / curated_name("work"), updated_at)
-                    work_alias_count = project_aliases(db, "work", output_dir, updated_at)
+                    if EXTRAS:
+                        artist_alias_count = project_aliases(
+                            db, "artist", output_dir, updated_at, "JOIN kept_artist ka ON ka.id=e.id")
+                    else:
+                        work_alias_count = project_aliases(db, "work", output_dir, updated_at)
 
                     relation_outputs = {}
                     for (source, target), input_count in relation_counts.items():
@@ -1702,7 +1724,8 @@ def main() -> int:
                         ORDER BY l.id
                     """
                     label_count = insert_select(db, label_query, output_dir / curated_name("label"), updated_at)
-                    label_alias_count = project_aliases(db, "label", output_dir, updated_at)
+                    if not EXTRAS:
+                        label_alias_count = project_aliases(db, "label", output_dir, updated_at)
 
                     # An absent label is not an edge. A real label with no number
                     # uses empty text. Sort and deduplicate before re-escaping COPY.
@@ -1727,41 +1750,47 @@ def main() -> int:
 
                 # Scoped work and label sidecars are subsets by design.
                 extras_counts = write_extras(db, output_dir, updated_at) if EXTRAS else {}
-                for table, input_count, output_count in (
-                    ("artist", counts["artist"], artist_count),
-                    ("work", work_count if EXTRAS else counts.get("work", 0), work_count),
-                    ("label", label_count if EXTRAS else counts.get("label", 0), label_count),
-                    ("release_group", counts["release_group"], release_group_count),
-                    ("release", counts["release"], release_count),
-                    ("recording", counts["recording"], recording_count),
-                    ("track", counts["track"], track_count),
-                    ("url", counts["url"], url_count),
-                    ("recording_redirect", counts["recording_gid_redirect"], redirect_counts["recording"]),
-                    ("artist_redirect", counts["artist_gid_redirect"], redirect_counts["artist"]),
-                ):
-                    if input_count and output_count == 0:
-                        raise ValueError(f"{table} input is non-empty but curated output is empty")
-                    if input_count != output_count:
-                        raise ValueError(f"{table} input/output row count mismatch: {input_count} != {output_count}")
-                # Deduplicated projections: only the empty-output guard
-                # applies (dedup legitimately shrinks the row count).
-                for table, input_count, output_count in (
-                    ("artist_alias", counts.get("artist_alias", 0), artist_alias_count),
-                    ("release_alias", counts.get("release_alias", 0), release_alias_count),
-                    ("release_group_alias", counts.get("release_group_alias", 0), release_group_alias_count),
-                    ("work_alias", counts.get("work_alias", 0), work_alias_count),
-                    ("label_alias", counts.get("label_alias", 0), label_alias_count),
-                    ("recording_alias", counts.get("recording_alias", 0), recording_alias_count),
-                    ("artist_url", counts["l_artist_url"], artist_url_count),
-                    ("recording_url", counts["l_recording_url"], recording_url_count),
-                    ("recording_music_video", music_video_input, music_video_count),
-                    ("recording_recording", 0 if IMPORT_ONLY else counts["l_recording_recording"] - music_video_input, recording_recording_count),
-                    ("recording_isrc", counts["isrc"], isrc_count),
-                    ("recording_artist", counts["recording"], recording_artist_count),
-                    *([("genre", counts["genre"], extras_counts["genre"])] if EXTRAS else []),
-                ):
-                    if input_count and output_count == 0:
-                        raise ValueError(f"{table} input is non-empty but curated output is empty")
+                if EXTRAS:
+                    for table in ("area", "genre", "link_type"):
+                        if counts[table] != extras_counts[table]:
+                            raise ValueError(f"{table} input/output row count mismatch: {counts[table]} != {extras_counts[table]}")
+                    if counts["artist_alias"] and artist_alias_count == 0:
+                        raise ValueError("artist_alias input is non-empty but curated output is empty")
+                else:
+                    for table, input_count, output_count in (
+                        ("artist", counts["artist"], artist_count),
+                        ("work", counts.get("work", 0), work_count),
+                        ("label", counts.get("label", 0), label_count),
+                        ("release_group", counts["release_group"], release_group_count),
+                        ("release", counts["release"], release_count),
+                        ("recording", counts["recording"], recording_count),
+                        ("track", counts["track"], track_count),
+                        ("url", counts["url"], url_count),
+                        ("recording_redirect", counts["recording_gid_redirect"], redirect_counts["recording"]),
+                        ("artist_redirect", counts["artist_gid_redirect"], redirect_counts["artist"]),
+                    ):
+                        if input_count and output_count == 0:
+                            raise ValueError(f"{table} input is non-empty but curated output is empty")
+                        if input_count != output_count:
+                            raise ValueError(f"{table} input/output row count mismatch: {input_count} != {output_count}")
+                    # Deduplicated projections: only the empty-output guard
+                    # applies (dedup legitimately shrinks the row count).
+                    for table, input_count, output_count in (
+                        ("artist_alias", counts.get("artist_alias", 0), artist_alias_count),
+                        ("release_alias", counts.get("release_alias", 0), release_alias_count),
+                        ("release_group_alias", counts.get("release_group_alias", 0), release_group_alias_count),
+                        ("work_alias", counts.get("work_alias", 0), work_alias_count),
+                        ("label_alias", counts.get("label_alias", 0), label_alias_count),
+                        ("recording_alias", counts.get("recording_alias", 0), recording_alias_count),
+                        ("artist_url", counts["l_artist_url"], artist_url_count),
+                        ("recording_url", counts["l_recording_url"], recording_url_count),
+                        ("recording_music_video", music_video_input, music_video_count),
+                        ("recording_recording", 0 if IMPORT_ONLY else counts["l_recording_recording"] - music_video_input, recording_recording_count),
+                        ("recording_isrc", counts["isrc"], isrc_count),
+                        ("recording_artist", counts["recording"], recording_artist_count),
+                    ):
+                        if input_count and output_count == 0:
+                            raise ValueError(f"{table} input is non-empty but curated output is empty")
             finally:
                 db.close()
 
@@ -1783,7 +1812,11 @@ def main() -> int:
             os.symlink(snapshot_name, link_tmp)
             os.replace(link_tmp, curated_link)
 
-        extras_summary = "".join(f", {name}={count}" for name, count in extras_counts.items())
+        if EXTRAS:
+            written = {"artist_alias": artist_alias_count, "work": work_count, "label": label_count,
+                       "release_label": release_label_count, **relation_outputs, **extras_counts}
+            print(f"etl: published {snapshot_name} via curated ({', '.join(f'{name}={count}' for name, count in written.items())})")
+            return 0
         credit_summary = (f"recording_artist={recording_artist_count}, recording_redirect={redirect_counts['recording']}, "
                           f"artist_redirect={redirect_counts['artist']}")
         if IMPORT_ONLY:
@@ -1796,7 +1829,7 @@ def main() -> int:
             print(f"etl: published {snapshot_name} via curated (artist={artist_count}, artist_alias={artist_alias_count}, release_group={release_group_count}, release={release_count}, release_credit={release_credit_count}, recording={recording_count}, track={track_count}, url={url_count}, artist_url={artist_url_count}, recording_url={recording_url_count}, recording_music_video={music_video_count}, recording_isrc={isrc_count}, work={work_count}, "
                   f"recording_alias={recording_alias_count}, release_alias={release_alias_count}, release_group_alias={release_group_alias_count}, "
                   f"work_alias={work_alias_count}, label={label_count}, label_alias={label_alias_count}, release_label={release_label_count}, {relation_summary}, "
-                  f"recording_recording={recording_recording_count}, {credit_summary}{extras_summary})")
+                  f"recording_recording={recording_recording_count}, {credit_summary})")
         return 0
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"etl: {exc}", file=sys.stderr)

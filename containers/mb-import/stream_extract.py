@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Stream the CC0 core dump tar and keep only the tables etl.py reads.
 
-Usage: lbzip2 -dc mbdump.tar.bz2 | ./stream_extract.py <out-dir>
+Usage: lbzip2 -dc mbdump.tar.bz2 | ./stream_extract.py [--extras] <out-dir>
+
+`--extras` keeps only EXTRAS_TABLES, the inputs etl.py reads with
+MB_ETL_KEEP_DIR; it skips `track` and the other legacy-only tables.
 
 Reads the uncompressed `mbdump.tar` stream on stdin in one pass. Each
 member that etl.py needs (`mbdump/<table>`, the keys of
@@ -38,6 +41,19 @@ REQUIRED_TABLES = (
     "isrc", "work", "work_alias", "work_type", "label", "label_alias", "label_type", "release_label",
     "recording_gid_redirect", "artist_gid_redirect",
     # Extras (MB_ETL_KEEP_DIR) inputs.
+    "l_artist_artist", "l_genre_url", "genre",
+    "release_group_secondary_type", "release_group_secondary_type_join",
+)
+# What `--extras` admits: exactly the inputs etl.py reads with MB_ETL_KEEP_DIR
+# (pinned by tests/test_stream_extract.py). It leaves out track (~100M rows),
+# medium, isrc, credits, redirects and the other tables only the legacy
+# sidecars read.
+EXTRAS_TABLES = (
+    "artist", "artist_alias", "area", "iso_3166_1",
+    "release", "release_group", "release_country", "release_unknown_country", "recording", "url",
+    "link_type", "link", "link_attribute_type", "link_attribute",
+    "l_artist_recording", "l_artist_url", "l_artist_work", "l_recording_work",
+    "work", "work_type", "label", "label_type", "release_label",
     "l_artist_artist", "l_genre_url", "genre",
     "release_group_secondary_type", "release_group_secondary_type_join",
 )
@@ -92,12 +108,12 @@ def copy_member(source, size, target=None):
         size -= len(data)
 
 
-def extract(source, out_dir, rollback) -> int:
+def extract(source, out_dir, rollback, required=REQUIRED_TABLES) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     report = out_dir / "dump-meta.json"
     if report.exists() or report.is_symlink():
         raise ValueError("output already contains dump metadata")
-    wanted = {f"mbdump/{table}": table for table in REQUIRED_TABLES}
+    wanted = {f"mbdump/{table}": table for table in required}
     written: dict[str, dict[str, float | int]] = {}
     meta: dict[str, str] = {}
     skipped = 0
@@ -141,7 +157,7 @@ def extract(source, out_dir, rollback) -> int:
             "seconds": round(time.monotonic() - member_started, 1),
         }
         print(f"stream_extract: {table} {member.size} bytes", file=sys.stderr, flush=True)
-    missing = [table for table in REQUIRED_TABLES if table not in written]
+    missing = [table for table in required if table not in written]
     report_text = json.dumps({
         "meta": meta,
         "tables": written,
@@ -160,12 +176,14 @@ def extract(source, out_dir, rollback) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("Usage: lbzip2 -dc mbdump.tar.bz2 | stream_extract.py <out-dir>", file=sys.stderr)
+    args = sys.argv[1:]
+    extras = args[:1] == ["--extras"]
+    if len(args) != 1 + extras:
+        print("Usage: lbzip2 -dc mbdump.tar.bz2 | stream_extract.py [--extras] <out-dir>", file=sys.stderr)
         return 2
     try:
         with ExitStack() as rollback:
-            return extract(sys.stdin.buffer, Path(sys.argv[1]), rollback)
+            return extract(sys.stdin.buffer, Path(args[-1]), rollback, EXTRAS_TABLES if extras else REQUIRED_TABLES)
     except (OSError, ValueError) as exc:
         print(f"stream_extract: {exc}", file=sys.stderr)
         return 1

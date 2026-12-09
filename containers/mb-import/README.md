@@ -140,14 +140,26 @@ publication. Disk-bounded mode emits the same TSV content under `.tsv.gz`.
 
 `MB_ETL_KEEP_DIR=<dir>` (a directory of `artists.txt`, `release_groups.txt` and
 `recordings.txt`: lowercase MBIDs, one per line, taken from the live mirror's
-search views) switches on the sidecars for the `mb_*` parity tables. Without it
-the ETL writes exactly the sidecars described above, in their old shapes, so a
-new sidecar is never silently written at full dump scale. It cannot be combined
-with `MB_ETL_IMPORT_ONLY`. An empty or missing keep file, a malformed MBID, or a
-list that matches nothing in the dump refuses publication. Disk-bounded mode
-needs the extra inputs `l_artist_artist`, `l_genre_url`, `genre`,
-`release_group_secondary_type` and `release_group_secondary_type_join`, which
-`stream_extract.py` admits. Every row ends with the dump timestamp.
+search views) switches the ETL to a different job: it writes only the sidecars
+below for the `mb_*` parity tables, and none of the ten import files, the 0070
+files or the other sidecars above. Without it the ETL writes exactly the sidecars
+described above, in their old shapes, so a new sidecar is never silently written
+at full dump scale. It cannot be combined with `MB_ETL_IMPORT_ONLY`. An empty or
+missing keep file, a malformed MBID, or a list that matches nothing in the dump
+refuses publication. Every row ends with the dump timestamp.
+
+Keep mode reads only the 28 tables in `stream_extract.EXTRAS_TABLES`; it never
+needs `track` (about 100M rows in the full dump), `medium`, `isrc`,
+`artist_credit_name`, `artist_type`, `release_group_primary_type`, the redirect
+tables, the release, release group, recording, work and label alias tables, or
+`l_recording_url`, `l_recording_recording` and `l_artist_release`. Extract and
+run it on the host with:
+
+```sh
+lbzip2 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
+DUMP_TS=<ISO-8601 timestamp> MB_ETL_KEEP_DIR=<keep-dir> \
+  MB_ETL_CONSUME_INPUTS=1 MB_ETL_GZIP_OUTPUT=1 ./etl.sh "$DUMP_DIR"
+```
 
 New sidecars (columns before the timestamp; dates are `YYYY-MM-DD` padded to a
 full day followed by a precision of `4`, `7` or `10`; a year before 1 AD is no
@@ -189,7 +201,8 @@ Shape changes for sidecars the ETL already wrote (extras mode only):
   only recordings in `recordings.txt`. `artist_work`: artist, work, link type id;
   only works linked to a keep recording. Rows are deduplicated by endpoints and
   type id.
-- `work` is limited to those works. `artist_alias` is limited to keep artists.
+- `work` is limited to those works. `artist_alias` is limited to keep artists
+  (the other alias sidecars are not written in keep mode).
   `release_label` is limited to releases of keep groups and `label` to the labels
   those rows use.
 
