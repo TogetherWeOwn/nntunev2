@@ -1,0 +1,111 @@
+name: deploy-production-mail
+
+# The mail relay sends the owner's sign-in link, so it ships on its own and only
+# when its code changes (or on a manual dispatch). The deploy never builds its
+# config from the repository: ci/production_mail_relay.py reads the serving Worker,
+# renders the config from it, and refuses any change except the build. It keeps the
+# Worker's secrets (none are uploaded), checks the live relay before and after, and
+# puts the previous version back if the new one does not prove itself.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ci/production-mail/**
+      - ci/production_mail_relay.py
+      - .github/workflows/deploy-production-mail.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Its own group: sharing deploy-production's would let the next merge cancel a pending relay deploy.
+concurrency:
+  group: nntune-production-mail
+  cancel-in-progress: false
+
+env:
+  CI: true
+  WRANGLER_SEND_METRICS: false
+  NODE_VERSION: "24"
+  PNPM_VERSION: 10.34.7
+
+jobs:
+  deploy:
+    name: deploy mail relay
+    if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    env:
+      DEPLOY_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Install locked Wrangler
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+
+      - name: Test the relay and its release helper
+        run: |
+          set -euo pipefail
+          node --test ci/production-mail/worker.test.mjs
+          python3 -I -B ci/test_production_mail_relay.py
+
+      - name: Record the serving relay and plan a build-only change
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -I ci/production_mail_relay.py snapshot "$RUNNER_TEMP/mail-relay-state.json"
+          python3 -I ci/production_mail_relay.py render "$RUNNER_TEMP/mail-relay-state.json" "$DEPLOY_SHA" \
+            "$GITHUB_WORKSPACE/ci/production-mail/worker.mjs" "$RUNNER_TEMP/mail-relay-config.json"
+          python3 -I ci/production_mail_relay.py plan "$RUNNER_TEMP/mail-relay-state.json" "$RUNNER_TEMP/mail-relay-config.json"
+
+      - name: Check the serving relay answers before the deploy
+        env:
+          MAIL_RELAY_BEARER: ${{ secrets.PRODUCTION_MAIL_RELAY_BEARER }}
+        run: python3 -I ci/production_mail_relay.py probe-before "$RUNNER_TEMP/mail-relay-state.json"
+
+      - name: Deploy the relay without touching its secrets
+        id: deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          export WRANGLER_LOG_PATH="$RUNNER_TEMP/mail-relay-wrangler.log"
+          # Wrangler prints the mail destination, so its output stays off the job log.
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --no-bundle --config "$RUNNER_TEMP/mail-relay-config.json" \
+            > "$RUNNER_TEMP/mail-relay-wrangler.out" 2>&1 ||
+            { echo '::error::Mail relay deploy failed; the previous version is restored'; exit 1; }
+
+      - name: Prove the new relay keeps its bindings and returns a request ID
+        id: verify
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          MAIL_RELAY_BEARER: ${{ secrets.PRODUCTION_MAIL_RELAY_BEARER }}
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          python3 -I ci/production_mail_relay.py verify "$RUNNER_TEMP/mail-relay-state.json" "$DEPLOY_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # A failed, timed-out or cancelled deploy may or may not have published a version, so restore unless verify passed.
+      - name: Restore the previous relay version
+        if: (failure() || cancelled()) && steps.deploy.outcome != 'skipped' && steps.verify.outcome != 'success'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+        run: python3 -I ci/production_mail_relay.py rollback "$RUNNER_TEMP/mail-relay-state.json"
