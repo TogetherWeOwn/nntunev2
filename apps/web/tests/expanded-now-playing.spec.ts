@@ -226,7 +226,7 @@ for (const [width, height] of [[1040, 1080], [412, 915]]) {
 		await page.route(`**/v1/tracks/${id}/lyrics`, (route) =>
 			route.fulfill({ json: { trackId: id, source: 'lrclib', synced: true, instrumental: false, lines, plain: null } }));
 		await page.goto('/library/tracks');
-		await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+		await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 		await miniLink(page).press('Enter');
 		const cover = page.getByTestId('expanded-media').getByTestId('track-artwork');
 		await expect(cover).toBeInViewport({ ratio: 1 });
