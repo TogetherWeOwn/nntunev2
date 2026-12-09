@@ -17,6 +17,7 @@ use tokio_postgres::{types::Type, Row};
 
 use crate::{
     catalogue::Playable,
+    catalogue_credit::{Credited, Credits},
     catalogue_search::{album, track, AlbumHit, TrackHit},
     handlers::StoreError,
     postgres::PgQuery,
@@ -194,14 +195,23 @@ pub(crate) async fn read_tracks(
         .map(|row| row.try_get("mbid"))
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
-    let mut named: HashMap<String, TrackHit> = mirror
+    let mut hits: Vec<TrackHit> = mirror
         .query_typed(MIRROR_TRACKS_SQL, &[(&mbids, Type::TEXT_ARRAY)])
         .await
         .map_err(|_| StoreError)?
         .iter()
-        .map(|row| track(row).map(|hit| (hit.mbid.clone(), hit)))
+        .map(track)
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
+    // Credits only add to a row, so a failed read leaves the release artist.
+    let recordings: Vec<&str> = hits.iter().filter_map(|hit| hit.recording()).collect();
+    if let Ok(credits) = Credits::read(mirror, &recordings).await {
+        credits.apply(&mut hits);
+    }
+    let mut named: HashMap<String, TrackHit> = hits
+        .into_iter()
+        .map(|hit| (hit.mbid.clone(), hit))
+        .collect();
     let mut entries = Vec::with_capacity(ranked.len());
     for (row, mbid) in ranked.iter().zip(mbids) {
         if let Some(hit) = named.remove(&mbid) {
@@ -308,6 +318,8 @@ mod tests {
             title: "Time".into(),
             artist_mbid: None,
             artist: None,
+            artists: Vec::new(),
+            artist_credit: None,
             release_mbid: None,
             release: None,
             year: None,

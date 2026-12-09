@@ -10,6 +10,8 @@ fn charts_show_each_member_only_what_they_can_play_and_only_counts() {
         title: "Time".into(),
         artist_mbid: None,
         artist: None,
+        artists: Vec::new(),
+        artist_credit: None,
         release_mbid: None,
         release: None,
         year: None,
