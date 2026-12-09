@@ -1,5 +1,6 @@
 import { BUILD_SHA } from '#lib/build.js';
 import { addWebErrorReference, finishWebRequest, startWebRequest } from '#lib/observability/web-request.js';
+import { allowFraming, EMBED_ROUTE } from '#lib/security/headers.js';
 import { webAnalyticsBeacon, withWebAnalytics } from '#lib/observability/web-analytics.js';
 import { memberPageDenial } from '#lib/server/member-session.js';
 import { building } from '$app/env';
@@ -54,5 +55,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 	if (response.status >= 400 && event.request.method !== 'HEAD' && needsErrorReference(response)) {
 		response = await addWebErrorReference(response, request.traceId.slice(0, 16));
 	}
-	return finishWebRequest(response, request, event.route.id ?? 'unknown', BUILD_SHA);
+	const finished = finishWebRequest(response, request, event.route.id ?? 'unknown', BUILD_SHA);
+	return event.route.id === EMBED_ROUTE ? allowFraming(finished) : finished;
 };

@@ -94,6 +94,28 @@ test('sign-in, missing and failed loads say so in our own words', async ({ page,
 	await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 });
 
+test('Share opens a dialog with the link, a start-at time, the embed code and a scannable code', async ({ page, origin }) => {
+	await open(page, origin, 'all');
+	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: /^Share / });
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole('textbox', { name: 'Link' })).toHaveValue(`${new URL(origin).origin}/s/album/${head.mbid}`);
+	await expect(dialog.locator('.qr svg')).toBeVisible();
+	await dialog.getByText('Embed', { exact: true }).click();
+	await expect(dialog.getByRole('textbox', { name: 'Embed code' })).toHaveValue(new RegExp(`<iframe[^>]+/embed/album/${head.mbid}`));
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+
+	const row = page.getByRole('list', { name: `${head.title} tracks` }).getByRole('listitem').filter({ hasText: names[0]! });
+	await row.getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+	await dialog.getByLabel('Start at').check();
+	await dialog.getByLabel('Start time').fill('1:30');
+	await expect(dialog.getByRole('textbox', { name: 'Link' })).toHaveValue(`${new URL(origin).origin}/s/track/${trackId(1)}?t=90`);
+});
+
 for (const [name, viewport, touch, scale] of [['desktop', { width: 1440, height: 900 }, false, 1], ['foldable', { width: 945, height: 900 }, false, 2], ['phone', { width: 390, height: 844 }, true, 1]] as const) {
 	test(`screenshot ${name}`, async ({ browser, origin }) => {
 		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
@@ -110,6 +132,15 @@ for (const [name, viewport, touch, scale] of [['desktop', { width: 1440, height:
 			await settle();
 			await page.screenshot({ path: `${shotDir}/album-${variant}-${name}.png`, fullPage: true });
 		}
+		await open(page, origin, 'all');
+		await page.getByRole('button', { name: 'More options', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
+		await expect(page.getByRole('dialog', { name: /^Share / })).toBeVisible();
+		await settle();
+		await page.screenshot({ path: `${shotDir}/share-dialog-${name}.png` });
+		await page.getByRole('dialog', { name: /^Share / }).getByText('Embed', { exact: true }).click();
+		await settle();
+		await page.screenshot({ path: `${shotDir}/share-dialog-embed-${name}.png` });
 		await installCatalogueMocks(page);
 		await page.route(`**/v1/release-groups/${head.mbid}`, () => undefined);
 		await page.goto(`${origin}?mbid=${head.mbid}`);

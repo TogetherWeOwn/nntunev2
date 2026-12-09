@@ -19,6 +19,16 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze(
 	'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
 });
 
+/** The one route other sites may frame; every other response keeps `frame-ancestors 'none'` and DENY. */
+export const EMBED_ROUTE = '/embed/[kind]/[id]';
+
+export function allowFraming(response: Response): Response {
+	response.headers.delete('X-Frame-Options');
+	const csp = response.headers.get('content-security-policy');
+	if (csp) response.headers.set('content-security-policy', csp.replace("frame-ancestors 'none'", 'frame-ancestors *'));
+	return response;
+}
+
 /** Keep runtime fetch destinations and the build-time CSP on the same URL rules. */
 export function parseApiBaseUrl(value: string, allowHttpLoopback = false): URL | null {
 	const base = value.trim();

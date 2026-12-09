@@ -1640,6 +1640,66 @@ async fn album_page_opens_from_its_release_group_or_one_of_its_releases() {
 }
 
 #[tokio::test]
+async fn share_card_reads_one_mirror_row_per_kind() {
+    use nntune_api::{catalogue_share, postgres::PgClient};
+    const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const EARLY: &str = "11111111-1111-4111-8111-111111111111";
+    const LORN: &str = "22222222-2222-4222-8222-222222222222";
+    let mirror = mirror_client().await;
+    mirror
+        .batch_execute(&format!(
+            "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+             INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
+             INSERT INTO mb_release_group VALUES ('{GROUP}', 'Album', 'Album', '{SNAPSHOT_ARTIST}');
+             INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid) VALUES
+                 ('{RELEASE}', 'Album (Deluxe)', 2005, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{EARLY}', 'Album', 1999, '{SNAPSHOT_ARTIST}', '{GROUP}');
+             INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234), ('{LORN}', 'Loose', 1);
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{EARLY}', '{RECORDING}', 1, 1);"
+        ))
+        .await
+        .unwrap();
+    let mirror = PgClient::new(mirror);
+    let read = async |kind: &str, id: &str| {
+        let target = catalogue_share::Target::parse(&format!("/v1/share/{kind}/{id}")).unwrap();
+        catalogue_share::read(&mirror, &target)
+            .await
+            .unwrap()
+            .map(|share| serde_json::to_value(share).unwrap())
+    };
+    assert_eq!(
+        read("track", RECORDING).await.unwrap(),
+        serde_json::json!({
+            "kind": "track", "mbid": RECORDING, "title": "Song", "artist": "Artist",
+            "album": "Album", "year": 1999, "art_url": format!("/v1/art/release/{EARLY}/500"),
+        })
+    );
+    assert_eq!(
+        read("album", GROUP).await.unwrap(),
+        serde_json::json!({
+            "kind": "album", "mbid": GROUP, "title": "Album", "artist": "Artist",
+            "album": null, "year": 1999, "art_url": format!("/v1/art/release-group/{GROUP}/500"),
+        })
+    );
+    assert_eq!(
+        read("artist", SNAPSHOT_ARTIST).await.unwrap(),
+        serde_json::json!({
+            "kind": "artist", "mbid": SNAPSHOT_ARTIST, "title": "Artist", "artist": null,
+            "album": null, "year": null, "art_url": format!("/v1/art/artist/{SNAPSHOT_ARTIST}/500"),
+        })
+    );
+    let loose = read("track", LORN).await.unwrap();
+    assert_eq!(
+        (&loose["artist"], &loose["album"]),
+        (&serde_json::Value::Null, &serde_json::Value::Null)
+    );
+    assert_eq!(loose["art_url"], "/v1/art/placeholder");
+    assert!(read("track", GROUP).await.is_none());
+    assert!(read("album", RECORDING).await.is_none());
+    assert!(read("artist", RECORDING).await.is_none());
+}
+
+#[tokio::test]
 async fn subsonic_snapshot_accepts_exact_cap_track_page() {
     for cap in [2, 3] {
         let recordings = vec![

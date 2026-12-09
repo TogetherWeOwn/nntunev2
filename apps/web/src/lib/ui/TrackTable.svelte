@@ -10,7 +10,7 @@
 	 * highlightId a deep-linked row: tinted, and scrolled into view once it exists
 	 * view        'list' (56px rows with cover art) or 'compact' (40px, artist inline)
 	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
-	 * onqueue / oncopylink  menu entries, shown only when given
+	 * onqueue / onshare  menu entries, shown only when given
 	 * extraActions  page-specific menu entries, added after the standard ones
 	 * dateLabel   the date column's header, "Date added" unless the list's dates mean something else
 	 * request     what an unplayable row shows in place of play (a Request button)
@@ -30,12 +30,12 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onplaynext, onqueue, oncopylink, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
+		onplaynext, onqueue, onshare, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
-		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void;
+		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
@@ -68,7 +68,7 @@
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(row.playable ? [addToPlaylistAction([row.id])] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
-			...(oncopylink ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
+			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...(extraActions?.(row) ?? [])
 		];
 	}

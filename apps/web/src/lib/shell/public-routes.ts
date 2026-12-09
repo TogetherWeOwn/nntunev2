@@ -2,7 +2,7 @@
 // and never mount the app player. The root layout and its load function share
 // this one boundary so the player chunk is fetched exactly when it renders.
 
-const PUBLIC_BASES = ['/login', '/signup', '/pricing', '/demo', '/auth'];
+const PUBLIC_BASES = ['/login', '/signup', '/pricing', '/demo', '/auth', '/s', '/embed'];
 
 export function matchesBoundary(pathname: string, base: string): boolean {
 	return pathname === base || pathname.startsWith(`${base}/`);
@@ -18,7 +18,8 @@ export function isPublicPath(pathname: string): boolean {
 // open for deploy smoke and release checks.
 export const GUEST_ROUTES = [
 	'/', '/login', '/signup', '/auth/magic', '/manifest.webmanifest', '/.well-known/security.txt',
-	'/api/build', '/api/health', '/api/ready'
+	'/api/build', '/api/health', '/api/ready',
+	'/s/[kind]/[id]', '/embed/[kind]/[id]'
 ] as const;
 
 export function isGuestRoute(routeId: string | null): boolean {

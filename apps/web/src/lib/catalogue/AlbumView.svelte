@@ -13,6 +13,7 @@
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
+	import { shareMenuAction } from '../share/shareActions.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
@@ -22,7 +23,7 @@
 	import { enqueueNext, enqueueTracks, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
-	import { albumRows, copyTrackLink } from './track-rows.js';
+	import { albumRows, shareTrack } from './track-rows.js';
 
 	let { mbid }: { mbid: string } = $props();
 	type View = { kind: 'loading' | 'signin' | 'missing' } | { kind: 'ready'; data: AlbumDetail } | { kind: 'error'; reference?: string };
@@ -125,7 +126,8 @@
 			onsave={() => saved.toggle({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
 			menu={[
 				...(open.length ? [{ label: 'Add to queue', run: () => enqueueTracks(player, open) }] : []),
-				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : [])
+				...(album.artist_mbid ? [{ label: 'Go to artist', run: () => void goto(`/artist/${album.artist_mbid}`) }] : []),
+				shareMenuAction({ kind: 'album', id: album.mbid, title: album.title, ...(album.artist && { subtitle: album.artist }), ...(album.art_url && { artUrl: album.art_url }) })
 			]}
 			{sorts} bind:query bind:sort bind:view={layout}
 		/>
@@ -140,7 +142,7 @@
 					onplay={(row) => void startAt(trackOf.get(row.key))}
 					onplaynext={(row) => enqueueNext(player, [trackOf.get(row.key)!])}
 					onqueue={(row) => enqueueTracks(player, [trackOf.get(row.key)!])}
-					oncopylink={(row) => copyTrackLink(trackOf.get(row.key))}
+					onshare={(row) => shareTrack(trackOf.get(row.key))}
 				/>
 			{:else}
 				<p class="empty">No songs match “{query}”.</p>

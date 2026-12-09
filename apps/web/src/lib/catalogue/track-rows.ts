@@ -2,6 +2,8 @@ import { artAt, libraryArt } from '../library/art.js';
 import type { LibraryItem } from '../library/cache.js';
 import { displayArtist, displayTitle } from '../library/order.js';
 import type { RecentPlay } from '../library/recent-plays.js';
+import { openShare } from '../share/shareDialogStore.svelte.js';
+import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
 import { playId } from './play.js';
@@ -40,9 +42,13 @@ export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {
 
 export const trackPath = (mbid: string) => `/track/${mbid}`;
 
-/** The row's own link, copied from the menu; the page it lands on is `/track/[mbid]`. */
-export function copyTrackLink(track: CatalogueTrack | undefined): void {
-	if (track) void navigator.clipboard?.writeText(`${location.origin}${trackPath(track.mbid)}`);
+export const trackShareTarget = (track: CatalogueTrack): ShareTarget => ({
+	kind: 'track', id: track.mbid, title: track.title,
+	...(track.artist && { subtitle: track.artist }), ...(track.art_url && { artUrl: track.art_url })
+});
+
+export function shareTrack(track: CatalogueTrack | undefined): void {
+	if (track) openShare(trackShareTarget(track));
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
