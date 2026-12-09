@@ -22,6 +22,7 @@
 	import { createDeviceConnect } from './connect.svelte.js';
 	import { createQueue } from './queue.js';
 	import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
+	import { autoplaySeeds } from './autoplay.js';
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
@@ -46,7 +47,7 @@
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue), tools, connect: createDeviceConnect(controller),
 		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
 	const { queue, media } = player;
-	const { speed, speed: { state: speedState } } = media;
+	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;
 	const sound = media.sound.state;
 	const { track: currentTrack, streamUrl, canPlay } = $derived(player.selection);
@@ -92,6 +93,15 @@
 	// Skipping needs the member's hidden list before the first Next.
 	$effect(() => { if (!signedOut) void hidden.load(); });
 	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
+	// On the last song, a radio of what was playing fills the queue, so the music does not stop.
+	let autoplayed: string | undefined;
+	$effect(() => {
+		const seeds = !signedOut && memberSettings.loaded && memberSettings.value.autoplay
+			? autoplaySeeds($queue, player.transportStatus, $repeat, isQueueTrackBlocked) : null;
+		if (!seeds || seeds.key === autoplayed) return;
+		autoplayed = seeds.key;
+		void import('../catalogue/radio.js').then(({ continueWithRadio }) => continueWithRadio(player, seeds.mbids));
+	});
 	// Retire the decoder before the mounted Library handles the same signal.
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);

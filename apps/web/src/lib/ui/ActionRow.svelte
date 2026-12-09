@@ -9,6 +9,7 @@
 	 * onshuffle         shuffle button, hidden when omitted
 	 * saved / onsave    heart or add-to-library button, hidden when `onsave` is omitted; `saveLabel` names it
 	 * menu              the ⋯ menu's entries, hidden when empty
+ * extra             a text button beside the round ones (Enhance), styled `.pill`
 	 * query, sort, view bindable state of the filter and the sort menu; `sorts` lists the offered
 	 *                   sorts (see `sortChoices`), and omitting it hides the filter and the menu
 	 */
@@ -20,11 +21,11 @@
 
 	let {
 		playing = false, canPlay = true, playLabel = 'Play', lead, onplay, onpause, onshuffle,
-		saved = false, onsave, saveLabel = 'Save to Your Library', menu = [],
+		saved = false, onsave, saveLabel = 'Save to Your Library', menu = [], extra,
 		query = $bindable(''), sort = $bindable<SortId>('custom'), view = $bindable<'list' | 'compact'>('list'), sorts
 	}: {
 		playing?: boolean; canPlay?: boolean; playLabel?: string; lead?: Snippet; onplay: () => void; onpause?: () => void; onshuffle?: () => void;
-		saved?: boolean; onsave?: () => void; saveLabel?: string; menu?: MenuAction[];
+		saved?: boolean; onsave?: () => void; saveLabel?: string; menu?: MenuAction[]; extra?: Snippet;
 		query?: string; sort?: SortId; view?: 'list' | 'compact'; sorts?: readonly SortId[];
 	} = $props();
 
@@ -66,6 +67,7 @@
 			<Icon name={saved ? 'heart-filled' : 'heart'} size={22} />
 		</button>
 	{/if}
+	{#if extra}{@render extra()}{/if}
 	{#if menu.length}
 		<button type="button" class="round" aria-label="More options" aria-haspopup="menu"
 			onclick={(event) => (moreMenu = menuAt(event.currentTarget, 'More options', menu))}>
@@ -101,6 +103,9 @@
 	.actions button:disabled { opacity: 0.5; cursor: default; }
 	.actions button.round { display: grid; place-items: center; inline-size: var(--nt-control); block-size: var(--nt-control); border-radius: 50%; }
 	.actions button.round.on { color: var(--nt-accent); }
+	.actions :global(button.pill) { min-block-size: var(--nt-control-sm); padding: 0 var(--nt-space-px-16); border: 1px solid var(--nt-fg-muted); border-radius: var(--nt-radius-pill); background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); font-weight: 700; cursor: pointer; }
+	.actions :global(button.pill:hover:not(:disabled)) { border-color: var(--nt-fg); }
+	.actions :global(button.pill:disabled) { opacity: 0.5; cursor: default; }
 	.lead :global(:is(button.ask, .state)) { min-block-size: var(--nt-control-lg); padding-inline: var(--nt-space-px-24); border-radius: var(--nt-radius-pill); font-size: var(--nt-text-base); }
 	.lead :global(button.ask) { border: 0; background: var(--nt-accent); color: var(--nt-accent-fg); }
 	.lead :global(.state) { display: inline-flex; align-items: center; border: 1px solid var(--nt-fg-muted); }

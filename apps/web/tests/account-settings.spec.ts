@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 async function mockAccount(page: Page) {
 	const settings: Record<string, unknown> = {
 		show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
-		country: null, birthday: null, gender: null, email_news: false, email_new_music: false
+		country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 	};
 	const puts: unknown[] = [];
 	await page.route('**/v1/me/settings', async (route) => {

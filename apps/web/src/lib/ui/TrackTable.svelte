@@ -10,7 +10,7 @@
 	 * highlightId a deep-linked row: tinted, and scrolled into view once it exists
 	 * view        'list' (56px rows with cover art) or 'compact' (40px, artist inline)
 	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
-	 * onqueue / oncopylink / onshare  menu entries, shown only when given
+	 * onqueue / onradio / oncopylink / onshare  menu entries, shown only when given
 	 * onmove      reorders the list: each row gets a grip (drag, or Alt+Up and Alt+Down) and Move up / Move down in
 	 *             its menu; the page passes it only where the rows are in the list's own order
 	 * extraActions  page-specific menu entries, added after the standard ones
@@ -37,12 +37,12 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onplaynext, onqueue, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
+		onplaynext, onqueue, onradio, oncopylink, onshare, onmove, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
-		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
+		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onradio?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
 		onmove?: (from: number, to: number) => void;
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
@@ -86,6 +86,7 @@
 		return [
 			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
+			...(onradio && row.playable && songs.length ? [{ label: 'Go to song radio', run: () => onradio(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),

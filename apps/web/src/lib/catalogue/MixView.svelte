@@ -11,6 +11,7 @@
 	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
+	import { songRadio } from './radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { rowsSummary, type TrackRow } from '../ui/track-table.js';
 	import type { CatalogueTrack } from './client.js';
@@ -72,13 +73,13 @@
 			saved={isSaved} onsave={toggleSaved}
 			menu={[{ label: menuLabel, run: toggleSaved }, { label: 'All Made For You mixes', run: () => void goto('/made-for-you') }]}
 		/>
-		<TrackTable {rows} label={`${mix.title} tracks`} {playingId}
+		<TrackTable onradio={songRadio(player)} {rows} label={`${mix.title} tracks`} {playingId}
 			onplay={(picked) => playTracks(player, mix.tracks, mix.tracks.findIndex((track) => track.mbid === picked.key))} />
 		{#if missingRows.length}
 			<section class="missing" aria-labelledby="mix-missing">
 				<h2 id="mix-missing">Not on NNTune yet</h2>
 				<p>Ask for these and we’ll try to add them.</p>
-				<TrackTable rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
+				<TrackTable onradio={songRadio(player)} rows={missingRows} label="Not on NNTune yet" onplay={() => {}}>
 					{#snippet request(picked)}<RequestButton kind="recording" mbid={picked.key} title={picked.title} />{/snippet}
 				</TrackTable>
 			</section>

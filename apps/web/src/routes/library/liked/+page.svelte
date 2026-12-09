@@ -16,6 +16,7 @@
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import { arrangeRows, songCount, sortChoices, type SortId, type TrackRow } from '#lib/ui/track-table.js';
 
@@ -113,7 +114,7 @@
 			{#if shown.length === 0}
 				<p class="notice">No songs match “{query}”.</p>
 			{:else}
-				<TrackTable
+				<TrackTable onradio={songRadio(player)}
 					rows={shown} label="Liked Songs" {view} {playingId} {playing}
 					onplay={(row) => void playRows(player, shown, row.id)}
 					onqueue={(row) => addRowsToQueue(player, [row])} oncopylink={(row) => void copyRowLink(player, row)}

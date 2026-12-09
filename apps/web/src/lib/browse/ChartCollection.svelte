@@ -8,6 +8,7 @@
 	import { currentTrack } from '../player/queue.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
+	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { rowsSummary } from '../ui/track-table.js';
 	import { loadChart } from './chart-view.svelte.js';
@@ -47,7 +48,7 @@
 	<ChartState view={chart.view} retry={chart.retry}>
 		{#snippet ready()}
 			<ActionRow playLabel={`Play ${title}`} onplay={() => void playTracks(player, tracks, 0)} />
-			<TrackTable {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, rows.indexOf(row))} />
+			<TrackTable onradio={songRadio(player)} {rows} label={title} {playingId} onplay={(row) => void playTracks(player, tracks, rows.indexOf(row))} />
 		{/snippet}
 	</ChartState>
 </main>

@@ -12,6 +12,7 @@
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { enqueueTracks, firstPlayIndex, playTracks } from '#lib/catalogue/play.js';
+	import { radioAction } from '#lib/catalogue/radio-actions.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { formatCount } from '#lib/format.js';
 	import { saved } from '#lib/library/saved.svelte.js';
@@ -20,6 +21,7 @@
 	import { shareMenuAction } from '#lib/share/shareActions.js';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import type { TrackRow } from '#lib/ui/track-table.js';
 
@@ -84,13 +86,13 @@
 		<div class="actions">
 			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playTracks(player, popular, firstPlayIndex(popular))}
 				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
-				menu={[shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
+				menu={[...(firstPlayable >= 0 ? [radioAction(player, 'Go to artist radio', [{ kind: 'artist', mbid }], head.name)] : []), shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}
 		</div>
 		{#if popular.length}
 			<section class="block">
 				<h2>Popular</h2>
-				<TrackTable {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
+				<TrackTable onradio={songRadio(player)} {rows} label="Popular tracks" playingId={player.selection.track?.id ?? null} {request}
 					onplay={(row) => playTracks(player, shown, rows.indexOf(row))}
 					onqueue={queue}
 					onshare={(row) => shareTrack(trackOf(row))} />

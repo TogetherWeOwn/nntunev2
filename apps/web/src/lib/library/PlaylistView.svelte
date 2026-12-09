@@ -7,6 +7,7 @@
 	import { observeAccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
+	import { enhanceAction, playlistRadioAction, smartShuffleAction } from '../catalogue/radio-actions.js';
 	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { shareTrack } from '../catalogue/track-rows.js';
@@ -20,6 +21,7 @@
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import EmptyState from '../ui/EmptyState.svelte';
+	import { songRadio } from '../catalogue/radio-actions.js';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
@@ -157,9 +159,11 @@
 	}
 
 	const out = $derived(own && tasteExclusions.has('playlist', id));
+	const radio = $derived<MenuAction[]>(playlist && playable.length
+		? [smartShuffleAction(player, playable), playlistRadioAction(player, playable.map((track) => track.mbid), playlist.name)] : []);
 	const menu = $derived<MenuAction[]>(playlist && own
-		? playlistActions(playlist, () => void goto('/library'))
-		: playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : []);
+		? [...radio, ...playlistActions(playlist, () => void goto('/library'))]
+		: [...radio, ...(playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : [])]);
 
 	const summary = $derived(rowsSummary(rows));
 	const visibility = $derived(own ? (playlist?.is_public ? 'Public' : 'Private') : 'Public');
@@ -204,7 +208,8 @@
 				<span>{visibility}</span><span>{summary}</span>{#if out}<span>Excluded from your taste profile</span>{/if}
 			{/snippet}
 		</CollectionHeader>
-		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu}
+		{#snippet enhance()}<button type="button" class="pill" disabled={!trackIds.length} onclick={enhanceAction(id).run}>Enhance</button>{/snippet}
+		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu} extra={own ? enhance : undefined}
 			onplay={() => (inPlaylist ? void player.media.playCurrent() : playable.length && playFrom(firstPlayIndex(shown)))}
 			onpause={() => player.media.pauseCurrent()}
 			onshuffle={() => { const mixed = shuffled(playable); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
@@ -212,7 +217,7 @@
 		{#if status.kind === 'loading'}
 			<div role="status"><span class="nt-visually-hidden">Loading tracks</span>{#each { length: Math.min(trackIds.length || 3, 6) } as _}<i class="skeleton row"></i>{/each}</div>
 		{:else if rows.length}
-			<TrackTable rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => playFrom(arranged.indexOf(row))}
+			<TrackTable onradio={songRadio(player)} rows={arranged} label={`${playlist.name} tracks`} {playingId} {playing} {view} {request} onplay={(row) => playFrom(arranged.indexOf(row))}
 				onplaynext={(row) => enqueueNext(player, [tracksByKey.get(row.key)!])}
 				onqueue={(row) => enqueueTracks(player, [tracksByKey.get(row.key)!])}
 				onshare={(row) => shareTrack(tracksByKey.get(row.key))}

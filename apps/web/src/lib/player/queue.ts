@@ -21,7 +21,11 @@ export interface Track {
 	/** Null/missing artwork goes through the shared artwork fallback. */
 	artworkUrl?: string | null;
 	durationMs?: number;
+	/** Put here by radio rather than chosen: shown in the queue so the member can tell. */
+	suggestion?: Suggestion;
 }
+
+export type Suggestion = 'smart-shuffle' | 'autoplay';
 
 export interface QueueState {
 	tracks: Track[];

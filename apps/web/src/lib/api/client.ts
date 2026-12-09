@@ -545,6 +545,8 @@ export interface MemberSettings {
 	gender: Gender | null;
 	email_news: boolean;
 	email_new_music: boolean;
+	/** Keep playing similar songs when the queue runs out. */
+	autoplay: boolean;
 }
 
 export type MemberLibraryKind = 'album' | 'artist' | 'playlist';
@@ -581,7 +583,7 @@ export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
 
 export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
 	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
-	country: null, birthday: null, gender: null, email_news: false, email_new_music: false
+	country: null, birthday: null, gender: null, email_news: false, email_new_music: false, autoplay: true
 };
 
 export type TasteKind = 'track' | 'playlist';

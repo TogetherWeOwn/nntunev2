@@ -11,6 +11,7 @@
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { currentTrack } from '#lib/player/queue.js';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 
 	const SONGS_SHOWN = 10;
@@ -43,7 +44,7 @@
 				{@const shown = items.slice(0, SONGS_SHOWN)}
 				{@const tracks = shown.map(({ track }) => track)}
 				{@const rows = songRows(shown)}
-				<TrackTable {rows} label="Top songs" {playingId} onplay={(row) => void playTracks(player, tracks, rows.indexOf(row))} />
+				<TrackTable onradio={songRadio(player)} {rows} label="Top songs" {playingId} onplay={(row) => void playTracks(player, tracks, rows.indexOf(row))} />
 			{/snippet}
 		</ChartState>
 	</div>

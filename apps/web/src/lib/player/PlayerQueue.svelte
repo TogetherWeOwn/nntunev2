@@ -908,6 +908,7 @@
 					<span class="queue-text">
 						<strong>{displayTitle(track)}</strong>
 						{#if track.artist}<small>{track.artist}</small>{/if}
+						{#if track.suggestion}<small class="suggested">{track.suggestion === 'autoplay' ? 'Autoplay' : 'Added by Smart Shuffle'}</small>{/if}
 					</span>
 					{#if index === selectedIndex}<span class="queue-marker" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
 				</button>
@@ -1111,6 +1112,7 @@
 	.queue-text { display: grid; min-inline-size: 0; }
 	.queue-text :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.queue-text small, .queue-time { color: var(--nt-fg-muted); }
+	.queue-text small.suggested { color: var(--nt-accent); }
 	.panel [aria-current='true'] .queue-text strong { color: var(--nt-accent); }
 	.queue-marker { display: inline-flex; align-items: end; gap: 2px; block-size: 1rem; color: var(--nt-accent); }
 	.queue-marker i { inline-size: 3px; background: currentColor; border-radius: 1px; block-size: 60%; }
