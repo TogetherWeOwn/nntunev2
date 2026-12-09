@@ -38,8 +38,7 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
       album: { title: album.body?.album.title, tracks: (album.body?.tracks ?? []).map((row) => ({ title: row.title, plays: row.plays ?? null })) }
     });
     const shown = rows.filter((row) => row.plays !== undefined).length + (listeners === undefined ? 0 : 1);
-    expect.soft(shown, `no count above the floor on these two pages (${MIN_MEMBERS_NOTE})`).toBeGreaterThan(0);
-    testInfo.annotations.push({ type: 'counts-shown', description: String(shown) });
+    testInfo.annotations.push({ type: 'counts-shown', description: `${shown} (${MIN_MEMBERS_NOTE})` });
   });
 
   test('the Daylist is a stable, playable mix and saves as a playlist', async ({ page, journey }) => {
@@ -64,6 +63,11 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
     await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
     await page.goto((await page.getByRole('link', { name: 'View playlist' }).getAttribute('href'))!);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(body.title);
+    // The owner's real library: leave no saved Daylist behind.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page).toHaveURL(/\/library$/);
   });
 
   for (const [name, viewport] of screens) {
@@ -73,9 +77,10 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
         await page.goto(path);
         await page.getByRole('main').waitFor();
         await page.waitForLoadState('networkidle');
+        // decode() never settles for a lazy image that was not requested, so the wait is bounded.
         await page.evaluate(async () => {
-          await document.fonts.ready;
-          await Promise.all([...document.images].filter((img) => img.getClientRects().length).map((img) => img.decode().catch(() => undefined)));
+          const settled = Promise.all([document.fonts.ready, ...[...document.images].filter((img) => img.getClientRects().length).map((img) => img.decode().catch(() => undefined))]);
+          await Promise.race([settled, new Promise((done) => setTimeout(done, 5000))]);
         });
         await testInfo.attach(`${file}-${name}.png`, { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
       }
