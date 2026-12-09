@@ -83,10 +83,12 @@ pub struct Share {
 // cover the card shows, so one row mapper serves all three kinds.
 const ARTIST_SQL: &str = "SELECT name AS title, NULL::text AS artist, NULL::text AS album, \
      NULL::smallint AS year, mbid::text AS art FROM mb_artist WHERE mbid = $1::text::uuid";
+// A version page shares its release id; the card names the album.
 const ALBUM_SQL: &str = "SELECT g.name AS title, a.name AS artist, NULL::text AS album, \
      (SELECT min(r.year) FROM mb_release r WHERE r.release_group_mbid = g.mbid) AS year, \
      g.mbid::text AS art FROM mb_release_group g LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
-     WHERE g.mbid = $1::text::uuid";
+     WHERE g.mbid = COALESCE((SELECT release_group_mbid FROM mb_release WHERE mbid = $1::text::uuid), \
+       $1::text::uuid)";
 
 /// The recording's earliest release by year gives the album, year and cover.
 /// Its artist is the one the member catalogue names, so a card never reads

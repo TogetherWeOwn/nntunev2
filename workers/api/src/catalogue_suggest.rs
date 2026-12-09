@@ -262,7 +262,7 @@ pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -
     let part = |kind| found.iter().filter(move |s| s.kind == kind).cloned();
     let (playable, rest): (Vec<_>, Vec<_>) = part(Kind::Track)
         .map(|s| Suggestion {
-            available: Some(available.contains_key(&s.mbid)),
+            available: Some(available.contains(&s.mbid)),
             ..s
         })
         .partition(|s| s.available == Some(true));

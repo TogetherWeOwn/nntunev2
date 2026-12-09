@@ -117,7 +117,7 @@ where
         }
         available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &[&mbid])
             .await
-            .map(|held| held.contains_key(&mbid).then_some(None))
+            .map(|held| held.contains(&mbid).then_some(None))
     };
     let held = |row: Option<crate::catalogue::TrackDbRow>| {
         let (album, duration) = row.map_or((None, None), |row| {

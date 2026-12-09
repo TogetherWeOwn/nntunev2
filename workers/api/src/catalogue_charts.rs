@@ -134,7 +134,7 @@ impl<T> Candidates<T> {
             entry
                 .recordings
                 .iter()
-                .any(|recording| available.contains_key(recording))
+                .any(|recording| available.contains(recording))
         })
     }
 }
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(items[1]["track"]["available"], true);
         assert_eq!(items[1]["track"]["track_id"], "t-c");
         // Nothing the caller can play: an empty chart, not an error.
-        let none = tracks_response(Chart::TracksDay, found, &Playable::new());
+        let none = tracks_response(Chart::TracksDay, found, &Playable::default());
         assert_eq!(none["items"], json!([]));
     }
 

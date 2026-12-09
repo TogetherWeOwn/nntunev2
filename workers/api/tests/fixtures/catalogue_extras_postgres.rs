@@ -23,7 +23,6 @@ CREATE TEMP TABLE mb_genre (mbid uuid PRIMARY KEY, name text NOT NULL UNIQUE);
 CREATE TEMP TABLE mb_artist_genre (artist_mbid uuid, genre_mbid uuid, PRIMARY KEY (artist_mbid, genre_mbid));
 CREATE TEMP TABLE mb_release_group_info (release_group_mbid uuid PRIMARY KEY, first_release_date date,
   first_release_prec smallint, secondary_types smallint NOT NULL DEFAULT 0);
-CREATE TEMP TABLE mb_release_info (release_mbid uuid PRIMARY KEY, release_date date, release_prec smallint, country char(2));
 CREATE TEMP TABLE mb_label (mbid uuid PRIMARY KEY, name text NOT NULL);
 CREATE TEMP TABLE mb_release_label (release_mbid uuid, label_mbid uuid, catalogue_number text NOT NULL DEFAULT '',
   PRIMARY KEY (release_mbid, label_mbid, catalogue_number));
