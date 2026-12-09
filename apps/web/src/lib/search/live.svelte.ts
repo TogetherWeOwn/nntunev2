@@ -14,8 +14,7 @@ const appliedQuery = () => (page.url.pathname === '/search' ? (page.url.searchPa
 
 /** A search session is one history entry: the first query pushes, every later edit replaces it. */
 async function apply(force = false) {
-	clearTimeout(timer);
-	timer = undefined;
+	cancelPending();
 	const q = searchBox.text.trim();
 	const current = appliedQuery();
 	if (q === current && (!force || page.url.pathname === '/search')) return;
@@ -30,10 +29,15 @@ export function typed() {
 	timer = setTimeout(() => void apply(), SEARCH_DEBOUNCE_MS);
 }
 
-/** Empties the box only: the results and the URL stay until the next keystroke. */
-export function clearBox() {
+/** A navigation the box did not start (a result, a link, Back) wins over a pending keystroke. */
+export function cancelPending() {
 	clearTimeout(timer);
 	timer = undefined;
+}
+
+/** Empties the box only: the results and the URL stay until the next keystroke. */
+export function clearBox() {
+	cancelPending();
 	searchBox.text = '';
 }
 

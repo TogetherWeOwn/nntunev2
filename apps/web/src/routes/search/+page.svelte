@@ -83,7 +83,7 @@
 		focusSearchBox();
 	}
 
-	let shown = $state.raw<{ tab: Tab } & Found>();
+	let shown = $state.raw<{ tab: Tab; q: string } & Found>();
 	let phase = $state<'idle' | 'loading' | 'error' | 'sign-in'>('idle');
 	let reference = $state<string>();
 	let attempt = $state(0);
@@ -124,7 +124,7 @@
 		}).then((found) => {
 			if (signal.aborted) return;
 			if (!found) return void (phase = 'sign-in');
-			shown = { tab: active.id, ...found };
+			shown = { tab: active.id, q, ...found };
 			phase = 'idle';
 		}, (cause: unknown) => {
 			if (signal.aborted) return;
@@ -152,7 +152,7 @@
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
 	);
 	function keepRecent() {
-		const next = recordRecentFind(recents, query);
+		const next = recordRecentFind(recents, shown?.q);
 		if (next !== recents && session) saveRecentFinds(session, local, (recents = next));
 	}
 	const playingId = $derived(player.selection.track?.id ?? null);
@@ -198,7 +198,7 @@
 				<SearchResultsView results={view} {lyrics} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
 			{:else if tab.id === 'lyrics' && !lyricsSearchable(query)}
 				<p class="hint">Lyrics search needs 3 or more words.</p>
-			{:else}
+			{:else if phase !== 'loading'}
 				<div class="notice empty">
 					<p><strong>No {tab.id === 'all' ? 'results' : tab.label.toLowerCase()} for “{query}”</strong></p>
 					{#if catalogueVisibility.showUnavailable}

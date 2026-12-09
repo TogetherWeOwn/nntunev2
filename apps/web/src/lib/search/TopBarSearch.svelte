@@ -1,13 +1,15 @@
 <script lang="ts">
+	import { beforeNavigate } from '$app/navigation';
 	import Icon from '#lib/design/Icon.svelte';
-	import { clearBox, focusMain, focusSearchBox, SEARCH_BOX_ID, searchBox, submit, syncFromUrl, typed } from './live.svelte.js';
+	import { cancelPending, clearBox, focusMain, focusSearchBox, SEARCH_BOX_ID, searchBox, submit, syncFromUrl, typed } from './live.svelte.js';
 
 	// The one search box: typing updates the URL and the results page live, with no dropdown. Styled by the shell layout.
 	let { browseCurrent = false }: { browseCurrent?: boolean } = $props();
 	$effect(syncFromUrl);
+	beforeNavigate(cancelPending);
 
 	function keydown(event: KeyboardEvent) {
-		if (event.key !== 'Escape') return;
+		if (event.key !== 'Escape' || event.isComposing) return;
 		// Chrome's own Escape would clear the box and fire an input that navigates.
 		event.preventDefault();
 		if (searchBox.text) clearBox();
