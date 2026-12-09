@@ -2778,7 +2778,7 @@ async fn artist_reads_rank_credits_and_link_only_one_web_url_per_label() {
         about
             .links
             .iter()
-            .map(|l| (l.label, l.url.as_str()))
+            .map(|l| (l.label.as_str(), l.url.as_str()))
             .collect::<Vec<_>>(),
         [("Wikipedia", "https://wiki.example/me")],
         "the javascript: link is dropped and a label keeps its first URL"
