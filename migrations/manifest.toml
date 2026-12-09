@@ -426,3 +426,8 @@ sha256 = "aa95c485d8c5ecad9711c1854b687532ea1573fb654cba1bf363518c872bd21d"
 file = "0084_member_settings.sql"
 target = "app"
 sha256 = "8bf55d858519a0691a745d8845f06d57f33837cfa54fcdedbb105a50a499884b"
+
+[[migration]]
+file = "0085_member_settings_runtime_grant.sql"
+target = "app"
+sha256 = "1fec3bfb0d245b77ab6d71eb26b00ca2c2ddea1beb9198ea00a5a943facdbbdc"
