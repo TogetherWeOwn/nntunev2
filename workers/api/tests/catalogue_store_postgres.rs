@@ -2604,7 +2604,7 @@ async fn credits_mirror() -> Client {
     mirror
         .batch_execute(&format!(
             "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
-             CREATE TEMP TABLE mb_recording_artist (recording_mbid uuid, position smallint, artist_mbid uuid, PRIMARY KEY (recording_mbid, position));
+             CREATE TEMP TABLE mb_recording_credit (recording_mbid uuid, position smallint, artist_mbid uuid, credited_name text NOT NULL DEFAULT '', join_phrase text NOT NULL DEFAULT '', PRIMARY KEY (recording_mbid, position));
              CREATE TEMP TABLE mb_url (mbid uuid PRIMARY KEY, url text);
              CREATE TEMP TABLE mb_artist_url (artist_mbid uuid, url_mbid uuid, link_name text);
              INSERT INTO mb_artist VALUES ('{me}', 'Me', 'Me', 'Group', 'NO'), ('{other}', 'Other', 'Other', 'Person', 'US'), ('{third}', 'Third', 'Third', NULL, NULL);
@@ -2612,7 +2612,7 @@ async fn credits_mirror() -> Client {
              INSERT INTO mb_release VALUES ('{own_release}', 'Own', 'Album', 2001, '{me}', '{own_group}');
              INSERT INTO mb_recording VALUES ('{own_recording}', 'Own song', 1000);
              INSERT INTO mb_track VALUES ('{own_release}', '{own_recording}', 1, 1);
-             INSERT INTO mb_recording_artist VALUES ('{own_recording}', 0, '{me}'), ('{own_recording}', 1, '{other}');
+             INSERT INTO mb_recording_credit VALUES ('{own_recording}', 0, '{me}'), ('{own_recording}', 1, '{other}');
              INSERT INTO mb_url VALUES ('{u1}', 'https://wiki.example/me'), ('{u2}', 'javascript:alert(1)');
              INSERT INTO mb_artist_url VALUES ('{me}', '{u1}', 'wikipedia'), ('{me}', '{u2}', 'official homepage');",
             u1 = id(5, 1),
@@ -2632,9 +2632,9 @@ async fn credits_mirror() -> Client {
              INSERT INTO mb_release SELECT {release}, 'Release ' || n, 'Album', 2010 + n, '{other}', {group} FROM generate_series(1, 8) n;
              INSERT INTO mb_recording SELECT {recording}, 'Song ' || n, 1000 FROM generate_series(1, 8) n;
              INSERT INTO mb_track SELECT {release}, {recording}, 1, 1 FROM generate_series(1, 8) n;
-             INSERT INTO mb_recording_artist SELECT {recording}, 0, '{me}' FROM generate_series(1, 8) n;
-             INSERT INTO mb_recording_artist SELECT {recording}, 1, '{other}' FROM generate_series(1, 2) n;
-             INSERT INTO mb_recording_artist SELECT {recording}, 2, '{third}' FROM generate_series(1, 1) n;"
+             INSERT INTO mb_recording_credit SELECT {recording}, 0, '{me}' FROM generate_series(1, 8) n;
+             INSERT INTO mb_recording_credit SELECT {recording}, 1, '{other}' FROM generate_series(1, 2) n;
+             INSERT INTO mb_recording_credit SELECT {recording}, 2, '{third}' FROM generate_series(1, 1) n;"
         ))
         .await
         .unwrap();

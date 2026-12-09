@@ -3,7 +3,7 @@
 //!
 //! Only CC0 mirror data is read; MusicBrainz tags, genres and ratings are
 //! CC BY-NC-SA and never are. "Fans also like" is therefore the artists who
-//! share recording credits with this one. `mb_recording_artist` has no index
+//! share recording credits with this one. `mb_recording_credit` has no index
 //! on `artist_mbid` yet (PARITY-MB-DATA wishlist): until it has one, a loaded
 //! table makes the two credit reads scan it. Credits are capped at `CREDITS`
 //! recordings, in recording order, so a prolific artist costs a bounded join.
@@ -30,7 +30,7 @@ const LINKS_SQL: &str = "SELECT l.link_name, u.url FROM mb_artist_url l \
      ORDER BY l.link_name, u.url LIMIT 100";
 // Groups holding a recording this artist is credited on, minus their own
 // releases and groups. `$3` bounds the credited recordings, `$2` the rows.
-const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_recording_artist \
+const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3), \
      groups AS (SELECT r.release_group_mbid AS gid, min(r.year) AS year FROM credited c \
        JOIN mb_track t ON t.recording_mbid = c.recording_mbid \
@@ -44,12 +44,12 @@ const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_re
      WHERE g.artist_mbid IS DISTINCT FROM $1::text::uuid \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT $2";
 // Co-credited artists by distinct shared recordings. The second read of
-// `mb_recording_artist` is by its primary key (recording, position).
-const FANS_SQL: &str = "WITH mine AS (SELECT recording_mbid FROM mb_recording_artist \
+// `mb_recording_credit` is by its primary key (recording, position).
+const FANS_SQL: &str = "WITH mine AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3) \
      SELECT a.mbid::text AS mbid, a.name, a.type, a.country::text AS country \
      FROM (SELECT o.artist_mbid, count(DISTINCT o.recording_mbid) AS shared FROM mine \
-         JOIN mb_recording_artist o ON o.recording_mbid = mine.recording_mbid \
+         JOIN mb_recording_credit o ON o.recording_mbid = mine.recording_mbid \
          WHERE o.artist_mbid <> $1::text::uuid GROUP BY o.artist_mbid) s \
      JOIN mb_artist a ON a.mbid = s.artist_mbid \
      ORDER BY s.shared DESC, a.name ASC, a.mbid ASC LIMIT $2";
