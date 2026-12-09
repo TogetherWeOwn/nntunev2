@@ -529,10 +529,22 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
 
-function showUnavailable(body: unknown): boolean {
-	const value = (body as { show_unavailable?: unknown } | null)?.show_unavailable;
-	if (typeof value !== 'boolean') throw new Error('Invalid member settings');
-	return value;
+export const STREAMING_QUALITIES = ['auto', 'lossless', 'data_saver'] as const;
+export const GENDERS = ['woman', 'man', 'non_binary', 'something_else', 'prefer_not_to_say'] as const;
+export type StreamingQuality = (typeof STREAMING_QUALITIES)[number];
+export type Gender = (typeof GENDERS)[number];
+
+/** Everything a member keeps in their settings. Dates are `YYYY-MM-DD`, countries ISO 3166-1 alpha-2. */
+export interface MemberSettings {
+	show_unavailable: boolean;
+	tailored_recommendations: boolean;
+	streaming_quality: StreamingQuality;
+	mono_audio: boolean;
+	country: string | null;
+	birthday: string | null;
+	gender: Gender | null;
+	email_news: boolean;
+	email_new_music: boolean;
 }
 
 export type MemberLibraryKind = 'album' | 'artist' | 'playlist';
@@ -566,6 +578,23 @@ const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${
 export type HiddenTrack = { id: string; title: string; artist: string };
 export type HiddenArtist = { id: string; name: string };
 export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
+
+export const DEFAULT_MEMBER_SETTINGS: MemberSettings = {
+	show_unavailable: true, tailored_recommendations: true, streaming_quality: 'auto', mono_audio: false,
+	country: null, birthday: null, gender: null, email_news: false, email_new_music: false
+};
+
+export type TasteKind = 'track' | 'playlist';
+export interface TasteExclusion { kind: TasteKind; target_id: string; created_at: number }
+
+// The API sends every field; one missing from an older deploy keeps its default.
+function memberSettings(body: unknown): MemberSettings {
+	if (typeof (body as { show_unavailable?: unknown } | null)?.show_unavailable !== 'boolean') throw new Error('Invalid member settings');
+	return { ...DEFAULT_MEMBER_SETTINGS, ...(body as MemberSettings) };
+}
+
+const attachmentName = (header: string | null) =>
+	/filename="?([^";]+)"?/i.exec(header ?? '')?.[1]?.split(/[\\/]/).pop() || 'nntune-export.zip';
 
 export class ApiClient {
 	private readonly baseUrl: string;
@@ -634,13 +663,30 @@ export class ApiClient {
 		});
 	}
 
-	/** Whether the member's website shows catalogue songs we don't have yet. */
-	async getMemberSettings(signal?: AbortSignal): Promise<boolean> {
-		return showUnavailable(await this.get<unknown>('/v1/me/settings', undefined, signal));
+	async getMemberSettings(signal?: AbortSignal): Promise<MemberSettings> {
+		return memberSettings(await this.get<unknown>('/v1/me/settings', undefined, signal));
 	}
 
-	async putMemberSettings(show: boolean): Promise<boolean> {
-		return showUnavailable(await this.put<unknown>('/v1/me/settings', { show_unavailable: show }));
+	async putMemberSettings(patch: Partial<MemberSettings>): Promise<MemberSettings> {
+		return memberSettings(await this.put<unknown>('/v1/me/settings', patch));
+	}
+
+	async getTasteExclusions(signal?: AbortSignal): Promise<TasteExclusion[]> {
+		const { items } = await this.get<{ items?: unknown[] }>('/v1/me/taste-exclusions', undefined, signal);
+		if (!Array.isArray(items)) throw new Error('Invalid taste exclusions');
+		return items as TasteExclusion[];
+	}
+
+	/** Puts a track or playlist out of (`on`) or back into the member's taste profile. */
+	async setTasteExclusion(kind: TasteKind, targetId: string, on: boolean): Promise<void> {
+		const body = { kind, target_id: targetId };
+		await (on ? this.put('/v1/me/taste-exclusions', body) : this.delete('/v1/me/taste-exclusions', undefined, body));
+	}
+
+	/** A zip copy of the member's account data. Nothing is deleted. */
+	async exportMyData(signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
+		const { data, headers } = await this.requestWithStatus<Blob>('/v1/me/export', { method: 'POST', signal }, { binary: true });
+		return { blob: data, filename: attachmentName(headers.get('content-disposition')) };
 	}
 
 	/** The member's saved albums, followed artists and saved playlists, newest saved first. */
@@ -1130,7 +1176,7 @@ export class ApiClient {
 	private async requestWithStatus<T>(
 		path: string,
 		init: RequestInit,
-		{ expected, statusOnly }: { expected?: string; statusOnly?: (status: number) => boolean } = {}
+		{ expected, statusOnly, binary }: { expected?: string; statusOnly?: (status: number) => boolean; binary?: boolean } = {}
 	): Promise<{ data: T; status: number; headers: Headers }> {
 		const route = path.split('?', 1)[0];
 		if (!route.startsWith('/') || route.startsWith('//') || route.includes('\\') ||
@@ -1252,7 +1298,7 @@ export class ApiClient {
 				return { data: undefined as T, status: 204, headers: response.headers };
 			}
 			try {
-				const data = (await Promise.race([aborted, readCappedJson(response, bodyDeadline.signal)])) as T;
+				const data = (await Promise.race([aborted, binary ? response.blob() : readCappedJson(response, bodyDeadline.signal)])) as T;
 				assertCurrent();
 				return { data, status: response.status, headers: response.headers };
 			} catch (error) {

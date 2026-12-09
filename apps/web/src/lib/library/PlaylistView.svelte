@@ -24,6 +24,7 @@
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { memberPlaylists, type PlaylistRead } from './member-playlists.svelte.js';
 	import { playlistActions, playlistHref } from './playlist-menu.js';
+	import { tasteExclusions } from '../settings/taste-exclusions.svelte.js';
 	import { playlistDialogs } from './playlist-dialogs.svelte.js';
 	import { moved, trackRow, unavailable } from './playlist-rows.js';
 	import RecommendedSongs from './RecommendedSongs.svelte';
@@ -66,7 +67,7 @@
 	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
 	// Folders and the other playlists feed the menus, and phones have no sidebar to load them.
-	onMount(() => void memberPlaylists.load());
+	onMount(() => { void memberPlaylists.load(); void tasteExclusions.load(); });
 
 	$effect(() => {
 		const wanted = id;
@@ -155,6 +156,7 @@
 		}
 	}
 
+	const out = $derived(own && tasteExclusions.has('playlist', id));
 	const menu = $derived<MenuAction[]>(playlist && own
 		? playlistActions(playlist, () => void goto('/library'))
 		: playlist?.is_public !== false ? [{ label: 'Copy link', run: () => void copyLink() }] : []);
@@ -199,7 +201,7 @@
 				{/if}
 			{/snippet}
 			{#snippet meta()}
-				<span>{visibility}</span><span>{summary}</span>
+				<span>{visibility}</span><span>{summary}</span>{#if out}<span>Excluded from your taste profile</span>{/if}
 			{/snippet}
 		</CollectionHeader>
 		<ActionRow {playing} canPlay={playable.length > 0} playLabel={`Play ${playlist.name}`} {menu}

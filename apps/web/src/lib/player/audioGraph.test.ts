@@ -100,7 +100,7 @@ test('a cross-origin stream or a refused capture is never routed into the graph'
 	context.failSource = true;
 	expect(graph.connect(track())).toBeUndefined();
 	// A refused capture leaves nothing attached to the shared bus.
-	expect(context.gains.slice(2).flatMap((node) => node.connections)).toEqual([]);
+	expect(context.gains.slice(3).flatMap((node) => node.connections)).toEqual([]);
 });
 
 test('the equalizer follows the preference live and is a zero-gain bypass while off', async () => {
@@ -145,7 +145,7 @@ test('a hundred tracks leave no nodes or timers behind', async () => {
 	const { context, graph } = setup();
 	await graph.wake();
 	for (let i = 0; i < 100; i++) graph.connect(track(`/v1/plays/media/${i}`))!.disconnect();
-	const perTrack = [...context.gains.slice(2), ...context.analysers, ...context.sources.map(({ node }) => node)];
+	const perTrack = [...context.gains.slice(3), ...context.analysers, ...context.sources.map(({ node }) => node)];
 	expect(perTrack).toHaveLength(400);
 	expect(perTrack.every((node) => node.disconnected > 0)).toBe(true);
 	expect(vi.getTimerCount()).toBe(0);
@@ -165,4 +165,23 @@ test('a new track starts from the gain the previous one reached', async () => {
 	expect(reached).toBeGreaterThan(2);
 	graph.connect(track('/v1/plays/media/b'));
 	expect(context.gains.at(-2)!.gain.value).toBeCloseTo(reached, 6);
+});
+
+test('mono mixes both ears into one signal at the end of the shared chain, and off leaves it a pass-through', () => {
+	const context = new FakeContext();
+	const listeners = new Set<(on: boolean) => void>();
+	let on = true;
+	const mono = { get: () => on, subscribe: (run: (on: boolean) => void) => (listeners.add(run), () => void listeners.delete(run)) };
+	const storage = { getItem: () => JSON.stringify(DEFAULT_PLAYBACK_PREFS), setItem: vi.fn() };
+	const graph = createAudioGraph(createPlaybackPrefs(() => storage), () => context as unknown as AudioContext, mono);
+	void graph.wake();
+	const mix = context.gains.find((node) => node.connections.includes(context.destination));
+	expect(mix).toMatchObject({ channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+
+	on = false;
+	for (const run of listeners) run(false);
+	expect(mix).toMatchObject({ channelCount: 2, channelCountMode: 'max' });
+
+	graph.destroy();
+	expect(listeners.size).toBe(0);
 });
