@@ -797,3 +797,10 @@ with `first_cycle_still_running` and leaves the service running with the timer
 disabled: stopping it mid-packet could leave a hot SQLite journal that the
 read-only `plan` cannot open. Once the service is inactive with no queued start
 job, `plan` and `apply` again; both refuse until then. `rollback` stops both units and retains both checkpoints.
+
+## Wikidata genres
+
+`python3 -I wikidata_genres.py <curated-dir> --cache-dir <dir> --out-dir <dir> [--limit N]` reads the ETL sidecars `mbdump-artist_wikidata.tsv`, `mbdump-genre_wikidata.tsv` and `mbdump-genre.tsv` and writes `mbdump-artist_genre.tsv` (artist MBID, genre MBID; sorted, deduplicated) plus `artist_genre.report.json` (counts, unmapped top 50 labels, requests, elapsed) to `--out-dir`.
+It batches 50 artists per `wbgetentities` call, reads P136 (genre), maps each Q-id through the genre table, and maps leftovers by exact case-folded English label to the MB genre name. Anything else is dropped and counted.
+It is a polite client (`nntune-genre-sidecar/1.0`, one request at a time, at most 2 per second, `maxlag=5`, backoff on 429/503 and `Retry-After`), and `--cache-dir` keeps every answer, so a rerun costs no requests; delete the cache to refresh.
+Licence basis: MusicBrainz's own artist-genre votes are CC BY-NC-SA and are never loaded; only the CC0 genre list and Wikidata's CC0 P136 claims feed the table ([ADR 0012](../../docs/adr/0012-compliant-youtube-video-and-brainz-data.md)).
