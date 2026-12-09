@@ -272,6 +272,46 @@ fn map_snapshot(
     work: OrderWork,
 ) -> Result<Snapshot, BudgetExceeded> {
     use crate::subsonic_dispatch::snapshot_order::order_snapshot;
+    let (mut out_artists, mut out_albums, mut out_songs) = map_rows(artists, releases, tracks)?;
+    order_snapshot(
+        &mut out_artists,
+        &mut out_albums,
+        &mut out_songs,
+        artists,
+        work,
+    )
+    .map_err(|_| BudgetExceeded)?;
+    Ok((out_artists, out_albums, out_songs))
+}
+
+/// Build rows that a paged read already returned in their final order, so no sort is charged.
+/// The raw rows and every output copy count against the same per-row and total byte limits as
+/// [`build_owned_bounded_snapshot`]. Callers keep each set to a page: releases are matched to
+/// artists and tracks by scanning.
+pub fn build_paged_snapshot(
+    budget: &mut ConstructionBudget,
+    artists: &[ArtistDbRow],
+    releases: &[ReleaseDbRow],
+    tracks: &[TrackDbRow],
+    per_row: usize,
+    total: usize,
+) -> Result<Snapshot, BudgetExceeded> {
+    let mut plan = ConstructionBudget::new(usize::MAX);
+    let mut bytes = snapshot_bytes::SnapshotBytes::new(per_row, total);
+    plan.charge_payload_bytes(bytes.raw_and_output(artists, releases, tracks)?)?;
+    vec_of::<ArtistDbRow>(&mut plan, artists.len())?;
+    vec_of::<ReleaseDbRow>(&mut plan, releases.len())?;
+    vec_of::<TrackDbRow>(&mut plan, tracks.len())?;
+    plan_snapshot_output(&mut plan, artists, releases, tracks)?;
+    budget.charge_payload_bytes(plan.charged())?;
+    map_rows(artists, releases, tracks)
+}
+
+fn map_rows(
+    artists: &[ArtistDbRow],
+    releases: &[ReleaseDbRow],
+    tracks: &[TrackDbRow],
+) -> Result<Snapshot, BudgetExceeded> {
     fn copy(s: &str) -> Result<String, BudgetExceeded> {
         let mut out = String::new();
         out.try_reserve_exact(s.len()).map_err(|_| BudgetExceeded)?;
@@ -349,14 +389,6 @@ fn map_snapshot(
             artist_id: copy(t.artist_mbid.as_deref().unwrap_or(""))?,
         });
     }
-    order_snapshot(
-        &mut out_artists,
-        &mut out_albums,
-        &mut out_songs,
-        artists,
-        work,
-    )
-    .map_err(|_| BudgetExceeded)?;
     Ok((out_artists, out_albums, out_songs))
 }
 

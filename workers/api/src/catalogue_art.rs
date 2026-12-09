@@ -598,41 +598,7 @@ pub(super) async fn enrich_private_entries(
     }))
     .await;
     hits.extend(read);
-    let releases: HashMap<_, _> = hits
-        .into_iter()
-        .map(|hit| (hit.release_mbid.clone(), hit))
-        .collect();
-    for entry in entries.iter_mut() {
-        if let Some(hit) = entry.release_mbid.as_ref().and_then(|id| releases.get(id)) {
-            entry.artist_mbid.clone_from(&hit.artist_mbid);
-            entry.artist.clone_from(&hit.artist_name);
-            entry.release.clone_from(&hit.title);
-            let performers = hit
-                .performers
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
-            let performer = performers.as_ref().and_then(|list| {
-                list.as_array()?.iter().find_map(|row| {
-                    let [recording, id, name] = row.as_array()?.as_slice() else {
-                        return None;
-                    };
-                    entry
-                        .recording_mbids
-                        .iter()
-                        .any(|mbid| {
-                            recording
-                                .as_str()
-                                .is_some_and(|r| r.eq_ignore_ascii_case(mbid))
-                        })
-                        .then(|| Some((id.as_str()?.to_owned(), name.as_str()?.to_owned())))?
-                })
-            });
-            if let Some((id, name)) = performer {
-                entry.album_artist_mbid = entry.artist_mbid.replace(id);
-                entry.album_artist = entry.artist.replace(name);
-            }
-        }
-    }
+    crate::catalogue::apply_release_hits(entries, hits);
 }
 
 #[cfg(test)]

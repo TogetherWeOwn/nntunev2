@@ -168,6 +168,16 @@ pub struct ProductionStore {
     /// timestamp that would pin client caches forever.
     now_millis: i64,
     art_origin: Option<String>,
+    browse: Option<BrowsePage>,
+}
+
+/// What a paged browse read hands the store: the vectors it was built with already hold the
+/// requested page in its final order, and these are the counts the rows alone cannot give.
+#[derive(Clone, Debug, Default)]
+pub struct BrowsePage {
+    pub songs: usize,
+    pub album_songs: HashMap<String, usize>,
+    pub artist_albums: HashMap<String, usize>,
 }
 
 impl ProductionStore {
@@ -189,7 +199,13 @@ impl ProductionStore {
             tracks,
             now_millis,
             art_origin: None,
+            browse: None,
         }
+    }
+
+    pub(crate) fn with_browse(mut self, page: Option<BrowsePage>) -> Self {
+        self.browse = page;
+        self
     }
 
     pub(crate) fn with_art_origin(mut self, origin: Option<String>) -> Self {
@@ -375,6 +391,13 @@ fn not_authorized() -> (i64, String) {
     )
 }
 
+fn unsupported_album_list(kind: &str) -> (i64, String) {
+    (
+        code::GENERIC,
+        format!("Unsupported album list type: {kind}"),
+    )
+}
+
 fn catalogue_date_desc(left: &Option<String>, right: &Option<String>) -> std::cmp::Ordering {
     right.cmp(left)
 }
@@ -413,6 +436,52 @@ impl Library for ProductionStore {
 
     fn album(&self, id: &str) -> Option<Album> {
         self.albums.iter().find(|a| a.id == id).cloned()
+    }
+
+    fn song_count(&self) -> usize {
+        self.browse.as_ref().map_or(self.songs.len(), |page| page.songs)
+    }
+
+    fn album_song_count(&self, album_id: &str) -> usize {
+        match self.browse.as_ref().and_then(|page| page.album_songs.get(album_id)) {
+            Some(count) => *count,
+            None => self.songs_for_album(album_id).len(),
+        }
+    }
+
+    fn artist_album_count(&self, artist_id: &str) -> usize {
+        match self
+            .browse
+            .as_ref()
+            .and_then(|page| page.artist_albums.get(artist_id))
+        {
+            Some(count) => *count,
+            None => self.albums_for_artist(artist_id).len(),
+        }
+    }
+
+    fn search_artists_page(&self, query: &str, offset: usize, count: usize) -> Vec<Artist> {
+        if self.browse.is_some() {
+            return self.artists.clone();
+        }
+        let hits = self.search_artists(query).into_iter();
+        hits.skip(offset).take(count).collect()
+    }
+
+    fn search_albums_page(&self, query: &str, offset: usize, count: usize) -> Vec<Album> {
+        if self.browse.is_some() {
+            return self.albums.clone();
+        }
+        let hits = self.search_albums(query).into_iter();
+        hits.skip(offset).take(count).collect()
+    }
+
+    fn search_songs_page(&self, query: &str, offset: usize, count: usize) -> Vec<Song> {
+        if self.browse.is_some() {
+            return self.songs.clone();
+        }
+        let hits = self.search_songs(query).into_iter();
+        hits.skip(offset).take(count).collect()
     }
 
     fn all_albums(&self) -> Vec<Album> {
@@ -463,6 +532,14 @@ impl Library for ProductionStore {
     }
 
     fn album_list2(&self, query: AlbumListQuery<'_>) -> Result<Vec<Album>, (i64, String)> {
+        if self.browse.is_some() {
+            return match query.list_type {
+                "random" | "newest" | "alphabeticalByName" | "alphabeticalByArtist" | "byYear" => {
+                    Ok(self.albums.clone())
+                }
+                kind => Err(unsupported_album_list(kind)),
+            };
+        }
         // Albums with at least one member song, via a set so the filter is
         // O(songs + albums) rather than a per-album scan of the snapshot.
         let albums_with_songs: HashSet<&str> = self
@@ -494,12 +571,7 @@ impl Library for ProductionStore {
                         .then_with(|| a.id.cmp(&b.id))
                 });
             }
-            kind => {
-                return Err((
-                    code::GENERIC,
-                    format!("Unsupported album list type: {kind}"),
-                ))
-            }
+            kind => return Err(unsupported_album_list(kind)),
         }
         Ok(albums
             .into_iter()

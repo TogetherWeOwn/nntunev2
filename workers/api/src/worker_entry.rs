@@ -1953,6 +1953,30 @@ impl PgStore {
         self.finish_private_page(page).await
     }
 
+    /// The Subsonic mount's browse routes, paged over the whole shared catalogue.
+    async fn shared_browse(
+        &self,
+        db: &PgClient,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+        scope: crate::private_playback::browser::BrowserScope<'_>,
+        read: &nntune_subsonic::browse::BrowseRead,
+    ) -> Result<crate::subsonic_browse::Browse, StoreError> {
+        let shared = crate::private_library_browse::Shared::new(
+            user_id,
+            policy,
+            scope,
+            SUBSONIC_ROW_TEXT_BYTES,
+        )?;
+        let browse = if matches!(read, nntune_subsonic::browse::BrowseRead::ScanCount) {
+            crate::subsonic_browse::scan_count(db, &shared).await
+        } else {
+            let mirror = self.connect_mirror().await?;
+            crate::subsonic_browse::read(db, &mirror, &shared, read).await
+        };
+        browse.map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
+    }
+
     async fn query_private_access(
         &self,
         db: &PgClient,
@@ -3191,7 +3215,7 @@ fn catalogue_library_track_from_row(
 }
 
 /// Map one mirror release hit (title with artist) to the catalogue hit.
-fn catalogue_library_release_from_row(
+pub(crate) fn catalogue_library_release_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<crate::catalogue::LibraryReleaseHit, StoreError> {
     Ok(crate::catalogue::LibraryReleaseHit {
@@ -10769,6 +10793,36 @@ fn construct_production_subsonic_snapshot(
     .map_err(|_| subsonic_catalogue_error(query))
 }
 
+/// Rows that a paged read ordered already are built as they are; the capped snapshot is sorted.
+fn construct_browse_snapshot(
+    browse: &crate::subsonic_browse::Browse,
+    query: &str,
+    limits: SubsonicSnapshotLimits,
+) -> Result<crate::subsonic_snapshot_plan::Snapshot, nntune_subsonic::HttpResponse> {
+    if browse.page.is_none() {
+        return construct_production_subsonic_snapshot(
+            &browse.artists,
+            &browse.releases,
+            &browse.tracks,
+            query,
+            limits,
+        );
+    }
+    let mut budget =
+        nntune_subsonic::construction_budget::ConstructionBudget::new(limits.allocation_bytes);
+    let (artists, mut albums, mut songs) = crate::subsonic_snapshot_plan::build_paged_snapshot(
+        &mut budget,
+        &browse.artists,
+        &browse.releases,
+        &browse.tracks,
+        limits.row_text_bytes,
+        limits.total_text_bytes,
+    )
+    .map_err(|_| subsonic_catalogue_error(query))?;
+    browse.arrange(&mut albums, &mut songs);
+    Ok((artists, albums, songs))
+}
+
 fn parse_subsonic_mount_credentials(
     method: &str,
     query: &str,
@@ -10920,29 +10974,45 @@ pub async fn subsonic_mount(
             );
         }
         with_production_snapshot(merged, async move {
+            let read = nntune_subsonic::browse::browse_read(method, path, query, body);
             let catalogue = catalogue_for_route(path, || async {
                 let settings = private_browser_worker::Settings::load(&env).ok_or(StoreError)?;
                 PgStore::bounded(
                     async {
-                        store
-                            .shared_library_with_title_limit(
-                                &*store.connect().await?,
-                                principal.user_id(),
-                                policy,
-                                settings.scope(),
-                                Some(SUBSONIC_ROW_TEXT_BYTES),
-                            )
-                            .await
-                            .map(Option::unwrap_or_default)
+                        let db = store.connect().await?;
+                        match &read {
+                            Some(read) => {
+                                store
+                                    .shared_browse(
+                                        &db,
+                                        principal.user_id(),
+                                        policy,
+                                        settings.scope(),
+                                        read,
+                                    )
+                                    .await
+                            }
+                            None => store
+                                .shared_library_with_title_limit(
+                                    &db,
+                                    principal.user_id(),
+                                    policy,
+                                    settings.scope(),
+                                    Some(SUBSONIC_ROW_TEXT_BYTES),
+                                )
+                                .await
+                                .map(Option::unwrap_or_default)
+                                .map(core::private_catalogue)
+                                .map(crate::subsonic_browse::Browse::capped),
+                        }
                     },
                     TOTAL_TIMEOUT_MS,
                 )
                 .await
-                .map(core::private_catalogue)
             })
             .await;
-            let (artist_rows, release_rows, track_rows) = match catalogue {
-                Ok(rows) => rows,
+            let browse = match catalogue {
+                Ok(browse) => browse,
                 Err(_) => return respond_document(&subsonic_catalogue_error(merged)),
             };
             let (email, role) = match store.subsonic_account(principal.user_id()).await {
@@ -10960,25 +11030,21 @@ pub async fn subsonic_mount(
                 is_admin,
                 is_manager: role == "manager",
             };
-            let (artists, albums, songs) = match construct_production_subsonic_snapshot(
-                &artist_rows,
-                &release_rows,
-                &track_rows,
-                merged,
-                PRODUCTION_SNAPSHOT_LIMITS,
-            ) {
-                Ok(snapshot) => snapshot,
-                Err(response) => return respond_document(&response),
-            };
+            let (artists, albums, songs) =
+                match construct_browse_snapshot(&browse, merged, PRODUCTION_SNAPSHOT_LIMITS) {
+                    Ok(snapshot) => snapshot,
+                    Err(response) => return respond_document(&response),
+                };
             let snapshot = core::ProductionStore::new(
                 identity,
                 account,
                 artists,
                 albums,
                 songs,
-                track_rows,
+                browse.tracks,
                 now_millis as i64,
-            );
+            )
+            .with_browse(browse.page);
             let app = SubsonicApp::production(snapshot.with_art_origin(art_origin));
             respond_document(&app.handle(method, path, query, body))
         })
@@ -11944,6 +12010,8 @@ mod tests {
             .expect("construction guard ends inside the authentication callback");
         assert!(admitted.contains("catalogue_for_route("));
         assert!(admitted.contains(".shared_library_with_title_limit("));
+        assert!(admitted.contains(".shared_browse("));
+        assert!(admitted.contains("browse_read(method, path, query, body)"));
         assert!(admitted.contains("Some(SUBSONIC_ROW_TEXT_BYTES)"));
         assert!(before_admission.contains(
             "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"
@@ -11971,12 +12039,11 @@ mod tests {
         let checked: String = r#"
             email, is_admin, is_manager: role == "manager",
             };
-            let (artists, albums, songs) = match construct_production_subsonic_snapshot(
-                &artist_rows, &release_rows, &track_rows, merged, PRODUCTION_SNAPSHOT_LIMITS,
-            ) {
-                Ok(snapshot) => snapshot,
-                Err(response) => return respond_document(&response),
-            };
+            let (artists, albums, songs) =
+                match construct_browse_snapshot(&browse, merged, PRODUCTION_SNAPSHOT_LIMITS) {
+                    Ok(snapshot) => snapshot,
+                    Err(response) => return respond_document(&response),
+                };
             let snapshot = core::
         "#
         .split_ascii_whitespace()

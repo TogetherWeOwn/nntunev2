@@ -21,7 +21,7 @@ pub(crate) struct Scope {
     library_id: String,
 }
 
-fn canonical_uuid(value: &str) -> bool {
+pub(crate) fn canonical_uuid(value: &str) -> bool {
     is_uuid_shaped(value) && !value.bytes().any(|b| b.is_ascii_uppercase())
 }
 
@@ -399,36 +399,36 @@ fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, St
     {
         return Ok(Some(Vec::new()));
     }
-    rows.iter()
-        .map(|row| {
-            let id: String = row.try_get(0).map_err(|_| StoreError)?;
-            let position = |column| -> Result<Option<i16>, StoreError> {
-                Ok(i16::try_from(row.try_get::<_, i32>(column).map_err(|_| StoreError)?).ok())
-            };
-            Ok(LibraryEntry {
-                occurrence_key: format!("private:{id}"),
-                id,
-                like_target_id: None,
-                recording_mbids: row
-                    .try_get::<_, Option<String>>(1)
-                    .map_err(|_| StoreError)?
-                    .into_iter()
-                    .collect(),
-                release_mbid: row.try_get(2).map_err(|_| StoreError)?,
-                title: Some(row.try_get::<_, String>(3).map_err(|_| StoreError)?),
-                duration_ms: row.try_get(4).map_err(|_| StoreError)?,
-                track_no: position(5usize)?,
-                medium_no: position(6usize)?,
-                artist: None,
-                artist_mbid: None,
-                album_artist: None,
-                album_artist_mbid: None,
-                release: None,
-                art_url: None,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+    rows.iter().map(entry).collect::<Result<Vec<_>, _>>().map(Some)
+}
+
+/// A shared-catalogue track row: id, recording, release, title, duration, track and disc number.
+pub(crate) fn entry(row: &tokio_postgres::Row) -> Result<LibraryEntry, StoreError> {
+    let id: String = row.try_get(0).map_err(|_| StoreError)?;
+    let position = |column| -> Result<Option<i16>, StoreError> {
+        Ok(i16::try_from(row.try_get::<_, i32>(column).map_err(|_| StoreError)?).ok())
+    };
+    Ok(LibraryEntry {
+        occurrence_key: format!("private:{id}"),
+        id,
+        like_target_id: None,
+        recording_mbids: row
+            .try_get::<_, Option<String>>(1)
+            .map_err(|_| StoreError)?
+            .into_iter()
+            .collect(),
+        release_mbid: row.try_get(2).map_err(|_| StoreError)?,
+        title: Some(row.try_get::<_, String>(3).map_err(|_| StoreError)?),
+        duration_ms: row.try_get(4).map_err(|_| StoreError)?,
+        track_no: position(5usize)?,
+        medium_no: position(6usize)?,
+        artist: None,
+        artist_mbid: None,
+        album_artist: None,
+        album_artist_mbid: None,
+        release: None,
+        art_url: None,
+    })
 }
 
 /// The newest `limit` playable tracks of the shared catalogue for a caller in the listening

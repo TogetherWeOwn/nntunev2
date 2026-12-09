@@ -94,6 +94,7 @@ pub mod preference_rows;
 pub mod private_catalogue_playable;
 pub mod private_catalogue_read;
 pub mod private_library;
+mod private_library_browse;
 pub mod private_listening;
 pub mod private_playback;
 #[cfg(all(
@@ -125,6 +126,7 @@ mod slow_steps;
 pub mod storage_digest_read;
 pub mod stripe;
 pub mod subsonic_auth;
+mod subsonic_browse;
 pub mod subsonic_config;
 pub mod subsonic_dispatch;
 pub mod subsonic_experiment_gate;
