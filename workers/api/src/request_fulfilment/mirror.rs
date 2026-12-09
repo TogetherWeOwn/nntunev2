@@ -199,7 +199,9 @@ fn album_at_sql() -> String {
 /// across a remaster, so a remaster's barcode never confirms the original), and
 /// answers as the requested release; a recording target needs that recording
 /// itself at the position. A recording whose ISRCs do not include the source's
-/// is another recording, whatever its position.
+/// is another recording, whatever its position. The release must carry ISRCs
+/// somewhere: the fetched files are checked by them, and a release without any
+/// is confirmed by its whole tracklist instead.
 const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
@@ -218,6 +220,8 @@ const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
                    FROM mb_track x WHERE x.release_mbid = r.mbid) = (SELECT recordings FROM edition)))) \
          OR (NOT $1 AND rec.mbid = $2::text::uuid)) \
        AND t.medium_no = $3 AND t.track_no = $4 \
+       AND EXISTS (SELECT FROM mb_track y JOIN mb_recording_isrc yi USING (recording_mbid) \
+         WHERE y.release_mbid = r.mbid) \
        AND rec.duration_ms IS NOT NULL AND abs(rec.duration_ms::bigint - $6) <= $7 \
        AND ($8::text IS NULL \
          OR NOT EXISTS (SELECT FROM mb_recording_isrc n WHERE n.recording_mbid = rec.mbid) \
@@ -712,7 +716,8 @@ impl<C: PgQuery> PgMirror<C> {
         // A confirmed recording uses its home release when the match did not
         // confirm one. An album sibling needs an exact position and its ISRC,
         // or a recording the mirror has no ISRC for on a confirmed release
-        // (its album was confirmed by tracklist before the fetch).
+        // (its album was confirmed by tracklist before the fetch) whose file's
+        // ISRC is no other recording's.
         let rows = self
             .client
             .query_typed(
@@ -730,7 +735,8 @@ impl<C: PgQuery> PgMirror<C> {
                AND ($5::text IS NULL OR EXISTS (SELECT FROM public.mb_recording_isrc i
                     WHERE i.recording_mbid = rec.mbid AND i.isrc = $5)
                     OR ($2 IS NOT NULL AND NOT EXISTS (SELECT FROM public.mb_recording_isrc n
-                         WHERE n.recording_mbid = rec.mbid)))
+                         WHERE n.recording_mbid = rec.mbid)
+                       AND NOT EXISTS (SELECT FROM public.mb_recording_isrc k WHERE k.isrc = $5)))
              LIMIT 2",
                 &[
                     (recording, Type::TEXT),

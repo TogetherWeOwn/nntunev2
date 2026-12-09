@@ -545,6 +545,8 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     const ZAMA: &str = "ba0b0b0b-0000-4000-8000-000000000010";
     const STIEK: &str = "ba0b0b0b-0000-4000-8000-000000000011";
     const UGLY: &str = "ba0b0b0b-0000-4000-8000-000000000012";
+    const ZERO: &str = "ba0b0b0b-0000-4000-8000-000000000050";
+    const ZERO_REC: &str = "ba0b0b0b-0000-4000-8000-000000000051";
     const ATAKE: &str = "ba0b0b0b-0000-4000-8000-000000000020";
     const MYRON: &str = "ba0b0b0b-0000-4000-8000-000000000021";
     const GROUP: &str = "ba0b0b0b-0000-4000-8000-000000000030";
@@ -562,25 +564,26 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
              INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'thank u, next');
              INSERT INTO mb_release (mbid, artist_mbid, title, release_group_mbid, year) VALUES \
                ('{ZAMA}', '{ARTIST}', 'ZAMA ZAMA', NULL, NULL), \
+               ('{ZERO}', '{ARTIST}', 'No ISRCs', NULL, NULL), \
                ('{ATAKE}', '{ARTIST}', 'Eternal Atake: LUV vs. the World 2', NULL, 2020), \
                ('{n0}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
                ('{n1}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
                ('{n2}', '{ARTIST}', 'thank u, next', '{GROUP}', 2019), \
                ('{REMASTER}', '{ARTIST}', 'thank u, next', '{GROUP}', 2020);
              INSERT INTO mb_release_barcode (release_mbid, barcode) VALUES \
-               ('{ZAMA}', '00193436474290'), ('{ATAKE}', '00075679820310'), \
+               ('{ZAMA}', '00193436474290'), ('{ATAKE}', '00075679820310'), ('{ZERO}', '00111111111118'), \
                ('{n0}', '00602577497452'), ('{n1}', '00602577464997'), ('{n2}', '00602577497421'), \
                ('{REMASTER}', '00602577400000');
              INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
                ('{STIEK}', '{ZAMA}', 'STIEK UIT', 204000), ('{UGLY}', '{ZAMA}', 'UGLY BOY', 190000), \
-               ('{MYRON}', '{ATAKE}', 'Myron', 224955), \
+               ('{MYRON}', '{ATAKE}', 'Myron', 224955), ('{ZERO_REC}', '{ZERO}', 'Zero', 100000), \
                ('{IMAGINE}', '{n0}', 'imagine', 212000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
-               ('{ZAMA}', '{STIEK}', 1, 1), ('{ZAMA}', '{UGLY}', 1, 2), ('{ATAKE}', '{MYRON}', 1, 1), \
+               ('{ZAMA}', '{STIEK}', 1, 1), ('{ZAMA}', '{UGLY}', 1, 2), ('{ATAKE}', '{MYRON}', 1, 1), ('{ZERO}', '{ZERO_REC}', 1, 1), \
                ('{n0}', '{IMAGINE}', 1, 1), ('{n1}', '{IMAGINE}', 1, 1), ('{n2}', '{IMAGINE}', 1, 1), \
                ('{REMASTER}', '{IMAGINE}', 1, 1);
              INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
-               ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237');",
+               ('{UGLY}', 'USXXX2000002'), ('{MYRON}', 'USAT22001372'), ('{IMAGINE}', 'USUM71822237');",
             n0 = NEXT[0], n1 = NEXT[1], n2 = NEXT[2],
         ))
         .await
@@ -604,14 +607,19 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     };
     let (r, s) = (TargetKind::Release, TargetKind::Recording);
 
-    // ZAMA ZAMA: 0 ISRCs anywhere; the source UPC has a leading zero, MusicBrainz's does not.
+    // ZAMA ZAMA (one ISRC here, so its files can be checked by it afterwards); the source UPC
+    // has a leading zero, MusicBrainz's does not.
+    let zero = |isrc| at_barcode("0111111111118", 1, 1, 100_000, isrc);
+    // A release without any ISRC is confirmed by its whole tracklist, never by one track's barcode.
+    assert_eq!(verdict(r, ZERO, zero(None)).await, None);
+    assert_eq!(verdict(s, ZERO_REC, zero(None)).await, None);
     let zama = |disc, no, ms, isrc| at_barcode("0193436474290", disc, no, ms, isrc);
     assert_eq!(
         verdict(r, ZAMA, zama(1, 1, 204_000, None)).await,
         Some((ZAMA.into(), STIEK.into()))
     );
     assert_eq!(
-        verdict(r, ZAMA, zama(1, 2, 190_900, Some("USXXX2000001"))).await,
+        verdict(r, ZAMA, zama(1, 2, 190_900, Some("USXXX2000002"))).await,
         Some((ZAMA.into(), UGLY.into()))
     );
     assert_eq!(

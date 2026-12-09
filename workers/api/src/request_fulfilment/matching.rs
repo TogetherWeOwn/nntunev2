@@ -191,7 +191,11 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
                 // the editions share must not make this album the requested one.
                 let album = match by_barcode {
                     Some(album) => Some(album),
-                    None if !album_requested || track.album_source_id.is_none() => None,
+                    // A release without ISRCs is confirmed by its tracklist alone, never by one track's
+                    // title and ISRC: its fetched files would then be accepted by position only.
+                    None if by_tracks || !album_requested || track.album_source_id.is_none() => {
+                        None
+                    }
                     None if d.mirror().other_edition(target, track).await? => None,
                     None => d.mirror().album_at(target, track).await?,
                 };
