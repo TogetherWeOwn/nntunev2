@@ -17,6 +17,7 @@ const test = base.extend<object, { origin: string }>({
 			resolve: { alias: {
 				'#lib': `${webRoot}src/lib`,
 				'$app/state': `${webRoot}tests/fixtures/artist-page/state.ts`,
+				'$app/navigation': `${webRoot}tests/fixtures/artist-page/navigation.ts`,
 				'$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`
 			} },
 			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
@@ -25,9 +26,9 @@ const test = base.extend<object, { origin: string }>({
 	}, { scope: 'worker' }]
 });
 
-async function open(page: Page, origin: string, mbid: string) {
+async function open(page: Page, origin: string, mbid: string, discography = false) {
 	await installCatalogueMocks(page);
-	await page.goto(`${origin}?mbid=${mbid}`);
+	await page.goto(`${origin}?mbid=${mbid}${discography ? '&discography' : ''}`);
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 	await page.evaluate(async () => {
 		await document.fonts.ready;
@@ -40,20 +41,28 @@ test('an artist with some tracks available plays, follows and filters releases',
 	await open(page, origin, artists[0].mbid);
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Aurora Signals');
 	await expect(page.getByRole('button', { name: 'Play Aurora Signals' })).toBeEnabled();
-	await expect(page.getByRole('list', { name: 'Popular tracks' }).getByRole('listitem')).toHaveCount(4);
+	const list = page.getByRole('list', { name: 'Popular tracks' });
+	await expect(list.getByRole('listitem')).toHaveCount(4);
 	await expect(page.getByRole('button', { name: 'See more' })).toHaveCount(0);
 
 	const follow = page.getByRole('button', { name: 'Follow', exact: true });
 	await follow.click();
 	await expect(page.getByRole('button', { name: 'Following' })).toHaveAttribute('aria-pressed', 'true');
 
+	await expect(list.getByRole('button', { name: 'Request Glass Harbor', exact: true })).toBeVisible();
+	await expect(list.getByRole('button', { name: 'Play Glass Harbor', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'About' })).toBeVisible();
+	await expect(page.getByText('Group from Norway')).toBeVisible();
+
 	const shelf = page.getByRole('region', { name: 'Discography' });
-	await expect(shelf.getByRole('link')).toHaveCount(2);
+	await expect(shelf.getByRole('link', { name: 'Show all Discography' })).toHaveAttribute('href', `/artist/${artists[0].mbid}/discography`);
+	const releases = shelf.getByRole('link').filter({ hasNotText: 'Show all' });
+	await expect(releases).toHaveCount(2);
 	await shelf.getByRole('button', { name: 'Singles and EPs' }).click();
-	await expect(shelf.getByRole('link')).toHaveText(['Glass Harbor']);
+	await expect(releases).toHaveText(['Glass Harbor']);
 	await expect(shelf.getByRole('button', { name: 'Request Glass Harbor' })).toHaveCount(0);
 	await shelf.getByRole('button', { name: 'Albums' }).click();
-	await expect(shelf.getByRole('link')).toHaveText(['Northern Drift']);
+	await expect(releases).toHaveText(['Northern Drift']);
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
@@ -82,15 +91,36 @@ test('an unknown artist says so and a failure shows its reference', async ({ pag
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Paper Satellites');
 });
 
-for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+test('the discography page lists every release, filters them and shares the artist states', async ({ page, origin }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await open(page, origin, artists[0].mbid, true);
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Aurora Signals');
+	await expect(page.getByText('Discography', { exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Back to artist' })).toHaveAttribute('href', `/artist/${artists[0].mbid}`);
+	const releases = page.getByRole('region', { name: 'Releases' }).getByRole('link');
+	await expect(releases).toHaveText(['Northern Drift', 'Glass Harbor']);
+	await page.getByRole('button', { name: 'Singles and EPs' }).click();
+	await expect(releases).toHaveText(['Glass Harbor']);
+	const { violations } = await new AxeBuilder({ page }).analyze();
+	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+
+	await open(page, origin, '10000000-0000-4000-8000-0000000000ff', true);
+	await expect(page.getByRole('heading', { name: 'Artist not found' })).toBeVisible();
+});
+
+const devices = [
+	['desktop', { width: 1440, height: 900 }, 1, false], ['foldable', { width: 945, height: 900 }, 2, false], ['phone', { width: 390, height: 844 }, 2, true]
+] as const;
+
+for (const [name, viewport, deviceScaleFactor, touch] of devices) {
 	test(`screenshot ${name}`, async ({ browser, origin }) => {
 		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
 		await mkdir(shotDir!, { recursive: true });
-		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: 'dark' });
+		const context = await browser.newContext({ viewport, deviceScaleFactor, hasTouch: touch, isMobile: touch, colorScheme: 'dark' });
 		const page = await context.newPage();
-		for (const [file, mbid] of [['artist-image', artists[0].mbid], ['artist-bare', bareArtist.mbid]] as const) {
-			await open(page, origin, mbid);
-			await page.screenshot({ path: `${shotDir}/${file}-${name}.png`, fullPage: true });
+		for (const [file, mbid, discography] of [['artist-image', artists[0].mbid, false], ['artist-bare', bareArtist.mbid, false], ['discography', artists[0].mbid, true]] as const) {
+			await open(page, origin, mbid, discography);
+			await page.screenshot({ path: `${shotDir}/after-${file}-${name}.png`, fullPage: true });
 		}
 		await context.close();
 	});
