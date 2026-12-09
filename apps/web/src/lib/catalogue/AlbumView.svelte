@@ -48,7 +48,8 @@
 	const shown = $derived(arrangeRows(rows, { sort, query }));
 	const inAlbum = $derived(open.some((track) => playId(track) === playingId));
 	const playing = $derived(inAlbum && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
-	const startAt = (track = open[0]) => playTracks(player, tracks, tracks.indexOf(track!));
+	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
+	const startAt = (track = order.find((other) => other.available)) => track && playTracks(player, order, order.indexOf(track));
 
 	$effect(() => {
 		const id = mbid;

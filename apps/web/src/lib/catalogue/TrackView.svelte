@@ -82,7 +82,7 @@
 			]}
 		/>
 		<TrackTable
-			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'} request={requestSong}
+			rows={[catalogueRow(track, 0)]} label={`${track.title} song`} {playingId} playing={status === 'playing' || status === 'starting'}
 			onplay={() => void playTracks(player, [track], 0)}
 			onqueue={() => enqueueTracks(player, [track])}
 			oncopylink={() => copyTrackLink(track)}
