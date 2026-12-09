@@ -117,6 +117,12 @@
 		return () => media.removeEventListener('change', onChange);
 	});
 
+	let member = $state.raw<typeof import('#lib/shell/member-shell.js') | null>(null);
+	$effect(() => {
+		if (!isPublicRoute) void import('#lib/shell/member-shell.js').then((loaded) => (member = loaded));
+	});
+	const t = (key: Parameters<NonNullable<typeof member>['t']>[0]): string => member?.t(key) ?? '';
+
 	// Browsers without the Navigation API cannot tell, so both stay enabled there.
 	let canGoBack = $state(false);
 	let canGoForward = $state(false);
@@ -540,15 +546,16 @@
 						href="/account/billing"
 						aria-current={accountEntryCurrent ? 'page' : undefined}
 					>
-						Account
+						{t('menu.account')}
 					</a>
 					<a
 						role="menuitem"
 						href="/settings"
 						aria-current={settingsEntryCurrent ? 'page' : undefined}
 					>
-						Settings
+						{t('menu.settings')}
 					</a>
+					{#if member}<member.AccountMenuExtras close={closeMenus} onSettings={settingsEntryCurrent} />{/if}
 					<div class="nt-menu-group" role="group" aria-label="Appearance">
 						<span aria-hidden="true">Appearance</span>
 						{#each APPEARANCE_CHOICES as [value, label] (value)}
@@ -559,7 +566,7 @@
 						{/each}
 					</div>
 					<button type="button" role="menuitem" onclick={signOut} disabled={signingOut}>
-						Sign out
+						{t('menu.signOut')}
 					</button>
 				</div>
 			{/if}
