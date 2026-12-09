@@ -9,10 +9,10 @@ The comparison is written from our own layout notes, in our own words. No refere
 | Surface | Route | What it is now |
 | --- | --- | --- |
 | Shell | every signed-in page | Top bar (brand, search box, appearance, account), left rail with Home, Search, Your Library, Favorites, Recent listens, bottom player bar, right panel slot. Light or system theme. |
-| Home | `/home` | One featured track, a "Discover your library" row of album cards, recent listens, liked tracks, recent searches. All drawn from the member's own library. |
+| Home | `/home` | A greeting, quick-access tiles and shelves (Recently played, Discover your library, Albums, Artists), each with a Show all page. All drawn from the member's own library. |
 | Search | `/search` | A text filter over the member's own tracks. Results are plain text lines. No artists, albums or artwork. |
 | Your Library | `/library` | A track and album workbench, see below. |
-| Favorites, Recent | `/library/liked`, `/library/recent` | Device-local favorites and recent searches. |
+| Favorites, Recently played | `/library/liked`, `/library/recent` | Device-local favorites; the account's last 50 plays in the shared track table. Recent searches live on Search. |
 | Requests | `/requests` | A release search box plus a list of the member's requests. Not connected to browsing. |
 | Now Playing | `/now-playing` | Full-screen player with lyrics. |
 | Queue | a panel on `/library` only | Reachable only from the library page. |
