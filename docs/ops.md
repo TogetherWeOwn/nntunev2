@@ -1171,6 +1171,9 @@ producer were both staging-only and are now retired; see
 
 ### Subsonic on production
 
+Only the owner's admin account is served: every other account gets error 50, "Not available.", on every
+`/rest` route, because the API hands any app the whole plain audio file.
+
 The Subsonic API is served at `https://nntune.com/rest` (clients take `https://nntune.com` as the
 server address). It is off until the `production` Environment variable
 `PRODUCTION_SUBSONIC_ENABLED` is `true` and the secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` holds the

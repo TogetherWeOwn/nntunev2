@@ -10877,6 +10877,13 @@ pub async fn subsonic_mount(
     let response = after_auth(auth, async |principal| {
         let store = &store;
         let merged = &merged;
+        let (email, role) = match store.subsonic_account(principal.user_id()).await {
+            Ok(Some(pair)) => pair,
+            _ => return Ok(respond_document(&subsonic_catalogue_error(merged))),
+        };
+        if let Some(refusal) = core::member_refusal(&role, merged) {
+            return Ok(respond_document(&refusal));
+        }
         let policy = config.private_listening.as_ref();
         let denied = || {
             respond_document(&core::render_error(
@@ -10944,10 +10951,6 @@ pub async fn subsonic_mount(
             let (artist_rows, release_rows, track_rows) = match catalogue {
                 Ok(rows) => rows,
                 Err(_) => return respond_document(&subsonic_catalogue_error(merged)),
-            };
-            let (email, role) = match store.subsonic_account(principal.user_id()).await {
-                Ok(Some(pair)) => pair,
-                _ => return respond_document(&subsonic_catalogue_error(merged)),
             };
             let is_admin = role == "admin";
             let identity = Identity {
@@ -11938,7 +11941,17 @@ mod tests {
             .expect("mount delegates preparation to the construction guard");
         assert!(before_admission.contains("after_auth(auth, async |principal| {"));
         assert!(!before_admission.contains("catalogue_for_route("));
-        assert!(!before_admission.contains("subsonic_account("));
+        let (gate, streams) = before_admission
+            .split_once("core::member_refusal(")
+            .expect("mount refuses non-admin accounts after authentication");
+        assert!(
+            gate.contains("subsonic_account(")
+                && !gate.contains("subsonic_stream(")
+                && !gate.contains("catalogue_art::")
+        );
+        assert!(
+            streams.contains("subsonic_stream(") && streams.contains("private_listening_access(")
+        );
         let (admitted, finish) = admitted
             .split_once("\n        })\n        .await\n    })")
             .expect("construction guard ends inside the authentication callback");
@@ -11948,7 +11961,7 @@ mod tests {
         assert!(before_admission.contains(
             "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"
         ));
-        assert!(admitted.contains("subsonic_account("));
+        assert!(!admitted.contains("subsonic_account("));
         assert!(admitted
             .trim_end()
             .ends_with("respond_document(&app.handle(method, path, query, body))"));
