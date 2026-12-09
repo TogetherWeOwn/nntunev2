@@ -47,9 +47,9 @@ test('Settings lists hidden songs and artists and Unhide removes one', async ({ 
 	await expect(section.getByText(artists[1]!.name)).toBeVisible();
 	await expect(section.getByText(song.title)).toBeVisible();
 
-	await section.getByRole('button', { name: `Show ${song.title} again` }).click();
+	await section.getByRole('button', { name: `Unhide ${song.title}` }).click();
 	await expect(section.getByText(song.title)).toHaveCount(0);
-	await section.getByRole('button', { name: `Play ${artists[1]!.name} again` }).click();
+	await section.getByRole('button', { name: `Unhide ${artists[1]!.name}` }).click();
 	await expect(section.getByText('Nothing hidden')).toBeVisible();
 	await expect.poll(() => writes).toEqual([`DELETE /v1/me/hidden/tracks/${song.mbid}`, `DELETE /v1/me/hidden/artists/${artists[1]!.mbid}`]);
 });

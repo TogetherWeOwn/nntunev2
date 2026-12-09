@@ -21,11 +21,14 @@ function createHidden() {
 
 	// A new account must not inherit the previous member's list.
 	const account = observeAccountSession(() => {
+		const wanted = pending !== undefined;
 		epoch++;
 		pending = undefined;
 		loaded = false;
 		tracks = new Map();
 		artists = new Map();
+		// The player reads this list on its own, so the next member's list is fetched without a reload.
+		if (wanted) queueMicrotask(() => void load());
 	});
 
 	async function client() {

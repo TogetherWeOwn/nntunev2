@@ -4,11 +4,12 @@
 	import { artistImagePath, readTrack } from '../catalogue/client.js';
 	import Icon from '../design/Icon.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
-	import { hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { hiddenMenuActions, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import Artwork from './Artwork.svelte';
 	import CurrentTrackFavorite from './CurrentTrackFavorite.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import { nextTrack, type QueueState } from './queue.js';
 
 	const player = getAppPlayer();
 	const { queue } = player;
@@ -18,7 +19,9 @@
 	const trackId = $derived(track?.id);
 	const queuedArtist = $derived(track?.artistMbid);
 	const artist = $derived(track ? displayArtist(track) : null);
-	const next = $derived($queue.tracks[$queue.currentIndex + 1]);
+	// Shows what Next will play, so a hidden song is not previewed.
+	const nextQueued = (state: QueueState) => { const after = nextTrack(state, isQueueTrackBlocked); return after === state ? undefined : after.tracks[after.currentIndex]; };
+	const next = $derived(nextQueued($queue));
 
 	// Library and restored queue rows carry no artist identity; the catalogue has it.
 	let found = $state.raw<{ trackId: string; artistMbid: string | null }>();

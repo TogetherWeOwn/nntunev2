@@ -24,7 +24,7 @@
 			<ul class="nt-signed-list" role="list">
 				{#each hidden.artists as artist (artist.id)}
 					<li><span class="name">{artist.name}</span>
-						<button type="button" aria-label={`Play ${artist.name} again`} onclick={() => unhide(hidden.unhideArtist(artist.id))}>Unhide</button></li>
+						<button type="button" aria-label={`Unhide ${artist.name}`} onclick={() => unhide(hidden.unhideArtist(artist.id))}>Unhide</button></li>
 				{/each}
 			</ul>
 		{/if}
@@ -33,7 +33,7 @@
 			<ul class="nt-signed-list" role="list">
 				{#each hidden.tracks as track (track.id)}
 					<li><span class="name">{track.title}{#if track.artist}<span class="by"> · {track.artist}</span>{/if}</span>
-						<button type="button" aria-label={`Show ${track.title} again`} onclick={() => unhide(hidden.unhideTrack(track.id))}>Unhide</button></li>
+						<button type="button" aria-label={`Unhide ${track.title}`} onclick={() => unhide(hidden.unhideTrack(track.id))}>Unhide</button></li>
 				{/each}
 			</ul>
 		{/if}
