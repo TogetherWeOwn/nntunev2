@@ -54,14 +54,16 @@ beforeEach(async () => {
 	accountServer([]).down();
 	session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'account-a');
 	saved.reload();
-	// The first read of the account loads the API client on first use, which can outlast a tick.
+	// The first read of the account loads the API client on first use, which can outlast a tick:
+	// wait out the tick, then the read itself.
 	await settle();
 	await saved.settled();
 });
 
 afterEach(async () => {
 	// The store is a singleton and every test shares one context key: a save from this test that is still
-	// being sent would otherwise fail against the next test's server and put its item back there.
+	// being sent would otherwise fail against the next test's server and put its item back there. The
+	// timer tick runs every queued write step (the client is loaded by then); `settled` covers the read.
 	await settle();
 	await saved.settled();
 	vi.unstubAllGlobals();
