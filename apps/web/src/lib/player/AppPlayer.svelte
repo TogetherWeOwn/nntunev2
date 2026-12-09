@@ -65,10 +65,10 @@
 		return () => { active = false; };
 	});
 	let ShortcutHelpView = $state.raw<typeof import('./ShortcutHelp.svelte').default>();
-	// Any signed-in tab is a Connect target, so bind its device without waiting for a page that happens to.
+	// Any signed-in tab is a Connect target, not only one that has played.
 	$effect(() => {
-		if (signedOut) return;
-		void import('./bindBrowserSession.js').then(({ bindBrowserSession }) => bindBrowserSession(controller));
+		if (signedOut || controller.device) return;
+		void import('./registerIdleDevice.js').then(({ registerIdleDevice }) => registerIdleDevice(controller));
 	});
 	let shortcutHelp = $state.raw<ReturnType<typeof ShortcutHelp>>();
 	async function openShortcutHelp(from?: HTMLElement) {

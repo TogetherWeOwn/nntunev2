@@ -54,12 +54,19 @@ export function createPlayerController(
 		privateListening = undefined;
 		device = undefined;
 	}
+	/** A tab that only browses is still a Connect device; the Play that follows keeps its id. */
+	function registerDevice(owner: AccountSession, binding: string) {
+		if (!browserPlayback || destroyed || device || !owner.isCurrent() || !validSessionBinding(binding)) return;
+		device = { id: crypto.randomUUID(), owner, binding };
+		owner.signal.addEventListener('abort', () => { if (!browserSession && device?.owner === owner) device = undefined; }, { once: true });
+	}
 	function bindBrowserPlayback(owner: AccountSession, binding: string) {
 		if (!browserPlayback || destroyed || queue.purging || !owner.isCurrent() || !validSessionBinding(binding) ||
 			(browserSession?.owner === owner && browserSession.binding === binding)) return;
+		const keptId = browserSession ? undefined : device?.id;
 		if (browserSession) purgeAtAuthBoundary();
 		if (destroyed || !owner.isCurrent()) return;
-		const id = crypto.randomUUID();
+		const id = keptId ?? crypto.randomUUID();
 		browserSession = { owner, binding, deviceId: id };
 		device = { id, owner, binding };
 		privateListening = { enabled: false, pending: false, feedback: '' };
@@ -311,7 +318,7 @@ export function createPlayerController(
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
-		streamFor, bindBrowserPlayback, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		streamFor, bindBrowserPlayback, registerDevice, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
 		setPrivateListening,
