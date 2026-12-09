@@ -83,6 +83,9 @@ test('Edit details renames, describes and covers a playlist, cropped to a small 
 	await frame.focus();
 	await page.keyboard.press('ArrowLeft');
 	await page.keyboard.press('+');
+	// Click only once the photo has decoded and both keys have been applied; Use photo reads that crop.
+	await expect(dialog.getByRole('slider', { name: 'Zoom' })).toHaveValue('1.2');
+	await expect(dialog.getByRole('button', { name: 'Use photo' })).toBeEnabled();
 	await dialog.getByRole('button', { name: 'Use photo' }).click();
 	await expect(dialog.getByRole('heading', { name: 'Edit details' })).toBeVisible();
 	const upload = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith('/cover'));
