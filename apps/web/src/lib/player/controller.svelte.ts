@@ -60,15 +60,20 @@ export function createPlayerController(
 		device = { id: crypto.randomUUID(), owner, binding };
 		owner.signal.addEventListener('abort', () => { if (!browserSession && device?.owner === owner) device = undefined; }, { once: true });
 	}
+	/** Playing needs a playback session; a tab that only registered gets its own now, from what registered it. */
+	function ensurePlaybackSession() {
+		if (!browserSession && device) bindBrowserPlayback(device.owner, device.binding);
+	}
 	function bindBrowserPlayback(owner: AccountSession, binding: string) {
 		if (!browserPlayback || destroyed || queue.purging || !owner.isCurrent() || !validSessionBinding(binding) ||
 			(browserSession?.owner === owner && browserSession.binding === binding)) return;
-		const keptId = browserSession ? undefined : device?.id;
+		// A tab that registered before it played keeps its device object, so Connect does not restart.
+		const idle = browserSession || device?.owner !== owner || device.binding !== binding ? undefined : device;
 		if (browserSession) purgeAtAuthBoundary();
 		if (destroyed || !owner.isCurrent()) return;
-		const id = keptId ?? crypto.randomUUID();
+		const id = idle?.id ?? crypto.randomUUID();
 		browserSession = { owner, binding, deviceId: id };
-		device = { id, owner, binding };
+		device = idle ?? { id, owner, binding };
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
@@ -318,7 +323,7 @@ export function createPlayerController(
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
-		streamFor, bindBrowserPlayback, registerDevice, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
+		streamFor, bindBrowserPlayback, registerDevice, ensurePlaybackSession, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
 		get device() { return device; },
 		setPrivateListening,

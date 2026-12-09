@@ -15,12 +15,13 @@ const other = (state: MemberDevice['state']): MemberDevice => ({
 const playing = (track_id: string, position_ms = 10_000) => other({ track_id, position_ms, paused: false, volume: 70, state_ago_ms: 1000 });
 
 /** A player with the sync route faked: `reply` is what the next sync returns. */
-function connected() {
+function connected(bound = true) {
 	vi.useFakeTimers();
 	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
 	vi.stubGlobal('window', new EventTarget());
 	onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
-	const fixture = setup();
+	const fixture = setup(60, bound);
+	if (!bound) fixture.player.registerDevice(fixture.account, binding);
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
 	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000 };
@@ -249,4 +250,15 @@ test('a tab that has not played is already a device, and keeps its id when it pl
 	expect(player.device?.id).toBe(id);
 	lifetime.abort();
 	expect(player.device).toBeUndefined();
+});
+
+test('a transfer to a tab that has only registered binds its playback session and starts the track', async () => {
+	const { player, queue, media, reply, tick } = connected(false);
+	const { id } = player.device!;
+	await tick(1);
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 42_000, paused: false, queue: [T1] } }];
+	await tick(15_000);
+	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
+	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
+	expect(player.device?.id).toBe(id);
 });

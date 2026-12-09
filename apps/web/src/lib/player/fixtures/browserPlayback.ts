@@ -16,7 +16,7 @@ export function grantReply(mode: string, tab: string) {
 	return Response.json(mode === 'extra field' ? { ...current, grant: 'synthetic' } : current);
 }
 
-export function setup(privateTtlSeconds = 60) {
+export function setup(privateTtlSeconds = 60, bound = true) {
 	const lifetime = new AbortController();
 	const account: AccountSession = { generation: 'first', signal: lifetime.signal,
 		isCurrent: () => !lifetime.signal.aborted, run: async (work) => !lifetime.signal.aborted ? work() : undefined };
@@ -46,7 +46,7 @@ export function setup(privateTtlSeconds = 60) {
 		player.bindBrowserPlayback(account, binding);
 		return player.reconcileLibrary(initial.tracks, () => true);
 	};
-	refresh();
+	if (bound) refresh();
 	const src = () => player.streamFor(currentTrack(queue.snapshot));
 	const play = (index: number) => media.playSelected(queue.snapshot, index, queue.sourceForQueuedPlay(initial.tracks[index].id)!);
 	function attach(paused = true) {
@@ -85,7 +85,7 @@ export function setup(privateTtlSeconds = 60) {
 		await Promise.all([playing, enabling]);
 	}
 	const requests = () => fetchFn.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
-	return { player, media, queue, fetchFn, starts, lifetime, refresh, src, play, attach, delayGrant, toggleDuringFirstPlay, requests };
+	return { player, media, queue, fetchFn, starts, lifetime, account, refresh, src, play, attach, delayGrant, toggleDuringFirstPlay, requests };
 }
 
 export function captureSystemActions() {
