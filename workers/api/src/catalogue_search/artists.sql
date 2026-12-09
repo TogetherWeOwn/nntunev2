@@ -54,10 +54,7 @@ cand AS (
     FROM public.mb_search_artist s
     WHERE s.name ILIKE $6
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
-      AND ($5::text IS NULL OR s.name ILIKE $5)
-      AND ($7::text IS NULL OR s.mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
-                                        JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
-                                        WHERE lower(g.name) LIKE $7)))
+      AND ($5::text IS NULL OR s.name ILIKE $5))
 SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country
 FROM (SELECT c.mbid, c.name,
              similarity(c.name, $1)
@@ -65,6 +62,10 @@ FROM (SELECT c.mbid, c.name,
              + CASE WHEN lower(c.name) LIKE $3 THEN 0.5 ELSE 0 END
              + 0.3 * ln(1 + c.releases) AS score
       FROM cand c
+      -- `genre:` is applied to every arm here, and to the two prefix arms before their 300 cut.
+      WHERE ($7::text IS NULL OR c.mbid IN (SELECT ag.artist_mbid FROM public.mb_artist_genre ag
+                                           JOIN public.mb_genre g ON g.mbid = ag.genre_mbid
+                                           WHERE lower(g.name) LIKE $7))
       ORDER BY score DESC, c.name ASC, c.mbid ASC LIMIT $2) h
 JOIN public.mb_artist a ON a.mbid = h.mbid
 ORDER BY h.score DESC, h.name ASC, h.mbid ASC
