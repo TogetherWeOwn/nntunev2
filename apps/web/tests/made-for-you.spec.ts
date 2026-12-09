@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
-import { LIBRARY_SAVED_KEY } from '../src/lib/library/cache.js';
 import { artists, tracks } from './fixtures/catalogue-mocks.js';
 import { installHomeMocks } from './fixtures/home-mocks.js';
+import { installPlaylistMocks, PlaylistApi } from './fixtures/playlist-mocks.js';
 
 const playable = tracks.filter((track) => track.available);
 const gone = tracks.filter((track) => !track.available);
@@ -27,12 +27,12 @@ async function mockMixes(page: Page, respond: () => { status?: number; json: unk
 	});
 	return seen;
 }
-const stored = (page: Page) => page.evaluate((key) => JSON.parse(localStorage.getItem(`${key}.acct`) ?? '[]') as Array<{ id: string; kind: string; title: string; subtitle: string; trackIds?: string[] }>, LIBRARY_SAVED_KEY);
-const mixItems = async (page: Page) => (await stored(page)).filter((item) => item.subtitle === 'Made for you');
 
 test('Home, the hub and a mix page share one read, and saving a mix keeps one playlist', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await installHomeMocks(page);
+	const playlists = new PlaylistApi();
+	await installPlaylistMocks(page, playlists);
 	const mixes = await mockMixes(page);
 
 	await page.goto('/home');
@@ -68,17 +68,15 @@ test('Home, the hub and a mix page share one read, and saving a mix keeps one pl
 	await expect(save).toHaveAttribute('aria-pressed', 'false');
 	await save.click();
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
-	expect(await mixItems(page)).toMatchObject([{ kind: 'playlist', title: 'Daily Mix 1' }]);
-	expect((await mixItems(page))[0]!.trackIds).toEqual(body.mixes[0]!.tracks.map((track) => track.mbid));
+	expect([...playlists.playlists.values()]).toMatchObject([{ name: 'Daily Mix 1 · 9 Dec', track_mbids: body.mixes[0]!.tracks.map((track) => track.mbid) }]);
 
+	// Saving again opens the playlist the member now owns instead of making or deleting one.
 	await page.goBack();
 	await page.getByRole('link', { name: 'Daily Mix 1', exact: true }).click();
 	await expect(save).toHaveAttribute('aria-pressed', 'true');
 	await save.click();
-	await expect(save).toHaveAttribute('aria-pressed', 'false');
-	await save.click();
-	await expect(save).toHaveAttribute('aria-pressed', 'true');
-	expect(await mixItems(page)).toHaveLength(1);
+	await expect(page).toHaveURL(/\/playlist\//);
+	expect(playlists.playlists.size).toBe(1);
 });
 
 test('a member with little listening sees an empty hub and no Home shelf', async ({ page }) => {
