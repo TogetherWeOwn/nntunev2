@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { seekProofFailure, seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { nextButton, queueSong } from './helpers/library-page.js';
 
 const items = ['Coral', 'Pine'].map((title, i) => ({
 	id: `seek-${i}`, title, artist: 'Synthetic audio', streamUrl: libraryAudioUrl(`seek-${i}`)
@@ -84,9 +85,6 @@ test('pointer and keyboard seek the real layout decoder and follow its readback'
 	await expectTime(sought.duration);
 	await expect(audio).toHaveJSProperty('paused', true);
 	await expect(slider).toHaveAttribute('aria-valuetext', '0:16 of 0:16');
-	await region.getByTestId('player-favorite').click();
-	await expect(region.getByTestId('player-favorite-status')).toHaveText('Starred Coral.');
-	await expectTime(sought.duration);
 	expect(await audio.evaluate((el, original) => el === original, firstAudio)).toBe(true);
 	expect(nonMedia).toEqual([]);
 	let release!: () => void;
@@ -96,8 +94,8 @@ test('pointer and keyboard seek the real layout decoder and follow its readback'
 		await route.fallback();
 	});
 	try {
-		await page.locator('[data-testid="library-item"][data-id="seek-1"]').getByRole('button', { name: /^Pine/ }).click();
-		await page.getByTestId('player-next').click();
+		await queueSong(page.locator('[data-testid="library-item"][data-id="seek-1"]'));
+		await nextButton(page).click();
 		await expect(audio).toHaveAttribute('src', items[1].streamUrl);
 		expect(await firstAudio.evaluate((el) => el.isConnected)).toBe(false);
 		await expect(slider).toBeDisabled();

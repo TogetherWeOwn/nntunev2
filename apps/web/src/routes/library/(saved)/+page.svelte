@@ -1,8 +1,12 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
+	import Icon from '#lib/design/Icon.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
+	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import { likedCount } from '#lib/library/liked-count.svelte.js';
 	import { saved, type SavedItem, type SavedKind } from '#lib/library/saved.svelte.js';
+	import { onMount } from 'svelte';
 
 	const filters: { id: SavedKind | 'all'; label: string }[] = [
 		{ id: 'all', label: 'All' },
@@ -21,7 +25,9 @@
 	let sort = $state<keyof typeof sorts>('recent');
 	let layout = $state<'grid' | 'list'>('grid');
 
-	const likedSongs = { key: 'liked', title: 'Liked Songs', lines: ['Playlist · Your favorites'], art: null, href: '/library/liked', round: false };
+	onMount(() => void likedCount.refresh());
+
+	const likedSongs = $derived({ key: 'liked', title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });
 	const entries = $derived([
 		...(filter === 'all' || filter === 'playlist' ? [likedSongs] : []),
 		...saved.list(filter === 'all' ? undefined : filter).sort(sorts[sort].compare).map((item) => ({
@@ -61,7 +67,18 @@
 	<ul class={layout}>
 		{#each entries as entry (entry.key)}
 			<li>
-				{#if layout === 'grid'}
+				{#if entry.key === 'liked'}
+					{#if layout === 'grid'}
+						<div class="liked-card">
+							<span class="heart-tile"><Icon name="heart-filled" size={48} /></span>
+							<a href={entry.href}>{entry.title}</a><span class="line">{entry.lines[0]}</span>
+						</div>
+					{:else}
+						<span class="thumb heart-tile"><Icon name="heart-filled" size={24} /></span>
+						<a href={entry.href}>{entry.title}</a>
+						<span>{entry.lines[0]}</span>
+					{/if}
+				{:else if layout === 'grid'}
 					<MediaCard title={entry.title} lines={entry.lines} art={entry.art} href={entry.href} round={entry.round} />
 				{:else}
 					<Artwork src={entry.art} alt="" class={entry.round ? 'thumb round' : 'thumb'} />
@@ -73,14 +90,8 @@
 	</ul>
 
 	{#if saved.list(filter === 'all' ? undefined : filter).length === 0}
-		<p class="empty">Nothing saved here yet. <a href="/search">Search the catalogue</a> to find something to keep.</p>
+		<EmptyState icon="library" title="Save something to start your library" hint="Albums, artists and playlists you save show up here." action={{ label: 'Find music', href: '/search' }} />
 	{/if}
-
-	<nav class="tools" aria-label="Track tools">
-		<h2>Track tools</h2>
-		<p>Your tracks, favorites, queue and exports.</p>
-		<div><a href="/library/tracks">All tracks</a><a href="/library/recent">Recent listens</a></div>
-	</nav>
 </main>
 
 <style>
@@ -94,7 +105,8 @@
 	.chips button[aria-pressed='true'] { background: var(--nt-fg); color: var(--nt-bg); }
 	ul { margin: 0; padding: 0; list-style: none; }
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); }
-	.grid :global(.card) { inline-size: auto; }
+	.grid :global(.card) { grid-template-columns: minmax(0, 1fr); inline-size: auto; }
+	.grid :global(.card .image) { display: block; }
 	.grid :global(.line) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.list li { position: relative; display: grid; grid-template-columns: 3rem 1fr; column-gap: var(--nt-space-px-12); align-items: center; padding: var(--nt-space-px-8); border-radius: var(--nt-radius-pane); }
 	.list li:hover, .list li:focus-within { background: var(--nt-surface-hover); }
@@ -103,11 +115,11 @@
 	.list a { overflow: hidden; color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 	.list a::after { content: ''; position: absolute; inset: 0; }
 	.list span { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.empty { padding-block: var(--nt-space-px-16); color: var(--nt-fg-muted); text-align: center; }
-	.tools { display: grid; gap: var(--nt-space-px-4); padding-block-start: var(--nt-space-px-24); border-block-start: 1px solid var(--nt-border); }
-	.tools h2 { margin: 0; font-size: var(--nt-text-base); }
-	.tools p { margin: 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.tools div { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); margin-block-start: var(--nt-space-px-8); }
-	.tools a { display: inline-grid; align-items: center; min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); font-size: var(--nt-text-sm); text-decoration: none; }
-	.tools a:hover { background: var(--nt-surface-tint-hover); }
+	.heart-tile { display: grid; place-items: center; background: linear-gradient(135deg, #5b3df5, var(--nt-accent)); color: #fff; }
+	.liked-card { position: relative; display: grid; align-content: start; gap: var(--nt-space-px-4); padding: var(--nt-space-px-12); border-radius: var(--nt-radius-pane); }
+	.liked-card:hover, .liked-card:focus-within { background: var(--nt-surface-hover); }
+	.liked-card a { color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; }
+	.liked-card a::after { content: ''; position: absolute; inset: 0; }
+	.liked-card .heart-tile { margin-block-end: var(--nt-space-px-8); aspect-ratio: 1; border-radius: var(--nt-radius-pane); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
+	.liked-card .line { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 </style>

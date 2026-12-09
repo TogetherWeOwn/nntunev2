@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fractionClickPoint, seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const track = { id: '00000000-0000-4000-8000-000000001103', title: 'Interrupted seek audio', duration_ms: 14_000 };
 const playId = `private_browser_${'a'.repeat(22)}`;
@@ -95,7 +96,7 @@ const checkInterruptedSeekRetry = (
 	const retry = transport.getByRole('button', { name: 'Retry playback', exact: true });
 	const volume = transport.getByRole('slider', { name: /^Volume \d+%$/ });
 	const currentTrack = page.locator(player.currentQueueItem);
-	await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+	await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	await expect(audio).toHaveCount(0);
 	expect(plays).toEqual([]);
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
@@ -241,7 +242,7 @@ test('a delayed private range settles the latest seek on the same track', async 
 	const queueIds = () => page.getByTestId(player.queueItem)
 		.evaluateAll((items, attribute) => items.map((item) => item.getAttribute(attribute)), player.queueId);
 	for (const item of tracks) {
-		await page.getByTestId(library.item).filter({ hasText: item.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: item.title }));
 	}
 	await expect.poll(queueIds).toEqual(tracks.map(({ id }) => id));
 	const [grant] = await Promise.all([

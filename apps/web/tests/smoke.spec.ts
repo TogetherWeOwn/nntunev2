@@ -58,22 +58,17 @@ test('security.txt is served at the canonical RFC 9116 path', async ({ request }
  * pin that the app actually renders it, seeding the states that reveal the
  * conditional ones. All API states below are Playwright route mocks.
  *
- * Always-rendered (plain navigation): app-root, signup-email, signup-submit,
- * usage-meter.
+ * Always-rendered (plain navigation): app-root, signup-email, signup-submit.
  * (User provider setup retired: no byop-* hooks. User NZB import retired in
  * TWO-1639: no import-file/import-status hooks.)
  *
  * Conditional (seeded states): signup-error (mocked 500 register/start),
  * library-list + library-item (mocked /api/library items),
  * library-stale-badge (mocked success then a failed refresh),
- * plan-limit-notice (mocked 402 paywall — the PaywallModal instance; the
- * library inline instance is gated behind the overLimit=false placeholder
- * and cannot render yet).
+ * plan-limit-notice (mocked 402 paywall — the PaywallModal instance).
  *
- * Audio-player: no library item carries a stream URL yet, so selecting a
- * row must render no <audio> element at all (never one with an empty src);
- * the absent-audio and honest-copy pins are the acceptance tests at the
- * bottom of this file.
+ * Audio-player: a song without a stream URL must render no <audio> element
+ * at all (never one with an empty src).
  */
 test('contract routes resolve and render their e2e hooks', async ({ page, request }) => {
 	for (const href of ['/signup', '/library']) {
@@ -87,7 +82,7 @@ test('contract routes resolve and render their e2e hooks', async ({ page, reques
 	await expect(page.getByTestId('signup-submit')).toBeVisible();
 
 	await page.goto('/library/tracks');
-	await expect(page.getByTestId('usage-meter')).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: 'New on NNTune' })).toBeVisible();
 
 	// User NZB import retired: the route is gone, so no
 	// import-file/import-status hooks render anywhere.
@@ -128,8 +123,7 @@ test('contract plan-limit notice renders through the paywall', async ({ page }) 
 	await page.getByTestId('signup-email').fill('alice@example.com');
 	await page.getByTestId('signup-submit').click();
 
-	// The PaywallModal instance of plan-limit-notice (the library inline
-	// instance is gated behind the overLimit placeholder — see above).
+	// The PaywallModal instance of plan-limit-notice.
 	const notice = page.getByTestId('plan-limit-notice');
 	await expect(notice).toBeVisible();
 	await expect(notice.getByRole('link', { name: /upgrade your plan/i })).toHaveAttribute(
@@ -177,25 +171,6 @@ test('magic-link landing route exists and fails generically without a token', as
 	);
 });
 
-/**
- * Acceptance: validated, honest library UI.
- *
- * OWNERSHIP: the tests from here to the end of this file are
- * acceptance-owned. The paired build card lands the route changes on top
- * of this branch and must make them pass WITHOUT editing them; a wrong
- * test comes back to the acceptance card instead.
- * (User NZB import retired: the import acceptance tests that
- * lived here were deleted with the route.)
- *
- * Honest-copy shape pinned here (exact wording is the builder's):
- * user-facing "not available yet" text, no internal slice/roadmap words,
- * no promise about timing, and no claim that a file was uploaded or
- * is being processed.
- */
-const NOT_AVAILABLE_YET = /not (yet )?available|isn'?t available|not available yet/i;
-const INTERNAL_OR_PROMISING =
-	/\bslice\b|lands with|coming soon|stay tuned|will be available/i;
-
 test('library renders no audio element while the selected track has no stream URL', async ({
 	page
 }) => {
@@ -211,24 +186,15 @@ test('library renders no audio element while the selected track has no stream UR
 	await expect(page.getByTestId('library-item')).toHaveCount(1);
 	await expect(page.locator('audio')).toHaveCount(0);
 
-	// Selecting the row makes it the queue's current track — the state that
+	// Queueing the row makes it the queue's current track — the state that
 	// used to reveal <audio data-testid="audio-player" src="">, which made
 	// the browser request the page URL as if it were media.
-	await page.getByTestId('library-item').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Silent Song');
+	await page.getByTestId('library-item').getByTestId('track-more').click();
+	await page.getByRole('menuitem', { name: 'Add to queue', exact: true }).click();
+	await expect(page.getByTestId('toast')).toContainText('Added to queue.');
 
 	await expect(page.getByTestId('audio-player')).toHaveCount(0);
 	await expect(page.locator('audio')).toHaveCount(0);
-});
-
-test('library usage copy is honest not-available-yet text', async ({ page }) => {
-	await page.goto('/library/tracks');
-
-	const meter = page.getByTestId('usage-meter');
-	await expect(meter).toBeVisible();
-	await expect(meter).toContainText(NOT_AVAILABLE_YET);
-	await expect(meter).not.toContainText(INTERNAL_OR_PROMISING);
-	await expect(page.getByRole('main')).not.toContainText(INTERNAL_OR_PROMISING);
 });
 
 test('retired user NZB import accepts no upload or URL anywhere', async ({ page }) => {

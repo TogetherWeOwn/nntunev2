@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { observeMediaSources, test } from './helpers/private-music-fixture.js';
+import { queueClick, queueSong, setRepeat } from './helpers/library-page.js';
 
 declare global {
 	interface Window { __invitedLibraryNext?: MediaSessionActionHandler }
@@ -40,7 +41,7 @@ test('system Next plays the reordered private successor and stays at the edited 
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	const queue = page.getByTestId(player.queueItem);
 	const row = (id: string) => queue.and(page.locator(`[${player.queueId}="${id}"]`));
@@ -69,7 +70,7 @@ test('system Next plays the reordered private successor and stays at the edited 
 		return state;
 	});
 
-	await row(later.id).getByRole('button', { name: `Move ${later.title} up`, exact: true }).click();
+	await queueClick(row(later.id).getByRole('button', { name: `Move ${later.title} up`, exact: true }));
 	const reordered = [first.id, later.id, upcoming.id];
 	await expect.poll(order).toEqual(reordered);
 	await expect(active).toHaveAttribute(player.queueId, first.id);
@@ -82,13 +83,12 @@ test('system Next plays the reordered private successor and stays at the edited 
 	const successorSource = fixture.mediaPath(later.id);
 	await expectPlaying(successorSource);
 	expect(await completion.jsonValue()).toEqual({ ended: false });
-	await expect.poll(order).toEqual(reordered);
+	await expect.poll(order).toEqual(reordered.slice(1));
 
-	await page.getByTestId('player-repeat').selectOption('queue');
-	await expect(page.getByTestId('repeat-status')).toHaveText('Repeat: Queue');
-	await row(upcoming.id).getByRole('button', { name: `Remove ${upcoming.title} from queue`, exact: true }).click();
+	await setRepeat(page, 'queue');
+	await queueClick(row(upcoming.id).getByRole('button', { name: `Remove ${upcoming.title} from queue`, exact: true }));
 	const tail = [first.id, later.id];
-	await expect.poll(order).toEqual(tail);
+	await expect.poll(order).toEqual(tail.slice(1));
 	const successor = await audio.evaluateHandle((node: HTMLAudioElement) => {
 		const interruptions: string[] = [];
 		for (const type of ['pause', 'emptied', 'loadstart', 'seeking', 'ended']) {
@@ -103,7 +103,7 @@ test('system Next plays the reordered private successor and stays at the edited 
 		interruptions
 	}), origin + successorSource)).toEqual({ advancing: true, interruptions: [] });
 	await expect(active).toHaveAttribute(player.queueId, later.id);
-	await expect.poll(order).toEqual(tail);
+	await expect.poll(order).toEqual(tail.slice(1));
 	await expect(audio).toHaveCount(1);
 	expect(grants).toEqual(expectedGrants);
 	expect(await mediaSources.evaluate((sources) => [...sources])).toEqual([firstSource, successorSource]);

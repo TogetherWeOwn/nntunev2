@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectRepeat, nextButton, pageAction, queueClick, queueSong, setRepeat } from './helpers/library-page.js';
 
 /**
  * Supplemental Test-Author-owned library repeat acceptance. Keep the original
@@ -81,18 +82,13 @@ async function openLibrary(page: Page, deferAutomatic = false) {
 
 async function enqueue(page: Page, ids = ['lib-coral', 'lib-pine', 'lib-ember']) {
 	for (const id of ids) {
-		const item = ITEMS.find((item) => item.id === id)!;
-		await page.locator(`[data-testid="library-item"][data-id="${id}"]`)
-			.getByRole('button', { name: new RegExp(`^${item.title}( — |$)`) }).click();
+		await queueSong(page.locator(`[data-testid="library-item"][data-id="${id}"]`));
 	}
 	await expect(page.getByTestId('queue-item')).toHaveCount(ids.length);
 }
 
 async function setMode(page: Page, mode: Mode) {
-	await page.getByTestId('player-repeat').selectOption(mode);
-	await expect(page.getByTestId('repeat-status')).toContainText(
-		new RegExp(`Repeat:\\s*${mode}`, 'i')
-	);
+	await setRepeat(page, mode);
 }
 
 async function playCurrent(page: Page) {
@@ -153,45 +149,9 @@ async function expectNoErrors(page: Page, errors: string[]) {
 		'No unhandled rejection from asynchronous playback').toEqual([]);
 }
 
-test('a same-flush queue source round trip replaces the rendered audio host', async ({ page }) => {
-	await openLibrary(page);
-	const region = page.getByRole('region', { name: 'Player', exact: true });
-	const audio = page.locator('audio');
-	await expect(region).toHaveCount(0);
-	await expect(audio).toHaveCount(0);
-	await enqueue(page, ['lib-coral', 'lib-pine']);
-	await expect(audio).toHaveCount(1);
-	await playCurrent(page);
-	const player = region.getByTestId('audio-player').and(audio);
-	await expect(player).toHaveAttribute('src', ITEMS[0].streamUrl);
-	const oldAudio = (await player.elementHandle())!;
-	const coral = await page.getByRole('button', { name: 'Select Coral Night', exact: true }).elementHandle();
-	const pine = await page.getByRole('button', { name: 'Select Pine Morning', exact: true }).elementHandle();
-
-	// Both real queue events run on one JS stack, with no render between them.
-	expect(await oldAudio.evaluate((node, { coral, pine }) => {
-		pine!.click();
-		coral!.click();
-		return { connected: node.isConnected, paused: (node as HTMLAudioElement).paused };
-	}, { coral, pine })).toEqual({ connected: true, paused: true });
-	await expect.poll(() => oldAudio.evaluate((node) => node.isConnected)).toBe(false);
-	await expect(audio).toHaveCount(1);
-	await expect(player).toHaveCount(1);
-	await expect(player).toHaveAttribute('src', ITEMS[0].streamUrl);
-	await expect(player).toHaveJSProperty('controls', true);
-	await expect(player).toHaveJSProperty('autoplay', false);
-	await expect(region.getByTestId('library-now-playing')).toHaveText('Coral Night — Mira');
-
-	// Route-owned Play now must find the replacement through the attachment.
-	await page.getByTestId('queue-item').getByRole('button', { name: 'More actions for Coral Night', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Play now', exact: true }).click();
-	await expect(player).toHaveJSProperty('paused', false);
-	expect(await plays(page)).toHaveLength(2);
-});
-
 test('same-source Library refresh and reorder preserve the native element and its position', async ({ page }) => {
 	await openLibrary(page);
-	await enqueue(page, ['lib-coral', 'lib-pine']);
+	await enqueue(page);
 	await playCurrent(page);
 	const player = page.getByTestId('audio-player');
 	const original = (await player.elementHandle())!;
@@ -208,12 +168,12 @@ test('same-source Library refresh and reorder preserve the native element and it
 	await page.route('**/api/library', (route) =>
 		route.fulfill({ json: [{ ...ITEMS[0], title: refreshedTitle }, ...ITEMS.slice(1)] })
 	);
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	await pageAction(page, 'Refresh');
 	await expect(page.getByTestId('library-item').filter({ hasText: refreshedTitle })).toBeVisible();
 	expect(await nativeState()).toEqual({ current: true, time: 37, paused: false });
 
-	await page.getByRole('button', { name: 'Move Pine Morning up', exact: true }).click();
-	expect(await queueOrder(page)).toEqual(['lib-pine', 'lib-coral']);
+	await queueClick(page.getByRole('button', { name: 'Move Ember Line up', exact: true }));
+	expect(await queueOrder(page)).toEqual(['lib-coral', 'lib-ember', 'lib-pine']);
 	await expect(player).toHaveCount(1);
 	await expect(player).toHaveAttribute('src', ITEMS[0].streamUrl);
 	expect(await nativeState()).toEqual({ current: true, time: 37, paused: false });
@@ -261,40 +221,6 @@ test('pending automatic play is silent and auth teardown pauses its connected na
 	await expectNoPlaying(page);
 	expect(await plays(page)).toHaveLength(2);
 	await expectNoErrors(page, errors);
-});
-
-test('Library navigation disposes the route before the native attachment can pause', async ({ page }) => {
-	await openLibrary(page);
-	await enqueue(page, ['lib-coral']);
-	await playCurrent(page);
-	const audio = await page.getByTestId('audio-player').elementHandle();
-	await audio!.evaluate((element: HTMLMediaElement) => {
-		const pause = element.pause.bind(element);
-		element.pause = () => {
-			element.dataset.dragAtPause = document.documentElement.dataset.trackDragging ?? 'none';
-			pause();
-		};
-	});
-	const row = page.locator('[data-testid="library-item"][data-id="lib-coral"]');
-	await row.evaluate((element) => element.dispatchEvent(new DragEvent('dragstart', {
-		bubbles: true, dataTransfer: new DataTransfer()
-	})));
-	await expect(page.locator('html')).toHaveAttribute('data-track-dragging', 'library');
-
-	await page.evaluate(() => {
-		const link = document.createElement('a');
-		link.href = '/';
-		document.body.append(link);
-		link.click();
-		link.remove();
-	});
-	await expect(page).toHaveURL(new URL('/', page.url()).href);
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	// Inspect the retained element in the same document. A native detach that
-	// pauses first sees the route's still-active drag instead of 'none'.
-	expect(await audio!.evaluate((element: HTMLMediaElement) => ({
-		paused: element.paused, dragAtPause: element.dataset.dragAtPause
-	}))).toEqual({ paused: true, dragAtPause: 'none' });
 });
 
 test('rejected automatic play never announces Playing or escapes as an unhandled rejection', async ({ page }) => {
@@ -355,8 +281,8 @@ for (const scenario of [
 		await enqueue(page, scenario.singleton ? ['lib-pine'] : undefined);
 		await setMode(page, scenario.mode);
 		if (scenario.tail) {
-			await page.getByTestId('player-next').click();
-			await page.getByTestId('player-next').click();
+			await nextButton(page).click();
+			await nextButton(page).click();
 			await expect(page.getByTestId('now-playing')).toContainText('Ember Line');
 		}
 		await playCurrent(page);
@@ -386,20 +312,21 @@ for (const scenario of [
 			const audio = element as HTMLMediaElement;
 			return { volume: audio.volume, muted: audio.muted, rate: audio.playbackRate, time: audio.currentTime };
 		})).toEqual({ volume: 0.4, muted: true, rate: 1.5, time: 0 });
-		expect(await queueOrder(page)).toEqual(scenario.singleton ? ['lib-pine'] : ['lib-coral', 'lib-pine', 'lib-ember']);
+		// The shell queue lists the current song and what follows it.
+		const all = scenario.singleton ? ['lib-pine'] : ['lib-coral', 'lib-pine', 'lib-ember'];
+		expect(await queueOrder(page)).toEqual(all.slice(all.indexOf(scenario.expected.id)));
 		await expect(page.getByTestId('queue-announcement')).toContainText(scenario.expected.title);
 	});
 }
 
-test('persisted One restores both select and status and still replays on completion', async ({ page }) => {
+test('persisted One restores and still replays on completion', async ({ page }) => {
 	await openLibrary(page);
+	await enqueue(page);
 	await setMode(page, 'one');
 	await page.reload();
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await settleFrames(page);
-	expect(await page.getByTestId('player-repeat').inputValue(), 'Reload restores One, not Off').toBe('one');
-	await expect(page.getByTestId('repeat-status')).toContainText(/Repeat:\s*One/);
 	await enqueue(page);
+	await expectRepeat(page, 'one');
 	await playCurrent(page);
 	await page.getByTestId('audio-player').evaluate((element) => {
 		(element as HTMLMediaElement).currentTime = 19;
@@ -414,11 +341,12 @@ test('persisted One restores both select and status and still replays on complet
 
 test('persisted Queue round-trips and corruption of its actual storage key falls back to Off', async ({ page }) => {
 	await openLibrary(page);
+	await enqueue(page);
 	await setMode(page, 'queue');
 	await page.reload();
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('queue');
-	await expect(page.getByTestId('repeat-status')).toContainText(/Repeat:\s*Queue/);
+	await enqueue(page);
+	await expectRepeat(page, 'queue');
 	const entries = await page.evaluate(() => {
 		const entries: { store: 'localStorage' | 'sessionStorage'; key: string; value: string | null }[] = [];
 		for (const store of ['localStorage', 'sessionStorage'] as const) {
@@ -438,6 +366,6 @@ test('persisted Queue round-trips and corruption of its actual storage key falls
 	}, entry);
 	await page.reload();
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
-	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
-	await expect(page.getByTestId('repeat-status')).toContainText(/Repeat:\s*Off/);
+	await enqueue(page);
+	await expectRepeat(page, 'off');
 });

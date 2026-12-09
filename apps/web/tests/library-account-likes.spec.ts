@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 const CONTEXT = 'account-likes-fixture';
 const KEY = `nntune.library.favorites.v1.${CONTEXT}`;
@@ -25,7 +26,7 @@ async function seedLibrary(page: Page, ids: string[] = [], verified = true): Pro
 }
 
 for (const exactJob of [false, true]) {
-	test(`Tracks and Queue share a session-bound Like across Refresh (${exactJob ? 'exact job' : 'recording'})`, async ({ page }) => {
+	test(`a row heart keeps its session-bound Like across Refresh (${exactJob ? 'exact job' : 'recording'})`, async ({ page }) => {
 		await seedLibrary(page);
 		const recording = 'abcd0000-0000-4000-8000-000000000001';
 		const id = recording.toUpperCase(), target = exactJob ? id : recording;
@@ -55,31 +56,23 @@ for (const exactJob of [false, true]) {
 		const legacy = page.getByTestId('library-item').filter({ hasText: 'Legacy Track' });
 		await expect(legacy).toBeVisible();
 		await expect(legacy.getByRole('button', { name: 'Like Legacy Track' })).toHaveCount(0);
-		await trackRow.getByRole('checkbox').check();
-		await page.getByRole('button', { name: 'Append selected', exact: true }).click();
-		const queueLike = page.getByTestId('queue-item').getByRole('button', button);
 		await trackLike.click();
-		await expect(queueLike).toHaveAttribute('aria-disabled', 'true');
-		await expect(queueLike).toHaveAttribute('aria-pressed', 'false');
+		await expect(trackLike).toHaveAttribute('aria-disabled', 'true');
+		await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
 		reply.resolve();
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'true');
-		await expect(queueLike).toHaveAttribute('aria-pressed', 'true');
-		await expect(trackRow.getByRole('button', { name: 'Star Coral Horizon', exact: true })).toHaveAttribute('aria-pressed', 'false');
 		const reread = page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/me/likes');
-		await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await pageAction(page, 'Refresh');
 		await reread;
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'true');
-		await expect(queueLike).toHaveAttribute('aria-pressed', 'true');
-		await queueLike.click();
+		await trackLike.click();
 		await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
-		await expect(queueLike).toHaveAttribute('aria-pressed', 'false');
 		expect(methods).toEqual(['PUT', 'DELETE']);
-		await expect(page.getByTestId('usage-meter')).toHaveCount(1);
 	});
 }
 
 for (const cause of ['refused Like', 'failed sign-out']) {
-	test(`Albums can recover from a ${cause} without replaying a write`, async ({ page }) => {
+	test(`hearts recover from a ${cause} without replaying a write`, async ({ page }) => {
 		await seedLibrary(page);
 		const signOut = cause === 'failed sign-out';
 		const verified = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
@@ -101,37 +94,28 @@ for (const cause of ['refused Like', 'failed sign-out']) {
 			await route.fulfill({ status: 503, json: {} });
 		});
 		await page.goto('/library/tracks');
-		await page.getByTestId('library-item').filter({ hasText: 'Coral Horizon' }).getByRole('checkbox').check();
-		await page.getByRole('button', { name: 'Append selected', exact: true }).click();
-		const albums = page.getByRole('button', { name: 'Albums', exact: true });
-		const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-		const queueLike = page.getByTestId('queue-item').getByRole('button', { name: 'Like Coral Horizon', exact: true });
-		await albums.click();
-		await expect(refresh).toBeHidden();
-		await expect(queueLike).toHaveAttribute('aria-pressed', String(signOut));
+		const heart = page.getByTestId('library-item').getByRole('button', { name: 'Like Coral Horizon', exact: true });
+		await expect(heart).toHaveAttribute('aria-pressed', String(signOut));
 		if (signOut) {
 			await page.getByRole('button', { name: 'Account menu' }).click();
 			await page.getByRole('menuitem', { name: 'Sign out' }).click();
-			try { await expect(queueLike).toHaveCount(0); } finally { finish.resolve(); }
+			try { await expect(heart).toHaveCount(0); } finally { finish.resolve(); }
 			await expect(page.getByText('Could not sign out. Please try again.')).toBeVisible();
 		} else {
-			await queueLike.click();
-			await expect(queueLike).toHaveCount(0);
+			await heart.click();
+			await expect(heart).toHaveCount(0);
 		}
 		await expect(page.getByText('Account likes are unavailable. Refresh the library to try again.')).toBeVisible();
 		recovering = true;
 		try {
 			const reread = page.waitForRequest('**/v1/me/likes');
-			await refresh.press('Enter');
+			await pageAction(page, 'Refresh');
 			await reread;
-			await expect(refresh).toBeFocused();
 		} finally { verified.resolve(); }
-		await expect(queueLike).toHaveAttribute('aria-pressed', String(signOut));
-		await expect(refresh).toBeHidden();
-		await expect(albums).toBeFocused();
+		await expect(heart).toHaveAttribute('aria-pressed', String(signOut));
 		expect(writes).toEqual(signOut ? [] : ['PUT']);
-		await queueLike.click();
-		await expect(queueLike).toHaveAttribute('aria-pressed', String(!signOut));
+		await heart.click();
+		await expect(heart).toHaveAttribute('aria-pressed', String(!signOut));
 		expect(writes).toEqual(signOut ? ['DELETE'] : ['PUT', 'PUT']);
 	});
 }
@@ -141,19 +125,28 @@ for (const status of [401, 503]) {
 		await seedLibrary(page, [TRACK]);
 		await page.route('**/v1/me/likes', (route) => route.fulfill({ status, json: {} }), { times: 1 });
 		await page.goto('/library/liked');
-		const shelf = page.getByRole('region', { name: 'Liked Songs' });
-		if (status === 401) {
-			await expect(shelf.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
-			await expect(shelf.getByRole('listitem').or(shelf.getByRole('button'))).toHaveCount(0);
-			return;
-		}
-		await expect(shelf.getByRole('alert')).toHaveText('Could not load your liked songs.');
+		const main = page.getByRole('main');
+		await expect(main.getByRole('alert')).toContainText('Could not load your Liked Songs.');
+		await expect(main.getByRole('listitem')).toHaveCount(0);
 		await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([likedTrack,
 			{ ...likedTrack, target_id: 'Unlisted' }, { ...likedTrack, kind: 'release', target_id: RELEASE }]) }));
-		await shelf.getByRole('button', { name: 'Retry liked songs' }).click();
-		await expect(shelf.getByRole('listitem')).toHaveText(['Coral Horizon', 'Unknown track']);
+		await main.getByRole('button', { name: 'Try again' }).click();
+		await expect(main.getByRole('listitem')).toHaveCount(1);
+		await expect(main.getByRole('listitem')).toContainText('Coral Horizon');
 	});
 }
+
+test('a liked song that is no longer among the newest is looked up in the catalogue', async ({ page }) => {
+	await seedLibrary(page);
+	const older = 'abcd0000-0000-4000-8000-000000000009';
+	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([{ ...likedTrack, target_id: older }]) }));
+	await page.route(`**/v1/tracks/${older}`, (route) => route.fulfill({ json: { mbid: older, title: 'Older Favourite', available: false } }));
+	await page.goto('/library/liked');
+	const row = page.getByRole('main').getByRole('listitem');
+	await expect(row).toContainText('Older Favourite');
+	await expect(row.getByRole('button', { name: 'Like Older Favourite', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	await expect(row.getByRole('button', { name: /^\d+\. Play Older Favourite$/ })).toHaveCount(0);
+});
 
 for (const status of [200, 503]) {
 	test(`sign-out ${status} hides liked rows until the outcome is known`, async ({ page }) => {
@@ -166,9 +159,8 @@ for (const status of [200, 503]) {
 		});
 		await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([likedTrack]) }));
 		await page.goto('/library/liked');
-		const rows = page.getByRole('region', { name: 'Liked Songs' }).getByRole('listitem')
-			.or(page.getByRole('button', { name: 'Remove Coral Horizon from Liked' }));
-		await expect(rows).toHaveCount(2);
+		const rows = page.getByRole('main').getByRole('listitem');
+		await expect(rows).toHaveCount(1);
 		await page.getByRole('button', { name: 'Account menu' }).click();
 		await page.getByRole('menuitem', { name: 'Sign out' }).click();
 		await expect(rows).toHaveCount(0);
@@ -179,8 +171,8 @@ for (const status of [200, 503]) {
 			expect(await stored()).toBeNull();
 		} else {
 			await expect(page.getByText('Could not sign out. Please try again.')).toBeVisible();
-			await page.getByRole('button', { name: 'Retry', exact: true }).click();
-			await expect(rows).toHaveCount(2);
+			await page.getByRole('button', { name: 'Try again', exact: true }).click();
+			await expect(rows).toHaveCount(1);
 			expect(await stored()).toBe(JSON.stringify([TRACK]));
 		}
 	});
@@ -201,17 +193,16 @@ for (const result of ['partial', 'corrupt', 'all rejected'] as const) {
 			await route.fulfill({ json: { added: Number(accepted), already: 0, rejected } });
 		});
 		await page.goto('/library/liked');
-		const shelf = page.getByRole('region', { name: 'Liked Songs' });
-		await expect(shelf.getByText('No songs saved to this account yet.')).toBeVisible();
+		const main = page.getByRole('main');
+		await expect(main.getByText('Nothing liked yet')).toBeVisible();
 		expect(posts).toBe(0);
-		await shelf.getByRole('button', { name: 'Import device favorites' }).click();
-		await expect(shelf.getByRole('status')).toHaveText({
-			partial: 'Some favorites remain on this device.',
-			corrupt: 'Favorites were saved to your account, but device cleanup could not finish.',
-			'all rejected': 'No device favorites were confirmed by your account.'
+		await main.getByRole('button', { name: 'Move to Liked Songs' }).click();
+		await expect(page.getByTestId('toast')).toContainText({
+			partial: 'Some songs could not be moved. Try again.',
+			corrupt: 'Saved to Liked Songs, but this device’s old list could not be cleared.',
+			'all rejected': 'Could not move your songs. Try again.'
 		}[result]);
-		await expect(shelf.getByText(accepted ? 'Coral Horizon' : 'No songs saved to this account yet.')).toBeVisible();
-		if (result === 'partial') await expect(page.getByRole('button', { name: /^Remove .+ from Liked$/ })).toHaveText(['Remove Tidal Echo from Liked']);
+		await expect(main.getByText(accepted ? 'Coral Horizon' : 'Nothing liked yet')).toBeVisible();
 		expect(await page.evaluate((key) => localStorage.getItem(key), KEY)).toBe(result === 'partial' ? JSON.stringify([REJECTED, 'New_Job']) : before);
 	});
 }
@@ -220,10 +211,9 @@ test('an unbound legacy list stays device-only even when the shelf has verified 
 	await seedLibrary(page, [TRACK], false);
 	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([likedTrack]) }));
 	await page.goto('/library/liked');
-	const shelf = page.getByRole('region', { name: 'Liked Songs' });
-	await expect(shelf.getByRole('listitem')).toHaveText('Coral Horizon');
-	await expect(page.getByRole('button', { name: 'Remove Coral Horizon from Liked' })).toBeVisible();
-	await expect(shelf.getByRole('button', { name: 'Import device favorites' })).toHaveCount(0);
+	const main = page.getByRole('main');
+	await expect(main.getByRole('listitem')).toContainText('Coral Horizon');
+	await expect(main.getByRole('button', { name: 'Move to Liked Songs' })).toHaveCount(0);
 	expect(await page.evaluate((key) => localStorage.getItem(key), KEY)).toBe(JSON.stringify([TRACK]));
 });
 for (const cause of ['shelf overlap', 'retirement overlap', 'shelf mismatch', 'retirement mismatch'] as const) {
@@ -240,22 +230,21 @@ for (const cause of ['shelf overlap', 'retirement overlap', 'shelf mismatch', 'r
 		await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes([likedTrack]) }));
 		await page.route('**/v1/me/likes/import', (route) => route.fulfill({ json: { added: 0, already: 1, rejected: [] } }));
 		await page.goto('/library/liked');
-		if (importing) await page.getByRole('button', { name: 'Import device favorites' }).click();
+		if (importing) await page.getByRole('button', { name: 'Move to Liked Songs' }).click();
 		await checking.promise;
 		// The writing context does not receive a storage event for its own change.
 		if (overlap) await page.evaluate(() => navigator.locks.request('nntune.auth.cookie-transition.v1',
 			() => localStorage.setItem('nntune.auth.generation.v1', 'new-generation')));
 		finish.resolve();
-		const main = page.getByRole('main');
-		await expect(overlap ? main.getByRole('button', { name: 'Retry', exact: true }) :
-			main.getByRole('link', { name: 'Sign in' })).toBeVisible();
+		// A mismatched binding says so; a receipt overtaken mid-read publishes nothing at all.
+		if (!overlap) await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
 		await expect(page.getByText('Coral Horizon')).toHaveCount(0);
 		expect(await page.evaluate((key) => localStorage.getItem(key), KEY)).toBe(JSON.stringify([TRACK]));
 	});
 }
 
 
-test('track preferences replace a Like in Tracks, Queue and Liked Songs without changing the device Star', async ({ page }) => {
+test('track preferences replace a Like in New on NNTune and Liked Songs', async ({ page }) => {
 	await seedLibrary(page);
 	let signal: string | null = 'love';
 	await page.route('**/v1/me/likes', (route) => route.fulfill({ json: likes(signal === 'love' ? [likedTrack] : []) }));
@@ -280,11 +269,6 @@ test('track preferences replace a Like in Tracks, Queue and Liked Songs without 
 	const button = { name: 'Like Coral Horizon', exact: true };
 	const trackLike = row.getByRole('button', button);
 	await expect(trackLike).toHaveAttribute('aria-pressed', 'true');
-	await row.getByRole('checkbox').check();
-	await page.getByRole('button', { name: 'Append selected', exact: true }).click();
-	const queueLike = page.getByTestId('queue-item').getByRole('button', button);
-	await expect(queueLike).toHaveAttribute('aria-pressed', 'true');
-	const star = row.getByRole('button', { name: 'Star Coral Horizon', exact: true });
 	const more = row.getByTestId('track-more');
 	async function preferences() {
 		await more.click();
@@ -295,10 +279,8 @@ test('track preferences replace a Like in Tracks, Queue and Liked Songs without 
 	await expect(page.getByText('Track preference saved to your account.')).toBeVisible();
 	await expect(more).toBeFocused();
 	await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
-	await expect(queueLike).toHaveAttribute('aria-pressed', 'false');
-	await expect(star).toHaveAttribute('aria-pressed', 'false');
 	await page.goto('/library/liked');
-	await expect(page.getByText('No songs saved to this account yet.')).toBeVisible();
+	await expect(page.getByText('Nothing liked yet')).toBeVisible();
 	await page.goto('/library/tracks');
 	await expect(trackLike).toHaveAttribute('aria-pressed', 'false');
 	await preferences();

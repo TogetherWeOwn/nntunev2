@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openQueue } from './helpers/library-page.js';
 
 // Supplemental regression coverage; the independently authored acceptance bank
 // stays unchanged. All library and media inputs are synthetic and local.
@@ -35,6 +36,7 @@ async function openLink(page: Page, { waitForMetadata = false } = {}) {
 	await page.goto('/library/tracks?track=coral&t=90');
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expect(page.getByTestId('audio-player')).toHaveCount(1);
+	await openQueue(page);
 	await expect(page.locator('[data-testid="queue-item"][aria-current="true"]')).toHaveAttribute(
 		'data-track-id',
 		'coral'

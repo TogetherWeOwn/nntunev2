@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { pageAction } from './helpers/library-page.js';
 
 const SNAPSHOT_KEY = 'nntune.library.snapshot.v1';
 const AUTH_CONTEXT_KEY = 'nntune.library.auth-context.v1';
@@ -46,7 +47,7 @@ test('offline retry renders the authenticated tab snapshot with a stale badge', 
 
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
-	await page.getByRole('button', { name: 'Refresh' }).click();
+	await pageAction(page, 'Refresh');
 
 	const list = page.getByTestId('library-list');
 	await expect(list, 'stale library list missing').toBeVisible();
@@ -158,7 +159,7 @@ test('non-empty payload with no valid rows preserves the last-good snapshot', as
 	});
 
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Refresh' }).click();
+	await pageAction(page, 'Refresh');
 
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
@@ -202,7 +203,7 @@ test('stale retry keeps every freshly loaded item beyond the persisted cache cap
 
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-item')).toHaveCount(250);
-	await page.getByRole('button', { name: 'Refresh' }).click();
+	await pageAction(page, 'Refresh');
 
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();
 	await expect(page.getByTestId('library-item')).toHaveCount(250);
@@ -302,7 +303,7 @@ test('blocked storage retains a fresh list as stale after a failed refresh', asy
 
 	await page.goto('/library/tracks');
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
-	await page.getByRole('button', { name: 'Refresh' }).click();
+	await pageAction(page, 'Refresh');
 
 	await expect(page.getByTestId('library-list')).toContainText('Seeded Song One');
 	await expect(page.getByTestId('library-stale-badge')).toBeVisible();

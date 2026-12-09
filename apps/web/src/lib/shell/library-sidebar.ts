@@ -1,10 +1,13 @@
+import { openedKey, type Opened } from '../library/opened.js';
 import type { SavedItem, SavedKind } from '../library/saved.svelte.js';
 
-export type LibrarySort = 'recents' | 'alphabetical' | 'creator';
-export type LibraryView = 'list' | 'compact';
+export type LibrarySort = 'recents' | 'added' | 'alphabetical' | 'creator';
+export type LibraryView = 'list' | 'compact' | 'grid';
+export const VIEW_LABELS: Record<LibraryView, string> = { list: 'List', compact: 'Compact', grid: 'Grid' };
 
 export const SORT_LABELS: Record<LibrarySort, string> = {
 	recents: 'Recents',
+	added: 'Recently added',
 	alphabetical: 'Alphabetical',
 	creator: 'Creator'
 };
@@ -27,7 +30,7 @@ export function readLibraryPrefs(storage: Pick<Storage, 'getItem'> | null): Libr
 		const { sort, view } = (stored ?? {}) as Record<string, unknown>;
 		return {
 			sort: typeof sort === 'string' && Object.hasOwn(SORT_LABELS, sort) ? (sort as LibrarySort) : DEFAULT_PREFS.sort,
-			view: view === 'compact' ? 'compact' : DEFAULT_PREFS.view
+			view: view === 'compact' || view === 'grid' ? view : DEFAULT_PREFS.view
 		};
 	} catch {
 		return DEFAULT_PREFS;
@@ -45,18 +48,24 @@ export function writeLibraryPrefs(storage: Pick<Storage, 'setItem'> | null, pref
 const byText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 const creator = (item: SavedItem) => (item.kind === 'artist' ? item.title : item.subtitle || item.title);
 
-export function arrangeSaved(items: readonly SavedItem[], filter: SavedKind | null, sort: LibrarySort): SavedItem[] {
-	const shown = items.filter((item) => !filter || item.kind === filter);
+const matches = (item: SavedItem, needle: string) => [item.title, item.subtitle].some((text) => text.toLowerCase().includes(needle));
+
+/** Recents is what was opened last; Recently added is what was saved last. */
+export function arrangeSaved(items: readonly SavedItem[], filter: SavedKind | null, sort: LibrarySort, opened: Opened = {}, query = ''): SavedItem[] {
+	const needle = query.trim().toLowerCase();
+	const shown = items.filter((item) => (!filter || item.kind === filter) && (!needle || matches(item, needle)));
 	if (sort === 'alphabetical') return shown.sort((a, b) => byText(a.title, b.title));
 	if (sort === 'creator') return shown.sort((a, b) => byText(creator(a), creator(b)) || byText(a.title, b.title));
-	return shown.sort((a, b) => b.savedAt - a.savedAt);
+	if (sort === 'added') return shown.sort((a, b) => b.savedAt - a.savedAt);
+	const last = (item: SavedItem) => opened[openedKey(item.kind, item.id)] ?? 0;
+	return shown.sort((a, b) => last(b) - last(a) || b.savedAt - a.savedAt);
 }
 
 export const savedHref = (item: SavedItem) => `/${item.kind}/${encodeURIComponent(item.id)}`;
 
 export function savedSubtitle({ kind, subtitle }: SavedItem): string {
 	const type = FILTER_LABELS[kind].slice(0, -1);
-	return kind === 'artist' || !subtitle ? type : `${type}, ${subtitle}`;
+	return kind === 'artist' || !subtitle || subtitle === type ? type : `${type}, ${subtitle}`;
 }
 
-export const likedSubtitle = (count: number) => `Playlist, ${count} ${count === 1 ? 'song' : 'songs'}`;
+export const likedSubtitle = (count?: number) => (count === undefined ? 'Playlist' : `Playlist, ${count} ${count === 1 ? 'song' : 'songs'}`);

@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 // The headless shell cannot restore this document. Use full Chromium's headless
 // mode and remove Playwright's default flag that disables the back/forward cache.
@@ -45,7 +46,7 @@ test('Back after sign-out restores Library offline without private playback', as
 	const libraryUrl = origin + library.path;
 	await fixture.signIn();
 	await page.goto(libraryUrl);
-	await rows.filter({ hasText: track.title }).locator(library.select).click();
+	await queueSong(rows.filter({ hasText: track.title }));
 	await expect(queue).toHaveText(new RegExp(track.title));
 	await transport.getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => !node.paused && node.currentTime > 0.2)).toBe(true);

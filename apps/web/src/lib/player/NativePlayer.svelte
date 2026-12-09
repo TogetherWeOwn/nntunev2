@@ -94,10 +94,6 @@
 				{#if isLyricsTrackId(currentTrack.id)}
 					<a class="nt-player-icon" href="/now-playing" id="nt-player-lyrics" data-lyrics aria-label="Lyrics" title="Lyrics"
 						onclick={openNowPlaying}><Icon name="mic-vocal" size={18} /></a>
-				{:else}
-					<button class="nt-player-icon" type="button" aria-label="Lyrics" title="No lyrics for this track" disabled>
-						<Icon name="mic-vocal" size={18} />
-					</button>
 				{/if}
 			{/if}
 			{#if sticky}

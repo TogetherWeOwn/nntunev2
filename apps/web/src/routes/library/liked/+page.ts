@@ -1,7 +1,6 @@
 /**
- * Liked is client-rendered on purpose (`ssr = false`): it joins the
- * session-gated library API with device-local favorites, both of which
- * only exist in the browser. Same discipline as the library page loader.
+ * Liked Songs is client-rendered on purpose (`ssr = false`): it joins the session-gated library
+ * API with the account's hearts, which only exist in the browser.
  */
 
 export const ssr = false;

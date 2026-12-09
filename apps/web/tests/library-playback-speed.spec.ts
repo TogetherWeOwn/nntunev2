@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { queueSong } from './helpers/library-page.js';
 
 const tracks = [
 	{ id: 'lib-coral', title: 'Coral Night', artist: 'Mira', streamUrl: '/test-audio/lib-coral' },
@@ -18,8 +19,7 @@ async function openLibrary(page: Page) {
 
 async function enqueue(page: Page, index: number) {
 	const track = tracks[index]!;
-	await page.locator(`[data-testid="library-item"][data-id="${track.id}"]`)
-		.getByRole('button', { name: new RegExp(`^${track.title}( — |$)`) }).click();
+	await queueSong(page.locator(`[data-testid="library-item"][data-id="${track.id}"]`));
 }
 
 test('speed follows the current decoder and restores across source change and reload', async ({ page }) => {
@@ -38,7 +38,7 @@ test('speed follows the current decoder and restores across source change and re
 	await enqueue(page, 1);
 	await old.evaluate((element) => {
 		(element as HTMLAudioElement).playbackRate = 0.25;
-		document.querySelector<HTMLButtonElement>('[data-testid="player-next"]')!.click(); // Before the queued ratechange.
+		document.querySelector<HTMLButtonElement>('button[aria-label="Next track"]')!.click(); // Before the queued ratechange.
 	});
 	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
 	await expect(audio(page)).toHaveAttribute('src', tracks[1]!.streamUrl);

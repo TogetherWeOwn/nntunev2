@@ -2,6 +2,7 @@ import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type InvitedPage = { page: Page; context: BrowserContext; origin: string };
 
@@ -75,7 +76,7 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 	};
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	await expectQueue();
 	await play.click();
@@ -187,7 +188,7 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 			addLibraryTrack(newTrack);
 			await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
 			await expect(page).toHaveURL(origin + library.path);
-			await expect(main.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
+			await expect(main.getByRole('heading', { name: 'New on NNTune', exact: true })).toBeVisible();
 			await expect(main.getByTestId(library.item).filter({ hasText: newTrack.title })).toBeVisible();
 			await expectQueue();
 			await expectPausedDecoder();

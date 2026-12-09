@@ -10,6 +10,7 @@ import {
 	privateListeningRefusal,
 	test
 } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const invited = 'synthetic-listener';
 const invitedBinding = 'A'.repeat(43);
@@ -40,7 +41,7 @@ test('an invited account selects and plays its Library track while an uninvited 
 
 	const invitedRow = page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`));
 	await expect(invitedRow).toHaveCount(1);
-	await invitedRow.locator(library.select).click();
+	await queueSong(invitedRow);
 	await expect(page.getByTestId(player.queueItem)).toHaveAttribute(player.queueId, track.id);
 	const grant = page.waitForResponse(origin + player.plays);
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
@@ -150,7 +151,7 @@ test('an invited account selects and plays its Library track while an uninvited 
 		await playbackPage.goto(origin + library.path);
 		const row = playbackPage.getByTestId(library.item).and(playbackPage.locator(`[${library.id}="${track.id}"]`));
 		await expect(row).toHaveCount(1);
-		await row.locator(library.select).click();
+		await queueSong(row);
 		const refusedGrant = playbackPage.waitForResponse(origin + player.plays);
 		await playbackPage.getByRole('region', { name: 'Player', exact: true })
 			.getByRole('button', { name: 'Play', exact: true }).click();

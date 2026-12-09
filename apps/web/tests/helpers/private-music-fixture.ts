@@ -65,12 +65,16 @@ export const test = base.extend<{ origin: string; privateMediaMiddleware?: Conne
 // The private listening access check refuses new grants with this response.
 export const privateListeningRefusal = { code: 'forbidden', message: 'private listening access required', retryable: false };
 
+/** The queue row's play button is named by its title, plus the artist when known. */
+export function queuedPlayName(title: string) {
+	return new RegExp(`^Play ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( — |$)`);
+}
+
 export async function playQueuedTrack(page: Page, origin: string, title: string) {
-	await page.getByTestId(PRIVATE_MUSIC.player.queueItem)
-		.getByRole('button', { name: `More actions for ${title}`, exact: true }).click();
+	const play = page.getByTestId(PRIVATE_MUSIC.player.queueItem).getByRole('button', { name: queuedPlayName(title) });
 	const [response] = await Promise.all([
 		page.waitForResponse(origin + PRIVATE_MUSIC.player.plays),
-		page.getByRole('menuitem', { name: 'Play now', exact: true }).click()
+		play.click()
 	]);
 	return response;
 }

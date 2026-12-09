@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
+import { nextButton, openQueue, visitNewSongs } from './helpers/library-page.js';
 
 const track = {
 	id: 'expanded-coral',
@@ -26,9 +27,8 @@ async function serveLibrary(page: Page) {
 async function startPlayback(page: Page) {
 	await serveLibrary(page);
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
-	await expect(page.getByTestId('now-playing')).toContainText(track.title);
-	await expect(page.getByTestId('player-next')).toBeVisible();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+	await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 	const decoder = await page.waitForSelector('audio');
 	// The existing same-origin fixture serves real Range-capable PCM WAV. No
 	// replacement media methods or synthetic playback events are needed.
@@ -120,10 +120,10 @@ for (const width of [320, 360, 390]) {
 				await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
 				await tab(page, 'Your Library').click();
 				await expect(page).toHaveURL(/\/library$/);
-				await page.getByRole('main').getByRole('link', { name: 'All tracks' }).click();
+				await expect(page.getByRole('heading', { level: 1, name: 'Your Library' })).toBeVisible();
+				await visitNewSongs(page);
 				await expect(page).toHaveURL(/\/library\/tracks$/);
-				await expect(page.getByTestId('now-playing')).toContainText(track.title);
-				await expect(page.getByTestId('player-next')).toBeVisible();
+				await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
 				await expectSamePlayback();
 			});
 		});
@@ -143,8 +143,11 @@ test('expanded shuffle reorders only upcoming tracks and repeat persists', async
 	await expect(repeat).toHaveAccessibleDescription('Entire queue');
 	await expect.poll(repeatMode).toBe('queue');
 	await repeat.click();
+	await expect.poll(repeatMode).toBe('one');
+	await repeat.click();
 	await expect.poll(repeatMode).toBe('off');
 	await back(page).click();
+	await openQueue(page);
 	await expect.poll(() => page.getByTestId('queue-item').evaluateAll((rows) =>
 		rows.map((row) => row.getAttribute('data-track-id')))).toEqual([track.id, lastTrack.id, nextTrack.id]);
 });
@@ -178,7 +181,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 		return route.fulfill({ json: { ...plain, trackId: second.id, plain: 'New track line' } });
 	});
 	await page.goto('/library/tracks');
-	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 	await miniLink(page).press('Enter');
 	const controls = page.getByTestId('expanded-controls');
 	await controls.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -223,7 +226,7 @@ for (const [width, height] of [[1040, 1080], [412, 915]]) {
 		await page.route(`**/v1/tracks/${id}/lyrics`, (route) =>
 			route.fulfill({ json: { trackId: id, source: 'lrclib', synced: true, instrumental: false, lines, plain: null } }));
 		await page.goto('/library/tracks');
-		await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+		await page.getByRole('button', { name: 'Play New on NNTune' }).click();
 		await miniLink(page).press('Enter');
 		const cover = page.getByTestId('expanded-media').getByTestId('track-artwork');
 		await expect(cover).toBeInViewport({ ratio: 1 });
@@ -419,8 +422,8 @@ for (const paused of [true, false]) {
 		await expect.poll(() => noFullscreen(page)).toBe(true);
 		await expect(enter).toHaveCount(0);
 		await expectSamePlayback();
-		await expect(page.getByTestId('now-playing')).toContainText(track.title);
-		await expect(page.getByTestId('player-next')).toBeVisible();
+		await expect(page.getByTestId('library-now-playing')).toContainText(track.title);
+		await expect(nextButton(page)).toBeVisible();
 	});
 }
 
@@ -517,4 +520,25 @@ test('Forward issued while Back is still in flight still focuses the heading', a
 	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
 	await back(page).click();
 	await expectExpanded(page);
+});
+
+test('lyrics a member closed stay closed on the next track', async ({ page }) => {
+	const first = { ...track, id: '11111111-2222-4333-8444-555555555555' };
+	const second = { ...nextTrack, id: '11111111-2222-4333-8444-555555555556', streamUrl: track.streamUrl };
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await mockLibraryAudio(page);
+	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
+	await page.route('**/v1/tracks/*/lyrics', (route) => route.fulfill({ json: {
+		trackId: new URL(route.request().url()).pathname.split('/')[3], source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'A lyric line'
+	} }));
+	await page.goto('/library/tracks');
+	await page.getByRole('button', { name: 'Play New on NNTune' }).click();
+	await page.locator('#nt-player-lyrics').click();
+	const lyrics = page.locator('details.lyrics');
+	await expect(lyrics).toHaveAttribute('open', '');
+	await lyrics.getByText('Lyrics', { exact: true }).click();
+	await expect(lyrics).not.toHaveAttribute('open', '');
+	await page.getByTestId('expanded-controls').getByRole('button', { name: 'Next track' }).click();
+	await expect(page.getByRole('heading', { name: second.title })).toBeVisible();
+	await expect(lyrics).not.toHaveAttribute('open', '');
 });

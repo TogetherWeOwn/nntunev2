@@ -4,6 +4,7 @@ import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixtur
 import { fractionClickPoint, resumeFloorAfterSeek } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('private playback resumes from a backward seek made while playing', async ({ page, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -24,7 +25,7 @@ test('private playback resumes from a backward seek made while playing', async (
 
 	await fixture.signIn();
 	await page.goto(origin + library.path);
-	await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+	await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	await play.click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) =>
 		!node.paused && !node.seeking && node.currentTime > 3.5), {

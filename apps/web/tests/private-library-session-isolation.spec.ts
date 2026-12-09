@@ -5,6 +5,7 @@ import {
 	expectPlaybackRefusal, fixtureCookie, observeMediaSources, playQueuedTrack,
 	privateListeningRefusal, serveFlac, test
 } from './helpers/private-music-fixture.js';
+import { pageAction, queueSong } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const bindingHeader = 'x-nntune-session-binding';
@@ -112,7 +113,7 @@ async function expectOwnLibrary(page: Page, invitee: Invitee) {
 async function refreshOwnLibrary(page: Page, origin: string, invitee: Invitee) {
 	const [response] = await Promise.all([
 		page.waitForResponse(origin + library.api),
-		page.getByRole('button', { name: library.refresh, exact: true }).click()
+		pageAction(page, 'Refresh')
 	]);
 	expect(response.status()).toBe(200);
 	expect(await response.headerValue(bindingHeader)).toBe(invitee.binding);
@@ -142,8 +143,8 @@ async function expectTrackPlaying(page: Page, origin: string, track: Track, sess
 }
 
 function selectLibraryTrack(page: Page, track: Track) {
-	return page.getByTestId(library.item)
-		.and(page.locator(`[${library.id}="${track.item.id}"]`)).locator(library.select).click();
+	return queueSong(page.getByTestId(library.item)
+		.and(page.locator(`[${library.id}="${track.item.id}"]`)));
 }
 
 async function startOwnPlayback(page: Page, origin: string, invitee: Invitee) {

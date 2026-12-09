@@ -37,7 +37,10 @@ export function createTrackLikeControls(
 	currentOwner: () => TrackLikeOwner | undefined,
 	trackWrite?: (binding: string, settled: Promise<void>) => void
 ) {
-	const pendingByOwner = new WeakMap<TrackLikeOwner, Set<string>>();
+	// One set made here, not on first use: a set created inside a Svelte derived is not tracked by it.
+	const inFlight = new SvelteSet<string>();
+	const epochs = new WeakMap<TrackLikeOwner, number>();
+	let epoch = 0;
 
 	return (id: string) => {
 		const owner = currentOwner();
@@ -47,12 +50,8 @@ export function createTrackLikeControls(
 		const binding = owner.binding;
 		const liked = owner.liked(id);
 		if (liked === undefined) return;
-		let pending = pendingByOwner.get(owner);
-		if (!pending) {
-			pending = new SvelteSet();
-			pendingByOwner.set(owner, pending);
-		}
-		const inFlight = pending;
+		if (!epochs.has(owner)) epochs.set(owner, ++epoch);
+		const key = `${epochs.get(owner)}:${id}`;
 		const taste = owner.taste;
 		const saved = taste?.read(id);
 		const visible = saved?.signal === 'love' || (saved?.until != null && saved.until <= Date.now() / 1000) ? null : saved;
@@ -60,8 +59,8 @@ export function createTrackLikeControls(
 			receipt.isCurrent() && owner.liked(id) === liked && taste?.read(id) === saved;
 		const write = async <T,>(start: () => Promise<T>, confirm: (value: T) => void, preference?: typeof taste) => {
 			const canWrite = () => stillCurrent() && (preference?.isCurrent?.() ?? true);
-			if (!canWrite() || inFlight.has(id)) return;
-			inFlight.add(id);
+			if (!canWrite() || inFlight.has(key)) return;
+			inFlight.add(key);
 			let finish!: () => void;
 			const settled = new Promise<void>((resolve) => { finish = resolve; });
 			try {
@@ -92,13 +91,13 @@ export function createTrackLikeControls(
 			} catch {
 				// A lost auth fence is not a reason to replay or report against a new scope.
 			} finally {
-				inFlight.delete(id);
+				inFlight.delete(key);
 				finish();
 			}
 		};
 		return {
 			liked,
-			pending: inFlight.has(id),
+			pending: inFlight.has(key),
 			toggle: () => write(() => setTrackLike(owner.client, id, !liked),
 				(confirmedId) => owner.confirm(id, confirmedId, !liked)),
 			taste: taste && saved !== undefined ? {

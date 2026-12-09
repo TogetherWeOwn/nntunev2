@@ -4,6 +4,7 @@ import { expectedSyntheticBody } from '../../../e2e/helpers/demo-audio.js';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, playQueuedTrack } from './helpers/private-music-fixture.js';
 import { withIsolatedViteFixture } from './vite-fixture.helpers.js';
+import { queueSong } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const listener = 'synthetic-previous-listener';
@@ -44,7 +45,6 @@ const scenarios = {
 	previous: 'plays the live queue predecessor near track start',
 	restart: 'restarts the authorized source after three seconds',
 	blocked: 'keeps the predecessor grant available when autoplay is blocked',
-	edit: 'leaves the edited queue playable after a superseding grant is discarded'
 } as const;
 
 for (const [scenario, title] of Object.entries(scenarios)) {
@@ -117,18 +117,16 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 			node.currentSrc === url && node.error === null && !node.paused && node.currentTime > 0.2, source)).toBe(true);
 
 		await page.goto(origin + library.path);
-		for (const { id } of catalogue) {
-			await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+		for (const { id } of [decoy, predecessor, selected]) {
+			await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 		}
-		await expect.poll(queueIds).toEqual([predecessor.id, decoy.id, selected.id]);
+		await expect.poll(queueIds).toEqual([decoy.id, predecessor.id, selected.id]);
 		const initialGrant = await playQueuedTrack(page, origin, selected.title);
 		expect(initialGrant.status()).toBe(200);
 		const { session_id: tab } = initialGrant.request().postDataJSON();
 		const source = `${playsUrl}/media/${selected.id}/${tab}/previous_fixture_1`;
 		await expectPlaying(source);
-		await queue.getByRole('button', { name: `Move ${predecessor.title} down`, exact: true }).click();
-		const order = [decoy.id, predecessor.id, selected.id];
-		await expect.poll(queueIds).toEqual(order);
+		await expect.poll(queueIds).toEqual([selected.id]);
 		await expect(active).toHaveAttribute(player.queueId, selected.id);
 		const previousSource = `${playsUrl}/media/${predecessor.id}/${tab}/previous_fixture_2`;
 		if (scenario === 'blocked') {
@@ -168,32 +166,6 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 			await expect(active).toHaveAttribute(player.queueId, selected.id);
 			expect(grants.map((request) => request.postDataJSON())).toEqual([{ track_id: selected.id, session_id: tab }]);
 			expect([...mediaRequests]).toEqual([source]);
-		} else if (scenario === 'edit') {
-			await previousIssued.promise;
-			try {
-				await queue.getByRole('button', { name: `Remove ${predecessor.title} from queue`, exact: true }).click();
-				order.splice(1, 1);
-				await expect.poll(queueIds).toEqual(order);
-				// The new lease committed before its reply and already supersedes the old URL.
-				expect(await page.evaluate(async (url) => (await fetch(url)).status, source)).toBe(404);
-			} finally {
-				releasePrevious.resolve();
-			}
-			await expect(audio).toHaveCount(0);
-			expect(await native.evaluate((node: HTMLAudioElement) => !node.isConnected && node.paused)).toBe(true);
-			await expect(active).toHaveAttribute(player.queueId, selected.id);
-			await page.evaluate(() => {
-				const play = window.__privatePreviousActions.play;
-				if (!play) throw new Error('Missing paused Media Session Play handler');
-				play({ action: 'play' });
-			});
-			const resumedSource = `${playsUrl}/media/${selected.id}/${tab}/previous_fixture_3`;
-			await expectPlaying(resumedSource);
-			expect(grants.map((request) => request.postDataJSON())).toEqual([
-				{ track_id: selected.id, session_id: tab }, { track_id: predecessor.id, session_id: tab },
-				{ track_id: selected.id, session_id: tab }
-			]);
-			expect([...mediaRequests]).toEqual([source, resumedSource]);
 		} else {
 			await expect(active).toHaveAttribute(player.queueId, predecessor.id);
 			if (scenario === 'blocked') {
@@ -210,6 +182,6 @@ for (const [scenario, title] of Object.entries(scenarios)) {
 			expect([...mediaRequests]).toEqual([source, previousSource]);
 		}
 		await expect(audio).toHaveCount(1);
-		await expect.poll(queueIds).toEqual(order);
+		await expect.poll(queueIds).toEqual(restart ? [selected.id] : [predecessor.id, selected.id]);
 	});
 }

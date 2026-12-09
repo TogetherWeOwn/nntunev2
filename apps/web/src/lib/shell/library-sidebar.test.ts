@@ -18,18 +18,26 @@ describe('library sidebar', () => {
 		expect(arrangeSaved(items, 'album', 'recents').map((i) => i.id)).toEqual(['a']);
 	});
 
+	it('keeps Recents (last opened) apart from Recently added (last saved) and filters by text', () => {
+		const opened = { 'artist:b': 50, 'playlist:c': 40 };
+		expect(arrangeSaved(items, null, 'recents', opened).map((i) => i.id)).toEqual(['b', 'c', 'a']);
+		expect(arrangeSaved(items, null, 'added', opened).map((i) => i.id)).toEqual(['a', 'c', 'b']);
+		expect(arrangeSaved(items, null, 'added', opened, ' ANA ').map((i) => i.id)).toEqual(['c']);
+	});
+
 	it('writes subtitles from the kind and creator', () => {
 		expect(savedSubtitle(items[0]!)).toBe('Album, Mira');
 		expect(savedSubtitle(items[1]!)).toBe('Artist');
 		expect(likedSubtitle(1)).toBe('Playlist, 1 song');
 		expect(likedSubtitle(0)).toBe('Playlist, 0 songs');
+		expect(likedSubtitle()).toBe('Playlist');
 	});
 
 	it('keeps sort and view per device and ignores junk', () => {
 		const map = new Map<string, string>();
 		const storage = { getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => void map.set(key, value) };
-		writeLibraryPrefs(storage, { sort: 'creator', view: 'compact' });
-		expect(readLibraryPrefs(storage)).toEqual({ sort: 'creator', view: 'compact' });
+		writeLibraryPrefs(storage, { sort: 'added', view: 'grid' });
+		expect(readLibraryPrefs(storage)).toEqual({ sort: 'added', view: 'grid' });
 		map.set(LIBRARY_SIDEBAR_KEY, '{"sort":"nope","view":3}');
 		expect(readLibraryPrefs(storage)).toEqual({ sort: 'recents', view: 'list' });
 		map.set(LIBRARY_SIDEBAR_KEY, 'not json');

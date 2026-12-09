@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test } from './helpers/private-music-fixture.js';
+import { nextButton, queueClick, queueSong } from './helpers/library-page.js';
 
 const duration = 14;
 const tracks = ['Current tone', 'Removed successor', 'New successor'].map((title, index) => ({
@@ -73,7 +74,7 @@ for (const paused of [false, true]) {
 		await fixture.signIn();
 		await page.goto(origin + library.path);
 		for (const { id } of tracks) {
-			await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+			await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 		}
 		const rows = page.getByTestId(player.queueItem);
 		const queueOrder = () => rows.evaluateAll((items, attr) => items.map((item) => item.getAttribute(attr)), player.queueId);
@@ -128,7 +129,7 @@ for (const paused of [false, true]) {
 			target = pending.position;
 			await expect(slider).toHaveAttribute('aria-valuetext', /^Seeking to /);
 
-			await rows.getByRole('button', { name: `Remove ${removed.title} from queue`, exact: true }).click();
+			await queueClick(rows.getByRole('button', { name: `Remove ${removed.title} from queue`, exact: true }));
 			await expect.poll(queueOrder).toEqual(editedOrder);
 			await expect(active).toHaveAttribute(player.queueId, current.id);
 			expect(await audio.evaluate((node, original) => node === original, native)).toBe(true);
@@ -167,9 +168,9 @@ for (const paused of [false, true]) {
 		expect(grants).toEqual([initialGrant]);
 		expect([...mediaRequests]).toEqual([currentSource]);
 
-		await page.getByTestId('player-next').click();
+		await nextButton(page).click();
 		await expect(active).toHaveAttribute(player.queueId, successor.id);
-		await expect.poll(queueOrder).toEqual(editedOrder);
+		await expect.poll(queueOrder).toEqual(editedOrder.slice(editedOrder.indexOf(successor.id)));
 		expect((await events.jsonValue()).some(({ type }) => type === 'ended')).toBe(false);
 		if (paused) {
 			await expect(status).toHaveText('Paused');

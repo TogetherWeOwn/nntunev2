@@ -2,6 +2,7 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('sign-out stops active private playback and clears the invited queue', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -92,7 +93,7 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 
 	await seedSession(firstAccount);
 	await page.goto(origin + library.path);
-	for (const item of [track, companion]) await rows.filter({ hasText: item.title }).locator(library.select).click();
+	for (const item of [track, companion]) await queueSong(rows.filter({ hasText: item.title }));
 	await expect(queue).toHaveText([new RegExp(track.title), new RegExp(companion.title)]);
 	await expect(current).toHaveAttribute(player.queueId, track.id);
 	await expect(audio).toHaveCount(0);
@@ -142,7 +143,7 @@ test('sign-out stops active private playback and clears the invited queue', asyn
 	await page.goto(origin + library.path);
 	await expect(rows).toHaveCount(1);
 	await expect(rows.first()).toHaveAttribute(library.id, track.id);
-	await expect(page.getByTestId('queue-empty-focus')).toHaveText('Queue is empty');
+	await expect(queue).toHaveCount(0);
 	await assertEmptyPlayer();
 	expect(playRequests).toEqual(requestsAtSignOut);
 });

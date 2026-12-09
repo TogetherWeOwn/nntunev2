@@ -3,6 +3,7 @@ import { errors, expect, test as base, type Page, type Route } from '@playwright
 import { preview } from 'vite';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const selected = { id: '00000000-0000-4000-8000-000000001101', title: 'Relay retry tone', duration_ms: 14_000 };
 const companion = { id: '00000000-0000-4000-8000-000000001102', title: 'Queue companion', duration_ms: 14_000 };
@@ -140,7 +141,7 @@ async function checkRelayRetry(page: Page, origin: string, {
 
 	await page.goto(origin + library.path);
 	for (const { id } of [selected, companion]) {
-		await page.getByTestId(library.item).and(page.locator(`[data-id="${id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[data-id="${id}"]`)));
 	}
 	await assertSelection();
 	await expect(audio).toHaveCount(0);

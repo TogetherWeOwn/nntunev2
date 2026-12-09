@@ -1,11 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
 	import Icon from '../design/Icon.svelte';
-	import { browserStorage, LIBRARY_FAVORITES_KEY, LIBRARY_SAVED_KEY } from '../library/cache.js';
-	import { loadFavorites } from '../library/favorites.js';
+	import CreatePlaylistDialog, { openCreatePlaylist } from '../library/CreatePlaylistDialog.svelte';
+	import { browserStorage, LIBRARY_SAVED_KEY } from '../library/cache.js';
+	import { likedCount } from '../library/liked-count.svelte.js';
+	import { readOpened, recordOpened, type Opened } from '../library/opened.js';
 	import { saved, type SavedKind } from '../library/saved.svelte.js';
 	import Artwork from '../player/Artwork.svelte';
+	import { matchesBoundary } from './public-routes.js';
 	import {
 		arrangeSaved,
 		FILTER_LABELS,
@@ -14,24 +18,41 @@
 		savedHref,
 		savedSubtitle,
 		SORT_LABELS,
+		VIEW_LABELS,
 		writeLibraryPrefs,
 		type LibraryPrefs,
-		type LibrarySort
+		type LibrarySort,
+		type LibraryView
 	} from './library-sidebar.js';
 
 	let prefs = $state<LibraryPrefs>(readLibraryPrefs(null));
 	let filter = $state<SavedKind | null>(null);
-	let menu = $state<'create' | 'sort' | null>(null);
-	let likedCount = $state(0);
+	let menu = $state<'create' | 'sort' | 'view' | null>(null);
+	let query = $state('');
+	let searching = $state(false);
+	let opened = $state<Opened>({});
+	let input = $state<HTMLInputElement>();
 	const compact = $derived(prefs.view === 'compact');
-	const rows = $derived(arrangeSaved(saved.items, filter, prefs.sort));
-	const showLiked = $derived(!filter || filter === 'playlist');
+	const grid = $derived(prefs.view === 'grid');
+	const rows = $derived(arrangeSaved(saved.items, filter, prefs.sort, opened, query));
+	const showLiked = $derived((!filter || filter === 'playlist') && (!query.trim() || 'liked songs'.includes(query.trim().toLowerCase())));
 
 	// The account context appears after sign-in and on the first Library visit.
 	function refresh(external = false) {
 		if (external) saved.reload();
 		else saved.sync();
-		likedCount = loadFavorites(browserStorage('session'), browserStorage('local')).length;
+		opened = readOpened();
+	}
+
+	// Opening a saved item is what Recents sorts by.
+	function noteVisit(pathname: string) {
+		const [, kind, id] = pathname.match(/^\/(album|artist|playlist)\/([^/]+)/) ?? [];
+		if (kind && id && saved.has(kind as SavedKind, decodeURIComponent(id))) opened = recordOpened(kind as SavedKind, decodeURIComponent(id));
+	}
+
+	function openSearch() {
+		searching = true;
+		queueMicrotask(() => input?.focus());
 	}
 
 	function setPrefs(next: LibraryPrefs) {
@@ -44,11 +65,19 @@
 		menu = null;
 	}
 
-	afterNavigate(() => refresh());
+	function pickView(view: LibraryView) {
+		setPrefs({ ...prefs, view });
+		menu = null;
+	}
+
+	afterNavigate(({ to }) => {
+		refresh();
+		if (to) noteVisit(to.url.pathname);
+	});
 	onMount(() => {
 		prefs = readLibraryPrefs(browserStorage('local'));
 		const onStorage = (event: StorageEvent) => {
-			if (event.key?.startsWith(LIBRARY_SAVED_KEY) || event.key?.startsWith(LIBRARY_FAVORITES_KEY)) refresh(true);
+			if (event.key?.startsWith(LIBRARY_SAVED_KEY)) refresh(true);
 		};
 		window.addEventListener('storage', onStorage);
 		return () => window.removeEventListener('storage', onStorage);
@@ -65,9 +94,10 @@
 	}}
 />
 
+<CreatePlaylistDialog />
 <div class="lib" role="group" aria-label="Saved library" data-testid="library-sidebar">
 	<div class="head">
-		<a class="title" href="/library" aria-label="Your Library overview">
+		<a class="title" href="/library" aria-label="Your Library overview" aria-current={matchesBoundary(page.url.pathname, '/library') ? 'page' : undefined}>
 			<Icon name="library" size={22} /><span>Your Library</span>
 		</a>
 		<div class="menu-root">
@@ -77,7 +107,7 @@
 			</button>
 			{#if menu === 'create'}
 				<div class="menu" role="menu" aria-label="Create">
-					<button type="button" role="menuitem" disabled title="Playlists are coming soon">New playlist (soon)</button>
+					<button type="button" role="menuitem" onclick={() => { menu = null; openCreatePlaylist(); }}>New playlist</button>
 				</div>
 			{/if}
 		</div>
@@ -99,13 +129,25 @@
 	</div>
 
 	<div class="tools">
+		{#if searching || query}
+			<label class="find">
+				<Icon name="search" size={14} />
+				<input bind:this={input} bind:value={query} type="search" placeholder="Search in Your Library" aria-label="Search in Your Library"
+					onblur={() => { if (!query) searching = false; }}
+					onkeydown={(event) => { if (event.key === 'Escape') { query = ''; searching = false; } }} />
+			</label>
+		{:else}
+			<button type="button" class="tool icon" aria-label="Search in Your Library" title="Search in Your Library" onclick={openSearch}>
+				<Icon name="search" size={16} />
+			</button>
+		{/if}
 		<div class="menu-root">
 			<button type="button" class="tool" aria-haspopup="menu" aria-expanded={menu === 'sort'}
 				onclick={() => (menu = menu === 'sort' ? null : 'sort')}>
 				<span class="sr">Sort by</span>{SORT_LABELS[prefs.sort]}<Icon name="chevron-down" size={14} />
 			</button>
 			{#if menu === 'sort'}
-				<div class="menu" role="menu" aria-label="Sort by">
+				<div class="menu end" role="menu" aria-label="Sort by">
 					{#each Object.entries(SORT_LABELS) as [sort, label] (sort)}
 						<button type="button" role="menuitemradio" aria-checked={prefs.sort === sort} onclick={() => pickSort(sort as LibrarySort)}>
 							{label}{#if prefs.sort === sort}<Icon name="check" size={14} />{/if}
@@ -114,18 +156,29 @@
 				</div>
 			{/if}
 		</div>
-		<button type="button" class="tool icon" aria-label="Compact list" aria-pressed={compact} title="Compact list"
-			onclick={() => setPrefs({ ...prefs, view: compact ? 'list' : 'compact' })}>
-			<Icon name="lyrics" size={16} />
-		</button>
+		<div class="menu-root">
+			<button type="button" class="tool" aria-haspopup="menu" aria-expanded={menu === 'view'}
+				onclick={() => (menu = menu === 'view' ? null : 'view')}>
+				<span class="sr">View as</span>{VIEW_LABELS[prefs.view]}<Icon name="chevron-down" size={14} />
+			</button>
+			{#if menu === 'view'}
+				<div class="menu end" role="menu" aria-label="View as">
+					{#each Object.entries(VIEW_LABELS) as [view, label] (view)}
+						<button type="button" role="menuitemradio" aria-checked={prefs.view === view} onclick={() => pickView(view as LibraryView)}>
+							{label}{#if prefs.view === view}<Icon name="check" size={14} />{/if}
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
 	</div>
 
-	<ul class="rows" class:compact>
+	<ul class="rows" class:compact class:grid>
 		{#if showLiked}
 			<li>
-				<a class="row" href="/library/liked" title="Liked Songs, {likedSubtitle(likedCount)}">
+				<a class="row" href="/library/liked" title="Liked Songs, {likedSubtitle(likedCount.count)}">
 					<span class="art liked" aria-hidden="true"><Icon name="heart-filled" size={compact ? 16 : 22} /></span>
-					<span class="text"><span class="name">Liked Songs</span><span class="sub">{likedSubtitle(likedCount)}</span></span>
+					<span class="text"><span class="name">Liked Songs</span><span class="sub">{likedSubtitle(likedCount.count)}</span></span>
 				</a>
 			</li>
 		{/if}
@@ -145,8 +198,8 @@
 			<p>Albums and artists you save show up here.</p>
 			<a class="pill" href="/search">Find music</a>
 		</div>
-	{:else if rows.length === 0}
-		<p class="none">Nothing saved here yet.</p>
+	{:else if rows.length === 0 && !showLiked}
+		<p class="none">{query ? 'No matches in Your Library.' : 'Nothing saved here yet.'}</p>
 	{/if}
 </div>
 
@@ -159,6 +212,7 @@
 	.round { display: grid; place-items: center; inline-size: var(--nt-control-sm); block-size: var(--nt-control-sm); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; }
 	.round:hover, .round[aria-expanded='true'] { background: var(--nt-shell-hover); color: var(--nt-fg); }
 	.menu { position: absolute; z-index: var(--nt-z-rail); inset-block-start: 100%; inset-inline-start: 0; display: grid; min-inline-size: 11rem; padding: var(--nt-space-px-4); border-radius: var(--nt-space-px-8); background: var(--nt-shell-elevated); box-shadow: var(--nt-shadow-overlay); }
+	.menu.end { inset-inline-start: auto; inset-inline-end: 0; }
 	.menu button { display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-8); padding: var(--nt-space-px-8) var(--nt-space-px-12); border: 0; border-radius: var(--nt-space-px-4); background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); text-align: start; cursor: pointer; }
 	.menu button:hover:not(:disabled) { background: var(--nt-shell-hover); }
 	.menu button:disabled { color: var(--nt-fg-subtle); cursor: default; }
@@ -170,10 +224,17 @@
 	.chip.clear { display: grid; place-items: center; padding: 0; inline-size: var(--nt-control-sm); }
 
 	.tool { display: flex; align-items: center; gap: var(--nt-space-px-4); min-block-size: var(--nt-control-sm); padding: 0 var(--nt-space-px-8); border: 0; border-radius: var(--nt-radius-pill); background: none; color: var(--nt-fg-muted); font: inherit; font-size: var(--nt-text-sm); cursor: pointer; }
-	.tool:hover, .tool[aria-pressed='true'] { color: var(--nt-fg); }
+	.tool:hover { color: var(--nt-fg); }
 	.tool.icon { padding: 0; inline-size: var(--nt-control-sm); justify-content: center; }
-	.tool.icon[aria-pressed='true'] { background: var(--nt-shell-elevated); }
 	.sr { position: absolute; clip-path: inset(50%); }
+	.tools { position: relative; justify-content: flex-start; }
+	/* Anchored to the row: a menu anchored to its own button can leave the screen. */
+	.tools .menu-root { position: static; }
+	.tools .menu.end { inset-inline-end: var(--nt-space-px-8); }
+	.tools > .tool.icon { margin-inline-end: auto; }
+	.find { display: flex; flex: 1; align-items: center; gap: var(--nt-space-px-8); min-inline-size: 0; padding-inline: var(--nt-space-px-8); border-radius: var(--nt-radius-sm); background: var(--nt-shell-elevated); color: var(--nt-fg-muted); }
+	.find input { flex: 1; min-inline-size: 0; min-block-size: var(--nt-control-sm); padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); outline: none; }
+	.find:focus-within { outline: 2px solid var(--nt-focus-ring); }
 
 	.rows { flex: 0 1 auto; min-block-size: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
 	.row { display: flex; align-items: center; gap: var(--nt-space-px-12); min-block-size: 4rem; padding: var(--nt-space-px-8); border-radius: 6px; color: inherit; text-decoration: none; }
@@ -187,6 +248,10 @@
 	.name { color: var(--nt-fg); font-size: var(--nt-text-base); }
 	.sub { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 
+	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr)); gap: var(--nt-space-px-4); }
+	.grid .row { justify-content: center; min-block-size: 0; padding: var(--nt-space-px-4); }
+	.grid .text { display: none; }
+	.grid .art { inline-size: 100%; block-size: auto; aspect-ratio: 1; }
 	.compact .row { min-block-size: 2.5rem; padding-block: var(--nt-space-px-4); }
 	.compact .art { inline-size: 2rem; block-size: 2rem; }
 	.compact .text { display: flex; align-items: baseline; gap: var(--nt-space-px-8); }

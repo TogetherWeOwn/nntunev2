@@ -21,14 +21,13 @@ test('reopening Now Playing keeps the private track playing on its original gran
 	});
 
 	const audio = page.getByTestId(player.audio);
-	const current = page.locator(player.currentQueueItem);
 	const main = page.getByRole('main');
 	const mini = page.getByTestId('mini-player').getByRole('link');
 
 	await fixture.signIn();
 	await page.goto(origin + library.path);
-	await page.getByRole('button', { name: 'Play displayed from the top', exact: true }).click();
-	await expect(current).toHaveAttribute(player.queueId, track.id);
+	await page.getByRole('button', { name: 'Play New on NNTune', exact: true }).click();
+	await expect(mini).toContainText(track.title);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) =>
 		!node.paused && node.currentTime > 1
 	)).toBe(true);
@@ -67,7 +66,7 @@ test('reopening Now Playing keeps the private track playing on its original gran
 	await openNowPlaying();
 	await main.getByRole('button', { name: 'Back', exact: true }).click();
 	await expect(page).toHaveURL(origin + library.path);
-	await expect(current).toHaveAttribute(player.queueId, track.id);
+	await expect(mini).toContainText(track.title);
 	await expectContinuedPlayback();
 	await openNowPlaying();
 	await playback.dispose();
