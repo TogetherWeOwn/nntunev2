@@ -5,7 +5,10 @@
 	import { getAppPlayer } from './appPlayerContext.js';
 	import { isPlaying } from './devices.js';
 
+	// `bar` is the copy in the Listening on bar, for widths where the player bar hides its tools.
+	let { bar = false }: { bar?: boolean } = $props();
 	const { connect } = getAppPlayer();
+	const id = (name: string) => (bar ? `${name}-bar` : name);
 	const panelId = $props.id();
 	const icons: Record<DeviceKind, IconName> = { desktop: 'monitor-speaker', phone: 'smartphone', tablet: 'tablet' };
 	let panel = $state<HTMLElement>();
@@ -25,18 +28,18 @@
 </script>
 
 {#if connect.available}
-	<button class="nt-player-icon" class:active={open || (connect.remote && !connect.playing)} type="button"
+	<button class={bar ? 'bar-trigger' : 'nt-player-icon'} class:active={!bar && (open || (connect.remote && !connect.playing))} type="button"
 		popovertarget={panelId} aria-haspopup="dialog" aria-expanded={open}
-		aria-label="Connect to a device" title="Connect to a device" data-testid="connect-trigger">
+		aria-label="Connect to a device" title="Connect to a device" data-testid={id('connect-trigger')}>
 		<Icon name="monitor-speaker" size={18} />
 	</button>
 	<div bind:this={panel} id={panelId} popover="auto" class="connect" role="dialog" aria-label="Connect to a device"
-		data-testid="connect-picker" ontoggle={toggled}>
+		data-testid={id('connect-picker')} ontoggle={toggled}>
 		<h2>Connect to a device</h2>
 		<ul>
 			<li>
 				<button type="button" class="row" class:on={connect.playing} aria-current={connect.playing ? 'true' : undefined}
-					data-testid="connect-current" onclick={() => choose(() => !connect.playing && connect.playHereFromRemote())}>
+					data-testid={id('connect-current')} onclick={() => choose(() => !connect.playing && connect.playHereFromRemote())}>
 					<Icon name={icons[connect.kind]} size={22} />
 					<span class="text"><strong>Current device</strong><small>{connect.label}</small></span>
 					<span class="status">{connect.playing ? 'Playing' : 'Idle'}</span>
@@ -45,7 +48,7 @@
 			{#each connect.others as device (device.device_id)}
 				{@const on = device.device_id === connect.activeId}
 				<li>
-					<button type="button" class="row" class:on aria-current={on ? 'true' : undefined} data-testid="connect-device"
+					<button type="button" class="row" class:on aria-current={on ? 'true' : undefined} data-testid={id('connect-device')}
 						onclick={() => choose(() => connect.transferTo(device))}>
 						<Icon name={icons[device.kind]} size={22} />
 						<span class="text"><strong>{device.label}</strong></span>
@@ -67,7 +70,7 @@
 <style>
 	.connect {
 		position: fixed;
-		inset: auto var(--nt-space-3) calc(var(--nt-tabbar-h) + var(--nt-player-h) + var(--nt-space-2)) auto;
+		inset: auto var(--nt-space-3) calc(var(--nt-tabbar-h) + var(--nt-active-player-h, var(--nt-player-h)) + var(--nt-space-2)) auto;
 		margin: 0;
 		inline-size: min(22rem, calc(100vw - 2 * var(--nt-space-3)));
 		max-block-size: min(28rem, 70dvh);
@@ -79,6 +82,7 @@
 		color: var(--nt-fg);
 		box-shadow: var(--nt-shadow-overlay);
 	}
+	.bar-trigger { display: none; }
 	h2 { margin: 0; padding: var(--nt-space-2); font-size: 1rem; font-weight: 800; }
 	ul { margin: 0; padding: 0; list-style: none; }
 	.row {
@@ -109,6 +113,19 @@
 	.empty p { margin: 0; font-size: 0.875rem; }
 
 	@media (max-width: 799px) {
+		.bar-trigger {
+			display: inline-grid;
+			place-items: center;
+			inline-size: 2rem;
+			block-size: 2rem;
+			padding: 0;
+			border: 0;
+			border-radius: 50%;
+			background: transparent;
+			color: inherit;
+			cursor: pointer;
+		}
+		.bar-trigger:hover { background: rgb(0 0 0 / 0.15); }
 		.connect {
 			inset: auto 0 0 0;
 			inline-size: auto;

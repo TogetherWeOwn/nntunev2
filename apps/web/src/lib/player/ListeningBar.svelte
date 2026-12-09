@@ -2,6 +2,7 @@
 	import Icon from '../design/Icon.svelte';
 	import { formatDuration } from '../format.js';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import ConnectPicker from './ConnectPicker.svelte';
 	import { isPlaying } from './devices.js';
 
 	const { connect } = getAppPlayer();
@@ -34,6 +35,7 @@
 	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar">
 		<Icon name="monitor-speaker" size={18} />
 		<span class="text"><strong>Listening on {connect.label}</strong></span>
+		<ConnectPicker bar />
 		<button type="button" class="pill" data-testid="tap-to-play" onclick={() => connect.tapToPlay()}>Tap to play here</button>
 	</section>
 {:else if device}
@@ -49,11 +51,10 @@
 		</button>
 		<label class="volume">
 			<span class="nt-visually-hidden">Volume on {device.label}</span>
-			<input type="range" class="nt-player-range" min="0" max="100" value={device.state?.volume ?? 100}
-				style:--nt-range-fill={`${device.state?.volume ?? 100}%`} data-testid="remote-volume"
-				oninput={(event) => event.currentTarget.style.setProperty('--nt-range-fill', `${event.currentTarget.value}%`)}
+			<input type="range" min="0" max="100" value={device.state?.volume ?? 100} data-testid="remote-volume"
 				onchange={(event) => void connect.setVolume(Number(event.currentTarget.value))} />
 		</label>
+		<ConnectPicker bar />
 		<button type="button" class="pill" data-testid="play-here" onclick={() => void connect.playHereFromRemote()}>Play here</button>
 	</section>
 {/if}
