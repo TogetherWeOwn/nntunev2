@@ -8207,13 +8207,11 @@ impl Store for PgStore {
     async fn catalogue_search(
         &self,
         query: &crate::catalogue_search::SearchQuery,
-        only: Option<&[String]>,
     ) -> Result<crate::catalogue_search::SearchResults, StoreError> {
         Self::bounded(
             async {
-                // What the caller can play is theirs alone: never cached.
                 let path = format!("search/{}", query.cache_key());
-                let key = catalogue_cache::key(self.env.as_ref(), &path).filter(|_| only.is_none());
+                let key = catalogue_cache::key(self.env.as_ref(), &path);
                 if let Some(found) = catalogue_cache::get(key.as_deref()).await {
                     return Ok(found);
                 }
@@ -8221,7 +8219,7 @@ impl Store for PgStore {
                 let mut mirror = self.connect_mirror().await?;
                 let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
                 let search = async {
-                    crate::catalogue_search::search_mirror(&tx, query, only)
+                    crate::catalogue_search::search_mirror(&tx, query)
                         .await
                         .inspect_err(|_| {
                             self.statement_failed("api.db.statement_failed.catalogue_search");

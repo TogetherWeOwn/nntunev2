@@ -28,6 +28,10 @@ mod filters;
 pub use filters::Filters;
 
 const SEARCH_MAX_LIMIT: usize = 25;
+/// A `playable=1` search reads this many of the best matches, keeps the ones the caller can
+/// play and trims to `limit`. The playable lookup then covers only those recordings, never the
+/// whole catalogue, and the read is the same cached one every caller shares.
+pub(crate) const PLAYABLE_WINDOW: usize = 100;
 const ARTISTS_SQL: &str = include_str!("catalogue_search/artists.sql");
 const ALBUMS_SQL: &str = include_str!("catalogue_search/albums.sql");
 const TRACKS_SQL: &str = include_str!("catalogue_search/tracks.sql");
@@ -265,7 +269,6 @@ async fn run<T>(
     wanted: bool,
     kind: Kind,
     query: &SearchQuery,
-    only: Option<&[String]>,
     hit: fn(&Row) -> Result<T, Error>,
 ) -> Result<Vec<T>, StoreError> {
     if !wanted {
@@ -283,11 +286,11 @@ async fn run<T>(
     // already cut the candidates down.
     let wide = (!filters.is_empty() && !query.text.is_empty()).then(|| contains(&query.text));
     let new = filters.new;
+    let plain = filters.is_empty() && !query.text.contains(' ');
     let base = [
         (&query.text as &(dyn ToSql + Sync), Type::TEXT),
         (&bound, Type::INT8),
         (&pattern, Type::TEXT),
-        (&only, Type::TEXT_ARRAY),
     ];
     let own: Vec<(&(dyn ToSql + Sync), Type)> = match kind {
         Kind::Artists => vec![(&artist, Type::TEXT), (&wide, Type::TEXT)],
@@ -307,6 +310,7 @@ async fn run<T>(
             (&to, Type::INT4),
             (&new, Type::BOOL),
             (&wide, Type::TEXT),
+            (&plain, Type::BOOL),
         ],
     };
     let params: Vec<_> = base.into_iter().chain(own).collect();
@@ -399,21 +403,10 @@ async fn word_floor(db: &impl PgQuery, floor: Option<&str>) -> Result<(), StoreE
 pub(crate) async fn search_mirror(
     db: &impl PgQuery,
     query: &SearchQuery,
-    only: Option<&[String]>,
 ) -> Result<SearchResults, StoreError> {
     if !query.text.chars().any(char::is_alphanumeric) && query.filters.is_empty() {
         return Ok(SearchResults::default());
     }
-    let only = match only {
-        Some(recordings) => Some(Only::read(db, recordings).await?),
-        None => None,
-    };
-    let keep = |pick: fn(&Only) -> &[String]| only.as_ref().map(pick);
-    let (artists_only, albums_only, tracks_only) = (
-        keep(|o| &o.artists),
-        keep(|o| &o.groups),
-        keep(|o| &o.recordings),
-    );
     let several = query.text.contains(' ');
     let filters = &query.filters;
     let wants_artists = query.artists && filters.fits_artists();
@@ -421,16 +414,9 @@ pub(crate) async fn search_mirror(
     let wants_tracks = query.tracks && filters.fits_tracks(&query.text);
     let (_, artists, albums, tracks) = try_join4(
         word_floor(db, several.then_some("0.8")),
-        run(
-            db,
-            wants_artists,
-            Kind::Artists,
-            query,
-            artists_only,
-            artist,
-        ),
-        run(db, wants_albums, Kind::Albums, query, albums_only, album),
-        run(db, wants_tracks, Kind::Tracks, query, tracks_only, track),
+        run(db, wants_artists, Kind::Artists, query, artist),
+        run(db, wants_albums, Kind::Albums, query, album),
+        run(db, wants_tracks, Kind::Tracks, query, track),
     )
     .await?;
     let mut results = SearchResults {
@@ -443,8 +429,8 @@ pub(crate) async fn search_mirror(
     if several && (short_albums || short_tracks) {
         let (_, albums, tracks) = try_join3(
             word_floor(db, Some("0.6")),
-            run(db, short_albums, Kind::Albums, query, albums_only, album),
-            run(db, short_tracks, Kind::Tracks, query, tracks_only, track),
+            run(db, short_albums, Kind::Albums, query, album),
+            run(db, short_tracks, Kind::Tracks, query, track),
         )
         .await?;
         if short_albums {
