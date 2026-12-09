@@ -148,7 +148,7 @@ liveSuite('live member', () => {
         await more();
         await page.getByRole('menuitem', { name: 'Duplicate' }).click();
         await expect(page.getByText(/^Made /).first()).toBeVisible();
-        await page.getByRole('button', { name: 'View' }).click();
+        await page.getByRole('button', { name: 'View', exact: true }).click();
         await expect(page).not.toHaveURL(new RegExp(`/playlist/${ids[0]}$`));
         ids.push(idOf());
         await expect(page.getByRole('list', { name: /tracks$/ }).getByRole('listitem')).toHaveCount(2);
