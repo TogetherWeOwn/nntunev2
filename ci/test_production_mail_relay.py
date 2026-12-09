@@ -167,15 +167,20 @@ class BearerlessProbeTests(unittest.TestCase):
         with self.assertRaises(relay.Refused):
             relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(502))
 
-    def test_the_open_probe_needs_a_matching_reference_after_the_deploy_only(self):
-        good = response(401, "a" * 16, json.dumps({"request_id": "a" * 16}).encode())
-        self.assertEqual(relay.probe_open("https://r", True, lambda *a, **k: good, lambda _: None), "a" * 16)
-        old = response(401)
-        self.assertIsNone(relay.probe_open("https://r", False, lambda *a, **k: old, lambda _: None))
+    def test_the_open_probe_checks_the_refused_health_check_and_the_refused_send(self):
+        def good(url, method="GET", headers=None, body=None):
+            reference = ("a" if method == "GET" else "b") * 16
+            return response(401, reference, json.dumps({"request_id": reference}).encode())
+        self.assertEqual(relay.probe_open("https://r", True, good, lambda _: None), "a" * 16)
+        old = lambda *a, **k: response(401)
+        self.assertIsNone(relay.probe_open("https://r", False, old, lambda _: None))
+        for bad in (old, lambda *a, **k: response(204),
+                    lambda url, method="GET", headers=None, body=None: good(url, method) if method == "GET" else response(401)):
+            with self.assertRaises(relay.Refused):
+                relay.probe_open("https://r", True, bad, lambda _: None)
+        same = lambda *a, **k: response(401, "c" * 16, json.dumps({"request_id": "c" * 16}).encode())
         with self.assertRaises(relay.Refused):
-            relay.probe_open("https://r", True, lambda *a, **k: old, lambda _: None)
-        with self.assertRaises(relay.Refused):
-            relay.probe_open("https://r", True, lambda *a, **k: response(204), lambda _: None)
+            relay.probe_open("https://r", True, same, lambda _: None)
 
 
 class RollbackTests(unittest.TestCase):

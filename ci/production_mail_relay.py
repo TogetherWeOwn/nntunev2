@@ -234,17 +234,23 @@ def bearer_works(endpoint, bearer, fetch=fetch_http):
 
 
 def probe_open(endpoint, require_reference, fetch=fetch_http, sleep=time.sleep):
-    """The checks that need no bearer: a refused request carries a reference that its body repeats."""
+    """The checks that need no bearer: a refused health check and a refused send each carry a reference
+    that their body repeats. The send is unauthenticated, so no mail leaves."""
     last = None
     for attempt in range(8):
         try:
-            status, headers, body = fetch(endpoint + "/healthz")
-            require(status == 401, f"The relay answered {status} instead of 401")
-            reference = headers.get("x-request-id")
-            if require_reference:
-                require(reference and REFERENCE.fullmatch(reference) and json.loads(body).get("request_id") == reference,
-                        "The relay 401 lacks a matching request reference")
-            return reference
+            references = []
+            for response in (fetch(endpoint + "/healthz"),
+                             fetch(endpoint + "/send", "POST", {"Content-Type": "application/json"}, SEND_PAYLOAD)):
+                status, headers, body = response
+                require(status == 401, f"The relay answered {status} instead of 401")
+                reference = headers.get("x-request-id")
+                if require_reference:
+                    require(reference and REFERENCE.fullmatch(reference) and json.loads(body).get("request_id") == reference,
+                            "The relay 401 lacks a matching request reference")
+                references.append(reference)
+            require(not require_reference or references[0] != references[1], "The relay reused a request reference")
+            return references[0]
         except (Refused, OSError, ValueError) as error:
             last = error
             if attempt < 7:
@@ -311,12 +317,11 @@ def main(argv):
             state = load(argv[1])
             live_sha = shape(state["bindings"])["BUILD_SHA"]["text"]
             bearerless = os.environ.get("MAIL_RELAY_BEARERLESS") == "true"
-            try:
-                works = bearer_works(state["endpoint"], os.environ.get("MAIL_RELAY_BEARER", ""))
-            except Refused:
-                if not bearerless:
-                    raise
+            bearer = os.environ.get("MAIL_RELAY_BEARER", "")
+            if bearerless and not BEARER.fullmatch(bearer):
                 works = False
+            else:
+                works = bearer_works(state["endpoint"], bearer)
             if works:
                 probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], live_sha, False)
                 print("The live relay answers 401, 204 and 403 as before the deploy")
@@ -350,6 +355,9 @@ def main(argv):
             sys.exit(usage)
     except Refused as error:
         print(f"::error::Mail relay release refused: {error}")
+        sys.exit(1)
+    except OSError:
+        print("::error::Mail relay release refused: the relay or Cloudflare could not be reached")
         sys.exit(1)
     except (KeyError, IndexError, ValueError):
         print("::error::Mail relay release refused: the input or the Cloudflare answer is malformed")
