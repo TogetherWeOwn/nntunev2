@@ -84,6 +84,7 @@ MIRROR_FILES = [
     ("0088_mb_recording_display_title.sql", "3a31e06a89e3564b9f7f960bb0e30f53be4f8cf2440c673a103e03940f48c474"),
     ("0091_mb_release_barcode.sql", "b1a6899603a92a15d4bb891d691d46d4d5efb15086446454f3414954afc64f8e"),
     ("0097_mb_release_label_by_label.sql", "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"),
+    ("0100_mb_credit_and_year_indexes.sql", "0592e21ae4e806e0d45cdafeb3f8227501731ef7e199204cff555db83198607c"),
 ]
 
 ADVISORY_KEY = 7271901

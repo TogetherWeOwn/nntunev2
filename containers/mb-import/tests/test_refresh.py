@@ -150,7 +150,8 @@ class SearchViewsTest(unittest.TestCase):
             old = time.time() - refresh.SEARCH_VIEWS_INTERVAL - 1
             os.utime(work / "search-views.refreshed", (old, old))
             self.assertTrue(refresh.refresh_search_views(work))
-            self.assertEqual(psql.call_count, 2)
+            self.assertEqual([call.kwargs["statement"].split()[0] for call in psql.call_args_list],
+                             ["SELECT", "VACUUM", "SELECT", "VACUUM"])
 
 
 if __name__ == "__main__":

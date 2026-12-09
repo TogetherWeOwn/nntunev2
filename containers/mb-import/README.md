@@ -953,3 +953,22 @@ delete its `mb_extras_load` row first. `--only mb_<table>` loads one table and
 `SIDECARS` table at the top of the script is the one place that maps a table to
 its sidecar and column order: a `-` column is dropped, and every sidecar ends
 with the dump timestamp.
+
+## Cold artist reads and view vacuum (0100)
+
+0100 adds `mb_recording_credit (artist_mbid, recording_mbid)` and
+`mb_release (year, release_group_mbid)`. The credit table's primary key leads
+with the recording, so "appears on" and "fans also like" scanned the whole
+table on a cold cache (1.4 to 9 s); new releases walked all of
+`mb_release_release_group_idx` to find one year. Neither index is UNIQUE or
+holds free text. They add about 325 MB (85 MB and 240 MB, from a 5% sample)
+to a 27.6 GB mirror. Apply it through the protected mirror modes like `0065`;
+both plain `CREATE INDEX` statements block replay writes, not reads, and take
+seconds. Rollback is a forward migration dropping the indexes.
+
+0100 also grants `MAINTAIN` on the three search views to every non-owner that
+may call `mb_refresh_search()`. `refresh_search_views` then runs `VACUUM` on
+the views after each rebuild: a rebuilt view has no visibility map, and until
+it has one the index-only prefix scans read the heap (about 3,000 fetches per
+artist query). Apply 0100 before reinstalling the host job code; the new job
+code fails its daily vacuum with `42501` without the grant.

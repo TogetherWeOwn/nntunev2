@@ -130,7 +130,7 @@ def mirror_files():
             "0080_mb_release_artist_covering_index.sql", "0081_mb_search_track_next.sql",
             "0083_mb_search_track_swap.sql", "0086_mb_recording_credit.sql", "0087_mb_mirror_extras.sql",
             "0088_mb_recording_display_title.sql", "0091_mb_release_barcode.sql",
-            "0097_mb_release_label_by_label.sql")
+            "0097_mb_release_label_by_label.sql", "0100_mb_credit_and_year_indexes.sql")
 
 
 def snapshot_sql():
