@@ -63,6 +63,11 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
     await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
     await page.goto((await page.getByRole('link', { name: 'View playlist' }).getAttribute('href'))!);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(body.title);
+    // The owner's real library: leave no saved Daylist behind.
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page).toHaveURL(/\/library$/);
   });
 
   for (const [name, viewport] of screens) {
