@@ -1,5 +1,5 @@
 <script lang="ts">
-	import '#lib/design/signed-in.css';
+	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import {
 		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX,
@@ -198,7 +198,7 @@
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Track requests</title></svelte:head>
 
-<main class="nt-workbench-page nt-signed-page">
+<main class="nt-page nt-page--wide" id="main-content">
 	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Track requests</h1>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if queue}
@@ -209,8 +209,8 @@
 			{#if queueError}<p role="alert">{queueError}</p>{/if}
 			{#if queue.length}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
-				<div class="table" tabindex="0" role="region" aria-labelledby="queue-caption">
-					<table>
+				<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="queue-caption">
+					<table class="nt-table">
 						<caption id="queue-caption" class="nt-visually-hidden">Track request queue</caption>
 						<thead>
 							<tr>
@@ -225,14 +225,16 @@
 									<th scope="row">{row.title}</th>
 									<td>{row.artist_name ?? '—'}</td>
 									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
-									<td class="num">{row.supporters}</td>
+									<td class="nt-num">{row.supporters}</td>
 									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}</td>
 									<td>{dateFormat.format(row.created_at * 1000)}</td>
-									<td class="actions">
-										{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
-											<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
-												aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
-										{/each}
+									<td>
+										<div class="nt-actions">
+											{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
+												<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
+													aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
+											{/each}
+										</div>
 									</td>
 								</tr>
 							{/each}
@@ -240,7 +242,7 @@
 					</table>
 				</div>
 			{:else}
-				<p class="nt-signed-empty">No requests yet.</p>
+				<p class="nt-empty">No requests yet.</p>
 			{/if}
 		</section>
 
@@ -250,7 +252,7 @@
 				<p>Each paid plan can turn track requests on and set a monthly quota. Save each plan separately.</p>
 				{#if plansError}<p role="alert">{plansError}</p>{/if}
 				{#each plans as plan (plan.plan_id)}
-					<form aria-labelledby={`plan-${plan.plan_id}-legend`} onsubmit={(event) => savePlan(event, plan)}>
+					<form class="nt-panel" aria-labelledby={`plan-${plan.plan_id}-legend`} onsubmit={(event) => savePlan(event, plan)}>
 						<fieldset disabled={isFree(plan)}>
 							<legend id={`plan-${plan.plan_id}-legend`}>{plan.plan_id}</legend>
 							{#if isFree(plan)}<p id={`plan-${plan.plan_id}-help`}>The free plan can’t request tracks.</p>{/if}
@@ -260,7 +262,7 @@
 									disabled={locked(plan)} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>
 							</div>
-							<label for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
+							<label class="nt-field" for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
 							<div class="controls">
 								<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
 									readonly={locked(plan)} aria-invalid={!!plan.error}
@@ -284,29 +286,13 @@
 </main>
 
 <style>
-	form { max-width: 32rem; padding-block: var(--nt-space-2); }
-	fieldset { border: 1px solid var(--nt-border); border-radius: var(--nt-radius); padding: var(--nt-space-3); }
-	legend { font-weight: 600; text-transform: capitalize; padding-inline: var(--nt-space-1); }
-	label { display: block; font-weight: 600; }
-	.check { display: flex; align-items: center; gap: var(--nt-space-2); min-height: 44px; }
-	.check label { display: inline; }
-	.check input { width: 1.25rem; height: 1.25rem; }
-	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); margin-block: var(--nt-space-2); }
-	.controls input, button { min-height: 44px; font: inherit; }
-	.controls input {
-		width: 8rem;
-		max-width: 100%;
-		padding-inline: var(--nt-space-2);
-		background: var(--nt-bg);
-		color: var(--nt-fg);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-	}
-	button { font-weight: 600; }
+	form { max-inline-size: 32rem; }
+	fieldset { display: grid; gap: var(--nt-space-px-12); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+	legend { padding: 0; font-weight: var(--nt-weight-strong); text-transform: capitalize; }
+	.check { display: flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: var(--nt-control); }
+	.check input { inline-size: 1.25rem; block-size: 1.25rem; }
+	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
+	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
-	table { border-collapse: collapse; width: 100%; }
-	th, td { text-align: start; padding: var(--nt-space-2); border-bottom: 1px solid var(--nt-border); white-space: nowrap; }
-	tbody th { font-weight: 400; }
-	.num { font-variant-numeric: tabular-nums; }
-	.actions { display: flex; gap: var(--nt-space-2); }
+	.nt-table td { white-space: nowrap; }
 </style>

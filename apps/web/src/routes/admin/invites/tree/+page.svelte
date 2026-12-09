@@ -1,5 +1,5 @@
 <script lang="ts">
-	import '#lib/design/signed-in.css';
+	import '#lib/design/page.css';
 	import { flushSync, onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, isAdminInviteTreeDenial, isInviteTreeUserId, type AdminInviteTreePage } from '#lib/api/client.js';
@@ -102,12 +102,12 @@
 <svelte:window onpagehide={() => flushSync(() => reset())} onpageshow={({ persisted }) => { if (persisted) reset(); }}
 	onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) reset(unavailable); }} />
 <svelte:head><title>NNTune — Invite tree</title></svelte:head>
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+<main class="nt-page nt-page--wide" id="main-content">
 	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Invite tree</h1>
 	<p><a href="/admin/invites">Back to invite ledger</a></p>
 	{#if ready}
-		<form autocomplete="off" onsubmit={lookup}>
-			<label for="tree-user-id">Exact user ID</label>
+		<form class="nt-panel" autocomplete="off" onsubmit={lookup}>
+			<label class="nt-field" for="tree-user-id">Exact user ID</label>
 			<input id="tree-user-id" bind:value={input} oninput={() => inputError = ''}
 				spellcheck="false" autocapitalize="none" aria-invalid={!!inputError}
 				aria-describedby={inputError ? 'tree-input-error' : undefined} />
@@ -119,32 +119,32 @@
 	{#if retryId}<button class="nt-button" onclick={() => { if (retryId) loadFromTree(retryId); }}>Restart lookup</button>{/if}
 	<p role="status">{pending ? (node ? 'Loading more invitees…' : 'Loading user…') : node ? `${node.invitee_ids.length} direct invitees shown.` : ''}</p>
 	{#if node}
-		<h2 class="nt-workbench-heading" tabindex="-1" bind:this={selectedHeading}>Selected user</h2>
-		<p>{node.user_id}</p>
-		<h2 class="nt-workbench-heading">Inviter</h2>
-		{#if node.inviter_id}{@render edge(node.inviter_id)}{:else}<p class="nt-signed-empty">No inviter recorded.</p>{/if}
-		<h2 class="nt-workbench-heading" id="direct-invitees" tabindex="-1" bind:this={inviteesHeading}>Direct invitees</h2>
-		{#if node.invitee_ids.length}
-			<ul class="nt-signed-list" role="list" aria-labelledby="direct-invitees">
-				{#each node.invitee_ids as id (id)}<li>{@render edge(id)}</li>{/each}
-			</ul>
-		{:else}<p class="nt-signed-empty">No direct invitees.</p>{/if}
-		{#if node.next_cursor !== null}
-			<button class="nt-button" bind:this={moreButton} aria-disabled={!!pending}
-				onclick={() => { if (node?.next_cursor && !pending) loadFromTree(node.user_id, node); }}>Load more</button>
-		{/if}
+		<section>
+			<h2 class="nt-workbench-heading" tabindex="-1" bind:this={selectedHeading}>Selected user</h2>
+			<p>{node.user_id}</p>
+		</section>
+		<section>
+			<h2 class="nt-workbench-heading">Inviter</h2>
+			{#if node.inviter_id}{@render edge(node.inviter_id)}{:else}<p class="nt-empty">No inviter recorded.</p>{/if}
+		</section>
+		<section>
+			<h2 class="nt-workbench-heading" id="direct-invitees" tabindex="-1" bind:this={inviteesHeading}>Direct invitees</h2>
+			{#if node.invitee_ids.length}
+				<ul class="nt-rows" role="list" aria-labelledby="direct-invitees">
+					{#each node.invitee_ids as id (id)}<li class="nt-row">{@render edge(id)}</li>{/each}
+				</ul>
+			{:else}<p class="nt-empty">No direct invitees.</p>{/if}
+			{#if node.next_cursor !== null}
+				<button class="nt-button" bind:this={moreButton} aria-disabled={!!pending}
+					onclick={() => { if (node?.next_cursor && !pending) loadFromTree(node.user_id, node); }}>Load more</button>
+			{/if}
+		</section>
 	{/if}
 </main>
 
 {#snippet edge(id: string)}<button class="nt-button nt-button--ghost" onclick={() => loadFromTree(id)}>{id}</button>{/snippet}
 
 <style>
-	main { overflow-wrap: anywhere; padding-block-end: var(--nt-space-4); }
-	form { display: grid; gap: var(--nt-space-2); max-width: 24rem; }
-	label { font-weight: 600; }
-	input, button { min-height: 44px; min-width: 0; font: inherit; }
-	input { padding-inline: var(--nt-space-2); background: var(--nt-bg); color: var(--nt-fg); border: 1px solid var(--nt-border); border-radius: var(--nt-radius); }
-	button { justify-self: start; max-width: 100%; text-align: start; overflow-wrap: anywhere; }
-	ul { list-style: none; display: grid; gap: var(--nt-space-2); padding: 0; }
-	[role='status']:empty { margin: 0; }
+	form { max-inline-size: 24rem; }
+	.nt-button { justify-self: start; }
 </style>
