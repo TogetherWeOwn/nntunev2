@@ -51,7 +51,7 @@ test('Settings lists hidden songs and artists and Unhide removes one', async ({ 
 	await expect(section.getByText(song.title)).toHaveCount(0);
 	await section.getByRole('button', { name: `Play ${artists[1]!.name} again` }).click();
 	await expect(section.getByText('Nothing hidden')).toBeVisible();
-	expect(writes).toEqual([`DELETE /v1/me/hidden/tracks/${song.mbid}`, `DELETE /v1/me/hidden/artists/${artists[1]!.mbid}`]);
+	await expect.poll(() => writes).toEqual([`DELETE /v1/me/hidden/tracks/${song.mbid}`, `DELETE /v1/me/hidden/artists/${artists[1]!.mbid}`]);
 });
 
 test('an album row menu hides the song and blocks the artist, and the row can be unhidden', async ({ page }) => {
@@ -67,7 +67,7 @@ test('an album row menu hides the song and blocks the artist, and the row can be
 	await expect(page.getByRole('menuitem', { name: "Don’t play this artist" })).toBeVisible();
 	await page.getByRole('menuitem', { name: 'Hide this song' }).click();
 	await expect(row.getByText('Hidden')).toBeVisible();
-	expect(writes).toEqual([`PUT /v1/me/hidden/tracks/${song.mbid}`]);
+	await expect.poll(() => writes).toEqual([`PUT /v1/me/hidden/tracks/${song.mbid}`]);
 
 	await row.getByRole('button', { name: `More options for ${song.title}` }).click();
 	await expect(page.getByRole('menuitem', { name: 'Show this song' })).toBeVisible();
@@ -78,5 +78,5 @@ test('an album row menu hides the song and blocks the artist, and the row can be
 	await row.getByRole('button', { name: `More options for ${song.title}` }).click();
 	await page.getByRole('menuitem', { name: "Don’t play this artist" }).click();
 	await expect(row.getByText('Hidden')).toBeVisible();
-	expect(writes.at(-1)).toBe(`PUT /v1/me/hidden/artists/${album.artist_mbid}`);
+	await expect.poll(() => writes.at(-1)).toBe(`PUT /v1/me/hidden/artists/${album.artist_mbid}`);
 });
