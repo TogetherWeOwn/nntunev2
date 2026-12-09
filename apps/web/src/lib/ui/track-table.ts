@@ -17,6 +17,10 @@ export interface TrackRow {
 	addedAt?: number;
 	/** The id an account heart is stored under, when this row can be liked. */
 	likeTargetId?: string;
+	/** A header above this row and the rows after it ("Disc 2"); shown where the group changes. */
+	group?: string;
+	/** What the row shows instead of its position, such as the track number on its disc. */
+	number?: number;
 	playable: boolean;
 	/** No "Copy link": the song is not one a link can open. */
 	unlinkable?: boolean;
@@ -45,12 +49,13 @@ export function sortChoices(rows: readonly TrackRow[]): SortId[] {
 const matches = (row: TrackRow, needle: string) =>
 	[row.title, row.artist, row.album].some((field) => field?.toLowerCase().includes(needle));
 
-/** Filter first, then sort. A stable sort keeps the list's order for equal keys. */
+/** Filter first, then sort. A stable sort keeps the list's order for equal keys; groups and disc numbers only make sense in that order, so a sort drops them. */
 export function arrangeRows(rows: readonly TrackRow[], { sort, query }: { sort: SortId; query: string }): TrackRow[] {
 	const needle = query.trim().toLowerCase();
 	const shown = needle ? rows.filter((row) => matches(row, needle)) : [...rows];
 	const compare = SORTS[sort].compare;
-	return compare ? shown.sort(compare) : shown;
+	if (!compare) return shown;
+	return shown.sort(compare).map(({ group: _group, number: _number, ...row }) => row);
 }
 
 export const songCount = (count: number) => `${count} ${count === 1 ? 'song' : 'songs'}`;

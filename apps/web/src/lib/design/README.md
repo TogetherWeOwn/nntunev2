@@ -67,7 +67,7 @@ Pages that are not a collection (Settings, Account, Requests, Admin; `.nt-auth` 
 
 ## Icons (`icons.ts`, `Icon.svelte`)
 
-52 stencils for the R1/R2 surfaces on a 24-unit grid in `currentColor`.
+Stencils for the R1/R2 surfaces on a 24-unit grid in `currentColor`.
 Stroked chrome at weight 2 with round caps; solid fills for transport
 glyphs, status dots and the liked heart. Hosts render through `Icon`:
 

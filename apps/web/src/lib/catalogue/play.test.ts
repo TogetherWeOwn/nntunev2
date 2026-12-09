@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createQueueController } from '../player/queueController.js';
 import { createQueue } from '../player/queue.js';
 import type { CatalogueTrack } from './client.js';
-import { playTracks } from './play.js';
+import { enqueueNext, playTracks } from './play.js';
 
 const row = (mbid: string, available: boolean, track_id?: string): CatalogueTrack => ({
 	mbid, title: `T ${mbid}`, artist: 'A', artist_mbid: null, release_mbid: null, release: 'R', year: null, duration_ms: null,
@@ -35,5 +35,29 @@ describe('playTracks', () => {
 		const playSelected = vi.fn();
 		await playTracks({ queue: createQueueController(createQueue([])), media: { playSelected } } as never, [row('a', false)], 0);
 		expect(playSelected).not.toHaveBeenCalled();
+	});
+});
+
+describe('enqueueNext', () => {
+	it('puts the available tracks right after the one playing', async () => {
+		const queue = createQueueController(createQueue([
+			{ id: 'now', title: 'Now', artist: '', streamUrl: '' }, { id: 'later', title: 'Later', artist: '', streamUrl: '' }
+		]));
+		const replaceQueue = vi.fn((_next: { tracks: { id: string }[] }) => true);
+		const announceQueue = vi.fn();
+		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('a', true), row('b', false)]);
+		expect(replaceQueue.mock.calls[0]![0].tracks.map((track) => track.id)).toEqual(['now', 'a', 'later']);
+		expect(announceQueue).toHaveBeenCalledWith('T a will play next.', true);
+	});
+
+	it('says so, and queues nothing, when the song is already playing or next', async () => {
+		const queue = createQueueController(createQueue([
+			{ id: 'a', title: 'A', artist: '', streamUrl: '' }, { id: 'b', title: 'B', artist: '', streamUrl: '' }
+		]));
+		const replaceQueue = vi.fn(() => true);
+		const announceQueue = vi.fn();
+		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('a', true, 'a'), row('b', true, 'b')]);
+		expect(replaceQueue).not.toHaveBeenCalled();
+		expect(announceQueue).toHaveBeenCalledWith('Already next in the queue.', true);
 	});
 });
