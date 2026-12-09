@@ -1567,6 +1567,7 @@ async fn mirror_client() -> Client {
              CREATE TEMP TABLE mb_artist (mbid uuid PRIMARY KEY, name text, sort_name text, type text, country text);
              CREATE TEMP TABLE mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid, release_group_mbid uuid);
              CREATE TEMP TABLE mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
+             CREATE TEMP TABLE mb_recording_display_title (recording_mbid uuid PRIMARY KEY, title text);
              CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no))",
         )
         .await
@@ -2089,6 +2090,7 @@ async fn create_shared_mirror(client: &Client, schema: &str) -> Result<(), tokio
          CREATE TABLE {schema}.mb_artist (mbid uuid PRIMARY KEY, name text, sort_name text, type text, country text);
          CREATE TABLE {schema}.mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid, release_group_mbid uuid);
          CREATE TABLE {schema}.mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
+         CREATE TABLE {schema}.mb_recording_display_title (recording_mbid uuid PRIMARY KEY, title text);
          CREATE TABLE {schema}.mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no))"
     )).await
 }
