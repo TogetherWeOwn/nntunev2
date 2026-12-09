@@ -10662,7 +10662,9 @@ where
 {
     if matches!(
         nntune_subsonic::routes::route(path),
-        nntune_subsonic::routes::Route::Endpoint("ping" | "getLicense")
+        nntune_subsonic::routes::Route::Endpoint(
+            "ping" | "getLicense" | "getInternetRadioStations"
+        )
     ) {
         Ok(R::default())
     } else {
@@ -12078,16 +12080,6 @@ mod tests {
         assert_snapshot_refusal(refused);
         assert!(!txt.contains("Canary") && !txt.contains("release"));
 
-        let tracks: Vec<_> = (0..300)
-            .map(|i| TrackDbRow {
-                recording_mbid: format!("rec-{i}"),
-                title: format!("Canary Track <&>\" {}", "x".repeat(600)),
-                track_no: Some((i + 1) as i16),
-                ..base.clone()
-            })
-            .collect();
-        let (a, al, s) =
-            construct_production_subsonic_snapshot(&[], &releases, &tracks, "f=json", lim).unwrap();
         let id = Identity {
             username: "nsu_synth".into(),
             email: "s@example.invalid".into(),
@@ -12098,19 +12090,51 @@ mod tests {
             is_admin: false,
             is_manager: false,
         };
-        let app = SubsonicApp::production(ProductionStore::new(id, acct, a, al, s, tracks, 1));
-        for (sel, ct) in [
-            ("f=json", "application/json"),
-            ("f=xml", "application/xml"),
-            ("f=jsonp&callback=safe.cb", "application/json"),
+        // Escaping inflates a title past the 1 MiB ceiling while the raw rows
+        // stay inside the snapshot text budget. XML refuses control characters.
+        let build = |unit: &str, repeat: usize| {
+            let tracks: Vec<_> = (0..300)
+                .map(|i| TrackDbRow {
+                    recording_mbid: format!("rec-{i}"),
+                    title: format!("Canary Track {}", unit.repeat(repeat)),
+                    track_no: Some((i + 1) as i16),
+                    ..base.clone()
+                })
+                .collect();
+            let (a, al, s) =
+                construct_production_subsonic_snapshot(&[], &releases, &tracks, "f=json", lim)
+                    .unwrap();
+            SubsonicApp::production(ProductionStore::new(
+                id.clone(),
+                acct.clone(),
+                a,
+                al,
+                s,
+                tracks,
+                1,
+            ))
+        };
+        let json_app = build("\"\u{1}\"", 400);
+        let xml_app = build("\"", 700);
+        for (sel, ct, app) in [
+            ("f=json", "application/json", &json_app),
+            ("f=xml", "application/xml", &xml_app),
+            ("f=jsonp&callback=safe.cb", "application/json", &json_app),
         ] {
             let q = format!("apiKey=ok&id=release&{sel}");
             let res = app.handle("GET", "/rest/getAlbum", &q, "");
             let txt = String::from_utf8(res.body).unwrap();
-            assert!((res.status, res.content_type.as_str()) == (413, ct) && txt.len() <= 1024);
+            assert!(
+                (res.status, res.content_type.as_str()) == (413, ct) && txt.len() <= 1024,
+                "{sel}: {} {} {}",
+                res.status,
+                res.content_type,
+                txt.len()
+            );
             assert!(!txt.starts_with("/**/") && !txt.contains("safe.cb"));
             assert!(!txt.contains("Canary") && !txt.contains("release"));
         }
+        let app = json_app;
         let ok = app.handle(
             "GET",
             "/rest/getAlbumList2",
