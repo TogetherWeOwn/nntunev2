@@ -16,9 +16,8 @@ function validId(value: unknown): value is string {
 }
 
 /** Expose only the media locator and duration for one verified account and tab. */
-export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding: string, prepare?: Prepare) {
+export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding: string, prepare?: Prepare, playbackSessionId: string = crypto.randomUUID()) {
 	const lifetime = new AbortController();
-	const playbackSessionId = crypto.randomUUID();
 	let opening = false;
 	return {
 		playbackSessionId,
