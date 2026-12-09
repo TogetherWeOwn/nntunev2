@@ -11241,7 +11241,11 @@ where
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
-        ("GET", _) if crate::catalogue_artist_extras::route(bare_path).is_some() => {
+        // The browser playback Worker is size-capped and serves no artist page.
+        ("GET", _)
+            if !cfg!(feature = "browser-playback-worker")
+                && crate::catalogue_artist_extras::route(bare_path).is_some() =>
+        {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| artist_extras(ctx, req, bearer)).await;
         }
