@@ -56,8 +56,6 @@ use crate::vault::{
 };
 
 /// Hyperdrive binding name; must match `wrangler.toml.example`.
-/// A row's extra artists are not worth a page's wait: past this the rows keep their release artist.
-const CREDITS_BUDGET_MS: u64 = 3_000;
 const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 /// Mirror Hyperdrive binding name for the MusicBrainz mirror cluster
 /// (ADR 0002 §1): the mirror lives on its own cluster, so catalogue reads
@@ -9458,7 +9456,7 @@ impl Store for PgStore {
                         self.statement_failed("api.db.statement_failed.catalogue_credit");
                     })
             },
-            CREDITS_BUDGET_MS,
+            TOTAL_TIMEOUT_MS,
         )
         .await
     }
