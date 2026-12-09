@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
-import { queuedPlayName, test } from './helpers/private-music-fixture.js';
+import { pinEndOfTrackAdvance, queuedPlayName, test } from './helpers/private-music-fixture.js';
 import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 test('a refused end-of-track grant leaves the queue paused and the successor selectable', async ({ page, origin }) => {
@@ -40,6 +40,7 @@ test('a refused end-of-track grant leaves the queue paused and the successor sel
 		!node.paused && !node.ended && node.error === null && node.currentTime > 0.2);
 
 	await fixture.signIn();
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
 		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));

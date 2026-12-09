@@ -1,7 +1,7 @@
 import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, pinEndOfTrackAdvance, serveFlac, test } from './helpers/private-music-fixture.js';
 import { queueSong } from './helpers/library-page.js';
 
 test('the next private track starts at the selected volume after natural completion', async ({ page, context, origin }) => {
@@ -56,6 +56,7 @@ test('the next private track starts at the selected volume after natural complet
 	const audio = transport.getByTestId(player.audio);
 	const active = page.locator(player.currentQueueItem);
 	const volume = transport.getByRole('slider', { name: /^Volume\b/ });
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
 		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));

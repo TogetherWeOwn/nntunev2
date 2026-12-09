@@ -2,7 +2,7 @@ import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
-import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, pinEndOfTrackAdvance, serveFlac, test } from './helpers/private-music-fixture.js';
 import { expectRepeat, queueSong } from './helpers/library-page.js';
 
 test('invited playback advances once after an absolute seek near the end', async ({ page, context, origin }) => {
@@ -69,6 +69,7 @@ test('invited playback advances once after an absolute seek near the end', async
 		(rows, attribute) => rows.map((row) => row.getAttribute(attribute)), contract.queueId
 	);
 
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
 		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));

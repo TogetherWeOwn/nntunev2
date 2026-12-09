@@ -57,6 +57,12 @@ export function createPlayerSleepTimer(pause: () => void, canStart: () => boolea
 			state.set(off);
 		},
 		tick,
+		/** Whether the next natural end would fire the timer. Reads only; `observeEnd` is what consumes it. */
+		wouldStopAtEnd(): boolean {
+			const progress = timer.progress;
+			return progress?.kind === 'end-of-track' || (progress?.kind === 'stop-after-tracks' && progress.remainingTracks <= 1) ||
+				(progress?.kind === 'duration' && progress.remainingMs <= 0);
+		},
 		observeEnd(natural: boolean): boolean {
 			if (timer.mode?.kind === 'duration') return tick();
 			if (!natural) return false;

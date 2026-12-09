@@ -98,8 +98,10 @@ next one. The server does not require it. A start with the same
 old play's heartbeats then report `superseded`. Either way, the old grant
 is not revoked and can still fetch audio until its own `expires_at`, so stop
 reading with it first. A player that needs gapless playback must buffer
-within the current play. Prefetching the next track needs a second lease
-under another `session_id` (see concurrency below).
+within the current play: start the next play early only once the old track
+is buffered to its end, because the browser media relay stops serving a play
+the moment a newer start replaces its lease. Prefetching the next track
+needs a second lease under another `session_id` (see concurrency below).
 
 If an end fails ambiguously, retry it. If the retry also fails, the lease
 lapses 45 s after its last heartbeat or renewal, or at the play's deadline

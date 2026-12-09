@@ -1,5 +1,5 @@
 import { expect, type Request } from '@playwright/test';
-import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { fixtureCookie, hasFixtureSession, pinEndOfTrackAdvance, serveFlac, test } from './helpers/private-music-fixture.js';
 import { assertCuratedLibrary, PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { freshTrialPublication, privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from '../../../e2e/helpers/private-staging-fixture.js';
 import { seekProofFailure, seekViaPlayerUi, waitForPaused } from '../../../e2e/helpers/player-ui.js';
@@ -348,6 +348,7 @@ test('invited playback grants the next track on natural end and stops at the que
 		return end.at;
 	};
 
+	await pinEndOfTrackAdvance(page);
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
 		await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));

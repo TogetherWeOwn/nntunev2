@@ -57,7 +57,7 @@ export const navigate = (page: Page, path: string) =>
     link.remove();
   }, path);
 
-export const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
+export const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]:not([data-retiring])');
 
 /** Opens an album, starts its first playable track and waits until it has audibly advanced. Returns the track title. */
 export async function playAlbum(page: Page, path: string): Promise<string> {
