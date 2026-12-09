@@ -971,4 +971,5 @@ may call `mb_refresh_search()`. `refresh_search_views` then runs `VACUUM` on
 the views after each rebuild: a rebuilt view has no visibility map, and until
 it has one the index-only prefix scans read the heap (about 3,000 fetches per
 artist query). Apply 0100 before reinstalling the host job code; the new job
-code fails its daily vacuum with `42501` without the grant.
+code fails its daily run with `search_views_vacuum_not_granted` without the grant (a bare
+`VACUUM` without `MAINTAIN` only warns and exits 0, so the job checks first).

@@ -36,6 +36,7 @@ SCHEMA_SEQUENCE = 31
 LAG_LIMIT_SECONDS = 96 * 60 * 60
 STATE = "public.mb_cc0_refresh_state"
 SEARCH_VIEWS_INTERVAL = 24 * 60 * 60
+SEARCH_VIEWS = ["public.mb_search_artist", "public.mb_search_album", "public.mb_search_track"]
 SEARCH_VIEWS_TIMEOUT = 3300000  # Under psql()'s one hour subprocess limit.
 
 
@@ -239,9 +240,12 @@ def refresh_search_views(work):
     stamp.touch()
     # A rebuilt view has no visibility map until it is vacuumed, so the
     # index-only prefix scans read the heap. VACUUM cannot run inside the
-    # function, and the job's role holds MAINTAIN on the views (0100). The
-    # stamp is already touched: a failure here must not rebuild the views hourly.
-    psql(statement="VACUUM public.mb_search_artist, public.mb_search_album, public.mb_search_track")
+    # function, and the job's role holds MAINTAIN on the views (0100). Without
+    # it VACUUM only warns and exits 0, so check the grant first. The stamp is
+    # already touched: a failure here must not rebuild the views hourly.
+    if psql(statement=f"SELECT bool_and(has_table_privilege(v, 'MAINTAIN')) FROM unnest(ARRAY{SEARCH_VIEWS}) v") != "t":
+        raise RefreshError("search_views_vacuum_not_granted")
+    psql(statement=f"VACUUM {', '.join(SEARCH_VIEWS)}")
     return True
 
 
