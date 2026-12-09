@@ -149,7 +149,7 @@
 			</section>
 		{/if}
 
-		<details bind:open={embedOpen}>
+		<details ontoggle={(event) => (embedOpen = event.currentTarget.open)}>
 			<summary>Embed</summary>
 			{#if sizes.length > 1}
 				<fieldset class="sizes">

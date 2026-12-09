@@ -2,7 +2,7 @@ import { artAt, libraryArt } from '../library/art.js';
 import type { LibraryItem } from '../library/cache.js';
 import { displayArtist, displayTitle } from '../library/order.js';
 import type { RecentPlay } from '../library/recent-plays.js';
-import { openShare } from '../share/shareDialogStore.svelte.js';
+import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
@@ -40,7 +40,6 @@ export function albumRows(tracks: readonly CatalogueTrack[]): TrackRow[] {
 	});
 }
 
-export const trackPath = (mbid: string) => `/track/${mbid}`;
 
 export const trackShareTarget = (track: CatalogueTrack): ShareTarget => ({
 	kind: 'track', id: track.mbid, title: track.title,

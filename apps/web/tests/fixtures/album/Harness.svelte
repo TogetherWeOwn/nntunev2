@@ -1,7 +1,6 @@
 <script lang="ts">
 	import AlbumView from '../../../src/lib/catalogue/AlbumView.svelte';
 	import { setAppPlayer } from '../../../src/lib/player/appPlayerContext.js';
-	import ShareHost from '../../../src/lib/share/ShareHost.svelte';
 
 	const params = new URLSearchParams(location.search);
 	const playing = params.get('playing');
@@ -14,4 +13,3 @@
 </script>
 
 <AlbumView mbid={params.get('mbid') ?? ''} />
-<ShareHost />
