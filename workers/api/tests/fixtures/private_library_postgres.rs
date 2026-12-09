@@ -390,15 +390,25 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .await
             .unwrap()
     );
-    let mirror = connect().await;
-    Box::pin(shared_browse::exercise(
-        &mut writer,
-        &mirror,
-        policy,
-        scope,
-        (ISSUER, "catalogue-other", &track),
-    ))
-    .await;
+    // This test is close to the default test stack, so the browse fixture gets its own thread.
+    std::thread::scope(|threads| {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn_scoped(threads, || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(shared_browse::exercise(
+                        policy,
+                        scope,
+                        (ISSUER, "catalogue-other", &track),
+                    ))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
     let service = PrivatePlayback {
         policy: Some(policy),
         grant_secret: &[42; 32],

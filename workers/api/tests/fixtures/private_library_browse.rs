@@ -36,7 +36,7 @@ struct Album {
 
 // Every tenth artist has a lowercase name, so byte order differs from case-folded order.
 fn artist(artist: usize) -> (String, String) {
-    let name = if artist % 10 == 0 {
+    let name = if artist.is_multiple_of(10) {
         format!("the Band {artist:02}")
     } else {
         format!("Artist {artist:02}")
@@ -45,12 +45,12 @@ fn artist(artist: usize) -> (String, String) {
 }
 
 /// The playable albums as the mirror names them. Every thirteenth clone release is missing
-/// from the mirror, and so is the published fixture release.
-fn expected_albums(published: &str) -> Vec<Album> {
+/// from the mirror, and so are the releases the published fixtures already sit on.
+fn expected_albums(published: &BTreeMap<String, usize>) -> Vec<Album> {
     let mut albums: Vec<Album> = (0..RELEASES)
         .map(|release| {
             let songs = (0..TRACKS).filter(|song| song % RELEASES == release).count();
-            let known = release % 13 != 0;
+            let known = !release.is_multiple_of(13);
             let (artist_id, artist) = if known {
                 artist(release % 40)
             } else {
@@ -70,13 +70,13 @@ fn expected_albums(published: &str) -> Vec<Album> {
             }
         })
         .collect();
-    albums.push(Album {
-        id: published.into(),
+    albums.extend(published.iter().map(|(id, songs)| Album {
+        id: id.clone(),
         title: "Unknown Album".into(),
         artist_id: "unknown-artist".into(),
         artist: "Unknown Artist".into(),
-        songs: 1,
-    });
+        songs: *songs,
+    }));
     albums
 }
 
@@ -89,26 +89,20 @@ fn sorted(mut albums: Vec<Album>, by: &str) -> Vec<String> {
     albums.into_iter().map(|album| album.id).collect()
 }
 
-async fn seed(tx: &tokio_postgres::Transaction<'_>, mirror: &Client, track: &str) -> String {
+async fn seed(tx: &tokio_postgres::Transaction<'_>, mirror: &Client, track: &str) {
     let base = tx
         .query_one(
             "SELECT r.environment_id::text, r.library_id::text, r.object_id::text, s.accepted_seq,
-                    t.release_id::text
+                    s.track_id::text
              FROM public.catalogue_s3_sources s
              JOIN public.storage_validated_digest_references r ON r.reference_id = s.track_id
-             JOIN public.tracks t ON t.id = s.track_id
              WHERE s.track_id = $1::text::uuid",
             &[&track],
         )
         .await
         .unwrap();
-    let (environment, library, object, seq, published): (String, String, String, i64, String) = (
-        base.get(0),
-        base.get(1),
-        base.get(2),
-        base.get(3),
-        base.get(4),
-    );
+    let (environment, library, object, seq): (String, String, String, i64) =
+        (base.get(0), base.get(1), base.get(2), base.get(3));
     tx.execute(
         "WITH n AS (SELECT g, ('dd000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid AS id
                     FROM generate_series(0, 1299) g),
@@ -168,7 +162,7 @@ async fn seed(tx: &tokio_postgres::Transaction<'_>, mirror: &Client, track: &str
             .await
             .unwrap();
     }
-    for release in (0..RELEASES).filter(|release| release % 13 != 0) {
+    for release in (0..RELEASES).filter(|release| !release.is_multiple_of(13)) {
         let (artist_id, _) = artist(release % 40);
         mirror
             .execute(
@@ -182,7 +176,6 @@ async fn seed(tx: &tokio_postgres::Transaction<'_>, mirror: &Client, track: &str
             .await
             .unwrap();
     }
-    published
 }
 
 fn window(offset: usize, count: usize) -> Window {
@@ -199,17 +192,27 @@ fn search(query: &str, artists: Window, albums: Window, songs: Window) -> Browse
 }
 
 pub(super) async fn exercise(
-    writer: &mut Client,
-    mirror: &Client,
     policy: &PrivateListening,
     scope: BrowserScope<'_>,
     (user, outsider, track): (&str, &str, &str),
 ) {
+    let mut writer = super::connect().await;
+    let mirror = &super::connect().await;
     let tx = writer.transaction().await.unwrap();
-    let published = seed(&tx, mirror, track).await;
-    let albums = expected_albums(&published);
     let shared = Shared::new(user, policy, scope, 8 * 1024).unwrap();
     let db = &tx;
+    // The fixture database already publishes a few tracks; the mirror knows none of their releases.
+    let before = shared_page(db, user, policy, scope, None, 5_000)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut published: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &before {
+        *published.entry(entry.release_mbid.clone().unwrap()).or_default() += 1;
+    }
+    seed(&tx, mirror, track).await;
+    let albums = expected_albums(&published);
+    let total = TRACKS + before.len();
 
     // Playable means what the shared SQL says: it also lists the over-wide title, which
     // Subsonic leaves out, and nothing else.
@@ -217,13 +220,13 @@ pub(super) async fn exercise(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(listed.len(), TRACKS + 2);
+    assert_eq!(listed.len(), total + 1);
     let all = scan_count(db, &shared).await.unwrap();
-    assert_eq!(all.page.unwrap().songs, TRACKS + 1);
+    assert_eq!(all.page.unwrap().songs, total);
     let outside = Shared::new(outsider, policy, scope, 8 * 1024).unwrap();
     assert_eq!(scan_count(db, &outside).await.unwrap().page.unwrap().songs, 0);
     let mut song_ids: Vec<String> = (0..TRACKS).map(song_id).collect();
-    song_ids.push(track.into());
+    song_ids.extend(before.iter().map(|entry| entry.id.clone()));
     song_ids.sort();
 
     // getArtists: every artist with a playable album, by name in bytes, with its album count.
@@ -260,7 +263,7 @@ pub(super) async fn exercise(
             let page_ids = page.releases.iter().map(|r| r.mbid.clone());
             seen.extend(page_ids);
             if offset == 100 {
-                assert_eq!(page.releases.len(), 31, "{by}");
+                assert_eq!(page.releases.len(), albums.len() - 100, "{by}");
             }
         }
         assert_eq!(seen, sorted(albums.clone(), by), "{by}");
@@ -281,7 +284,7 @@ pub(super) async fn exercise(
     let last = search("", window(30, 20), window(120, 50), window(1_250, 100));
     let page = read(db, mirror, &shared, &last).await.unwrap();
     assert_eq!(page.artists.len(), 11);
-    assert_eq!(page.releases.len(), 11);
+    assert_eq!(page.releases.len(), albums.len() - 120);
     let ids: Vec<_> = page.tracks.iter().map(|t| t.recording_mbid.clone()).collect();
     assert_eq!(ids, song_ids[1_250..]);
     let mut every = Vec::new();
@@ -310,7 +313,9 @@ pub(super) async fn exercise(
     let unknown = search("unknown", window(0, 5), window(0, 50), window(0, 500));
     let page = read(db, mirror, &shared, &unknown).await.unwrap();
     let missing: usize = albums.iter().filter(|a| a.artist_id == "unknown-artist").map(|a| a.songs).sum();
-    assert_eq!((page.artists.len(), page.releases.len(), page.tracks.len()), (1, 11, missing));
+    let unnamed = albums.iter().filter(|a| a.artist_id == "unknown-artist").count();
+    let found = (page.artists.len(), page.releases.len(), page.tracks.len());
+    assert_eq!(found, (1, unnamed, missing));
 
     // getAlbum, getArtist: one album's songs named from the mirror; an artist's albums by title.
     let one = release_id(5);
@@ -333,7 +338,7 @@ pub(super) async fn exercise(
     let page = read(db, mirror, &shared, &BrowseRead::Artist("unknown-artist".into()))
         .await
         .unwrap();
-    assert_eq!(page.releases.len(), 11);
+    assert_eq!(page.releases.len(), unnamed);
     let page = read(db, mirror, &shared, &BrowseRead::Artist("nobody".into())).await.unwrap();
     assert!(page.artists.is_empty());
     tx.rollback().await.unwrap();
