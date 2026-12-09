@@ -17,6 +17,7 @@ import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
 import { ApiError, parseErrorBody } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import type { SolveChallenge } from '../turnstile.js';
 
 export { ApiError } from './errors.js';
 export { isMemberInviteCode } from './invites.js';
@@ -30,7 +31,17 @@ export interface ApiClientOptions {
 	signal?: AbortSignal;
 	/** Cookie-only account work. Supply a binding only for contracts that require it. */
 	session?: { owner: AccountSession; binding?: string };
+	/** Solves a Turnstile challenge; defaults to the Cloudflare widget, loaded only when asked for. */
+	solveChallenge?: SolveChallenge;
 }
+
+const widgetChallenge: SolveChallenge = (siteKey, action) =>
+	import('../turnstile.js').then(({ solveChallenge }) => solveChallenge(siteKey, action));
+
+const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+/** A solved play-start token stays usable for 300 s; drop it a little early. */
+const CHALLENGE_TOKEN_MS = 240_000;
 
 /** Documented re-auth code (S7): stale provider credential. */
 export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
@@ -611,8 +622,14 @@ export class ApiClient {
 	private readonly signal?: AbortSignal;
 	private readonly session?: ApiClientOptions['session'];
 	private token: string | null = null;
+	private readonly solveChallenge: SolveChallenge;
+	/** Play-start challenge state: the pass an earlier challenge earned, and a token solved ahead of time. */
+	private playPass: string | undefined;
+	private playToken: { value: string; at: number } | undefined;
+	private presolving = false;
 
-	constructor({ baseUrl, fetchFn, signal, session }: ApiClientOptions) {
+	constructor({ baseUrl, fetchFn, signal, session, solveChallenge }: ApiClientOptions) {
+		this.solveChallenge = solveChallenge ?? widgetChallenge;
 		this.baseUrl = parseApiBaseUrl(baseUrl, true)?.href.replace(/\/+$/, '') ?? '';
 		this.signal = signal;
 		if (session?.binding !== undefined && !validSessionBinding(session.binding)) {
@@ -659,11 +676,53 @@ export class ApiClient {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
-		return this.requestWithStatus<unknown>(toggle ? '/v1/me/private-session' : '/v1/plays', {
-			method: toggle ? 'PUT' : 'POST', signal, body: JSON.stringify(body),
+		const send = (challenge?: object) => this.requestWithStatus<unknown>(toggle ? '/v1/me/private-session' : '/v1/plays', {
+			method: toggle ? 'PUT' : 'POST', signal, body: JSON.stringify(challenge ? { ...body, challenge } : body),
 			headers: { 'content-type': 'application/json', [SESSION_BINDING_HEADER]: binding,
 				...(!toggle && { 'x-nntune-browser-playback': '1' }) }
 		});
+		if (toggle) return send();
+		return this.noteChallenge(await this.startWithChallenge(send, signal));
+	}
+
+	/**
+	 * A play start owes a Turnstile challenge only while the admin switch is
+	 * on. Send what we hold (a token solved ahead of time, or the pass an
+	 * earlier one earned); if the API still asks, solve once and retry.
+	 */
+	private async startWithChallenge<R>(send: (challenge?: object) => Promise<R>, signal: AbortSignal): Promise<R> {
+		const token = this.playToken && Date.now() - this.playToken.at < CHALLENGE_TOKEN_MS ? this.playToken.value : undefined;
+		this.playToken = undefined;
+		const hidden = pageHidden();
+		try {
+			return await send(token || this.playPass ? { token, pass: this.playPass, hidden } : undefined);
+		} catch (error) {
+			if (!(error instanceof ApiError) || error.code !== 'turnstile_required' || !error.siteKey ||
+				pageHidden()) throw error;
+			const solved = await this.solveChallenge(error.siteKey, 'play');
+			if (signal.aborted) throw error;
+			return send({ token: solved, pass: this.playPass, hidden: false });
+		}
+	}
+
+	/** Keep the pass from a start reply, start solving the next challenge when asked, and hide the field from callers. */
+	private noteChallenge<R extends { data: unknown }>(reply: R): R {
+		const { data } = reply;
+		if (typeof data !== 'object' || data === null || !('turnstile' in data)) return reply;
+		const { turnstile, ...rest } = data as { turnstile?: { pass?: unknown; due?: unknown; site_key?: unknown } } & Record<string, unknown>;
+		if (typeof turnstile?.pass === 'string') this.playPass = turnstile.pass;
+		if (turnstile?.due === true && typeof turnstile.site_key === 'string') this.presolve(turnstile.site_key);
+		return { ...reply, data: rest };
+	}
+
+	/** Solve the next challenge while the page is visible, so it never lands at a track boundary. */
+	private presolve(siteKey: string): void {
+		if (this.presolving || this.playToken || pageHidden()) return;
+		this.presolving = true;
+		this.solveChallenge(siteKey, 'play')
+			.then((value) => { this.playToken = { value, at: Date.now() }; })
+			.catch(() => undefined)
+			.finally(() => { this.presolving = false; });
 	}
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
@@ -741,7 +800,29 @@ export class ApiClient {
 	 * and known addresses (the API never reveals which emails exist).
 	 */
 	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
-		return this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email }, signal);
+		return this.withSigninChallenge((turnstile_token) =>
+			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
+	}
+
+	/**
+	 * Run a sign-in start. While the admin switch is on the API answers
+	 * `turnstile_required` with its site key; solve the challenge and send
+	 * the same request again with the token. With the switch off this is
+	 * one plain request.
+	 */
+	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {
+		try {
+			return await send();
+		} catch (error) {
+			if (!(error instanceof ApiError) || error.code !== 'turnstile_required' || !error.siteKey) throw error;
+			let token: string;
+			try {
+				token = await this.solveChallenge(error.siteKey, 'signin');
+			} catch {
+				throw new ApiError(403, 'turnstile_required', 'The security check could not run. Allow challenges.cloudflare.com and try again.');
+			}
+			return send(token);
+		}
 	}
 
 	/** Redeem an emailed magic-link token (the `/auth/magic` page). */
@@ -1114,16 +1195,16 @@ export class ApiClient {
 	 * Neither registration endpoint may forward its credential-bearing POST.
 	 */
 	async registerStart(email: string, signal?: AbortSignal, inviteCode?: string): Promise<RegisterStartResponse> {
-		const { data, status } = await this.requestWithStatus<unknown>(
+		const { data, status } = await this.withSigninChallenge((turnstile_token) => this.requestWithStatus<unknown>(
 			'/v1/auth/passkey/register/start',
 			{
 				method: 'POST',
 				redirect: 'error',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ email, invite_code: inviteCode }),
+				body: JSON.stringify({ email, invite_code: inviteCode, turnstile_token }),
 				signal
 			}
-		);
+		));
 		return validateRegisterStart(data, status);
 	}
 
@@ -1143,15 +1224,15 @@ export class ApiClient {
 	 * success body is shape-checked before it returns, as in `registerStart`.
 	 */
 	async loginStart(email: string, signal?: AbortSignal): Promise<LoginStartResponse> {
-		const { data, status } = await this.requestWithStatus<unknown>(
+		const { data, status } = await this.withSigninChallenge((turnstile_token) => this.requestWithStatus<unknown>(
 			'/v1/auth/passkey/login/start',
 			{
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ email }),
+				body: JSON.stringify({ email, turnstile_token }),
 				signal
 			}
-		);
+		));
 		return validateLoginStart(data, status);
 	}
 
@@ -1313,7 +1394,10 @@ export class ApiClient {
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
-				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
+				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
+				throw failure;
 			}
 			if (response.status === 204) {
 				void response.body?.cancel().catch(() => undefined);

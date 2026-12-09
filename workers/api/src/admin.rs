@@ -54,6 +54,10 @@ pub enum SettingKey {
     InviteMemberPerWindow,
     /// Global lyrics switch. Defaults off until release admission.
     LyricsEnabled,
+    /// Turnstile challenge at sign-in. Defaults off.
+    TurnstileSignin,
+    /// Turnstile challenge at play start. Defaults off.
+    TurnstilePlay,
 }
 
 /// Every typed key, in stable display order.
@@ -62,6 +66,8 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
     SettingKey::LyricsEnabled,
+    SettingKey::TurnstileSignin,
+    SettingKey::TurnstilePlay,
 ];
 
 impl SettingKey {
@@ -71,6 +77,8 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
             SettingKey::LyricsEnabled => "lyrics_enabled",
+            SettingKey::TurnstileSignin => "turnstile_signin_enabled",
+            SettingKey::TurnstilePlay => "turnstile_play_enabled",
         }
     }
 
@@ -90,6 +98,7 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
             SettingKey::LyricsEnabled => 1,
+            SettingKey::TurnstileSignin | SettingKey::TurnstilePlay => 0,
         }
     }
 
@@ -101,8 +110,19 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => (1, 30),
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
-            SettingKey::LyricsEnabled => (0, 1),
+            SettingKey::LyricsEnabled | SettingKey::TurnstileSignin | SettingKey::TurnstilePlay => {
+                (0, 1)
+            }
         }
+    }
+
+    /// True for the two Turnstile switches, which need the Worker's
+    /// Turnstile keys before they may be turned on.
+    pub fn needs_turnstile(self) -> bool {
+        matches!(
+            self,
+            SettingKey::TurnstileSignin | SettingKey::TurnstilePlay
+        )
     }
 
     /// Validate a candidate value from a request body.

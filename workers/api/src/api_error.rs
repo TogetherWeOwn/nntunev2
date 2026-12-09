@@ -66,6 +66,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "turnstile_required",
+        status: 403,
+        retryable: false,
+    },
+    CodeSpec {
         code: "not_found",
         status: 404,
         retryable: false,

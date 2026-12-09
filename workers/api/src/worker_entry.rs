@@ -340,6 +340,17 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
             config = config.with_qa_auth_token(&token);
         }
     }
+    // Turnstile: both keys or neither. Without them the two admin
+    // switches stay inert and cannot be turned on.
+    if let (Some(site_key), Some(secret)) = (
+        env_string(env, "TURNSTILE_SITE_KEY"),
+        env_string(env, "TURNSTILE_SECRET_KEY"),
+    ) {
+        config = config.with_turnstile(crate::turnstile::Turnstile {
+            site_key,
+            verifier: Box::new(SiteverifyTransport { secret }),
+        });
+    }
     // Headless playback (`docs/playback-leases.md`): off unless the
     // operator sets the var; off, the play routes behave as before.
     if truthy("HEADLESS_PLAYBACK") {
@@ -11190,6 +11201,46 @@ impl Mailer for WebhookMailer {
 // here logs header values or response bodies.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 type StripeTestReply = Box<dyn Fn(&crate::stripe::StripeRequest) -> serde_json::Value>;
+
+/// Cloudflare's Turnstile `siteverify`, called with the Worker secret.
+struct SiteverifyTransport {
+    secret: String,
+}
+
+impl crate::turnstile::Verifier for SiteverifyTransport {
+    fn verify<'a>(
+        &'a self,
+        token: &'a str,
+        remote_ip: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ()>> + 'a>> {
+        Box::pin(async move {
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.append_pair("secret", &self.secret)
+                .append_pair("response", token);
+            if !remote_ip.is_empty() {
+                form.append_pair("remoteip", remote_ip);
+            }
+            let headers = Headers::new();
+            headers
+                .set("Content-Type", "application/x-www-form-urlencoded")
+                .map_err(|_| ())?;
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post)
+                .with_headers(headers)
+                .with_redirect(worker::RequestRedirect::Error)
+                .with_body(Some(form.finish().into()));
+            let request =
+                Request::new_with_init(TURNSTILE_SITEVERIFY_URL, &init).map_err(|_| ())?;
+            let mut response = Fetch::Request(request).send().await.map_err(|_| ())?;
+            if response.status_code() != 200 {
+                return Err(());
+            }
+            response.text().await.map_err(|_| ())
+        })
+    }
+}
+
+const TURNSTILE_SITEVERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 struct WorkerStripeTransport {
     secret_key: Option<String>,
