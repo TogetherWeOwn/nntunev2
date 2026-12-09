@@ -29,7 +29,7 @@ afterEach(() => {
 function draw() {
 	const player = createPlayerController(createQueue(tracks), { flush: async () => {} });
 	vi.mocked(getAppPlayer).mockReturnValue(Object.assign(player, {
-		currentFavorite: createCurrentTrackFavorite(player.queue)
+		currentFavorite: createCurrentTrackFavorite(player.queue), connect: {} as never
 	}));
 	return { player, body: (lyrics?: TrackLyrics) => render(NowPlaying, { props: { lyrics } }).body };
 }
