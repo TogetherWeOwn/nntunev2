@@ -78,6 +78,9 @@ async function readLock<T>(work: () => T | Promise<T>): Promise<T | undefined> {
 		});
 	} catch { return undefined; }
 }
+/** The account session a view already holds, current or not: a capture would replace a stale one, which a view mid-transition must keep. */
+export const heldAccountSession = () => account?.scope;
+
 /** Use run() for trusted dispatch and publication. Read-only captures require an existing generation. */
 export function captureAuthFence({ readOnly = false } = {}) {
 	const locks = globalThis.navigator?.locks;

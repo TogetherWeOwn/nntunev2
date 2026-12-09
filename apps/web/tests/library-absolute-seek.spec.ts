@@ -24,7 +24,9 @@ test('pointer and keyboard seek the real layout decoder and follow its readback'
 		Math.abs(el.currentTime - 2) < 0.05)).toBe(true);
 	await audio.evaluate((el: HTMLAudioElement) => el.addEventListener('seeked', () => { el.dataset.seeked = 'yes'; }, { once: true }));
 	const nonMedia: string[] = [];
-	page.on('request', (request) => { if (request.resourceType() !== 'media') nonMedia.push(request.url()); });
+	// The shell's own Connect registration (a lazy chunk and a session check) is not the seek.
+	const registration = /\/_app\/immutable\/|\/v1\/me\/(likes\/session|devices\/)/;
+	page.on('request', (request) => { if (request.resourceType() !== 'media' && !registration.test(request.url())) nonMedia.push(request.url()); });
 	const target = await seekViaPlayerUi(page, audio, 0.55);
 	expect(target.surface).toBe('custom');
 	const read = () => audio.evaluate((el: HTMLAudioElement) => ({

@@ -202,6 +202,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const session = mine, client = api;
 		if (!session || !client) return;
 		const here = () => mine === session && !queue.purging;
+		player.ensurePlaybackSession();
 		player.stopPlayback();
 		let base: QueueState;
 		const held = queue.snapshot.tracks.findIndex((track) => track.id === trackId);

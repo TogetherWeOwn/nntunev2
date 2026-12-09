@@ -1,10 +1,10 @@
 import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 import type { LayoutLoad } from './$types';
 
-// Member pages that never read the player context skip its chunk. Every other
-// member route gets it, so a route added later cannot cold-load into a missing
-// context: the cost of forgetting is a larger bundle, not a 500.
-const WITHOUT_PLAYER = ['/home', '/account', '/admin', '/requests'];
+// Member pages that never read the player context skip its chunk. Home is not one: a tab is a
+// Connect device only while the player is mounted, and Home is where the installed app opens. Every
+// other member route gets it, so a route added later cannot cold-load into a missing context.
+const WITHOUT_PLAYER = ['/account', '/admin', '/requests'];
 
 export const load: LayoutLoad = async ({ route, url }) => {
 	// These routes need the context on first render, including SSR.

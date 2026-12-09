@@ -3,7 +3,8 @@ import { ApiClient } from '../api/client.js';
 import { createDevicesApi, type DeviceSync, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack } from './queue.js';
-import { setup } from './fixtures/browserPlayback.js';
+import { binding, initial, setup } from './fixtures/browserPlayback.js';
+import { createPlayerController } from './controller.svelte.js';
 
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
@@ -14,12 +15,13 @@ const other = (state: MemberDevice['state']): MemberDevice => ({
 const playing = (track_id: string, position_ms = 10_000) => other({ track_id, position_ms, paused: false, volume: 70, state_ago_ms: 1000 });
 
 /** A player with the sync route faked: `reply` is what the next sync returns. */
-function connected() {
+function connected(bound = true) {
 	vi.useFakeTimers();
 	vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', baseURI: 'https://nntune.test/', location: { origin: 'https://nntune.test' } }));
 	vi.stubGlobal('window', new EventTarget());
 	onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
-	const fixture = setup();
+	const fixture = setup(60, bound);
+	if (!bound) fixture.player.registerDevice(fixture.account, binding);
 	const syncs: Record<string, any>[] = [];
 	const sent: { device: string; body: Record<string, any> }[] = [];
 	const reply: DeviceSync & { status?: number } = { devices: [], commands: [], poll_hint_ms: 15_000 };
@@ -234,4 +236,29 @@ test('a pause sent from here shows at once and keeps the bar so the other player
 	// The other player has not reported yet, so the next read still says playing.
 	await tick(2_000);
 	expect(connect.remote?.state?.paused).toBe(true);
+});
+
+test('a tab that has not played is already a device, and keeps its id when it plays', () => {
+	const lifetime = new AbortController();
+	const account = { generation: 'first', signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, run: async <T>(work: () => T) => work() };
+	const player = createPlayerController(initial, { flush: async () => {} }, undefined, {});
+	onTestFinished(() => player.destroy());
+	expect(player.device).toBeUndefined();
+	player.registerDevice(account, binding);
+	const { id } = player.device!;
+	player.bindBrowserPlayback(account, binding);
+	expect(player.device?.id).toBe(id);
+	lifetime.abort();
+	expect(player.device).toBeUndefined();
+});
+
+test('a transfer to a tab that has only registered binds its playback session and starts the track', async () => {
+	const { player, queue, media, reply, tick } = connected(false);
+	const { id } = player.device!;
+	await tick(1);
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 42_000, paused: false, queue: [T1] } }];
+	await tick(15_000);
+	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
+	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1]);
+	expect(player.device?.id).toBe(id);
 });
