@@ -53,7 +53,7 @@ const ARTIST_ALBUMS_SQL: &str =
      JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
      WHERE g.\"type\" IS NOT NULL \
      ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 100";
-const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
+pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
          row_number() OVER (PARTITION BY COALESCE(release_group_mbid, mbid) \
            ORDER BY year ASC NULLS LAST, mbid ASC) AS n \
        FROM mb_release WHERE artist_mbid = $1::text::uuid), \
@@ -66,7 +66,7 @@ const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
 // One "recording release" string per shown track, not two arrays: a second
 // array's code pushed the browser playback Worker over its Wasm ceiling.
 // The artist's playable recordings, on the earliest release that holds each.
-pub(crate) const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
+const ARTIST_PLAYABLE_TRACKS_SQL: &str = "SELECT mbid, release_mbid, year FROM \
        (SELECT DISTINCT ON (t.recording_mbid) t.recording_mbid::text AS mbid, \
          t.release_mbid::text AS release_mbid, r.year \
        FROM mb_track t JOIN mb_release r ON r.mbid = t.release_mbid \

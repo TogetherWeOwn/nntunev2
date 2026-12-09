@@ -1,5 +1,6 @@
-//! `GET /v1/artists/{mbid}/extras` and `GET /v1/artists/{mbid}/sections/{section}`:
-//! what the artist page adds under its top tracks.
+//! `GET /v1/artists/{mbid}/extras`, `/pick` and `/sections/{section}`: what
+//! the artist page adds under its top tracks. Each is its own read, so a slow
+//! or failing one never hides the others.
 //!
 //! Only CC0 mirror data is read; MusicBrainz tags, genres and ratings are
 //! CC BY-NC-SA and never are. "Fans also like" is therefore the artists who
@@ -8,22 +9,21 @@
 //! table makes the two credit reads scan it. Credits are capped at `CREDITS`
 //! recordings, in recording order, so a prolific artist costs a bounded join.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use tokio_postgres::{types::Type, Error};
 
 use crate::{
     catalogue::{release_art_path, Playable},
-    catalogue_detail::{param, Titles, ARTIST_PLAYABLE_TRACKS_SQL, ARTIST_SQL},
+    catalogue_detail::{param, Titles, ARTIST_SQL, ARTIST_TRACKS_SQL},
     catalogue_search::{album, artist, AlbumHit, ArtistHit, TrackHit},
     postgres::PgQuery,
 };
 
-const SUMMARY: usize = 6;
 const SHOW_ALL: usize = 100;
 const CREDITS: i64 = 5000;
-const MAX_LINKS: usize = 12;
+const PICK_CANDIDATES: usize = 300;
 
 const LINKS_SQL: &str = "SELECT l.link_name, u.url FROM mb_artist_url l \
      JOIN mb_url u ON u.mbid = l.url_mbid WHERE l.artist_mbid = $1::text::uuid \
@@ -64,8 +64,8 @@ const PICK_SQL: &str = "SELECT l.track_id FROM public.stream_play_ledger AS l \
      GROUP BY l.track_id HAVING count(DISTINCT l.user_id) >= 2 \
      ORDER BY count(DISTINCT l.user_id) DESC, count(*) DESC, l.track_id ASC LIMIT 1";
 
-// Priority order of the About links; kinds the mirror carries that are not
-// listed (streaming, image) are not shown.
+// Priority order of the About links, one per kind so each label is unique;
+// kinds the mirror carries that are not listed (streaming, image) are not shown.
 const LINK_LABELS: [(&str, &str); 8] = [
     ("official homepage", "Official site"),
     ("social network", "Social"),
@@ -103,15 +103,17 @@ impl Section {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route<'a> {
     Extras(&'a str),
+    Pick(&'a str),
     Section(&'a str, Section),
 }
 
-/// The two routes under `/v1/artists/{mbid}/`; the handler validates the id.
+/// The routes under `/v1/artists/{mbid}/`; the handler validates the id.
 pub(crate) fn route(path: &str) -> Option<Route<'_>> {
     let mut parts = path.strip_prefix("/v1/artists/")?.split('/');
     let mbid = parts.next().filter(|mbid| !mbid.is_empty())?;
     match (parts.next()?, parts.next(), parts.next()) {
         ("extras", None, _) => Some(Route::Extras(mbid)),
+        ("pick", None, _) => Some(Route::Pick(mbid)),
         ("sections", Some(name), None) => Section::parse(name).map(|s| Route::Section(mbid, s)),
         _ => None,
     }
@@ -130,21 +132,7 @@ pub struct About {
     pub links: Vec<Link>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Shelf<T> {
-    pub items: Vec<T>,
-    pub more: bool,
-}
-
-impl<T> Shelf<T> {
-    fn new(mut items: Vec<T>) -> Self {
-        let more = items.len() > SUMMARY;
-        items.truncate(SUMMARY);
-        Self { items, more }
-    }
-}
-
-/// A recording the caller can play, on the earliest release that holds it.
+/// A recording on the earliest release that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
     pub mbid: String,
@@ -152,19 +140,18 @@ pub struct Recording {
     pub year: Option<i16>,
 }
 
+/// The artist's earliest recordings, on the earliest release that holds each,
+/// from which the pick is chosen once the caller's playable ones are known.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Extras {
+pub struct PickCandidates {
     pub artist: ArtistHit,
-    pub about: About,
-    pub appears_on: Shelf<AlbumHit>,
-    pub fans_also_like: Shelf<ArtistHit>,
-    pub playable: Vec<Recording>,
+    pub recordings: Vec<Recording>,
 }
 
-impl Extras {
-    /// The playable recordings, by the track id that play opens.
+impl PickCandidates {
+    /// The candidates the caller can play, by the track id that play opens.
     pub fn by_track_id(&self, playable: &Playable) -> HashMap<String, &Recording> {
-        self.playable
+        self.recordings
             .iter()
             .filter_map(|r| Some((playable.get(&r.mbid)?.clone()?, r)))
             .collect()
@@ -191,15 +178,6 @@ impl Extras {
             art_url: release_art_path(&recording.release_mbid),
             available: true,
             track_id: Some(track_id),
-        })
-    }
-
-    pub fn render(self, pick: Option<TrackHit>) -> serde_json::Value {
-        serde_json::json!({
-            "about": self.about,
-            "pick": pick,
-            "appears_on": self.appears_on,
-            "fans_also_like": self.fans_also_like,
         })
     }
 }
@@ -237,20 +215,18 @@ fn web_url(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// Known kinds in priority order, each web URL once, at most `MAX_LINKS`.
+/// The first web URL of each known kind, in priority order.
 fn links(rows: &[(String, String)]) -> Vec<Link> {
-    let mut found: Vec<Link> = Vec::new();
-    for (kind, label) in LINK_LABELS {
-        for (_, url) in rows.iter().filter(|(k, _)| k == kind) {
-            if found.len() < MAX_LINKS && web_url(url) && !found.iter().any(|l| l.url == *url) {
-                found.push(Link {
-                    label,
-                    url: url.clone(),
-                });
-            }
-        }
-    }
-    found
+    LINK_LABELS
+        .iter()
+        .filter_map(|&(kind, label)| {
+            let (_, url) = rows.iter().find(|(k, u)| k == kind && web_url(u))?;
+            Some(Link {
+                label,
+                url: url.clone(),
+            })
+        })
+        .collect()
 }
 
 async fn albums(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<AlbumHit>, Error> {
@@ -275,13 +251,8 @@ async fn fans(db: &impl PgQuery, mbid: &&str, limit: usize) -> Result<Vec<Artist
     rows.iter().map(artist).collect()
 }
 
-/// The summary on one mirror transaction; `None` when the id is unknown.
-/// `only` is the recordings the caller can play, for the pick's candidates.
-pub(crate) async fn read_extras(
-    db: &impl PgQuery,
-    mbid: &str,
-    only: Option<&[String]>,
-) -> Result<Option<Extras>, Error> {
+/// The About card on one mirror transaction; `None` when the id is unknown.
+pub(crate) async fn read_extras(db: &impl PgQuery, mbid: &str) -> Result<Option<About>, Error> {
     let mbid = &mbid;
     let found = db.query_typed(ARTIST_SQL, &[param(mbid)]).await?;
     let Some(row) = found.first() else {
@@ -293,35 +264,42 @@ pub(crate) async fn read_extras(
         .iter()
         .map(|row| Ok((row.try_get("link_name")?, row.try_get("url")?)))
         .collect::<Result<Vec<_>, Error>>()?;
-    let appears_on = albums(db, mbid, SUMMARY + 1).await?;
-    let fans_also_like = fans(db, mbid, SUMMARY + 1).await?;
-    let mut playable = Vec::new();
-    if let Some(only) = only.filter(|only| !only.is_empty()) {
-        let rows = db
-            .query_typed(
-                ARTIST_PLAYABLE_TRACKS_SQL,
-                &[param(mbid), (&only, Type::TEXT_ARRAY)],
-            )
-            .await?;
-        for row in &rows {
-            playable.push(Recording {
-                mbid: row.try_get("mbid")?,
-                release_mbid: row.try_get("release_mbid")?,
-                year: row.try_get("year")?,
-            });
+    Ok(Some(About {
+        r#type: artist.r#type,
+        country: artist.country,
+        links: links(&urls),
+    }))
+}
+
+/// The artist's first `PICK_CANDIDATES` recordings, one each, in the order the
+/// artist page lists them; `None` when the id is unknown.
+pub(crate) async fn read_pick_candidates(
+    db: &impl PgQuery,
+    mbid: &str,
+) -> Result<Option<PickCandidates>, Error> {
+    let mbid = &mbid;
+    let found = db.query_typed(ARTIST_SQL, &[param(mbid)]).await?;
+    let Some(row) = found.first() else {
+        return Ok(None);
+    };
+    let artist = artist(row)?;
+    let rows = db.query_typed(ARTIST_TRACKS_SQL, &[param(mbid)]).await?;
+    let mut seen = HashSet::new();
+    let mut recordings = Vec::new();
+    for row in &rows {
+        let recording = Recording {
+            mbid: row.try_get("mbid")?,
+            release_mbid: row.try_get("release_mbid")?,
+            year: row.try_get("year")?,
+        };
+        if seen.insert(recording.mbid.clone()) {
+            recordings.push(recording);
+        }
+        if recordings.len() == PICK_CANDIDATES {
+            break;
         }
     }
-    Ok(Some(Extras {
-        about: About {
-            r#type: artist.r#type.clone(),
-            country: artist.country.clone(),
-            links: links(&urls),
-        },
-        artist,
-        appears_on: Shelf::new(appears_on),
-        fans_also_like: Shelf::new(fans_also_like),
-        playable,
-    }))
+    Ok(Some(PickCandidates { artist, recordings }))
 }
 
 /// One section in full (up to 100 items); `None` when the id is unknown.
@@ -362,9 +340,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn routes_are_exactly_the_two_nested_shapes() {
+    fn routes_are_exactly_the_three_nested_shapes() {
         const A: &str = "/v1/artists/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         assert_eq!(route(&format!("{A}/extras")), Some(Route::Extras(&A[12..])));
+        assert_eq!(route(&format!("{A}/pick")), Some(Route::Pick(&A[12..])));
         assert_eq!(
             route(&format!("{A}/sections/fans-also-like")),
             Some(Route::Section(&A[12..], Section::FansAlsoLike))
@@ -374,6 +353,8 @@ mod tests {
             "/v1/artists//extras",
             &format!("{A}/extras/"),
             &format!("{A}/extras/x"),
+            &format!("{A}/pick/"),
+            &format!("{A}/pick/x"),
             &format!("{A}/sections"),
             &format!("{A}/sections/"),
             &format!("{A}/sections/popular"),
@@ -385,29 +366,29 @@ mod tests {
     }
 
     #[test]
-    fn links_keep_known_web_urls_once_in_priority_order_up_to_the_cap() {
+    fn links_keep_the_first_known_web_url_of_each_kind_in_priority_order() {
         let row = |kind: &str, url: &str| (kind.to_owned(), url.to_owned());
-        let mut rows = vec![
+        let rows = vec![
             row("youtube", "https://youtube.com/@a"),
+            row("youtube", "https://youtube.com/@b"),
             row("wikidata", "http://www.wikidata.org/entity/Q1"),
             row("wikipedia", "https://en.wikipedia.org/wiki/A"),
-            row("wikipedia", "https://en.wikipedia.org/wiki/A"),
+            row("wikipedia", "https://en.wikipedia.org/wiki/B"),
             row("official homepage", "javascript:alert(1)"),
             row("official homepage", "ftp://a.example/"),
             row("official homepage", "https://"),
             row("official homepage", "https://a.example/a b"),
             row("official homepage", "https://a.example/"),
+            row("official homepage", "https://b.example/"),
             row("streaming", "https://stream.example/a"),
             row("image", "https://img.example/a.jpg"),
         ];
-        let labels = |links: Vec<Link>| {
-            links
-                .into_iter()
-                .map(|l| (l.label, l.url))
-                .collect::<Vec<_>>()
-        };
+        let labels = links(&rows)
+            .into_iter()
+            .map(|l| (l.label, l.url))
+            .collect::<Vec<_>>();
         assert_eq!(
-            labels(links(&rows)),
+            labels,
             [
                 ("Official site", "https://a.example/"),
                 ("Wikipedia", "https://en.wikipedia.org/wiki/A"),
@@ -416,7 +397,5 @@ mod tests {
             ]
             .map(|(label, url)| (label, url.to_owned()))
         );
-        rows.extend((0..20).map(|n| row("social network", &format!("https://s.example/{n}"))));
-        assert_eq!(links(&rows).len(), MAX_LINKS);
     }
 }

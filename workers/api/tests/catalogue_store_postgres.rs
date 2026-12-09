@@ -2675,10 +2675,11 @@ async fn credits_mirror() -> Client {
              INSERT INTO mb_recording VALUES ('{own_recording}', 'Own song', 1000);
              INSERT INTO mb_track VALUES ('{own_release}', '{own_recording}', 1, 1);
              INSERT INTO mb_recording_credit VALUES ('{own_recording}', 0, '{me}'), ('{own_recording}', 1, '{other}');
-             INSERT INTO mb_url VALUES ('{u1}', 'https://wiki.example/me'), ('{u2}', 'javascript:alert(1)');
-             INSERT INTO mb_artist_url VALUES ('{me}', '{u1}', 'wikipedia'), ('{me}', '{u2}', 'official homepage');",
+             INSERT INTO mb_url VALUES ('{u1}', 'https://wiki.example/me'), ('{u2}', 'javascript:alert(1)'), ('{u3}', 'https://wiki.example/me-too');
+             INSERT INTO mb_artist_url VALUES ('{me}', '{u1}', 'wikipedia'), ('{me}', '{u2}', 'official homepage'), ('{me}', '{u3}', 'wikipedia');",
             u1 = id(5, 1),
             u2 = id(5, 2),
+            u3 = id(5, 3),
         ))
         .await
         .unwrap();
@@ -2704,10 +2705,10 @@ async fn credits_mirror() -> Client {
 }
 
 #[tokio::test]
-async fn artist_extras_rank_credits_cap_the_summary_and_link_only_web_urls() {
+async fn artist_reads_rank_credits_and_link_only_one_web_url_per_label() {
     use nntune_api::catalogue_artist_extras::{Items, Section};
     let id = |kind: u32, n: u32| synthetic_uuid(kind, n);
-    let (me, other, third) = (id(1, 1), id(1, 2), id(1, 3));
+    let me = id(1, 1);
     let (own_release, own_group, own_recording) = (id(2, 1), id(3, 1), id(4, 1));
     let store = || async {
         catalogue_store_for_postgres_test(
@@ -2717,49 +2718,16 @@ async fn artist_extras_rank_credits_cap_the_summary_and_link_only_web_urls() {
             Default::default(),
         )
     };
-    let playable = vec![own_recording.clone(), id(4, 99)];
-    let extras = store()
-        .await
-        .artist_extras(&me, Some(&playable))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(extras.about.r#type.as_deref(), Some("Group"));
+    let about = store().await.artist_extras(&me).await.unwrap().unwrap();
+    assert_eq!(about.r#type.as_deref(), Some("Group"));
     assert_eq!(
-        extras
-            .about
+        about
             .links
             .iter()
             .map(|l| (l.label, l.url.as_str()))
             .collect::<Vec<_>>(),
-        [("Wikipedia", "https://wiki.example/me")]
-    );
-    let years: Vec<_> = extras.appears_on.items.iter().map(|a| a.year).collect();
-    assert_eq!(
-        years,
-        (2013..=2018).rev().map(Some).collect::<Vec<_>>(),
-        "newest first, 6 of 8"
-    );
-    assert!(extras.appears_on.more);
-    let fans: Vec<_> = extras
-        .fans_also_like
-        .items
-        .iter()
-        .map(|a| a.name.as_str())
-        .collect();
-    assert_eq!(
-        fans,
-        ["Other", "Third"],
-        "most shared recordings first, never the artist itself"
-    );
-    assert!(!extras.fans_also_like.more);
-    assert_eq!(extras.playable.len(), 1);
-    assert_eq!(
-        (
-            extras.playable[0].mbid.as_str(),
-            extras.playable[0].release_mbid.as_str()
-        ),
-        (own_recording.as_str(), own_release.as_str())
+        [("Wikipedia", "https://wiki.example/me")],
+        "the javascript: link is dropped and a label keeps its first URL"
     );
 
     let page = store()
@@ -2768,8 +2736,17 @@ async fn artist_extras_rank_credits_cap_the_summary_and_link_only_web_urls() {
         .await
         .unwrap()
         .unwrap();
+    let Items::Albums(albums) = &page.items else {
+        panic!("appears-on holds albums");
+    };
+    assert_eq!(
+        albums.iter().map(|a| a.year).collect::<Vec<_>>(),
+        (2011..=2018).rev().map(Some).collect::<Vec<_>>(),
+        "all 8 albums, newest first"
+    );
     assert!(
-        matches!(&page.items, Items::Albums(albums) if albums.len() == 8 && albums.iter().all(|a| a.mbid != own_group))
+        albums.iter().all(|a| a.mbid != own_group),
+        "own release excluded"
     );
     let page = store()
         .await
@@ -2777,16 +2754,47 @@ async fn artist_extras_rank_credits_cap_the_summary_and_link_only_web_urls() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(&page.items, Items::Artists(artists) if artists.len() == 2));
+    let Items::Artists(fans) = &page.items else {
+        panic!("fans also like holds artists");
+    };
+    assert_eq!(
+        fans.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        ["Other", "Third"],
+        "most shared recordings first, never the artist itself"
+    );
+
+    let found = store()
+        .await
+        .artist_pick_candidates(&me)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.artist.name, "Me");
+    assert_eq!(
+        found
+            .recordings
+            .iter()
+            .map(|r| (r.mbid.as_str(), r.release_mbid.as_str(), r.year))
+            .collect::<Vec<_>>(),
+        [(own_recording.as_str(), own_release.as_str(), Some(2001))],
+        "only the artist's own releases are candidates"
+    );
+    let unknown = id(1, 9);
     assert!(store()
         .await
-        .artist_section(&id(1, 9), Section::AppearsOn)
+        .artist_section(&unknown, Section::AppearsOn)
         .await
         .unwrap()
         .is_none());
     assert!(store()
         .await
-        .artist_extras(&id(1, 9), None)
+        .artist_extras(&unknown)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store()
+        .await
+        .artist_pick_candidates(&unknown)
         .await
         .unwrap()
         .is_none());

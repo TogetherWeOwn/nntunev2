@@ -53,6 +53,7 @@ test('an artist with some tracks available plays, follows and filters releases',
 	await expect(list.getByRole('button', { name: 'Play Glass Harbor', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('heading', { name: 'About' })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Wikidata' })).toBeVisible();
+	for (const name of ['Artist pick', 'Fans also like', 'Appears on']) await expect(page.getByRole('heading', { name })).toBeVisible();
 
 	const shelf = page.getByRole('region', { name: 'Discography' });
 	await expect(shelf.getByRole('link', { name: 'Show all Discography' })).toHaveAttribute('href', `/artist/${artists[0].mbid}/discography`);

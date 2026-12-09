@@ -2677,8 +2677,14 @@ pub trait Store {
     fn artist_extras(
         &self,
         _mbid: &str,
-        _only: Option<&[String]>,
-    ) -> impl Future<Output = Result<Option<crate::catalogue_artist_extras::Extras>, StoreError>>
+    ) -> impl Future<Output = Result<Option<crate::catalogue_artist_extras::About>, StoreError>>
+    {
+        async { Ok(None) }
+    }
+    fn artist_pick_candidates(
+        &self,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue_artist_extras::PickCandidates>, StoreError>>
     {
         async { Ok(None) }
     }
@@ -6514,9 +6520,9 @@ where
     catalogue_response(&page.render(&available, &titles, playable_only))
 }
 
-/// `GET /v1/artists/{mbid}/extras` and `/sections/{section}`: the artist
-/// page's About card, Artist pick, Appears on and Fans also like. The pick is
-/// optional, so a failed read of it leaves it out instead of failing the page.
+/// `GET /v1/artists/{mbid}/extras`, `/pick` and `/sections/{section}`: the
+/// artist page's About card, Artist pick, Appears on and Fans also like. Each
+/// is its own read, so one failing never hides the others.
 async fn artist_extras<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -6534,56 +6540,69 @@ where
         Err(resp) => return resp,
     };
     let (path, _) = req.path.split_once('?').unwrap_or((&req.path, ""));
-    let (mbid, section) = match route(path) {
-        Some(Route::Extras(mbid)) => (mbid, None),
-        Some(Route::Section(mbid, section)) => (mbid, Some(section)),
-        None => return not_found(),
+    let Some(route) = route(path) else {
+        return not_found();
     };
+    let (Route::Extras(mbid) | Route::Pick(mbid) | Route::Section(mbid, _)) = route;
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
     }
-    if let Some(section) = section {
-        return match ctx.store.artist_section(mbid, section).await {
+    match route {
+        Route::Extras(_) => match ctx.store.artist_extras(mbid).await {
+            Ok(Some(about)) => catalogue_response(&serde_json::json!({ "about": about })),
+            Ok(None) => not_found(),
+            Err(_) => unavailable(),
+        },
+        Route::Section(_, section) => match ctx.store.artist_section(mbid, section).await {
             Ok(Some(page)) => catalogue_response(&page.render()),
             Ok(None) => not_found(),
             Err(_) => unavailable(),
-        };
+        },
+        Route::Pick(_) => {
+            let found = match ctx.store.artist_pick_candidates(mbid).await {
+                Ok(Some(found)) => found,
+                Ok(None) => return not_found(),
+                Err(_) => return unavailable(),
+            };
+            let pick = match bearer {
+                Some(_) => None,
+                None => match artist_pick(ctx.store, ctx.cfg, &user_id, &found).await {
+                    Ok(pick) => pick,
+                    Err(_) => return unavailable(),
+                },
+            };
+            catalogue_response(&serde_json::json!({ "pick": pick }))
+        }
     }
-    let playable = match bearer {
-        Some(_) => None,
-        None => browser_playable(ctx.store, ctx.cfg, &user_id, None)
-            .await
-            .ok()
-            .flatten(),
-    };
-    let scope: Option<Vec<String>> = playable.as_ref().map(|p| p.keys().cloned().collect());
-    let extras = match ctx.store.artist_extras(mbid, scope.as_deref()).await {
-        Ok(Some(extras)) => extras,
-        Ok(None) => return not_found(),
-        Err(_) => return unavailable(),
-    };
-    let pick = match &playable {
-        Some(playable) => artist_pick(ctx.store, &extras, playable).await,
-        None => None,
-    };
-    catalogue_response(&extras.render(pick))
 }
 
+/// The candidate recordings the caller can play, then the one most members
+/// played. The playable lookup is limited to the candidates, never the whole
+/// catalogue.
 async fn artist_pick(
     store: &impl Store,
-    extras: &crate::catalogue_artist_extras::Extras,
-    playable: &crate::catalogue::Playable,
-) -> Option<crate::catalogue_search::TrackHit> {
-    let by_track = extras.by_track_id(playable);
+    cfg: &Config,
+    user_id: &str,
+    found: &crate::catalogue_artist_extras::PickCandidates,
+) -> Result<Option<crate::catalogue_search::TrackHit>, StoreError> {
+    let mbids: Vec<&str> = found.recordings.iter().map(|r| r.mbid.as_str()).collect();
+    let Some(playable) = browser_playable(store, cfg, user_id, Some(&mbids)).await? else {
+        return Ok(None);
+    };
+    let by_track = found.by_track_id(&playable);
     let ids: Vec<String> = by_track.keys().cloned().collect();
     if ids.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let track_id = store.artist_pick(&ids).await.ok()??;
-    let recording = by_track.get(&track_id)?;
+    let Some(track_id) = store.artist_pick(&ids).await? else {
+        return Ok(None);
+    };
+    let Some(recording) = by_track.get(&track_id) else {
+        return Ok(None);
+    };
     let wanted = [format!("{} {}", recording.mbid, recording.release_mbid)];
-    let titles = store.catalogue_titles(&wanted).await.ok()?;
-    extras.pick_hit(recording, track_id, &titles)
+    let titles = store.catalogue_titles(&wanted).await?;
+    Ok(found.pick_hit(recording, track_id, &titles))
 }
 
 /// What a `playable=1` read keeps: every recording the caller can play, each
@@ -11991,7 +12010,8 @@ pub(crate) mod tests {
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
-        artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::Extras>>,
+        artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
+        artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
         artist_pick_id: RefCell<Option<String>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
@@ -14497,12 +14517,14 @@ pub(crate) mod tests {
         async fn artist_extras(
             &self,
             _: &str,
-            only: Option<&[String]>,
-        ) -> Result<Option<crate::catalogue_artist_extras::Extras>, StoreError> {
-            self.catalogue_only
-                .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
+        ) -> Result<Option<crate::catalogue_artist_extras::About>, StoreError> {
             Ok(self.artist_extras_page.borrow().clone())
+        }
+        async fn artist_pick_candidates(
+            &self,
+            _: &str,
+        ) -> Result<Option<crate::catalogue_artist_extras::PickCandidates>, StoreError> {
+            Ok(self.artist_pick_page.borrow().clone())
         }
         async fn artist_pick(&self, _: &[String]) -> Result<Option<String>, StoreError> {
             Ok(self.artist_pick_id.borrow().clone())
