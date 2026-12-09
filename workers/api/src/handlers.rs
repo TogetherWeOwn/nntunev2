@@ -1707,6 +1707,19 @@ pub trait Store {
             }
         }
     }
+    /// Free the `auth.magic_link` slots of `scope_key` whose links `user_id`
+    /// has already redeemed (a slot expires with its link, so the two share an
+    /// expiry). The per-address cap bounds unspent links in an inbox; a
+    /// redeemed link is not one, and must not lock the member out of asking
+    /// again for the rest of its window. Idempotent. The default frees nothing.
+    fn release_spent_magic_slots(
+        &self,
+        _scope_key: &str,
+        _user_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Ok(()) }
+    }
     /// Remove challenges that can no longer be redeemed.
     fn prune_expired_challenges(&self, now: u64) -> impl Future<Output = Result<(), StoreError>>;
     /// Reap abandoned signups while preserving the current/resumed user,
@@ -4424,17 +4437,25 @@ where
             return;
         }
         let scope_key = email_rate_limit_key(self.cfg, email);
-        let admitted = self
-            .store
-            .reserve_rate_limit(
+        let reserve = || {
+            self.store.reserve_rate_limit(
                 &scope_key,
                 "auth.magic_link",
                 MAGIC_LINKS_PER_WINDOW,
                 self.now,
                 auth::MAGIC_LINK_TTL_SECS,
             )
-            .await
-            .unwrap_or(false);
+        };
+        let mut admitted = reserve().await.unwrap_or(false);
+        if !admitted
+            && self
+                .store
+                .release_spent_magic_slots(&scope_key, user_id, self.now)
+                .await
+                .is_ok()
+        {
+            admitted = reserve().await.unwrap_or(false);
+        }
         if !admitted {
             return;
         }
@@ -14239,6 +14260,45 @@ pub(crate) mod tests {
                 }
             }
             Ok(false)
+        }
+        async fn release_spent_magic_slots(
+            &self,
+            scope_key: &str,
+            user_id: &str,
+            _now: u64,
+        ) -> Result<(), StoreError> {
+            // Mirrors the production statement: per shared expiry, free the
+            // surplus of slots over unredeemed links, up to the redeemed count.
+            let mut slots = self.rate_limit_slots.borrow_mut();
+            let magic = self.magic.borrow();
+            let expiries: std::collections::BTreeSet<u64> = magic
+                .values()
+                .filter(|row| row.user_id == user_id)
+                .map(|row| row.expires_at)
+                .collect();
+            for expiry in expiries {
+                let count = |used: bool| {
+                    magic
+                        .values()
+                        .filter(|row| {
+                            row.user_id == user_id && row.expires_at == expiry && row.used == used
+                        })
+                        .count()
+                };
+                let mut held: Vec<_> = slots
+                    .iter()
+                    .filter(|((scope, action, _), at)| {
+                        scope == scope_key && action == "auth.magic_link" && **at == expiry
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                held.sort();
+                let free = count(true).min(held.len().saturating_sub(count(false)));
+                for key in held.into_iter().take(free) {
+                    slots.remove(&key);
+                }
+            }
+            Ok(())
         }
         async fn reserve_rate_limit_pair(
             &self,
@@ -27620,6 +27680,36 @@ pub(crate) mod tests {
             h.store.magic.borrow().len(),
             MAGIC_LINKS_PER_WINDOW as usize
         );
+    }
+
+    #[test]
+    fn redeemed_links_do_not_use_up_the_per_address_cap() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cap = MAGIC_LINKS_PER_WINDOW as usize;
+        let start = || {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/magic/start",
+                serde_json::json!({"email": "a@example.com"}),
+            );
+            assert_eq!(resp.status, 200);
+        };
+        // Other sign-ins on this address, each redeemed at once, must not
+        // leave the member's own request without mail.
+        for _ in 0..cap {
+            magic_login(&h, "a@example.com");
+        }
+        start();
+        assert_eq!(h.mailer.sent.borrow().len(), cap + 1);
+        // The bound is on links nobody has redeemed: two more fill it, the
+        // next is refused, and asking again frees nothing.
+        start();
+        start();
+        assert_eq!(h.mailer.sent.borrow().len(), cap + 3);
+        start();
+        start();
+        assert_eq!(h.mailer.sent.borrow().len(), cap + 3);
     }
 
     #[test]

@@ -1339,6 +1339,25 @@ async fn delete_expired_rate_limit_slots(
     Ok(())
 }
 
+/// Ending a slot at `now` frees it for the next claim. A slot and its link are
+/// both stamped with the request time, so they share an expiry. Per expiry,
+/// free only as many slots as the user has redeemed links there, and never
+/// the slot of a link still unredeemed (or one not yet inserted): a repeat
+/// call frees nothing more.
+const RELEASE_SPENT_MAGIC_SLOTS_SQL: &str = "WITH links AS ( \
+     SELECT expires_at, COUNT(*) FILTER (WHERE used) AS spent, \
+            COUNT(*) FILTER (WHERE NOT used) AS unspent \
+     FROM magic_link_tokens WHERE user_id = $2 AND expires_at > $3 GROUP BY expires_at), \
+     held AS ( \
+     SELECT slot, expires_at, ROW_NUMBER() OVER (PARTITION BY expires_at ORDER BY slot) AS nth, \
+            COUNT(*) OVER (PARTITION BY expires_at) AS total \
+     FROM auth_rate_limit_slots \
+     WHERE scope_key = $1 AND action = 'auth.magic_link' AND expires_at > $3) \
+     UPDATE auth_rate_limit_slots AS s SET expires_at = $3 \
+     FROM held JOIN links ON links.expires_at = held.expires_at \
+     WHERE s.scope_key = $1 AND s.action = 'auth.magic_link' AND s.slot = held.slot \
+     AND held.nth <= LEAST(links.spent, held.total - links.unspent)";
+
 /// Claimed-slot attempts per [`claim_rate_limit_slot`] call. Each attempt
 /// is one statement; a retry only happens when a concurrent claim stole
 /// the selected slot between our snapshot and the insert (the conflict
@@ -10778,6 +10797,34 @@ impl Store for PgStore {
                 .await;
                 swept?;
                 Ok(claimed?.is_some())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn release_spent_magic_slots(
+        &self,
+        scope_key: &str,
+        user_id: &str,
+        now: u64,
+    ) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let now_i = i64_of(now)?;
+                client
+                    .query_typed(
+                        RELEASE_SPENT_MAGIC_SLOTS_SQL,
+                        &[
+                            (&scope_key, Type::TEXT),
+                            (&user_id, Type::TEXT),
+                            (&now_i, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(())
             },
             TOTAL_TIMEOUT_MS,
         )
