@@ -82,7 +82,7 @@ test('Home previews catalogue rows as cards in order and links to Search', async
 	}
 	await expect(shelf.getByRole('link', { name: 'Show all Discover your library' })).toHaveAttribute(
 		'href',
-		'/home/library'
+		'/home?shelf=library'
 	);
 	await expect(page.getByRole('region', { name: 'Liked tracks' })).toHaveCount(0);
 	await expect(page.getByRole('region', { name: 'Recent searches' })).toHaveCount(0);
@@ -154,17 +154,20 @@ test('Home shelves open their Show all pages', async ({ page }) => {
 
 	await page.getByRole('region', { name: 'Albums in your library' }).getByRole('link', { name: 'Show all Albums in your library' }).click();
 	const main = page.getByRole('main');
-	await expect(page).toHaveURL('/home/albums');
+	await expect(page).toHaveURL('/home?shelf=albums');
 	await expect(main.getByRole('heading', { level: 1, name: 'Albums in your library' })).toBeVisible();
 	await expect(main.getByRole('article')).toHaveCount(albums.length);
 
-	await page.goto('/home/artists');
+	await page.goto('/home?shelf=artists');
 	await expect(main.getByRole('article')).toHaveCount(artists.length);
-	await page.route('**/v1/library', (route) => route.fulfill({ json: [{ id: 'one', title: 'One Song', artist: 'Example Artist' }] }));
-	await page.goto('/home/library');
+	await page.route('**/v1/library', (route) => route.fulfill({ json: [
+		{ id: 'one', title: 'One Song', artist: 'Example Artist', occurrence_key: 'a' },
+		{ id: 'one', title: 'One Song', artist: 'Example Artist', occurrence_key: 'b' }
+	] }));
+	await page.goto('/home?shelf=library');
 	await expect(main.getByRole('heading', { level: 1, name: 'Discover your library' })).toBeVisible();
-	await expect(main.getByRole('article')).toHaveCount(1);
+	await expect(main.getByRole('article')).toHaveCount(2);
 
-	await page.goto('/home/nothing');
-	await expect(page.getByRole('heading', { name: '404 — Page not found' })).toBeVisible();
+	await page.goto('/home?shelf=nothing');
+	await expect(main.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
 });
