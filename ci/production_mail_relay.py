@@ -21,6 +21,7 @@ NAME = "nntune-mail-relay"
 API = "https://api.cloudflare.com/client/v4"
 SHA = re.compile(r"[0-9a-f]{40}")
 REFERENCE = re.compile(r"[0-9a-f]{16}")
+BEARER = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SECRETS = ("MAIL_RELAY_BEARER", "MAIL_RELAY_RECIPIENT")
 # Settings a deploy would reset if they were set live and left out of the config: refuse rather than lose them.
@@ -223,6 +224,40 @@ def probe(endpoint, bearer, sha, require_reference, fetch=fetch_http, sleep=time
     raise Refused(str(last))
 
 
+def bearer_works(endpoint, bearer, fetch=fetch_http):
+    """True when the relay accepts the bearer, False when it refuses a well-formed one. A bearer that is
+    empty or malformed, or a relay that is neither 204 nor 401, is a refusal of the whole lane."""
+    require(BEARER.fullmatch(bearer or ""), "PRODUCTION_MAIL_RELAY_BEARER is empty or not 64 lowercase hex characters")
+    status = fetch(endpoint + "/healthz", headers={"Authorization": "Bearer " + bearer})[0]
+    require(status in (204, 401), f"The relay answered {status} to an authenticated health check")
+    return status == 204
+
+
+def probe_open(endpoint, require_reference, fetch=fetch_http, sleep=time.sleep):
+    """The checks that need no bearer: a refused health check and a refused send each carry a reference
+    that their body repeats. The send is unauthenticated, so no mail leaves."""
+    last = None
+    for attempt in range(8):
+        try:
+            references = []
+            for response in (fetch(endpoint + "/healthz"),
+                             fetch(endpoint + "/send", "POST", {"Content-Type": "application/json"}, SEND_PAYLOAD)):
+                status, headers, body = response
+                require(status == 401, f"The relay answered {status} instead of 401")
+                reference = headers.get("x-request-id")
+                if require_reference:
+                    require(reference and REFERENCE.fullmatch(reference) and json.loads(body).get("request_id") == reference,
+                            "The relay 401 lacks a matching request reference")
+                references.append(reference)
+            require(not require_reference or references[0] != references[1], "The relay reused a request reference")
+            return references[0]
+        except (Refused, OSError, ValueError) as error:
+            last = error
+            if attempt < 7:
+                sleep(4)
+    raise Refused(str(last))
+
+
 def rollback(state, fetch=cloudflare, account=None, sleep=time.sleep):
     """Put the version that was serving before the deploy back at 100%."""
     account = account or os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -281,8 +316,22 @@ def main(argv):
         elif command == "probe-before":
             state = load(argv[1])
             live_sha = shape(state["bindings"])["BUILD_SHA"]["text"]
-            probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], live_sha, False)
-            print("The live relay answers 401, 204 and 403 as before the deploy")
+            bearerless = os.environ.get("MAIL_RELAY_BEARERLESS") == "true"
+            bearer = os.environ.get("MAIL_RELAY_BEARER", "")
+            if bearerless and not BEARER.fullmatch(bearer):
+                works = False
+            else:
+                works = bearer_works(state["endpoint"], bearer)
+            if works:
+                probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], live_sha, False)
+                print("The live relay answers 401, 204 and 403 as before the deploy")
+            else:
+                # Only a deliberate dispatch input gets here. The 204 and 403 checks are the lane's only automatic
+                # signal that sign-in delivery broke, so a push never runs without them.
+                require(bearerless, "The relay refuses the repository bearer; dispatch with bearerless=true to accept the weaker proof")
+                probe_open(state["endpoint"], False)
+                dump(argv[1], {**state, "bearer_ok": False})
+                print("::warning::BEARERLESS RUN: the 204 and 403 checks are skipped. Prove sign-in delivery from the relay logs.")
         elif command == "verify":
             state, sha = load(argv[1]), argv[2]
             for _ in range(5):
@@ -291,9 +340,14 @@ def main(argv):
                     break
                 time.sleep(3)
             check_after(state, now, sha)
-            references = probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], sha, True)
-            print(f"Relay serves {sha}: 401 reference {references[0]}, 204 reference {references[1]}, "
-                  f"send guard reference {references[2]}; bindings, secrets and telemetry unchanged")
+            if state.get("bearer_ok") is False:
+                reference = probe_open(state["endpoint"], True)
+                print(f"Relay serves version {now['version_id']} for {sha}: 401 reference {reference}; bindings, secrets and "
+                      "telemetry unchanged. The authenticated 204 and 403 checks were skipped (bearer not the relay's).")
+            else:
+                references = probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], sha, True)
+                print(f"Relay serves {sha}: 401 reference {references[0]}, 204 reference {references[1]}, "
+                      f"send guard reference {references[2]}; bindings, secrets and telemetry unchanged")
         elif command == "rollback":
             restored = rollback(load(argv[1]))
             print(f"Restored relay version {restored['version_id']}")
@@ -301,6 +355,9 @@ def main(argv):
             sys.exit(usage)
     except Refused as error:
         print(f"::error::Mail relay release refused: {error}")
+        sys.exit(1)
+    except OSError:
+        print("::error::Mail relay release refused: the relay or Cloudflare could not be reached")
         sys.exit(1)
     except (KeyError, IndexError, ValueError):
         print("::error::Mail relay release refused: the input or the Cloudflare answer is malformed")

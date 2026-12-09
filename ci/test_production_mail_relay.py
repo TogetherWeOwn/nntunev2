@@ -157,6 +157,32 @@ class ProbeTests(unittest.TestCase):
             relay.probe("https://relay.example", "f" * 64, NEW, True, lambda *a, **k: response(502), lambda _: None)
 
 
+class BearerlessProbeTests(unittest.TestCase):
+    def test_a_bearer_the_relay_refuses_is_reported_and_a_malformed_one_stops_the_lane(self):
+        for status, expected in ((204, True), (401, False)):
+            self.assertIs(relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(status)), expected)
+        for bearer in ("", "A" * 64, "a" * 63, "a" * 64 + "\n"):
+            with self.assertRaises(relay.Refused):
+                relay.bearer_works("https://r", bearer, lambda *a, **k: response(204))
+        with self.assertRaises(relay.Refused):
+            relay.bearer_works("https://r", "a" * 64, lambda *a, **k: response(502))
+
+    def test_the_open_probe_checks_the_refused_health_check_and_the_refused_send(self):
+        def good(url, method="GET", headers=None, body=None):
+            reference = ("a" if method == "GET" else "b") * 16
+            return response(401, reference, json.dumps({"request_id": reference}).encode())
+        self.assertEqual(relay.probe_open("https://r", True, good, lambda _: None), "a" * 16)
+        old = lambda *a, **k: response(401)
+        self.assertIsNone(relay.probe_open("https://r", False, old, lambda _: None))
+        for bad in (old, lambda *a, **k: response(204),
+                    lambda url, method="GET", headers=None, body=None: good(url, method) if method == "GET" else response(401)):
+            with self.assertRaises(relay.Refused):
+                relay.probe_open("https://r", True, bad, lambda _: None)
+        same = lambda *a, **k: response(401, "c" * 16, json.dumps({"request_id": "c" * 16}).encode())
+        with self.assertRaises(relay.Refused):
+            relay.probe_open("https://r", True, same, lambda _: None)
+
+
 class RollbackTests(unittest.TestCase):
     def test_the_recorded_version_is_put_back_and_confirmed(self):
         now = live(build=NEW, version=AFTER, deployment="d2")
