@@ -119,6 +119,8 @@ const STATUS_TONES: Record<TrackRequestStatus, RequestTone> = { open: 'queued', 
 
 /** The chip for a request: the most specific state the Worker reported, then its tone. */
 export function requestChip(row: Pick<TrackRequest, 'fulfilment' | 'progress' | 'status'>): { label: string; tone: RequestTone } {
+	// The source does not carry it yet; the Worker looks again once a week.
+	if (row.fulfilment?.state === 'failed' && row.fulfilment.reason === 'not_on_source') return { label: 'Not available yet', tone: 'queued' };
 	if (row.fulfilment) return { label: TRACK_REQUEST_FULFILMENT_LABELS[row.fulfilment.state], tone: FULFILMENT_TONES[row.fulfilment.state] };
 	if (row.progress) return { label: TRACK_REQUEST_PROGRESS_LABELS[row.progress], tone: PROGRESS_TONES[row.progress] };
 	return { label: TRACK_REQUEST_STATUS_LABELS[row.status], tone: STATUS_TONES[row.status] };

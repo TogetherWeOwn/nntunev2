@@ -1,4 +1,7 @@
-use nntune_music_source::{MatchBasis, MatchOutcome, MusicSourceError, ReviewReason, Upc};
+use nntune_music_source::{
+    MatchBasis, MatchOutcome, MbListedTrack, MbTracklist, MusicSourceError, ReviewReason,
+    SourceTrack, Upc,
+};
 
 use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REC, REL};
 use super::matching::match_target;
@@ -38,6 +41,12 @@ fn fetching(job: &FulfilmentJob) -> (FetchScope, Option<&str>) {
         panic!("{job:?}")
     };
     (*scope, chosen.release_mbid.as_deref())
+}
+
+/// A job parked because the source does not carry its target.
+fn parked(job: &FulfilmentJob) -> bool {
+    let reason = "not_on_source".to_string();
+    job.state == State::Failed { reason } && job.due_at > job.updated_at
 }
 
 /// The reasons of a job waiting for review.
@@ -93,12 +102,10 @@ fn unsure_matches_wait_for_review_with_reasons() {
         recording_mbid: OTHER.into(),
         basis: MatchBasis::ArtistTitleLength,
     };
-    let job = matched(&deps(other), recording(), 0);
-    assert_eq!(why(&job), ["matched_other_mbid"]);
-    let job = matched(&deps(isrc_match()), release(), 0);
-    assert_eq!(why(&job), ["matched_other_mbid"]);
-    let job = matched(&deps(album_on(OTHER)), release(), 0);
-    assert_eq!(why(&job), ["matched_other_mbid"]);
+    // Every candidate is some other recording: the source does not carry it.
+    assert!(parked(&matched(&deps(other), recording(), 0)));
+    assert!(parked(&matched(&deps(isrc_match()), release(), 0)));
+    assert!(parked(&matched(&deps(album_on(OTHER)), release(), 0)));
 }
 
 #[test]
@@ -122,10 +129,15 @@ fn a_shared_isrc_resolves_only_when_the_requested_recording_carries_it() {
 fn review_lists_are_bounded_and_unknown_targets_fail() {
     let mut d = deps(isrc_match());
     d.source.results.clear();
-    let job = matched(&d, recording(), 0);
-    assert_eq!(why(&job), ["no_source_candidates"]);
+    assert!(parked(&matched(&d, recording(), 0)));
     let mut d = deps(isrc_match());
     let hits = (0..20).map(|n| track(&format!("u{n}"), 1)).collect();
+    let doubt = MatchOutcome::NeedsReview {
+        reasons: vec![ReviewReason::ArtistTitleAmbiguous],
+    };
+    (0..20).for_each(|n| {
+        d.mirror.outcomes.insert(format!("u{n}"), doubt.clone());
+    });
     d.source.results.insert("GBAAA0000001".into(), hits);
     let text = "Artist/Title".to_string();
     d.source.results.insert(text, vec![track("t1", 1)]);
@@ -189,13 +201,143 @@ fn search_errors_back_off_wait_or_fail() {
 }
 
 #[test]
-fn a_release_match_without_a_source_album_waits_for_review() {
+fn a_release_match_without_a_source_album_is_not_on_the_source() {
     let mut d = deps(album_on(REL));
     let mut albumless = track("t1", 1);
     albumless.album_source_id = None;
     let isrc = "GBAAA0000001".to_string();
     d.source.results.insert(isrc, vec![albumless]);
-    assert_eq!(why(&matched(&d, release(), 0)), ["no_source_album"]);
+    assert!(parked(&matched(&d, release(), 0)));
+}
+
+#[test]
+fn compilation_copies_do_not_use_up_the_review_cap_before_the_album() {
+    // Real case (Eternal Atake, ISRC USAT22001372): the source lists the
+    // recording on compilations before the album, and the cap is 20.
+    let mut d = deps(isrc_match());
+    let copies = |n| {
+        let mut copy = track(&format!("c{n}"), 1);
+        (copy.artist, copy.album) = ("Gaming Tracks".into(), Some("2020 Vibes".into()));
+        copy
+    };
+    let mut hits: Vec<_> = (0..25).map(copies).collect();
+    hits.push(track("t1", 1));
+    d.source.results.insert("GBAAA0000001".into(), hits);
+    let job = matched(&d, recording(), 0);
+    let State::Fetching { chosen, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    assert_eq!(chosen.candidate.source_id, "t1");
+}
+
+const MISSING: &str = "33333333-3333-4333-8333-333333333334";
+const ZAMA_UPC: &str = "602445000011";
+const ZAMA_UPC_DELUXE: &str = "602445000028";
+
+fn zama_track(source_id: &str, upc: &str, no: u32, title: &str, ms: u32) -> SourceTrack {
+    let mut t = track(source_id, no);
+    t.upc = Some(Upc::parse(upc).unwrap());
+    t.isrc = None;
+    t.artist = "Die Antwoord".into();
+    t.album = Some("ZAMA ZAMA".into());
+    (t.title, t.duration_ms) = (title.into(), Some(ms));
+    t
+}
+
+fn zama_release_tracklist(second_ms: u32) -> MbTracklist {
+    let at = |no, title: &str, ms| MbListedTrack {
+        medium_no: 1,
+        track_no: no,
+        recording_mbid: if no == 1 { REC.into() } else { OTHER.into() },
+        title: title.into(),
+        length_ms: Some(ms),
+    };
+    MbTracklist {
+        release_mbid: REL.into(),
+        artist: "Die Antwoord".into(),
+        tracks: vec![at(1, "STIEK UIT", 204_000), at(2, "UGLY BOY", second_ms)],
+    }
+}
+
+/// ZAMA ZAMA: no ISRC in the mirror; the source has the album under two barcodes.
+fn zama(second_ms: u32) -> Deps {
+    let mut d = deps(MatchOutcome::NeedsReview { reasons: vec![] });
+    let hints = TargetHints {
+        isrcs: vec![],
+        barcodes: vec![],
+        artist: Some("Die Antwoord".into()),
+        title: "ZAMA ZAMA".into(),
+    };
+    d.mirror.hints.insert(REL.into(), hints.clone());
+    d.mirror.hints.insert(REC.into(), hints.clone());
+    d.mirror.hints.insert(OTHER.into(), hints.clone());
+    d.mirror.hints.insert(MISSING.into(), hints);
+    d.mirror.tracklist = Some(zama_release_tracklist(second_ms));
+    d.source.results.clear();
+    let album = |upc| {
+        vec![
+            zama_track(&format!("{upc}-1"), upc, 1, "Stiek Uit", 204_000),
+            zama_track(&format!("{upc}-2"), upc, 2, "UGLY BOY", 190_400),
+        ]
+    };
+    d.source.results.insert(
+        "Die Antwoord/ZAMA ZAMA".into(),
+        album(ZAMA_UPC)[..1].to_vec(),
+    );
+    d.source.results.insert(ZAMA_UPC.into(), album(ZAMA_UPC));
+    d.source
+        .results
+        .insert(ZAMA_UPC_DELUXE.into(), album(ZAMA_UPC_DELUXE));
+    d
+}
+
+#[test]
+fn a_release_with_no_isrcs_is_confirmed_by_the_whole_source_tracklist() {
+    let job = matched(&zama(190_000), release(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+    let State::Fetching { chosen, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    assert_eq!(chosen.recording_mbid, None);
+
+    // A recording on such a release is the source track at its position.
+    let mut d = zama(190_000);
+    d.settings.fetch_full_album = false;
+    let job = matched(
+        &d,
+        Target {
+            kind: TargetKind::Recording,
+            mbid: OTHER.into(),
+        },
+        0,
+    );
+    assert_eq!(fetching(&job), (FetchScope::Track, Some(REL)));
+    let State::Fetching { chosen, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    assert_eq!(chosen.candidate.title, "UGLY BOY");
+    assert_eq!(chosen.recording_mbid.as_deref(), Some(OTHER));
+}
+
+#[test]
+fn a_tracklist_that_is_not_the_release_never_confirms_it() {
+    // One length 3 s past the 2 s tolerance: not the same recording list.
+    assert!(parked(&matched(&zama(193_400), release(), 0)));
+    // No tracklist known for the release (it has ISRCs, or is cut short).
+    let mut d = zama(190_000);
+    d.mirror.tracklist = None;
+    assert!(parked(&matched(&d, release(), 0)));
+    // The requested recording is not on the release the source album equals.
+    let d = zama(190_000);
+    let job = matched(
+        &d,
+        Target {
+            kind: TargetKind::Recording,
+            mbid: MISSING.into(),
+        },
+        0,
+    );
+    assert!(parked(&job));
 }
 
 #[test]
@@ -212,4 +354,36 @@ fn a_barcode_hit_is_looked_up_again_when_its_evidence_changes() {
     d.mirror.outcomes.insert(key, album_on(REL));
     let job = matched(&d, release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+}
+
+#[test]
+fn the_source_is_searched_by_barcode_first_and_a_barcode_verdict_confirms_the_album() {
+    // Real case: ZAMA ZAMA has no ISRC in the mirror; MusicBrainz and the
+    // source agree on its barcode, which the mirror hints in the source's form.
+    let mut d = zama(190_000);
+    d.mirror.tracklist = None;
+    d.mirror.hints.get_mut(REL).unwrap().barcodes = vec!["0193436474290".into()];
+    let album = vec![
+        zama_track("z-1", "0193436474290", 1, "Stiek Uit", 204_000),
+        zama_track("z-2", "0193436474290", 2, "UGLY BOY", 190_400),
+    ];
+    d.source.results.insert("0193436474290".into(), album);
+    // Nothing else is known: only the barcode verdict for the first track.
+    d.mirror.barcodes.insert("z-1".into(), album_on(REL));
+    let job = matched(&d, release(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+    let first = d.source.searches.borrow()[0].clone();
+    assert!(
+        matches!(first, nntune_music_source::SearchQuery::Upc(_)),
+        "{first:?}"
+    );
+
+    // A barcode the mirror does not confirm at that position and length is not a match.
+    d.mirror.barcodes.clear();
+    assert!(parked(&matched_again(&d)));
+}
+
+fn matched_again(d: &Deps) -> FulfilmentJob {
+    let job = d.store.job("r1").unwrap();
+    block_on(match_target(d, job, 0)).unwrap()
 }

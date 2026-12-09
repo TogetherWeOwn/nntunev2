@@ -225,7 +225,10 @@ The cron checks every ready request on its first run of each hour
 library is queued as a `follow-up.recording.<mbid>` job: no request is mapped
 to it, so nothing is charged, it yields the source slot to requested work, and
 it shares the hourly job budget. A follow-up that cannot be fetched stays
-`failed` with its reason and is not tried again.
+`failed` with its reason and is not tried again. A job whose target the source
+does not carry (reason `not_on_source`, shown to the owner as "Not available
+yet") is matched again after a week; `needs_review` is kept for a real doubt
+between candidates.
 
 Results are in the API Worker's logs, under one `trace_id` per run:
 

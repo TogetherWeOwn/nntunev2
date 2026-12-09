@@ -80,7 +80,11 @@ pub async fn match_live<D: MatchDeps>(
     Ok(match next.state {
         State::Fetching { chosen, .. } => LiveMatch::Confirmed(Box::new(chosen)),
         State::NeedsReview { .. } => LiveMatch::NotAvailable,
-        State::Failed { reason } if reason == "target_not_in_mirror" => LiveMatch::NotAvailable,
+        State::Failed { reason }
+            if matches!(reason.as_str(), "target_not_in_mirror" | "not_on_source") =>
+        {
+            LiveMatch::NotAvailable
+        }
         _ => LiveMatch::SourceDown,
     })
 }

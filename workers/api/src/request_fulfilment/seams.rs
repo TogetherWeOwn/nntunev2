@@ -1,6 +1,6 @@
 //! The seams the worker drives: mirror reads and the ingest handoff.
 
-use nntune_music_source::{JobFile, MatchOutcome, SignedLink, SourceTrack};
+use nntune_music_source::{JobFile, MatchOutcome, MbTracklist, SignedLink, SourceTrack};
 
 use super::{FileProgress, StoreError, Target};
 
@@ -37,11 +37,29 @@ pub trait Mirror {
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(None)
     }
+    /// The source track's album as the requested release (or the requested
+    /// recording's place on it), confirmed by the album's barcode: a release of
+    /// the requested group with that barcode has the recording at the track's
+    /// disc and number, with a length within two seconds and no conflicting
+    /// ISRC. `None` when anything is missing or disagrees.
+    async fn barcode_at(
+        &self,
+        _: &Target,
+        _: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(None)
+    }
     /// Whether the requested recording itself carries the track's ISRC with a
     /// length within the ISRC tolerance, so a shared ISRC cannot mean another
     /// recording was asked for. Unknown lengths never confirm.
     async fn target_carries(&self, _: &Target, _: &SourceTrack) -> Result<bool, StoreError> {
         Ok(false)
+    }
+    /// The tracklist of the requested release, or of the release a requested
+    /// recording is on, when no track of it carries an ISRC (so only titles,
+    /// positions and lengths can confirm a source album). `None` otherwise.
+    async fn tracklist_without_isrcs(&self, _: &Target) -> Result<Option<MbTracklist>, StoreError> {
+        Ok(None)
     }
     /// The requested release, or another release of its group, whose whole
     /// tracklist the files carry (position and ISRC), preferring the

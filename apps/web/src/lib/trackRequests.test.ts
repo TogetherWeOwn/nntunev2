@@ -103,6 +103,8 @@ describe('requestChip', () => {
 	const row = { status: 'open', title: 'Low Tide', kind: 'release' } as const;
 	it('prefers the fulfilment state, then progress, then status', () => {
 		expect(requestChip({ ...row, fulfilment: { state: 'pulling', reason: null, retry_version: null }, progress: 'queued' })).toEqual({ label: 'Downloading', tone: 'progress' });
+		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'not_on_source', retry_version: 3 } })).toEqual({ label: 'Not available yet', tone: 'queued' });
+		expect(requestChip({ ...row, fulfilment: { state: 'failed', reason: 'source_start_failed', retry_version: null } })).toEqual({ label: 'Failed', tone: 'failed' });
 		expect(requestChip({ ...row, progress: 'not_found' })).toEqual({ label: 'Couldn’t find this one', tone: 'failed' });
 		expect(requestChip(row)).toEqual({ label: 'Open', tone: 'queued' });
 		expect(requestChip({ status: 'declined' })).toEqual({ label: 'Declined', tone: 'declined' });

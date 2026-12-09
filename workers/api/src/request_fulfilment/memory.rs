@@ -23,6 +23,10 @@ pub struct MemoryMirror {
     pub album_edition: Option<super::AlbumMatch>,
     /// Recordings that carry the fetched track's ISRC.
     pub carriers: Vec<String>,
+    /// Barcode verdicts by source track id.
+    pub barcodes: BTreeMap<String, MatchOutcome>,
+    /// The tracklist of a target whose release has no ISRCs.
+    pub tracklist: Option<nntune_music_source::MbTracklist>,
 }
 
 impl Mirror for MemoryMirror {
@@ -49,6 +53,21 @@ impl Mirror for MemoryMirror {
         _: &nntune_music_source::SourceTrack,
     ) -> Result<bool, StoreError> {
         Ok(self.carriers.contains(&target.mbid))
+    }
+
+    async fn barcode_at(
+        &self,
+        _: &Target,
+        track: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(self.barcodes.get(track.source_id.as_str()).cloned())
+    }
+
+    async fn tracklist_without_isrcs(
+        &self,
+        _: &Target,
+    ) -> Result<Option<nntune_music_source::MbTracklist>, StoreError> {
+        Ok(self.tracklist.clone())
     }
 
     async fn album_files_match(

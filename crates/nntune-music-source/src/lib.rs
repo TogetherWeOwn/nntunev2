@@ -31,8 +31,8 @@ pub use config::{ApiKey, MusicSourceConfig};
 pub use ids::{FileId, Isrc, JobId, SourceId, Upc};
 pub use link::SignedLink;
 pub use matching::{
-    match_track, MatchBasis, MatchOutcome, MbEvidence, MbRecording, MbRelease, MbReleaseTrack,
-    ReviewReason,
+    match_track, track_of_recording, tracklist_confirms, without_edition, MatchBasis, MatchOutcome,
+    MbEvidence, MbListedTrack, MbRecording, MbRelease, MbReleaseTrack, MbTracklist, ReviewReason,
 };
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 pub use wire::{FetchJob, FetchKind, FetchRequest, JobFile, JobState, SearchQuery, SourceTrack};
