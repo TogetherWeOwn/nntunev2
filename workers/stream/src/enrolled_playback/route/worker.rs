@@ -14,6 +14,7 @@ use crate::{
     runtime::{admit_log_only, api_error_response, report_delivered_ack},
 };
 
+pub(crate) mod piece;
 mod source;
 
 pub(crate) async fn serve(
@@ -50,6 +51,7 @@ pub(crate) async fn serve(
                 verified,
                 source.as_ref(),
                 now,
+                async |_, _| Ok(request.range.clone()),
                 |range| {
                     let (response, writer) = if range.status == 416 {
                         let value = range.content_range.as_deref();
