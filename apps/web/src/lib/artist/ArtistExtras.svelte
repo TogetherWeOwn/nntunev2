@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient } from '#lib/api/client.js';
-	import { artistImagePath, readArtistExtras, type ArtistExtras } from '#lib/catalogue/client.js';
+	import { artistImagePath, readArtistExtras, readArtistPick, readArtistSection, type ArtistAbout as About, type CatalogueAlbum, type CatalogueArtist, type CatalogueTrack } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import { playTracks } from '#lib/catalogue/play.js';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
@@ -11,52 +11,61 @@
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ArtistAbout from './ArtistAbout.svelte';
 
+	const SHELF = 6;
 	let { mbid }: { mbid: string } = $props();
 	const player = getAppPlayer();
 	const pickId = $props.id();
-	let extras = $state.raw<ArtistExtras | null>(null);
+	let about = $state.raw<About | null>(null);
+	let pick = $state.raw<CatalogueTrack | null>(null);
+	let fans = $state.raw<CatalogueArtist[]>([]);
+	let appearsOn = $state.raw<CatalogueAlbum[]>([]);
 
-	// These sections add to the page: a failed read leaves them out instead of breaking it.
+	// Each part is its own request and adds to the page: one that fails or is slow leaves only itself out.
 	$effect(() => {
 		const id = mbid;
-		extras = null;
+		[about, pick, fans, appearsOn] = [null, null, [], []];
 		const abort = new AbortController();
-		readArtistExtras(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), id, abort.signal).then((loaded) => (extras = loaded), () => {});
+		const [client, signal, ignore] = [new ApiClient({ baseUrl: PUBLIC_API_BASE_URL }), abort.signal, () => {}];
+		readArtistExtras(client, id, signal).then((loaded) => (about = loaded), ignore);
+		readArtistPick(client, id, signal).then((loaded) => (pick = loaded), ignore);
+		readArtistSection(client, id, 'fans-also-like', signal).then((found) => {
+			if (found.section === 'fans-also-like') fans = found.items;
+		}, ignore);
+		readArtistSection(client, id, 'appears-on', signal).then((found) => {
+			if (found.section === 'appears-on') appearsOn = found.items;
+		}, ignore);
 		return () => abort.abort();
 	});
 </script>
 
-{#if extras}
-	{@const { pick, appears_on, fans_also_like, about } = extras}
-	{#if pick}
-		<section class="pick" aria-labelledby={pickId}>
-			<h2 id={pickId}>Artist pick</h2>
-			<div class="card">
-				<Artwork src={artAt(pick.art_url, 250)} sizes="5rem" alt="" class="art" />
-				<div class="text">
-					<span class="title">{pick.title}</span>
-					{#if pick.release}<a href={`/album/${pick.release_mbid ?? ''}`}>{pick.release}</a>{/if}
-				</div>
-				<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => playTracks(player, [pick], 0)}><Icon name="play" size={20} /></button>
+{#if pick}
+	<section class="pick" aria-labelledby={pickId}>
+		<h2 id={pickId}>Artist pick</h2>
+		<div class="card">
+			<Artwork src={artAt(pick.art_url, 250)} sizes="5rem" alt="" class="art" />
+			<div class="text">
+				<span class="title">{pick.title}</span>
+				{#if pick.release}<a href={`/album/${pick.release_mbid ?? ''}`}>{pick.release}</a>{/if}
 			</div>
-		</section>
-	{/if}
-	{#if fans_also_like.items.length}
-		<Shelf title="Fans also like" href={fans_also_like.more ? `/artist/${mbid}/fans-also-like` : undefined}>
-			{#each fans_also_like.items as artist (artist.mbid)}
-				<MediaCard round title={artist.name} lines={['Artist']} art={artistImagePath(artist.mbid, 250)} href={`/artist/${artist.mbid}`} />
-			{/each}
-		</Shelf>
-	{/if}
-	{#if appears_on.items.length}
-		<Shelf title="Appears on" href={appears_on.more ? `/artist/${mbid}/appears-on` : undefined}>
-			{#each appears_on.items as album (album.mbid)}
-				<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · '), album.artist ?? ''].filter(Boolean)} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
-			{/each}
-		</Shelf>
-	{/if}
-	<ArtistAbout {about} />
+			<button type="button" class="play" aria-label={`Play ${pick.title}`} onclick={() => pick && playTracks(player, [pick], 0)}><Icon name="play" size={20} /></button>
+		</div>
+	</section>
 {/if}
+{#if fans.length}
+	<Shelf title="Fans also like" href={fans.length > SHELF ? `/artist/${mbid}/fans-also-like` : undefined}>
+		{#each fans.slice(0, SHELF) as artist (artist.mbid)}
+			<MediaCard round title={artist.name} lines={['Artist']} art={artistImagePath(artist.mbid, 250)} href={`/artist/${artist.mbid}`} />
+		{/each}
+	</Shelf>
+{/if}
+{#if appearsOn.length}
+	<Shelf title="Appears on" href={appearsOn.length > SHELF ? `/artist/${mbid}/appears-on` : undefined}>
+		{#each appearsOn.slice(0, SHELF) as album (album.mbid)}
+			<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · '), album.artist ?? ''].filter(Boolean)} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
+		{/each}
+	</Shelf>
+{/if}
+{#if about}<ArtistAbout {about} />{/if}
 
 <style>
 	.pick { display: grid; gap: var(--nt-space-px-8); }

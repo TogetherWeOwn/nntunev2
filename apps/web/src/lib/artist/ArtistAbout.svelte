@@ -12,8 +12,6 @@
 		['Type', about.type], ['From', about.country && region(about.country)], ['Area', about.area],
 		['Active', active], ['Also known as', about.aliases.join(', ') || null]
 	].filter((fact): fact is [string, string] => !!fact[1]));
-	const text = (link: ArtistAbout['links'][number]) =>
-		about.links.filter((other) => other.label === link.label).length > 1 ? `${link.label} (${new URL(link.url).host})` : link.label;
 </script>
 
 {#if facts.length || about.links.length}
@@ -25,7 +23,7 @@
 		{#if about.links.length}
 			<ul>
 				{#each about.links as link (link.url)}
-					<li><a href={link.url} target="_blank" rel="noopener noreferrer">{text(link)}</a></li>
+					<li><a href={link.url} target="_blank" rel="noopener noreferrer">{link.label}</a></li>
 				{/each}
 			</ul>
 		{/if}

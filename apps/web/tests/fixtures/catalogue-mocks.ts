@@ -84,15 +84,16 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 				: albums.find((row) => (kind === 'release' ? row.release_mbid : row.mbid) === id)?.image;
 			return route.fulfill({ path: art(image ?? 'north'), contentType: 'image/webp' });
 		}
-		if (parts[2] === 'artists' && parts[4] === 'extras') {
+		if (parts[2] === 'artists' && ['extras', 'pick', 'sections'].includes(parts[4] ?? '')) {
 			const artist = [...artists, bareArtist].find((row) => row.mbid === parts[3]);
 			if (!artist) return json(route, { error: 'not found' }, 404);
-			return json(route, {
-				about: { type: artist.type, country: artist.country, links: artist.country ? [{ label: 'Wikidata', url: 'https://www.wikidata.org/wiki/Q1' }] : [] },
-				pick: artist === artists[0] ? strip(tracks.find((row) => row.artist_mbid === artist.mbid && row.available) ?? tracks[0]) : null,
-				appears_on: { items: artist === artists[0] ? albums.filter((row) => row.artist_mbid !== artist.mbid).slice(0, 3).map(strip) : [], more: false },
-				fans_also_like: { items: artist === artists[0] ? artists.slice(1, 4).map(strip) : [], more: false }
-			});
+			const first = artist === artists[0];
+			if (parts[4] === 'pick') return json(route, { pick: first ? strip(tracks.find((row) => row.artist_mbid === artist.mbid && row.available) ?? tracks[0]) : null });
+			if (parts[4] === 'sections') {
+				const items = parts[5] === 'appears-on' ? albums.filter((row) => row.artist_mbid !== artist.mbid).slice(0, 3).map(strip) : artists.slice(1, 4).map(strip);
+				return json(route, { artist: strip(artist), section: parts[5], items: first ? items : [] });
+			}
+			return json(route, { about: { type: artist.type, country: artist.country, links: artist.country ? [{ label: 'Wikidata', url: 'https://www.wikidata.org/wiki/Q1' }] : [] } });
 		}
 		if (parts[3] === bareArtist.mbid) return json(route, { artist: bareArtist, albums: bareAlbums, top_tracks: bareTracks });
 		if (parts[2] === 'artists') {

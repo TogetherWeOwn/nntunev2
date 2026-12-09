@@ -185,11 +185,6 @@ export type ArtistAbout = {
 	/** Not sent yet; the card shows each of these once the API carries it. */
 	life_span: { begin: string | null; end: string | null; ended: boolean } | null; area: string | null; aliases: string[];
 };
-export type ArtistShelf<T> = { items: T[]; more: boolean };
-export type ArtistExtras = {
-	about: ArtistAbout; pick: CatalogueTrack | null;
-	appears_on: ArtistShelf<CatalogueAlbum>; fans_also_like: ArtistShelf<CatalogueArtist>;
-};
 export type ArtistSection =
 	| { artist: CatalogueArtist; section: 'appears-on'; items: CatalogueAlbum[] }
 	| { artist: CatalogueArtist; section: 'fans-also-like'; items: CatalogueArtist[] };
@@ -209,19 +204,13 @@ function about(row: Json): ArtistAbout {
 	};
 }
 
-function shelf<T>(value: unknown, parse: (row: Json) => T | null): ArtistShelf<T> {
-	const body = obj(value);
-	return { items: rows(body?.items, parse), more: body?.more === true };
-}
+/** A malformed About field is left out instead of failing the card. */
+export const parseArtistExtras = (value: unknown): ArtistAbout => about(obj(obj(value)?.about) ?? {});
 
-/** Every part is optional on the page, so a malformed part is empty instead of an error. */
-export function parseArtistExtras(value: unknown): ArtistExtras {
-	const body = obj(value) ?? {};
-	const pick = obj(body.pick);
-	return {
-		about: about(obj(body.about) ?? {}), pick: pick && track(pick),
-		appears_on: shelf(body.appears_on, album), fans_also_like: shelf(body.fans_also_like, artist)
-	};
+/** `null` when the artist has no pick or the body is malformed. */
+export function parseArtistPick(value: unknown): CatalogueTrack | null {
+	const pick = obj(obj(value)?.pick);
+	return pick && track(pick);
 }
 
 export function parseArtistSection(value: unknown): ArtistSection {
@@ -236,6 +225,11 @@ export function parseArtistSection(value: unknown): ArtistSection {
 export async function readArtistExtras(client: Reader, mbid: string, signal: AbortSignal) {
 	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
 	return parseArtistExtras(await client.get(`/v1/artists/${mbid}/extras`, undefined, signal));
+}
+
+export async function readArtistPick(client: Reader, mbid: string, signal: AbortSignal) {
+	if (!id(mbid)) throw new TypeError('Invalid artist MBID');
+	return parseArtistPick(await client.get(`/v1/artists/${mbid}/pick`, undefined, signal));
 }
 
 export async function readArtistSection(client: Reader, mbid: string, section: ArtistSection['section'], signal: AbortSignal) {
