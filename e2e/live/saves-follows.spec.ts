@@ -47,12 +47,13 @@ liveSuite('live saves and follows', () => {
             await other.goto('/library');
             await expect(other.locator('main article a.title[href="' + LOVER + '"]')).toBeVisible();
             await expect(other.locator('main article a.title[href="' + artistHref + '"]')).toBeVisible();
-            await other.getByRole('button', { name: /^Pin .* to top$/ }).first().click({ force: true });
-            await expect.poll(async () => (await library(other.request)).some((item) => item.pinned_at !== null)).toBe(true);
+            const mine = other.locator('main article').filter({ has: other.locator('a.title[href="' + LOVER + '"]') });
+            const pinned = async () => (await library(other.request)).some((item) => item.id === albumId && item.pinned_at !== null);
+            await mine.getByRole('button', { name: /^Pin .* to top$/ }).click({ force: true });
+            await expect.poll(pinned).toBe(true);
             await other.reload();
-            await expect(other.getByRole('button', { name: /^Unpin / }).first()).toBeAttached();
-            await other.getByRole('button', { name: /^Unpin / }).first().click({ force: true });
-            await expect.poll(async () => (await library(other.request)).every((item) => item.pinned_at === null)).toBe(true);
+            await mine.getByRole('button', { name: /^Unpin / }).click({ force: true });
+            await expect.poll(pinned).toBe(false);
           } finally {
             await fresh.close();
           }
@@ -62,6 +63,7 @@ liveSuite('live saves and follows', () => {
           await expect(page.locator('main article').filter({ has: page.locator(`a.title[href="${artistHref}"]`) }).getByRole('button', { name: /Follow/ }).first()).toHaveAttribute('aria-pressed', 'true');
         });
       } finally {
+        await page.request.put(`/v1/me/library/album/${albumId}/pin`, { data: { pinned: false } }).catch(() => undefined);
         await page.goto(artistHref!);
         if (!hadArtist && (await follow.getAttribute('aria-pressed')) === 'true') await follow.click();
         await page.goto(LOVER);

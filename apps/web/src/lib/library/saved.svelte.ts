@@ -159,7 +159,7 @@ function createSavedStore() {
 		if (!loadedKey) {
 			return void ensureScope().then((generation) => {
 				unsavedGeneration ??= generation;
-				sync();
+				reconcile();
 			}, () => {});
 		}
 		try {
@@ -169,19 +169,24 @@ function createSavedStore() {
 		}
 	}
 
-	function sync() {
+	function reconcile() {
 		if (currentKey() !== loadedKey) reload(true);
 		else hydrate();
+	}
+
+	function sync() {
+		reconcile();
 		acquire();
 	}
 
 	// A browser with no device scope yet (a new tab or device) gets one here, so the account copy loads
-	// without waiting for a save. Signed out, the check finds no session and nothing is stored.
+	// without waiting for a save. A failed or signed-out attempt may run again on the next sync.
 	let attempted = false;
 	function acquire() {
 		if (loadedKey || attempted || typeof window === 'undefined') return;
 		attempted = true;
-		void ensureScope().then(() => void (currentKey() && reload(true)), () => {});
+		const retry = () => void (attempted = false);
+		void ensureScope().then(() => void (currentKey() ? reload(true) : retry()), retry);
 	}
 
 	async function client() {
