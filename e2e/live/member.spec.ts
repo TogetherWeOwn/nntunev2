@@ -144,6 +144,13 @@ liveSuite('live member', () => {
         await page.getByRole('menuitem', { name: /^Make private/ }).click();
         await page.waitForLoadState('networkidle');
       });
+      await journey.step('edit details opens on a phone, where the rail is hidden', async () => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.getByRole('button', { name: 'Edit details' }).first().click();
+        await expect(page.getByRole('dialog').getByLabel('Name')).toBeVisible();
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await page.setViewportSize({ width: 1280, height: 720 });
+      });
       await journey.step('duplicate', async () => {
         await more();
         await page.getByRole('menuitem', { name: 'Duplicate' }).click();

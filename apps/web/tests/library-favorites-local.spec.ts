@@ -39,4 +39,13 @@ test.describe('saves and playlists made before the library listing loads', () =>
 		await page.getByRole('main').getByText('My playlist #1').click();
 		await expect(page.getByRole('list', { name: 'My playlist #1 tracks' })).toContainText(track.title);
 	});
+
+	test('Edit details opens on a phone, where the rail is hidden', async ({ page }) => {
+		const api = new PlaylistApi({ playlists: [{ id: 'p0', name: 'Late night drive' }] });
+		await installPlaylistMocks(page, api);
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto('/playlist/p0');
+		await page.getByRole('button', { name: 'Edit details' }).first().click();
+		await expect(page.getByRole('dialog').getByLabel('Name')).toHaveValue('Late night drive');
+	});
 });

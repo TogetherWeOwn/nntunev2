@@ -1,5 +1,5 @@
 <script lang="ts">
-	/** Loaded by the rail when a dialog is first asked for; every playlist dialog opens through `playlistDialogs`. A modal starts on its first control: the name field, or Cancel. */
+	/** Loaded by the shell layout when a dialog is first asked for; every playlist dialog opens through `playlistDialogs`. A modal starts on its first control: the name field, or Cancel. */
 	import EditPlaylistDialog from './EditPlaylistDialog.svelte';
 	import './dialog.css';
 	import { MAX_PLAYLIST_NAME, memberPlaylists } from './member-playlists.svelte.js';
