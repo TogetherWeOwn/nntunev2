@@ -1,4 +1,4 @@
-import type { CatalogueTrack } from '../catalogue/client.js';
+import { isMbid, type CatalogueTrack } from '../catalogue/client.js';
 import { playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
 
@@ -7,6 +7,11 @@ export const unavailable = (mbid: string): CatalogueTrack => ({
 	mbid, title: 'Unavailable track', artist: null, artist_mbid: null, release_mbid: null, release: null, year: null,
 	duration_ms: null, medium_no: null, track_no: null, art_url: null, available: false
 });
+
+/** What a playlist stores for a song: its recording MBID. A row's or queue entry's `id` can be a library track id, which the catalogue cannot resolve, so songs without an MBID are left out. */
+export const recordingIds = (songs: readonly ({ mbid?: string; recordingMbid?: string } | undefined)[]): string[] => [
+	...new Set(songs.flatMap((song) => { const id = song?.mbid ?? song?.recordingMbid; return id && isMbid(id) ? [id] : []; }))
+];
 
 export function trackRow(track: CatalogueTrack): TrackRow {
 	return {

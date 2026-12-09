@@ -24,6 +24,7 @@
 	import ContextMenu from '../interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
+	import { recordingIds } from '../library/playlist-rows.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { formatCount, formatCountShort } from '../format.js';
@@ -77,12 +78,13 @@
 
 	function actionsFor(row: TrackRow): MenuAction[] {
 		const heart = likes?.(row);
+		const songs = recordingIds([row]);
 		return [
 			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
 			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
-			...(row.playable ? [addToPlaylistAction([row.mbid ?? row.id])] : []),
+			...(row.playable && songs.length ? [addToPlaylistAction(songs)] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
 			...hiddenMenuActions(row),

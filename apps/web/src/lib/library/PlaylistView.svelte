@@ -62,7 +62,8 @@
 	// Dragging only means something where the rows sit in the playlist's own order.
 	const reorderable = $derived(own && sort === 'custom' && !query.trim() && rows.length > 1);
 	const covers = $derived([...new Set(entries.flatMap((track) => (track.art_url ? [track.art_url] : [])))].slice(0, 4));
-	const headArt = $derived(playlist?.cover_url ?? covers[0] ?? null);
+	// The cover is a playlist cover path, not a catalogue art path, so only art is resized.
+	const headArt = $derived(playlist?.cover_url ?? artAt(covers[0] ?? null, 250));
 
 	// Folders and the other playlists feed the menus, and phones have no sidebar to load them.
 	onMount(() => void memberPlaylists.load());
@@ -185,7 +186,7 @@
 			{#if resolved.get(row.key)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/if}
 		{/snippet}
 		<CollectionHeader eyebrow={own ? 'Playlist' : 'Public playlist'} title={playlist.name} description={playlist.description}
-			artUrl={headArt && artAt(headArt, 250)} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
+			artUrl={headArt} onedit={own ? () => playlistDialogs.edit(id) : undefined}>
 			{#snippet cover()}
 				{#if playlist.cover_url}
 					<Artwork src={playlist.cover_url} alt="" eager class="image" />

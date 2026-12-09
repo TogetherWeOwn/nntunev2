@@ -1,9 +1,33 @@
 import { expect, it } from 'vitest';
-import { moved } from './playlist-rows.js';
+import { albumRows, catalogueRow } from '../catalogue/track-rows.js';
+import { queuedTrack } from '../catalogue/play.js';
+import { rowFromCatalogue } from './library-rows.js';
+import { moved, recordingIds, trackRow, unavailable } from './playlist-rows.js';
 
 it('moves one entry and leaves the list alone when the move goes nowhere', () => {
 	expect(moved(['a', 'b', 'c', 'd'], 0, 2)).toEqual(['b', 'c', 'a', 'd']);
 	expect(moved(['a', 'b', 'c', 'd'], 3, 1)).toEqual(['a', 'd', 'b', 'c']);
 	expect(moved(['a', 'b'], 0, 5)).toEqual(['a', 'b']);
 	expect(moved(['a', 'b'], -1, 0)).toEqual(['a', 'b']);
+});
+
+const MBID = 'b1a9c0e9-d55b-4e5c-8b5d-3b6a1f0c2d41';
+const LIBRARY_TRACK = '11111111-2222-4333-8444-555555555555';
+// With browser playback on, the player id is the library track id, not the recording.
+const song = { ...unavailable(MBID), title: 'Song', available: true, track_id: LIBRARY_TRACK };
+
+it('adds the recording MBID, not the player id, from every kind of row and from the queue', () => {
+	const rows = [trackRow(song), catalogueRow(song, 0), albumRows([song])[0]!, rowFromCatalogue(MBID, song)];
+	for (const row of rows) {
+		expect(row.id).toBe(LIBRARY_TRACK);
+		expect(recordingIds([row])).toEqual([MBID]);
+	}
+	expect(recordingIds(rows)).toEqual([MBID]);
+	const queued = queuedTrack(song);
+	expect(queued.id).toBe(LIBRARY_TRACK);
+	expect(recordingIds([queued])).toEqual([MBID]);
+});
+
+it('leaves out songs that have no recording MBID', () => {
+	expect(recordingIds([{}, { recordingMbid: 'not-an-mbid' }, undefined])).toEqual([]);
 });
