@@ -10,15 +10,16 @@
 	 * artUrl   cover URL; `round` crops it to a circle (artists)
 	 * cover    replaces the cover, e.g. the Liked Songs heart tile; no colour is sampled then, and
 	 *          `tint` can pick the gradient's colour instead (any CSS colour)
+	 * name     replaces the title text inside the heading, e.g. the playlist rename field
 	 * meta     the meta line: owner or artist, year, "N songs, H hr M min"; the parts get "·" between
 	 */
 	import type { Snippet } from 'svelte';
 	import Artwork from '../player/Artwork.svelte';
 	import { sampleCoverColour } from './cover-colour.js';
 
-	let { eyebrow, title, artUrl = null, round = false, cover, tint, meta }: {
+	let { eyebrow, title, artUrl = null, round = false, cover, tint, name, meta }: {
 		eyebrow: string; title: string; artUrl?: string | null; round?: boolean;
-		cover?: Snippet; tint?: string; meta?: Snippet;
+		cover?: Snippet; tint?: string; name?: Snippet; meta?: Snippet;
 	} = $props();
 
 	let sampled = $state<string | null>(null);
@@ -41,7 +42,7 @@
 	</div>
 	<div class="head">
 		<p class="eyebrow">{eyebrow}</p>
-		<h1 class={size}>{title}</h1>
+		<h1 class={size}>{#if name}{@render name()}{:else}{title}{/if}</h1>
 		{#if meta}<p class="meta">{@render meta()}</p>{/if}
 	</div>
 </header>

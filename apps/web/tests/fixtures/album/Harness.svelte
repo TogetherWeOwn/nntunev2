@@ -5,7 +5,11 @@
 	const params = new URLSearchParams(location.search);
 	const playing = params.get('playing');
 	const state = { tracks: playing ? [{ id: playing, title: '', artist: '', streamUrl: '' }] : [], currentIndex: playing ? 0 : -1 };
-	setAppPlayer({ queue: { subscribe: (run: (value: typeof state) => void) => (run(state), () => {}) }, media: {} } as never);
+	setAppPlayer({
+		queue: { subscribe: (run: (value: typeof state) => void) => (run(state), () => {}) },
+		transportStatus: playing ? 'playing' : 'paused',
+		media: { pauseCurrent: () => Object.assign(window, { __paused: true }), playCurrent: () => undefined }
+	} as never);
 </script>
 
 <AlbumView mbid={params.get('mbid') ?? ''} />
