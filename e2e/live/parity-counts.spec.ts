@@ -19,8 +19,6 @@ const read = <T>(page: import('@playwright/test').Page, url: string) =>
     return { status: response.status, body: response.ok ? await response.json() : null };
   }, url) as Promise<{ status: number; body: T | null }>;
 
-const offset = () => -new Date().getTimezoneOffset();
-
 liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
   test('the artist and album APIs only ever send counts above the privacy floor', async ({ page, journey }, testInfo) => {
     await page.goto('/home');
@@ -43,7 +41,9 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
 
   test('the Daylist is a stable, playable mix and saves as a playlist', async ({ page, journey }) => {
     await page.goto('/home');
-    const url = `/v1/me/daylist?utc_offset=${offset()}`;
+    // The page sends the browser's offset, so the API read must use it too; Node's zone can differ.
+    const offset = await page.evaluate(() => -new Date().getTimezoneOffset());
+    const url = `/v1/me/daylist?utc_offset=${offset}`;
     const first = await journey.step('first read', () => read<DaylistBody>(page, url));
     const second = await journey.step('second read', () => read<DaylistBody>(page, url));
     expect(first.status).toBe(200);
