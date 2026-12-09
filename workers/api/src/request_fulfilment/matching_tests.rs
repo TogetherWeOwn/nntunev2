@@ -431,6 +431,18 @@ fn an_album_the_text_search_found_is_confirmed_when_its_barcode_search_finds_not
     let job = matched(&d, release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
 
+    // A bigger album the barcode search lists is not the release because ten of its tracks were walked.
+    d.source.results.insert(
+        ZAMA_UPC.into(),
+        vec![
+            zama_track("z-1", ZAMA_UPC, 1, "Stiek Uit", 204_000),
+            zama_track("z-2", ZAMA_UPC, 2, "UGLY BOY", 190_400),
+            zama_track("z-3", ZAMA_UPC, 3, "Extra", 100_000),
+        ],
+    );
+    assert!(parked(&matched_again(&d)));
+    d.source.results.remove(ZAMA_UPC);
+
     // Half the album is not the tracklist.
     d.source
         .results
@@ -454,16 +466,29 @@ fn hits_by_another_artist_or_title_do_not_make_a_request_need_review() {
         let mut d = deps(doubt());
         let mut hit = track("t1", 1);
         hit.artist = "Someone Else".into();
-        d.source.results.insert("GBAAA0000001".into(), vec![hit]);
+        d.mirror.hints.get_mut(REL).unwrap().isrcs.clear();
+        d.mirror.hints.get_mut(REC).unwrap().isrcs.clear();
+        d.source.results.insert("Artist/Title".into(), vec![hit]);
         matched(&d, target, 0)
     };
     assert!(parked(&by_other(release())));
     assert!(parked(&by_other(recording())));
 
+    // A hit by the target's own ISRC stays a doubt, however its names are spelled.
+    let mut d = deps(doubt());
+    let mut hit = track("t1", 1);
+    hit.artist = "Someone Else".into();
+    d.source.results.insert("GBAAA0000001".into(), vec![hit]);
+    assert_eq!(
+        why(&matched(&d, release(), 0)),
+        ["artist_title_ambiguous", "isrc_ambiguous"]
+    );
+
     let mut d = deps(doubt());
     let mut hit = track("t1", 1);
     hit.title = "Another Song".into();
-    d.source.results.insert("GBAAA0000001".into(), vec![hit]);
+    d.mirror.hints.get_mut(REC).unwrap().isrcs.clear();
+    d.source.results.insert("Artist/Title".into(), vec![hit]);
     assert!(parked(&matched(&d, recording(), 0)));
     // The same title by the same artist is a real doubt.
     let job = matched(&deps(doubt()), recording(), 0);

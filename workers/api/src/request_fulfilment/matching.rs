@@ -66,10 +66,25 @@ fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, b
     }
 }
 
-/// A hit that cannot be the target whatever the mirror says of it: another artist than the
-/// target's (a compilation credit never counts), or for a recording another title. Its review
-/// reasons are noise, so a request whose every hit is unrelated is simply not on the source.
+/// A text-search hit that cannot be the target whatever the mirror says of it: another artist
+/// than the target's (a compilation credit never counts), or for a recording another title. Its
+/// review reasons are noise, so a request whose every hit is unrelated is simply not on the
+/// source. A hit by one of the target's own ISRCs or barcodes is never unrelated, however its
+/// names are spelled.
 fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
+    let by_isrc = track.isrc.as_ref().is_some_and(|i| {
+        hints
+            .isrcs
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(i.as_str()))
+    });
+    let by_barcode = track
+        .upc
+        .as_ref()
+        .is_some_and(|u| hints.barcodes.iter().any(|b| u.same_product(b)));
+    if by_isrc || by_barcode {
+        return false;
+    }
     let (want, got) = (hints.artist.as_deref().map(key), key(&track.artist));
     let generic = |k: &str| k.is_empty() || k == "variousartists" || k == "soundtrack";
     let other_artist = want
@@ -130,9 +145,16 @@ async fn by_tracklist<D: MatchDeps>(
         let on_album =
             |t: &SourceTrack| t.upc.as_ref().is_some_and(|u| upc.same_product(u.as_str()));
         let mut album: Vec<_> = found.into_iter().filter(on_album).collect();
-        // A barcode search can miss an album the text search found under that barcode.
+        // A barcode search can miss an album the text search found under that barcode; it
+        // never stands in for a larger album the barcode search listed.
         if !tracklist_confirms(&album, release) {
-            album = walked.iter().filter(|t| on_album(t)).cloned().collect();
+            let walked_album: Vec<_> = walked.iter().filter(|t| on_album(t)).cloned().collect();
+            if album
+                .iter()
+                .all(|t| walked_album.iter().any(|w| w.source_id == t.source_id))
+            {
+                album = walked_album;
+            }
         }
         // The source's other editions share the tracklist; one the mirror knows by its own
         // barcode as another release of the group is not this release.
