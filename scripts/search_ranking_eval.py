@@ -37,9 +37,11 @@ CASES = [
     ("graduation kanye", "albums", "Graduation", "Ye"),
     ("ctrl sza", "albums", "Ctrl", "SZA"),
     ("hit me hard and soft", "albums", "Hit Me Hard and Soft", "Billie Eilish"),
-    # The famous artist does not start with the query: only trigram matching finds it.
+    # The famous artist does not start with the query: only trigram, "The " or word-start matching finds it.
     ("killers", "artists", "The Killers", None, 3),
     ("mana", "artists", "Maná", None, 10),
+    ("who", "artists", "The Who", None),
+    ("xx", "artists", "Jamie xx", None, 4),
 ]
 # Parameter types after $1 text, $2 limit and $3 pattern, and the values that leave the
 # `only`, tag and year filters off, as the API binds a query with no tags.
