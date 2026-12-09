@@ -3138,3 +3138,5 @@ async fn member_devices_sync_command_cap_and_isolation() {
     accounts.cleanup().await;
     result.unwrap();
 }
+
+include!("fixtures/catalogue_extras_postgres.rs");

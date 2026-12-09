@@ -39,6 +39,8 @@ export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const isMbid = (value: string) => MBID.test(value);
 const ROW_LIMIT = 500;
+/** `GET /v1/genres` returns every genre with an artist, and the genre table holds about 2,300. */
+const GENRE_LIMIT = 5000;
 export type Json = Record<string, unknown>;
 
 export const obj = (value: unknown): Json | null =>
@@ -48,9 +50,9 @@ export const id = (value: unknown) => (typeof value === 'string' && MBID.test(va
 const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
 
 /** Rows that fail to parse are dropped; one bad row never hides the rest. */
-export function rows<T>(value: unknown, parse: (row: Json) => T | null): T[] {
+export function rows<T>(value: unknown, parse: (row: Json) => T | null, limit = ROW_LIMIT): T[] {
 	if (!Array.isArray(value)) return [];
-	return value.slice(0, ROW_LIMIT).flatMap((entry) => {
+	return value.slice(0, limit).flatMap((entry) => {
 		const row = obj(entry);
 		const parsed = row && parse(row);
 		return parsed ? [parsed] : [];
@@ -176,6 +178,181 @@ export async function readTracks(client: Reader, ids: readonly string[], signal:
 	await Promise.all(Array.from({ length: Math.min(4, todo.length) }, lane));
 	return cache;
 }
+
+export type AreaRef = { mbid: string; name: string; iso_3166_1: string | null };
+export type GenreRef = { mbid: string; name: string };
+/** Dates keep MusicBrainz's precision: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
+export type PartialDate = string;
+export type ArtistFacts = {
+	artist: CatalogueArtist; area: AreaRef | null; begin_area: AreaRef | null;
+	life_span: { begin: PartialDate | null; end: PartialDate | null; ended: boolean };
+	aliases: { name: string; locale: string | null; primary: boolean }[];
+	genres: GenreRef[];
+	/** `kind` is `official_site` for now; `url` is always http(s). */
+	links: { kind: string; url: string }[];
+};
+export type RelatedReason = 'member' | 'group' | 'collaboration' | 'shares_member';
+export type RelatedArtist = { artist: CatalogueArtist; reason: RelatedReason };
+export type GenreSummary = GenreRef & { artist_count: number };
+export type GenreArtists = { genre: GenreRef; items: CatalogueArtist[]; next_cursor: string | null };
+export type ReleaseInfo = {
+	release_group: { mbid: string; primary_type: string | null; secondary_types: string[]; first_release_date: PartialDate | null; first_release_sort: string | null };
+	release: { mbid: string; date: PartialDate | null; country: string | null; labels: { mbid: string; name: string; catalogue_number: string | null }[] } | null;
+	genres: GenreRef[];
+};
+export type CreditPerson = { artist: { mbid: string; name: string }; detail: string | null };
+export type TrackCredits = {
+	recording_mbid: string;
+	roles: { role: string; people: CreditPerson[] }[];
+	works: { mbid: string; name: string; type: string | null; writers: { role: string; artist: { mbid: string; name: string } }[] }[];
+};
+
+const RELATED_REASONS: readonly string[] = ['member', 'group', 'collaboration', 'shares_member'];
+/** Links open in a new tab, so only web URLs pass; anything else is dropped. */
+const webUrl = (value: unknown) => {
+	if (typeof value !== 'string') return null;
+	try {
+		const url = new URL(value);
+		return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+	} catch {
+		return null;
+	}
+};
+const ref = (value: unknown): { mbid: string; name: string } | null => {
+	const row = obj(value);
+	const mbid = id(row?.mbid), name = text(row?.name);
+	return mbid && name ? { mbid, name } : null;
+};
+const area = (value: unknown): AreaRef | null => {
+	const row = obj(value), found = ref(row);
+	return row && found ? { ...found, iso_3166_1: text(row.iso_3166_1) } : null;
+};
+const partialDate = (value: unknown) => (typeof value === 'string' && /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(value) ? value : null);
+
+export function parseArtistAbout(value: unknown): ArtistFacts {
+	const body = obj(value) ?? {};
+	const head = artist(obj(body.artist) ?? {});
+	if (!head) throw new Error('Invalid artist');
+	const span = obj(body.life_span) ?? {};
+	return {
+		artist: head, area: area(body.area), begin_area: area(body.begin_area),
+		life_span: { begin: partialDate(span.begin), end: partialDate(span.end), ended: span.ended === true },
+		aliases: rows(body.aliases, (row) => {
+			const name = text(row.name);
+			return name ? { name, locale: text(row.locale), primary: row.primary === true } : null;
+		}),
+		genres: rows(body.genres, ref),
+		links: rows(body.links, (row) => {
+			const kind = text(row.kind), url = webUrl(row.url);
+			return kind && url ? { kind, url } : null;
+		})
+	};
+}
+
+export function parseRelated(value: unknown): RelatedArtist[] {
+	return rows(obj(value)?.items, (row) => {
+		const found = artist(obj(row.artist) ?? {});
+		return found && typeof row.reason === 'string' && RELATED_REASONS.includes(row.reason) ? { artist: found, reason: row.reason as RelatedReason } : null;
+	});
+}
+
+export function parseGenres(value: unknown): GenreSummary[] {
+	return rows(obj(value)?.items, (row) => {
+		const found = ref(row), artist_count = count(row.artist_count);
+		return found && artist_count !== null ? { ...found, artist_count } : null;
+	}, GENRE_LIMIT);
+}
+
+export function parseGenreArtists(value: unknown): GenreArtists {
+	const body = obj(value) ?? {};
+	const genre = ref(body.genre);
+	if (!genre) throw new Error('Invalid genre');
+	return { genre, items: rows(body.items, artist), next_cursor: text(body.next_cursor) };
+}
+
+export function parseReleaseInfo(value: unknown): ReleaseInfo {
+	const body = obj(value) ?? {};
+	const group = obj(body.release_group), mbid = id(group?.mbid);
+	if (!group || !mbid) throw new Error('Invalid release group');
+	const release = obj(body.release), releaseMbid = id(release?.mbid);
+	const secondary = Array.isArray(group.secondary_types) ? group.secondary_types.filter((t): t is string => typeof t === 'string' && t !== '') : [];
+	return {
+		release_group: {
+			mbid, primary_type: text(group.primary_type), secondary_types: secondary,
+			first_release_date: partialDate(group.first_release_date), first_release_sort: partialDate(group.first_release_sort)
+		},
+		release: release && releaseMbid ? {
+			mbid: releaseMbid, date: partialDate(release.date), country: text(release.country),
+			labels: rows(release.labels, (row) => {
+				const found = ref(row);
+				return found ? { ...found, catalogue_number: text(row.catalogue_number) } : null;
+			})
+		} : null,
+		genres: rows(body.genres, ref)
+	};
+}
+
+export function parseCredits(value: unknown): TrackCredits {
+	const body = obj(value) ?? {};
+	const recording_mbid = id(body.recording_mbid);
+	if (!recording_mbid) throw new Error('Invalid credits');
+	const person = (row: Json): CreditPerson | null => {
+		const found = ref(row.artist);
+		return found ? { artist: found, detail: text(row.detail) } : null;
+	};
+	return {
+		recording_mbid,
+		roles: rows(body.roles, (row) => {
+			const role = text(row.role), people = rows(row.people, person);
+			return role && people.length ? { role, people } : null;
+		}),
+		works: rows(body.works, (row) => {
+			const mbid = id(row.mbid), name = text(row.name);
+			if (!mbid || !name) return null;
+			const writers = rows(row.writers, (w) => {
+				const role = text(w.role), found = ref(w.artist);
+				return role && found ? { role, artist: found } : null;
+			});
+			return { mbid, name, type: text(row.type), writers };
+		})
+	};
+}
+
+/** These extras may not be loaded for an id: a 404 is "nothing to show", not a failure. */
+async function orNull<T>(read: Promise<T>): Promise<T | null> {
+	try {
+		return await read;
+	} catch (cause) {
+		if (cause instanceof ApiError && cause.status === 404) return null;
+		throw cause;
+	}
+}
+
+const checked = (mbid: string, what: string) => {
+	const found = id(mbid);
+	if (!found) throw new TypeError(`Invalid ${what} MBID`);
+	return found;
+};
+
+export const readArtistAbout = async (client: Reader, mbid: string, signal: AbortSignal) =>
+	orNull(client.get(`/v1/artists/${checked(mbid, 'artist')}/about`, undefined, signal).then(parseArtistAbout));
+
+export const readRelatedArtists = async (client: Reader, mbid: string, signal: AbortSignal, limit?: number) =>
+	orNull(client.get(`/v1/artists/${checked(mbid, 'artist')}/related${limit ? `?limit=${limit}` : ''}`, undefined, signal).then(parseRelated));
+
+export const readGenres = (client: Reader, signal: AbortSignal) => client.get('/v1/genres', undefined, signal).then(parseGenres);
+
+export async function readGenreArtists(client: Reader, mbid: string, signal: AbortSignal, page: { limit?: number; cursor?: string } = {}) {
+	const query = new URLSearchParams({ ...(page.limit && { limit: String(page.limit) }), ...(page.cursor && { cursor: page.cursor }) });
+	return orNull(client.get(`/v1/genres/${checked(mbid, 'genre')}/artists${query.size ? `?${query}` : ''}`, undefined, signal).then(parseGenreArtists));
+}
+
+/** An album's group or any of its release MBIDs; pass the release the page shows to get that release's facts. */
+export const readReleaseInfo = async (client: Reader, mbid: string, signal: AbortSignal) =>
+	orNull(client.get(`/v1/release-groups/${checked(mbid, 'album')}/info`, undefined, signal).then(parseReleaseInfo));
+
+export const readTrackCredits = async (client: Reader, mbid: string, signal: AbortSignal) =>
+	orNull(client.get(`/v1/tracks/${checked(mbid, 'track')}/credits`, undefined, signal).then(parseCredits));
 
 export const artistImagePath = (mbid: string, size: ArtSize = 500) => artUrl('artist', mbid, size);
 
