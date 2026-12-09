@@ -47,7 +47,6 @@
 </svelte:head>
 
 <main class="nt-workbench-page nt-signed-page shelf" id="main-content">
-	<p><a href="/home">Back to Home</a></p>
 	<h1 class="nt-workbench-title">{data.title}</h1>
 
 	{#if view.kind === 'loading'}

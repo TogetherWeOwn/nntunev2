@@ -97,7 +97,7 @@
 </script>
 
 <div class="wrap">
-<div class="songs" class:compact={view === 'compact'} class:album={hasAlbum} class:date={hasDate}>
+<div class="songs" class:compact={view === 'compact'} class:asks={request && rows.some((row) => !row.playable)} class:album={hasAlbum} class:date={hasDate}>
 	<div class="head" aria-hidden="true">
 		<span class="index">#</span><span>Title</span>
 		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
@@ -145,7 +145,7 @@
 						</button>
 					{/if}
 				</span>
-				<span class="duration">
+				<span class="duration" class:ask={!row.playable && request}>
 					{#if !row.playable && request}{@render request(row)}{:else}{formatTrackDuration(row.durationMs)}{/if}
 				</span>
 				<span class="more-cell">
@@ -161,7 +161,9 @@
 
 <style>
 	.wrap { container-type: inline-size; }
-	.songs { --cols: 2.5rem minmax(0, 1fr) 2.5rem 3.25rem 2.5rem; }
+	.songs { --cols: 2.5rem minmax(0, 1fr) 2.5rem var(--dur, 3.25rem) 2.5rem; }
+	.asks { --dur: 6.5rem; }
+	.duration.ask { white-space: nowrap; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -204,19 +206,21 @@
 	.row button.heart[aria-disabled='true'] { cursor: wait; }
 	@media (pointer: coarse) { .row button.heart, .row button.more { opacity: 1; } }
 	@container (min-width: 56.25rem) {
-		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 2.5rem 3.25rem 2.5rem; }
+		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.album .album-cell { display: block; }
 	}
 	@container (min-width: 68.75rem) {
-		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem 2.5rem 3.25rem 2.5rem; }
-		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem 2.5rem 3.25rem 2.5rem; }
+		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem 2.5rem var(--dur, 3.25rem) 2.5rem; }
+		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.date .date-cell { display: block; }
 	}
 	@container (max-width: 37.5rem) {
-		.songs { --cols: minmax(0, 1fr) 2.5rem; }
+		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
 		.row { padding-inline: var(--nt-space-px-8); }
-		.index, .heart-cell, .duration { display: none; }
+		.index, .heart-cell, .duration:not(.ask) { display: none; }
+		.duration.ask { grid-column: 2; }
+		.more-cell { grid-column: 3; }
 		.row button.more { opacity: 1; }
 	}
 	@media (prefers-reduced-motion: reduce) { .bars i { animation: none; } }

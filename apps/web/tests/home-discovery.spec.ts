@@ -157,7 +157,6 @@ test('Home shelves open their Show all pages', async ({ page }) => {
 	await expect(page).toHaveURL('/home/albums');
 	await expect(main.getByRole('heading', { level: 1, name: 'Albums in your library' })).toBeVisible();
 	await expect(main.getByRole('article')).toHaveCount(albums.length);
-	await expect(main.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', '/home');
 
 	await page.goto('/home/artists');
 	await expect(main.getByRole('article')).toHaveCount(artists.length);
