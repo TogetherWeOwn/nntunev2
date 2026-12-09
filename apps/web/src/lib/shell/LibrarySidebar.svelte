@@ -184,10 +184,14 @@
 		{/if}
 		{#each rows as item (`${item.kind}:${item.id}`)}
 			<li>
-				<a class="row" href={savedHref(item)} title="{item.title}, {savedSubtitle(item)}">
+				<a class="row" class:pinned={item.pinnedAt} href={savedHref(item)} title="{item.title}, {savedSubtitle(item)}">
 					<span class="art" class:round={item.kind === 'artist'} aria-hidden="true"><Artwork src={item.artPath} alt="" /></span>
 					<span class="text"><span class="name">{item.title}</span><span class="sub">{savedSubtitle(item)}</span></span>
 				</a>
+				<button type="button" class="pin" class:on={item.pinnedAt} aria-pressed={!!item.pinnedAt} title={item.pinnedAt ? 'Unpin' : 'Pin to top'}
+					aria-label={item.pinnedAt ? `Unpin ${item.title}` : `Pin ${item.title} to top`} onclick={() => saved.pin(item.kind, item.id, !item.pinnedAt)}>
+					<Icon name="pin" size={16} />
+				</button>
 			</li>
 		{/each}
 	</ul>
@@ -239,6 +243,13 @@
 	.rows { flex: 0 1 auto; min-block-size: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
 	.row { display: flex; align-items: center; gap: var(--nt-space-px-12); min-block-size: 4rem; padding: var(--nt-space-px-8); border-radius: 6px; color: inherit; text-decoration: none; }
 	.row:hover { background: var(--nt-shell-hover); }
+	.rows li { position: relative; }
+	.row.pinned { padding-inline-end: 2.5rem; }
+	.pin { position: absolute; inset-block-start: 50%; inset-inline-end: var(--nt-space-px-8); display: grid; place-items: center; inline-size: var(--nt-control-sm); block-size: var(--nt-control-sm); padding: 0; border: 0; border-radius: 50%; background: var(--nt-shell-hover); color: var(--nt-fg-muted); cursor: pointer; opacity: 0; transform: translateY(-50%); }
+	.pin.on { background: none; color: var(--nt-accent); opacity: 1; }
+	li:hover .pin, .pin:focus-visible { opacity: 1; }
+	.pin:hover { color: var(--nt-fg); }
+	@media (hover: none) { .pin { opacity: 1; } }
 	.art { flex: none; display: grid; place-items: center; inline-size: 3rem; block-size: 3rem; overflow: hidden; border-radius: var(--nt-space-px-4); background: var(--nt-shell-elevated); }
 	.art.round { border-radius: 50%; }
 	.art :global(img) { inline-size: 100%; block-size: 100%; object-fit: cover; }
@@ -265,7 +276,7 @@
 	.pill:hover { transform: scale(1.04); }
 
 	@media (width <= 63.9375rem) {
-		.title, .chips, .tools, .empty, .none, .text, .compact .text { display: none; }
+		.title, .chips, .tools, .empty, .none, .text, .compact .text, .pin { display: none; }
 		.head { justify-content: center; padding: 0; }
 		.row, .compact .row { justify-content: center; padding: var(--nt-space-px-8) 0; min-block-size: 4rem; }
 		.compact .art { inline-size: 3rem; block-size: 3rem; }

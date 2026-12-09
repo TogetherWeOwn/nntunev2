@@ -36,12 +36,14 @@
 {/snippet}
 {#snippet artistCards()}
 	{#each artists as artist (artist.mbid)}
-		<MediaCard title={artist.name} lines={['Artist']} art={artistImagePath(artist.mbid, 250)} href={`/artist/${artist.mbid}`} round />
+		<MediaCard title={artist.name} lines={['Artist']} art={artistImagePath(artist.mbid, 250)} href={`/artist/${artist.mbid}`} round
+			save={{ kind: 'artist', id: artist.mbid, title: artist.name, subtitle: 'Artist', artPath: artistImagePath(artist.mbid, 250) }} />
 	{/each}
 {/snippet}
 {#snippet albumCards()}
 	{#each albums as album (album.mbid)}
-		<MediaCard title={album.title} lines={albumLines(album)} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`} />
+		<MediaCard title={album.title} lines={albumLines(album)} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`}
+			save={{ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url }} />
 	{/each}
 {/snippet}
 

@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SAVED_KEY } from '../../src/lib/library/cache.js';
+import { installAccountLibrary } from './account-library-mock.js';
 import { albums, artists, installCatalogueMocks, tracks } from './catalogue-mocks.js';
 
 const owned = tracks.filter((track) => track.available);
@@ -16,6 +17,7 @@ const saved = [
 /** A member with a library, some listening, saved items and the optional release_group_mbid on all but the last album. */
 export async function installHomeMocks(page: Page, options: { saved?: boolean; plays?: boolean } = {}): Promise<void> {
 	await installCatalogueMocks(page);
+	if (options.saved !== false) await installAccountLibrary(page, saved);
 	await page.addInitScript(({ context, key, value }) => {
 		sessionStorage.setItem(context, 'acct');
 		if (value) localStorage.setItem(`${key}.acct`, JSON.stringify(value));

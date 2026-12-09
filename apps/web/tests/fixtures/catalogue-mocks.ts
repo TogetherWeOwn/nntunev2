@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
+import { installAccountLibrary } from './account-library-mock.js';
 
 const mbid = (kind: number, n: number) => `${kind}0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const art = (name: string) => fileURLToPath(new URL(`./approved-design/${name}.webp`, import.meta.url));
@@ -45,6 +46,8 @@ const binding = `${'a'.repeat(42)}A`;
 
 /** Mocks the catalogue routes, their art and the track-request calls behind the Request button. */
 export async function installCatalogueMocks(page: Page): Promise<void> {
+	// Signed-in pages read and write the account library; a spec that seeds saved items installs its own over this.
+	await installAccountLibrary(page);
 	const json = (route: import('@playwright/test').Route, body: unknown, status = 200) => route.fulfill({ status, json: body });
 	await page.route((url) => /^\/v1\/(search|art\/|artists\/|release-groups\/|tracks\/|me\/settings|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
 		const request = route.request();

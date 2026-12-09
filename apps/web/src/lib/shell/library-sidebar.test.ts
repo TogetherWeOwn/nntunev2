@@ -25,6 +25,13 @@ describe('library sidebar', () => {
 		expect(arrangeSaved(items, null, 'added', opened, ' ANA ').map((i) => i.id)).toEqual(['c']);
 	});
 
+	it('puts pinned items first under every sort', () => {
+		const pinned = [...items, { ...item('album', 'd', 'Mid', 'Zed', 0), pinnedAt: 5 }, { ...item('artist', 'e', 'Zulu', '', 0), pinnedAt: 9 }];
+		for (const sort of ['recents', 'added', 'alphabetical', 'creator'] as const) {
+			expect(arrangeSaved(pinned, null, sort).slice(0, 2).map((i) => i.id)).toEqual(['e', 'd']);
+		}
+	});
+
 	it('writes subtitles from the kind and creator', () => {
 		expect(savedSubtitle(items[0]!)).toBe('Album, Mira');
 		expect(savedSubtitle(items[1]!)).toBe('Artist');

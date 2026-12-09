@@ -1,5 +1,8 @@
-import { AUTH_GENERATION_KEY } from '../auth-fence.js';
+import { PUBLIC_API_BASE_URL } from '$app/env/public';
+import { ApiClient, ApiError, type MemberLibraryItem, type MemberLibraryWrite } from '../api/client.js';
+import { AUTH_GENERATION_KEY, observeAccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
+import { pushToast } from '../shell/toasts.js';
 import {
 	browserStorage,
 	LIBRARY_AUTH_TRANSITION_KEY,
@@ -16,8 +19,12 @@ export interface SavedItem {
 	subtitle: string;
 	artPath: string | null;
 	savedAt: number;
+	/** When the member pinned it to the top of their library; absent when not pinned. */
+	pinnedAt?: number;
 	trackIds?: string[];
 }
+
+export type SavedTarget = Omit<SavedItem, 'savedAt' | 'pinnedAt'>;
 
 export const MAX_SAVED_ITEMS = 500;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
@@ -27,12 +34,13 @@ const isText = (value: unknown): value is string => typeof value === 'string';
 
 function parseItem(value: unknown): SavedItem | null {
 	if (!value || typeof value !== 'object') return null;
-	const { kind, id, title, subtitle, artPath, savedAt, trackIds } = value as Record<string, unknown>;
+	const { kind, id, title, subtitle, artPath, savedAt, pinnedAt, trackIds } = value as Record<string, unknown>;
 	if (!isText(kind) || !KINDS.includes(kind) || !isText(id) || !id || !isText(title) || !isText(subtitle)) return null;
 	if (artPath !== null && !(isText(artPath) && artPath.startsWith('/') && !artPath.startsWith('//'))) return null;
 	if (typeof savedAt !== 'number' || !Number.isFinite(savedAt)) return null;
+	if (pinnedAt !== undefined && (typeof pinnedAt !== 'number' || !Number.isFinite(pinnedAt))) return null;
 	if (trackIds !== undefined && !(Array.isArray(trackIds) && trackIds.every(isText))) return null;
-	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(trackIds && { trackIds }) };
+	return { kind: kind as SavedKind, id, title, subtitle, artPath, savedAt, ...(pinnedAt && { pinnedAt }), ...(trackIds && { trackIds }) };
 }
 
 function parseStored(raw: string | null): SavedItem[] {
@@ -52,6 +60,32 @@ function parseStored(raw: string | null): SavedItem[] {
 	}
 }
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+// Albums and artists are stored by lowercase MusicBrainz id, whatever case the page URL used.
+const norm = (kind: SavedKind, id: string) => (kind === 'playlist' ? id : id.toLowerCase());
+const sameItem = (kind: SavedKind, id: string) => (entry: SavedItem) => entry.kind === kind && entry.id === id;
+const IMPORTED_KEY = 'nntune.library.saved-imported.v1';
+
+const fromWire = (row: MemberLibraryItem): SavedItem => ({
+	kind: row.kind, id: row.id, title: row.title, subtitle: row.subtitle, artPath: row.art_path, savedAt: row.saved_at,
+	...(row.pinned_at && { pinnedAt: row.pinned_at }), ...(row.track_ids && { trackIds: row.track_ids })
+});
+
+const toWire = (item: SavedItem): MemberLibraryWrite => ({
+	title: item.title.slice(0, 300),
+	subtitle: item.subtitle.slice(0, 300),
+	art_path: item.artPath && item.artPath.length <= 512 ? item.artPath : null,
+	...(item.kind === 'playlist' && { track_ids: (item.trackIds ?? []).filter((id) => id.length <= 128).slice(0, 2000) })
+});
+
+/** Only what the account would accept; one bad row must not sink the whole import. */
+const importable = (item: SavedItem) => item.title !== '' && item.title.length <= 300 && UUID.test(item.id);
+
+const failure = (cause: unknown) =>
+	cause instanceof ApiError && cause.code === 'library_full'
+		? 'Your library is full. Remove something to save more.'
+		: 'Could not update your library. Try again.';
+
 const currentKey = () => libraryContextKey(browserStorage('session'), LIBRARY_SAVED_KEY);
 const authGeneration = () => browserStorage('local')?.getItem(AUTH_GENERATION_KEY) ?? undefined;
 
@@ -60,6 +94,12 @@ function createSavedStore() {
 	let loadedKey: string | null = null;
 	let watching = false;
 	let unsavedGeneration: string | undefined;
+	// The account copy is read once per local context; writes queue behind that read and each other.
+	let hydratedKey: string | null = null;
+	let ready: Promise<unknown> = Promise.resolve();
+	let writes: Promise<unknown> = Promise.resolve();
+	let touched = false;
+	const account = observeAccountSession(() => (hydratedKey = null));
 
 	// Changes made before the tab has an account context only exist in memory; `adopt` keeps
 	// them when the first context appears under the same auth generation (a page restored from
@@ -79,6 +119,7 @@ function createSavedStore() {
 			commit([...unsaved, ...items.filter((entry) => !keys.has(`${entry.kind}:${entry.id}`))]);
 		}
 		watch();
+		hydrate();
 	}
 
 	// An auth boundary revokes the context; both same-tab and cross-tab signals re-read it.
@@ -109,24 +150,106 @@ function createSavedStore() {
 
 	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
+		else hydrate();
 	}
 
-	function upsert(item: Omit<SavedItem, 'savedAt'>) {
+	async function client() {
+		account.prepare();
+		const owner = await account.capture();
+		if (!owner) throw new Error('No account session');
+		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+	}
+
+	// Signed in means a local context exists. The account copy replaces the local one, after the
+	// first read per context sends up whatever only this device had. A failed read is retried on the
+	// next sync and leaves the local copy as it was.
+	function hydrate() {
+		const key = loadedKey;
+		if (!key || key === hydratedKey || typeof window === 'undefined') return;
+		hydratedKey = key;
+		const queued = writes;
+		const session = browserStorage('session');
+		const imported = `${IMPORTED_KEY}.${key}`;
+		ready = (async () => {
+			try {
+				await queued;
+				const api = await client();
+				touched = false;
+				let list = (await api.getMemberLibrary()).map(fromWire);
+				if (!session?.getItem(imported)) {
+					const held = new Set(list.map((entry) => `${entry.kind}:${entry.id}`));
+					const missing = items.map((entry) => ({ ...entry, id: norm(entry.kind, entry.id) })).filter((entry) => importable(entry) && !held.has(`${entry.kind}:${entry.id}`));
+					if (missing.length) {
+						list = (await api.importMemberLibrary(missing.map((entry) => ({ kind: entry.kind, id: entry.id, saved_at: entry.savedAt, ...toWire(entry) })))).map(fromWire);
+					}
+					session?.setItem(imported, '1');
+				}
+				if (loadedKey !== key) return;
+				// An edit made while the read was out is newer than it; read again after that edit is sent.
+				if (touched) hydratedKey = null;
+				else commit(list);
+			} catch {
+				if (hydratedKey === key) hydratedKey = null;
+			}
+		})();
+	}
+
+	// Sends the change to the account after the read above and the writes before it. A refusal puts
+	// the item back as it was and says so; the next sync reads the account copy again.
+	function push(kind: SavedKind, id: string, before: SavedItem | undefined, send: (api: ApiClient) => Promise<unknown>) {
+		const key = loadedKey;
+		if (!key) return;
+		touched = true;
+		const applied = items.find(sameItem(kind, id));
+		const gate = ready;
+		writes = writes.then(() => gate).then(async () => {
+			if (loadedKey !== key) return;
+			try {
+				await send(await client());
+			} catch (cause) {
+				if (loadedKey !== key) return;
+				hydratedKey = null;
+				if (items.find(sameItem(kind, id)) === applied) {
+					const rest = items.filter((entry) => !sameItem(kind, id)(entry));
+					commit(before ? [before, ...rest] : rest);
+				}
+				pushToast(failure(cause));
+			}
+		});
+	}
+
+	function upsert(target: SavedTarget) {
 		sync();
-		const existing = items.find((entry) => entry.kind === item.kind && entry.id === item.id);
-		if (existing) {
-			commit(items.map((entry) => (entry === existing ? { ...item, savedAt: existing.savedAt } : entry)));
-		} else {
-			commit([{ ...item, savedAt: Date.now() }, ...items]);
-		}
+		const id = norm(target.kind, target.id);
+		const existing = items.find(sameItem(target.kind, id));
+		const item: SavedItem = {
+			kind: target.kind, id, title: target.title, subtitle: target.subtitle, artPath: target.artPath,
+			...(target.trackIds && { trackIds: target.trackIds }),
+			savedAt: existing?.savedAt ?? Date.now(), ...(existing?.pinnedAt && { pinnedAt: existing.pinnedAt })
+		};
+		commit(existing ? items.map((entry) => (entry === existing ? item : entry)) : [item, ...items]);
+		push(item.kind, id, existing, (api) => api.putMemberLibraryItem(item.kind, id, toWire(item)));
 	}
 
-	function remove(kind: SavedKind, id: string) {
+	function remove(kind: SavedKind, rawId: string) {
 		sync();
-		commit(items.filter((entry) => entry.kind !== kind || entry.id !== id));
+		const id = norm(kind, rawId);
+		const existing = items.find(sameItem(kind, id));
+		commit(items.filter((entry) => !sameItem(kind, id)(entry)));
+		if (existing) push(kind, id, existing, (api) => api.deleteMemberLibraryItem(kind, id));
 	}
 
-	const has = (kind: SavedKind, id: string) => items.some((entry) => entry.kind === kind && entry.id === id);
+	function pin(kind: SavedKind, rawId: string, pinned: boolean) {
+		sync();
+		const id = norm(kind, rawId);
+		const existing = items.find(sameItem(kind, id));
+		if (!existing) return;
+		const { pinnedAt: _, ...rest } = existing;
+		commit(items.map((entry) => (entry === existing ? { ...rest, ...(pinned && { pinnedAt: Date.now() }) } : entry)));
+		push(kind, id, existing, (api) => api.pinMemberLibraryItem(kind, id, pinned));
+	}
+
+	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(kind, id)));
 
 	reload();
 
@@ -136,7 +259,7 @@ function createSavedStore() {
 		},
 		list: (kind?: SavedKind) => (kind ? items.filter((entry) => entry.kind === kind) : [...items]),
 		has,
-		toggle(item: Omit<SavedItem, 'savedAt'>) {
+		toggle(item: SavedTarget) {
 			sync();
 			if (has(item.kind, item.id)) {
 				remove(item.kind, item.id);
@@ -147,6 +270,8 @@ function createSavedStore() {
 		},
 		remove,
 		upsert,
+		pin,
+		isPinned: (kind: SavedKind, id: string) => items.some((entry) => sameItem(kind, norm(kind, id))(entry) && !!entry.pinnedAt),
 		reload: () => reload(),
 		sync
 	};

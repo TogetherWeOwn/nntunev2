@@ -65,7 +65,8 @@ export const KNOWN_ERROR_CODES = new Set([
 	'upstream_unavailable',
 	'upstream_circuit_open',
 	'transport_port_not_allowed',
-	'service_unavailable'
+	'service_unavailable',
+	'library_full'
 ]);
 
 /**

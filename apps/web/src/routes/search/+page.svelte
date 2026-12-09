@@ -215,7 +215,8 @@
 			{#if browse.artists.length}
 				<Shelf title="Artists in your library">
 					{#each browse.artists.slice(0, 12) as artist (artist.id)}
-						<MediaCard title={artist.title} lines={['Artist']} art={artistImagePath(artist.id, 250)} href={`/artist/${artist.id}`} round />
+						<MediaCard title={artist.title} lines={['Artist']} art={artistImagePath(artist.id, 250)} href={`/artist/${artist.id}`} round
+							save={{ kind: 'artist', id: artist.id, title: artist.title, subtitle: 'Artist', artPath: artistImagePath(artist.id, 250) }} />
 					{/each}
 				</Shelf>
 			{/if}

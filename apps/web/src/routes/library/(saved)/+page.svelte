@@ -16,9 +16,11 @@
 	];
 	const hrefs: Record<SavedKind, string> = { album: '/album/', artist: '/artist/', playlist: '/playlist/' };
 	const kindLabel: Record<SavedKind, string> = { album: 'Album', artist: 'Artist', playlist: 'Playlist' };
+	// Pinned items lead under every sort, the most recently pinned first.
+	const pinnedFirst = (a: SavedItem, b: SavedItem) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
 	const sorts = {
-		recent: { label: 'Recently saved', compare: (a: SavedItem, b: SavedItem) => b.savedAt - a.savedAt },
-		title: { label: 'Title A to Z', compare: (a: SavedItem, b: SavedItem) => a.title.localeCompare(b.title) }
+		recent: { label: 'Recently saved', compare: (a: SavedItem, b: SavedItem) => pinnedFirst(a, b) || b.savedAt - a.savedAt },
+		title: { label: 'Title A to Z', compare: (a: SavedItem, b: SavedItem) => pinnedFirst(a, b) || a.title.localeCompare(b.title) }
 	};
 
 	let filter = $state<SavedKind | 'all'>('all');
@@ -27,11 +29,14 @@
 
 	onMount(() => void likedCount.refresh());
 
-	const likedSongs = $derived({ key: 'liked', title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });
+	const likedSongs = $derived({ key: 'liked', kind: null, id: '', pinned: false, title: 'Liked Songs', lines: [likedCount.count === undefined ? 'Playlist' : `Playlist · ${likedCount.count} ${likedCount.count === 1 ? 'song' : 'songs'}`], art: null, href: '/library/liked', round: false });
 	const entries = $derived([
 		...(filter === 'all' || filter === 'playlist' ? [likedSongs] : []),
 		...saved.list(filter === 'all' ? undefined : filter).sort(sorts[sort].compare).map((item) => ({
 			key: `${item.kind}:${item.id}`,
+			kind: item.kind,
+			id: item.id,
+			pinned: !!item.pinnedAt,
 			title: item.title,
 			lines: [item.kind === 'album' ? `Album · ${item.subtitle}` : kindLabel[item.kind]],
 			art: item.artPath,
@@ -79,11 +84,16 @@
 						<span>{entry.lines[0]}</span>
 					{/if}
 				{:else if layout === 'grid'}
-					<MediaCard title={entry.title} lines={entry.lines} art={entry.art} href={entry.href} round={entry.round} />
+					<MediaCard title={entry.title} lines={entry.lines} art={entry.art} href={entry.href} round={entry.round}
+						pin={entry.kind ? { kind: entry.kind, id: entry.id } : undefined} />
 				{:else}
 					<Artwork src={entry.art} alt="" class={entry.round ? 'thumb round' : 'thumb'} />
 					<a href={entry.href}>{entry.title}</a>
 					<span>{entry.lines[0]}</span>
+					{#if entry.kind}
+						<button type="button" class="pin" class:on={entry.pinned} aria-pressed={entry.pinned} aria-label={`${entry.pinned ? 'Unpin' : 'Pin'} ${entry.title}${entry.pinned ? '' : ' to top'}`}
+							onclick={() => saved.pin(entry.kind, entry.id, !entry.pinned)}><Icon name="pin" size={16} /></button>
+					{/if}
 				{/if}
 			</li>
 		{/each}
@@ -115,6 +125,10 @@
 	.list a { overflow: hidden; color: var(--nt-fg); font-weight: var(--nt-weight-strong); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 	.list a::after { content: ''; position: absolute; inset: 0; }
 	.list span { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.list .pin { position: absolute; z-index: 1; inset-block-start: 50%; inset-inline-end: var(--nt-space-px-8); display: grid; place-items: center; inline-size: var(--nt-control-sm); block-size: var(--nt-control-sm); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; transform: translateY(-50%); }
+	.list .pin.on { color: var(--nt-accent); opacity: 1; }
+	.list li:hover .pin, .list li:focus-within .pin { opacity: 1; }
+	@media (hover: none) { .list .pin { opacity: 1; } }
 	.heart-tile { display: grid; place-items: center; background: linear-gradient(135deg, #5b3df5, var(--nt-accent)); color: #fff; }
 	.liked-card { position: relative; display: grid; align-content: start; gap: var(--nt-space-px-4); padding: var(--nt-space-px-12); border-radius: var(--nt-radius-pane); }
 	.liked-card:hover, .liked-card:focus-within { background: var(--nt-surface-hover); }

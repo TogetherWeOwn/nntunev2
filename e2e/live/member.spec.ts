@@ -55,6 +55,12 @@ liveSuite('live member', () => {
         await page.reload();
         await expect(card).toBeVisible();
       });
+      await journey.step('on the account, not only this browser', async () => {
+        const response = await page.request.get('/v1/me/library');
+        expect(response.ok()).toBe(true);
+        const { items } = (await response.json()) as { items: { kind: string; id: string }[] };
+        expect(items).toContainEqual(expect.objectContaining({ kind: 'album', id: LOVER.split('/').pop() }));
+      });
     } finally {
       if (!wasSaved) {
         await page.goto(LOVER);
