@@ -1,124 +1,133 @@
 <script lang="ts">
 	import '#lib/design/signed-in.css';
-	import { onMount } from 'svelte';
-	import { observeAccountSession, type AccountSession } from '#lib/auth-fence.js';
+	import { PUBLIC_API_BASE_URL } from '$app/env/public';
+	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import RecentPlays from '#lib/library/RecentPlays.svelte';
-	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY, libraryScopeBinding, scopeLibraryStorage } from '#lib/library/cache.js';
-	import { verifyLibrarySession } from '#lib/library/session-verification.js';
-	import {
-		loadRecentFinds,
-		MAX_RECENT_FINDS,
-		recentFindsKey,
-		saveRecentFinds
-	} from '#lib/library/recent-finds.js';
-	import { pushToast } from '#lib/shell/toasts.js';
+	import { playTracks, shuffled } from '#lib/catalogue/play.js';
+	import { libraryItemRow, libraryItemTrack, unknownPlayRow } from '#lib/catalogue/track-rows.js';
+	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
+	import ActionRow from '#lib/ui/ActionRow.svelte';
+	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import TrackTable from '#lib/ui/TrackTable.svelte';
+	import { rowsSummary } from '#lib/ui/track-table.js';
+	import Icon from '#lib/design/Icon.svelte';
+	import { LIBRARY_AUTH_TRANSITION_KEY, type LibraryItem } from '#lib/library/cache.js';
+	import { loadRecentPlays, recentPlayItems, type RecentPlay } from '#lib/library/recent-plays.js';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 
-	// Recent lists the visitor's own recent library searches for this auth
-	// context, most recent first. Clearing persists immediately and offers
-	// Undo; focus moves to the heading so it never drops to the body.
-	const local = browserStorage('local');
-	let session: ReturnType<typeof browserStorage> = null;
-	let owner: AccountSession | undefined;
-	let queries = $state<string[]>([]);
-	let verificationFailed = $state(false);
-	let retry = $state<() => void>(() => {});
-	const account = observeAccountSession(clear);
+	type View =
+		| { kind: 'loading' | 'sign-in' | 'error' | 'unsupported' }
+		| { kind: 'ready'; plays: RecentPlay[]; items: Map<string, LibraryItem> };
 
-	function clear() {
-		session = null;
-		owner = undefined;
-		queries = [];
-		verificationFailed = false;
-	}
-
-	onMount(() => {
-		const lifetime = new AbortController();
-		const unsubscribe = subscribeLocalAuthTransition(() => { lifetime.abort(); clear(); });
-		window.addEventListener('storage', ({ key }) => {
-			if (key === LIBRARY_AUTH_TRANSITION_KEY) { lifetime.abort(); clear(); }
-		}, { signal: lifetime.signal });
-		const load = async () => {
-			const source = scopeLibraryStorage(browserStorage('session')), binding = libraryScopeBinding(source);
-			account.prepare();
-			const scope = await account.capture();
-			if (!scope || lifetime.signal.aborted) return;
-			if (binding) {
-				const sent = await scope.run(() => lifetime.signal.aborted ? undefined : {
-					matches: verifyLibrarySession(binding, lifetime.signal, scope).catch(() => false)
-				});
-				if (!await sent?.matches) return;
-			}
-			return scope.run(() => {
-				if (lifetime.signal.aborted || libraryScopeBinding(source) !== binding) return;
-				owner = scope;
-				session = scopeLibraryStorage(source, scope);
-				queries = loadRecentFinds(session, local);
-				return true;
-			});
-		};
-		retry = () => {
-			verificationFailed = false;
-			void load().then((verified) => {
-				if (!lifetime.signal.aborted) verificationFailed = !verified;
-			});
-		};
-		retry();
-		return () => { lifetime.abort(); account.dispose(); unsubscribe(); clear(); };
+	const player = getAppPlayer();
+	let view = $state<View>({ kind: 'loading' });
+	let active: AbortController | undefined;
+	const account = observeAccountSession(() => {
+		active?.abort();
+		view = { kind: 'error' };
 	});
 
-	let heading: HTMLElement | null = null;
-
-	function clearAll(): void {
-		const scope = owner, storage = session;
-		const key = recentFindsKey(storage);
-		if (!scope?.isCurrent() || !storage || !key) return;
-		const previous = [...queries];
-		queries = [];
-		saveRecentFinds(session, local, queries);
-		pushToast('Cleared recent searches.', {
-			action: {
-				label: 'Undo',
-				run: () => {
-					if (!scope.isCurrent() || recentFindsKey(storage) !== key) return;
-					// Keep every post-clear search in its new recency position,
-					// including queries also present in the cleared snapshot.
-					const current = loadRecentFinds(storage, local);
-					const restored = [...current, ...previous.filter((query) => !current.includes(query))]
-						.slice(0, MAX_RECENT_FINDS);
-					if (owner === scope && session === storage) queries = restored;
-					saveRecentFinds(storage, local, restored);
+	async function load(): Promise<void> {
+		account.prepare();
+		active?.abort();
+		const request = new AbortController();
+		active = request;
+		view = { kind: 'loading' };
+		const { signal } = request;
+		const owner = await account.capture();
+		if (signal.aborted) return;
+		if (!owner?.isCurrent()) {
+			view = { kind: navigator.locks ? 'error' : 'unsupported' };
+			return;
+		}
+		const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal, session: { owner } });
+		const publish = (next: View) => owner.run(() => {
+			if (signal.aborted) return;
+			view = next;
+			return true;
+		});
+		try {
+			const sent = await owner.run(() => signal.aborted ? undefined : {
+				plays: loadRecentPlays(client)
+			});
+			if (!sent) throw new Error('Could not verify listening history session');
+			const plays = await sent.plays;
+			let items = new Map<string, LibraryItem>();
+			if (plays.length > 0) {
+				try {
+					const listed = await owner.run(() => signal.aborted ? undefined : {
+						items: client.get<unknown>('/v1/library')
+					});
+					if (listed) items = recentPlayItems(await listed.items);
+				} catch (error) {
+					if (error instanceof ApiError && error.status === 401) throw error;
+					// A missing catalogue label is not a missing play.
 				}
 			}
-		});
-		heading?.focus();
+			if (!await publish({ kind: 'ready', plays, items }) && !signal.aborted) view = { kind: 'error' };
+		} catch (error) {
+			const signedOut = error instanceof ApiError && error.status === 401;
+			if (!await publish({ kind: signedOut ? 'sign-in' : 'error' }) && !signal.aborted) view = { kind: 'error' };
+		}
 	}
+
+	$effect(() => {
+		function reset(): void {
+			active?.abort();
+			view = { kind: 'sign-in' };
+		}
+		function onStorage(event: StorageEvent): void {
+			if (event.key === LIBRARY_AUTH_TRANSITION_KEY) reset();
+		}
+		const unsubscribe = subscribeLocalAuthTransition(reset);
+		window.addEventListener('storage', onStorage);
+		void load();
+		return () => {
+			account.dispose();
+			active?.abort();
+			unsubscribe();
+			window.removeEventListener('storage', onStorage);
+		};
+	});
+
+	const entries = $derived.by(() => {
+		if (view.kind !== 'ready') return [];
+		const { plays, items } = view;
+		return plays.map((play) => ({ play, item: items.get(play.trackId) }));
+	});
+	const rows = $derived(entries.map(({ play, item }) => (item ? libraryItemRow(item, play) : unknownPlayRow(play))));
+	const tracks = $derived([...new Map(entries.flatMap(({ item }) => (item ? [libraryItemTrack(item)] : [])).map((track) => [track.mbid, track])).values()]);
+	const playingId = $derived(player.selection.track?.id ?? null);
+	const playFrom = (id?: string) => void playTracks(player, tracks, Math.max(0, tracks.findIndex((track) => track.mbid === id)));
 </script>
 
 <svelte:head>
-	<title>Recent — NNTune</title>
+	<title>Recently played — NNTune</title>
 </svelte:head>
 
-<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
-	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Recent</h1>
-	<p><a href="/library">Back to Your Library</a></p>
+{#snippet cover()}<div style="display:grid;place-items:center;background:linear-gradient(135deg, var(--nt-accent), color-mix(in srgb, var(--nt-accent) 35%, var(--nt-shell-pane)));color:var(--nt-accent-fg)"><Icon name="clock" size={96} /></div>{/snippet}
+{#snippet meta()}<span>{rowsSummary(rows)}</span>{/snippet}
 
-	<RecentPlays />
-
-	<section aria-labelledby="recent-searches-heading">
-		<h2 class="nt-workbench-heading" id="recent-searches-heading">Recent searches</h2>
-		{#if verificationFailed}
-			<p role="status">Could not verify your recent searches.</p>
-			<button type="button" onclick={retry}>Retry recent searches</button>
-		{:else if queries.length === 0}
-			<p class="nt-signed-empty">No recent searches yet. Searches you run in Your Library appear here.</p>
+<!-- Inline styles on purpose: a style block adds a CSS asset to the app entry, and /login has under 10 B of JS budget left. -->
+<main class="nt-workbench-page nt-signed-page" id="main-content" style="display:grid;align-content:start;gap:var(--nt-space-px-24)">
+	{#if view.kind === 'ready' && rows.length > 0}
+		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />
+		<ActionRow canPlay={tracks.length > 0} onplay={() => playFrom()} onshuffle={() => void playTracks(player, shuffled(tracks), 0)} />
+		<TrackTable {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => playFrom(row.id)} />
+	{:else}
+		<h1 class="nt-workbench-title">Recently played</h1>
+		{#if view.kind === 'loading'}
+			<p role="status">Loading listening history…</p>
+		{:else if view.kind === 'sign-in'}
+			<p><a href="/login">Sign in</a> to see your listening history.</p>
+		{:else if view.kind === 'unsupported'}
+			<p role="status">Listening history requires a browser with Web Locks support.</p>
+		{:else if view.kind === 'error'}
+			<p role="alert">Could not load your listening history.</p>
+			<button type="button" onclick={load}>Retry</button>
 		{:else}
-			<ul class="nt-signed-list" role="list">
-				{#each queries as query (query)}
-					<li><a href={`/search?q=${encodeURIComponent(query)}`}>{query}</a></li>
-				{/each}
-			</ul>
-			<button type="button" onclick={clearAll}>Clear recent searches</button>
+			<EmptyState icon="clock" title="Songs you play will appear here" hint="Start listening to build your history." action={{ label: 'Find songs', href: '/search' }} />
 		{/if}
-	</section>
+	{/if}
 </main>

@@ -29,8 +29,8 @@ test('typing searches after a pause, keeps the field, and chips pick the type', 
 	await expect(main.getByRole('link', { name: 'Songs' })).toHaveAttribute('aria-current', 'page');
 	expect(searches.at(-1)).toBe('?q=Fjord&type=track&limit=25');
 	await expect(main.getByRole('list', { name: 'Songs' }).getByRole('button', { name: 'Request Static Bloom' })).toBeVisible();
-	await expect(main.getByRole('button', { name: '1. Play Static Bloom' })).toHaveCount(0);
-	await expect(main.getByRole('button', { name: '3. Play Low Tide' })).toBeVisible();
+	await expect(main.getByRole('button', { name: '1. Play Static Bloom', exact: true })).toHaveCount(0);
+	await expect(main.getByRole('button', { name: '3. Play Low Tide', exact: true })).toBeVisible();
 
 	const { violations } = await new AxeBuilder({ page }).analyze();
 	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
@@ -63,7 +63,9 @@ test('recent searches are device-local, clearable, and a miss says so', async ({
 	await page.goto('/search');
 	const recent = page.getByRole('group', { name: 'Recent searches' });
 	await expect(recent.getByRole('link', { name: 'Mira' })).toHaveAttribute('href', '/search?q=Mira');
-	await recent.getByRole('button', { name: 'Clear' }).click();
+	await recent.getByRole('button', { name: 'Remove Fjord from recent searches' }).click();
+	await expect(recent.getByRole('link')).toHaveText('Mira');
+	await recent.getByRole('button', { name: 'Clear all' }).click();
 	await expect(recent).toHaveCount(0);
 
 	await page.goto('/search?q=zzzz&type=albums');
@@ -74,7 +76,7 @@ test('recent searches are device-local, clearable, and a miss says so', async ({
 test('an empty library gets a plain empty state', async ({ page }) => {
 	await installSearchMocks(page, { library: false });
 	await page.goto('/search');
-	await expect(page.getByRole('link', { name: 'request music' })).toHaveAttribute('href', '/requests');
+	await expect(page.getByRole('link', { name: 'Request music' })).toHaveAttribute('href', '/requests');
 });
 
 test('a failed search shows its error reference and can be retried', async ({ page }) => {

@@ -31,5 +31,4 @@ export async function installHomeMocks(page: Page, options: { saved?: boolean; p
 	await page.route('**/v1/artists', (route) => route.fulfill({ json: artists.map((artist) => ({
 		mbid: artist.mbid, name: artist.name, image_url: `/v1/artists/${artist.mbid}/image`
 	})) }));
-	await page.route('**/v1/plays/export', (route) => route.fulfill({ json: { events: [], next_cursor: null, retention: 'account_lifetime' } }));
 }

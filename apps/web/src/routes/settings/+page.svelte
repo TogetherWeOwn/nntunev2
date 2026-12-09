@@ -94,7 +94,7 @@
 		<ul class="nt-rows" role="list">
 			<li><a class="nt-row" href="/library">Open Your Library</a></li>
 			<li><a class="nt-row" href="/library/liked">Open Liked</a></li>
-			<li><a class="nt-row" href="/library/recent">Open Recent searches</a></li>
+			<li><a class="nt-row" href="/library/recent">Open Recently played</a></li>
 		</ul>
 	</section>
 
