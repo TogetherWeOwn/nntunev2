@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error};
 
 use crate::{
@@ -32,9 +32,10 @@ const LINKS_SQL: &str = "SELECT l.link_name, u.url FROM mb_artist_url l \
 // releases and groups. `$3` bounds the credited recordings, `$2` the rows.
 const APPEARS_ON_SQL: &str = "WITH credited AS (SELECT recording_mbid FROM mb_recording_credit \
        WHERE artist_mbid = $1::text::uuid ORDER BY recording_mbid LIMIT $3), \
-     groups AS (SELECT r.release_group_mbid AS gid, min(r.year) AS year FROM credited c \
-       JOIN mb_track t ON t.recording_mbid = c.recording_mbid \
-       JOIN mb_release r ON r.mbid = t.release_mbid \
+     editions AS (SELECT DISTINCT t.release_mbid FROM credited c \
+       JOIN mb_track t ON t.recording_mbid = c.recording_mbid), \
+     groups AS (SELECT r.release_group_mbid AS gid, min(r.year) AS year FROM editions e \
+       JOIN mb_release r ON r.mbid = e.release_mbid \
        WHERE r.release_group_mbid IS NOT NULL AND r.artist_mbid IS DISTINCT FROM $1::text::uuid \
        GROUP BY r.release_group_mbid) \
      SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, h.year, \
@@ -77,7 +78,7 @@ const LINK_LABELS: [(&str, &str); 8] = [
     ("youtube music", "YouTube Music"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Section {
     AppearsOn,
     FansAlsoLike,
@@ -119,13 +120,13 @@ pub(crate) fn route(path: &str) -> Option<Route<'_>> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
-    pub label: &'static str,
+    pub label: String,
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct About {
     pub r#type: Option<String>,
     pub country: Option<String>,
@@ -133,7 +134,7 @@ pub struct About {
 }
 
 /// A recording on the earliest release that holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recording {
     pub mbid: String,
     pub release_mbid: String,
@@ -142,7 +143,7 @@ pub struct Recording {
 
 /// The artist's earliest recordings, on the earliest release that holds each,
 /// from which the pick is chosen once the caller's playable ones are known.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickCandidates {
     pub artist: ArtistHit,
     pub recordings: Vec<Recording>,
@@ -185,14 +186,15 @@ impl PickCandidates {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// An empty list reads back as `Albums`, and renders the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Items {
     Albums(Vec<AlbumHit>),
     Artists(Vec<ArtistHit>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionPage {
     pub artist: ArtistHit,
     pub section: Section,
@@ -225,7 +227,7 @@ fn links(rows: &[(String, String)]) -> Vec<Link> {
         .filter_map(|&(kind, label)| {
             let (_, url) = rows.iter().find(|(k, u)| k == kind && web_url(u))?;
             Some(Link {
-                label,
+                label: label.to_owned(),
                 url: url.clone(),
             })
         })
@@ -368,6 +370,50 @@ mod tests {
         }
     }
 
+    // The edge cache reads these back, and a read that fails is a silent miss.
+    #[test]
+    fn cached_extras_read_back_as_written() {
+        let artist = ArtistHit {
+            mbid: "a".into(),
+            name: "Artist".into(),
+            r#type: None,
+            country: Some("GB".into()),
+        };
+        let fans = SectionPage {
+            artist: artist.clone(),
+            section: Section::FansAlsoLike,
+            items: Items::Artists(vec![artist.clone()]),
+        };
+        let about = About {
+            r#type: None,
+            country: None,
+            links: links(&[("wikipedia".into(), "https://en.wikipedia.org/wiki/A".into())]),
+        };
+        let pick = PickCandidates {
+            artist,
+            recordings: vec![Recording {
+                mbid: "r".into(),
+                release_mbid: "e".into(),
+                year: Some(1970),
+            }],
+        };
+        let read = |value: &serde_json::Value| value.to_string();
+        assert_eq!(
+            serde_json::from_str::<SectionPage>(&read(&serde_json::to_value(&fans).unwrap()))
+                .unwrap(),
+            fans
+        );
+        assert_eq!(
+            serde_json::from_str::<About>(&read(&serde_json::to_value(&about).unwrap())).unwrap(),
+            about
+        );
+        assert_eq!(
+            serde_json::from_str::<PickCandidates>(&read(&serde_json::to_value(&pick).unwrap()))
+                .unwrap(),
+            pick
+        );
+    }
+
     #[test]
     fn links_keep_the_first_known_web_url_of_each_kind_in_priority_order() {
         let row = |kind: &str, url: &str| (kind.to_owned(), url.to_owned());
@@ -398,7 +444,7 @@ mod tests {
                 ("Wikidata", "http://www.wikidata.org/entity/Q1"),
                 ("YouTube", "https://youtube.com/@a"),
             ]
-            .map(|(label, url)| (label, url.to_owned()))
+            .map(|(label, url)| (label.to_owned(), url.to_owned()))
         );
     }
 }

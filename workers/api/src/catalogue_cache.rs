@@ -9,6 +9,9 @@ use serde::{de::DeserializeOwned, Serialize};
 
 pub(super) const LOOKUP_TTL_SECS: u32 = 86_400;
 pub(super) const SEARCH_TTL_SECS: u32 = 300;
+/// Artist, album and new-release reads: the mirror replays hourly, and a cold
+/// read of these costs seconds.
+pub(super) const PAGE_TTL_SECS: u32 = 3_600;
 
 /// `None` (native tests) turns the cache off. The build is part of the key,
 /// so a release never reads an older shape or ranking.
@@ -38,4 +41,21 @@ pub(super) async fn put(key: Option<&str>, ttl_secs: u32, value: &impl Serialize
     {
         let _ = worker::Cache::default().put(key, response).await;
     }
+}
+
+/// Read through the cache. Only a found value is kept: an unknown id may be
+/// loaded later.
+pub(super) async fn through<T: Serialize + DeserializeOwned, E>(
+    key: Option<&str>,
+    ttl_secs: u32,
+    load: impl std::future::Future<Output = Result<Option<T>, E>>,
+) -> Result<Option<T>, E> {
+    if let Some(hit) = get(key).await {
+        return Ok(Some(hit));
+    }
+    let found = load.await?;
+    if let Some(value) = &found {
+        put(key, ttl_secs, value).await;
+    }
+    Ok(found)
 }

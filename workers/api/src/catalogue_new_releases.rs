@@ -30,9 +30,13 @@ const MAX_LIMIT: usize = 60;
 /// Both feeds cover this many calendar years, ending with the current one.
 const RECENT_YEARS: i16 = 3;
 /// Release groups read from one year per round, and rounds per request: a
-/// year holds about 200,000, and a cold read costs about 10 ms per group.
+/// year holds about 200,000, and a cold read costs about 10 ms per group. A
+/// round reads twice what the page still lacks, between these bounds: nearly
+/// every group with a release in the year is new in it, so reading 200 for a
+/// page of 30 only made a cold request slower.
+const SCAN_MIN: usize = 40;
 const SCAN_GROUPS: usize = 200;
-const SCAN_ROUNDS: usize = 3;
+const SCAN_ROUNDS: usize = 5;
 const NIL: &str = "00000000-0000-0000-0000-000000000000";
 const CURSOR_VERSION: &str = "n1";
 
@@ -326,7 +330,6 @@ async fn recent(
     };
     let types = query.kind.types();
     let wanted = query.limit + 1;
-    let cap = i64::try_from(SCAN_GROUPS).unwrap_or(i64::MAX);
     let mut items: Vec<Release> = Vec::new();
     let mut rounds = 0;
     while year >= floor && items.len() < wanted {
@@ -334,6 +337,8 @@ async fn recent(
             return Ok((items, Some(Cursor { year, mbid: after })));
         }
         rounds += 1;
+        let round = ((wanted - items.len()) * 2).clamp(SCAN_MIN, SCAN_GROUPS);
+        let cap = i64::try_from(round).unwrap_or(i64::MAX);
         let scanned = db
             .query_typed(
                 SCAN_SQL,
@@ -366,7 +371,7 @@ async fn recent(
             }
         }
         match groups.last() {
-            Some(last) if groups.len() == SCAN_GROUPS => after = last.clone(),
+            Some(last) if groups.len() == round => after = last.clone(),
             _ => {
                 year -= 1;
                 after = NIL.to_owned();

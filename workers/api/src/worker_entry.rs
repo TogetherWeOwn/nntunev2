@@ -1953,6 +1953,12 @@ impl DriverErrorCode for tokio_postgres::Error {
     }
 }
 
+/// The cache key of one artist or album read; the id is lowercase, as the
+/// mirror compares it.
+fn mirror_page_key(env: Option<&Env>, slug: &str, mbid: &str) -> Option<String> {
+    catalogue_cache::key(env, &format!("{slug}/{}", mbid.to_ascii_lowercase()))
+}
+
 impl PgStore {
     fn art_origin(&self) -> Option<String> {
         catalogue_art::origin(self.env.as_ref()?)
@@ -8342,8 +8348,7 @@ impl Store for PgStore {
                         StoreError
                     })?;
                 drop(tx);
-                catalogue_cache::put(key.as_deref(), catalogue_cache::SEARCH_TTL_SECS, &found)
-                    .await;
+                catalogue_cache::put(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, &found).await;
                 Ok(found)
             },
             TOTAL_TIMEOUT_MS,
@@ -8351,26 +8356,36 @@ impl Store for PgStore {
         .await
     }
 
+    /// The page is shared catalogue data, cached per colo; a read scoped to what
+    /// the caller can play is theirs alone and goes straight to the mirror.
     async fn catalogue_page(
         &self,
         kind: crate::catalogue_detail::Kind,
         mbid: &str,
         only: Option<&[String]>,
     ) -> Result<Option<crate::catalogue_detail::Page>, StoreError> {
+        let slug = match kind {
+            crate::catalogue_detail::Kind::Artist => "artist-page",
+            crate::catalogue_detail::Kind::ReleaseGroup => "release-group-page",
+        };
+        let key = mirror_page_key(self.env.as_ref(), slug, mbid).filter(|_| only.is_none());
         Self::bounded(
             async {
-                self.require_mirror()?;
-                let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::catalogue_detail::read(&tx, kind, mbid, only)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_page");
-                        StoreError
-                    })
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let mut mirror = self.connect_mirror().await?;
+                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    crate::catalogue_detail::read(&tx, kind, mbid, only)
+                        .await
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_page");
+                            StoreError
+                        })
+                })
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8381,20 +8396,24 @@ impl Store for PgStore {
         &self,
         mbid: &str,
     ) -> Result<Option<crate::catalogue_artist_extras::About>, StoreError> {
+        let key = mirror_page_key(self.env.as_ref(), "artist-about", mbid);
         Self::bounded(
             async {
-                self.require_mirror()?;
-                let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::catalogue_artist_extras::read_extras(&tx, mbid)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.artist_extras");
-                        StoreError
-                    })
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let mut mirror = self.connect_mirror().await?;
+                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    crate::catalogue_artist_extras::read_extras(&tx, mbid)
+                        .await
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.artist_extras");
+                            StoreError
+                        })
+                })
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8405,20 +8424,29 @@ impl Store for PgStore {
         &self,
         mbid: &str,
     ) -> Result<Option<crate::catalogue_artist_extras::PickCandidates>, StoreError> {
+        let key = mirror_page_key(self.env.as_ref(), "artist-pick", mbid);
         Self::bounded(
             async {
-                self.require_mirror()?;
-                let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let mut mirror = self.connect_mirror().await?;
+                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    async {
+                        crate::catalogue_artist_extras::read_pick_candidates(&tx, mbid)
+                            .await
+                            .map_err(|_| {
+                                self.statement_failed(
+                                    "api.db.statement_failed.artist_pick_candidates",
+                                );
+                                StoreError
+                            })
+                    }
                     .await
-                    .map_err(|_| StoreError)?;
-                crate::catalogue_artist_extras::read_pick_candidates(&tx, mbid)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.artist_pick_candidates");
-                        StoreError
-                    })
+                })
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8459,20 +8487,25 @@ impl Store for PgStore {
         mbid: &str,
         section: crate::catalogue_artist_extras::Section,
     ) -> Result<Option<crate::catalogue_artist_extras::SectionPage>, StoreError> {
+        let slug = format!("artist-section-{section:?}");
+        let key = mirror_page_key(self.env.as_ref(), &slug, mbid);
         Self::bounded(
             async {
-                self.require_mirror()?;
-                let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::catalogue_artist_extras::read_section(&tx, mbid, section)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.artist_section");
-                        StoreError
-                    })
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let mut mirror = self.connect_mirror().await?;
+                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    crate::catalogue_artist_extras::read_section(&tx, mbid, section)
+                        .await
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.artist_section");
+                            StoreError
+                        })
+                })
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8500,20 +8533,24 @@ impl Store for PgStore {
         &self,
         extra: &crate::catalogue_extras::Extra,
     ) -> Result<Option<serde_json::Value>, StoreError> {
+        let key = catalogue_cache::key(self.env.as_ref(), &format!("extra/{extra:?}"));
         Self::bounded(
             async {
-                self.require_mirror()?;
-                let mut mirror = self.connect_mirror().await?;
-                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
-                    .await
-                    .map_err(|_| StoreError)?;
-                crate::catalogue_extras::read(&tx, extra)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_extra");
-                        StoreError
-                    })
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let mut mirror = self.connect_mirror().await?;
+                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    crate::catalogue_extras::read(&tx, extra)
+                        .await
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_extra");
+                            StoreError
+                        })
+                })
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8549,24 +8586,38 @@ impl Store for PgStore {
         .await
     }
 
+    /// Titles are shared catalogue data, so the shown tracks of an artist page
+    /// are cached per colo by the list asked for.
     async fn catalogue_titles(
         &self,
         wanted: &[String],
     ) -> Result<crate::catalogue_detail::Titles, StoreError> {
-        Self::bounded(
+        let key = catalogue_cache::key(
+            self.env.as_ref(),
+            &format!(
+                "titles/{}",
+                wanted.join(",").to_ascii_lowercase().replace(' ', "+")
+            ),
+        );
+        let found = Self::bounded(
             async {
-                self.require_mirror()?;
-                let db = self.connect_mirror().await?;
-                crate::catalogue_detail::titles(&db, wanted)
-                    .await
-                    .map_err(|_| {
-                        self.statement_failed("api.db.statement_failed.catalogue_titles");
-                        StoreError
-                    })
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let db = self.connect_mirror().await?;
+                    crate::catalogue_detail::titles(&db, wanted)
+                        .await
+                        .map(Some)
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.catalogue_titles");
+                            StoreError
+                        })
+                })
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
-        .await
+        .await?;
+        Ok(found.unwrap_or_default())
     }
 
     async fn play_counts(
