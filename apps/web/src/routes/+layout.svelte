@@ -81,8 +81,6 @@
 		}
 	}
 
-	const APPEARANCE_CHOICES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
-
 	function onAppearanceChange(event: Event): void {
 		chooseAppearance((event.currentTarget as HTMLSelectElement).value as Appearance);
 	}
@@ -115,6 +113,11 @@
 		systemDark = media.matches;
 		media.addEventListener('change', onChange);
 		return () => media.removeEventListener('change', onChange);
+	});
+
+	let member = $state.raw<typeof import('#lib/shell/member-shell.js') | null>(null);
+	$effect(() => {
+		if (!isPublicRoute) void import('#lib/shell/member-shell.js').then((loaded) => (member = loaded));
 	});
 
 	// Browsers without the Navigation API cannot tell, so both stay enabled there.
@@ -535,32 +538,10 @@
 			</button>
 			{#if openMenu === 'account'}
 				<div class="nt-menu" role="menu" tabindex="-1" id="nt-account-menu" onkeydown={onMenuKeydown}>
-					<a
-						role="menuitem"
-						href="/account/billing"
-						aria-current={accountEntryCurrent ? 'page' : undefined}
-					>
-						Account
-					</a>
-					<a
-						role="menuitem"
-						href="/settings"
-						aria-current={settingsEntryCurrent ? 'page' : undefined}
-					>
-						Settings
-					</a>
-					<div class="nt-menu-group" role="group" aria-label="Appearance">
-						<span aria-hidden="true">Appearance</span>
-						{#each APPEARANCE_CHOICES as [value, label] (value)}
-							<button type="button" role="menuitemradio" aria-checked={appearance === value}
-								onclick={() => chooseAppearance(value)}>
-								{label}{#if appearance === value}<Icon name="check" size={16} />{/if}
-							</button>
-						{/each}
-					</div>
-					<button type="button" role="menuitem" onclick={signOut} disabled={signingOut}>
-						Sign out
-					</button>
+					{#if member}
+						<member.AccountMenuItems appearance={appearance} choose={chooseAppearance} {signOut} {signingOut}
+							accountCurrent={accountEntryCurrent} settingsCurrent={settingsEntryCurrent} close={closeMenus} />
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -837,38 +818,6 @@
 		border-radius: var(--nt-radius);
 		background: var(--nt-bg-raised);
 		color: var(--nt-fg);
-	}
-
-	.nt-menu [role^='menuitem'] {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--nt-space-3);
-		cursor: pointer;
-		padding: var(--nt-space-2);
-		border: 0;
-		border-radius: var(--nt-radius);
-		background: transparent;
-		color: var(--nt-fg);
-		text-align: start;
-		text-decoration: none;
-		font: inherit;
-	}
-
-	.nt-menu [role^='menuitem']:not(:disabled):hover { background: var(--nt-shell-hover); }
-
-	.nt-menu-group {
-		display: flex;
-		flex-direction: column;
-		margin-block: var(--nt-space-1);
-		padding-block: var(--nt-space-1);
-		border-block: 1px solid var(--nt-border);
-	}
-	.nt-menu-group > span { padding-inline: var(--nt-space-2); color: var(--nt-fg-muted); font-size: var(--nt-text-xs); }
-
-	.nt-menu [role='menuitem'][aria-current='page'] {
-		font-weight: 600;
-		text-decoration: underline;
 	}
 
 	.nt-tabbar { display: none; background: var(--nt-shell-pane); }
