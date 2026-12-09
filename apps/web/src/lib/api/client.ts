@@ -350,6 +350,18 @@ const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
+const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
+/** The switch for requiring approval, and the members whose API keys it would stop (or has approved). */
+export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
+export type ApiPlaybackOverview = {
+	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
+};
+const isMemberId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const isApiPlaybackHolder = (value: unknown): value is ApiPlaybackHolder => {
+	const row = value as Partial<ApiPlaybackHolder> | null;
+	return isMemberId(row?.user_id) && typeof row.approved === 'boolean' && isCount(row.keys) &&
+		(row.last_used_at === null || isEpoch(row.last_used_at));
+};
 export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
 export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
@@ -444,6 +456,8 @@ const isStatus = (value: unknown): value is TrackRequestStatus =>
 const isKind = (value: unknown): value is TrackRequestKind => TRACK_REQUEST_KINDS.includes(value as TrackRequestKind);
 const isSmallInt = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isInteger(value) && value >= -32_768 && value <= 32_767;
+const invalidApiPlayback = (status: number) =>
+	new ApiError(status, 'request_failed', 'Invalid API playback response', null, false);
 const invalidTrackRequests = (status: number) =>
 	new ApiError(status, 'request_failed', 'Invalid track request response', null, false);
 
@@ -1152,6 +1166,40 @@ export class ApiClient {
 			!isEpoch(start) || !isEpoch(end) || end <= start)
 			throw invalidTrackRequests(status);
 		return { user_id: userId, used, limit, period_start: start, period_end: end };
+	}
+
+	/** Admin read: the approval switch, the holders (at most 200, unapproved first) and the totals. No key material. */
+	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			ADMIN_API_PLAYBACK, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const { switch: on, holders, approved_total, holders_total, would_lose_total } = data ?? {};
+		if (status !== 200 || typeof on !== 'boolean' || !Array.isArray(holders) || holders.length > 200 ||
+			!holders.every(isApiPlaybackHolder) || !isCount(approved_total) || !isCount(holders_total) || !isCount(would_lose_total))
+			throw invalidApiPlayback(status);
+		return { switch: on, holders, approved_total, holders_total, would_lose_total };
+	}
+
+	/** Audited and idempotent admin write for one member. An unknown member answers 422 (404 is the hidden admin namespace). Do not retry. */
+	async setApiPlaybackApproval(userId: string, approved: boolean, signal: AbortSignal): Promise<boolean> {
+		if (!isMemberId(userId) || typeof approved !== 'boolean') throw new TypeError('Invalid API playback approval');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_API_PLAYBACK}/${userId}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approved }) }
+		);
+		if (status !== 200 || data?.user_id !== userId || data.approved !== approved) throw invalidApiPlayback(status);
+		return approved;
+	}
+
+	/** Turns the approval requirement on or off through the audited settings write. Do not retry. */
+	async setApiPlaybackSwitch(on: boolean, signal: AbortSignal): Promise<boolean> {
+		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
+			`${ADMIN_SETTINGS}/api_playback_approval_required`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: on ? 1 : 0 }) }
+		);
+		if (status !== 200 || data?.key !== 'api_playback_approval_required' || data.value !== (on ? 1 : 0))
+			throw invalidApiPlayback(status);
+		return on;
 	}
 
 	/**

@@ -306,3 +306,38 @@ describe('admin track requests', () => {
 		await expect(read({ code: 'validation_failed', message: 'no member has that id' }, 422)).rejects.toMatchObject({ status: 422 });
 	});
 });
+
+describe('admin API playback approval', () => {
+	const holder = { user_id: ID, approved: false, last_used_at: 1_790_000_000, keys: 2 };
+	const overview = { switch: true, holders: [holder, { ...holder, user_id: 'm2', approved: true, last_used_at: null, keys: 0 }],
+		approved_total: 1, holders_total: 2, would_lose_total: 1 };
+
+	it('reads the switch, holders and totals, and refuses a malformed read', async () => {
+		const { api, calls } = client(200, { ...overview, extra: 1 });
+		await expect(api.readApiPlayback(signal())).resolves.toEqual(overview);
+		expect([calls[0].url, calls[0].init.method]).toEqual(['https://api.example.com/v1/admin/api-playback', 'GET']);
+		await expectInvalid(client(200, { ...overview, switch: 1 }).api.readApiPlayback(signal()), 200);
+		await expectInvalid(client(200, { ...overview, holders: [{ ...holder, keys: -1 }] }).api.readApiPlayback(signal()), 200);
+		await expectInvalid(client(200, { ...overview, would_lose_total: null }).api.readApiPlayback(signal()), 200);
+	});
+
+	it('approves and revokes one member, and flips the switch through the settings write', async () => {
+		const approve = client(200, { user_id: ID, approved: true });
+		await expect(approve.api.setApiPlaybackApproval(ID, true, signal())).resolves.toBe(true);
+		expect([approve.calls[0].url, approve.calls[0].init.method, approve.calls[0].init.body]).toEqual([
+			`https://api.example.com/v1/admin/api-playback/${ID}`, 'PUT', JSON.stringify({ approved: true })
+		]);
+		await expectInvalid(client(200, { user_id: ID, approved: true }).api.setApiPlaybackApproval(ID, false, signal()), 200);
+		await expect(approve.api.setApiPlaybackApproval('../x', true, signal())).rejects.toThrow(TypeError);
+		const unknown = await client(422, { code: 'validation_failed', message: 'no member has that id', retryable: false })
+			.api.setApiPlaybackApproval(ID, true, signal()).catch((cause: unknown) => cause);
+		expect(unknown).toMatchObject({ status: 422, code: 'validation_failed' });
+
+		const flip = client(200, { key: 'api_playback_approval_required', value: 1, previous_value: 0 });
+		await expect(flip.api.setApiPlaybackSwitch(true, signal())).resolves.toBe(true);
+		expect([flip.calls[0].url, flip.calls[0].init.body]).toEqual([
+			'https://api.example.com/v1/admin/settings/api_playback_approval_required', JSON.stringify({ value: 1 })
+		]);
+		await expectInvalid(client(200, { key: 'api_playback_approval_required', value: 1 }).api.setApiPlaybackSwitch(false, signal()), 200);
+	});
+});

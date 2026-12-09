@@ -25,6 +25,7 @@ pub mod admin;
 pub mod admin_ingest;
 pub mod admin_invite_tree;
 pub mod api_error;
+pub mod api_playback;
 pub mod auth;
 pub mod b64;
 pub mod billing;

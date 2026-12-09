@@ -10053,6 +10053,57 @@ impl Store for PgStore {
         .await
     }
 
+    async fn api_playback_allowed(&self, user_id: &str) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::api_playback::allowed_on(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn api_playback_overview(
+        &self,
+        now: u64,
+    ) -> Result<crate::api_playback::Overview, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::api_playback::overview_on(&client, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn admin_set_api_playback_approval(
+        &self,
+        actor_user_id: &str,
+        subject_user_id: &str,
+        approved: bool,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<AdminWriteOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::api_playback::set_approval_on(
+                    &mut client,
+                    actor_user_id,
+                    subject_user_id,
+                    approved,
+                    source_ip,
+                    now,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn track_request_plan_features(
         &self,
     ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
@@ -10789,6 +10840,34 @@ impl Store for PgStore {
                 .await;
                 swept?;
                 Ok(claimed?.is_some())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn release_spent_magic_slots(
+        &self,
+        scope_key: &str,
+        user_id: &str,
+        now: u64,
+    ) -> Result<u64, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let now_i = i64_of(now)?;
+                let freed = client
+                    .query_typed(
+                        handlers::RELEASE_SPENT_MAGIC_SLOTS_SQL,
+                        &[
+                            (&scope_key, Type::TEXT),
+                            (&user_id, Type::TEXT),
+                            (&now_i, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                u64::try_from(freed.len()).map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )

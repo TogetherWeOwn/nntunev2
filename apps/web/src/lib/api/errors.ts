@@ -54,6 +54,7 @@ export const KNOWN_ERROR_CODES = new Set([
 	'subscription_required',
 	'forbidden',
 	'turnstile_required',
+	'api_playback_not_approved',
 	'not_found',
 	'conflict',
 	'account_deleting',

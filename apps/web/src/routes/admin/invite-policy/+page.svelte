@@ -2,7 +2,10 @@
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
-	import { ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue, type InvitePolicyKey } from '#lib/api/client.js';
+	import {
+		ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue,
+		type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey
+	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
@@ -15,11 +18,16 @@
 	type Row = (typeof fields)[number] & { confirmed: number; draft: string; error: string; saved: boolean };
 	const account = observeAccountSession(clear);
 	const unavailable = 'Invite policy is unavailable. Reload this page to check access again.';
+	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	let owner: Fence | undefined;
 	let rows = $state<Row[]>([]);
 	let request = $state<AbortController>();
 	let saving = $state<InvitePolicyKey>();
+	let writing = $state(false);
 	let error = $state('');
+	let overview = $state.raw<ApiPlaybackOverview | null>(null);
+	let notice = $state('');
+	let playbackError = $state('');
 	let heading: HTMLHeadingElement;
 
 	function clear(message = unavailable) {
@@ -28,15 +36,27 @@
 		request = saving = undefined;
 		owner = undefined;
 		rows = [];
+		overview = null;
+		notice = playbackError = '';
 		error = message;
+	}
+
+	function denied(cause: unknown): boolean {
+		if (!(cause instanceof ApiError)) return false;
+		if (cause.code === 'reauth_required') return clear('Sign out and sign in again, then reopen this page to make changes.'), true;
+		if ([401, 403, 404].includes(cause.status)) return clear(), true;
+		return false;
 	}
 
 	onMount(() => {
 		const unsubscribe = subscribeLocalAuthTransition(() => clear());
-		void run(undefined, (client, signal) => client.readInvitePolicy(signal), (policy, fence) => {
-			owner = fence;
-			rows = fields.map((field) => ({ ...field, confirmed: policy[field.key], draft: String(policy[field.key]), error: '', saved: false }));
-		}, () => clear());
+		void (async () => {
+			await run(undefined, (client, signal) => client.readInvitePolicy(signal), (policy, fence) => {
+				owner = fence;
+				rows = fields.map((field) => ({ ...field, confirmed: policy[field.key], draft: String(policy[field.key]), error: '', saved: false }));
+			}, () => clear());
+			if (owner) await readPlayback(owner);
+		})();
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
@@ -85,27 +105,47 @@
 			row.draft = String(confirmed);
 			row.saved = true;
 		}, (cause) => {
-			if (cause instanceof ApiError) {
-				if (cause.code === 'reauth_required') return clear('Sign out and sign in again, then reopen this page to make changes.');
-				if ([401, 403, 404].includes(cause.status)) return clear();
-				if (cause.status === 422) {
-					row.error = 'The server rejected this value. Check the allowed range before saving again.';
-					return;
-				}
+			if (denied(cause)) return;
+			if (cause instanceof ApiError && cause.status === 422) {
+				row.error = 'The server rejected this value. Check the allowed range before saving again.';
+				return;
 			}
 			clear('The server didn’t confirm the change. Reload and check the current value before trying again.');
 		});
 	}
+
+	const readPlayback = (fence: Fence) => run(fence, (client, signal) => client.readApiPlayback(signal), (read) => { overview = read; },
+		(cause) => { if (!denied(cause)) playbackError = 'Couldn’t read API playback. Reload to see current approvals.'; });
+
+	/** Run one audited write, then replace the section with a fresh read; any outcome may have changed it. */
+	async function writePlayback(send: (client: ApiClient, signal: AbortSignal) => Promise<unknown>, done: string) {
+		if (request || !owner) return;
+		const fence = owner;
+		notice = playbackError = '';
+		writing = true;
+		await run(fence, send, () => { notice = done; }, (cause) => {
+			if (!denied(cause)) playbackError = 'The server didn’t confirm the change. Check the list before trying again.';
+		});
+		writing = false;
+		if (owner === fence) await readPlayback(fence);
+	}
+
+	const setSwitch = (on: boolean) => writePlayback((client, signal) => client.setApiPlaybackSwitch(on, signal),
+		on ? 'Approval is now required for API playback.' : 'API playback no longer needs approval.');
+	const setApproval = (row: ApiPlaybackHolder, approved: boolean) =>
+		writePlayback((client, signal) => client.setApiPlaybackApproval(row.user_id, approved, signal),
+			`${row.user_id} is now ${approved ? 'approved' : 'not approved'}.`);
 </script>
 
 <svelte:window onpagehide={() => clear()} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
-<svelte:head><title>NNTune — Invite policy</title></svelte:head>
+<svelte:head><title>NNTune — Admin policy</title></svelte:head>
 
 <main class="nt-page nt-page--wide" id="main-content">
-	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Invite policy</h1>
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Admin policy</h1>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if rows.length}
-		<section>
+		<section aria-labelledby="invites-heading">
+			<h2 class="nt-workbench-heading" id="invites-heading">Invites</h2>
 			<p><a href="/admin/invite-windows">Invite windows</a></p>
 			<p>Save each setting separately.</p>
 			{#each rows as row (row.key)}
@@ -124,6 +164,65 @@
 					<div role="status">{saving === row.key ? 'Saving…' : row.saved ? `Saved ${row.confirmed} ${row.unit}.` : ''}</div>
 				</form>
 			{/each}
+		</section>
+
+		<section aria-labelledby="playback-heading">
+			<h2 class="nt-workbench-heading" id="playback-heading">API playback</h2>
+			{#if playbackError}<p role="alert">{playbackError}</p>{/if}
+			{#if overview}
+				<p>
+					{#if overview.switch}
+						Approval is required. A member’s API key starts plays only after you approve that member. Plays already running finish.
+					{:else}
+						Approval is not required. Every member’s API key can start plays.
+					{/if}
+				</p>
+				<p>
+					{overview.holders_total} with API keys or approvals, {overview.approved_total} approved,
+					{overview.would_lose_total} {overview.switch ? 'refused' : 'would be refused if you turn approval on'}.
+				</p>
+				<button type="button" class="nt-button" aria-disabled={!!request} onclick={() => setSwitch(!overview?.switch)}>
+					{overview.switch ? 'Stop requiring approval' : 'Require approval'}
+				</button>
+				<div role="status">{writing ? 'Saving…' : notice}</div>
+
+				<h3 class="nt-workbench-heading" id="holders-heading">Members</h3>
+				{#if overview.holders.length}
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
+					<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="holders-caption">
+						<table class="nt-table">
+							<caption id="holders-caption" class="nt-visually-hidden">Members with API keys or approvals</caption>
+							<thead>
+								<tr>
+									<th scope="col">Member ID</th><th scope="col">Active keys</th><th scope="col">Last used</th>
+									<th scope="col">Status</th><th scope="col">Action</th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each overview.holders as row (row.user_id)}
+									<tr>
+										<th scope="row">{row.user_id}</th>
+										<td class="nt-num">{row.keys}</td>
+										<td>{row.last_used_at === null ? '—' : dateFormat.format(row.last_used_at * 1000)}</td>
+										<td>{row.approved ? 'Approved' : 'Not approved'}</td>
+										<td>
+											<button type="button" class="nt-button" aria-label={`${row.approved ? 'Revoke' : 'Approve'}: ${row.user_id}`}
+												aria-disabled={!!request} onclick={() => setApproval(row, !row.approved)}>{row.approved ? 'Revoke' : 'Approve'}</button>
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{#if overview.holders_total > overview.holders.length}
+						<p>Showing {overview.holders.length} of {overview.holders_total}.</p>
+					{/if}
+				{:else}
+					<p class="nt-empty">No member has an API key or an approval.</p>
+				{/if}
+			{:else if !playbackError}
+				<p role="status">Checking API playback…</p>
+			{/if}
 		</section>
 	{:else if !error}
 		<p role="status">Checking access…</p>

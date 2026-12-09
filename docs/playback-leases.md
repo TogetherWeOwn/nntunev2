@@ -35,6 +35,18 @@ and client on it, and that limit answers with a plain 404 before the
 per-key budget is checked. A `429` therefore comes only from requests that
 clear the address limit.
 
+**Approval for member keys (off by default).** While the admin setting
+`api_playback_approval_required` is `1`, `POST /v1/plays` with a member's key
+answers `403 api_playback_not_approved` unless an admin approved that member.
+Heartbeat, end and a renewal naming a live play stay open, so a play in
+flight finishes; a service account and cookie sessions are never gated; a store
+error answers `503`. It covers `ntk_` keys only: Subsonic credentials are a
+separate switch-off. Admins read `GET /v1/admin/api-playback` (the switch, members with an
+active `stream:read` key or an approval, and totals; no key material) and write
+`PUT /v1/admin/api-playback/{user_id}` `{"approved": true|false}` (audited as
+`api_playback.approved` / `api_playback.revoked`, idempotent, `422` for an
+unknown member). Both are session-only like the rest of `/v1/admin`.
+
 Grants from `POST /v1/plays` stream through the stream Worker's
 `GET /play/{track_id}` route at the returned `stream_url`. Send a grant only
 to that URL, never to an origin you configured yourself. A `null`

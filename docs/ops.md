@@ -1215,6 +1215,16 @@ It is built, and off:
   20 minutes; a hidden page (locked phone, background tab) may keep going on an older pass for up to 3 hours and
   the player solves the next challenge when the page is visible again. Failed challenges are not a ripping signal.
 
+## API-key playback approval
+
+Migration `0101` adds `api_playback_approvals`. Approval is off until a
+reauthenticated administrator sends `PUT /v1/admin/settings/api_playback_approval_required`
+with `{"value":1}`; `{"value":0}` switches it off again and every key plays as
+before. Read `GET /v1/admin/api-playback` first: `would_lose_total` is how many
+members with an active key a switch-on would refuse. The admin page is
+the API playback section of `/admin/invite-policy`. Service accounts never need approval. See
+[playback leases](playback-leases.md#authentication).
+
 ## LRCLIB lyrics takedown
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
