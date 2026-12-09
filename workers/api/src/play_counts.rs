@@ -1,8 +1,10 @@
 //! How many times members played a track, and how many listened to an artist in
 //! the last 30 days. A play is a row of the metered stream ledger that served at
-//! least [`PLAY_SECONDS`] seconds and was not made in a private session. Only counts reach the Worker, and only when at least
+//! least 30 seconds and was not made in a private session. Only counts reach the Worker, and only when at least
 //! [`MIN_MEMBERS`] distinct members are behind them: the `HAVING` in [`SQL`]
-//! is the privacy rule, so a smaller count is never read.
+//! is the privacy rule, so a smaller count is never read. A member adds at most
+//! one play per UTC day and today is left out, so a reader who controls two accounts
+//! cannot isolate one member's repeat plays or watch plays land live.
 
 use std::collections::HashMap;
 
@@ -25,22 +27,34 @@ macro_rules! played {
     };
 }
 
-// Rows with a track id are per-track plays; the row without one is the
-// artist's monthly listeners across all of `$2`.
+macro_rules! before_today {
+    () => {
+        "l.recorded_at < (extract(epoch FROM now())::bigint / 86400 * 86400)"
+    };
+}
+
+// Rows with a track id are per-track plays (a member-day counts once); the row
+// without one is the artist's monthly listeners across all of `$2`.
 const SQL: &str = concat!(
-    "SELECT l.track_id, count(*) AS n FROM public.stream_play_ledger l \
+    "SELECT l.track_id, count(DISTINCT (l.user_id, l.recorded_at / 86400)) AS n \
+     FROM public.stream_play_ledger l \
      WHERE l.track_id = ANY($1::text[]) AND ",
+    before_today!(),
+    " AND ",
     played!(),
     " GROUP BY l.track_id HAVING count(DISTINCT l.user_id) >= $3 \
      UNION ALL \
      SELECT NULL::text, count(DISTINCT l.user_id) FROM public.stream_play_ledger l \
      WHERE l.track_id = ANY($2::text[]) AND l.recorded_at >= $4 AND ",
+    before_today!(),
+    " AND ",
     played!(),
     " HAVING count(DISTINCT l.user_id) >= $3"
 );
 
-/// Nearest multiple of 5. Two artists' listener sets can overlap, so exact
-/// counts would let a reader subtract one from the other and see a cohort of 1 or 2.
+/// Nearest multiple of 5. Two artists' listener sets can overlap, and a count
+/// that moves by one when a member plays would show who did, so exact counts
+/// would let a reader subtract or watch their way to a cohort of 1 or 2.
 fn blur(n: i64) -> i64 {
     (n + 2) / 5 * 5
 }
@@ -79,7 +93,7 @@ pub(crate) async fn read(
         let n: i64 = row.try_get("n")?;
         match row.try_get::<_, Option<String>>("track_id")? {
             Some(track_id) => {
-                plays.tracks.insert(track_id, n);
+                plays.tracks.insert(track_id, blur(n));
             }
             None => plays.monthly_listeners = Some(blur(n)),
         }

@@ -414,7 +414,7 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
             key
         }
     };
-    // `a`: three members, one of them twice. `b`: two members play it and a third stops after 10 seconds.
+    // `a`: three members, one of them twice in a day. `b`: two members play it and a third stops after 10 seconds.
     for (member, at) in [(0, 1000), (0, 1000), (1, 1000), (2, 100)] {
         play(member, &a, 60, at).await;
     }
@@ -426,14 +426,22 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
     let read = |since: i64| crate::play_counts::read(&client, &ids, &ids, since);
 
     let counts = read(50).await.unwrap();
-    assert_eq!(counts.tracks.get(&a), Some(&4));
+    // Three member-days (a member's repeats in one day count once), shown to the nearest 5.
+    assert_eq!(counts.tracks.get(&a), Some(&5));
     assert_eq!(counts.tracks.get(&b), None);
     assert_eq!(counts.monthly_listeners, Some(5));
     // Only plays since the cutoff make monthly listeners; two members are below the floor.
     assert_eq!(read(500).await.unwrap().monthly_listeners, None);
-    // A third member playing `b` lifts it over the floor; a private-session play never counts.
+    // Today is left out, so a play that just landed cannot be told apart from the count before it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    play(3, &b, 60, now).await;
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
+    // A third member playing `b` on an earlier day lifts it over the floor; a private-session play never counts.
     let key = play(3, &b, 60, 1000).await;
-    assert_eq!(read(500).await.unwrap().tracks.get(&b), Some(&3));
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), Some(&5));
     client
         .execute(
             "INSERT INTO public.private_plays (user_id, play_key, marked_at) VALUES ($1, $2, 1000)",
