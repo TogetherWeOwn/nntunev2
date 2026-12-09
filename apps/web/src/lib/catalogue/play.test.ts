@@ -49,4 +49,15 @@ describe('enqueueNext', () => {
 		expect(replaceQueue.mock.calls[0]![0].tracks.map((track) => track.id)).toEqual(['now', 'a', 'later']);
 		expect(announceQueue).toHaveBeenCalledWith('T a will play next.', true);
 	});
+
+	it('says so, and queues nothing, when the song is already playing or next', async () => {
+		const queue = createQueueController(createQueue([
+			{ id: 'a', title: 'A', artist: '', streamUrl: '' }, { id: 'b', title: 'B', artist: '', streamUrl: '' }
+		]));
+		const replaceQueue = vi.fn(() => true);
+		const announceQueue = vi.fn();
+		await enqueueNext({ queue, replaceQueue, announceQueue } as never, [row('a', true, 'a'), row('b', true, 'b')]);
+		expect(replaceQueue).not.toHaveBeenCalled();
+		expect(announceQueue).toHaveBeenCalledWith('Already next in the queue.', true);
+	});
 });

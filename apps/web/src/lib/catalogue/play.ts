@@ -54,7 +54,9 @@ export async function enqueueNext(player: ReturnType<typeof getAppPlayer>, track
 	const available = tracks.filter((track) => track.available);
 	if (!available.length) return;
 	player.queue.adoptCatalogueTracks(available.map(playId));
-	if (player.replaceQueue(insertTracksNext(player.queue.snapshot, available.map(queuedTrack)))) {
+	const next = insertTracksNext(player.queue.snapshot, available.map(queuedTrack));
+	if (next === player.queue.snapshot) return void player.announceQueue('Already next in the queue.', true);
+	if (player.replaceQueue(next)) {
 		player.announceQueue(available.length === 1 ? `${available[0]!.title} will play next.` : `${available.length} songs will play next.`, true);
 	}
 }
