@@ -29,7 +29,6 @@ const RECIPIENT: &str = "library-invitee";
 const OTHER_MEMBER: &str = "library-unrelated";
 const JOB: &str = "catalogue-new";
 const MBID: &str = "ab310000-0000-4000-8000-000000000000";
-const OTHER_RELEASE: &str = "ab310000-0000-4000-8000-000000000001";
 
 async fn connect() -> Client {
     connect_fixture(DB).await

@@ -141,6 +141,15 @@ pub(super) async fn exercise(
             .map(|row| row.get(0))
             .collect()
     };
+    // A live play holds slot 0, so the service key's streams start in the extra slots.
+    writer
+        .execute(
+            "INSERT INTO public.playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at)
+             VALUES ($1, 'browser-tab', $2, 'held-play', 1, $3, $4)",
+            &[&bot, &track, &(now + 3600), &now],
+        )
+        .await
+        .unwrap();
     // Lapse slot 0 so a committed seal would show as expiry 0.
     let held: i64 = writer
         .query_one(
