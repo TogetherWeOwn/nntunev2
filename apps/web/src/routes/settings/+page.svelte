@@ -25,7 +25,10 @@
 	let settled = $state(false);
 	let saveFailed = $state(false);
 	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
-	onMount(() => void catalogueVisibility.playableOnly().then(() => (settled = true)));
+	onMount(() => {
+		preferences.load();
+		void catalogueVisibility.playableOnly().then(() => (settled = true));
+	});
 	// The account menu's Keyboard shortcuts entry asks for the dialog.
 	$effect(() => {
 		if (!shortcutsRequest.pending) return;
