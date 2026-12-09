@@ -765,6 +765,30 @@ for 0086. To refresh, rerun both steps with a newer dump and `load --prune`, so 
 recording MusicBrainz has since retitled does not keep its old alias. Rollback
 is to stop running the loader and ship a forward migration dropping the table.
 
+## Release barcodes (0091)
+
+0091 adds `mb_release_barcode`: the barcode of each release, as a 14-digit
+GTIN (a UPC-A, EAN-13 or EAN-8 of one product pads to the same value), so the
+fulfilment matcher can tell which MusicBrainz release a source album is. Only
+releases with a barcode get a row. Rows cascade from `mb_release`, and the table
+copies `mb_search_track`'s `SELECT` grants. The mirror's import and replay carry
+no barcodes; `release_barcode_load.py` fills the table from the CC0 core dump
+and nothing else writes it.
+
+```
+python3 release_barcode_load.py extract mbdump.tar.bz2 barcodes.tsv
+python3 release_barcode_load.py load barcodes.tsv
+```
+
+`extract` streams the `release` table out of the archive (or an extracted
+directory, or `-` for a tar on stdin) and writes `release_mbid, barcode`. `load`
+upserts it through `psql` in 20000-row chunks, one transaction each, skipping
+releases absent from `mb_release`, so rerunning is safe. Credentials come from
+the `PG*` environment, as for the other loaders; run it as the table owner. A
+barcode MusicBrainz later removes stays until the table is rebuilt. To refresh,
+rerun both steps with a newer dump. Rollback is to stop running the loader and
+ship a forward migration dropping the table.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw

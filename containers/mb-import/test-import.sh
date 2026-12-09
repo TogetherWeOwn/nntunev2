@@ -52,7 +52,7 @@ check() {
 }
 
 reset_db() {
-  db -c "TRUNCATE mb_recording_display_title, mb_recording_credit, mb_recording_artist, mb_recording_redirect, mb_artist_redirect, mb_track, mb_recording_isrc, mb_recording_music_video, mb_recording_url, mb_artist_url, mb_recording, mb_release, mb_url, mb_release_group, mb_artist, mb_import_dlq;" \
+  db -c "TRUNCATE mb_release_barcode, mb_recording_display_title, mb_recording_credit, mb_recording_artist, mb_recording_redirect, mb_artist_redirect, mb_track, mb_recording_isrc, mb_recording_music_video, mb_recording_url, mb_artist_url, mb_recording, mb_release, mb_url, mb_release_group, mb_artist, mb_import_dlq;" \
      -c "UPDATE mb_import_cursor SET lines_done = 0;" \
      -c "UPDATE mb_import_state SET last_packet = 0, last_applied_at = NULL, lag_seconds = NULL;" >/dev/null
 }
