@@ -32,10 +32,11 @@ WORKDIR /job
 COPY containers/mb-import/import.sh /job/import.sh
 COPY containers/mb-import/etl.sh /job/etl.sh
 COPY containers/mb-import/etl.py /job/etl.py
+COPY containers/mb-import/load_extras.py /job/load_extras.py
 COPY containers/mb-import/replicate.sh /job/replicate.sh
 COPY containers/mb-import/pg-env.sh /job/pg-env.sh
 COPY --from=validator /src/target/release/mb-validate /usr/local/bin/mb-validate
-RUN chmod 0755 /job/import.sh /job/etl.sh /job/etl.py /job/replicate.sh /job/pg-env.sh \
+RUN chmod 0755 /job/import.sh /job/etl.sh /job/etl.py /job/load_extras.py /job/replicate.sh /job/pg-env.sh \
     && chown -R postgres:postgres /job
 # Keep the ETL test stage in the default build graph without shipping tests.
 COPY --from=test /tmp/mb-import-tests-passed /tmp/mb-import-tests-passed

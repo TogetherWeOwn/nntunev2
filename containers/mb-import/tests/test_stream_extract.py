@@ -52,6 +52,8 @@ class StreamExtractTest(unittest.TestCase):
         etl = load("etl", ROOT / "etl.py")
         extract = load("stream_extract", EXTRACT)
         self.assertEqual(set(extract.REQUIRED_TABLES), set(etl.FIELD_COUNTS))
+        self.assertLessEqual(set(extract.EXTRAS_TABLES), set(extract.REQUIRED_TABLES))
+        self.assertFalse({"track", "medium", "isrc", "artist_credit_name"} & set(extract.EXTRAS_TABLES))
 
     def run_extract(self, members):
         out = tempfile.mkdtemp()
@@ -1153,6 +1155,120 @@ class LabelProjectionTest(ProjectionTestCase):
                 self.assertEqual(self.curated.readlink(), target)
                 self.assertEqual({p.name: p.read_bytes() for p in self.curated.iterdir()}, before)
                 self.assertEqual(list(self.raw.glob(".curated-*")), [self.raw / target])
+
+
+class ExtrasProjectionTest(ProjectionTestCase):
+    """MB_ETL_KEEP_DIR: the parity mirror sidecars, scoped to the keep lists."""
+
+    def setUp(self):
+        super().setUp()
+        self.keep = ROOT / "tests" / "fixtures" / "keep"
+        self.expected = ROOT / "tests" / "expected" / "extras"
+        ts = "\t0\t2025-01-01 00:00:00+00\t0\t\t\n"
+        # Link 278/279 are two instrument links of one artist-recording pair; 280 has no attributes.
+        for table, rows in (
+            ("l_artist_recording", ((600, 278, 10, 50), (601, 279, 10, 50), (602, 280, 10, 50), (603, 280, 20, 51))),
+            ("l_recording_work", ((610, 281, 50, 80), (611, 281, 51, 81))),
+            ("l_artist_work", ((620, 282, 10, 80), (621, 282, 20, 81))),
+        ):
+            with (self.raw / table).open("a") as out:
+                out.write("".join("\t".join(map(str, row)) + ts for row in rows))
+
+    def run_keep(self, directory=None, **mode):
+        return self.run_etl(directory or self.raw, MB_ETL_KEEP_DIR=str(self.keep), **mode)
+
+    def assert_expected(self, curated, suffix=""):
+        for expected in sorted(self.expected.iterdir()):
+            actual = (curated / (expected.name + suffix)).read_bytes()
+            self.assertEqual(gzip.decompress(actual) if suffix else actual, expected.read_bytes(), expected.name)
+
+    def refused(self, error, **mode):
+        result = self.run_keep(**mode)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(error, result.stderr)
+        self.assertEqual(list(self.raw.glob(".curated-*")), [])
+
+    def test_only_the_extras_sidecars_are_written_from_only_the_extras_inputs(self):
+        extract = load("stream_extract", EXTRACT)
+        members = {f"mbdump/{p.name}": p.read_bytes() for p in self.raw.iterdir() if p.is_file()}
+        self.assertIn("mbdump/track", members)
+        for path in self.raw.iterdir():
+            if path.name not in extract.EXTRAS_TABLES:
+                path.unlink()
+        result = self.run_keep()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name for p in self.curated.iterdir()}, {p.name for p in self.expected.iterdir()})
+        self.assert_expected(self.curated)
+        self.assertNotIn("track=", result.stdout)
+
+        packed = self.tmp / "packed"
+        extracted = subprocess.run([sys.executable, str(EXTRACT), "--extras", str(packed)],
+                                   input=tar_bytes(members), capture_output=True, check=False)
+        self.assertEqual(extracted.returncode, 0, extracted.stderr)
+        self.assertEqual(sorted(p.name for p in packed.glob("*.gz")), sorted(f"{t}.gz" for t in extract.EXTRAS_TABLES))
+        streamed = self.run_keep(packed, MB_ETL_CONSUME_INPUTS="1", MB_ETL_GZIP_OUTPUT="1")
+        self.assertEqual(streamed.returncode, 0, streamed.stderr)
+        self.assert_expected(packed / "curated", ".gz")
+        self.assertEqual(sorted(p.name for p in packed.glob("*.gz")), [])
+
+    def test_without_keep_dir_only_the_legacy_sidecars_are_written(self):
+        result = self.run_etl(self.raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = {p.name for p in self.curated.iterdir()}
+        for new in ("area", "artist_info", "artist_link", "genre_wikidata", "link_type"):
+            self.assertNotIn(f"mbdump-{new}.tsv", written)
+        legacy = (self.curated / "mbdump-artist_recording.tsv").read_text().splitlines()
+        self.assertEqual([row.split("\t")[2] for row in legacy], ["instrument", "producer", "producer"])
+        self.assertEqual(len((self.curated / "mbdump-artist_alias.tsv").read_text().splitlines()), 4)
+
+    def test_keep_dir_is_required_complete_and_not_import_only(self):
+        self.refused("MB_ETL_KEEP_DIR cannot be combined with MB_ETL_IMPORT_ONLY", MB_ETL_IMPORT_ONLY="1")
+        keep = self.tmp / "keep"
+        shutil.copytree(self.keep, keep)
+        (keep / "recordings.txt").unlink()
+        result = self.run_etl(self.raw, MB_ETL_KEEP_DIR=str(keep))
+        self.assertEqual((result.returncode, "missing recordings.txt" in result.stderr), (1, True), result.stderr)
+        (keep / "recordings.txt").write_text("not-an-mbid\n")
+        result = self.run_etl(self.raw, MB_ETL_KEEP_DIR=str(keep))
+        self.assertIn("line 1 is not an MBID", result.stderr)
+        (keep / "recordings.txt").write_text("99999999-9999-4999-8999-999999999999\n")
+        result = self.run_etl(self.raw, MB_ETL_KEEP_DIR=str(keep))
+        self.assertIn("none of the recordings.txt MBIDs is in the dump", result.stderr)
+
+    def test_dangling_or_malformed_extras_refuse_publication(self):
+        for table, old, new, error in (
+            ("artist", b"\t101\t\\N\n", b"\t999\t\\N\n", "references missing begin area 999"),
+            ("artist", b"\t1970\t5\t", b"\t1970\t13\t", "invalid date"),
+            ("release_group_secondary_type", b"Live", b"Gig", "is not in SECONDARY_TYPE_NAMES"),
+            ("release_group_secondary_type_join", b"40\t6\t", b"40\t7\t", "has missing secondary type 7"),
+            ("release_country", b"30\t103\t", b"30\t104\t", "no iso_3166_1 code"),
+            ("url", b"https://www.wikidata.org/wiki/Q4142", b"https://example.org/Q4142", "non-entity Wikidata URL"),
+            ("url", b"170\tabababab", b"9170\tabababab", "genre-url link 276 references missing url 170"),
+            ("l_genre_url", b"1\t276\t1\t170", b"1\t999\t1\t170", "references missing link 999"),
+        ):
+            with self.subTest(table=table, error=error):
+                path = self.raw / table
+                original = path.read_bytes()
+                self.assertIn(old, original)
+                path.write_bytes(original.replace(old, new, 1))
+                try:
+                    self.refused(error)
+                finally:
+                    path.write_bytes(original)
+
+    def test_artist_links_are_capped_by_kind_and_deduplicated(self):
+        urls = self.raw / "url"
+        links = self.raw / "l_artist_url"
+        with urls.open("a") as out_urls, links.open("a") as out_links:
+            for number in range(100, 160):
+                out_urls.write(f"{number + 1000}\tabababab-0000-4000-8000-{number + 1000:012d}\thttps://s.example/{number}\t0\t2025-01-01 00:00:00+00\n")
+                out_links.write(f"{900 + number}\t209\t10\t{number + 1000}\t0\t2025-01-01 00:00:00+00\t0\t\t\n")
+        self.assertEqual(self.run_keep().returncode, 0)
+        rows = [row.split("\t") for row in (self.curated / "mbdump-artist_link.tsv").read_text().splitlines()]
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(len({row[2] for row in rows}), 40)
+        self.assertEqual(rows[0][1], "official_site")
+        self.assertEqual({row[1] for row in rows}, {"official_site"})
 
 
 if __name__ == "__main__":

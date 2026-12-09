@@ -436,3 +436,8 @@ sha256 = "1fec3bfb0d245b77ab6d71eb26b00ca2c2ddea1beb9198ea00a5a943facdbbdc"
 file = "0086_mb_recording_credit.sql"
 target = "mirror"
 sha256 = "c85429f7d702bb291f8f7496140b4a53463bf68f3bf446d18092bbbfc1168a70"
+
+[[migration]]
+file = "0087_mb_mirror_extras.sql"
+target = "mirror"
+sha256 = "c20dd890c66b1848b2adc0a98e2e2ba72468f206a67198307fd2fc9b5586faf1"

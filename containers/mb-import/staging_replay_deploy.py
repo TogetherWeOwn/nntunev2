@@ -51,6 +51,7 @@ MIRROR_SCHEMA = {
     "0081_mb_search_track_next.sql": "3d938ff59c68426785851a01eefe023ce7ff24dc2537c4b1b2ed71fae88b7382",
     "0083_mb_search_track_swap.sql": "92e2b75a4ee88e692f600f10d960b24315397f730cafdd8e06bfccda71371bdc",
     "0086_mb_recording_credit.sql": "d68819642b3a087d910b6e62a83ac880c8b1b29d26f0a8f25f7bf404eac3a396",
+    "0087_mb_mirror_extras.sql": "f6c441474916c5773a5e6f8e4de0c228bb6a5f7589c3f44822d714f5431146db",
 }
 DISK_CAP = 50 * 1024 ** 3
 RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")

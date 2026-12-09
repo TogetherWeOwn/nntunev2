@@ -128,7 +128,7 @@ def mirror_files():
             "0071_mb_url_link_indexes.sql", "0077_mb_search_views.sql",
             "0078_mb_suggest_indexes.sql", "0079_mb_drop_narrow_prefix_indexes.sql",
             "0080_mb_release_artist_covering_index.sql", "0081_mb_search_track_next.sql",
-            "0083_mb_search_track_swap.sql", "0086_mb_recording_credit.sql")
+            "0083_mb_search_track_swap.sql", "0086_mb_recording_credit.sql", "0087_mb_mirror_extras.sql")
 
 
 def snapshot_sql():
