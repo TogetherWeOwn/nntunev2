@@ -79,6 +79,14 @@
       "verdict": "approve",
       "model": "claude-opus-5-5",
       "reference": "0083 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "26ced7e5dc37bd5ed9010839facd01f9f89f796bd0c79d13f27f0920b186c9c1",
+      "ref": "be425147c86c6f8ce8dda4334baeeacbac2c638b",
+      "verdict": "approve",
+      "model": "claude-opus-5-5",
+      "reference": "0086 release review of mirror-apply by a fresh Claude Opus 5.5 reviewer, verdict posted as a comment on this approval PR"
     }
   ]
 }
