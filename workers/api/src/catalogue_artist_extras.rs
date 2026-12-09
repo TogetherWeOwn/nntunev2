@@ -182,6 +182,8 @@ impl Extras {
             title: title.clone(),
             artist_mbid: Some(self.artist.mbid.clone()),
             artist: Some(self.artist.name.clone()),
+            artists: Vec::new(),
+            artist_credit: None,
             release_mbid: Some(recording.release_mbid.clone()),
             release: Some(release.clone()),
             year: recording.year,
