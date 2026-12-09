@@ -80,6 +80,7 @@ MIRROR_FILES = [
     ("0081_mb_search_track_next.sql", "fed5901736a46f6254b04d6a545ed73233d2d6b80bb0638d0064e56a7ea861dd"),
     ("0083_mb_search_track_swap.sql", "aa95c485d8c5ecad9711c1854b687532ea1573fb654cba1bf363518c872bd21d"),
     ("0086_mb_recording_credit.sql", "c85429f7d702bb291f8f7496140b4a53463bf68f3bf446d18092bbbfc1168a70"),
+    ("0087_mb_mirror_extras.sql", "c20dd890c66b1848b2adc0a98e2e2ba72468f206a67198307fd2fc9b5586faf1"),
 ]
 
 ADVISORY_KEY = 7271901

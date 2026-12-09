@@ -136,6 +136,78 @@ label MBID, COPY-decoded name, and COPY-decoded locale. An empty input emits
 an empty sidecar; malformed projected fields or dangling label IDs refuse
 publication. Disk-bounded mode emits the same TSV content under `.tsv.gz`.
 
+### Parity sidecars (`MB_ETL_KEEP_DIR`)
+
+`MB_ETL_KEEP_DIR=<dir>` (a directory of `artists.txt`, `release_groups.txt` and
+`recordings.txt`: lowercase MBIDs, one per line, taken from the live mirror's
+search views) switches the ETL to a different job: it writes only the sidecars
+below for the `mb_*` parity tables, and none of the ten import files, the 0070
+files or the other sidecars above. Without it the ETL writes exactly the sidecars
+described above, in their old shapes, so a new sidecar is never silently written
+at full dump scale. It cannot be combined with `MB_ETL_IMPORT_ONLY`. An empty or
+missing keep file, a malformed MBID, or a list that matches nothing in the dump
+refuses publication. Every row ends with the dump timestamp.
+
+Keep mode reads only the 28 tables in `stream_extract.EXTRAS_TABLES`; it never
+needs `track` (about 100M rows in the full dump), `medium`, `isrc`,
+`artist_credit_name`, `artist_type`, `release_group_primary_type`, the redirect
+tables, the release, release group, recording, work and label alias tables, or
+`l_recording_url`, `l_recording_recording` and `l_artist_release`. Extract and
+run it on the host with:
+
+```sh
+lbzip2 -dc mbdump.tar.bz2 | python3 stream_extract.py --extras "$DUMP_DIR"
+DUMP_TS=<ISO-8601 timestamp> MB_ETL_KEEP_DIR=<keep-dir> \
+  MB_ETL_CONSUME_INPUTS=1 MB_ETL_GZIP_OUTPUT=1 ./etl.sh "$DUMP_DIR"
+```
+
+New sidecars (columns before the timestamp; dates are `YYYY-MM-DD` padded to a
+full day followed by a precision of `4`, `7` or `10`; a year before 1 AD is no
+date, since the mirror's `date` column cannot hold it):
+
+| Sidecar | Columns | Scope |
+| --- | --- | --- |
+| `area` | MBID, name, ISO 3166-1 code or `\N` | all areas |
+| `artist_info` | artist, area, begin area, begin date, precision, end date, precision, ended (`t`/`f`) | keep artists with any of those values |
+| `genre` | MBID, name | all genres |
+| `link_type` | upstream id, `<entity0>-<entity1>`, name | all link types |
+| `release_group_info` | group, first release date, precision, secondary-type bitmask | keep groups with a date or a type |
+| `release_info` | release, earliest release-event date, precision, country code or `\N` | releases of keep groups with a dated event |
+| `artist_relation` | source artist, target artist, link type id | `l_artist_artist` rows with either end in the keep artists |
+| `artist_link` | artist, kind, URL (COPY text) | keep artists, see below |
+| `artist_wikidata` | artist, Wikidata Q-id | keep artists |
+| `genre_wikidata` | genre, Wikidata Q-id | all genres |
+
+- `first release date` is the earliest padded date across the group's releases in
+  `release_country` and `release_unknown_country`; the finer precision wins a tie.
+  `release_info` takes its earliest event the same way, preferring an event with
+  a country on a tie. Country codes are the dump's own `iso_3166_1` codes, so
+  `XW` and `XE` stay. A country area with no code refuses publication.
+- The bitmask is `1 << (release_group_secondary_type.id - 1)`. `etl.py`
+  `SECONDARY_TYPE_NAMES` pins the twelve id and name pairs of dump 20261205 and
+  refuses a dump that differs, so the table, the Rust side and the docs change together.
+- `artist_link` keeps one kind, `official_site` (upstream `official homepage`),
+  from `ARTIST_LINK_KINDS`; every other artist-URL type and every deprecated type is
+  dropped. URLs are deduplicated per artist and capped at 40.
+  `artist_wikidata` and `genre_wikidata` read the `wikidata` links; a URL that is
+  not an entity page refuses publication.
+- `artist_genre` is not written here. The Wikidata step joins these two files.
+
+Shape changes for sidecars the ETL already wrote (extras mode only):
+
+- `artist_recording`: artist, recording, upstream `link_type.id`, `detail`
+  (attribute names joined by `, `, sorted, `\N` when none), timestamp. Only
+  recordings in `recordings.txt`. `recording_work`: recording, work, link type id;
+  only recordings in `recordings.txt`. `artist_work`: artist, work, link type id;
+  only works linked to a keep recording. Rows are deduplicated by endpoints and
+  type id.
+- `work` is limited to those works. `artist_alias` is limited to keep artists
+  (the other alias sidecars are not written in keep mode).
+  `release_label` is limited to releases of keep groups and `label` to the labels
+  those rows use.
+
+`mb-import-validate` accepts the old shapes only.
+
 `import.sh` still loads only its existing ten files; no database table or read
 route consumes the sidecars yet. To regenerate an older snapshot with the
 sidecars, use a fresh dump directory and keep the original dump timestamp. An
@@ -798,3 +870,33 @@ with `first_cycle_still_running` and leaves the service running with the timer
 disabled: stopping it mid-packet could leave a hot SQLite journal that the
 read-only `plan` cannot open. Once the service is inactive with no queued start
 job, `plan` and `apply` again; both refuse until then. `rollback` stops both units and retains both checkpoints.
+
+## Wikidata genres
+
+`python3 -I wikidata_genres.py <curated-dir> --cache-dir <dir> --out-dir <dir> [--limit N]` reads the ETL sidecars `mbdump-artist_wikidata.tsv`, `mbdump-genre_wikidata.tsv` and `mbdump-genre.tsv` and writes `mbdump-artist_genre.tsv` (artist MBID, genre MBID; sorted, deduplicated) plus `artist_genre.report.json` (counts, unmapped top 50 labels, requests, elapsed) to `--out-dir`.
+It batches 50 artists per `wbgetentities` call, reads P136 (genre), maps each Q-id through the genre table, and maps leftovers by exact case-folded English label to the MB genre name. Anything else is dropped and counted.
+It is a polite client (`nntune-genre-sidecar/1.0`, one request at a time, at most 2 per second, `maxlag=5`, backoff on 429/503 and `Retry-After`), and `--cache-dir` keeps every answer, so a rerun costs no requests; delete the cache to refresh.
+Licence basis: MusicBrainz's own artist-genre votes are CC BY-NC-SA and are never loaded; only the CC0 genre list and Wikidata's CC0 P136 claims feed the table ([ADR 0012](../../docs/adr/0012-compliant-youtube-video-and-brainz-data.md)).
+
+## Extra tables loader (0087)
+
+`migrations/0087_mb_mirror_extras.sql` adds the artist, release, genre and credit
+tables (`mb_area` through `mb_artist_link`) and the ledger
+`mb_extras_load`. They have no foreign keys and no audit columns, and the
+replay and refresh jobs never touch them. The new tables copy
+`mb_search_track`'s `SELECT` grants in the migration; the ledger is not
+granted. Apply it through the protected mirror modes like `0065`; creating
+empty tables blocks nothing. Rollback is a forward migration dropping them.
+
+`python3 -I load_extras.py <curated-dir> [<genre-dir>]` (in the image as `/job/load_extras.py`)
+fills them from the ETL sidecars, which may be `.tsv` or `.tsv.gz`. The
+connection comes from the libpq `PG*` environment, never argv. For each table,
+one transaction refuses a table that already holds rows, `COPY`s the sidecar
+and records the ledger row (sha256 of the decoded sidecar bytes, row count).
+A table already recorded with the same sha256 is skipped. One recorded with a
+different sha256 is refused before anything loads; truncate the table and
+delete its `mb_extras_load` row first. `--only mb_<table>` loads one table and
+`--dry-run` checks files and column counts without a database. The
+`SIDECARS` table at the top of the script is the one place that maps a table to
+its sidecar and column order: a `-` column is dropped, and every sidecar ends
+with the dump timestamp.

@@ -10,7 +10,13 @@
 	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
-	import { onMount } from 'svelte';
+	import { preferences, t } from '#lib/settings/preferences.svelte.js';
+	import SwitchRow from '#lib/settings/SwitchRow.svelte';
+	import ShortcutHelp from '#lib/player/ShortcutHelp.svelte';
+	import { appShortcutActions } from '#lib/player/appShortcuts.js';
+	import { LOCALES, isLocale } from '#lib/i18n/messages.js';
+	import { onMount, untrack } from 'svelte';
+	import { shortcutsRequest } from '#lib/shell/shortcuts-request.svelte.js';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 
@@ -18,7 +24,17 @@
 
 	let settled = $state(false);
 	let saveFailed = $state(false);
-	onMount(() => void catalogueVisibility.playableOnly().then(() => (settled = true)));
+	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
+	onMount(() => {
+		preferences.load();
+		void catalogueVisibility.playableOnly().then(() => (settled = true));
+	});
+	// The account menu's Keyboard shortcuts entry asks for the dialog.
+	$effect(() => {
+		if (!shortcutsRequest.pending) return;
+		shortcutsRequest.take();
+		untrack(() => void shortcutHelp?.open());
+	});
 	async function toggle() {
 		saveFailed = !(await catalogueVisibility.set(!catalogueVisibility.showUnavailable));
 	}
@@ -65,29 +81,61 @@
 </svelte:head>
 
 <main class="nt-page" id="main-content">
-	<h1 class="nt-workbench-title">Settings</h1>
+	<h1 class="nt-workbench-title">{t('settings.title')}</h1>
 
 	<section aria-labelledby="settings-appearance-heading">
-		<h2 class="nt-workbench-heading" id="settings-appearance-heading">Appearance</h2>
-		<p>Applies to this browser.</p>
+		<h2 class="nt-workbench-heading" id="settings-appearance-heading">{t('menu.appearance')}</h2>
+		<p>{t('settings.thisBrowser')}</p>
 		{@render appearanceControl?.()}
 	</section>
 
+	<section aria-labelledby="settings-language-heading">
+		<h2 class="nt-workbench-heading" id="settings-language-heading">{t('settings.language')}</h2>
+		<p><label for="settings-language">{t('settings.language.label')}</label></p>
+		<select id="settings-language" aria-describedby="settings-language-hint" value={preferences.locale}
+			onchange={(event) => { const next = event.currentTarget.value; if (isLocale(next)) preferences.set({ locale: next }); }}>
+			{#each LOCALES as [code, name] (code)}<option value={code}>{name}</option>{/each}
+		</select>
+		<p id="settings-language-hint">{t('settings.language.hint')} {t('settings.thisBrowser')}</p>
+	</section>
+
 	<section aria-labelledby="settings-catalogue-heading">
-		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">Catalogue</h2>
-		<div class="nt-row">
-			<div>
-				<label for="show-unavailable" id="show-unavailable-label">Show songs we don’t have yet</label>
-				<p id="show-unavailable-hint">Turn off to see only songs you can play right now. Songs we don’t have stay hidden, with no Request buttons.</p>
-			</div>
-			<button type="button" class="switch" id="show-unavailable" role="switch" aria-checked={catalogueVisibility.showUnavailable}
-				aria-labelledby="show-unavailable-label" aria-describedby="show-unavailable-hint" disabled={!catalogueVisibility.loaded} onclick={toggle}><span></span></button>
-		</div>
+		<h2 class="nt-workbench-heading" id="settings-catalogue-heading">{t('settings.catalogue')}</h2>
+		<SwitchRow id="show-unavailable" label={t('settings.catalogue.label')} hint={t('settings.catalogue.hint')}
+			checked={catalogueVisibility.showUnavailable} disabled={!catalogueVisibility.loaded} onclick={toggle} />
 		{#if settled && !catalogueVisibility.loaded}
-			<p role="alert">We couldn’t load this setting. Reload the page to try again.</p>
+			<p role="alert">{t('settings.catalogue.loadFailed')}</p>
 		{:else if saveFailed}
-			<p role="alert">We couldn’t save this setting. Try again.</p>
+			<p role="alert">{t('settings.catalogue.saveFailed')}</p>
 		{/if}
+	</section>
+
+	<section aria-labelledby="settings-explicit-heading">
+		<h2 class="nt-workbench-heading" id="settings-explicit-heading">{t('settings.explicit')}</h2>
+		<SwitchRow id="allow-explicit" label={t('settings.explicit.label')} hint={`${t('settings.explicit.hint')} ${t('settings.thisBrowser')}`}
+			checked={preferences.explicit} onclick={() => preferences.set({ explicit: !preferences.explicit })} />
+	</section>
+
+	<section aria-labelledby="settings-playback-heading">
+		<h2 class="nt-workbench-heading" id="settings-playback-heading">{t('settings.playback')}</h2>
+		<SwitchRow id="autoplay" label={t('settings.autoplay.label')} hint={`${t('settings.autoplay.hint')} ${t('settings.thisBrowser')}`}
+			checked={preferences.autoplay} onclick={() => preferences.set({ autoplay: !preferences.autoplay })} />
+		<SwitchRow id="show-now-playing" label={t('settings.nowPlaying.label')} hint={`${t('settings.nowPlaying.hint')} ${t('settings.thisBrowser')}`}
+			checked={preferences.showNowPlaying} onclick={() => preferences.set({ showNowPlaying: !preferences.showNowPlaying })} />
+	</section>
+
+	<section aria-labelledby="settings-install-heading">
+		<h2 class="nt-workbench-heading" id="settings-install-heading">{t('settings.install')}</h2>
+		<p>{t('settings.install.hint')}</p>
+		<ul class="nt-rows" role="list">
+			<li><a class="nt-row" href="/install">{t('menu.install')}</a></li>
+		</ul>
+	</section>
+
+	<section aria-labelledby="settings-shortcuts-heading">
+		<h2 class="nt-workbench-heading" id="settings-shortcuts-heading">{t('settings.shortcuts')}</h2>
+		<p>{t('settings.shortcuts.hint')}</p>
+		<ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />
 	</section>
 
 	<section aria-labelledby="settings-library-heading">
@@ -157,15 +205,3 @@
 	{/snippet}
 </main>
 
-<style>
-	.nt-row label { font-weight: var(--nt-weight-strong); }
-	.nt-row p { margin: var(--nt-space-px-4) 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
-	.nt-row button.switch { flex: none; position: relative; inline-size: 2.75rem; min-block-size: 0; block-size: 1.5rem; padding: 0; border: 0; border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint-press); box-shadow: inset 0 0 0 1px var(--nt-fg-muted); cursor: pointer; transition: background-color 120ms; }
-	.nt-row button.switch:hover:enabled { background: var(--nt-surface-tint-press); }
-	.nt-row button.switch[aria-checked='true'], .nt-row button.switch[aria-checked='true']:hover:enabled { background: var(--nt-accent); box-shadow: none; }
-	.nt-row button.switch:focus-visible { outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring); outline-offset: var(--nt-focus-ring-offset); }
-	.nt-row button.switch:disabled { cursor: default; }
-	.switch span { position: absolute; inset-block-start: 0.1875rem; inset-inline-start: 0.1875rem; inline-size: 1.125rem; block-size: 1.125rem; border-radius: 50%; background: var(--nt-fg); transition: transform 120ms; }
-	.switch[aria-checked='true'] span { background: var(--nt-accent-fg); transform: translateX(1.25rem); }
-	@media (prefers-reduced-motion: reduce) { .nt-row button.switch, .switch span { transition: none; } }
-</style>
