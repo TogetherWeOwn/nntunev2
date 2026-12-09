@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onDestroy, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { afterNavigate, goto } from '$app/navigation';
@@ -251,13 +252,13 @@
 	<meta name="description" content="Create your NNTune account with an invite code and a passkey. If you need a subscription, choose an account plan after signup." />
 </svelte:head>
 
-<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack">
+<main class="nt-auth" id="main-content">
 	<h1>Get started</h1>
-	<p>
+	<p class="nt-auth-note">
 		Create your account with an invite code and a passkey. Enter your invite code before requesting an email code.
 	</p>
 	{#if status === 'code-sent' || status === 'finishing' || status === 'code-error' || status === 'dismissed' || status === 'created'}
-		<form class="nt-public-form" method="post" onsubmit={finishAccount}>
+		<form method="post" onsubmit={finishAccount}>
 			<p id="signup-code-guidance" role="status">
 				We emailed a sign-in link and a code to {email.trim()} — enter the code here to
 				prove the address is yours, then touch your security key when asked. (Don't use
@@ -280,7 +281,7 @@
 					Start over
 				</button>
 			{/if}
-			<label>
+			<label class="nt-field">
 				Email code
 				<input
 					type="text"
@@ -294,7 +295,7 @@
 					disabled={finishLocked}
 				/>
 			</label>
-			<label>
+			<label class="nt-field">
 				Invite code
 				<input
 					type="text"
@@ -314,8 +315,8 @@
 		</form>
 	{:else}
 		{#if inviteFromLink}<p role="status">Invite link added. Enter your email to get started.</p>{/if}
-		<form class="nt-public-form" method="post" onsubmit={startAccount}>
-			<label for="signup-email">
+		<form method="post" onsubmit={startAccount}>
+			<label class="nt-field" for="signup-email">
 				Email
 				<input
 					id="signup-email"
@@ -331,7 +332,7 @@
 					disabled={status === 'working'}
 				/>
 			</label>
-			<label for="signup-invite">
+			<label class="nt-field" for="signup-invite">
 				Invite code
 				<input id="signup-invite" type="text" name="invite_code" autocomplete="off" aria-required="true" bind:value={inviteCode}
 					aria-invalid={Boolean(inviteError)} aria-describedby={inviteError ? 'signup-email-error' : undefined}
@@ -362,5 +363,5 @@
 	{:else if status === 'created'}
 		<p role="status">{privateListening ? 'Account created. Opening Library…' : 'Account created — taking you to choose your plan…'}</p>
 	{/if}
-	<p>Already have an account? <a href="/login">Sign in</a>.</p>
+	<p class="nt-auth-note">Already have an account? <a href="/login">Sign in</a>.</p>
 </main>

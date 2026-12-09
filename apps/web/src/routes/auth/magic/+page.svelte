@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, StaleSessionError } from '#lib/api/client.js';
@@ -137,7 +138,7 @@
 	<meta name="description" content="Redeem your NNTune email sign-in link." />
 </svelte:head>
 
-<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack">
+<main class="nt-auth" id="main-content">
 	<h1 bind:this={heading} tabindex="-1">Sign in</h1>
 	{#if status === 'confirm' || status === 'working'}
 		{#if signedInEmail !== null}
@@ -162,7 +163,7 @@
 		{#if status === 'working'}
 			<p role="status">Signing you in…</p>
 		{:else}
-			<p><a href="/login">Cancel — request a new one</a></p>
+			<p class="nt-auth-note"><a href="/login">Cancel — request a new one</a></p>
 		{/if}
 	{:else if status === 'signed-out'}
 		<p role="status">

@@ -132,7 +132,7 @@ liveSuite('live member', () => {
     });
     await journey.step('listed on /requests', async () => {
       await page.goto('/requests');
-      await expect(page.getByRole('list', { name: 'Your track requests' })).toContainText(title);
+      await expect(page.getByRole('table', { name: 'Your track requests' })).toContainText(title);
     });
   });
 });

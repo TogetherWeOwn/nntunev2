@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/page.css';
 	import { onDestroy } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import type { PageProps } from './$types';
@@ -112,42 +113,28 @@
 	<meta name="description" content="Manage your NNTune sign-in sessions." />
 </svelte:head>
 
-<main>
-	<h1 class="nt-workbench-title">Account security</h1>
-	<p>Sign out of this browser or end every active session on your account.</p>
+<h1 class="nt-workbench-title">Account security</h1>
+<p class="nt-page-lead">Sign out of this browser or end every active session on your account.</p>
 
-	{#if data.sessionCheckFailed}
-		<p role="status">Could not verify your sign-in status. Sign-out actions may fail until the API is reachable.</p>
-	{/if}
+{#if data.sessionCheckFailed}
+	<p role="status">Could not verify your sign-in status. Sign-out actions may fail until the API is reachable.</p>
+{/if}
 
-	{#if actionError}
-		<p role="alert">
-			{actionError}
-			{#if revokeIncomplete}
-				<a href="/login">Sign in again</a>
-			{/if}
-		</p>
-	{/if}
+{#if actionError}
+	<p role="alert">
+		{actionError}
+		{#if revokeIncomplete}
+			<a href="/login">Sign in again</a>
+		{/if}
+	</p>
+{/if}
 
-	<div class="actions nt-signed-card">
-		<button type="button" onclick={signOut} disabled={busy !== null}>
-			{busy === 'local' ? 'Signing out…' : 'Sign out'}
-		</button>
-		<button type="button" onclick={signOutEverywhere} disabled={busy !== null}>
-			{busy === 'everywhere' ? 'Signing out everywhere…' : 'Sign out everywhere'}
-		</button>
-	</div>
-</main>
+<div class="nt-panel nt-actions">
+	<button class="nt-button" type="button" onclick={signOut} disabled={busy !== null}>
+		{busy === 'local' ? 'Signing out…' : 'Sign out'}
+	</button>
+	<button class="nt-button nt-button--ghost" type="button" onclick={signOutEverywhere} disabled={busy !== null}>
+		{busy === 'everywhere' ? 'Signing out everywhere…' : 'Sign out everywhere'}
+	</button>
+</div>
 
-<style>
-	main {
-		max-width: 44rem;
-	}
-
-	.actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		margin-top: 1rem;
-	}
-</style>

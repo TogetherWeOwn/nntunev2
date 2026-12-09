@@ -94,7 +94,7 @@ export const PLANS: Plan[] = [
 		maxConcurrentStreams: 1,
 		selectable: true,
 		// `maxBlurb` keeps the "unlimited" wording (spec §2.1) next to the
-		// live figure; the pricing table's hours column shows it too.
+		// live figure; the pricing page's hours fact shows it too.
 		blurb: maxBlurb(750)
 	}
 ];
@@ -146,7 +146,7 @@ export function formatPricePerMonth(plan: Plan): string {
 }
 
 /**
- * Exposed accessible name for a paid plan's pricing-table button. The name
+ * Exposed accessible name for a paid plan's pricing-page button. The name
  * always carries the plan, so assistive tech can tell the tiers apart even
  * though the visible label stays a shared "Choose" / "Starting…".
  */
