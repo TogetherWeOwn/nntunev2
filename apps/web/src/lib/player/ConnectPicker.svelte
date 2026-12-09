@@ -1,7 +1,5 @@
 <script lang="ts">
-	import Icon from '../design/Icon.svelte';
-	import type { IconName } from '../design/icons.js';
-	import type { DeviceKind } from '../api/client.js';
+	import DeviceIcon from './DeviceIcon.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
 	import { isPlaying } from './devices.js';
 
@@ -10,7 +8,6 @@
 	const { connect } = getAppPlayer();
 	const id = (name: string) => (bar ? `${name}-bar` : name);
 	const panelId = $props.id();
-	const icons: Record<DeviceKind, IconName> = { desktop: 'monitor-speaker', phone: 'smartphone', tablet: 'tablet' };
 	let panel = $state<HTMLElement>();
 	let open = $state(false);
 
@@ -31,7 +28,7 @@
 	<button class={bar ? 'bar-trigger' : 'nt-player-icon'} class:active={!bar && (open || (connect.remote && !connect.playing))} type="button"
 		popovertarget={panelId} aria-haspopup="dialog" aria-expanded={open}
 		aria-label="Connect to a device" title="Connect to a device" data-testid={id('connect-trigger')}>
-		<Icon name="monitor-speaker" size={18} />
+		<DeviceIcon size={18} />
 	</button>
 	<div bind:this={panel} id={panelId} popover="auto" class="connect" role="dialog" aria-label="Connect to a device"
 		data-testid={id('connect-picker')} ontoggle={toggled}>
@@ -40,7 +37,7 @@
 			<li>
 				<button type="button" class="row" class:on={connect.playing} aria-current={connect.playing ? 'true' : undefined}
 					data-testid={id('connect-current')} onclick={() => choose(() => !connect.playing && connect.playHereFromRemote())}>
-					<Icon name={icons[connect.kind]} size={22} />
+					<DeviceIcon kind={connect.kind} size={22} />
 					<span class="text"><strong>Current device</strong><small>{connect.label}</small></span>
 					<span class="status">{connect.playing ? 'Playing' : 'Idle'}</span>
 				</button>
@@ -50,7 +47,7 @@
 				<li>
 					<button type="button" class="row" class:on aria-current={on ? 'true' : undefined} data-testid={id('connect-device')}
 						onclick={() => choose(() => connect.transferTo(device))}>
-						<Icon name={icons[device.kind]} size={22} />
+						<DeviceIcon kind={device.kind} size={22} />
 						<span class="text"><strong>{device.label}</strong></span>
 						<span class="status">{isPlaying(device) ? 'Playing' : 'Idle'}</span>
 					</button>
@@ -59,7 +56,7 @@
 		</ul>
 		{#if !connect.others.length}
 			<div class="empty">
-				<Icon name="monitor-speaker" size={32} />
+				<DeviceIcon size={32} />
 				<strong>No other devices</strong>
 				<p>Open NNTune on your phone or in another tab and it will show up here.</p>
 			</div>

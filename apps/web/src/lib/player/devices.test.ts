@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import type { MemberDevice } from '../api/client.js';
+import type { MemberDevice } from './devicesApi.js';
 import { activeDevice, describeDevice, nameDevices, positionAfter } from './devices.js';
 
 // A report's age is what ranks players; `seen_ago_ms` only says the player is still syncing.

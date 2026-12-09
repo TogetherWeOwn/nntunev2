@@ -1,5 +1,6 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { ApiClient, type DeviceSync, type MemberDevice } from '../api/client.js';
+import { ApiClient } from '../api/client.js';
+import { createDevicesApi, type DeviceSync, type MemberDevice } from './devicesApi.js';
 import { createDeviceConnect } from './connect.svelte.js';
 import { currentTrack } from './queue.js';
 import { setup } from './fixtures/browserPlayback.js';
@@ -38,8 +39,10 @@ function connected() {
 		if (track) return Response.json(catalogue(track[1]!));
 		return new Response(null, { status: 404 });
 	};
-	const connect = createDeviceConnect(fixture.player, ({ owner, binding }) =>
-		new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } }));
+	const connect = createDeviceConnect(fixture.player, ({ owner, binding }) => {
+		const client = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
+		return { ...createDevicesApi(client), get: client.get.bind(client) };
+	});
 	// Effects only run in a browser build; the app starts this from the player's session.
 	onTestFinished(connect.start(fixture.player.device!));
 	const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);

@@ -3,6 +3,7 @@
 	import { formatDuration } from '../format.js';
 	import { getAppPlayer } from './appPlayerContext.js';
 	import ConnectPicker from './ConnectPicker.svelte';
+	import DeviceIcon from './DeviceIcon.svelte';
 	import { isPlaying } from './devices.js';
 
 	const { connect } = getAppPlayer();
@@ -33,14 +34,14 @@
 
 {#if connect.waiting}
 	<section class="nt-listening-bar" aria-label="Listening on this device" data-testid="listening-bar">
-		<Icon name="monitor-speaker" size={18} />
+		<DeviceIcon size={18} />
 		<span class="text"><strong>Listening on {connect.label}</strong></span>
 		<ConnectPicker bar />
 		<button type="button" class="pill" data-testid="tap-to-play" onclick={() => connect.tapToPlay()}>Tap to play here</button>
 	</section>
 {:else if device}
 	<section class="nt-listening-bar" aria-label="Listening on another device" data-testid="listening-bar">
-		<Icon name={device.kind === 'phone' ? 'smartphone' : device.kind === 'tablet' ? 'tablet' : 'monitor-speaker'} size={18} />
+		<DeviceIcon kind={device.kind} size={18} />
 		<span class="text">
 			<strong role="status">Listening on {device.label}</strong>
 			{#if track}<small>{track.title}{track.artist ? ` — ${track.artist}` : ''} · {formatDuration(position / 1000)}</small>{/if}

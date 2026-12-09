@@ -1,16 +1,15 @@
 import { untrack } from 'svelte';
 import { fromStore } from 'svelte/store';
-import {
-	ApiClient, ApiError, type DeviceCommand, type DeviceState, type DeviceSync, type MemberDevice
-} from '../api/client.js';
+import { ApiClient, ApiError } from '../api/client.js';
 import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
 import { activeDevice, describeDevice, nameDevices, positionAfter } from './devices.js';
+import type { DeviceCommand, DevicesApi, DeviceState, DeviceSync, MemberDevice } from './devicesApi.js';
 import { selectTrack, type QueueState } from './queue.js';
 
 type Player = ReturnType<typeof createPlayerController>;
-type Api = Pick<ApiClient, 'syncDevices' | 'sendDeviceCommand' | 'forgetDevice' | 'get'>;
+type Api = DevicesApi & Pick<ApiClient, 'get'>;
 
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
@@ -22,8 +21,19 @@ const STOP_STATUSES = new Set([401, 403, 404]);
 // A command we just sent shows at once; the other player's own report catches up within seconds.
 const PIN_MS = 6_000;
 
-const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api =>
-	new ApiClient({ baseUrl: '', session: { owner, binding } });
+// The device calls load on first use, off the first-load chunks. Leaving a page cannot wait for a
+// download, so `forgetDevice` is skipped when nothing was ever loaded (nothing was ever reported).
+const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
+	const client = new ApiClient({ baseUrl: '', session: { owner, binding } });
+	let loaded: DevicesApi | undefined;
+	const load = async () => (loaded ??= (await import('./devicesApi.js')).createDevicesApi(client));
+	return {
+		get: client.get.bind(client),
+		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
+		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
+		forgetDevice: async (deviceId) => loaded?.forgetDevice(deviceId)
+	};
+};
 
 /**
  * This tab's view of the member's other players. Plain polling: there is no realtime channel,

@@ -1,4 +1,4 @@
-import type { DeviceKind, MemberDevice } from '../api/client.js';
+import type { DeviceKind, MemberDevice } from './devicesApi.js';
 
 /** Plain words for a player, such as "Chrome on Linux". Nothing here identifies the member. */
 export function describeDevice(userAgent: string, touchPoints = 0): { label: string; kind: DeviceKind } {
