@@ -12,14 +12,10 @@ test.beforeEach(({ page }) => page.addInitScript(({ current, contextKey, favorit
 }, { current, contextKey, favoritesKey }));
 
 test('a verifier outage allows Retry; replacement retires the player and keeps device data', async ({ page }) => {
-	let binding = current, failNext = false;
+	let binding = current, outage = false;
 	await page.route('**/api/library', (r) => r.fulfill({ headers: { 'x-nntune-session-binding': binding },
 		json: [{ id: 'track', title: 'Scoped track', streamUrl: '/api/demo/audio' }] }));
-	await page.route(verifier, (r) => {
-		const status = failNext ? 503 : 200;
-		failNext = false;
-		return r.fulfill({ status, json: { session_binding: binding } });
-	});
+	await page.route(verifier, (r) => r.fulfill({ status: outage ? 503 : 200, json: { session_binding: binding } }));
 	await page.route('**/v1/me/likes', (r) => r.fulfill({ json: { session_binding: binding, items: [] } }));
 	await page.goto('/library/tracks');
 	const retry = page.getByRole('button', { name: 'Retry', exact: true });
@@ -27,20 +23,22 @@ test('a verifier outage allows Retry; replacement retires the player and keeps d
 	const time = () => page.getByTestId('audio-player').evaluate((el: HTMLAudioElement) => el.currentTime);
 	await expect.poll(time).toBeGreaterThan(0);
 	await openQueue(page);
-	failNext = true;
+	// An outage, not one failed call: the idle-device session check also reads the verifier on a timer.
+	outage = true;
 	await pageAction(page, 'Refresh');
 	await expect(retry).toBeVisible();
 	await expect(page.getByTestId('library-item')).toHaveCount(0);
+	outage = false;
 	await retry.click();
-	// The heart appears once the account reads settle, so the next outage hits the next page.
 	await expect(page.getByRole('button', { name: 'Like Scoped track', exact: true })).toBeVisible();
 
-	failNext = true;
+	outage = true;
 	await page.getByTestId('shell-rail').getByRole('link', { name: /^Liked Songs/ }).click();
 	const again = page.getByRole('main').getByRole('button', { name: 'Try again', exact: true });
 	await expect(again).toBeVisible();
 	const before = await time();
 	await expect.poll(time).toBeGreaterThan(before);
+	outage = false;
 	await again.click();
 	await expect(page.getByText('Nothing liked yet')).toBeVisible();
 
