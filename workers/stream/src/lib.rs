@@ -25,6 +25,8 @@
 //!   decrypt → chunked stream + writeback).
 //! - [`play_route`]: the public `GET /play/{track_id}` route over
 //!   [`play`] (v2-grant gate, manifest-resolved segments, no preload).
+//! - [`piece`]: protected-player pieces: per-play ECDH key, per-piece key behind
+//!   the listening clock, the piece cut and its collecting writer (off by default).
 //! - [`delivered`]: per-range-response client-written byte intervals
 //!   reported to the per-user pool DO for the hour meter.
 //! - [`meter`]: Analytics Engine + usage-ledger events.
@@ -60,6 +62,7 @@ pub mod meter_sink;
 pub mod nntp;
 pub mod observability;
 pub mod original_play;
+pub mod piece;
 pub mod play;
 pub mod play_route;
 pub mod pool;
