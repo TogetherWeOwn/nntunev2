@@ -1,5 +1,4 @@
-import { PUBLIC_API_BASE_URL } from '$app/env/public';
-import { ApiClient, ApiError, type MemberLibraryItem, type MemberLibraryWrite } from '../api/client.js';
+import type { ApiClient, MemberLibraryItem, MemberLibraryWrite } from '../api/client.js';
 import { AUTH_GENERATION_KEY, observeAccountSession } from '../auth-fence.js';
 import { subscribeLocalAuthTransition } from '../auth-transition.js';
 import { pushToast } from '../shell/toasts.js';
@@ -84,7 +83,7 @@ const importable = (item: SavedItem) => item.title !== '' && item.title.length <
 
 const LIBRARY_FULL = 'Your library is full. Remove something to save more.';
 const failure = (cause: unknown) =>
-	cause instanceof ApiError && cause.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
+	(cause as { code?: unknown } | null)?.code === 'library_full' ? LIBRARY_FULL : 'Could not update your library. Try again.';
 
 // The account refuses an import body over 320 KiB, so a library full of long playlists goes up in parts.
 const IMPORT_BATCH_BYTES = 200_000;
@@ -174,7 +173,8 @@ function createSavedStore() {
 		account.prepare();
 		const owner = await account.capture();
 		if (!owner) throw new Error('No account session');
-		return new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } });
+		// Loaded on use: the API client and app environment stay out of every page that only reads the list.
+		return (await import('./saved-account.js')).accountApi(owner);
 	}
 
 	// Signed in means a local context exists. The account copy replaces the local one, after the
