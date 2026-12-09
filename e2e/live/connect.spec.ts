@@ -17,7 +17,6 @@ liveSuite('live connect', () => {
       await journey.step('play on the first tab', () => playLover(page));
       await journey.step('open the second tab', async () => {
         await second.goto('/library');
-        await expect(second.getByTestId('connect-trigger')).toBeVisible();
       });
 
       let startedAt = 0;

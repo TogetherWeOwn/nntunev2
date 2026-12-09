@@ -11,6 +11,10 @@ import { selectTrack, type QueueState } from './queue.js';
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
 
+// What devices name a track by: the recording, which the catalogue can look up. A queue's own id can be
+// a published track id that only the member's library knows.
+const wireId = (track: { id: string; recordingMbid?: string }) => track.recordingMbid ?? track.id;
+
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
 const THROTTLED_MS = 1_000;
@@ -81,7 +85,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const track = player.selection.track;
 		if (!track) return undefined;
 		const seconds = media.audio?.currentTime;
-		return { track_id: track.id, position_ms: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000),
+		return { track_id: wireId(track), position_ms: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000),
 			paused: !playing, volume: Math.round(sound.current.volume * 100) };
 	}
 
@@ -205,7 +209,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		player.ensurePlaybackSession();
 		player.stopPlayback();
 		let base: QueueState;
-		const held = queue.snapshot.tracks.findIndex((track) => track.id === trackId);
+		const held = queue.snapshot.tracks.findIndex((track) => wireId(track) === trackId);
 		if (!ids && held >= 0) {
 			base = selectTrack(queue.snapshot, held);
 		} else {
@@ -213,14 +217,15 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const found = await readTracks(client, wanted, lifetime.signal, known).catch(() => known);
 			if (!here()) return;
 			const tracks = wanted.flatMap((id) => { const row = found.get(id); return row?.available ? [queuedTrack(row)] : []; });
-			if (tracks[0]?.id !== trackId) return void player.announceQueue('Could not start playback.', true);
+			if (!tracks[0] || wireId(tracks[0]) !== trackId) return void player.announceQueue('Could not start playback.', true);
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
 		}
 		if (!player.replaceQueue(base)) return;
-		const source = queue.sourceForQueuedPlay(trackId);
-		if (!source) return;
-		media.captureShareSeek(media.beginShareInput(), { trackId, seconds: positionMs / 1000 }, here);
+		const current = queue.snapshot.tracks[queue.snapshot.currentIndex];
+		const source = current && queue.sourceForQueuedPlay(current.id);
+		if (!current || !source) return;
+		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
 		// A browser can refuse to start audio nobody tapped; the tap this player still needs is offered.
 		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
@@ -295,13 +300,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const from = remote;
 			if (device.device_id === from?.device_id) return;
 			const { tracks, currentIndex } = queue.snapshot;
-			const trackId = from ? from.state?.track_id : tracks[currentIndex]?.id;
+			const current = tracks[currentIndex];
+			const trackId = from ? from.state?.track_id : current && wireId(current);
 			if (!trackId) return;
 			const wasPlaying = from ? isPlaying(from) : playing;
 			const seconds = media.audio?.currentTime;
 			const position_ms = from ? positionAfter(from, performance.now() - receivedAt)
 				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
-			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(({ id }) => id);
+			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(wireId);
 			let moved: boolean | undefined = false;
 			moving = true;
 			try {
