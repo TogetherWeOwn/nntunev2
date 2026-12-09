@@ -46,15 +46,15 @@
 			<strong role="status">Listening on {device.label}</strong>
 			{#if track}<small>{track.title}{track.artist ? ` — ${track.artist}` : ''} · {formatDuration(position / 1000)}</small>{/if}
 		</span>
-		<button type="button" class="icon" data-testid="remote-previous" aria-label="Previous"
+		<button type="button" class="icon" data-testid="remote-previous" disabled={connect.moving} aria-label="Previous"
 			onclick={() => void connect.control('previous')}>
 			<Icon name="skip-back" size={18} />
 		</button>
-		<button type="button" class="icon" data-testid="remote-play-pause" aria-label={playing ? 'Pause' : 'Play'}
+		<button type="button" class="icon" data-testid="remote-play-pause" disabled={connect.moving} aria-label={playing ? 'Pause' : 'Play'}
 			onclick={() => void connect.control(playing ? 'pause' : 'play')}>
 			<Icon name={playing ? 'pause' : 'play'} size={18} />
 		</button>
-		<button type="button" class="icon" data-testid="remote-next" aria-label="Next"
+		<button type="button" class="icon" data-testid="remote-next" disabled={connect.moving} aria-label="Next"
 			onclick={() => void connect.control('next')}>
 			<Icon name="skip-forward" size={18} />
 		</button>
@@ -64,7 +64,7 @@
 				onchange={(event) => void connect.setVolume(Number(event.currentTarget.value))} />
 		</label>
 		<ConnectPicker bar />
-		<button type="button" class="pill" data-testid="play-here" onclick={() => void connect.playHereFromRemote()}>Play here</button>
+		<button type="button" class="pill" data-testid="play-here" disabled={connect.moving} onclick={() => void connect.playHereFromRemote()}>Play here</button>
 	</section>
 {/if}
 
@@ -110,6 +110,7 @@
 		white-space: nowrap;
 	}
 	.pill:hover { background: rgb(0 0 0 / 0.15); }
+	button:disabled { cursor: default; opacity: 0.6; }
 	.volume input { inline-size: 6rem; accent-color: currentColor; }
 	@media (max-width: 799px) {
 		.nt-listening-bar { inset-inline: var(--nt-space-2); gap: var(--nt-space-1); border-radius: var(--nt-radius-pane); padding-inline: var(--nt-space-2); }

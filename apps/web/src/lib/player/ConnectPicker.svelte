@@ -33,9 +33,10 @@
 	<div bind:this={panel} id={panelId} popover="auto" class="connect" role="dialog" aria-label="Connect to a device"
 		data-testid={id('connect-picker')} ontoggle={toggled}>
 		<h2>Connect to a device</h2>
-		<ul>
+		{#if connect.moving}<p class="moving" role="status">Moving playback…</p>{/if}
+		<ul aria-busy={connect.moving}>
 			<li>
-				<button type="button" class="row" class:on={connect.playing} aria-current={connect.playing ? 'true' : undefined}
+				<button type="button" class="row" class:on={connect.playing} disabled={connect.moving} aria-current={connect.playing ? 'true' : undefined}
 					data-testid={id('connect-current')} onclick={() => choose(() => !connect.playing && connect.playHereFromRemote())}>
 					<DeviceIcon kind={connect.kind} size={22} />
 					<span class="text"><strong>Current device</strong><small>{connect.label}</small></span>
@@ -45,7 +46,7 @@
 			{#each connect.others as device (device.device_id)}
 				{@const on = device.device_id === connect.activeId}
 				<li>
-					<button type="button" class="row" class:on aria-current={on ? 'true' : undefined} data-testid={id('connect-device')}
+					<button type="button" class="row" class:on disabled={connect.moving} aria-current={on ? 'true' : undefined} data-testid={id('connect-device')}
 						onclick={() => choose(() => connect.transferTo(device))}>
 						<DeviceIcon kind={device.kind} size={22} />
 						<span class="text"><strong>{device.label}</strong></span>
@@ -97,7 +98,9 @@
 		text-align: start;
 		cursor: pointer;
 	}
-	.row:hover { background: var(--nt-shell-hover); }
+	.row:hover:enabled { background: var(--nt-shell-hover); }
+	.row:disabled { cursor: default; opacity: 0.6; }
+	.moving { margin: 0; padding: 0 var(--nt-space-2) var(--nt-space-2); font-size: 0.8125rem; color: var(--nt-fg-muted); }
 	.row.on { background: var(--nt-accent-tint); color: var(--nt-accent); }
 	.text { display: grid; flex: 1; min-inline-size: 0; }
 	.text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }

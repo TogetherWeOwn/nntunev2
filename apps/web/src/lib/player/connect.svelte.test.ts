@@ -162,18 +162,19 @@ test('picking a third player moves what the listening player has, not this tab\'
 
 const tablet = { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' as const };
 
-test('a second pick replaces an unconfirmed one: the first target is told to pause and only the second can roll back', async () => {
+test('a pick while a transfer is pending sends nothing', async () => {
 	const { player, connect, sent, reply, tick } = connected();
 	reply.devices = [other(null), tablet];
 	await tick(1);
 	const announce = vi.spyOn(player, 'announceQueue');
 	void connect.transferTo(connect.others.find((device) => device.device_id === 'phone-1')!);
 	await tick(1);
-	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
+	expect(connect.moving).toBe(true);
+	await connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
 	await tick(1);
-	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual(
-		[['phone-1', 'transfer'], ['phone-1', 'pause'], ['tablet-1', 'transfer']]);
+	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'transfer']]);
 	await tick(20_000);
+	expect(connect.moving).toBe(false);
 	expect(announce).toHaveBeenCalledTimes(1);
 });
 

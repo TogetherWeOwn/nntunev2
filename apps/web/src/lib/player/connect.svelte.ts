@@ -70,8 +70,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// A command just ran here: the next report is owed even if the page is hidden.
 	let owed = false;
 	let fastUntil = 0;
-	// The transfer waiting to be seen playing; a newer one takes its place.
-	let pending: { target: MemberDevice; wasPlaying: boolean } | undefined;
+	// A transfer is waiting to be seen playing; picks and the bar's buttons wait for it.
+	let moving = $state.raw(false);
 	let watch: { check: (rows: MemberDevice[]) => void; cancel: () => void } | undefined;
 
 	const hidden = () => document.visibilityState !== 'visible';
@@ -160,7 +160,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			window.removeEventListener('pageshow', back);
 			clearTimeout(timer);
 			watch?.cancel();
-			pending = undefined;
+			moving = false;
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
@@ -234,9 +234,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		devices = devices.map((row) => row.device_id === device.device_id && row.state ? { ...row, state: { ...row.state, ...patch } } : row);
 	}
 
-	/** Polls fast until `target` reports the track playing, for `true`; `false` after CONFIRM_MS; `undefined` if replaced or torn down. */
+	/** Polls fast until `target` reports the track playing, for `true`; `false` after CONFIRM_MS; `undefined` if torn down. */
 	function confirm(target: MemberDevice, trackId: string): Promise<boolean | undefined> {
-		watch?.cancel();
 		const sentAt = Date.now();
 		fastUntil = sentAt + CONFIRM_MS;
 		kick(0);
@@ -274,6 +273,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		/** The player that is, right now, the one making sound for this member. */
 		get activeId() { return playing ? mine?.id : active?.device_id; },
 		get waiting() { return waiting; },
+		/** A transfer is waiting to be seen playing; another cannot start until it settles. */
+		get moving() { return moving; },
 		/** Where the other player's track has got to, `now` being a `performance.now()` reading. */
 		position: (device: MemberDevice, now: number, durationMs?: number) => positionAfter(device, now - receivedAt, durationMs),
 		refresh: () => kick(0),
@@ -289,32 +290,27 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		 * are never both silent.
 		 */
 		async transferTo(device: MemberDevice): Promise<void> {
-			if (!mine || device.device_id === mine.id) return;
+			if (moving || !mine || device.device_id === mine.id) return;
 			const from = remote;
 			if (device.device_id === from?.device_id) return;
 			const { tracks, currentIndex } = queue.snapshot;
 			const trackId = from ? from.state?.track_id : tracks[currentIndex]?.id;
 			if (!trackId) return;
-			// A transfer still unconfirmed is replaced: its target is told to pause and its outcome is dropped.
-			const earlier = pending;
-			if (earlier) { pending = undefined; watch?.cancel(); void send(earlier.target, { kind: 'pause' })?.catch(() => undefined); }
-			// What was making sound before the first of a chain of picks is what a failure gives back.
-			const wasPlaying = earlier?.wasPlaying ?? (from ? isPlaying(from) : playing);
-			const attempt = { target: device, wasPlaying };
-			pending = attempt;
+			const wasPlaying = from ? isPlaying(from) : playing;
 			const seconds = media.audio?.currentTime;
 			const position_ms = from ? positionAfter(from, performance.now() - receivedAt)
 				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
 			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(({ id }) => id);
 			let moved: boolean | undefined = false;
+			moving = true;
 			try {
 				if (from) await send(from, { kind: 'pause' });
 				else media.pauseCurrent();
 				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
 				moved = await confirm(device, trackId);
 			} catch { /* the same as not seen playing */ }
-			if (pending !== attempt || moved === undefined) return;
-			pending = undefined;
+			moving = false;
+			if (moved === undefined) return;
 			if (moved) {
 				if (!from) player.stopPlayback();
 				return kick(0);
@@ -334,7 +330,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		async playHereFromRemote(): Promise<void> {
 			const device = remote;
 			const trackId = device?.state?.track_id;
-			if (!device || !trackId) return;
+			if (moving || !device || !trackId) return;
 			const position = positionAfter(device, performance.now() - receivedAt);
 			void send(device, { kind: 'pause' })?.catch(() => undefined);
 			await playHere(trackId, position);
@@ -344,7 +340,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		/** Plays, pauses or skips on the player this tab is listening on. */
 		async control(kind: 'play' | 'pause' | 'next' | 'previous'): Promise<void> {
 			const device = remote;
-			if (!device?.state) return;
+			if (moving || !device?.state) return;
 			try {
 				await send(device, { kind });
 			} catch {
