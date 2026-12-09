@@ -12588,7 +12588,10 @@ pub(crate) fn route_path(
         (Method::Get, path)
             if matches!(
                 crate::native_rest::playlist_route(path),
-                Some(crate::native_rest::PlaylistRoute::Recommendations(_))
+                Some(
+                    crate::native_rest::PlaylistRoute::Recommendations(_)
+                        | crate::native_rest::PlaylistRoute::Search
+                )
             ) => {}
         _ => return path,
     }

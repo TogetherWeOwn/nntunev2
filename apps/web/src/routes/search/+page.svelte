@@ -1,7 +1,9 @@
 <script lang="ts" module>
 	import type { CatalogueTrack, SearchResults } from '#lib/catalogue/client.js';
 
-	type Found = { results: SearchResults; lyrics: CatalogueTrack[] };
+	import type { PlaylistSummary } from '#lib/api/playlist-client.js';
+
+	type Found = { results: SearchResults; lyrics: CatalogueTrack[]; playlists: PlaylistSummary[] };
 	// Repeating a query (backspace then retype, Back to the results) costs no request.
 	const CACHE_MS = 15 * 60_000, CACHE_SIZE = 30;
 	const caches = new WeakMap<object, Map<string, { at: number; found: Found }>>();
@@ -20,7 +22,8 @@
 	import { page } from '$app/state';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { onDestroy, onMount } from 'svelte';
-	import { ApiClient, ApiError } from '#lib/api/client.js';
+	import { ApiError } from '#lib/api/client.js';
+	import { PlaylistClient } from '#lib/api/playlist-client.js';
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import BrowseTiles from '#lib/browse/BrowseTiles.svelte';
 	import { artAt } from '#lib/library/art.js';
@@ -41,9 +44,9 @@
 
 	const tabs: { id: Tab; label: string; api?: 'track' | 'artist' | 'album' }[] = [
 		{ id: 'all', label: 'All' }, { id: 'songs', label: 'Songs', api: 'track' },
-		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'lyrics', label: 'Lyrics' }
+		{ id: 'artists', label: 'Artists', api: 'artist' }, { id: 'albums', label: 'Albums', api: 'album' }, { id: 'playlists', label: 'Playlists' }, { id: 'lyrics', label: 'Lyrics' }
 	];
-	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10;
+	const QUERY_MIN = 2, QUERY_MAX = 100, LYRICS_PREVIEW = 3, LYRICS_PAGE = 10, PLAYLISTS_PREVIEW = 8, PLAYLISTS_PAGE = 25;
 
 	const player = getAppPlayer();
 	const local = browserStorage('local');
@@ -91,10 +94,10 @@
 	const account = observeAccountSession(() => { shown = browse = undefined; });
 	onDestroy(account.dispose);
 
-	async function read<T>(signal: AbortSignal, run: (client: ApiClient, owner: object) => Promise<T>): Promise<T | undefined> {
+	async function read<T>(signal: AbortSignal, run: (client: PlaylistClient, owner: object) => Promise<T>): Promise<T | undefined> {
 		const owner = await account.capture();
 		if (!owner || signal.aborted) return;
-		const value = await run(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), owner);
+		const value = await run(new PlaylistClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner } }), owner);
 		return signal.aborted ? undefined : value;
 	}
 
@@ -107,8 +110,8 @@
 		const { signal } = controller;
 		phase = 'loading';
 		reference = undefined;
-		// Lyrics search is its own call: on All it never hides the other results, and on its own tab it is the page.
-		const lyricsTab = active.id === 'lyrics', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
+		// Lyrics and playlist search are their own calls: on All they never hide the other results, and on their own tab they are the page.
+		const lyricsTab = active.id === 'lyrics', playlistsTab = active.id === 'playlists', lyricsWanted = lyricsSearchable(q) && (lyricsTab || active.id === 'all');
 		read(signal, async (client, owner) => {
 			const playableOnly = await catalogueVisibility.playableOnly();
 			const key = `${active.id} ${playableOnly} ${q}`;
@@ -116,10 +119,12 @@
 			if (hit && Date.now() - hit.at < CACHE_MS) return hit.found;
 			let complete = true;
 			const lyricsRows = lyricsWanted ? searchLyrics(client, q, signal, lyricsTab ? LYRICS_PAGE : LYRICS_PREVIEW, playableOnly) : Promise.resolve([]);
-			const found: Found = lyricsTab
-				? { results: { query: q, artists: [], albums: [], tracks: [] }, lyrics: await lyricsRows }
-				: await Promise.all([searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10, playableOnly), lyricsRows.catch(() => { complete = false; return []; })])
-					.then(([results, lyrics]) => ({ results, lyrics }));
+			const playlistRows = playlistsTab || active.id === 'all' ? client.searchPublicPlaylists(q, playlistsTab ? PLAYLISTS_PAGE : PLAYLISTS_PREVIEW, signal) : Promise.resolve([]);
+			const none = { query: q, artists: [], albums: [], tracks: [] };
+			const found: Found = lyricsTab || playlistsTab
+				? { results: none, lyrics: lyricsTab ? await lyricsRows : [], playlists: playlistsTab ? await playlistRows : [] }
+				: await Promise.all([searchCatalogue(client, q, active.api, signal, active.api ? 25 : 10, playableOnly), lyricsRows.catch(() => { complete = false; return []; }), playlistRows.catch(() => { complete = false; return []; })])
+					.then(([results, lyrics, playlists]) => ({ results, lyrics, playlists }));
 			if (complete) remember(owner, key, found);
 			return found;
 		}).then((found) => {
@@ -147,7 +152,8 @@
 
 	const view = $derived(shown?.tab === tab.id ? shown.results : undefined);
 	const lyrics = $derived(shown?.tab === tab.id ? shown.lyrics : []);
-	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length : tab.id === 'lyrics' ? lyrics.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
+	const playlists = $derived(shown?.tab === tab.id ? shown.playlists : []);
+	const total = $derived(view && (tab.id === 'all' ? view.artists.length + view.albums.length + view.tracks.length + lyrics.length + playlists.length : tab.id === 'lyrics' ? lyrics.length : tab.id === 'playlists' ? playlists.length : view[tab.api === 'track' ? 'tracks' : tab.api === 'artist' ? 'artists' : 'albums'].length));
 	const status = $derived(
 		query.length === 0 ? '' : query.length < QUERY_MIN ? `Keep typing: search needs at least ${QUERY_MIN} characters.`
 			: phase === 'loading' ? 'Searching…' : view && phase === 'idle' ? `${total} ${total === 1 ? 'result' : 'results'} for “${query}”.` : ''
@@ -196,7 +202,7 @@
 		<!-- A recent search is one the member opened a result from, not every prefix typed. -->
 		<div class="results" aria-busy={phase === 'loading'} onclickcapture={(event) => { if ((event.target as Element).closest('a, button')) keepRecent(); }}>
 			{#if total}
-				<SearchResultsView results={view} {lyrics} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
+				<SearchResultsView results={view} {lyrics} {playlists} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
 			{:else if tab.id === 'lyrics' && !lyricsSearchable(query)}
 				<p class="hint">Lyrics search needs 3 or more words.</p>
 			{:else if phase !== 'loading'}

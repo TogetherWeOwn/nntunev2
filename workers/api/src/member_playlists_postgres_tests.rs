@@ -360,3 +360,79 @@ async fn recommendation_artists_come_from_the_mirror_by_how_often_they_appear() 
     .unwrap();
     assert_eq!(found.unwrap(), [x, y]);
 }
+
+#[tokio::test]
+async fn search_lists_only_public_playlists_without_their_owner() {
+    let mut db = connect().await;
+    let token: String = db
+        .query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (alice, bob) = (format!("pl-s-{token}"), format!("pl-t-{token}"));
+    seed_owner(&db, &alice).await;
+    seed_owner(&db, &bob).await;
+    let find = |words: &[&str], limit| Command::SearchPublic {
+        words: words.iter().map(|w| (*w).to_owned()).collect(),
+        phrase: words.join(" "),
+        limit,
+    };
+    let mut ids = Vec::new();
+    for (name, public) in [
+        (format!("Late {token} drive"), true),
+        (format!("{token} night"), true),
+        (format!("Hidden {token}"), false),
+    ] {
+        let made = done(&mut db, &alice, new_playlist(&name, mbids(1..3))).await;
+        let id = made["id"].as_str().unwrap().to_owned();
+        let patch = Command::Patch {
+            id: &id,
+            name: None,
+            description: None,
+            is_public: Some(public),
+            folder_id: None,
+        };
+        done(&mut db, &alice, patch).await;
+        ids.push(id);
+    }
+    let found = done(&mut db, &bob, find(&[&token], 10)).await;
+    let rows = found.as_array().unwrap();
+    // A name that starts with the query comes first; the private one never shows.
+    let listed: Vec<_> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(listed, [ids[1].as_str(), ids[0].as_str()]);
+    assert_eq!(rows[0]["track_count"], 2);
+    assert!(rows[0].get("user_id").is_none() && rows[0].get("folder_id").is_none());
+    let both = [token.as_str(), "drive"];
+    assert_eq!(
+        done(&mut db, &bob, find(&both, 10))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        done(&mut db, &bob, find(&[&token], 1))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(done(&mut db, &bob, find(&["nomatch", &token], 10))
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty());
+    db.execute(
+        "UPDATE users SET deleting_at = now() WHERE id = $1",
+        &[&alice],
+    )
+    .await
+    .unwrap();
+    assert!(done(&mut db, &bob, find(&[&token], 10))
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty());
+}

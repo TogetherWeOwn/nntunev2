@@ -43,6 +43,11 @@ export const daylist = {
 };
 export const emptyDaylist = { slot: '2026-12-09-morning', part: 'morning', title: 'Wednesday morning', subtitle: '', tracks: [], reason: 'no_history' };
 
+/** Public playlists, as /v1/search/playlists lists them: no owner, no folder. */
+export const publicPlaylists = [['Late night drive', 12], ['Rainy day drive', 1]].map(([name, track_count], n) => ({
+	id: `${'p'.repeat(21)}${n}`, name, description: '', is_public: true, track_count, cover_url: null, updated_at: 1_700_000_000 - n
+}));
+
 /** An artist with no image and nothing playable: every track needs a Request. */
 export const bareArtist = { mbid: mbid(1, 90), name: 'Quiet Harbor', type: 'Person', country: null };
 const bareAlbums = [['Album', 'Slow Water', 2023], ['Single', 'Pier Lights', 2024]].map(([type, title, year], n) => ({
@@ -65,6 +70,11 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
 		const parts = pathname.split('/');
+		if (pathname === '/v1/search/playlists') {
+			const words = (searchParams.get('q') ?? '').toLowerCase().split(/\s+/);
+			const found = publicPlaylists.filter((row) => words.every((word) => row.name.toLowerCase().includes(word)));
+			return json(route, { items: found.slice(0, Number(searchParams.get('limit') ?? 10)) });
+		}
 		if (pathname === '/v1/search/lyrics') {
 			const limit = Number(searchParams.get('limit') ?? 5);
 			return json(route, { items: tracks.slice(0, 4).map((row) => ({ ...strip(row), snippet: `${row.title.toLowerCase()} on the quiet water` })).slice(0, limit) });

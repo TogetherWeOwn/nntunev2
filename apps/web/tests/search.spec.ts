@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { albums, artists } from './fixtures/catalogue-mocks.js';
+import { albums, artists, publicPlaylists } from './fixtures/catalogue-mocks.js';
 import { installSearchMocks } from './fixtures/search-mocks.js';
 
 const box = (page: Page) => page.getByTestId('shell-topbar').getByRole('searchbox', { name: 'Search', exact: true });
@@ -171,6 +171,29 @@ test('a query of three words also lists lyrics matches, and the Lyrics chip show
 	await page.goto('/search?q=quiet+water');
 	await expect(main.getByRole('heading', { name: 'Lyrics match' })).toHaveCount(0);
 	expect(lyrics).toHaveLength(2);
+});
+
+test('public playlists are a shelf on All and a Playlists chip, and a failed lookup hides nothing', async ({ page }) => {
+	await installSearchMocks(page);
+	const asked: string[] = [];
+	page.on('request', (request) => { if (new URL(request.url()).pathname === '/v1/search/playlists') asked.push(new URL(request.url()).search); });
+	await page.goto('/search?q=drive');
+	const main = page.getByRole('main');
+	const shelf = main.getByRole('region', { name: 'Playlists' });
+	await expect(shelf.getByRole('link', { name: 'Late night drive' })).toHaveAttribute('href', `/playlist/${publicPlaylists[0].id}`);
+	await expect(shelf.getByText('12 songs')).toBeVisible();
+	await expect(shelf.getByText('1 song', { exact: true })).toBeVisible();
+	await main.getByRole('navigation', { name: 'Result type' }).getByRole('link', { name: 'Playlists' }).click();
+	await expect(page).toHaveURL('/search?q=drive&type=playlists');
+	await expect(main.getByRole('link', { name: 'Rainy day drive' })).toBeVisible();
+	expect(asked).toEqual(['?q=drive&limit=8', '?q=drive&limit=25']);
+
+	await page.goto('/search?q=nomatchhere&type=playlists');
+	await expect(main.getByText('No playlists for “nomatchhere”')).toBeVisible();
+	await page.route('**/v1/search/playlists*', (route) => route.fulfill({ status: 503, json: { code: 'unavailable', message: 'down', retryable: true } }));
+	await page.goto('/search?q=Fjord');
+	await expect(main.getByRole('heading', { name: 'Top result' })).toBeVisible();
+	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('a failed lyrics search never hides the normal results', async ({ page }) => {

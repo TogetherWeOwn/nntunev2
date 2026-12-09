@@ -1,10 +1,11 @@
 <script module lang="ts">
-	export type Tab = 'all' | 'songs' | 'artists' | 'albums' | 'lyrics';
+	export type Tab = 'all' | 'songs' | 'artists' | 'albums' | 'lyrics' | 'playlists';
 </script>
 
 <script lang="ts">
 	import { artAt } from '../library/art.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
+	import type { PlaylistSummary } from '../api/playlist-client.js';
 	import { artistImagePath, type SearchResults } from './client.js';
 	import MediaCard from './MediaCard.svelte';
 	import Shelf from './Shelf.svelte';
@@ -16,8 +17,8 @@
 	import TrackTable from '../ui/TrackTable.svelte';
 	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
 
-	let { results, lyrics = [], tab, tabHref, playingId, playing = false, onplay }: {
-		results: SearchResults; lyrics?: readonly CatalogueTrack[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
+	let { results, lyrics = [], playlists = [], tab, tabHref, playingId, playing = false, onplay }: {
+		results: SearchResults; lyrics?: readonly CatalogueTrack[]; playlists?: readonly PlaylistSummary[]; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
 		onplay: (tracks: readonly CatalogueTrack[], index: number) => void;
 	} = $props();
 
@@ -42,6 +43,11 @@
 		onplay={(row) => onplay(lyrics, lyrics.findIndex((track) => playId(track) === row.id))}>
 		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
 	</TrackTable>
+{/snippet}
+{#snippet playlistCards()}
+	{#each playlists as playlist (playlist.id)}
+		<MediaCard title={playlist.name} lines={[`${playlist.track_count} ${playlist.track_count === 1 ? 'song' : 'songs'}`]} art={playlist.cover_url} href={`/playlist/${encodeURIComponent(playlist.id)}`} />
+	{/each}
 {/snippet}
 {#snippet artistCards()}
 	{#each artists as artist (artist.mbid)}
@@ -81,6 +87,7 @@
 			{@render lyricsTable()}
 		</div>
 	{/if}
+	{#if playlists.length}<Shelf title="Playlists" href={tabHref('playlists')}>{@render playlistCards()}</Shelf>{/if}
 	{#if artists.length}<Shelf title="Artists" href={tabHref('artists')}>{@render artistCards()}</Shelf>{/if}
 	{#if albums.length}<Shelf title="Albums" href={tabHref('albums')}>{@render albumCards()}</Shelf>{/if}
 {:else if tab === 'songs'}
@@ -88,7 +95,7 @@
 {:else if tab === 'lyrics'}
 	{@render lyricsTable()}
 {:else}
-	<div class="grid">{@render (tab === 'artists' ? artistCards : albumCards)()}</div>
+	<div class="grid">{@render (tab === 'playlists' ? playlistCards : tab === 'artists' ? artistCards : albumCards)()}</div>
 {/if}
 
 <style>

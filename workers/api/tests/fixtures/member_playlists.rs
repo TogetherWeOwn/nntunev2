@@ -54,4 +54,14 @@ fn member_playlist_routes_need_a_session_and_a_valid_request() {
     let url = || url::Url::parse(&format!("https://example.test{list}/recommendations?limit=5")).ok();
     let routed = crate::worker_entry::route_path(worker::Method::Get, format!("{list}/recommendations"), url);
     assert_eq!(routed, format!("{list}/recommendations?limit=5"));
+    // Playlist search needs a session, a good query reaches the store, and its query survives the router.
+    assert_eq!(call("GET", "/v1/search/playlists?q=chill", None, None, None), 401);
+    for bad in ["", "?q=c", "?q=chill&type=x", "?q=chill&limit=0", "?q=chill&limit=26", "?q=chill&q=again", "?q=%20%20"] {
+        let path = format!("/v1/search/playlists{bad}");
+        assert_eq!(call("GET", &path, None, Some(cookie.clone()), Some(ORIGIN)), 422, "{bad}");
+    }
+    assert_eq!(me("GET", "/v1/search/playlists?q=Chill+out&limit=25", None), 503);
+    let url = || url::Url::parse("https://example.test/v1/search/playlists?q=chill").ok();
+    let routed = crate::worker_entry::route_path(worker::Method::Get, "/v1/search/playlists".into(), url);
+    assert_eq!(routed, "/v1/search/playlists?q=chill");
 }
