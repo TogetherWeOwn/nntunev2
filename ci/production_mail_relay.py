@@ -163,7 +163,7 @@ def plan(state, config):
             require(name == "BUILD_SHA", f"{name} would change")
             lines.append(f"~ BUILD_SHA: {live[name]['text']} -> {after[name]['text']}")
     lines += ["= telemetry: unchanged", "= compatibility date and flags: unchanged",
-              "= hostname: workers.dev on, previews off, no custom domain or route: unchanged"]
+              "= hostname: workers.dev on, previews off, no custom domain: unchanged"]
     return lines
 
 
