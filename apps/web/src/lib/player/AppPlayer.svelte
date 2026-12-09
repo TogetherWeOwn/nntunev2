@@ -6,6 +6,8 @@
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
+	import { monoOutput } from './monoOutput.js';
+	import { memberSettings } from '../settings/member-settings.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import { readRightPanel, setRightPanel } from '../shell/right-panel.js';
 	import NativeAudio from './NativeAudio.svelte';
@@ -82,6 +84,7 @@
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
 	// Skipping needs the member's hidden list before the first Next.
 	$effect(() => { if (!signedOut) void hidden.load(); });
+	$effect(() => monoOutput.set(memberSettings.value.mono_audio));
 	// Retire the decoder before the mounted Library handles the same signal.
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);
@@ -116,6 +119,7 @@
 	$effect.pre(() => { if (shellQueue.open) shellQueue.nowPlaying = false; });
 	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
+		void memberSettings.load();
 		const wide = matchMedia('(min-width: 800px)');
 		const follow = () => { shellQueue.wide = wide.matches; };
 		follow();

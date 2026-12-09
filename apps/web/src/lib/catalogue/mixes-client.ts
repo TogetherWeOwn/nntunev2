@@ -5,7 +5,7 @@ export const MIX_KINDS = ['daily', 'discover', 'release_radar', 'on_repeat', 're
 export type MixKind = (typeof MIX_KINDS)[number];
 /** One personal mix: `tracks` all play, `missing` are songs we could add on request. `period` is the day (the week for Discover and Release Radar) its songs were picked for. */
 export type Mix = { id: string; kind: MixKind; period: string; title: string; subtitle: string; tracks: CatalogueTrack[]; missing: CatalogueTrack[] };
-export type Mixes = { mixes: Mix[]; reason: 'no_history' | null };
+export type Mixes = { mixes: Mix[]; reason: 'no_history' | 'tailored_off' | null };
 
 const MIX_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MAX_MIXES = 20;
@@ -33,7 +33,7 @@ export function parseMixes(value: unknown): Mixes {
 		const missing = once(rows(row.missing, track).filter((song) => !song.available && !have.has(song.mbid))).slice(0, 10);
 		return [{ id: row.id, kind, period: WEEKLY.includes(kind) ? week : day, title, subtitle: text(row.subtitle) ?? '', tracks, missing }];
 	});
-	return { mixes, reason: body.reason === 'no_history' ? 'no_history' : null };
+	return { mixes, reason: body.reason === 'no_history' || body.reason === 'tailored_off' ? body.reason : null };
 }
 
 /** `follow` is the member's saved artists; the API uses it for this answer only and never stores it. */

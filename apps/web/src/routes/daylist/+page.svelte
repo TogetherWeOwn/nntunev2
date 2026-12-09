@@ -111,7 +111,11 @@
 			onshare={(row) => shareTrack(tracks[rows.indexOf(row)])} />
 	{:else if daylist}
 		<h1 class="nt-visually-hidden">Daylist</h1>
-		<EmptyState icon="clock" title="Your Daylist is on its way" hint="Listen to a few songs and come back." action={{ label: 'Find songs', href: '/search' }} />
+		{#if daylist.reason === 'tailored_off'}
+			<EmptyState icon="clock" title="Your Daylist is off" hint="Turn on Tailored recommendations in Privacy to get one." action={{ label: 'Open Privacy', href: '/account/privacy' }} />
+		{:else}
+			<EmptyState icon="clock" title="Your Daylist is on its way" hint="Listen to a few songs and come back." action={{ label: 'Find songs', href: '/search' }} />
+		{/if}
 	{:else if view.kind === 'loading'}
 		<div class="skeleton head" role="status"><span class="nt-visually-hidden">Loading your Daylist…</span></div>
 		<div class="actions" aria-hidden="true"><i class="skeleton play"></i></div>

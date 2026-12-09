@@ -46,6 +46,17 @@ fn member_mixes_are_session_only_checked_and_never_cached() {
     let body: serde_json::Value = serde_json::from_str(&thin.body).unwrap();
     assert_eq!((body["mixes"].clone(), body["reason"].clone()), (serde_json::json!([]), "no_history".into()));
     assert_eq!(*h.store.playable_asked.borrow(), vec![Some(crate::mixes::MAX_CANDIDATES)]);
+    // With Tailored recommendations off nothing is read for the mixes.
+    h.store
+        .member_settings
+        .borrow_mut()
+        .entry("user-plays-1".into())
+        .or_default()
+        .tailored_recommendations = false;
+    let off = get("/v1/me/mixes", Some(cookie.clone()));
+    let body: serde_json::Value = serde_json::from_str(&off.body).unwrap();
+    assert_eq!((body["mixes"].clone(), body["reason"].clone()), (serde_json::json!([]), "tailored_off".into()));
+    assert_eq!(h.store.playable_asked.borrow().len(), 1);
     // An API key never reads it.
     let bearer = Request {
         method: "GET".into(),

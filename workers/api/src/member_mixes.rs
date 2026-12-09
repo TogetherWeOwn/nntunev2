@@ -1,5 +1,7 @@
 //! `GET /v1/me/mixes`: the member's personalised mixes, computed on read from
-//! their own history. Cookie session only, answered `no-store`.
+//! their own history. Cookie session only, answered `no-store`. Reads nothing
+//! while `tailored_recommendations` is off; plays of taste-excluded tracks and
+//! playlists never count.
 
 use super::*;
 
@@ -49,6 +51,14 @@ where
     let Some(follow) = follow(query) else {
         return validation_failed("invalid query");
     };
+    let Ok(settings) = ctx.store.member_settings(&claims.user_id).await else {
+        return unavailable();
+    };
+    if !settings.tailored_recommendations {
+        let mut off = crate::mixes::Mixes::empty(ctx.now);
+        off.reason = Some("tailored_off");
+        return no_store(catalogue_response(&off));
+    }
     // Without browser playback nothing here can be played, so there is nothing
     // to mix, and nothing to read.
     if browser_playback_policy(ctx.store, ctx.cfg).is_none() {

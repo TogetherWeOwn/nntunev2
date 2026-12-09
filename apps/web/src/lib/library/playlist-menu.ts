@@ -1,3 +1,4 @@
+import { tasteExclusionActions } from './taste-exclusion-menu.js';
 import { goto } from '$app/navigation';
 import type { PlaylistSummary } from '../api/playlist-client.js';
 import type { MenuAction } from '../interactions/context-menu.js';
@@ -84,6 +85,7 @@ export function playlistActions(playlist: PlaylistSummary, leave?: () => void): 
 			: { label: 'Make public', hint: 'Private now. Only you can open it.', run: () => void memberPlaylists.update(id, { is_public: true }) },
 		...(is_public ? [{ label: 'Copy link', run: () => void copyLink(id) }] : []),
 		folderAction(playlist),
+		...tasteExclusionActions('playlist', id),
 		{ label: 'Delete', destructive: true, run: () => playlistDialogs.remove(id, leave) }
 	];
 }

@@ -27,6 +27,8 @@
 			{#if groups.more.length}
 				<Shelf title="More made for you" wrap>{#each groups.more as mix (mix.id)}<MixCard {mix} onplay={() => playTracks(player, mix.tracks, 0)} />{/each}</Shelf>
 			{/if}
+		{:else if view.data.reason === 'tailored_off'}
+			<EmptyState icon="list-music" title="Your mixes are off" hint="Turn on Tailored recommendations in Privacy to get them." action={{ label: 'Open Privacy', href: '/account/privacy' }} />
 		{:else}
 			<EmptyState icon="list-music" title="Your mixes will show up here" hint="Play a few songs and we’ll start building them." action={{ label: 'Find songs', href: '/search' }} />
 		{/if}

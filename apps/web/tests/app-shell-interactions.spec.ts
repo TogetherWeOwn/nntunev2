@@ -100,13 +100,17 @@ test('Keyboard shortcuts opens the dialog every time, from any page', async ({ p
 test('Install app runs the browser prompt when one was offered, else shows manual steps', async ({ page }) => {
 	await openShellPage(page, '/install');
 	await expect(page.getByText('Safari on Mac')).toBeVisible();
-	await page.evaluate(() => {
-		const offer = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
-			prompt: () => { (window as unknown as { prompted: boolean }).prompted = true; return Promise.resolve(); },
-			userChoice: Promise.resolve({ outcome: 'accepted' })
+	// The page listens only once it has mounted, so offer the prompt until the button shows up.
+	await expect(async () => {
+		await page.evaluate(() => {
+			const offer = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+				prompt: () => { (window as unknown as { prompted: boolean }).prompted = true; return Promise.resolve(); },
+				userChoice: Promise.resolve({ outcome: 'accepted' })
+			});
+			window.dispatchEvent(offer);
 		});
-		window.dispatchEvent(offer);
-	});
+		await expect(page.getByRole('button', { name: 'Install app' })).toBeVisible({ timeout: 500 });
+	}).toPass();
 	await page.getByRole('button', { name: 'Install app' }).click();
 	await expect.poll(() => page.evaluate(() => (window as unknown as { prompted?: boolean }).prompted)).toBe(true);
 });

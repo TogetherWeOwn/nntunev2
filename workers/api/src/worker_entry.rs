@@ -3135,6 +3135,40 @@ fn like_row_from_row(
     })
 }
 
+fn member_settings_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::MemberSettings, StoreError> {
+    use crate::preference_rows::{Gender, StreamingQuality};
+
+    let quality: String = row.try_get("streaming_quality").map_err(|_| StoreError)?;
+    let gender: Option<String> = row.try_get("gender").map_err(|_| StoreError)?;
+    Ok(crate::preference_rows::MemberSettings {
+        show_unavailable: row.try_get("show_unavailable").map_err(|_| StoreError)?,
+        tailored_recommendations: row
+            .try_get("tailored_recommendations")
+            .map_err(|_| StoreError)?,
+        streaming_quality: StreamingQuality::parse(&quality).ok_or(StoreError)?,
+        mono_audio: row.try_get("mono_audio").map_err(|_| StoreError)?,
+        country: row.try_get("country").map_err(|_| StoreError)?,
+        birthday: row.try_get("birthday").map_err(|_| StoreError)?,
+        gender: gender
+            .map(|value| Gender::parse(&value).ok_or(StoreError))
+            .transpose()?,
+        email_news: row.try_get("email_news").map_err(|_| StoreError)?,
+        email_new_music: row.try_get("email_new_music").map_err(|_| StoreError)?,
+    })
+}
+
+fn exclusion_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::ExclusionRow, StoreError> {
+    Ok(crate::preference_rows::ExclusionRow {
+        kind: row.try_get(0).map_err(|_| StoreError)?,
+        target_id: row.try_get(1).map_err(|_| StoreError)?,
+        created_at: row.try_get(2).map_err(|_| StoreError)?,
+    })
+}
+
 fn user_from_row(row: &tokio_postgres::Row) -> Result<UserRecord, StoreError> {
     Ok(UserRecord {
         id: row.try_get("id").map_err(|_| StoreError)?,
@@ -5670,47 +5704,299 @@ impl Store for PgStore {
         .await
     }
 
-    async fn show_unavailable(&self, user_id: &str) -> Result<bool, StoreError> {
+    async fn member_settings(
+        &self,
+        user_id: &str,
+    ) -> Result<crate::preference_rows::MemberSettings, StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;
                 let row = db
                     .query_typed_opt(
-                        crate::preference_rows::show_unavailable_statement(),
+                        &crate::preference_rows::member_settings_statement(),
                         &[(&user_id, Type::TEXT)],
                     )
                     .await
                     .map_err(|_| StoreError)?;
-                row.ok_or(StoreError)?
-                    .try_get("show_unavailable")
-                    .map_err(|_| StoreError)
+                row.as_ref()
+                    .map_or(Ok(Default::default()), member_settings_from_row)
             },
             TOTAL_TIMEOUT_MS,
         )
         .await
     }
 
-    async fn put_show_unavailable(
+    async fn put_member_settings(
         &self,
         user_id: &str,
-        show: bool,
+        patch: &crate::preference_rows::SettingsPatch,
         now: u64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<crate::preference_rows::MemberSettings, StoreError> {
         Self::bounded(
             async {
                 let db = self.connect().await?;
+                let quality = patch.streaming_quality.map(|q| q.as_str());
+                let (country, set_country) = match &patch.country {
+                    Some(value) => (value.as_deref(), true),
+                    None => (None, false),
+                };
+                let (birthday, set_birthday) = match &patch.birthday {
+                    Some(value) => (value.as_deref(), true),
+                    None => (None, false),
+                };
+                let (gender, set_gender) = match &patch.gender {
+                    Some(value) => (value.map(|g| g.as_str()), true),
+                    None => (None, false),
+                };
+                let now = i64_of(now)?;
                 db.query_typed_opt(
-                    crate::preference_rows::put_show_unavailable_statement(),
+                    &crate::preference_rows::put_member_settings_statement(),
                     &[
                         (&user_id, Type::TEXT),
-                        (&show, Type::BOOL),
-                        (&i64_of(now)?, Type::INT8),
+                        (&now, Type::INT8),
+                        (&patch.show_unavailable, Type::BOOL),
+                        (&patch.tailored_recommendations, Type::BOOL),
+                        (&quality, Type::TEXT),
+                        (&patch.mono_audio, Type::BOOL),
+                        (&patch.email_news, Type::BOOL),
+                        (&patch.email_new_music, Type::BOOL),
+                        (&country, Type::TEXT),
+                        (&set_country, Type::BOOL),
+                        (&birthday, Type::TEXT),
+                        (&set_birthday, Type::BOOL),
+                        (&gender, Type::TEXT),
+                        (&set_gender, Type::BOOL),
                     ],
                 )
                 .await
                 .map_err(|_| StoreError)?
-                .map(drop)
-                .ok_or(StoreError)
+                .as_ref()
+                .map(member_settings_from_row)
+                .ok_or(StoreError)?
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn account_export_data(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<crate::preference_rows::AccountExportData>, StoreError> {
+        use crate::preference_rows as rows;
+
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let tx = db.read_only_snapshot().await.map_err(|_| StoreError)?;
+                let owner = [(
+                    &user_id as &(dyn tokio_postgres::types::ToSql + Sync),
+                    Type::TEXT,
+                )];
+                let Some(account) = tx
+                    .query_typed_opt(rows::export_account_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                else {
+                    return Ok(None);
+                };
+                let account = rows::ExportAccount {
+                    id: account.try_get("id").map_err(|_| StoreError)?,
+                    email: account.try_get("email").map_err(|_| StoreError)?,
+                    created_at: account.try_get("created_at").map_err(|_| StoreError)?,
+                    deleting_at: account.try_get("deleting_at").map_err(|_| StoreError)?,
+                };
+                let sign_in_methods = tx
+                    .query_typed(rows::export_sign_in_methods_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(|row| {
+                        Ok(rows::ExportSignInMethod {
+                            cred_id: row.try_get(0).map_err(|_| StoreError)?,
+                            registered_at: row.try_get(1).map_err(|_| StoreError)?,
+                            sign_count: row.try_get(2).map_err(|_| StoreError)?,
+                        })
+                    })
+                    .collect::<Result<_, StoreError>>()?;
+                let likes = tx
+                    .query_typed(rows::export_likes_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(like_row_from_row)
+                    .collect::<Result<_, _>>()?;
+                let listens = tx
+                    .query_typed(rows::export_listens_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(|row| {
+                        Ok(rows::ExportListen {
+                            playback_id: row.try_get(0).map_err(|_| StoreError)?,
+                            track_id: row.try_get(1).map_err(|_| StoreError)?,
+                            event: row.try_get(2).map_err(|_| StoreError)?,
+                            recorded_at: row.try_get(3).map_err(|_| StoreError)?,
+                        })
+                    })
+                    .collect::<Result<_, StoreError>>()?;
+                let settings = tx
+                    .query_typed_opt(&rows::member_settings_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .as_ref()
+                    .map_or(Ok(Default::default()), member_settings_from_row)?;
+                let exclusions = tx
+                    .query_typed(rows::taste_exclusions_list_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(exclusion_from_row)
+                    .collect::<Result<_, _>>()?;
+                let saved = tx
+                    .query_typed(rows::export_saved_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(|row| {
+                        let track_ids: Option<String> =
+                            row.try_get("track_ids").map_err(|_| StoreError)?;
+                        Ok(rows::ExportSaved {
+                            kind: row.try_get("kind").map_err(|_| StoreError)?,
+                            item_id: row.try_get("item_id").map_err(|_| StoreError)?,
+                            title: row.try_get("title").map_err(|_| StoreError)?,
+                            subtitle: row.try_get("subtitle").map_err(|_| StoreError)?,
+                            art_path: row.try_get("art_path").map_err(|_| StoreError)?,
+                            track_ids: track_ids
+                                .iter()
+                                .flat_map(|ids| ids.split('\u{1f}'))
+                                .filter(|id| !id.is_empty())
+                                .map(str::to_owned)
+                                .collect(),
+                            saved_at: row.try_get("saved_at").map_err(|_| StoreError)?,
+                            pinned_at: row.try_get("pinned_at").map_err(|_| StoreError)?,
+                        })
+                    })
+                    .collect::<Result<_, StoreError>>()?;
+                let hidden = tx
+                    .query_typed(rows::export_hidden_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(|row| {
+                        Ok(rows::ExportHidden {
+                            kind: row.try_get("kind").map_err(|_| StoreError)?,
+                            mbid: row.try_get("mbid").map_err(|_| StoreError)?,
+                            title: row.try_get("title").map_err(|_| StoreError)?,
+                            artist: row.try_get("artist").map_err(|_| StoreError)?,
+                            created_at: row.try_get("created_at").map_err(|_| StoreError)?,
+                        })
+                    })
+                    .collect::<Result<_, StoreError>>()?;
+                let signals = tx
+                    .query_typed(rows::export_signals_statement(), &owner)
+                    .await
+                    .map_err(|_| StoreError)?
+                    .iter()
+                    .map(taste_row_from_row)
+                    .collect::<Result<_, _>>()?;
+                Ok(Some(rows::AccountExportData {
+                    account,
+                    sign_in_methods,
+                    likes,
+                    listens,
+                    settings,
+                    exclusions,
+                    saved,
+                    hidden,
+                    signals,
+                }))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn taste_exclusions_list(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<crate::preference_rows::ExclusionRow>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let rows = db
+                    .query_typed(
+                        crate::preference_rows::taste_exclusions_list_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                rows.iter().map(exclusion_from_row).collect()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn taste_exclusion_put(
+        &self,
+        user_id: &str,
+        kind: crate::preference_rows::ExclusionKind,
+        target_id: &str,
+        now: u64,
+    ) -> Result<Option<crate::preference_rows::ExclusionRow>, StoreError> {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let tx = db.transaction().await.map_err(|_| StoreError)?;
+                tx.query_typed_opt(
+                    crate::preference_rows::taste_exclusion_fence_statement(),
+                    &[(&user_id, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?
+                .ok_or(StoreError)?;
+                let rows = tx
+                    .query_typed(
+                        crate::preference_rows::taste_exclusion_put_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&kind.as_str(), Type::TEXT),
+                            (&target_id, Type::TEXT),
+                            (&i64_of(now)?, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                rows.first().map(exclusion_from_row).transpose()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn taste_exclusion_delete(
+        &self,
+        user_id: &str,
+        kind: crate::preference_rows::ExclusionKind,
+        target_id: &str,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let row = db
+                    .query_typed_opt(
+                        crate::preference_rows::taste_exclusion_delete_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&kind.as_str(), Type::TEXT),
+                            (&target_id, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                row.ok_or(StoreError)?.try_get(0).map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -11055,6 +11341,7 @@ fn render_header_pairs(
         handlers::SESSION_BINDING_HEADER,
         crate::plan_limits::LIMIT_HEADER,
         crate::plan_limits::RESET_HEADER,
+        "content-disposition",
         "etag",
     ];
     for (name, value) in &response.extra_headers {
@@ -11104,6 +11391,53 @@ fn render(
     };
     Ok(Response::from_body(body)?
         .with_status(response.status)
+        .with_headers(headers))
+}
+
+/// The export is the one binary answer on the JSON dispatch path, so it is
+/// rendered here with the JSON security headers and a ZIP content type.
+async fn account_export_response<M, D, N>(
+    ctx: &handlers::Ctx<'_, PgStore, M, D, N>,
+    req: &handlers::Request,
+    collected: &CollectedBody,
+    trace: &str,
+) -> WorkerResult<Response>
+where
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let cors = |status| cors_headers(status, req.origin.as_deref(), &ctx.cfg.origin);
+    let refuse = |error: handlers::Response| render(&error, &cors(error.status), trace);
+    if req.authorization.is_some() {
+        return refuse(handlers::not_found());
+    }
+    if !matches!(collected, CollectedBody::Complete(bytes) if bytes.is_empty()) {
+        return refuse(handlers::invalid_request());
+    }
+    let archive = match handlers::account_export::build(ctx, req).await {
+        Ok(archive) => archive,
+        Err(error) => return refuse(error),
+    };
+    let download = handlers::Response {
+        status: 200,
+        body: String::new(),
+        set_cookie: None,
+        retry_after: None,
+        extra_headers: vec![(
+            "content-disposition".into(),
+            format!("attachment; filename=\"{}\"", archive.filename),
+        )],
+    };
+    let headers = Headers::new();
+    for (name, value) in render_header_pairs(&download, &cors(200), trace) {
+        if name != "content-type" {
+            headers.append(&name, &value)?;
+        }
+    }
+    headers.set("content-type", "application/zip")?;
+    Ok(Response::from_bytes(archive.bytes)?
+        .with_status(200)
         .with_headers(headers))
 }
 
@@ -12635,6 +12969,10 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         let result =
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
         return finish_early(result, "/v1/{catalogue}/artwork");
+    }
+    if request.method == "POST" && request.path == handlers::account_export::PATH {
+        let result = account_export_response(&ctx, &request, &collected, &trace_id).await;
+        return finish_early(result, handlers::account_export::PATH);
     }
     // The primary browser-playback profile forwards this path to the general API.
     if !cfg!(feature = "browser-playback-worker") {

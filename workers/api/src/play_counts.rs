@@ -101,7 +101,9 @@ pub(crate) async fn read(
     Ok(plays)
 }
 
-// Newest first. Ledger track ids are text: only UUID-shaped ones are cast, inside
+// Newest first, without tracks the member keeps out of their taste profile (listed
+// directly, or held by an excluded playlist of theirs; the web names a track by its
+// published id or its recording mbid, so both match). Ledger track ids are text: only UUID-shaped ones are cast, inside
 // the materialized step, so the join never casts another row's value.
 const HISTORY_SQL: &str = concat!(
     "WITH ev AS MATERIALIZED (SELECT l.idempotency_key, l.track_id, l.recorded_at \
@@ -112,6 +114,13 @@ const HISTORY_SQL: &str = concat!(
     " ORDER BY l.recorded_at DESC, l.idempotency_key DESC LIMIT $4) \
      SELECT ev.track_id, t.mbid::text AS mbid, ev.recorded_at FROM ev \
      JOIN public.tracks t ON t.id = ev.track_id::uuid WHERE t.mbid IS NOT NULL \
+     AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x WHERE x.user_id = $1 \
+         AND x.kind = 'track' AND x.target_id IN (ev.track_id, t.mbid::text)) \
+     AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x \
+         JOIN public.member_playlists p ON p.user_id = x.user_id AND p.id = x.target_id \
+         JOIN public.member_playlist_tracks e ON e.playlist_id = p.id \
+         WHERE x.user_id = $1 AND x.kind = 'playlist' \
+         AND e.track_mbid IN (ev.track_id, t.mbid::text)) \
      ORDER BY ev.recorded_at DESC, ev.idempotency_key DESC"
 );
 

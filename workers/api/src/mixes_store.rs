@@ -13,8 +13,9 @@ use crate::{
 /// Plays per published track from the member's newest 20,000 finished plays,
 /// folded onto the recording they play. The web writes the published track id
 /// (what `Track.track_id` and `/v1/plays/media/` carry) as `track_id`; ids
-/// that are no published track (demo ids) fold to nothing. `$2` is the start
-/// of the last 30 days.
+/// that are no published track (demo ids) fold to nothing, and so do tracks the
+/// member keeps out of their taste profile (listed, or held by an excluded
+/// playlist). `$2` is the start of the last 30 days.
 const HISTORY_SQL: &str = "\
 WITH recent AS (SELECT track_id, event, recorded_at FROM public.listen_events \
     WHERE user_id = $1 AND phase = 1 ORDER BY id DESC LIMIT 20000), \
@@ -28,7 +29,14 @@ SELECT t.mbid::text AS mbid, sum(a.plays)::int8 AS plays, sum(a.skips)::int8 AS 
     max(a.last) AS last, sum(a.recent)::int8 AS recent \
 FROM agg a JOIN public.tracks t ON t.id = CASE WHEN a.track_id ~* \
     '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN a.track_id::uuid END \
-WHERE t.mbid IS NOT NULL GROUP BY t.mbid";
+WHERE t.mbid IS NOT NULL \
+AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x WHERE x.user_id = $1 \
+    AND x.kind = 'track' AND x.target_id IN (a.track_id, t.mbid::text)) \
+AND NOT EXISTS (SELECT 1 FROM public.taste_exclusions x \
+    JOIN public.member_playlists p ON p.user_id = x.user_id AND p.id = x.target_id \
+    JOIN public.member_playlist_tracks e ON e.playlist_id = p.id \
+    WHERE x.user_id = $1 AND x.kind = 'playlist' AND e.track_mbid IN (a.track_id, t.mbid::text)) \
+GROUP BY t.mbid";
 
 /// The member's likes, then what they hid, banned, disliked or snoozed. A track
 /// target is a recording MBID or a published track id; a published track id
