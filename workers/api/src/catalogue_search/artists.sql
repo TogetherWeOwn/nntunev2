@@ -2,8 +2,10 @@
 -- for all, $5 the `artist:` ILIKE pattern or NULL, $6 as albums.sql's $10. Empty text matches every name
 -- and ranks by release count alone. Candidates are the 300 most released names that
 -- start with the query, read from the covering prefix index without visiting the heap;
--- only when those neither fill the page nor include the exact name, trigram matches (the
--- pg_trgm thresholds stay at their defaults) join them. Score is similarity, bonuses for a prefix and an exact name,
+-- from 4 characters, trigram matches (the pg_trgm thresholds stay at their defaults) join
+-- them, as the famous artist often does not start with the query ("killers": The Killers;
+-- "mana": Maná). Below 4 a trigram match reads tens of thousands of names ("zq": 4,153) and
+-- the prefix list alone serves. Score is similarity, bonuses for a prefix and an exact name,
 -- and the log of the artist's release count.
 WITH starts AS MATERIALIZED (
     SELECT s.mbid, s.name, s.releases
@@ -17,10 +19,7 @@ cand AS (
     UNION
     SELECT s.mbid, s.name, s.releases
     FROM public.mb_search_artist s
-    WHERE (((SELECT count(*) FROM starts) < $2
-             AND NOT (SELECT coalesce(bool_or(lower(name) LIKE $3), false) FROM starts)
-             AND s.name % $1)
-            OR s.name ILIKE $6)
+    WHERE ((char_length($3) >= 4 AND s.name % $1) OR s.name ILIKE $6)
       AND ($4::text[] IS NULL OR s.mbid = ANY($4::text[]::uuid[]))
       AND ($5::text IS NULL OR s.name ILIKE $5))
 SELECT h.mbid::text AS mbid, h.name, a.type, a.country::text AS country
