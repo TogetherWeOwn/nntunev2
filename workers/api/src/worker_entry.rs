@@ -8637,7 +8637,7 @@ impl Store for PgStore {
                     return Ok(Lookup::Missing);
                 };
                 with_deadline(
-                    lyrics_store::fill(&mut *db, &key_id, &key, &signature),
+                    lyrics_store::fill(&mut *db, &key_id, id, &key, &signature),
                     5_500,
                     StoreError,
                 )
