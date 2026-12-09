@@ -89,7 +89,7 @@ FROM (SELECT c.track_id, c.body, ts_rank(to_tsvector('simple', c.body), q.every)
             FROM public.track_lyrics_index i, q
             WHERE to_tsvector('simple', i.body) @@ q.every
               AND coalesce((SELECT value = '1' FROM public.app_settings WHERE key = 'lyrics_enabled'), true)
-              AND NOT EXISTS (SELECT 1 FROM public.track_lyrics_takedowns t WHERE t.track_id = i.track_id)
+              AND NOT EXISTS (SELECT 1 FROM public.track_lyrics_takedowns t WHERE t.track_id IN (i.track_id, i.entry_id))
               AND NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns t WHERE t.lrclib_id = i.lrclib_id)
               AND ($3::text[] IS NULL OR i.track_id = ANY($3::text[]::uuid[]))
             LIMIT 200) c, q

@@ -8653,6 +8653,11 @@ impl Store for PgStore {
                     }
                     other => other,
                 };
+                // The route id may be a publication track id; search finds songs by recording.
+                let recording = track
+                    .as_ref()
+                    .and_then(|row| crate::catalogue::enrichment_key(&row.recording_mbid))
+                    .unwrap_or_else(|| id.to_owned());
                 let signature = track.as_ref().and_then(Signature::new);
                 let key = signature.as_ref().map(Signature::key).unwrap_or_default();
                 if let Some(cached) = lyrics_store::read(&*db, &key_id, &key).await? {
@@ -8662,7 +8667,7 @@ impl Store for PgStore {
                     return Ok(Lookup::Missing);
                 };
                 with_deadline(
-                    lyrics_store::fill(&mut *db, &key_id, &key, &signature),
+                    lyrics_store::fill(&mut *db, &key_id, &recording, &key, &signature),
                     5_500,
                     StoreError,
                 )

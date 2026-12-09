@@ -57,6 +57,7 @@ async fn lock_writes(tx: &PgTransaction<'_>) -> Result<(), StoreError> {
 async fn save(
     tx: &PgTransaction<'_>,
     id: &str,
+    recording: &str,
     key: &str,
     lyrics: Option<&Lyrics>,
 ) -> Result<Lookup, StoreError> {
@@ -88,24 +89,27 @@ async fn save(
     )
     .await
     .map_err(|_| StoreError)?;
-    // Search keeps the words past the cache's hour. The old words go first: a lookup
-    // that finds nothing (withdrawn, instrumental) or only a taken-down record leaves none.
+    // Search keeps the words past the cache's hour, keyed by the recording (the mirror knows
+    // it) and carrying the cache id, which can be a library entry that a takedown names. The
+    // old words go first: a lookup that finds nothing (withdrawn, instrumental) or only a
+    // taken-down record leaves none.
     tx.execute_typed(
-        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid",
-        &[(&id, Type::TEXT)],
+        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid OR entry_id = $2::text::uuid",
+        &[(&recording, Type::TEXT), (&id, Type::TEXT)],
     )
     .await
     .map_err(|_| StoreError)?;
     // The takedown check repeats the `CASE` above: a record taken down by id is never indexed.
     if let Some((record, body)) = lyrics.and_then(|l| Some((l.lrclib_id, l.index_body()?))) {
         tx.execute_typed(
-            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
-             SELECT $1::text::uuid, $2, $3
+            "INSERT INTO public.track_lyrics_index (track_id, entry_id, lrclib_id, body)
+             SELECT $1::text::uuid, $4::text::uuid, $2, $3
              WHERE NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns WHERE lrclib_id = $2)",
             &[
-                (&id, Type::TEXT),
+                (&recording, Type::TEXT),
                 (&record, Type::INT8),
                 (&body, Type::TEXT),
+                (&id, Type::TEXT),
             ],
         )
         .await
@@ -143,7 +147,8 @@ pub(crate) async fn remove(
     tx.execute_typed(
         "WITH affected AS (
              SELECT lrclib_id FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lrclib_id IS NOT NULL
-             UNION SELECT lrclib_id FROM public.track_lyrics_index WHERE track_id = $1::text::uuid
+             UNION SELECT lrclib_id FROM public.track_lyrics_index
+             WHERE track_id = $1::text::uuid OR entry_id = $1::text::uuid
              UNION SELECT lrclib_id FROM public.lrclib_takedowns WHERE track_id = $1::text::uuid
              UNION SELECT $2::bigint WHERE $2 IS NOT NULL
          ), recorded AS (
@@ -151,7 +156,8 @@ pub(crate) async fn remove(
              SELECT lrclib_id, $1::text::uuid FROM affected ON CONFLICT (lrclib_id) DO NOTHING
          ), unindexed AS (
              DELETE FROM public.track_lyrics_index
-             WHERE track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected)
+             WHERE track_id = $1::text::uuid OR entry_id = $1::text::uuid
+                OR lrclib_id IN (SELECT lrclib_id FROM affected)
          )
          UPDATE public.track_lyrics SET lyrics = NULL WHERE lyrics IS NOT NULL AND
              (track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected))",
@@ -188,6 +194,7 @@ async fn finish(db: &impl PgQuery, lease: &str, delay_ms: i64) -> Result<(), Sto
 pub(crate) async fn fill(
     db: &mut impl PgConnect,
     id: &str,
+    recording: &str,
     key: &str,
     signature: &Signature<'_>,
 ) -> Result<Lookup, StoreError> {
@@ -209,7 +216,7 @@ pub(crate) async fn fill(
     // Release upstream admission after the cache is visible to other callers.
     let saved = async {
         let tx = db.read_committed().await.map_err(|_| StoreError)?;
-        save(&tx, id, key, lyrics.as_ref()).await?;
+        save(&tx, id, recording, key, lyrics.as_ref()).await?;
         tx.commit().await.map_err(|_| StoreError)
     }
     .await;
@@ -310,7 +317,7 @@ mod tests {
         ];
         for (track, key, record) in hits {
             assert_eq!(
-                save(&tx, track, key, Some(record)).await.unwrap(),
+                save(&tx, track, track, key, Some(record)).await.unwrap(),
                 Lookup::Found(record.clone())
             );
         }
@@ -329,7 +336,7 @@ mod tests {
             .collect();
         found.sort();
         assert_eq!(found, [(id, "Synthetic lyric"), (alias, "Synthetic lyric")]);
-        assert_eq!(save(&tx, id, "b", None).await.unwrap(), Lookup::Missing);
+        assert_eq!(save(&tx, id, id, "b", None).await.unwrap(), Lookup::Missing);
         assert_eq!(read(&tx, id, "b").await.unwrap(), Some(Lookup::Missing));
         tx.commit().await.unwrap();
         client
@@ -388,7 +395,7 @@ mod tests {
         late_lyrics.lrclib_id = 44;
         let late_fill = tokio::spawn(async move {
             let tx = writer.read_committed().await.unwrap();
-            let result = save(&tx, id, "racing", Some(&late_lyrics)).await;
+            let result = save(&tx, id, id, "racing", Some(&late_lyrics)).await;
             tx.commit().await.unwrap();
             result
         });
