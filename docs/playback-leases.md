@@ -38,9 +38,10 @@ clear the address limit.
 **Approval for member keys (off by default).** While the admin setting
 `api_playback_approval_required` is `1`, `POST /v1/plays` with a member's key
 answers `403 api_playback_not_approved` unless an admin approved that member.
-Heartbeat and end stay open, so a play in flight finishes; a service account
-and cookie sessions are never gated; a store error while it is on answers
-`503`. Admins read `GET /v1/admin/api-playback` (the switch, members with an
+Heartbeat, end and a renewal naming a live play stay open, so a play in
+flight finishes; a service account and cookie sessions are never gated; a store
+error answers `503`. It covers `ntk_` keys only: Subsonic credentials are a
+separate switch-off. Admins read `GET /v1/admin/api-playback` (the switch, members with an
 active `stream:read` key or an approval, and totals; no key material) and write
 `PUT /v1/admin/api-playback/{user_id}` `{"approved": true|false}` (audited as
 `api_playback.approved` / `api_playback.revoked`, idempotent, `422` for an

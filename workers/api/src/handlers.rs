@@ -11654,7 +11654,7 @@ where
             Err(_) => return unavailable(),
         }
         if matches!(route, PlayIssue) {
-            if let Some(response) = api_playback_http::refusal(ctx, user_id).await {
+            if let Some(response) = api_playback_http::refusal(ctx, req, user_id).await {
                 return response;
             }
             if let Some(response) = service_play_issue(ctx, req, user_id, credential_id).await {
@@ -25988,11 +25988,17 @@ pub(crate) mod tests {
             None,
         );
         assert_eq!((status, body["lease"].as_str()), (200, Some("active")));
+        // On: a renewal naming the live play goes on, so a long track finishes.
+        let renewal = serde_json::json!({
+            "track_id": "track-9", "session_id": "player-1", "play_id": play_id,
+        });
+        let (status, body) = bearer_play_at(&h, NOW + 1, &secret, "/v1/plays", renewal, None, None);
+        assert_eq!(status, 200, "{body}");
         let end = serde_json::json!({"session_id": "player-1", "lease_epoch": epoch});
         let path = end_path(play_id.as_str().unwrap());
         let (status, _) = bearer_play_at(&h, NOW + 2, &secret, &path, end, None, None);
         assert_eq!(status, 200);
-        // On: a new start, and so a renewal, is refused before any lease work.
+        // On: a new start is refused before any lease work.
         let held = h.store.playback_leases.borrow().clone();
         let (status, body) = start(NOW + 3);
         assert_eq!(

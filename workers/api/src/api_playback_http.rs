@@ -15,11 +15,13 @@ struct ApprovalBody {
 }
 
 /// The refusal for an API-key play start the switch does not allow, or
-/// `None` to go on. Heartbeat and end never come here. A store error while
-/// the switch is on fails closed; the switch off adds one cheap read and no
-/// other effect.
+/// `None` to go on. Heartbeat and end never come here. A renewal naming a
+/// play (`play_id`) goes on too: it can only extend that live play, and a
+/// long track needs one to finish. A store error fails closed, whatever the
+/// switch says, because the switch is read in the same query.
 pub(super) async fn refusal<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
     user_id: &str,
 ) -> Option<Response>
 where
@@ -28,6 +30,9 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    if parse_body::<PlayIssueBody>(req).is_some_and(|body| body.play_id.is_some()) {
+        return None;
+    }
     match ctx.store.api_playback_allowed(user_id).await {
         Ok(true) => None,
         Ok(false) => {
