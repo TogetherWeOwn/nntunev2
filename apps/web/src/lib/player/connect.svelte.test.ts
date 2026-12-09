@@ -8,7 +8,7 @@ import { createPlayerController } from './controller.svelte.js';
 
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 // A recording the library publishes under its own track id; only the recording resolves in the catalogue.
-const [M1, P1] = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444'];
+const [M1, P1, P2] = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
 
 const other = (state: MemberDevice['state']): MemberDevice => ({
@@ -40,7 +40,7 @@ function connected(bound = true) {
 		const command = /^\/v1\/me\/devices\/([^/]+)\/commands$/.exec(path);
 		if (command) { sent.push({ device: command[1]!, body }); return Response.json({ ok: true }, { status: 202 }); }
 		const track = /^\/v1\/tracks\/(.+)$/.exec(path);
-		if (track) return track[1] === P1 ? new Response(null, { status: 404 }) : Response.json({ ...catalogue(track[1]!), ...(track[1] === M1 && { track_id: P1 }) });
+		if (track) return [P1, P2].includes(track[1]!) ? new Response(null, { status: 404 }) : Response.json({ ...catalogue(track[1]!), ...(track[1] === M1 && { track_id: P1 }) });
 		return new Response(null, { status: 404 });
 	};
 	const connect = createDeviceConnect(fixture.player, ({ owner, binding }) => {
@@ -109,16 +109,27 @@ test('a transfer starts the track through the normal play path and puts it where
 	expect(media.audio?.currentTime).toBe(42);
 });
 
-test('a transfer names the recording, which resolves where a library track id does not', async () => {
+test('a transfer names the recording and the edition, and keeps two editions of one recording apart', async () => {
 	const { queue, media, fetchFn, syncs, reply, tick } = connected();
 	await tick(1);
-	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: M1, position_ms: 0, paused: false, queue: [M1] } }];
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: `${M1}_${P1}`, position_ms: 0, paused: false, queue: [`${M1}_${P1}`, `${M1}_${P2}`] } }];
 	await tick(15_000);
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
-	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([P1]);
+	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([P1, P2]);
 	expect(JSON.parse(String(fetchFn.mock.calls.at(-1)![1]!.body))).toMatchObject({ track_id: P1 });
 	await tick(15_000);
-	expect(syncs.at(-1)).toMatchObject({ state: { track_id: M1 } });
+	expect(syncs.at(-1)).toMatchObject({ state: { track_id: `${M1}_${P1}` } });
+});
+
+test('picking another player sends each queued edition under its own id', async () => {
+	const { player, connect, sent, reply, tick } = connected();
+	const entry = (id: string) => ({ id, recordingMbid: M1, title: 'Song', artist: 'Fixture Band', streamUrl: '' });
+	player.replaceQueue({ tracks: [entry(P1), entry(P2)], currentIndex: 0 });
+	reply.devices = [other(null)];
+	await tick(1);
+	void connect.transferTo(connect.others[0]!);
+	await tick(1);
+	expect(sent[0]!.body.args).toMatchObject({ track_id: `${M1}_${P1}`, queue: [`${M1}_${P1}`, `${M1}_${P2}`] });
 });
 
 test('a browser that will not start audio is offered a tap', async () => {

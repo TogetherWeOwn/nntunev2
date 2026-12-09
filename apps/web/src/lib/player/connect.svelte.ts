@@ -11,9 +11,13 @@ import { selectTrack, type QueueState } from './queue.js';
 type Player = ReturnType<typeof createPlayerController>;
 type Api = DevicesApi & Pick<ApiClient, 'get'>;
 
-// What devices name a track by: the recording, which the catalogue can look up. A queue's own id can be
-// a published track id that only the member's library knows.
-const wireId = (track: { id: string; recordingMbid?: string }) => track.recordingMbid ?? track.id;
+// Devices name a track by its recording, which the catalogue resolves, then the queue's own id when that
+// differs, so an edition survives the hand-off. The server keeps it as an opaque key of letters, digits, '-' and '_'.
+const wireId = ({ id, recordingMbid }: { id: string; recordingMbid?: string }) => recordingMbid && recordingMbid !== id ? `${recordingMbid}_${id}` : id;
+const parseWire = (wire: string) => {
+	const at = wire.indexOf('_');
+	return at < 0 ? { recording: wire } : { recording: wire.slice(0, at), edition: wire.slice(at + 1) };
+};
 
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
@@ -213,11 +217,14 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (!ids && held >= 0) {
 			base = selectTrack(queue.snapshot, held);
 		} else {
-			const wanted = [...new Set([trackId, ...(ids ?? [])])];
-			const found = await readTracks(client, wanted, lifetime.signal, known).catch(() => known);
+			const wanted = [...new Set([trackId, ...(ids ?? [])])].map(parseWire);
+			const found = await readTracks(client, wanted.map(({ recording }) => recording), lifetime.signal, known).catch(() => known);
 			if (!here()) return;
-			const tracks = wanted.flatMap((id) => { const row = found.get(id); return row?.available ? [queuedTrack(row)] : []; });
-			if (!tracks[0] || wireId(tracks[0]) !== trackId) return void player.announceQueue('Could not start playback.', true);
+			const tracks = wanted.flatMap(({ recording, edition }) => {
+				const row = found.get(recording);
+				return row?.available ? [{ ...queuedTrack(row), ...(edition && { id: edition }) }] : [];
+			});
+			if (tracks[0]?.recordingMbid !== parseWire(trackId).recording) return void player.announceQueue('Could not start playback.', true);
 			queue.adoptCatalogueTracks(tracks.map((track) => track.id));
 			base = { tracks, currentIndex: 0 };
 		}
@@ -257,7 +264,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				// A report older than the command cannot be its result.
 				check: (rows: MemberDevice[]) => {
 					const state = rows.find((row) => row.device_id === target.device_id)?.state;
-					if (state && state.track_id === trackId && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
+					if (state && state.track_id && parseWire(state.track_id).recording === parseWire(trackId).recording && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
 				},
 				cancel: () => finish(undefined)
 			};
@@ -287,7 +294,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		track: async (id: string): Promise<CatalogueTrack | null> => {
 			const client = api;
 			if (!client) return null;
-			return (await readTracks(client, [id], lifetime.signal, known).catch(() => known)).get(id) ?? null;
+			const { recording } = parseWire(id);
+			return (await readTracks(client, [recording], lifetime.signal, known).catch(() => known)).get(recording) ?? null;
 		},
 
 		/**
