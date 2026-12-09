@@ -118,13 +118,67 @@ test('a browser that will not start audio is offered a tap', async () => {
 	expect(connect.waiting).toBe(false);
 });
 
-test('picking another player pauses here and hands over the track, place and what follows', async () => {
-	const { connect, sent, reply, tick } = connected();
+test('picking another player hands over the track, place and what follows, and lets go only once it is playing there', async () => {
+	const { player, connect, sent, reply, tick } = connected();
 	reply.devices = [other(null)];
 	await tick(1);
-	await connect.transferTo(connect.others[0]!);
+	const stop = vi.spyOn(player, 'stopPlayback');
+	const done = connect.transferTo(connect.others[0]!);
+	await tick(1);
 	expect(sent).toEqual([{ device: 'phone-1', body: { kind: 'transfer',
 		args: { track_id: 'first', position_ms: 0, paused: false, queue: ['first', 'second'] } } }]);
+	await tick(3_000);
+	expect(stop).not.toHaveBeenCalled();
+	reply.devices = [playing('first', 0)];
+	await tick(1_000);
+	await done;
+	expect(stop).toHaveBeenCalled();
+});
+
+test('a player that never starts is not left holding the only copy: this one takes it back and says so', async () => {
+	const { player, connect, sent, reply, tick } = connected();
+	reply.devices = [other(null)];
+	await tick(1);
+	const stop = vi.spyOn(player, 'stopPlayback');
+	const announce = vi.spyOn(player, 'announceQueue');
+	const done = connect.transferTo(connect.others[0]!);
+	await tick(10_000);
+	await done;
+	expect(stop).not.toHaveBeenCalled();
+	expect(announce).toHaveBeenCalledWith(expect.stringMatching(/^Could not move playback\./), true);
+	expect(sent.at(-1)).toEqual({ device: 'phone-1', body: { kind: 'pause', args: {} } });
+});
+
+test('picking a third player moves what the listening player has, not this tab\'s queue', async () => {
+	const { connect, sent, reply, tick } = connected();
+	reply.devices = [playing('second', 30_000), { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' }];
+	await tick(1);
+	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
+	await tick(1);
+	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'pause'], ['tablet-1', 'transfer']]);
+	expect(sent[1]!.body.args).toMatchObject({ track_id: 'second', paused: false, queue: ['second'] });
+	expect(sent[1]!.body.args.position_ms).toBeGreaterThanOrEqual(31_000);
+});
+
+test('a volume change shows where it was set until the other player reports it', async () => {
+	const { connect, sent, reply, tick } = connected();
+	reply.devices = [playing('first')];
+	reply.poll_hint_ms = 2_000;
+	await tick(1);
+	await connect.setVolume(30);
+	expect(sent.at(-1)?.body).toEqual({ kind: 'volume', args: { level: 30 } });
+	await tick(2_000);
+	expect(connect.remote?.state?.volume).toBe(30);
+});
+
+test('a hidden player with a track keeps listening for commands, slowly', async () => {
+	const { syncs, reply, tick } = connected();
+	Object.assign(document, { visibilityState: 'hidden' });
+	reply.poll_hint_ms = 60_000;
+	await tick(1);
+	expect(syncs).toHaveLength(1);
+	await tick(15_000);
+	expect(syncs).toHaveLength(2);
 });
 
 test('Play here asks the other player to pause and starts its track here from where it has got to', async () => {

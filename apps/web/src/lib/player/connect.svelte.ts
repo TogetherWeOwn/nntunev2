@@ -14,6 +14,10 @@ type Api = DevicesApi & Pick<ApiClient, 'get'>;
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
 const THROTTLED_MS = 1_000;
+// A hidden player with a track still listens for commands, slowly: a locked phone is worth resuming.
+const HIDDEN_MS = 15_000;
+// How long a transfer waits to see the target playing before this player takes it back.
+const CONFIRM_MS = 10_000;
 // A transfer carries the track and what follows it; the target looks each one up.
 const TRANSFER_QUEUE = 20;
 // Routes that are off or no longer ours end the loop for this account session.
@@ -59,11 +63,16 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let lifetime = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let busy = false, again = false, stopped = false, throttled = false;
-	let pinned: { id: string; paused: boolean; until: number } | undefined;
+	let pinned: { id: string; until: number; paused?: boolean; volume?: number } | undefined;
 	let commands = Promise.resolve();
 	const known = new Map<string, CatalogueTrack | null>();
+	// A command just ran here: the next report is owed even if the page is hidden.
+	let owed = false;
+	let fastUntil = 0;
+	let watch: { check: (rows: MemberDevice[]) => void; cancel: () => void } | undefined;
 
-	const runnable = () => !stopped && (document.visibilityState === 'visible' || playing);
+	const hidden = () => document.visibilityState !== 'visible';
+	const runnable = () => !stopped && (!hidden() || playing || owed || !!player.selection.track);
 
 	function localState(): DeviceState | undefined {
 		const track = player.selection.track;
@@ -88,12 +97,17 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	function receive(reply: DeviceSync): void {
 		const now = Date.now();
 		if (pinned && pinned.until < now) pinned = undefined;
+		const pin = pinned;
 		devices = reply.devices.map((device) => {
-			if (!pinned || pinned.id !== device.device_id || !device.state) return device;
-			if (device.state.paused === pinned.paused) { pinned = undefined; return device; }
-			return { ...device, state: { ...device.state, paused: pinned.paused } };
+			if (!pin || pin.id !== device.device_id || !device.state) return device;
+			let { state } = device;
+			if (pin.paused !== undefined) { if (state.paused === pin.paused) pin.paused = undefined; else state = { ...state, paused: pin.paused }; }
+			if (pin.volume !== undefined) { if (state.volume === pin.volume) pin.volume = undefined; else state = { ...state, volume: pin.volume }; }
+			return state === device.state ? device : { ...device, state };
 		});
+		if (pin && pin.paused === undefined && pin.volume === undefined) pinned = undefined;
 		receivedAt = performance.now();
+		watch?.check(devices);
 		for (const command of reply.commands) commands = commands.then(() => apply(command)).catch(() => undefined);
 	}
 
@@ -103,6 +117,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (!client || !session || !runnable()) return;
 		if (busy) { again = true; return; }
 		busy = true;
+		owed = false;
 		let reply: DeviceSync | undefined;
 		try {
 			const state = localState();
@@ -118,7 +133,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		const quick = again;
 		again = false;
 		// Over the per-device floor nothing was written; keep the last view and ask again after a second.
-		schedule(throttled ? THROTTLED_MS : quick ? QUICK_MS : reply ? Math.min(60_000, Math.max(1_000, reply.poll_hint_ms)) : RETRY_MS);
+		const pace = hidden() && !playing ? HIDDEN_MS : reply ? Math.min(60_000, Math.max(1_000, reply.poll_hint_ms)) : RETRY_MS;
+		schedule(throttled ? THROTTLED_MS : quick || Date.now() < fastUntil ? QUICK_MS : pace);
 		throttled = false;
 	}
 
@@ -140,6 +156,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			window.removeEventListener('pagehide', leave);
 			window.removeEventListener('pageshow', back);
 			clearTimeout(timer);
+			watch?.cancel();
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
@@ -158,10 +175,11 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// Report soon after the track, play state or volume changes.
 	$effect(() => {
 		void [player.selection.track?.id, playing, sound.current.volume];
-		untrack(() => { if (playing) resumableId = undefined; kick(); });
+		untrack(() => { if (playing) { resumableId = undefined; waiting = false; } kick(); });
 	});
 
 	async function apply(command: DeviceCommand): Promise<void> {
+		owed = true;
 		if (command.kind === 'play') void media.playCurrent();
 		else if (command.kind === 'pause') media.pauseCurrent();
 		else if (command.kind === 'next') media.nextFromQueue();
@@ -206,6 +224,38 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 
 	const send = (device: MemberDevice, command: DeviceCommand) => api?.sendDeviceCommand(device.device_id, command);
 
+	/** What a command just sent should look like until the other player reports it. */
+	function pin(device: MemberDevice, patch: { paused?: boolean; volume?: number }): void {
+		pinned = { ...(pinned?.id === device.device_id ? pinned : {}), ...patch, id: device.device_id, until: Date.now() + PIN_MS };
+		devices = devices.map((row) => row.device_id === device.device_id && row.state ? { ...row, state: { ...row.state, ...patch } } : row);
+	}
+
+	/** Polls fast until `target` reports the track playing, for `true`; `false` after CONFIRM_MS; `undefined` if replaced or torn down. */
+	function confirm(target: MemberDevice, trackId: string): Promise<boolean | undefined> {
+		watch?.cancel();
+		const sentAt = Date.now();
+		fastUntil = sentAt + CONFIRM_MS;
+		kick(0);
+		return new Promise((resolve) => {
+			const finish = (result: boolean | undefined) => {
+				clearTimeout(limit);
+				if (watch === me) watch = undefined;
+				fastUntil = 0;
+				resolve(result);
+			};
+			const limit = setTimeout(() => finish(false), CONFIRM_MS);
+			const me = {
+				// A report older than the command cannot be its result.
+				check: (rows: MemberDevice[]) => {
+					const state = rows.find((row) => row.device_id === target.device_id)?.state;
+					if (state && state.track_id === trackId && !state.paused && state.state_ago_ms < Date.now() - sentAt) finish(true);
+				},
+				cancel: () => finish(undefined)
+			};
+			watch = me;
+		});
+	}
+
 	return {
 		/** Starts the loop for one account session and returns what ends it; the player's own effect does this in the app. */
 		start,
@@ -229,25 +279,41 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			return (await readTracks(client, [id], lifetime.signal, known).catch(() => known)).get(id) ?? null;
 		},
 
-		/** Moves what this player has onto another: pause here, hand over the track and place, then let go. */
+		/**
+		 * Moves what is playing onto another player. Whoever is playing now (this tab, or the player the
+		 * Listening bar shows) pauses first and lets go only once the target is seen playing, so the two
+		 * are never both silent.
+		 */
 		async transferTo(device: MemberDevice): Promise<void> {
+			if (!mine || device.device_id === mine.id) return;
+			const from = remote;
+			if (device.device_id === from?.device_id) return;
 			const { tracks, currentIndex } = queue.snapshot;
-			const track = tracks[currentIndex];
-			if (!track || device.device_id === mine?.id) return;
-			if (device.device_id === active?.device_id) return;
+			const trackId = from ? from.state?.track_id : tracks[currentIndex]?.id;
+			if (!trackId) return;
 			const wasPlaying = playing;
 			const seconds = media.audio?.currentTime;
-			media.pauseCurrent();
+			const position_ms = from ? positionAfter(from, performance.now() - receivedAt)
+				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
+			const ids = from ? [trackId] : tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(({ id }) => id);
+			let moved: boolean | undefined = false;
 			try {
-				await send(device, { kind: 'transfer', args: { track_id: track.id, paused: false,
-					position_ms: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000),
-					queue: tracks.slice(currentIndex, currentIndex + TRANSFER_QUEUE).map(({ id }) => id) } });
-			} catch {
-				player.announceQueue(`Could not play on ${device.label}.`, true);
-				if (wasPlaying) void media.playCurrent();
-				return;
+				if (from) await send(from, { kind: 'pause' });
+				else media.pauseCurrent();
+				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
+				moved = await confirm(device, trackId);
+			} catch { /* the same as not seen playing */ }
+			if (moved === undefined) return;
+			if (moved) {
+				if (!from) player.stopPlayback();
+				return kick(0);
 			}
-			player.stopPlayback();
+			// The target may still get the command; asking it to pause keeps the two from playing at once.
+			void send(device, { kind: 'pause' })?.catch(() => undefined);
+			if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
+			else if (wasPlaying) void media.playCurrent();
+			player.announceQueue(from ? `Could not move playback. Still playing on ${from.label}.`
+				: wasPlaying ? 'Could not move playback. Playing here.' : 'Could not move playback.', true);
 			kick(0);
 		},
 
@@ -262,8 +328,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			kick(0);
 		},
 
-		/** Plays or pauses the player this tab is listening on. */
-		async control(kind: 'play' | 'pause'): Promise<void> {
+		/** Plays, pauses or skips on the player this tab is listening on. */
+		async control(kind: 'play' | 'pause' | 'next' | 'previous'): Promise<void> {
 			const device = remote;
 			if (!device?.state) return;
 			try {
@@ -271,16 +337,17 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			} catch {
 				return player.announceQueue(`Could not reach ${device.label}.`, true);
 			}
-			pinned = { id: device.device_id, paused: kind === 'pause', until: Date.now() + PIN_MS };
-			devices = devices.map((row) => row.device_id === device.device_id && row.state
-				? { ...row, state: { ...row.state, paused: kind === 'pause' } } : row);
+			if (kind === 'play' || kind === 'pause') pin(device, { paused: kind === 'pause' });
 			if (kind === 'pause') resumableId = device.device_id;
 			kick(0);
 		},
 
 		async setVolume(level: number): Promise<void> {
 			const device = remote;
-			if (device) await send(device, { kind: 'volume', args: { level: Math.round(level) } })?.catch(() => undefined);
+			if (!device) return;
+			const volume = Math.round(level);
+			pin(device, { volume });
+			await send(device, { kind: 'volume', args: { level: volume } })?.catch(() => undefined);
 		},
 
 		/** The tap a browser needs before it lets this player start. */

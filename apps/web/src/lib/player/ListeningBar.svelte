@@ -46,9 +46,17 @@
 			<strong role="status">Listening on {device.label}</strong>
 			{#if track}<small>{track.title}{track.artist ? ` — ${track.artist}` : ''} · {formatDuration(position / 1000)}</small>{/if}
 		</span>
+		<button type="button" class="icon" data-testid="remote-previous" aria-label="Previous"
+			onclick={() => void connect.control('previous')}>
+			<Icon name="skip-back" size={18} />
+		</button>
 		<button type="button" class="icon" data-testid="remote-play-pause" aria-label={playing ? 'Pause' : 'Play'}
 			onclick={() => void connect.control(playing ? 'pause' : 'play')}>
 			<Icon name={playing ? 'pause' : 'play'} size={18} />
+		</button>
+		<button type="button" class="icon" data-testid="remote-next" aria-label="Next"
+			onclick={() => void connect.control('next')}>
+			<Icon name="skip-forward" size={18} />
 		</button>
 		<label class="volume">
 			<span class="nt-visually-hidden">Volume on {device.label}</span>
