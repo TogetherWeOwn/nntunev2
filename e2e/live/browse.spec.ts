@@ -18,12 +18,17 @@ liveSuite('live browse', () => {
 			mkdirSync(OUT, { recursive: true });
 			await page.setViewportSize(size);
 			const answers: Record<string, { status: number; items: number | null }> = {};
-			page.on('response', async (response) => {
+			const reads: Promise<void>[] = [];
+			page.on('response', (response) => {
 				const { pathname } = new URL(response.url());
 				if (!pathname.startsWith('/v1/charts/')) return;
-				const body = response.ok() ? await response.json().catch(() => null) : null;
-				answers[pathname] = { status: response.status(), items: Array.isArray(body?.items) ? body.items.length : null };
-				if (body && vp === 'desktop') writeFileSync(`${OUT}/api-${pathname.slice(1).replaceAll('/', '_')}.json`, JSON.stringify(body, null, 2));
+				reads.push(
+					(async () => {
+						const body = response.ok() ? await response.json().catch(() => null) : null;
+						answers[pathname] = { status: response.status(), items: Array.isArray(body?.items) ? body.items.length : null };
+						if (body && vp === 'desktop') writeFileSync(`${OUT}/api-${pathname.slice(1).replaceAll('/', '_')}.json`, JSON.stringify(body, null, 2));
+					})()
+				);
 			});
 			for (const { name, path, heading } of PAGES) {
 				await journey.step(name, async () => {
@@ -33,6 +38,7 @@ liveSuite('live browse', () => {
 					await page.screenshot({ path: `${OUT}/${name}-${vp}.png` });
 				});
 			}
+			await Promise.all(reads);
 			await journey.attach('chart-answers', answers);
 			for (const [path, answer] of Object.entries(answers)) expect(answer.status, path).toBe(200);
 		});
