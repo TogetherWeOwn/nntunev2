@@ -51,7 +51,10 @@ export const ICON_NAMES = [
 	'sun',
 	'house-filled',
 	'search-filled',
-	'library-filled'
+	'library-filled',
+	'monitor-speaker',
+	'smartphone',
+	'tablet'
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -111,5 +114,8 @@ export const ICON_PATHS: Record<IconName, string> = {
 	sun: '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
 	'house-filled': `<path d="M12 3 2.8 11.2h2.7V21h5v-5.5h3V21h5v-9.8h2.7z"${F}/>`,
 	'search-filled': '<circle cx="11" cy="11" r="7" stroke-width="3"/><path d="m20 20-3.8-3.8" stroke-width="3"/>',
-	'library-filled': `<path d="M4 3.5h3.5V21H4zM9.5 3.5H13V21H9.5zM15.2 4.6l3.3-.9 3 16.5-3.3.9z"${F}/>`
+	'library-filled': `<path d="M4 3.5h3.5V21H4zM9.5 3.5H13V21H9.5zM15.2 4.6l3.3-.9 3 16.5-3.3.9z"${F}/>`,
+	'monitor-speaker': '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+	smartphone: '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>',
+	tablet: '<rect x="4.5" y="3" width="15" height="18" rx="2"/><path d="M11 18h2"/>'
 };
