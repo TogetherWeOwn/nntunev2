@@ -1,5 +1,4 @@
 import { artAt } from '../library/art.js';
-import type { SavedItem } from '../library/saved.svelte.js';
 import type { Mix } from './mixes-client.js';
 
 /** Up to this many cards sit on Home before "Show all". */
@@ -32,18 +31,12 @@ export const mixHref = (mix: Pick<Mix, 'id'>) => `/made-for-you/${encodeURICompo
 
 export const mixLine = (mix: Pick<Mix, 'subtitle'>) => (mix.subtitle ? [mix.subtitle] : []);
 
-/** The account keeps a saved playlist under a UUID, so a mix and its day (or week) map to one fixed UUID: saving it again lands on the same row, and tomorrow's different "Daily Mix 1" is a new playlist. */
-export function mixPlaylistId(mix: Pick<Mix, 'id' | 'period'>): string {
-	const hex = [0, 1, 2, 3].map((seed) => {
-		let hash = (0x811c9dc5 ^ (seed * 0x9e3779b1)) >>> 0;
-		for (const char of `mix:${mix.id}:${mix.period}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
-		return hash.toString(16).padStart(8, '0');
-	}).join('');
-	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+/** A saved mix is an ordinary account playlist named for its day (or week), so tomorrow's different "Daily Mix 1" saves as its own playlist and the same day's save is found again by name. */
+export function mixPlaylistName(mix: Pick<Mix, 'title' | 'period'>): string {
+	const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(mix.period);
+	const week = /^\d{4}-W(\d{2})$/.exec(mix.period);
+	const when = day
+		? `${+day[3]!} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+day[2]! - 1] ?? day[2]}`
+		: week ? `week ${+week[1]!}` : mix.period;
+	return `${mix.title} · ${when}`;
 }
-
-/** Saving a mix keeps today's songs as a playlist; the id is the mix's and its period's, so saving again changes nothing. */
-export const mixSavedItem = (mix: Mix): Omit<SavedItem, 'savedAt'> => ({
-	kind: 'playlist', id: mixPlaylistId(mix), title: mix.title, subtitle: 'Made for you',
-	artPath: mixCovers(mix)[0] ?? null, trackIds: mix.tracks.map((track) => track.mbid)
-});
