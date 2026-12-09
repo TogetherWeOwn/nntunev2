@@ -52,7 +52,7 @@ test('an artist with some tracks available plays, follows and filters releases',
 	await expect(list.getByRole('button', { name: 'Request Glass Harbor', exact: true })).toBeVisible();
 	await expect(list.getByRole('button', { name: 'Play Glass Harbor', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('heading', { name: 'About' })).toBeVisible();
-	await expect(page.getByText('Group from Norway')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Wikidata' })).toBeVisible();
 
 	const shelf = page.getByRole('region', { name: 'Discography' });
 	await expect(shelf.getByRole('link', { name: 'Show all Discography' })).toHaveAttribute('href', `/artist/${artists[0].mbid}/discography`);
