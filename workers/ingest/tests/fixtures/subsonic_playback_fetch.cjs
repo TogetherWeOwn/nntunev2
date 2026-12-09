@@ -97,6 +97,31 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   });
   const errorCode = async request => (await (await request).json())['subsonic-response']?.error?.code;
   assert.equal(await errorCode(fetch()), 50);
+  const sql = input => execFileSync('psql', [
+    '-XqAt', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'nntune_ci', '-v', 'ON_ERROR_STOP=1',
+    '-v', `track=${track}`,
+  ], {
+    env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
+    input,
+    timeout: 5000,
+  }).toString().trim();
+  // A member (not the owner's admin account) gets "not available" and no audio on every audio route.
+  await runtime.setOptions(options(env, { STREAM: stream }));
+  for (const [endpoint, params] of [
+    ['stream.view', { id: track }], ['download.view', { id: track }],
+    ['getCoverArt.view', { id: track }], ['getAvatar.view', { username: 'catalogue-other' }],
+    ['getSong.view', { id: track }],
+  ]) {
+    const response = await call(endpoint, { apiKey: key, ...params });
+    assert.match(response.headers.get('content-type'), /^application\/json/, endpoint);
+    const refusal = (await response.json())['subsonic-response'];
+    assert.deepEqual([refusal.status, refusal.error], ['failed', { code: 50, message: 'Not available.' }], endpoint);
+  }
+  assert.equal(streamCalls, 0);
+  sql("UPDATE public.users SET role = 'admin' WHERE id = 'catalogue-other';");
+  await runtime.setOptions(options({ ...env, PRIVATE_LISTENING_COHORT: denied }, { STREAM: stream }));
+  assert.equal(await errorCode(fetch()), 50);
+  assert.equal(streamCalls, 0);
   await runtime.setOptions(options(env, {}));
   assert.equal(await errorCode(fetch()), 70);
   await runtime.setOptions(options(env, { STREAM: stream }));
@@ -161,14 +186,6 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   assert.ok((await blocked.text()).includes(`Service unavailable. (reference ${reference})`));
   assert.equal(streamCalls, beforeRedirect + 1);
 
-  const sql = input => execFileSync('psql', [
-    '-XqAt', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'nntune_ci', '-v', 'ON_ERROR_STOP=1',
-    '-v', `track=${track}`,
-  ], {
-    env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
-    input,
-    timeout: 5000,
-  }).toString().trim();
   const updateTitle = expression => sql(`UPDATE public.tracks SET title = ${expression} WHERE id = :'track';`);
   updateTitle("repeat('é', 4097)");
   assert.equal(await errorCode(call('getSong.view', { apiKey: key, id: track })), 0);
