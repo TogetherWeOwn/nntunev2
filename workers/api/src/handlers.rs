@@ -219,6 +219,29 @@ pub fn reap_unverified_users_sql() -> String {
 pub const RATE_LIMIT_EXHAUSTED_SQL: &str = "SELECT COUNT(*) FROM auth_rate_limit_slots \
      WHERE scope_key = $1 AND action = $2 AND expires_at > $3";
 
+/// Frees the `auth.magic_link` slots held by links the user already redeemed
+/// (`$1` scope key, `$2` user id, `$3` now) and returns one row per slot freed.
+/// A slot and its link are both stamped with the request time, so they share
+/// an expiry. Per expiry, free only as many slots as there are redeemed links,
+/// and never the slot of a link still unredeemed or not yet stored, so a
+/// repeat call frees nothing more. The outer `expires_at` check keeps a
+/// concurrent release from expiring a slot another request just re-claimed.
+pub const RELEASE_SPENT_MAGIC_SLOTS_SQL: &str = "WITH links AS ( \
+     SELECT expires_at, COUNT(*) FILTER (WHERE used) AS spent, \
+            COUNT(*) FILTER (WHERE NOT used) AS unspent \
+     FROM magic_link_tokens WHERE user_id = $2 AND expires_at > $3 GROUP BY expires_at), \
+     held AS ( \
+     SELECT slot, expires_at, ROW_NUMBER() OVER (PARTITION BY expires_at ORDER BY slot) AS nth, \
+            COUNT(*) OVER (PARTITION BY expires_at) AS total \
+     FROM auth_rate_limit_slots \
+     WHERE scope_key = $1 AND action = 'auth.magic_link' AND expires_at > $3) \
+     UPDATE auth_rate_limit_slots AS s SET expires_at = $3 \
+     FROM held JOIN links ON links.expires_at = held.expires_at \
+     WHERE s.scope_key = $1 AND s.action = 'auth.magic_link' AND s.slot = held.slot \
+     AND s.expires_at = held.expires_at \
+     AND held.nth <= LEAST(links.spent, held.total - links.unspent) \
+     RETURNING s.slot";
+
 // --- Config ---------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1711,14 +1734,15 @@ pub trait Store {
     /// has already redeemed (a slot expires with its link, so the two share an
     /// expiry). The per-address cap bounds unspent links in an inbox; a
     /// redeemed link is not one, and must not lock the member out of asking
-    /// again for the rest of its window. Idempotent. The default frees nothing.
+    /// again for the rest of its window. Idempotent; returns how many slots
+    /// were freed. The default frees nothing.
     fn release_spent_magic_slots(
         &self,
         _scope_key: &str,
         _user_id: &str,
         _now: u64,
-    ) -> impl Future<Output = Result<(), StoreError>> {
-        async { Ok(()) }
+    ) -> impl Future<Output = Result<u64, StoreError>> {
+        async { Ok(0) }
     }
     /// Remove challenges that can no longer be redeemed.
     fn prune_expired_challenges(&self, now: u64) -> impl Future<Output = Result<(), StoreError>>;
@@ -4452,7 +4476,7 @@ where
                 .store
                 .release_spent_magic_slots(&scope_key, user_id, self.now)
                 .await
-                .is_ok()
+                .is_ok_and(|freed| freed > 0)
         {
             admitted = reserve().await.unwrap_or(false);
         }
@@ -14266,11 +14290,12 @@ pub(crate) mod tests {
             scope_key: &str,
             user_id: &str,
             _now: u64,
-        ) -> Result<(), StoreError> {
+        ) -> Result<u64, StoreError> {
             // Mirrors the production statement: per shared expiry, free the
             // surplus of slots over unredeemed links, up to the redeemed count.
             let mut slots = self.rate_limit_slots.borrow_mut();
             let magic = self.magic.borrow();
+            let mut released = 0;
             let expiries: std::collections::BTreeSet<u64> = magic
                 .values()
                 .filter(|row| row.user_id == user_id)
@@ -14296,9 +14321,10 @@ pub(crate) mod tests {
                 let free = count(true).min(held.len().saturating_sub(count(false)));
                 for key in held.into_iter().take(free) {
                     slots.remove(&key);
+                    released += 1;
                 }
             }
-            Ok(())
+            Ok(released)
         }
         async fn reserve_rate_limit_pair(
             &self,
