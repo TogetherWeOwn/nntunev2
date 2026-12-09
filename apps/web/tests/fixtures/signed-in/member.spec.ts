@@ -104,7 +104,7 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expectVisual(page, main, `favorites-import-${name}`);
 
 		await page.goto('/library/recent');
-		await expect(main.getByText('No recent plays yet.')).toBeVisible();
+		await expect(main.getByText('Songs you play will appear here')).toBeVisible();
 		await expectVisual(page, main, `recent-${name}`);
 
 		await page.goto('/requests');

@@ -1,6 +1,6 @@
 /**
- * Recent is client-rendered on purpose (`ssr = false`): listening history
- * is session-gated and recent searches live in browser storage.
+ * Recently played is client-rendered on purpose (`ssr = false`): listening
+ * history is session-gated.
  */
 
 export const ssr = false;

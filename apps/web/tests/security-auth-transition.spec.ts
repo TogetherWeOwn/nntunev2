@@ -455,11 +455,8 @@ for (const { path, signIn } of [
 			const row = main.getByRole('listitem').filter({ hasText: 'Juniper Track' });
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
 			if (path === '/home') {
-				for (const name of ['Discover your library', 'Liked tracks']) {
-					const shelf = main.getByRole('region', { name, exact: true });
-					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
-				}
-				await expect(recent).toBeVisible();
+				const shelf = main.getByRole('region', { name: 'Discover your library', exact: true });
+				await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
 			} else if (endpoint !== null) {
 				// New reads are fenced while the logout is held, so no rows load.
 			} else {

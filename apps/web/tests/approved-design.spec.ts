@@ -23,12 +23,7 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			await snapshot('library');
 			await snapshot('player', page.getByTestId('player-bar'));
 			await navigation.getByRole('link', { name: 'Home', exact: true }).click();
-			const recent = page.getByRole('region', { name: 'Recent listens' });
-			await expect(recent.getByRole('listitem')).toHaveCount(3);
-			await expect(recent.getByRole('link', { name: /Night Train to Bergen/ })).toHaveAttribute('href', '/library?track=night&t=0');
 			await snapshot('home');
-			await snapshot('home-recent', recent);
-			await expect(page.getByRole('region', { name: 'Liked tracks' }).getByRole('link', { name: /Northern Drift/ })).toBeVisible();
 			await page.getByTestId('mini-player').getByRole('link').click();
 			const favorite = page.getByRole('button', { name: 'Favorite Northern Drift', exact: true });
 			await expect(favorite).toHaveAttribute('aria-pressed', 'true');

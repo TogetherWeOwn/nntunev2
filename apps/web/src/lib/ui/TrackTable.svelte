@@ -12,6 +12,7 @@
 	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
 	 * onqueue / oncopylink  menu entries, shown only when given
 	 * extraActions  page-specific menu entries, added after the standard ones
+	 * dateLabel   the date column's header, "Date added" unless the list's dates mean something else
 	 * request     what an unplayable row shows in place of play (a Request button)
 	 * listTestId / itemTestId  `data-testid` for the list and its rows, for pages that keep a hook
 	 */
@@ -29,13 +30,13 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onplaynext, onqueue, oncopylink, extraActions, request, listTestId, itemTestId
+		onplaynext, onqueue, oncopylink, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
 		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void;
-		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>;
+		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
 
@@ -106,11 +107,11 @@
 </script>
 
 <div class="wrap">
-<div class="songs" class:compact={view === 'compact'} class:album={hasAlbum} class:date={hasDate}>
+<div class="songs" class:compact={view === 'compact'} class:asks={request && rows.some((row) => !row.playable)} class:album={hasAlbum} class:date={hasDate}>
 	<div class="head" aria-hidden="true">
 		<span class="index">#</span><span>Title</span>
 		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
-		{#if hasDate}<span class="date-cell">Date added</span>{/if}
+		{#if hasDate}<span class="date-cell">{dateLabel}</span>{/if}
 		<span></span><span class="duration"><Icon name="clock" size={16} /></span><span></span>
 	</div>
 	<ol bind:this={list} aria-label={label} data-testid={listTestId}>
@@ -174,7 +175,9 @@
 
 <style>
 	.wrap { container-type: inline-size; }
-	.songs { --cols: 2.5rem minmax(0, 1fr) 2.5rem 3.25rem 2.5rem; }
+	.songs { --cols: 2.5rem minmax(0, 1fr) 2.5rem var(--dur, 3.25rem) 2.5rem; }
+	.asks { --dur: 6.5rem; }
+	.duration.ask { white-space: nowrap; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
 	.head { position: sticky; inset-block-start: 0; z-index: 1; min-block-size: 2.25rem; margin-block-end: var(--nt-space-px-8); border-block-end: 1px solid var(--nt-surface-tint-hover); background: var(--nt-shell-pane); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	ol { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -207,7 +210,8 @@
 	.artist, .album-cell, .date-cell { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
 	.row a { color: inherit; text-decoration: none; }
 	.row a:hover { color: var(--nt-fg); text-decoration: underline; }
-	.dim :is(.title, .index), .dim .title-cell :global(.art) { opacity: 0.55; }
+	.dim .title { color: var(--nt-fg-muted); }
+	.dim .title-cell :global(.art) { opacity: 0.55; }
 	.album-cell, .date-cell { display: none; }
 	.duration { display: grid; justify-items: end; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; }
 	.row button.heart, .row button.more { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; min-block-size: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; }
@@ -217,12 +221,12 @@
 	.row button.heart[aria-disabled='true'] { cursor: wait; }
 	@media (pointer: coarse) { .row button.heart, .row button.more { opacity: 1; } }
 	@container (min-width: 56.25rem) {
-		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 2.5rem 3.25rem 2.5rem; }
+		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.album .album-cell { display: block; }
 	}
 	@container (min-width: 68.75rem) {
-		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem 2.5rem 3.25rem 2.5rem; }
-		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem 2.5rem 3.25rem 2.5rem; }
+		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem 2.5rem var(--dur, 3.25rem) 2.5rem; }
+		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.date .date-cell { display: block; }
 	}
 	@container (max-width: 37.5rem) {
