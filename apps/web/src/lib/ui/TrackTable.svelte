@@ -12,6 +12,7 @@
 	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
 	 * onqueue / oncopylink  menu entries, shown only when given
 	 * extraActions  page-specific menu entries, added after the standard ones
+	 * dateLabel   the date column's header, "Date added" unless the list's dates mean something else
 	 * request     what an unplayable row shows in place of play (a Request button)
 	 * listTestId / itemTestId  `data-testid` for the list and its rows, for pages that keep a hook
 	 */
@@ -29,13 +30,13 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onqueue, oncopylink, extraActions, request, listTestId, itemTestId
+		onqueue, oncopylink, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
 		onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void;
-		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>;
+		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
 
@@ -100,7 +101,7 @@
 	<div class="head" aria-hidden="true">
 		<span class="index">#</span><span>Title</span>
 		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
-		{#if hasDate}<span class="date-cell">Date added</span>{/if}
+		{#if hasDate}<span class="date-cell">{dateLabel}</span>{/if}
 		<span></span><span class="duration"><Icon name="clock" size={16} /></span><span></span>
 	</div>
 	<ol bind:this={list} aria-label={label} data-testid={listTestId}>

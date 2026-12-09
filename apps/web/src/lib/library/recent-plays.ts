@@ -1,4 +1,4 @@
-import { toLibraryItems } from './cache.js';
+import { toLibraryItems, type LibraryItem } from './cache.js';
 
 export interface RecentPlay {
 	key: string;
@@ -35,8 +35,8 @@ export async function loadRecentPlays(client: {
 }
 
 /** Catalogue rows only label confirmed plays; they never create history entries. */
-export function recentPlayTitles(payload: unknown): Map<string, string> {
-	const titles = new Map<string, string>();
+export function recentPlayItems(payload: unknown): Map<string, LibraryItem> {
+	const found = new Map<string, { item: LibraryItem; title: string }>();
 	const ambiguous = new Set<string>();
 	for (const row of toLibraryItems(payload) ?? []) {
 		const title = typeof row.title === 'string' ? row.title.trim() : '';
@@ -47,13 +47,17 @@ export function recentPlayTitles(payload: unknown): Map<string, string> {
 			&& typeof row.occurrence_key === 'string' ? row.occurrence_key.split(':')[0] : '';
 		for (const id of [row.id, jobId]) {
 			if (!id || ambiguous.has(id)) continue;
-			if (titles.has(id) && titles.get(id) !== title) {
-				titles.delete(id);
+			if (found.has(id) && found.get(id)?.title !== title) {
+				found.delete(id);
 				ambiguous.add(id);
 			} else {
-				titles.set(id, title);
+				found.set(id, { item: row, title });
 			}
 		}
 	}
-	return titles;
+	return new Map([...found].map(([id, { item }]) => [id, item]));
+}
+
+export function recentPlayTitles(payload: unknown): Map<string, string> {
+	return new Map([...recentPlayItems(payload)].map(([id, item]) => [id, (item.title ?? '').trim()]));
 }
