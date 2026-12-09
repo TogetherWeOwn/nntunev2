@@ -395,6 +395,7 @@ impl<C: PgQuery> PgMirror<C> {
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
             positions: expected,
+            same_edition: true,
         }))
     }
 
