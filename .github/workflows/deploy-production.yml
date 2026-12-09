@@ -94,6 +94,8 @@ jobs:
       # TWO Music is the only service account and its live plays must never hit an allowance.
       SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS || '-1' }}
       HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
+      PROTECTED_PLAYER_PRODUCTION: ${{ vars.PROTECTED_PLAYER_PRODUCTION }}
+      PROTECTED_PLAYER_PRODUCTION_ALLOW: ${{ vars.PROTECTED_PLAYER_PRODUCTION_ALLOW }}
       PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
       # Artwork is a repo setting: a reviewed PR flips it, not a variable edit.
       ART_PRODUCTION_ENABLED: "true"
