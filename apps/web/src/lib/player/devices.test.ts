@@ -2,9 +2,10 @@ import { expect, test } from 'vitest';
 import type { MemberDevice } from '../api/client.js';
 import { activeDevice, describeDevice, nameDevices, positionAfter } from './devices.js';
 
-const row = (device_id: string, seen_ago_ms: number, paused: boolean | null, label = 'Chrome on Linux'): MemberDevice => ({
-	device_id, label, kind: 'desktop', is_self: false, seen_ago_ms,
-	state: paused === null ? null : { track_id: 'track', position_ms: 10_000, paused, volume: 80 }
+// A report's age is what ranks players; `seen_ago_ms` only says the player is still syncing.
+const row = (device_id: string, state_ago_ms: number, paused: boolean | null, label = 'Chrome on Linux'): MemberDevice => ({
+	device_id, label, kind: 'desktop', is_self: false, seen_ago_ms: 0,
+	state: paused === null ? null : { track_id: 'track', position_ms: 10_000, paused, volume: 80, state_ago_ms }
 });
 
 test('browsers describe themselves in plain words without anything personal', () => {
@@ -21,7 +22,7 @@ test('browsers describe themselves in plain words without anything personal', ()
 	expect(describeDevice('')).toEqual({ label: 'Browser', kind: 'desktop' });
 });
 
-test('the active player is the newest report among those playing', () => {
+test('the active player is the freshest state report among those playing', () => {
 	expect(activeDevice([row('a', 5000, false), row('b', 1000, false), row('c', 100, true), row('d', 50, null)])?.device_id).toBe('b');
 	expect(activeDevice([row('a', 5000, true)])).toBeUndefined();
 });

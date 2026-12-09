@@ -14,6 +14,7 @@ type Api = Pick<ApiClient, 'syncDevices' | 'sendDeviceCommand' | 'forgetDevice' 
 
 const QUICK_MS = 400;
 const RETRY_MS = 15_000;
+const THROTTLED_MS = 1_000;
 // A transfer carries the track and what follows it; the target looks each one up.
 const TRANSFER_QUEUE = 20;
 // Routes that are off or no longer ours end the loop for this account session.
@@ -47,7 +48,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	let mine: NonNullable<Player['device']> | undefined;
 	let lifetime = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	let busy = false, again = false, stopped = false;
+	let busy = false, again = false, stopped = false, throttled = false;
 	let pinned: { id: string; paused: boolean; until: number } | undefined;
 	let commands = Promise.resolve();
 	const known = new Map<string, CatalogueTrack | null>();
@@ -98,6 +99,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			reply = await client.syncDevices({ device_id: session.id, label: self.label, kind: self.kind, ...(state && { state }) }, lifetime.signal);
 		} catch (error) {
 			if (error instanceof ApiError && STOP_STATUSES.has(error.status)) stopped = true;
+			else if (error instanceof ApiError && error.status === 429) throttled = true;
 		}
 		busy = false;
 		if (client !== api) return;
@@ -105,7 +107,9 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		else if (stopped) devices = [];
 		const quick = again;
 		again = false;
-		schedule(quick ? QUICK_MS : reply ? Math.min(60_000, Math.max(1_000, reply.poll_hint_ms)) : RETRY_MS);
+		// Over the per-device floor nothing was written; keep the last view and ask again after a second.
+		schedule(throttled ? THROTTLED_MS : quick ? QUICK_MS : reply ? Math.min(60_000, Math.max(1_000, reply.poll_hint_ms)) : RETRY_MS);
+		throttled = false;
 	}
 
 	function start(session: NonNullable<Player['device']>): () => void {
