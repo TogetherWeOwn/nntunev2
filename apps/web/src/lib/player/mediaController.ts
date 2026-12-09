@@ -3,7 +3,7 @@ import { emptySeek, readAbsoluteSeek, SEEK_READBACK_TOLERANCE, writeAbsoluteSeek
 import { displayTitle, shortTitle } from '../library/order.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { createPlayerSleepTimer } from './playerSleepTimer.js';
-import { currentTrack, naturalEndPolicy, nextTrack, previousTrack, selectTrack, type QueueState, type RepeatMode, type Track } from './queue.js';
+import { currentTrack, naturalEndPolicy, nextTrack, previousTrack, selectTrack, type QueueState, type RepeatMode, type SkipTrack, type Track } from './queue.js';
 import type { createQueueController, QueuedPlaySource } from './queueController.js';
 import { describeJump, jumpMedia, RELATIVE_JUMP_SECONDS, type JumpDirection } from './relativeJump.js';
 import { createNativeSound } from './nativeSound.js';
@@ -65,7 +65,8 @@ function matchesNativeSource(audio: HTMLAudioElement, source: string): boolean {
 	return nativeIsConnected?.call(audio) === true && nativeGetAttribute?.call(audio, 'src') === source;
 }
 
-export function createMediaController(queue: QueueAuthority, selection?: MediaSelection, matchesNative = matchesNativeSource) {
+/** `skip` marks tracks that next, previous and auto-advance pass over; choosing a track directly still plays it. */
+export function createMediaController(queue: QueueAuthority, selection?: MediaSelection, matchesNative = matchesNativeSource, skip?: SkipTrack) {
 	let current: (MediaAttachment & { listeners: AbortController }) | undefined;
 	let pausedTransport: AbortController | undefined;
 	let attachmentVersion = 0;
@@ -244,7 +245,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 	function nextFromQueue(origin: 'button' | 'system' = 'button'): void {
 		if (!selection) return;
 		const base = queue.snapshot;
-		const next = nextTrack(base);
+		const next = nextTrack(base, skip);
 		if (next === base) return;
 		const transport = selection.prepare && transportTarget();
 		if (transport && !transport.audio.paused && !transport.audio.ended && !transport.audio.error &&
@@ -258,7 +259,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 		}
 		if (queue.snapshot !== base) return;
 		// System controls still resolve the destination before a selection-only handoff.
-		if (origin === 'system') navigateQueue(nextTrack);
+		if (origin === 'system') navigateQueue((state) => nextTrack(state, skip));
 		else selection.commit(next);
 	}
 
@@ -284,7 +285,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 
 	function previousFromTransport(): void {
 		const transport = selection?.prepare ? transportTarget() : undefined;
-		if (!transport) return navigateQueue(previousTrack);
+		if (!transport) return navigateQueue((state) => previousTrack(state, skip));
 		const base = queue.snapshot;
 		const { audio, matches } = transport;
 		const sameQueue = () => queue.snapshot === base;
@@ -292,10 +293,10 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 		const playing = !audio.paused && !audio.ended && !audio.error;
 		const position = audio.currentTime;
 		if (!matches(sameQueue)) return;
-		if (!playing) return navigateQueue(previousTrack);
+		if (!playing) return navigateQueue((state) => previousTrack(state, skip));
 		if (position >= PREVIOUS_RESTART_SECONDS) return restart();
 		if (pendingGrant !== undefined) return;
-		const previous = previousTrack(base);
+		const previous = previousTrack(base, skip);
 		if (previous === base) return;
 		const target = currentTrack(previous);
 		const source = target && queue.sourceForQueuedPlay(target.id);
@@ -685,7 +686,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 		if (!ownsOrigin()) return;
 		const result = naturalEndPolicy(base, {
 			repeat: get(repeat), radioActive: false, continueRadio: false,
-			sleepComplete: sleepTimer.observeEnd(natural), playing: true, validEnd: true
+			sleepComplete: sleepTimer.observeEnd(natural), playing: true, validEnd: true, skip
 		});
 		if (result.action !== 'play' || !ownsOrigin()) return;
 		const track = currentTrack(result.queue);

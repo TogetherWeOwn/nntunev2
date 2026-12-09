@@ -17,6 +17,7 @@ export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRo
 		key: target, id: playId(track), title: track.title, artist: track.artist,
 		...(artistHref && { artistHref }), album: track.release, ...(albumHref && { albumHref }),
 		artUrl: track.art_url, durationMs: track.duration_ms, likeTargetId: target, playable: track.available,
+		recordingMbid: track.mbid, ...(track.artist_mbid && { artistMbid: track.artist_mbid }),
 		// Song links open the listing, which does not have this one.
 		unlinkable: true
 	};
@@ -33,6 +34,8 @@ export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
 		return {
 			key: libraryItemKey(item),
 			id: item.id,
+			recordingMbid: item.id,
+			...(typeof item.artist_mbid === 'string' && { artistMbid: item.artist_mbid }),
 			title: displayTitle(item),
 			artist: displayArtist(item),
 			...(artistHref && { artistHref }),

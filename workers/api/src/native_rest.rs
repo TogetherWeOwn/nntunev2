@@ -520,6 +520,20 @@ pub(crate) fn browser_route<'a>(
 }
 
 pub(crate) const MEMBER_SETTINGS_PATH: &str = "/v1/me/settings";
+pub(crate) const MEMBER_HIDDEN_PATH: &str = "/v1/me/hidden";
+/// `/v1/me/hidden/{tracks|artists}/{mbid}`: the kind and the lowercased UUID.
+pub(crate) fn hidden_item_target(
+    path: &str,
+) -> Option<(crate::preference_rows::HiddenKind, String)> {
+    use crate::preference_rows::HiddenKind;
+    let rest = path.strip_prefix(MEMBER_HIDDEN_PATH)?.strip_prefix('/')?;
+    let (kind, id) = match rest.split_once('/')? {
+        ("tracks", id) => (HiddenKind::Track, id),
+        ("artists", id) => (HiddenKind::Artist, id),
+        _ => return None,
+    };
+    crate::meter_sink::is_uuid_shaped(id).then(|| (kind, id.to_ascii_lowercase()))
+}
 pub(crate) const MEMBER_LIBRARY_PATH: &str = "/v1/me/library";
 pub(crate) const MEMBER_LIBRARY_IMPORT_PATH: &str = "/v1/me/library/import";
 
@@ -612,6 +626,9 @@ pub fn scope_for_operation_with(
         path.strip_prefix(prefix)
             .is_some_and(crate::target_identity::valid_target_id)
     }
+    fn hidden_item(path: &str) -> bool {
+        hidden_item_target(path).is_some()
+    }
     match method {
         "GET" => {
             // Catalog reads → library:read (roots and subpaths). The
@@ -655,6 +672,7 @@ pub fn scope_for_operation_with(
                     | "/v1/me/history"
                     | MEMBER_SETTINGS_PATH
                     | MEMBER_LIBRARY_PATH
+                    | MEMBER_HIDDEN_PATH
                     | MEMBER_INVITES_PATH
                     | MEMBER_INVITE_HISTORY_PATH
             ) {
@@ -783,6 +801,7 @@ pub fn scope_for_operation_with(
             }
             if matches!(path, "/v1/me" | MEMBER_SETTINGS_PATH)
                 || member_library_item(path).is_some()
+                || hidden_item(path)
             {
                 return SessionOnly;
             }
@@ -817,7 +836,10 @@ pub fn scope_for_operation_with(
             if one_segment_after("/v1/libraries/", path) {
                 return SessionOnly;
             }
-            if path == "/v1/account" || member_library_item(path).is_some_and(|(_, _, pin)| !pin) {
+            if path == "/v1/account"
+                || member_library_item(path).is_some_and(|(_, _, pin)| !pin)
+                || hidden_item(path)
+            {
                 return SessionOnly;
             }
             if one_segment_after("/v1/subsonic-credentials/", path) {

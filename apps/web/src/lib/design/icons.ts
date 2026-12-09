@@ -45,14 +45,11 @@ export const ICON_NAMES = [
 	'folder',
 	'alert-triangle',
 	'refresh-cw',
-	'video',
 	'mark',
 	'moon',
 	'sun',
 	'pin',
-	'house-filled',
-	'search-filled',
-	'library-filled'
+	'house-filled'
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -106,12 +103,9 @@ export const ICON_PATHS: Record<IconName, string> = {
 	'alert-triangle': '<path d="M12 3.5 22 20H2z"/><path d="M12 9.5V14"/><path d="M12 17.2v.3"/>',
 	'refresh-cw':
 		'<path d="M20 12a8 8 0 0 1-14.2 5M4 12a8 8 0 0 1 14.2-5"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/>',
-	video: '<rect x="2.5" y="6.5" width="13" height="11" rx="2"/><path d="m15.5 10.5 6-3v9l-6-3"/>',
 	mark: '<path d="M4 15V9m5 10V5m5 11V3m5 11V7" stroke-width="2.15"/>',
 	moon: '<path d="M20.6 14.7A8.6 8.6 0 0 1 9.3 3.4a8.8 8.8 0 1 0 11.3 11.3Z"/>',
 	sun: '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
 	pin: '<path d="M9 3.5h6l-1 6 3 3.5H7l3-3.5zM12 13v7.5"/>',
 	'house-filled': `<path d="M12 3 2.8 11.2h2.7V21h5v-5.5h3V21h5v-9.8h2.7z"${F}/>`,
-	'search-filled': '<circle cx="11" cy="11" r="7" stroke-width="3"/><path d="m20 20-3.8-3.8" stroke-width="3"/>',
-	'library-filled': `<path d="M4 3.5h3.5V21H4zM9.5 3.5H13V21H9.5zM15.2 4.6l3.3-.9 3 16.5-3.3.9z"${F}/>`
 };

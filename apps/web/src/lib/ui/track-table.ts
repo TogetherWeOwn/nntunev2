@@ -15,6 +15,9 @@ export interface TrackRow {
 	durationMs: number | null;
 	/** Epoch seconds, only where the list knows when the song was added. */
 	addedAt?: number;
+	/** The MusicBrainz recording and artist, where the list knows them: what Hide and Don't play this artist act on. */
+	recordingMbid?: string;
+	artistMbid?: string;
 	/** The id an account heart is stored under, when this row can be liked. */
 	likeTargetId?: string;
 	/** A header above this row and the rows after it ("Disc 2"); shown where the group changes. */

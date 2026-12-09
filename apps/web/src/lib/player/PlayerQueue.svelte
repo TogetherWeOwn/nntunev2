@@ -46,6 +46,8 @@
 		/** Aggregate favorite mutation by stable ids (menus); preferred over ontogglefavorite when supplied. */
 		onfavoriteids?: (ids: readonly string[], remove: boolean) => void;
 		likeControls?: TrackLikeControls;
+		/** Extra menu entries for one track; the host that owns the account supplies them. */
+		rowActions?: (track: Track) => { label: string; run: () => void }[];
 		/**
 		 * Metadata-only direct selection: the host applies the validated
 		 * selectTrack transition and owns the announcement; the panel reports
@@ -121,6 +123,7 @@
 		ontogglefavorite,
 		onfavoriteids,
 		likeControls,
+		rowActions,
 		onkeepcurrentandupcoming,
 		onclearupcoming,
 		announcement = '',
@@ -667,6 +670,7 @@
 				const starred = favoriteIds.has(id);
 				actions.push({ label: starred ? 'Unstar' : 'Star', run: () => toggleFavorites([id], starred) });
 			}
+			actions.push(...(rowActions?.(queue.tracks[index]!) ?? []));
 			actions.push(addToPlaylistAction([id]));
 			if (oncopylink) actions.push({ label: 'Copy link', run: () => { if (at() >= 0) oncopylink?.(id); } });
 			if (onremove) actions.push({ label: 'Remove from queue', destructive: true, run: () => {

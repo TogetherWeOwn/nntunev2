@@ -9,7 +9,7 @@
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
 	import RequestButton from '#lib/catalogue/RequestButton.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
-	import { enqueueTracks, playTracks } from '#lib/catalogue/play.js';
+	import { enqueueTracks, firstPlayIndex, playTracks } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
@@ -75,7 +75,7 @@
 		{@const artistArt = artistImagePath(mbid, 500)}
 		<CollectionHeader eyebrow="Artist" title={head.name} artUrl={artistArt} round meta={facts.length ? meta : undefined} />
 		<div class="actions">
-			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playTracks(player, popular, firstPlayable)}
+			<ActionRow playLabel={`Play ${head.name}`} canPlay={firstPlayable >= 0} onplay={() => playTracks(player, popular, firstPlayIndex(popular))}
 				saved={following} saveLabel={following ? 'Following' : 'Follow'} onsave={toggleFollow}
 				menu={[shareMenuAction({ kind: 'artist', id: mbid, title: head.name, ...(artistArt && { artUrl: artistArt }) })]} />
 			{#if firstPlayable < 0}<p class="hint">Nothing to play yet</p>{/if}

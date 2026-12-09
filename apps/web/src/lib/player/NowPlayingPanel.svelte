@@ -4,10 +4,12 @@
 	import { artistImagePath, readTrack } from '../catalogue/client.js';
 	import Icon from '../design/Icon.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
+	import { hiddenMenuActions, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
 	import Artwork from './Artwork.svelte';
 	import CurrentTrackFavorite from './CurrentTrackFavorite.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
+	import { nextTrack, type QueueState } from './queue.js';
 
 	const player = getAppPlayer();
 	const { queue } = player;
@@ -17,7 +19,9 @@
 	const trackId = $derived(track?.id);
 	const queuedArtist = $derived(track?.artistMbid);
 	const artist = $derived(track ? displayArtist(track) : null);
-	const next = $derived($queue.tracks[$queue.currentIndex + 1]);
+	// Shows what Next will play, so a hidden song is not previewed.
+	const nextQueued = (state: QueueState) => { const after = nextTrack(state, isQueueTrackBlocked); return after === state ? undefined : after.tracks[after.currentIndex]; };
+	const next = $derived(nextQueued($queue));
 
 	// Library and restored queue rows carry no artist identity; the catalogue has it.
 	let found = $state.raw<{ trackId: string; artistMbid: string | null }>();
@@ -32,6 +36,8 @@
 		return () => request.abort();
 	});
 	const artistMbid = $derived(queuedArtist ?? (found?.trackId === trackId ? found?.artistMbid : null));
+
+	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist, artistMbid }) : []);
 
 	function dismiss(toggle: string): void {
 		shellQueue.nowPlaying = false;
@@ -64,6 +70,9 @@
 			</div>
 			<CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} compact />
 		</div>
+		{#if hideActions.length}
+			<div class="hide">{#each hideActions as action (action.label)}<button type="button" class="open" onclick={action.run}>{action.label}</button>{/each}</div>
+		{/if}
 		{#if artist && artistMbid}
 			<section class="card" aria-label="About the artist">
 				<h3>About the artist</h3>
@@ -110,6 +119,7 @@
 	.card { display: grid; gap: var(--nt-space-2); padding: var(--nt-space-3); border-radius: var(--nt-radius-pane); background: var(--nt-shell-elevated); }
 	.portrait :global(img) { aspect-ratio: 2 / 1; border-radius: var(--nt-radius-sm); }
 	.open { padding: var(--nt-space-1) 0; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); }
+	.hide { display: flex; flex-wrap: wrap; gap: var(--nt-space-1) var(--nt-space-3); }
 	.next { display: grid; grid-template-columns: 3rem minmax(0, 1fr); align-items: center; gap: var(--nt-space-2); }
 	.next :global(img) { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--nt-radius-sm); }
 	.card p { margin: 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }

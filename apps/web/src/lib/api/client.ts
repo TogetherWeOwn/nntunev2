@@ -562,6 +562,10 @@ function toLibraryItems(body: unknown): MemberLibraryItem[] {
 
 const libraryRoute = (kind: MemberLibraryKind, id: string) => `/v1/me/library/${kind}/${encodeURIComponent(id)}`;
 
+export type HiddenTrack = { id: string; title: string; artist: string };
+export type HiddenArtist = { id: string; name: string };
+export type HiddenList = { tracks: HiddenTrack[]; artists: HiddenArtist[] };
+
 export class ApiClient {
 	private readonly baseUrl: string;
 	private readonly fetchFn: FetchFn;
@@ -658,6 +662,22 @@ export class ApiClient {
 	/** Adds the items the account does not have yet and returns the full list. */
 	async importMemberLibrary(items: (MemberLibraryWrite & Pick<MemberLibraryItem, 'kind' | 'id' | 'saved_at'>)[]): Promise<MemberLibraryItem[]> {
 		return toLibraryItems(await this.post<unknown>('/v1/me/library/import', { items }));
+	}
+
+	/** The member's hidden songs and blocked artists. */
+	async getHidden(signal?: AbortSignal): Promise<HiddenList> {
+		return this.get<HiddenList>('/v1/me/hidden', undefined, signal);
+	}
+
+	/** Hide a song (`track`, with the labels the manage list shows) or block an artist. */
+	async hide(item: { kind: 'track'; id: string; title: string; artist: string } | { kind: 'artist'; id: string; name: string }): Promise<void> {
+		await (item.kind === 'track'
+			? this.put<unknown>(`/v1/me/hidden/tracks/${item.id}`, { title: item.title, artist: item.artist })
+			: this.put<unknown>(`/v1/me/hidden/artists/${item.id}`, { name: item.name }));
+	}
+
+	async unhide(kind: 'track' | 'artist', id: string): Promise<void> {
+		await this.delete<unknown>(`/v1/me/hidden/${kind}s/${id}`);
 	}
 
 	/**
