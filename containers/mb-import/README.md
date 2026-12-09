@@ -876,3 +876,26 @@ job, `plan` and `apply` again; both refuse until then. `rollback` stops both uni
 It batches 50 artists per `wbgetentities` call, reads P136 (genre), maps each Q-id through the genre table, and maps leftovers by exact case-folded English label to the MB genre name. Anything else is dropped and counted.
 It is a polite client (`nntune-genre-sidecar/1.0`, one request at a time, at most 2 per second, `maxlag=5`, backoff on 429/503 and `Retry-After`), and `--cache-dir` keeps every answer, so a rerun costs no requests; delete the cache to refresh.
 Licence basis: MusicBrainz's own artist-genre votes are CC BY-NC-SA and are never loaded; only the CC0 genre list and Wikidata's CC0 P136 claims feed the table ([ADR 0012](../../docs/adr/0012-compliant-youtube-video-and-brainz-data.md)).
+
+## Extra tables loader (0087)
+
+`migrations/0087_mb_mirror_extras.sql` adds the artist, release, genre and credit
+tables (`mb_area` through `mb_artist_link`) and the ledger
+`mb_extras_load`. They have no foreign keys and no audit columns, and the
+replay and refresh jobs never touch them. The new tables copy
+`mb_search_track`'s `SELECT` grants in the migration; the ledger is not
+granted. Apply it through the protected mirror modes like `0065`; creating
+empty tables blocks nothing. Rollback is a forward migration dropping them.
+
+`python3 -I load_extras.py <curated-dir>` (in the image as `/job/load_extras.py`)
+fills them from the ETL sidecars, which may be `.tsv` or `.tsv.gz`. The
+connection comes from the libpq `PG*` environment, never argv. For each table,
+one transaction refuses a table that already holds rows, `COPY`s the sidecar
+and records the ledger row (sha256 of the decoded sidecar bytes, row count).
+A table already recorded with the same sha256 is skipped. One recorded with a
+different sha256 is refused before anything loads; truncate the table and
+delete its `mb_extras_load` row first. `--only mb_<table>` loads one table and
+`--dry-run` checks files and column counts without a database. The
+`SIDECARS` table at the top of the script is the one place that maps a table to
+its sidecar and column order: a `-` column is dropped, and every sidecar ends
+with the dump timestamp.
