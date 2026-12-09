@@ -9,6 +9,7 @@
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import { rowsSummary } from '#lib/ui/track-table.js';
 	import Icon from '#lib/design/Icon.svelte';
@@ -114,7 +115,7 @@
 	{#if view.kind === 'ready' && rows.length > 0}
 		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />
 		<ActionRow canPlay={tracks.length > 0} onplay={() => playFrom()} onshuffle={() => void playTracks(player, shuffled(tracks), 0)} />
-		<TrackTable {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => playFrom(row.id)} />
+		<TrackTable onradio={songRadio(player)} {rows} label="Recently played" dateLabel="Played" {playingId} playing={player.transportStatus === 'playing'} onplay={(row) => playFrom(row.id)} />
 	{:else}
 		<h1 class="nt-workbench-title">Recently played</h1>
 		{#if view.kind === 'loading'}

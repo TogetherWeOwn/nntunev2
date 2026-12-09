@@ -16,6 +16,7 @@
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 	import { arrangeRows, rowsSummary, sortChoices, type SortId } from '#lib/ui/track-table.js';
 
@@ -157,7 +158,7 @@
 		{#if shown.length === 0}
 			<p class="notice">No songs match “{query}”.</p>
 		{:else}
-			<TrackTable
+			<TrackTable onradio={songRadio(player)}
 				rows={shown} label="New on NNTune" {view} {playingId} {playing} {highlightId}
 				listTestId="library-list" itemTestId="library-item"
 				onplay={(row) => void playRows(player, shown, row.id)}

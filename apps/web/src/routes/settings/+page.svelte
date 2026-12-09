@@ -132,8 +132,9 @@
 
 	<section id="playback" aria-labelledby="settings-playback-heading">
 		<h2 class="nt-workbench-heading" id="settings-playback-heading">{t('settings.playback')}</h2>
-		<SwitchRow id="autoplay" label={t('settings.autoplay.label')} hint={`${t('settings.autoplay.hint')} ${t('settings.thisBrowser')}`}
-			checked={preferences.autoplay} onclick={() => preferences.set({ autoplay: !preferences.autoplay })} />
+		<SwitchRow id="autoplay" label={t('settings.autoplay.label')} hint={t('settings.autoplay.hint')}
+			checked={memberSettings.value.autoplay} disabled={!memberSettings.loaded}
+			onclick={() => saveAudio({ autoplay: !memberSettings.value.autoplay })} />
 		<SwitchRow id="show-now-playing" label={t('settings.nowPlaying.label')} hint={`${t('settings.nowPlaying.hint')} ${t('settings.thisBrowser')}`}
 			checked={preferences.showNowPlaying} onclick={() => preferences.set({ showNowPlaying: !preferences.showNowPlaying })} />
 		<PlaybackSettings />

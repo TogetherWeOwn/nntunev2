@@ -1,7 +1,7 @@
 import { captureAuthFence } from '../auth-fence.js';
 import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
-import { insertTracks, insertTracksNext, type Track } from '../player/queue.js';
+import { insertTracks, insertTracksNext, type Suggestion, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 
@@ -28,14 +28,14 @@ export function firstPlayIndex(tracks: readonly CatalogueTrack[]): number {
 let latestPlay = 0;
 
 /** Queues the available tracks like a Library "play" does and starts the one at `startIndex`. */
-export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number): Promise<void> {
+export async function playTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], startIndex: number, suggestions?: ReadonlyMap<string, Suggestion>): Promise<void> {
 	const start = tracks[startIndex];
 	if (!start?.available) return;
 	const intent = ++latestPlay;
 	await bindBrowserSession(player);
 	// A later click may have started while this one waited for the session.
 	if (intent !== latestPlay) return;
-	await playQueue(player, tracks.filter((track) => track.available).map(queuedTrack), playId(start));
+	await playQueue(player, tracks.filter((track) => track.available).map((track) => suggested(track, suggestions?.get(track.mbid))), playId(start));
 }
 
 /** Queues these tracks after the current one and plays `startId`. */
@@ -53,13 +53,13 @@ export async function playQueue(player: ReturnType<typeof getAppPlayer>, playabl
 }
 
 /** Adds the available tracks that are not queued yet to the end of the queue, without changing what plays. */
-export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[]): Promise<void> {
+export async function enqueueTracks(player: ReturnType<typeof getAppPlayer>, tracks: readonly CatalogueTrack[], suggestion?: Suggestion): Promise<void> {
 	await bindBrowserSession(player);
 	const queued = new Set(player.queue.snapshot.tracks.map((track) => track.id));
 	const added = tracks.filter((track) => track.available && !queued.has(playId(track)));
-	if (!added.length) return void player.announceQueue('Already in the queue.', true);
+	if (!added.length) return suggestion ? undefined : void player.announceQueue('Already in the queue.', true);
 	player.queue.adoptCatalogueTracks(added.map(playId));
-	if (player.replaceQueue(insertTracks(player.queue.snapshot, added.map(queuedTrack)))) {
+	if (player.replaceQueue(insertTracks(player.queue.snapshot, added.map((track) => suggested(track, suggestion)))) && !suggestion) {
 		player.announceQueue(added.length === 1 ? `Added ${added[0]!.title} to the queue.` : `Added ${added.length} songs to the queue.`, true);
 	}
 }
@@ -86,6 +86,8 @@ export function queuedTrack(track: CatalogueTrack): Track {
 		...(track.duration_ms ? { durationMs: track.duration_ms } : {})
 	};
 }
+
+const suggested = (track: CatalogueTrack, suggestion?: Suggestion): Track => ({ ...queuedTrack(track), ...(suggestion ? { suggestion } : {}) });
 
 export function span(ms: number) {
 	const minutes = Math.max(1, Math.round(ms / 60000));

@@ -14,6 +14,7 @@
 	import ActionRow from '#lib/ui/ActionRow.svelte';
 	import CollectionHeader from '#lib/ui/CollectionHeader.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import { songRadio } from '#lib/catalogue/radio-actions.js';
 	import TrackTable from '#lib/ui/TrackTable.svelte';
 
 	type View =
@@ -104,7 +105,7 @@
 			menu={[{ label: 'Add to queue', run: () => enqueueTracks(player, tracks) }]}
 		/>
 		{#if playlistId}<p class="saved" role="status"><Icon name="check" size={16} />Saved <a href={`/playlist/${playlistId}`}>View playlist</a></p>{/if}
-		<TrackTable rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
+		<TrackTable onradio={songRadio(player)} rows={rows} label={`${daylist.title} songs`} playingId={player.selection.track?.id ?? null} {playing}
 			onplay={(row) => playTracks(player, tracks, rows.indexOf(row))}
 			onplaynext={(row) => enqueueNext(player, [tracks[rows.indexOf(row)]!])}
 			onqueue={(row) => enqueueTracks(player, [tracks[rows.indexOf(row)]!])}
