@@ -4,7 +4,7 @@ import { ApiClient, ApiError } from '../api/client.js';
 import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
 import { queuedTrack } from '../catalogue/play.js';
 import type { createPlayerController } from './controller.svelte.js';
-import { activeDevice, describeDevice, nameDevices, positionAfter } from './devices.js';
+import { activeDevice, describeDevice, isPlaying, nameDevices, positionAfter } from './devices.js';
 import type { DeviceCommand, DevicesApi, DeviceState, DeviceSync, MemberDevice } from './devicesApi.js';
 import { selectTrack, type QueueState } from './queue.js';
 
@@ -16,8 +16,9 @@ const RETRY_MS = 15_000;
 const THROTTLED_MS = 1_000;
 // A hidden player with a track still listens for commands, slowly: a locked phone is worth resuming.
 const HIDDEN_MS = 15_000;
-// How long a transfer waits to see the target playing before this player takes it back.
-const CONFIRM_MS = 10_000;
+// How long a transfer waits to see the target playing before this player takes it back. It must
+// outlast a hidden target's slow poll plus its next report, and stay inside the 30 s a command waits.
+const CONFIRM_MS = 20_000;
 // A transfer carries the track and what follows it; the target looks each one up.
 const TRANSFER_QUEUE = 20;
 // Routes that are off or no longer ours end the loop for this account session.
@@ -69,6 +70,8 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 	// A command just ran here: the next report is owed even if the page is hidden.
 	let owed = false;
 	let fastUntil = 0;
+	// The transfer waiting to be seen playing; a newer one takes its place.
+	let pending: { target: MemberDevice; wasPlaying: boolean } | undefined;
 	let watch: { check: (rows: MemberDevice[]) => void; cancel: () => void } | undefined;
 
 	const hidden = () => document.visibilityState !== 'visible';
@@ -157,6 +160,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			window.removeEventListener('pageshow', back);
 			clearTimeout(timer);
 			watch?.cancel();
+			pending = undefined;
 			lifetime.abort();
 			api = mine = undefined;
 			known.clear();
@@ -291,7 +295,13 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 			const { tracks, currentIndex } = queue.snapshot;
 			const trackId = from ? from.state?.track_id : tracks[currentIndex]?.id;
 			if (!trackId) return;
-			const wasPlaying = playing;
+			// A transfer still unconfirmed is replaced: its target is told to pause and its outcome is dropped.
+			const earlier = pending;
+			if (earlier) { pending = undefined; watch?.cancel(); void send(earlier.target, { kind: 'pause' })?.catch(() => undefined); }
+			// What was making sound before the first of a chain of picks is what a failure gives back.
+			const wasPlaying = earlier?.wasPlaying ?? (from ? isPlaying(from) : playing);
+			const attempt = { target: device, wasPlaying };
+			pending = attempt;
 			const seconds = media.audio?.currentTime;
 			const position_ms = from ? positionAfter(from, performance.now() - receivedAt)
 				: Math.round((Number.isFinite(seconds) ? seconds! : 0) * 1000);
@@ -303,17 +313,20 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 				await send(device, { kind: 'transfer', args: { track_id: trackId, paused: false, position_ms, queue: ids } });
 				moved = await confirm(device, trackId);
 			} catch { /* the same as not seen playing */ }
-			if (moved === undefined) return;
+			if (pending !== attempt || moved === undefined) return;
+			pending = undefined;
 			if (moved) {
 				if (!from) player.stopPlayback();
 				return kick(0);
 			}
 			// The target may still get the command; asking it to pause keeps the two from playing at once.
 			void send(device, { kind: 'pause' })?.catch(() => undefined);
-			if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
-			else if (wasPlaying) void media.playCurrent();
-			player.announceQueue(from ? `Could not move playback. Still playing on ${from.label}.`
-				: wasPlaying ? 'Could not move playback. Playing here.' : 'Could not move playback.', true);
+			if (wasPlaying) {
+				if (from) void send(from, { kind: 'play' })?.catch(() => undefined);
+				else void media.playCurrent();
+			}
+			player.announceQueue(!wasPlaying ? 'Could not move playback.'
+				: from ? `Could not move playback. Still playing on ${from.label}.` : 'Could not move playback. Playing here.', true);
 			kick(0);
 		},
 

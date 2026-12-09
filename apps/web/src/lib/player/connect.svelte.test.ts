@@ -142,7 +142,7 @@ test('a player that never starts is not left holding the only copy: this one tak
 	const stop = vi.spyOn(player, 'stopPlayback');
 	const announce = vi.spyOn(player, 'announceQueue');
 	const done = connect.transferTo(connect.others[0]!);
-	await tick(10_000);
+	await tick(20_000);
 	await done;
 	expect(stop).not.toHaveBeenCalled();
 	expect(announce).toHaveBeenCalledWith(expect.stringMatching(/^Could not move playback\./), true);
@@ -158,6 +158,35 @@ test('picking a third player moves what the listening player has, not this tab\'
 	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual([['phone-1', 'pause'], ['tablet-1', 'transfer']]);
 	expect(sent[1]!.body.args).toMatchObject({ track_id: 'second', paused: false, queue: ['second'] });
 	expect(sent[1]!.body.args.position_ms).toBeGreaterThanOrEqual(31_000);
+});
+
+const tablet = { ...other(null), device_id: 'tablet-1', label: 'iPad', kind: 'tablet' as const };
+
+test('a second pick replaces an unconfirmed one: the first target is told to pause and only the second can roll back', async () => {
+	const { player, connect, sent, reply, tick } = connected();
+	reply.devices = [other(null), tablet];
+	await tick(1);
+	const announce = vi.spyOn(player, 'announceQueue');
+	void connect.transferTo(connect.others.find((device) => device.device_id === 'phone-1')!);
+	await tick(1);
+	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
+	await tick(1);
+	expect(sent.map(({ device, body }) => [device, body.kind])).toEqual(
+		[['phone-1', 'transfer'], ['phone-1', 'pause'], ['tablet-1', 'transfer']]);
+	await tick(20_000);
+	expect(announce).toHaveBeenCalledTimes(1);
+});
+
+test('a failed move gives playback back only to a player that was playing', async () => {
+	const { player, connect, sent, reply, tick } = connected();
+	reply.devices = [playing('second'), tablet];
+	await tick(1);
+	await connect.control('pause');
+	const announce = vi.spyOn(player, 'announceQueue');
+	void connect.transferTo(connect.others.find((device) => device.device_id === 'tablet-1')!);
+	await tick(20_000);
+	expect(sent.some(({ device, body }) => device === 'phone-1' && body.kind === 'play')).toBe(false);
+	expect(announce).toHaveBeenCalledWith('Could not move playback.', true);
 });
 
 test('a volume change shows where it was set until the other player reports it', async () => {
