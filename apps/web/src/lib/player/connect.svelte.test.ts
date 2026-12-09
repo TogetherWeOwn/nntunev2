@@ -7,10 +7,10 @@ import { setup } from './fixtures/browserPlayback.js';
 const [T1, T2] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const catalogue = (mbid: string) => ({ mbid, title: `Song ${mbid[0]}`, artist: 'Fixture Band', available: true, duration_ms: 120_000 });
 
-const other = (state: MemberDevice['state'], seen_ago_ms = 1000): MemberDevice => ({
-	device_id: 'phone-1', label: 'Safari on iPhone', kind: 'phone', is_self: false, state, seen_ago_ms
+const other = (state: MemberDevice['state']): MemberDevice => ({
+	device_id: 'phone-1', label: 'Safari on iPhone', kind: 'phone', is_self: false, state, seen_ago_ms: 0
 });
-const playing = (track_id: string, position_ms = 10_000) => other({ track_id, position_ms, paused: false, volume: 70 });
+const playing = (track_id: string, position_ms = 10_000) => other({ track_id, position_ms, paused: false, volume: 70, state_ago_ms: 1000 });
 
 /** A player with the sync route faked: `reply` is what the next sync returns. */
 function connected() {
@@ -28,7 +28,7 @@ function connected() {
 		if (path === '/v1/me/devices/sync') {
 			syncs.push(body);
 			const { status, ...rest } = reply;
-			if (status) return new Response(null, { status });
+			if (status) return Response.json({ code: 'rate_limited', message: 'Slow down', retryable: true }, { status, headers: { 'retry-after': '1' } });
 			reply.commands = [];
 			return Response.json(rest);
 		}
@@ -68,10 +68,24 @@ test('a route that is off ends the loop instead of polling forever', async () =>
 	expect(syncs).toHaveLength(1);
 });
 
+test('a throttled sync keeps the last view and asks again after a second', async () => {
+	const { connect, syncs, reply, tick } = connected();
+	reply.devices = [playing('first')];
+	reply.poll_hint_ms = 2_000;
+	await tick(1);
+	reply.status = 429;
+	await tick(2_000);
+	expect(syncs).toHaveLength(2);
+	expect(connect.remote?.device_id).toBe('phone-1');
+	reply.status = undefined;
+	// A refusal loads its limit parser first, which takes real time.
+	await vi.waitFor(() => expect(syncs).toHaveLength(3), { timeout: 3_000 });
+});
+
 test('a play, pause or skip sent from another player runs here', async () => {
 	const { queue, reply, tick } = connected();
 	await tick(1);
-	reply.commands = [{ id: 'c1', kind: 'next' }];
+	reply.commands = [{ id: 1, kind: 'next' }];
 	await tick(15_000);
 	expect(currentTrack(queue.snapshot)?.id).toBe('second');
 });
@@ -79,7 +93,7 @@ test('a play, pause or skip sent from another player runs here', async () => {
 test('a transfer starts the track through the normal play path and puts it where the other player stopped', async () => {
 	const { player, queue, media, fetchFn, reply, tick } = connected();
 	await tick(1);
-	reply.commands = [{ id: 'c1', kind: 'transfer', args: { track_id: T1, position_ms: 42_000, paused: false, queue: [T1, T2] } }];
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 42_000, paused: false, queue: [T1, T2] } }];
 	await tick(15_000);
 	await vi.waitFor(() => expect(media.audio?.paused).toBe(false));
 	expect(queue.snapshot.tracks.map(({ id }) => id)).toEqual([T1, T2]);
@@ -91,7 +105,7 @@ test('a transfer starts the track through the normal play path and puts it where
 test('a browser that will not start audio is offered a tap', async () => {
 	const { connect, media, reply, tick } = connected();
 	await tick(1);
-	reply.commands = [{ id: 'c1', kind: 'transfer', args: { track_id: T1, position_ms: 0, paused: false, queue: [T1] } }];
+	reply.commands = [{ id: 1, kind: 'transfer', args: { track_id: T1, position_ms: 0, paused: false, queue: [T1] } }];
 	// The next attached element refuses to play, as a browser does without a gesture.
 	const attach = media.attach;
 	media.attach = (audio) => { audio.play = vi.fn(async () => { throw new DOMException('blocked', 'NotAllowedError'); }); return attach(audio); };

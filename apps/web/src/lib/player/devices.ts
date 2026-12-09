@@ -18,9 +18,9 @@ export function describeDevice(userAgent: string, touchPoints = 0): { label: str
 export type Playing = Pick<MemberDevice, 'state'>;
 export const isPlaying = ({ state }: Playing) => !!state && !state.paused && state.track_id !== null;
 
-/** The player this member is listening on: the newest report among those that are playing. */
+/** The player this member is listening on: the freshest state report among those that are playing. */
 export function activeDevice(devices: readonly MemberDevice[]): MemberDevice | undefined {
-	return devices.filter(isPlaying).sort((a, b) => a.seen_ago_ms - b.seen_ago_ms)[0];
+	return devices.filter(isPlaying).sort((a, b) => a.state!.state_ago_ms - b.state!.state_ago_ms)[0];
 }
 
 /** Players with the same label get " (2)", " (3)" in a stable order so a row is never ambiguous. */
@@ -37,11 +37,11 @@ export function nameDevices(devices: readonly MemberDevice[]): MemberDevice[] {
 	return devices.map((device) => ({ ...device, label: names.get(device.device_id) ?? device.label }));
 }
 
-/** Where a playing report has got to, `elapsed` ms after it was received. */
+/** Where a playing report has got to: its age when sent plus `elapsed` ms since the reply arrived. */
 export function positionAfter(device: MemberDevice, elapsed: number, durationMs?: number): number {
 	const { state } = device;
 	if (!state) return 0;
-	const moved = isPlaying(device) ? device.seen_ago_ms + elapsed : 0;
+	const moved = isPlaying(device) ? state.state_ago_ms + elapsed : 0;
 	const position = state.position_ms + moved;
 	return durationMs ? Math.min(position, durationMs) : position;
 }

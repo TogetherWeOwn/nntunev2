@@ -291,13 +291,15 @@ export type DeviceKind = 'desktop' | 'phone' | 'tablet';
 /** What one player is doing; `volume` is 0 to 100. */
 export type DeviceState = { track_id: string | null; position_ms: number; paused: boolean; volume: number };
 export type MemberDevice = {
-	device_id: string; label: string; kind: DeviceKind; is_self: boolean; state: DeviceState | null; seen_ago_ms: number;
+	device_id: string; label: string; kind: DeviceKind; is_self: boolean; seen_ago_ms: number;
+	/** `state_ago_ms` is the age of the report, which `position_ms` was true at. */
+	state: (DeviceState & { state_ago_ms: number }) | null;
 };
 export type DeviceCommand =
 	| { kind: 'play' } | { kind: 'pause' } | { kind: 'next' } | { kind: 'previous' }
 	| { kind: 'volume'; args: { level: number } }
 	| { kind: 'transfer'; args: { track_id: string; position_ms: number; paused: boolean; queue: string[] } };
-export type DeviceSync = { devices: MemberDevice[]; commands: (DeviceCommand & { id: string })[]; poll_hint_ms: number };
+export type DeviceSync = { devices: MemberDevice[]; commands: (DeviceCommand & { id: number })[]; poll_hint_ms: number };
 
 const DEVICES = '/v1/me/devices';
 const DEVICE_KINDS: readonly unknown[] = ['desktop', 'phone', 'tablet'];
@@ -305,16 +307,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-function parseDeviceState(value: unknown): DeviceState | null {
+function parseDeviceState(value: unknown): MemberDevice['state'] {
 	if (!isRecord(value)) return null;
-	const { track_id, position_ms, paused, volume } = value;
-	if ((track_id !== null && typeof track_id !== 'string') || !isAmount(position_ms) || typeof paused !== 'boolean' || !isAmount(volume)) return null;
-	return { track_id, position_ms, paused, volume: Math.min(100, volume) };
+	const { track_id, position_ms, paused, volume, state_ago_ms } = value;
+	if ((track_id !== null && typeof track_id !== 'string') || !isAmount(position_ms) || typeof paused !== 'boolean' ||
+		!isAmount(volume) || !isAmount(state_ago_ms)) return null;
+	return { track_id, position_ms, paused, volume: Math.min(100, volume), state_ago_ms };
 }
 
 function parseDeviceCommand(value: unknown): DeviceSync['commands'][number] | null {
-	if (!isRecord(value) || typeof value.id !== 'string') return null;
-	const { id, kind, args } = value;
+	if (!isRecord(value) || !Number.isSafeInteger(value.id)) return null;
+	const { kind, args } = value, id = value.id as number;
 	if (kind === 'play' || kind === 'pause' || kind === 'next' || kind === 'previous') return { id, kind };
 	if (!isRecord(args)) return null;
 	if (kind === 'volume') return isAmount(args.level) ? { id, kind, args: { level: Math.min(100, args.level) } } : null;
