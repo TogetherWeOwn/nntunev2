@@ -63,7 +63,7 @@ global reduce rule. Durations and times render with tabular figures.
 
 ## Page template (`page.css`)
 
-Pages that are not a collection (Settings, Account, Requests, Admin; `.nt-auth` for sign-in and `.nt-page` for plans outside the shell) share one stylesheet: flat sections on the pane, `.nt-panel` for grouped content, `.nt-rows`, `.nt-chips`, pill `.nt-button`s, `.nt-field` inputs and `.nt-table`, which matches the track table. A member page renders its own `<main class="nt-page">` as a direct child of the shell body, because only that element gets the rounded pane; a nested `<main>` loses it. Collection pages use the components in `lib/ui` instead.
+Pages that are not a collection (Settings, Account, Requests, Admin; `.nt-auth` for sign-in outside the shell) share one stylesheet: flat sections on the pane, `.nt-panel` for grouped content, `.nt-rows`, `.nt-chips`, pill `.nt-button`s, `.nt-field` inputs and `.nt-table`, which matches the track table. A member page renders its own `<main class="nt-page">` as a direct child of the shell body, because only that element gets the rounded pane; a nested `<main>` loses it. Collection pages use the components in `lib/ui` instead.
 
 ## Icons (`icons.ts`, `Icon.svelte`)
 

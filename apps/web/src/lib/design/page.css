@@ -1,5 +1,5 @@
 /* The page template for everything that is not a collection: Settings, Account, Requests, Admin,
- * and (as .nt-auth / .nt-plans) the sign-in and plan pages outside the app shell. Flat sections on
+ * and (as .nt-auth) the sign-in pages outside the app shell. Flat sections on
  * the pane, elevated panels for grouped content, pill buttons, filled fields, chips for tabs and
  * one table look shared with the track table. Palette tokens only.
  */

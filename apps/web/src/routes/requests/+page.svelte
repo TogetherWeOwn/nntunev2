@@ -468,6 +468,7 @@
 											<span class="text">
 												{#if href}<a class="title" {href}>{row.title}</a>{:else}<span class="title">{row.title}</span>{/if}
 												<span class="sub">{row.artist_name ?? 'Unknown artist'}</span>
+												<span class="sub narrow-only">{row.kind === 'release' ? 'Release' : 'Track'} · {dateFormat.format(row.created_at * 1000)}</span>
 												{#if row.fulfilment?.reason}<span class="sub">{row.fulfilment.reason.replaceAll('_', ' ')}</span>{/if}
 											</span>
 										</div>
@@ -524,7 +525,8 @@
 	.item button.link { padding: 0; border: 0; background: none; font: inherit; text-align: start; cursor: pointer; }
 	.sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.mine { container-type: inline-size; }
-	.mine tbody tr { position: relative; }
+	.mine tbody th { position: relative; }
+	.narrow-only { display: none; }
 	@container (min-width: 36.01rem) { .mine .col-title { inline-size: 40%; } }
 	.who { display: flex; align-items: center; gap: var(--nt-space-px-12); min-inline-size: 0; }
 	.who :global(.art) { flex: none; inline-size: 2.5rem; block-size: 2.5rem; border-radius: var(--nt-radius-sm); object-fit: cover; }
@@ -552,6 +554,7 @@
 	.back { justify-self: start; }
 	@container (max-width: 36rem) {
 		.col-type, .col-date { display: none; }
+		.narrow-only { display: block; }
 	}
 	@media (max-width: 40rem) {
 		.release-head { flex-direction: column; align-items: flex-start; gap: var(--nt-space-px-16); }
