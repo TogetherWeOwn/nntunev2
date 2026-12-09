@@ -7,7 +7,7 @@
 	import { observeAccountSession } from '../auth-fence.js';
 	import { artAt } from './art.js';
 	import { readTracks, type CatalogueTrack } from '../catalogue/client.js';
-	import { enqueueNext, enqueueTracks, playId, playTracks, shuffled } from '../catalogue/play.js';
+	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from '../catalogue/play.js';
 	import RequestButton from '../catalogue/RequestButton.svelte';
 	import { catalogueRow, shareTrack } from '../catalogue/track-rows.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
@@ -115,9 +115,9 @@
 		<CollectionHeader eyebrow="Playlist" title={playlist.title} artUrl={covers[0] ?? null} cover={covers.length === 4 ? collage : undefined} name={renaming ? rename : undefined} {meta} />
 		<ActionRow
 			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${playlist.title}` : 'Nothing to play yet'}
-			onplay={() => (inPlaylist ? void player.media.playCurrent() : void playTracks(player, rows, rows.indexOf(open[0]!)))}
+			onplay={() => (inPlaylist ? void player.media.playCurrent() : void playTracks(player, rows, firstPlayIndex(rows)))}
 			onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playTracks(player, shuffled(open), 0)}
+			onshuffle={() => { const mixed = shuffled(open); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
 			menu={[
 				{ label: 'Rename', run: () => (renaming = true) },
 				{ label: 'Delete', destructive: true, run: () => confirmDialog?.showModal() }

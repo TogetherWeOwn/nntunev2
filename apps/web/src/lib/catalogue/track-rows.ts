@@ -18,6 +18,8 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		id: playId(track),
 		title: track.title,
 		artist: track.artist,
+		recordingMbid: track.mbid,
+		...(track.artist_mbid && { artistMbid: track.artist_mbid }),
 		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
 		album: album ? track.release : null,
 		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
@@ -58,6 +60,8 @@ const duration = (item: LibraryItem) => (typeof item.duration_ms === 'number' &&
 export const libraryItemRow = (item: LibraryItem, play?: RecentPlay): TrackRow => ({
 	key: play?.key ?? item.id,
 	id: item.id,
+	recordingMbid: item.id,
+	...(typeof item.artist_mbid === 'string' && { artistMbid: item.artist_mbid }),
 	title: displayTitle(item),
 	artist: displayArtist(item),
 	album: text(item.release),

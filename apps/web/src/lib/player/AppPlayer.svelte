@@ -16,6 +16,7 @@
 	import { setAppPlayer } from './appPlayerContext.js';
 	import { createPlayerController } from './controller.svelte.js';
 	import { createQueue } from './queue.js';
+	import { hidden, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
@@ -29,7 +30,7 @@
 	const sticky = $derived(mode === 'sticky');
 	const expanded = $derived(mode === 'expanded');
 	let shareOwner: string | undefined;
-	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined);
+	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined, isQueueTrackBlocked);
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue),
 		claimShareEntry: (restoredQueue = false) => claimShareEntry?.(shareOwner ??= crypto.randomUUID(), restoredQueue) ?? true }));
 	const { queue, media } = player;
@@ -61,6 +62,8 @@
 		handleAppShortcut(event, media, shortcutHelp);
 	}
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
+	// Skipping needs the member's hidden list before the first Next.
+	$effect(() => { if (!signedOut) void hidden.load(); });
 	// Retire the decoder before the mounted Library handles the same signal.
 	$effect.pre(() => {
 		const offAuth = subscribeLocalAuthTransition(player.purgeAtAuthBoundary);

@@ -17,6 +17,7 @@
 	import { LOCALES, isLocale } from '#lib/i18n/messages.js';
 	import { onMount, untrack } from 'svelte';
 	import { shortcutsRequest } from '#lib/shell/shortcuts-request.svelte.js';
+	import HiddenSettings from '#lib/settings/HiddenSettings.svelte';
 	import PrivateListening from '#lib/player/PrivateListening.svelte';
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 
@@ -137,6 +138,7 @@
 		<p>{t('settings.shortcuts.hint')}</p>
 		<ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />
 	</section>
+	<HiddenSettings />
 
 	<section aria-labelledby="settings-library-heading">
 		<h2 class="nt-workbench-heading" id="settings-library-heading">Your Library</h2>

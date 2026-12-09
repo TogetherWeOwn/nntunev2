@@ -20,7 +20,7 @@
 	import { arrangeRows, rowsSummary, sortChoices, type SortId, type TrackRow } from '../ui/track-table.js';
 	import { artistImagePath, readAlbum, readArtist, type AlbumDetail, type CatalogueAlbum } from './client.js';
 	import MediaCard from './MediaCard.svelte';
-	import { enqueueNext, enqueueTracks, playId, playTracks, shuffled } from './play.js';
+	import { enqueueNext, enqueueTracks, firstPlayIndex, playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
 	import Shelf from './Shelf.svelte';
 	import { albumRows, shareTrack } from './track-rows.js';
@@ -50,7 +50,7 @@
 	const inAlbum = $derived(open.some((track) => playId(track) === playingId));
 	const playing = $derived(inAlbum && (player.transportStatus === 'playing' || player.transportStatus === 'starting'));
 	const order = $derived(shown.map((row) => trackOf.get(row.key)!));
-	const startAt = (track = order.find((other) => other.available)) => track && playTracks(player, order, order.indexOf(track));
+	const startAt = (track = order[firstPlayIndex(order)]) => track && playTracks(player, order, order.indexOf(track));
 
 	$effect(() => {
 		const id = mbid;
@@ -121,7 +121,7 @@
 			{playing} canPlay={open.length > 0} playLabel={open.length ? `Play ${album.title}` : 'Nothing to play yet'}
 			lead={!open.length && album.release_mbid && catalogueVisibility.showUnavailable ? requestAlbum : undefined}
 			onplay={() => (inAlbum ? void player.media.playCurrent() : void startAt())} onpause={() => player.media.pauseCurrent()}
-			onshuffle={() => void playTracks(player, shuffled(open), 0)}
+			onshuffle={() => { const mixed = shuffled(open); void playTracks(player, mixed, firstPlayIndex(mixed)); }}
 			saved={saved.has('album', album.mbid)} saveLabel="Save to Your Library"
 			onsave={() => saved.toggle({ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? '', artPath: album.art_url })}
 			menu={[

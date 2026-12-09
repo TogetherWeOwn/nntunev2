@@ -23,6 +23,7 @@
 	import { contextMenu, menuAt, type MenuAction, type MenuRequest } from '../interactions/context-menu.js';
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import Artwork from '../player/Artwork.svelte';
+	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { TrackRow } from './track-table.js';
 
@@ -63,6 +64,10 @@
 		row?.scrollIntoView({ block: 'center' });
 	});
 
+	const target = (row: TrackRow) => ({ recordingMbid: row.recordingMbid, artistMbid: row.artistMbid });
+	// An unhide undoes whatever hides the row: the song itself, else its artist.
+	const unhide = (row: TrackRow) => void (hidden.isTrackHidden(target(row)) ? hidden.unhideTrack(row.recordingMbid!) : hidden.unhideArtist(row.artistMbid!));
+
 	const addedOn = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 	function actionsFor(row: TrackRow): MenuAction[] {
@@ -75,6 +80,7 @@
 			...(row.playable ? [addToPlaylistAction([row.id])] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
+			...hiddenMenuActions(row),
 			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...(extraActions?.(row) ?? [])
 		];
@@ -119,11 +125,12 @@
 		{#each rows as row, index (row.key)}
 			{@const current = row.playable && row.id === playingId}
 			{@const heart = likes?.(row)}
+			{@const hid = hidden.isBlocked(target(row))}
 			{#if row.group && row.group !== rows[index - 1]?.group}
 				<li class="group"><Icon name="disc-3" size={16} />{row.group}</li>
 			{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
-			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key} class:request={!row.playable && request}
+			<li class="row" class:current class:hid class:dim={!row.playable} class:selected={selectedKey === row.key} class:request={!row.playable && request}
 				class:highlighted={row.id === highlightId} data-highlighted={row.id === highlightId ? '' : undefined} data-id={row.id} data-testid={itemTestId}
 				aria-current={current ? 'true' : undefined} tabindex={row.key === tabKey ? 0 : -1}
 				onfocus={() => (selectedKey = row.key)}
@@ -149,6 +156,9 @@
 							<span class="artist">{#if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}</span>
 						{/if}
 						{#if row.snippet}<span class="snippet">“{row.snippet}”</span>{/if}
+						{#if hid}
+							<span class="note">Hidden <button type="button" onclick={() => unhide(row)} aria-label={`Unhide ${row.title}`}>Unhide</button></span>
+						{/if}
 					</span>
 				</span>
 				{#if hasAlbum}<span class="album-cell">{#if row.album && row.albumHref}<a href={row.albumHref}>{row.album}</a>{:else}{row.album ?? ''}{/if}</span>{/if}
@@ -213,6 +223,9 @@
 	.snippet { font-style: italic; }
 	.row a { color: inherit; text-decoration: none; }
 	.row a:hover { color: var(--nt-fg); text-decoration: underline; }
+	.hid :is(.title, .artist, .album-cell, .duration), .hid .title-cell :global(.art) { opacity: 0.55; }
+	.note { display: flex; align-items: baseline; gap: var(--nt-space-px-8); color: var(--nt-fg-muted); font-size: var(--nt-text-sm); }
+	.row .note button { padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; text-decoration: underline; cursor: pointer; }
 	.dim .title { color: var(--nt-fg-muted); }
 	.dim .title-cell :global(.art) { opacity: 0.55; }
 	.album-cell, .date-cell { display: none; }

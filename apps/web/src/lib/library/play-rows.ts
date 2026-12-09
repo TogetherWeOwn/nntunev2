@@ -11,7 +11,7 @@ type Player = ReturnType<typeof getAppPlayer>;
 export function queuedRow(row: TrackRow): Track {
 	const art = artAt(row.artUrl, 500);
 	return {
-		id: row.id, title: row.title, artist: row.artist ?? '', streamUrl: '',
+		id: row.id, ...(row.recordingMbid && { recordingMbid: row.recordingMbid }), ...(row.artistMbid && { artistMbid: row.artistMbid }), title: row.title, artist: row.artist ?? '', streamUrl: '',
 		...(row.album && { album: row.album }), ...(art && { artworkUrl: art }),
 		...(row.durationMs && { durationMs: row.durationMs })
 	};
