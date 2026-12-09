@@ -521,7 +521,8 @@ const COOKIE_MUTATIONS = new Set([
 
 function requiresSessionBinding(path: string, method?: string): boolean {
 	const route = path.split('?', 1)[0];
-	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
+	return ((method === 'POST' || method === 'DELETE') && route.startsWith('/v1/me/devices/')) ||
+		(route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
 		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
@@ -595,8 +596,8 @@ export class ApiClient {
 		return this.request<T>(path, { method: 'GET', headers, signal });
 	}
 
-	async post<T>(path: string, body: unknown): Promise<T> {
-		return this.postWithSignal<T>(path, body);
+	async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+		return this.postWithSignal<T>(path, body, signal);
 	}
 
 	private async postWithSignal<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
@@ -627,8 +628,8 @@ export class ApiClient {
 		});
 	}
 
-	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown): Promise<T> {
-		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers } : {
+	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
+		return this.request<T>(path, body === undefined ? { method: 'DELETE', headers, keepalive } : {
 			method: 'DELETE', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body)
 		});
 	}

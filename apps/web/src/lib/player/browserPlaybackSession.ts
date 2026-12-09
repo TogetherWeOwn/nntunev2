@@ -5,7 +5,8 @@ import { createBrowserPlaybackGrant, type BrowserPlaybackSource } from './browse
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
 const PRIVATE_TTL_MS = 6 * 60 * 60 * 1000;
 export function createBrowserPlaybackSession(
-	owner: AccountSession, binding: string, show: (state: PrivateListeningState) => void, fetchFn?: typeof fetch
+	owner: AccountSession, binding: string, show: (state: PrivateListeningState) => void, fetchFn?: typeof fetch,
+	playbackSessionId?: string
 ) {
 	const lifetime = new AbortController();
 	const signal = AbortSignal.any([owner.signal, lifetime.signal]);
@@ -19,7 +20,7 @@ export function createBrowserPlaybackSession(
 		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data };
 		const duration = Number(ttl) * 1000;
 		return { data, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
-	});
+	}, playbackSessionId);
 	let enabled = false, uncertain = false, pending = false;
 	let tail = Promise.resolve();
 	function serialize<T>(work: () => Promise<T>) {
