@@ -41,12 +41,13 @@ test('a playlist shows what resolves, dims what cannot play and lets any row be 
 	await expect(page.getByRole('heading', { level: 1, name: 'Late night drive' })).toBeVisible();
 	await expect(page.getByText('6 songs')).toBeVisible();
 	const list = page.getByRole('list', { name: 'Late night drive tracks' });
-	await expect(list.getByRole('button', { name: '1. Play Northern Drift' })).toBeVisible();
+	await expect(list.getByRole('button', { name: 'Play Northern Drift' })).toBeVisible();
 	await expect(list.getByRole('listitem')).toHaveCount(6);
 	await expect(list.getByRole('listitem').filter({ hasText: 'Unavailable track' })).toHaveCount(2);
 	await expect(page.getByRole('button', { name: /^Request / })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Play Late night drive' })).toBeEnabled();
-	await page.getByRole('button', { name: 'Remove Unavailable track from playlist' }).first().click();
+	await list.getByRole('button', { name: 'More options for Unavailable track' }).first().click();
+	await page.getByRole('menuitem', { name: 'Remove from this playlist' }).click();
 	await expect(list.getByRole('listitem')).toHaveCount(5);
 	expect((await stored(page)).find((item) => item.id === 'mix')?.trackIds).toEqual([...mixed.slice(0, 4), mixed[5]]);
 	const { violations } = await new AxeBuilder({ page }).analyze();
@@ -63,16 +64,17 @@ test('an empty playlist points to search and an unknown one says so', async ({ p
 
 test('renaming and deleting a playlist change the stored list', async ({ page, origin }) => {
 	await open(page, origin, 'mix');
-	await page.getByRole('button', { name: 'Rename playlist' }).click();
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Rename' }).click();
 	await page.getByRole('textbox', { name: 'Playlist name' }).fill('Morning run');
 	await page.keyboard.press('Enter');
 	await expect(page.getByRole('heading', { level: 1, name: 'Morning run' })).toBeVisible();
 	expect((await stored(page)).map((item) => item.title)).toContain('Morning run');
-	await page.getByRole('button', { name: 'More options' }).click();
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Delete' }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
 	expect(await stored(page)).toHaveLength(2);
-	await page.getByRole('button', { name: 'More options' }).click();
+	await page.getByRole('button', { name: 'More options', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Delete' }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
 	await expect.poll(() => page.evaluate(() => (window as unknown as { __went?: string }).__went)).toBe('/library');
@@ -89,11 +91,11 @@ test('Create playlist asks for a name, saves it and goes to its page', async ({ 
 	await expect.poll(() => page.evaluate(() => (window as unknown as { __went?: string }).__went)).toBe(`/playlist/${created?.id}`);
 });
 
-for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+for (const [name, viewport, touch, scale] of [['desktop', { width: 1440, height: 900 }, false, 1], ['foldable', { width: 945, height: 900 }, false, 2], ['phone', { width: 390, height: 844 }, true, 1]] as const) {
 	test(`screenshot ${name}`, async ({ browser, origin }) => {
 		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
 		await mkdir(shotDir!, { recursive: true });
-		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: 'dark' });
+		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, deviceScaleFactor: scale, colorScheme: 'dark' });
 		const page = await context.newPage();
 		const settle = () => page.evaluate(async () => {
 			await document.fonts.ready;
@@ -103,7 +105,7 @@ for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 },
 		await expect(page.getByRole('listitem').first()).toBeVisible();
 		await settle();
 		await page.screenshot({ path: `${shotDir}/playlist-tracks-${name}.png`, fullPage: true });
-		await page.getByRole('button', { name: 'More options' }).click();
+		await page.getByRole('button', { name: 'More options', exact: true }).click();
 		await page.screenshot({ path: `${shotDir}/playlist-menu-${name}.png` });
 		await page.getByRole('menuitem', { name: 'Delete' }).click();
 		await page.screenshot({ path: `${shotDir}/playlist-delete-${name}.png` });
