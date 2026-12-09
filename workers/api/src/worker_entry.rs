@@ -8096,8 +8096,7 @@ impl Store for PgStore {
     async fn artist_extras(
         &self,
         mbid: &str,
-        only: Option<&[String]>,
-    ) -> Result<Option<crate::catalogue_artist_extras::Extras>, StoreError> {
+    ) -> Result<Option<crate::catalogue_artist_extras::About>, StoreError> {
         Self::bounded(
             async {
                 self.require_mirror()?;
@@ -8106,10 +8105,34 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                crate::catalogue_artist_extras::read_extras(&tx, mbid, only)
+                crate::catalogue_artist_extras::read_extras(&tx, mbid)
                     .await
                     .map_err(|_| {
                         self.statement_failed("api.db.statement_failed.artist_extras");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn artist_pick_candidates(
+        &self,
+        mbid: &str,
+    ) -> Result<Option<crate::catalogue_artist_extras::PickCandidates>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_artist_extras::read_pick_candidates(&tx, mbid)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.artist_pick_candidates");
                         StoreError
                     })
             },
@@ -10868,6 +10891,7 @@ fn served_display_path(path: &str) -> String {
             crate::catalogue_artist_extras::Route::Extras(_) => {
                 "/v1/artists/{mbid}/extras".to_string()
             }
+            crate::catalogue_artist_extras::Route::Pick(_) => "/v1/artists/{mbid}/pick".to_string(),
             crate::catalogue_artist_extras::Route::Section(..) => {
                 "/v1/artists/{mbid}/sections/{section}".to_string()
             }
