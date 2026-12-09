@@ -19,6 +19,7 @@ type PlaybackSession = ReturnType<typeof createBrowserPlaybackSession>;
 type PlaybackBinding = {
 	owner: AccountSession;
 	binding: string;
+	deviceId: string;
 	active?: PlaybackSession;
 	loading?: Promise<PlaybackSession | undefined>;
 };
@@ -31,6 +32,8 @@ export function createPlayerController(
 	const queueState = fromStore(queue);
 	let browserSession: PlaybackBinding | undefined;
 	let privateListening = $state.raw<PrivateListeningState>();
+	/** This player as the member's other players know it: the id its plays use, and the account that owns it. */
+	let device = $state.raw<{ id: string; owner: AccountSession; binding: string }>();
 	let activeGrant = $state.raw<BrowserPlaybackSource>();
 	// Retry keeps the media locator and attachment, and refreshes only this hint.
 	let grantExpiry: BrowserPlaybackSource['expired'];
@@ -49,13 +52,16 @@ export function createPlayerController(
 		previous?.active?.dispose();
 		setActiveGrant();
 		privateListening = undefined;
+		device = undefined;
 	}
 	function bindBrowserPlayback(owner: AccountSession, binding: string) {
 		if (!browserPlayback || destroyed || queue.purging || !owner.isCurrent() || !validSessionBinding(binding) ||
 			(browserSession?.owner === owner && browserSession.binding === binding)) return;
 		if (browserSession) purgeAtAuthBoundary();
 		if (destroyed || !owner.isCurrent()) return;
-		browserSession = { owner, binding };
+		const id = crypto.randomUUID();
+		browserSession = { owner, binding, deviceId: id };
+		device = { id, owner, binding };
 		privateListening = { enabled: false, pending: false, feedback: '' };
 		owner.signal.addEventListener('abort', purgeAtAuthBoundary, { once: true });
 	}
@@ -65,7 +71,7 @@ export function createPlayerController(
 			if (browserSession !== entry || !entry.owner.isCurrent()) return;
 			return entry.active = createBrowserPlaybackSession(entry.owner, entry.binding, (state) => {
 				if (browserSession === entry) privateListening = state;
-			}, browserPlayback?.fetchFn);
+			}, browserPlayback?.fetchFn, entry.deviceId);
 		}).catch(() => undefined).finally(() => { entry.loading = undefined; });
 	}
 	async function setPrivateListening(enabled: boolean): Promise<void> {
@@ -155,6 +161,16 @@ export function createPlayerController(
 	function retireNativeHost(): void {
 		mediaRevision += 1;
 		media.reset();
+	}
+
+	/** Pauses and lets go of this player's play, keeping the track selected; Play asks for a fresh one. */
+	function stopPlayback(): void {
+		const track = currentTrack(queue.snapshot);
+		if (!activeGrant || !track) return;
+		setActiveGrant();
+		retireNativeHost();
+		media.clearSeekFeedback();
+		media.bindPausedTransport(track);
 	}
 
 	function purgeAtAuthBoundary(): void {
@@ -292,11 +308,12 @@ export function createPlayerController(
 	}
 
 	return {
-		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued,
+		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks, playQueued, stopPlayback,
 		get selection() { return selection; },
 		get transportStatus(): PlaybackStatus { return selection.streamUrl ? playbackStatus.current : 'paused'; },
 		streamFor, bindBrowserPlayback, get needsBrowserSession() { return !!browserPlayback && !browserSession; },
 		get privateListening() { return privateListening; },
+		get device() { return device; },
 		setPrivateListening,
 		queue, media, browseCopy, get mediaRevision() { return mediaRevision; },
 		get queueAnnouncement() { return queueAnnouncement; }, announceQueue,
