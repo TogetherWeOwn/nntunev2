@@ -10,6 +10,7 @@
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
+	import { sampleCoverColour } from '#lib/ui/cover-colour.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 
 	// A loader can supply verified local cues for the current queue entry.
@@ -24,6 +25,17 @@
 	const lossless = $derived(sourceIsFlac(streamUrl));
 	const paused = $derived(player.transportStatus === 'paused');
 	const artist = $derived(track ? displayArtist(track) : null);
+	// The entry's showLyrics opens lyrics for the track playing on arrival only, not every later track.
+	const arrivedOn = player.selection.track?.id;
+	let hero = $state<string | null>(null);
+	$effect(() => {
+		const src = track?.artworkUrl;
+		hero = null;
+		if (!src) return;
+		const abort = new AbortController();
+		void sampleCoverColour(src, abort.signal).then((found) => { if (!abort.signal.aborted) hero = found; });
+		return () => abort.abort();
+	});
 	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
 	$effect(() => {
@@ -119,7 +131,7 @@
 	<title>Now Playing — NNTune</title>
 </svelte:head>
 
-<main class="expanded" class:fullscreen-unavailable={!fullscreenAvailable} id="main-content" use:observeFullscreen>
+<main class="expanded" class:fullscreen-unavailable={!fullscreenAvailable} id="main-content" style:--hero={hero ?? 'var(--nt-accent)'} use:observeFullscreen>
 	<header class="expanded-header">
 		{#if page.state.nowPlayingFromMini === true}
 			<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>
@@ -187,7 +199,7 @@
 						</div>
 					{/if}
 					{#key track.id}
-						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true} />
+						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} startOpen={page.state.showLyrics === true && track.id === arrivedOn} />
 					{/key}
 					<a class="queue-link" href="/library"><Icon name="list-music" size={17} /> Queue</a>
 				</div>
@@ -203,9 +215,18 @@
 		display: flex;
 		flex-direction: column;
 		min-block-size: 100dvh;
-		background: radial-gradient(ellipse at 26% 31%, var(--nt-accent-tint), transparent 72%) no-repeat 0 var(--nt-topbar-h) / 100% min(48rem, 100%), var(--nt-bg);
+		position: relative;
+		isolation: isolate;
 		line-height: normal;
 		overflow-wrap: anywhere;
+	}
+	/* The shell paints every <main> with the pane colour, so the cover's gradient sits behind the content instead. */
+	.expanded::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		background: linear-gradient(to bottom, color-mix(in srgb, var(--hero) 65%, var(--nt-shell-pane)), var(--nt-shell-pane) 85%);
 	}
 	.expanded:fullscreen { overflow: auto; }
 	.expanded-header {
@@ -214,10 +235,8 @@
 		align-items: center;
 		min-block-size: var(--nt-topbar-h);
 		padding-inline: 2.25rem;
-		border-block-end: 1px solid var(--nt-border);
-		background: var(--nt-bg);
 	}
-	h1 { margin: 0; font-size: 1rem; letter-spacing: .01em; }
+	h1 { margin: 0; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); }
 	.status { margin-block: var(--nt-space-2) 0; text-align: end; }
 	.status:empty { margin: 0; }
 	.route-button {
@@ -227,14 +246,14 @@
 		gap: .48rem;
 		min-block-size: 2.36rem;
 		padding-inline: .8rem;
-		border-radius: .55rem;
-		background: var(--nt-bg-raised);
+		border-radius: var(--nt-radius-pill);
+		background: rgb(0 0 0 / .3);
 		color: var(--nt-fg);
 		font: 700 .81rem var(--nt-font);
 		white-space: nowrap;
 		cursor: pointer;
 	}
-	.route-button:hover { background: var(--nt-surface-hover); }
+	.route-button:hover { background: rgb(0 0 0 / .5); }
 	.focus-actions { display: flex; justify-content: end; gap: .52rem; }
 	.expanded:fullscreen .focus-actions :global(.nt-appearance-control) { display: none; }
 	.media-view {
@@ -253,9 +272,9 @@
 		inline-size: 100%;
 		aspect-ratio: 1;
 		object-fit: cover;
-		border-radius: 1.05rem;
-		background: var(--nt-bg-raised);
-		box-shadow: 0 18px 48px #1016293d;
+		border-radius: var(--nt-radius-sm);
+		background: var(--nt-shell-elevated);
+		box-shadow: 0 16px 48px rgb(0 0 0 / .5);
 	}
 	.artwork figcaption { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .8rem; color: var(--nt-fg-muted); font-size: .76rem; }
 	.expanded:fullscreen .artwork { max-inline-size: 62dvh; }
@@ -266,10 +285,10 @@
 		margin: 0;
 		font-size: clamp(2.1rem, 1.2rem + 3.2cqw, 4.1rem);
 		font-weight: 800;
-		letter-spacing: -.064em;
+		letter-spacing: -.04em;
 		line-height: 1.02;
 	}
-	.artist { margin: .5rem 0 0; color: var(--nt-fg-muted); font-size: .97rem; }
+	.artist { margin: .5rem 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-base); }
 	.artist strong { color: var(--nt-fg); }
 	.favorite { position: absolute; inset: auto 0 .1rem auto; }
 	.expanded-controls { display: grid; margin-block-start: 1.15rem; }
@@ -277,11 +296,10 @@
 	.playback-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
 	.playback-settings > :global(div:has(> select)), .playback-settings > section {
 		min-inline-size: 0;
-		padding: .41rem .55rem;
-		border: 1px solid var(--nt-border);
-		border-radius: .62rem;
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg-muted);
+		padding: .41rem .75rem;
+		border-radius: var(--nt-radius-pane);
+		background: rgb(0 0 0 / .3);
+		color: var(--nt-fg);
 		font-size: .76rem;
 		font-weight: 700;
 	}
@@ -311,9 +329,8 @@
 			min-block-size: 2.75rem;
 			margin-block-start: var(--nt-space-2);
 			padding-inline: .9rem;
-			border: 1px solid var(--nt-border);
-			border-radius: .62rem;
-			background: var(--nt-bg-raised);
+			border-radius: var(--nt-radius-pill);
+			background: rgb(0 0 0 / .3);
 			color: var(--nt-fg);
 			font-weight: 700;
 			text-decoration: none;
@@ -332,7 +349,6 @@
 		.media-view { padding-inline: var(--nt-space-4); }
 		.artwork { inline-size: 100%; max-inline-size: 26rem; transition: transform .3s cubic-bezier(.3, 0, 0, 1); }
 		.artwork.paused { transform: scale(.85); }
-		.artwork :global(img) { border-radius: .625rem; }
 		.track-details { display: flex; flex-direction: column; }
 		.expanded-controls { display: contents; }
 		.expanded-controls :global(.nt-player-seek) { order: 1; margin-block-start: var(--nt-space-3); }
