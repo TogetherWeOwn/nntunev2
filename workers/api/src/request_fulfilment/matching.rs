@@ -66,6 +66,24 @@ fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, b
     }
 }
 
+/// A hit that cannot be the target whatever the mirror says of it: another artist than the
+/// target's (a compilation credit never counts), or for a recording another title. Its review
+/// reasons are noise, so a request whose every hit is unrelated is simply not on the source.
+fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
+    let (want, got) = (hints.artist.as_deref().map(key), key(&track.artist));
+    let generic = |k: &str| k.is_empty() || k == "variousartists" || k == "soundtrack";
+    let other_artist = want
+        .as_deref()
+        .is_some_and(|w| !generic(w) && !got.is_empty() && !w.contains(&got) && !got.contains(w));
+    let (w, t) = (
+        key(&without_edition(&hints.title)),
+        key(&without_edition(&track.title)),
+    );
+    let other_title =
+        !release && !w.is_empty() && !t.is_empty() && !w.contains(&t) && !t.contains(&w);
+    other_artist || other_title
+}
+
 /// A failed read while confirming by tracklist: the source or the mirror.
 enum TracklistError {
     Source(MusicSourceError),
@@ -111,7 +129,11 @@ async fn by_tracklist<D: MatchDeps>(
         let found = d.source().search(&SearchQuery::Upc(upc.clone())).await?;
         let on_album =
             |t: &SourceTrack| t.upc.as_ref().is_some_and(|u| upc.same_product(u.as_str()));
-        let album: Vec<_> = found.into_iter().filter(on_album).collect();
+        let mut album: Vec<_> = found.into_iter().filter(on_album).collect();
+        // A barcode search can miss an album the text search found under that barcode.
+        if !tracklist_confirms(&album, release) {
+            album = walked.iter().filter(|t| on_album(t)).cloned().collect();
+        }
         // The source's other editions share the tracklist; one the mirror knows by its own
         // barcode as another release of the group is not this release.
         let Some(first) = album.first() else {
@@ -228,7 +250,9 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
                 return Ok(transition(job, state, now, now));
             }
             match outcome {
-                MatchOutcome::NeedsReview { reasons: r } => {
+                MatchOutcome::NeedsReview { reasons: r }
+                    if !unrelated(&hints, release_target, track) =>
+                {
                     reasons.extend(r.iter().map(|r| r.as_str().to_owned()))
                 }
                 _ if albumless => reasons.push("no_source_album".into()),
