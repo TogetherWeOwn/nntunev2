@@ -286,5 +286,23 @@ describe('admin track requests', () => {
 			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 3 }, signal())
 			.catch((cause: unknown) => cause);
 		expect(stale).toMatchObject({ status: 409, code: 'conflict' });
+		await expect(write({ enabled: true, monthly_quota: -2, expected_revision: 0 })).rejects.toThrow(TypeError);
+		await expect(client(200, { plan_id: 'plus', feature: 'track_requests', enabled: true, monthly_quota: -1 })
+			.api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: -1, expected_revision: 0 }, signal()))
+			.resolves.toEqual({ enabled: true, monthly_quota: -1 });
+	});
+
+	it('reads one member’s usage and refuses a mismatched or malformed answer', async () => {
+		const usage = { user_id: 'u1', used: 2, limit: null, period_start: 1_700_000_000, period_end: 1_702_592_000 };
+		const { api, calls } = client(200, usage);
+		await expect(api.readAdminTrackRequestUsage('u1', signal())).resolves.toEqual(usage);
+		expect(calls[0].url).toBe('https://api.example.com/v1/admin/track-request-usage/u1');
+		expect(bindingOf(calls[0])).toBe(BINDING);
+		const read = (body: object, status = 200) => client(status, body).api.readAdminTrackRequestUsage('u1', signal());
+		await expectInvalid(read({ ...usage, user_id: 'u2' }), 200);
+		await expectInvalid(read({ ...usage, used: -1 }), 200);
+		await expectInvalid(read({ ...usage, period_end: usage.period_start }), 200);
+		await expect(api.readAdminTrackRequestUsage('../x', signal())).rejects.toThrow(TypeError);
+		await expect(read({ code: 'validation_failed', message: 'no member has that id' }, 422)).rejects.toMatchObject({ status: 422 });
 	});
 });

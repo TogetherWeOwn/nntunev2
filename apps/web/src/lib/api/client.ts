@@ -336,11 +336,14 @@ const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
+const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
 export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
 export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
 export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
 export const TRACK_REQUEST_QUOTA_MAX = 10_000;
+/** The stored quota that grants a plan unlimited requests. */
+export const TRACK_REQUEST_QUOTA_UNLIMITED = -1;
 export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
 /**
  * The Worker's search rule: 3–100 characters after trimming, no control
@@ -409,6 +412,8 @@ export type CreatedTrackRequest = {
 export type AdminTrackRequest = TrackRequest & { revision: number };
 /** `revision` is 0 for an untouched plan; a plan write echoes the one it was shown. */
 export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
+/** One member's spend in their current quota window `[period_start, period_end)`; `limit` is null when unlimited. */
+export type TrackRequestUsage = { user_id: string; used: number; limit: number | null; period_start: number; period_end: number };
 
 const isTrackRequestMbid = (value: unknown): value is string =>
 	typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -417,7 +422,8 @@ const isTrackRequestId = (value: unknown): value is string =>
 const isTrackRequestPlanId = (value: unknown): value is string =>
 	typeof value === 'string' && /^[a-z0-9-]{1,32}$/.test(value);
 export const isTrackRequestQuota = (value: unknown): value is number =>
-	typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= TRACK_REQUEST_QUOTA_MAX;
+	typeof value === 'number' && Number.isInteger(value) && value >= TRACK_REQUEST_QUOTA_UNLIMITED &&
+		value <= TRACK_REQUEST_QUOTA_MAX;
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const isStatus = (value: unknown): value is TrackRequestStatus =>
@@ -524,7 +530,8 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	return ((method === 'POST' || method === 'DELETE') && route.startsWith('/v1/me/devices/')) ||
 		(route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
-		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
+		(method === 'GET' && ([ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route) ||
+			route.startsWith(`${ADMIN_TRACK_REQUEST_USAGE}/`))) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
@@ -1044,6 +1051,19 @@ export class ApiClient {
 			new Set(rows.map(({ plan_id }) => plan_id)).size !== rows.length || !validSessionBinding(binding))
 			throw invalidTrackRequests(status);
 		return { plans: rows, binding };
+	}
+
+	/** Read-only: what one member has spent in their current quota window. A member id nobody holds answers 422 (404 is the hidden admin namespace). */
+	async readAdminTrackRequestUsage(userId: string, signal: AbortSignal): Promise<TrackRequestUsage> {
+		if (!isTrackRequestId(userId)) throw new TypeError('Invalid member id');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_TRACK_REQUEST_USAGE}/${userId}`, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const { used, limit, period_start: start, period_end: end } = data ?? {};
+		if (status !== 200 || data?.user_id !== userId || !isCount(used) || (limit !== null && !isCount(limit)) ||
+			!isEpoch(start) || !isEpoch(end) || end <= start)
+			throw invalidTrackRequests(status);
+		return { user_id: userId, used, limit, period_start: start, period_end: end };
 	}
 
 	/**

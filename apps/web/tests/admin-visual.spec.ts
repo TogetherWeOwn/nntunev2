@@ -37,10 +37,15 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1
 			}]
 		} }));
+		await page.route('**/v1/admin/track-request-usage/fixture-member', (route) => route.fulfill({ json: {
+			user_id: 'fixture-member', used: 3, limit: 5, period_start: 1_893_456_000, period_end: 1_896_134_400
+		} }));
 		await page.route('**/v1/admin/plan-features', (route) => route.fulfill({ json: {
 			session_binding: visualBinding,
 			plans: [{ plan_id: 'plus', features: { track_requests: {
 				enabled: true, monthly_quota: 5, updated_at: 1_891_000_000, revision: 1
+			} } }, { plan_id: 'pro', features: { track_requests: {
+				enabled: true, monthly_quota: -1, updated_at: 1_891_000_000, revision: 1
 			} } }]
 		} }));
 
@@ -73,6 +78,11 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		const table = main.getByRole('region', { name: 'Track request queue' });
 		await expect(table.getByRole('rowheader', { name: visualRelease.title })).toBeVisible();
 		await expectVisual(page, main, `request-queue-${name}`);
+
+		await main.getByLabel('Member ID').fill('fixture-member');
+		await main.getByRole('button', { name: 'Look up' }).click();
+		await expect(main.getByRole('definition').filter({ hasText: '3 of 5' })).toBeVisible();
+		await expectVisual(page, main.getByRole('region', { name: 'Member usage' }), `request-usage-${name}`);
 
 		if (width === 375) {
 			await table.press('ArrowRight');

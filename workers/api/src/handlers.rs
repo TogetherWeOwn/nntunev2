@@ -12178,6 +12178,11 @@ where
         ("GET", requests::ADMIN_PLAN_FEATURES_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::admin_plan_features(ctx, req, expected_session_binding)).await
         }
+        ("GET", path)
+            if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_USAGE_PREFIX) =>
+        {
+            heap_route(|| requests::admin_usage(ctx, req, expected_session_binding)).await
+        }
         ("PUT", path)
             if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_PLAN_FEATURE_PREFIX) =>
         {

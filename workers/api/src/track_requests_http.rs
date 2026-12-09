@@ -24,6 +24,7 @@ pub(super) const ADMIN_PATH: &str = "/v1/admin/track-requests";
 pub(super) const ADMIN_ITEM_PREFIX: &str = "/v1/admin/track-requests/";
 pub(super) const ADMIN_PLAN_FEATURES_PATH: &str = "/v1/admin/plan-features";
 pub(super) const ADMIN_PLAN_FEATURE_PREFIX: &str = "/v1/admin/plan-features/";
+pub(super) const ADMIN_USAGE_PREFIX: &str = "/v1/admin/track-request-usage/";
 
 const SEARCHES_PER_MINUTE: u64 = 30;
 const CREATES_PER_MINUTE: u64 = 20;
@@ -149,34 +150,43 @@ where
         let limit = ctx.cfg.service_account_requests;
         return Ok((user_id, claims, Some(Allowance::Service { limit })));
     }
-    let subscription = ctx
-        .store
-        .live_subscription(&user_id)
-        .await
-        .map_err(|_| internal())?;
+    let allowance = paid_allowance(ctx, &user_id).await?;
+    Ok((user_id, claims, allowance))
+}
+
+/// A member's allowance (`None` = not eligible): an entitled paid plan
+/// whose feature row is enabled.
+async fn paid_allowance<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+) -> Result<Option<Allowance>, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let subscription = ctx.store.live_subscription(user_id).await;
+    let subscription = subscription.map_err(|_| internal())?;
     let effective = crate::billing::resolve_effective_plan(
         subscription.as_ref().map(|row| row.as_view()),
         i64::try_from(ctx.now).unwrap_or(i64::MAX),
     );
     if !effective.entitled {
-        return Ok((user_id, claims, None));
+        return Ok(None);
     }
-    let features = ctx
-        .store
-        .track_request_plan_features()
-        .await
-        .map_err(|_| internal())?;
-    let allowance = tr::allowance(false, &effective, &features);
-    Ok((user_id, claims, allowance))
+    let features = ctx.store.track_request_plan_features().await;
+    let features = features.map_err(|_| internal())?;
+    Ok(tr::allowance(false, &effective, &features))
 }
 
-/// Spent units, the spendable limit (`None`: unlimited) and the window
-/// end for a caller with `allowance`.
+/// Spent units, the spendable limit (`None`: unlimited) and the quota
+/// window `[start, end)` for a caller with `allowance`.
 async fn spend_state<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
     allowance: Allowance,
-) -> Result<(u32, Option<u32>, u64), Response>
+) -> Result<(u32, Option<u32>, (u64, u64)), Response>
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -195,7 +205,7 @@ where
         }
         _ => None,
     };
-    Ok((used, limit, window.1))
+    Ok((used, limit, window))
 }
 
 /// Eligible member with a parsed JSON object body and a rate slot claimed
@@ -321,7 +331,7 @@ where
     let quota = match allowance {
         None => serde_json::Value::Null,
         Some(allowance) => {
-            let (used, limit, resets_at) = match spend_state(ctx, &user_id, allowance).await {
+            let (used, limit, (_, resets_at)) = match spend_state(ctx, &user_id, allowance).await {
                 Ok(state) => state,
                 Err(resp) => return resp,
             };
@@ -1013,5 +1023,65 @@ where
         Ok(PlanFeatureOutcome::PlanMissing | PlanFeatureOutcome::ActorNotAdmin) => not_found(),
         Ok(PlanFeatureOutcome::Stale) => coded("conflict", "this plan's settings changed"),
         Err(_) => internal(),
+    }
+}
+
+/// `GET /v1/admin/track-request-usage/{user_id}` — what one member has
+/// spent in their current quota window, read-only. Admins and the owner
+/// read unlimited (`limit: null`).
+pub(super) async fn admin_usage<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let claims = match ctx.authenticate_admin(req, false).await {
+        Ok(claims) if owner_matches(ctx.cfg, &claims.user_id, true) => claims,
+        Ok(_) => return not_found(),
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    let Some(subject) = req
+        .path
+        .strip_prefix(ADMIN_USAGE_PREFIX)
+        .filter(|id| !id.is_empty() && id.len() <= 128 && !id.contains('/'))
+    else {
+        return not_found();
+    };
+    let role = match ctx.store.user_role(subject).await {
+        Ok(Some(role)) => role,
+        // 422, not 404: the admin page reads 404 as a lost session.
+        Ok(None) => return validation_failed("no member has that id"),
+        Err(_) => return internal(),
+    };
+    let allowance = if crate::admin::is_admin_role(Some(&role)) {
+        Ok(Some(Allowance::Unlimited))
+    } else {
+        paid_allowance(ctx, subject).await
+    };
+    // A member with no allowance (free plan, lapsed, feature off) has a limit of 0.
+    let allowance = match allowance {
+        Ok(allowance) => allowance.unwrap_or(Allowance::Monthly {
+            plan_id: "free",
+            limit: 0,
+        }),
+        Err(resp) => return resp,
+    };
+    match spend_state(ctx, subject, allowance).await {
+        Ok((used, limit, (start, end))) => json_response(
+            200,
+            serde_json::json!({
+                "user_id": subject, "used": used, "limit": limit,
+                "period_start": start, "period_end": end,
+            }),
+        ),
+        Err(resp) => resp,
     }
 }

@@ -36,6 +36,7 @@ fn routes() -> Vec<(&'static str, String, Option<String>)> {
             ),
         ),
         ("GET", "/v1/admin/plan-features".into(), None),
+        ("GET", "/v1/admin/track-request-usage/plus1".into(), None),
         (
             "PUT",
             "/v1/admin/plan-features/plus/track_requests".into(),
@@ -310,6 +311,35 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     let deleting = ask_bound(&h, &pro, Some(&pro_binding), "recording", SONG_B);
     assert_eq!(deleting.status, 409);
     assert_eq!(body(&deleting)["code"], "account_deleting");
+}
+
+#[test]
+fn admin_usage_reads_one_members_window_and_admins_are_unlimited() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    let plus = magic_login(&h, "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 201);
+    let usage = |user: &str| {
+        let path = format!("/v1/admin/track-request-usage/{user}");
+        send(&h, "GET", &path, None, &admin)
+    };
+
+    let member = body(&usage("plus1"));
+    assert_eq!((&member["user_id"], &member["used"], &member["limit"]), (&json!("plus1"), &json!(1), &json!(1)));
+    let (start, end) = (member["period_start"].as_u64().unwrap(), member["period_end"].as_u64().unwrap());
+    assert!(start <= NOW && NOW < end, "{member}");
+    // Admins and the owner never have a cap.
+    let unlimited = body(&usage("admin1"));
+    assert_eq!((&unlimited["used"], &unlimited["limit"]), (&json!(0), &json!(null)));
+    // A member without a paid plan has a limit of 0; an unknown id is a 422 and a malformed one the unknown path.
+    seed_user(&h, "free1", "free@example.com");
+    assert_eq!(body(&usage("free1"))["limit"], json!(0));
+    assert_eq!(usage("nobody").status, 422);
+    for id in ["a/b", ""] {
+        assert_eq!(usage(id).status, 404, "{id:?}");
+    }
 }
 
 #[test]
