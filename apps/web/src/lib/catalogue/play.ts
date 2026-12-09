@@ -1,20 +1,11 @@
-import { captureAuthFence } from '../auth-fence.js';
-import { readSessionBinding } from '../library/session-verification.js';
 import type { getAppPlayer } from '../player/appPlayerContext.js';
+import { bindBrowserSession } from '../player/bindBrowserSession.js';
 import { insertTracks, insertTracksNext, type Track } from '../player/queue.js';
 import { hidden } from '../settings/hidden.svelte.js';
 import { type CatalogueTrack } from './client.js';
 
 /** The id the player queues and plays: the Library's track id when the API gave one. */
 export const playId = (track: CatalogueTrack) => track.track_id ?? track.mbid;
-
-/** Only the Library page binds the account for browser play; a catalogue page opened first must do it itself. */
-async function bindBrowserSession(player: ReturnType<typeof getAppPlayer>): Promise<void> {
-	if (!player.needsBrowserSession) return;
-	const owner = await captureAuthFence();
-	const binding = owner && await readSessionBinding(owner.signal, owner).catch(() => null);
-	if (owner && binding) player.bindBrowserPlayback(owner, binding);
-}
 
 /** True for a song the member hid or whose artist they blocked. */
 export const isHiddenTrack = (track: CatalogueTrack) => hidden.isBlocked({ recordingMbid: track.mbid, artistMbid: track.artist_mbid });
