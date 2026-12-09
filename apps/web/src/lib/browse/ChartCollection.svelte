@@ -15,7 +15,7 @@
 	import ChartState from './ChartState.svelte';
 	import PeriodToggle from './PeriodToggle.svelte';
 
-	let { title, icon, trending = false }: { title: string; icon: 'list-music' | 'gauge'; trending?: boolean } = $props();
+	let { title, icon, trending = false }: { title: string; icon: 'list-music' | 'timer'; trending?: boolean } = $props();
 
 	const period = $derived(chartPeriod(page.url));
 	const chart = loadChart(

@@ -17,7 +17,7 @@ export const BROWSE_TILES: readonly BrowseTile[] = [
 	{ id: 'new', title: 'New on NNTune', href: '/library/tracks', icon: 'clock', hue: 0 },
 	{ id: 'top-songs', title: 'Top songs', href: '/browse/charts/songs', icon: 'list-music', hue: 60 },
 	{ id: 'top-albums', title: 'Top albums', href: '/browse/charts/albums', icon: 'disc-3', hue: 120 },
-	{ id: 'trending', title: 'New and trending', href: '/browse/new-and-trending', icon: 'gauge', hue: 160 },
+	{ id: 'trending', title: 'New and trending', href: '/browse/new-and-trending', icon: 'timer', hue: 160 },
 	{ id: 'genres', title: 'Genres', href: '/browse/genre/genres', icon: 'mic-vocal', hue: -50, genres: true },
 	{ id: 'moods', title: 'Moods', href: '/browse/genre/moods', icon: 'heart', hue: 25, genres: true }
 ];
