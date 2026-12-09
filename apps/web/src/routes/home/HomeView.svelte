@@ -13,6 +13,7 @@
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { loadRecentPlays } from '#lib/library/recent-plays.js';
 	import { saved } from '#lib/library/saved.svelte.js';
+	import NewReleasesShelf from './NewReleasesShelf.svelte';
 	import QuickAccess from './QuickAccess.svelte';
 	import { albumHref, shelfHref, trackHref } from './links.js';
 	import { greeting, quickTiles, type Tile } from './quick-access.js';
@@ -106,6 +107,8 @@
 			{/each}
 		</Shelf>
 	{/if}
+
+	<NewReleasesShelf />
 
 	<Shelf title="Discover your library" href={notice ? undefined : shelfHref('library')}>
 		{#if notice}

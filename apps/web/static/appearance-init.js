@@ -1,2 +1,1 @@
-/* Pre-paint appearance init (render-blocking same-origin script; strict CSP unchanged). Applies the saved choice before first paint (Dark unless Light or System is saved); reads only the validated enum, never writes. */
 (function(){var v;try{v=localStorage.getItem('nntune:appearance:v1');}catch{}if(v!=='system')document.documentElement.setAttribute('data-appearance',v==='light'?'light':'dark');})();

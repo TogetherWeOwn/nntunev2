@@ -441,6 +441,8 @@
 			</nav>
 			{#if data?.shellSearch}<data.shellSearch browseCurrent={primaryDestination === 'search'} />{/if}
 		</div>
+		<div class="nt-topbar-end">
+		{#if member}<member.WhatsNew />{/if}
 		<div class="nt-menu-root" data-menu-root onfocusout={onMenuFocusOut}>
 			<button
 				type="button"
@@ -462,6 +464,7 @@
 					{/if}
 				</div>
 			{/if}
+		</div>
 		</div>
 	</header>
 	{/if}
@@ -717,9 +720,10 @@
 
 	.nt-tabbar a[aria-current='page'] { color: var(--nt-accent); }
 
+	.nt-topbar-end { display: flex; align-items: center; justify-self: end; gap: var(--nt-space-2); }
+
 	.nt-menu-root {
 		position: relative;
-		justify-self: end;
 	}
 
 	.nt-menu {

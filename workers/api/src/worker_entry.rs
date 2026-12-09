@@ -8160,6 +8160,44 @@ impl Store for PgStore {
         .await
     }
 
+    /// Everything but `available` is shared, so the feed for everyone is cached
+    /// per colo by the normalised query; a hit never opens a mirror connection.
+    /// A followed-artists feed is read straight from the mirror: a member's
+    /// follows never reach a cache key.
+    async fn new_releases(
+        &self,
+        query: &crate::catalogue_new_releases::NewReleasesQuery,
+    ) -> Result<crate::catalogue_new_releases::Feed, StoreError> {
+        Self::bounded(
+            async {
+                let path = format!("new-releases/{}", query.cache_key());
+                let key = catalogue_cache::key(self.env.as_ref(), &path)
+                    .filter(|_| query.artists.is_empty());
+                if let Some(found) = catalogue_cache::get(key.as_deref()).await {
+                    return Ok(found);
+                }
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let found = crate::catalogue_new_releases::read(&tx, query)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.new_releases");
+                        StoreError
+                    })?;
+                drop(tx);
+                catalogue_cache::put(key.as_deref(), catalogue_cache::SEARCH_TTL_SECS, &found)
+                    .await;
+                Ok(found)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn catalogue_page(
         &self,
         kind: crate::catalogue_detail::Kind,
@@ -11631,7 +11669,10 @@ pub(crate) fn route_path(
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
         (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
-        (Method::Get, "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics") => (),
+        (
+            Method::Get,
+            "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
+        ) => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,

@@ -111,6 +111,34 @@ liveSuite('live catalogue', () => {
     });
   });
 
+  test('new releases: the page lists releases or says there are none', async ({ page, journey }) => {
+    await journey.step('open /new-releases', () => page.goto('/new-releases'));
+    await journey.step('heading, type chips and a result', async () => {
+      await expect(page.getByRole('heading', { level: 1, name: 'New releases', exact: true })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Release type' }).getByRole('link')).toHaveText(['All', 'Albums', 'Singles', 'EPs']);
+      const card = page.locator('main article').first();
+      const empty = page.getByRole('heading', { name: 'No new releases yet' });
+      const more = page.getByRole('button', { name: 'Show more' });
+      // Releases we can't play are hidden, so a page can hold none and still continue.
+      for (let hop = 0; hop < 5; hop++) {
+        await expect(card.or(empty).or(more).first()).toBeVisible();
+        if ((await card.isVisible()) || !(await more.isVisible())) break;
+        await more.click();
+      }
+      await expect(card.or(empty)).toBeVisible();
+    });
+  });
+
+  test('new releases: the top-bar bell opens What’s new', async ({ page, journey }) => {
+    await page.goto('/home');
+    await journey.step('open the bell', () => page.getByTestId('shell-topbar').getByRole('button', { name: /^What’s new/ }).click());
+    await journey.step('both sections', async () => {
+      const panel = page.getByRole('dialog', { name: 'What’s new' });
+      await expect(panel.getByRole('heading', { name: 'New from artists you follow' })).toBeVisible();
+      await expect(panel.getByRole('heading', { name: 'Requests ready to play' })).toBeVisible();
+    });
+  });
+
   test('covers: album hero and search tiles load real images', async ({ page, journey }) => {
     await journey.step('album hero', async () => {
       await page.goto(LOVER);
