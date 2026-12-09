@@ -84,7 +84,7 @@ where
     let playable: Vec<(String, String)> = ranked
         .into_iter()
         .filter_map(|r| {
-            let track_id = available.get(&r.mbid)?.clone()?;
+            let track_id = available.track_id(&r.mbid, None)?;
             Some((r.mbid, track_id))
         })
         .take(plan::CANDIDATES)

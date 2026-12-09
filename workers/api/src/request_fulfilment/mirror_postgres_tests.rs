@@ -110,8 +110,12 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     second.isrc = Some(Isrc::parse("USAAA8700002").unwrap());
     let album = matches(&[first.clone(), second.clone()]).await.unwrap();
     assert_eq!(
-        (album.release_mbid.as_str(), album.positions),
-        (RELEASE, vec![(1, 1), (1, 2)])
+        (
+            album.release_mbid.as_str(),
+            album.positions,
+            album.same_edition
+        ),
+        (RELEASE, vec![(1, 1), (1, 2)], true)
     );
     let mut extra = file("f3", 3);
     extra.isrc = Some(Isrc::parse("USAAA8700003").unwrap());
@@ -173,8 +177,13 @@ async fn an_album_matches_a_sibling_edition_of_the_release_group() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (album.release_mbid.as_str(), album.positions),
-        (DIGITAL, vec![(1, 1)])
+        (
+            album.release_mbid.as_str(),
+            album.positions,
+            album.same_edition
+        ),
+        (DIGITAL, vec![(1, 1)], false),
+        "other recordings make another edition"
     );
 }
 

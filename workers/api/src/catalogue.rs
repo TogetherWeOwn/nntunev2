@@ -486,9 +486,82 @@ pub fn library_entry(row: &LibraryDbRow) -> LibraryEntry {
     }
 }
 
-/// Recordings a caller can play, each with the track id play opens (`None`
-/// where the surface plays by recording).
-pub type Playable = std::collections::HashMap<String, Option<String>>;
+/// One copy of a recording the caller can play: the release it was published
+/// under (`None` when the source does not say) and the track id play opens
+/// (`None` where the surface plays by recording).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Audio {
+    pub release: Option<String>,
+    pub track_id: Option<String>,
+}
+
+/// What a caller can play, by recording. An original and its remaster share
+/// recording MBIDs but are different audio, so a recording holds one copy per
+/// release, earliest published first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Playable(std::collections::HashMap<String, Vec<Audio>>);
+
+impl Playable {
+    pub fn add(&mut self, recording: String, audio: Audio) {
+        self.0.entry(recording).or_default().push(audio);
+    }
+
+    pub fn contains(&self, recording: &str) -> bool {
+        self.0.contains_key(recording)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn recordings(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    pub fn copies(&self, recording: &str) -> &[Audio] {
+        self.0.get(recording).map_or(&[], Vec::as_slice)
+    }
+
+    /// The copy on `release` when there is one, else the earliest published.
+    pub fn audio(&self, recording: &str, release: Option<&str>) -> Option<&Audio> {
+        let copies = self.copies(recording);
+        copies
+            .iter()
+            .find(|a| release.is_some() && a.release.as_deref() == release)
+            .or(copies.first())
+    }
+
+    /// The track id play opens for `recording`, preferring the copy on `release`.
+    pub fn track_id(&self, recording: &str, release: Option<&str>) -> Option<String> {
+        self.audio(recording, release)?.track_id.clone()
+    }
+}
+
+impl FromIterator<(String, Audio)> for Playable {
+    fn from_iter<I: IntoIterator<Item = (String, Audio)>>(iter: I) -> Self {
+        let mut playable = Self::default();
+        iter.into_iter().for_each(|(r, a)| playable.add(r, a));
+        playable
+    }
+}
+
+/// Copies whose release the source does not say.
+impl FromIterator<(String, Option<String>)> for Playable {
+    fn from_iter<I: IntoIterator<Item = (String, Option<String>)>>(iter: I) -> Self {
+        iter.into_iter()
+            .map(|(recording, track_id)| {
+                let release = None;
+                (recording, Audio { release, track_id })
+            })
+            .collect()
+    }
+}
+
+impl<const N: usize> From<[(String, Option<String>); N]> for Playable {
+    fn from(copies: [(String, Option<String>); N]) -> Self {
+        copies.into_iter().collect()
+    }
+}
 
 /// Assemble one release detail from its release row plus its track rows
 /// (already in album order from [`release_tracks_statement`]). The release
@@ -526,8 +599,8 @@ pub fn assemble_release_detail(
                 medium_no: track.medium_no,
                 art_url: detail.art_url.clone(),
                 cover_dominant_color: detail.cover_dominant_color.clone(),
-                available: available.contains_key(&track.recording_mbid),
-                track_id: available.get(&track.recording_mbid).cloned().flatten(),
+                available: available.contains(&track.recording_mbid),
+                track_id: available.track_id(&track.recording_mbid, Some(&release.mbid)),
             })
             .map(TrackResponse::single_credit)
             .collect(),

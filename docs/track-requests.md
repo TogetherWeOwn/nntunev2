@@ -214,11 +214,11 @@ succeeds and the track is simply not admitted.
 
 ### Ready requests play in full
 
-A member sees the album page, never the exact edition a request names, and
-fulfilment accepts any edition of the release group. So a release request is
-complete when each of its tracks has a playable match on that album page (same
-recording, or same title ignoring case), and a recording request when the
-recording is playable.
+Each edition of an album is its own page and plays only its own copies or
+copies from outside the album, never another edition's. So a release request is
+complete when each of its tracks has a playable match on the page of the edition
+it names (same recording, or same title ignoring case), and a recording request
+when the recording is playable anywhere.
 
 The cron checks every ready request on its first run of each hour
 (`request_fulfilment/ready_check.rs`). A release track that is not in the

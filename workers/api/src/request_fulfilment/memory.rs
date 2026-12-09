@@ -62,6 +62,7 @@ impl Mirror for MemoryMirror {
         let positions = |f: &nntune_music_source::JobFile| Some((f.disc_number?, f.track_number?));
         let matched = (!self.reject_albums && !files.is_empty()).then(|| super::AlbumMatch {
             release_mbid: release.to_owned(),
+            same_edition: true,
             positions: files.iter().filter_map(positions).collect(),
         });
         Ok(matched)

@@ -22,7 +22,7 @@ fn recording(n: usize) -> String {
 fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
     let (h, cookie, _) = counts_harness();
     for n in 1..=2 {
-        h.store.browser_playable.borrow_mut().insert(recording(n), format!("track-{n}"));
+        h.store.browser_playable.borrow_mut().push((recording(n), crate::catalogue::Audio { release: None, track_id: Some(format!("track-{n}")) }));
     }
     let hit = |n: usize| crate::catalogue_search::TrackHit {
         mbid: recording(n),
@@ -87,7 +87,7 @@ fn seed_daylist(h: &Harness, listened: std::ops::RangeInclusive<usize>) {
             artist_mbid: Some(artist.clone()),
             artist_name: Some(format!("Artist {}", &artist[artist.len() - 1..])),
         });
-        h.store.browser_playable.borrow_mut().insert(recording(n), format!("new-{n}"));
+        h.store.browser_playable.borrow_mut().push((recording(n), crate::catalogue::Audio { release: None, track_id: Some(format!("new-{n}")) }));
         let play = |days: u64| crate::daylist_plan::Play {
             track_id: format!("old-{n}"),
             mbid: recording(n),

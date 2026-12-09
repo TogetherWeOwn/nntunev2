@@ -230,7 +230,7 @@ impl Feed {
                 hit: &item.hit,
                 release_mbid: &item.release_mbid,
                 release_date: &item.release_date,
-                available: item.recordings.iter().any(|r| available.contains_key(r)),
+                available: item.recordings.iter().any(|r| available.contains(r)),
             })
             .collect::<Vec<_>>();
         serde_json::json!({"items": items, "next_cursor": self.next})

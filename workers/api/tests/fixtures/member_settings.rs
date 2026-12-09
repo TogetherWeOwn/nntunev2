@@ -44,7 +44,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     );
     seed_catalogue(&h);
     h.store.browser_playback_armed.set(true);
-    h.store.browser_playable.borrow_mut().insert(OWNED.into(), "track-1".into());
+    h.store.browser_playable.borrow_mut().push((OWNED.into(), crate::catalogue::Audio { release: None, track_id: Some("track-1".into()) }));
     let hit = |mbid: &str| crate::catalogue_search::TrackHit {
         mbid: mbid.into(),
         title: "Time".into(),
@@ -97,7 +97,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         release_mbid: "bbbbbbbb-0000-4000-8000-000000000002".into(),
         available: false,
         track_id: None,
-        other_edition: false,
+        other_version: false,
     };
     h.store.detail_page.replace(Some(crate::catalogue_detail::Page::Album(crate::catalogue_detail::AlbumPage {
         album: crate::catalogue_detail::AlbumInfo {
@@ -112,7 +112,15 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
             },
             release_mbid: None,
         },
-        tracks: vec![row(OTHER, 1), row(OWNED, 2)],
+        requested: None,
+        editions: vec![crate::catalogue_detail::Edition {
+            releases: vec!["bbbbbbbb-0000-4000-8000-000000000002".into()],
+            title: "Album".into(),
+            year: None,
+            countries: Vec::new(),
+            tracks: vec![row(OTHER, 1), row(OWNED, 2)],
+        }],
+        group: Vec::new(),
     })));
     let album = "/v1/release-groups/bbbbbbbb-0000-4000-8000-000000000003";
     let mbids = |response: Response| {

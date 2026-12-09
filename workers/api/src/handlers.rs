@@ -939,15 +939,15 @@ pub trait Store {
         async move { Ok(self.session_by_id(id).await?.map(|record| (record, None))) }
     }
 
-    /// Recording MBID to the published track id this caller's browser play
-    /// opens, for each of `recordings` it can play, or with `None` for the
-    /// whole catalogue (bounded).
+    /// The published tracks this caller's browser play opens, by recording,
+    /// for each of `recordings` it can play, or with `None` for the whole
+    /// catalogue (bounded).
     fn browser_playable_tracks(
         &self,
         _user_id: &str,
         _policy: &crate::private_listening::PrivateListening,
         _recordings: Option<&[&str]>,
-    ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
+    ) -> impl Future<Output = Result<crate::catalogue::Playable, StoreError>> {
         async { Ok(Default::default()) }
     }
 
@@ -6423,7 +6423,7 @@ where
         futures_util::future::join(playable, ctx.store.mirror_credit(&lower)).await;
     match playable {
         Ok(Some(found)) => {
-            track.track_id = found.get(&lower).cloned().flatten();
+            track.track_id = found.track_id(&lower, Some(&track.release_mbid));
             track.available = track.track_id.is_some();
         }
         Ok(None) => {}
@@ -6461,7 +6461,7 @@ where
         Ok(only) => only,
         Err(_) => return unavailable(),
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
     let Ok(mut found) = ctx.store.catalogue_search(&parsed, scope.as_deref()).await else {
         return unavailable();
     };
@@ -6514,7 +6514,7 @@ where
         Ok(only) => only,
         Err(_) => return unavailable(),
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
     let Ok(mut found) = ctx.store.search_lyrics(&parsed, scope.as_deref()).await else {
         return unavailable();
     };
@@ -6559,7 +6559,7 @@ where
         Ok(only) => only,
         Err(_) => return unavailable(),
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
     let Ok(found) = ctx.store.catalogue_suggest(&parsed, scope.as_deref()).await else {
         return unavailable();
     };
@@ -6691,7 +6691,7 @@ where
         Ok(only) => only,
         Err(_) => return unavailable(),
     };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.keys().cloned().collect());
+    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
     let page = match ctx.store.catalogue_page(kind, mbid, scope.as_deref()).await {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
@@ -6886,7 +6886,16 @@ pub(crate) async fn available_recordings(
         return Ok(page
             .rows
             .into_iter()
-            .map(|row| (row.recording_mbid, None))
+            .map(|row| {
+                let release = Some(row.release_mbid);
+                (
+                    row.recording_mbid,
+                    crate::catalogue::Audio {
+                        release,
+                        track_id: None,
+                    },
+                )
+            })
             .collect());
     }
     if let Some(playable) = browser_playable(store, cfg, user_id, Some(mbids)).await? {
@@ -6931,12 +6940,7 @@ async fn browser_playable(
     let found = store
         .browser_playable_tracks(user_id, policy, valid.as_deref())
         .await?;
-    Ok(Some(
-        found
-            .into_iter()
-            .map(|(mbid, track)| (mbid, Some(track)))
-            .collect(),
-    ))
+    Ok(Some(found))
 }
 
 async fn catalogue_service_query(
@@ -12363,7 +12367,7 @@ pub(crate) mod tests {
         meter_meta: RefCell<HashMap<(String, String), crate::meter_sink::TrackMeterMeta>>,
         browser_receipt: RefCell<Option<browser_playback_relay::BrowserReceipt>>,
         browser_playback_armed: std::cell::Cell<bool>,
-        browser_playable: RefCell<HashMap<String, String>>,
+        browser_playable: RefCell<Vec<(String, crate::catalogue::Audio)>>,
         browser_playback_opens: std::cell::Cell<usize>,
         /// Queued service-key outcomes (front first) and the calls taking them.
         service_opens: RefCell<
@@ -12903,15 +12907,14 @@ pub(crate) mod tests {
             _: &str,
             _: &crate::private_listening::PrivateListening,
             recordings: Option<&[&str]>,
-        ) -> Result<HashMap<String, String>, StoreError> {
+        ) -> Result<crate::catalogue::Playable, StoreError> {
             let playable = self.browser_playable.borrow();
-            Ok(match recordings {
-                Some(recordings) => recordings
-                    .iter()
-                    .filter_map(|mbid| Some((mbid.to_string(), playable.get(*mbid)?.clone())))
-                    .collect(),
-                None => playable.clone(),
-            })
+            let wanted = |mbid: &str| recordings.is_none_or(|r| r.contains(&mbid));
+            Ok(playable
+                .iter()
+                .filter(|(mbid, _)| wanted(mbid))
+                .cloned()
+                .collect())
         }
 
         async fn open_browser_playback(
@@ -34794,10 +34797,13 @@ pub(crate) mod tests {
                 .to_string(),
         );
         h.store.browser_playback_armed.set(true);
-        h.store
-            .browser_playable
-            .borrow_mut()
-            .insert(other_recording.clone(), "track-9".into());
+        h.store.browser_playable.borrow_mut().push((
+            other_recording.clone(),
+            crate::catalogue::Audio {
+                release: None,
+                track_id: Some("track-9".into()),
+            },
+        ));
         let published = h.call_bearer(
             "GET",
             &format!("/v1/tracks/{}", other_recording.to_ascii_uppercase()),

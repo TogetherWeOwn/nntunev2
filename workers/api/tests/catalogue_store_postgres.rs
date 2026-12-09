@@ -1568,7 +1568,8 @@ async fn mirror_client() -> Client {
              CREATE TEMP TABLE mb_release (mbid uuid PRIMARY KEY, title text, release_type text, year smallint, artist_mbid uuid, release_group_mbid uuid);
              CREATE TEMP TABLE mb_recording (mbid uuid PRIMARY KEY, title text, duration_ms integer);
              CREATE TEMP TABLE mb_recording_display_title (recording_mbid uuid PRIMARY KEY, title text);
-             CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no))",
+             CREATE TEMP TABLE mb_track (release_mbid uuid, recording_mbid uuid, medium_no smallint, track_no smallint, PRIMARY KEY (release_mbid, medium_no, track_no));
+             CREATE TEMP TABLE mb_release_info (release_mbid uuid PRIMARY KEY, release_date date, release_prec smallint, country char(2))",
         )
         .await
         .unwrap();
@@ -1610,17 +1611,34 @@ async fn library_batches_independent_mirror_hits() {
 }
 
 #[tokio::test]
-async fn album_page_opens_from_its_release_group_or_one_of_its_releases() {
+async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
     const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-    for id in [GROUP, RELEASE] {
+    // RELEASE and its same-year reprint are one edition; the later reissue of
+    // that tracklist and the remaster with a bonus track are two more.
+    const REPRINT: &str = "11111111-1111-4111-8111-111111111111";
+    const REISSUE: &str = "22222222-2222-4222-8222-222222222222";
+    const REMASTER: &str = "33333333-3333-4333-8333-333333333333";
+    const BONUS: &str = "44444444-4444-4444-8444-444444444444";
+    for (id, shown) in [
+        (GROUP, REPRINT),
+        (RELEASE, RELEASE),
+        (REPRINT, REPRINT),
+        (REMASTER, REMASTER),
+    ] {
         let mirror = mirror_client().await;
         mirror
             .batch_execute(&format!(
                 "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
                  INSERT INTO mb_release_group (mbid, name) VALUES ('{GROUP}', 'Album');
-                 INSERT INTO mb_release (mbid, release_group_mbid) VALUES ('{RELEASE}', '{GROUP}');
-                 INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234);
-                 INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1);"
+                 INSERT INTO mb_release (mbid, title, year, release_group_mbid) VALUES
+                     ('{RELEASE}', 'Album', 2000, '{GROUP}'), ('{REPRINT}', 'Album', 2000, '{GROUP}'),
+                     ('{REISSUE}', 'Album', 2008, '{GROUP}'),
+                     ('{REMASTER}', 'Album (Remaster)', 2020, '{GROUP}');
+                 INSERT INTO mb_release_info (release_mbid, country) VALUES ('{RELEASE}', 'US'), ('{REPRINT}', 'DE');
+                 INSERT INTO mb_recording VALUES ('{RECORDING}', 'Song', 1234), ('{BONUS}', 'Bonus', 99);
+                 INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{REPRINT}', '{RECORDING}', 1, 1),
+                     ('{REISSUE}', '{RECORDING}', 1, 1),
+                     ('{REMASTER}', '{RECORDING}', 1, 1), ('{REMASTER}', '{BONUS}', 1, 2);"
             ))
             .await
             .unwrap();
@@ -1638,7 +1656,41 @@ async fn album_page_opens_from_its_release_group_or_one_of_its_releases() {
             &Default::default(),
         );
         assert_eq!(page["album"]["mbid"], GROUP);
-        assert_eq!(page["tracks"][0]["mbid"], RECORDING);
+        assert_eq!(page["album"]["release_mbid"], shown, "{page}");
+        let tracks = if shown == REMASTER {
+            vec![RECORDING, BONUS]
+        } else {
+            vec![RECORDING]
+        };
+        let got: Vec<_> = page["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["mbid"].clone())
+            .collect();
+        assert_eq!(got, tracks, "{page}");
+        let version = |v: &serde_json::Value| {
+            (
+                v["year"].clone(),
+                v["countries"].clone(),
+                v["track_count"].clone(),
+            )
+        };
+        let versions: Vec<_> = page["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(version)
+            .collect();
+        assert_eq!(
+            versions,
+            [
+                (2000.into(), serde_json::json!(["DE", "US"]), 1.into()),
+                (2008.into(), serde_json::json!([]), 1.into()),
+                (2020.into(), serde_json::json!([]), 2.into()),
+            ],
+            "{page}"
+        );
     }
 }
 

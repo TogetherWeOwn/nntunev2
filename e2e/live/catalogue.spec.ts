@@ -2,6 +2,9 @@ import { audio, expect, expectCovers, liveSuite, LOVER, playAlbum, playLover, te
 
 const ARTIST = '/artist/20244d07-534f-4eff-b4d4-930878889970';
 const LOVER_RELEASE = '/album/1390df0b-e470-426d-bec6-8ba50190fdaa';
+// In Flames "Clayman": the 2000 album and its 2020 20th Anniversary Edition share recordings but not audio.
+const CLAYMAN = '/album/088345b2-2604-344d-bf53-0fc1628629b8';
+const CLAYMAN_2020 = '/album/2db7d61a-b687-4956-b67c-105a56011bef';
 const results = (q: string, type: string) => `/search?${new URLSearchParams({ q, type })}`;
 const cards = (page: import('@playwright/test').Page, kind: 'artist' | 'album') => page.locator(`main article a.title[href^="/${kind}/"]`);
 // The member request list returns the newest rows only, with no cursor to read the rest.
@@ -78,11 +81,24 @@ liveSuite('live catalogue', () => {
     await journey.step('play button', () => expect(page.getByRole('button', { name: 'Play Lover', exact: true })).toBeEnabled());
   });
 
-  test('album page: a release id resolves to the album', async ({ page, journey }) => {
+  test('album page: a release id opens that version and keeps its address', async ({ page, journey }) => {
     await journey.step('open Lover by release id', () => page.goto(LOVER_RELEASE));
     await journey.step('resolves', async () => {
       await expect(page.getByRole('heading', { level: 1, name: 'Lover', exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'We couldn’t find that album' })).toHaveCount(0);
+      await expect(page).toHaveURL(LOVER_RELEASE);
+    });
+  });
+
+  test('album page: each version of an album opens on its own', async ({ page, journey }) => {
+    await journey.step('open Clayman', () => page.goto(CLAYMAN));
+    const versions = page.getByRole('region', { name: 'Other versions' });
+    await journey.step('the 2020 edition is another version', () => expect(versions.getByRole('link', { name: 'Clayman (20th Anniversary Edition)' })).toBeVisible());
+    await journey.step('open it', () => versions.getByRole('link', { name: 'Clayman (20th Anniversary Edition)' }).click());
+    await journey.step('it opens on its own address', async () => {
+      await expect(page).toHaveURL(CLAYMAN_2020);
+      await expect(page.getByRole('heading', { level: 1, name: 'Clayman (20th Anniversary Edition)' })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Other versions' }).getByRole('link', { name: 'Clayman', exact: true }).first()).toBeVisible();
     });
   });
 
@@ -179,21 +195,20 @@ liveSuite('live catalogue', () => {
           if (!body?.available) unplayable.push(`unplayable: ${title}: ${body?.title ?? `HTTP ${status}`}`);
           continue;
         }
-        const release = await read<Tracks & { release: { release_group_mbid: string | null } }>(page, `/v1/releases/${mbid}`);
+        const release = await read<Tracks>(page, `/v1/releases/${mbid}`);
         if (!release.body?.tracks.length) {
           unplayable.push(`unplayable: ${title}: no tracks (HTTP ${release.status})`);
           continue;
         }
-        // The album page shows one edition of the release group, not necessarily the requested one.
-        const group = release.body.release.release_group_mbid;
-        const shown = group ? await read<Tracks>(page, `/v1/release-groups/${group}`) : null;
+        // Opened by its release id, the album page shows the requested edition.
+        const shown = await read<Tracks>(page, `/v1/release-groups/${mbid}`);
         const playable = shown?.body?.tracks.filter((track) => track.available) ?? [];
         const recordings = new Set(playable.map((track) => track.mbid));
         const titles = new Set(playable.map((track) => titleKey(track.title)));
         const missing = release.body.tracks.filter((track) => !recordings.has(track.mbid) && !titles.has(titleKey(track.title))).map((track) => track.title);
-        const failed = shown?.body ? '' : ` (album page: ${shown ? `HTTP ${shown.status}` : 'no release group'})`;
+        const failed = shown.body ? '' : ` (album page: HTTP ${shown.status})`;
         if (missing.length) unplayable.push(`unplayable: ${title}: ${missing.join(' | ')}${failed}`);
-        if (playable.length) album ??= `/album/${group}`;
+        if (playable.length) album ??= `/album/${mbid}`;
       }
     });
     await journey.attach('ready-requests', { listed: requests.length, ready: ready.length, unplayable });
