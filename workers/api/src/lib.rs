@@ -39,8 +39,8 @@ pub mod catalogue;
 pub mod catalogue_artist_extras;
 pub mod catalogue_credit;
 pub mod catalogue_detail;
-pub mod catalogue_new_releases;
 pub mod catalogue_extras;
+pub mod catalogue_new_releases;
 #[cfg(all(target_arch = "wasm32", feature = "catalogue-playback-wasm-test"))]
 #[path = "../tests/fixtures/catalogue_playback_wasm.rs"]
 mod catalogue_playback_wasm;

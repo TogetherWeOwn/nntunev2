@@ -39,6 +39,8 @@ export type AlbumDetail = { album: CatalogueAlbum; tracks: CatalogueTrack[] };
 const MBID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const isMbid = (value: string) => MBID.test(value);
 const ROW_LIMIT = 500;
+/** `GET /v1/genres` returns every genre with an artist, and the genre table holds about 2,300. */
+const GENRE_LIMIT = 5000;
 export type Json = Record<string, unknown>;
 
 export const obj = (value: unknown): Json | null =>
@@ -48,9 +50,9 @@ export const id = (value: unknown) => (typeof value === 'string' && MBID.test(va
 const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
 
 /** Rows that fail to parse are dropped; one bad row never hides the rest. */
-export function rows<T>(value: unknown, parse: (row: Json) => T | null): T[] {
+export function rows<T>(value: unknown, parse: (row: Json) => T | null, limit = ROW_LIMIT): T[] {
 	if (!Array.isArray(value)) return [];
-	return value.slice(0, ROW_LIMIT).flatMap((entry) => {
+	return value.slice(0, limit).flatMap((entry) => {
 		const row = obj(entry);
 		const parsed = row && parse(row);
 		return parsed ? [parsed] : [];
@@ -258,7 +260,7 @@ export function parseGenres(value: unknown): GenreSummary[] {
 	return rows(obj(value)?.items, (row) => {
 		const found = ref(row), artist_count = count(row.artist_count);
 		return found && artist_count !== null ? { ...found, artist_count } : null;
-	});
+	}, GENRE_LIMIT);
 }
 
 export function parseGenreArtists(value: unknown): GenreArtists {

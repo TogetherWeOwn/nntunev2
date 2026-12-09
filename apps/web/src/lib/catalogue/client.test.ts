@@ -211,6 +211,8 @@ describe('mirror facts', () => {
 		expect(parseRelated({ items: [{ artist, reason: 'shares_member' }, { artist, reason: 'fan' }, { reason: 'member' }] }).map((row) => row.reason)).toEqual(['shares_member']);
 		expect(parseRelated(null)).toEqual([]);
 		expect(parseGenres({ items: [{ mbid: A, name: 'rock', artist_count: 3 }, { mbid: B, name: 'jazz' }] })).toEqual([{ mbid: A, name: 'rock', artist_count: 3 }]);
+		const many = Array.from({ length: 2300 }, (_, n) => ({ mbid: A, name: `g${n}`, artist_count: 1 }));
+		expect(parseGenres({ items: many })).toHaveLength(2300);
 		expect(parseGenreArtists({ genre: { mbid: A, name: 'rock' }, items: [artist], next_cursor: 'abc' })).toMatchObject({ next_cursor: 'abc', items: [{ name: 'Smile' }] });
 		expect(parseGenreArtists({ genre: { mbid: A, name: 'rock' }, items: [], next_cursor: null }).next_cursor).toBeNull();
 		expect(() => parseGenreArtists({ items: [] })).toThrow('Invalid genre');
