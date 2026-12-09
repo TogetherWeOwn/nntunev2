@@ -115,7 +115,8 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
     const response = await call(endpoint, { apiKey: key, ...params });
     assert.match(response.headers.get('content-type'), /^application\/json/, endpoint);
     const refusal = (await response.json())['subsonic-response'];
-    assert.deepEqual([refusal.status, refusal.error], ['failed', { code: 50, message: 'Not available.' }], endpoint);
+    assert.deepEqual([refusal.status, refusal.error.code], ['failed', 50], endpoint);
+    assert.match(refusal.error.message, /^Not available\. \(reference [a-f0-9]{16}\)$/, endpoint);
   }
   assert.equal(streamCalls, 0);
   sql("UPDATE public.users SET role = 'admin' WHERE id = 'catalogue-other';");
