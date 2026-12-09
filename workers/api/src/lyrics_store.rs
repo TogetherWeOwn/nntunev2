@@ -89,25 +89,27 @@ async fn save(
     )
     .await
     .map_err(|_| StoreError)?;
-    // Search keeps the words past the cache's hour, keyed by the recording: `id` is the
-    // member's library entry for a private library, which the mirror does not know. The old words go first: a lookup
-    // that finds nothing (withdrawn, instrumental) or only a taken-down record leaves none.
+    // Search keeps the words past the cache's hour, keyed by the recording (the mirror knows
+    // it) and carrying the cache id, which can be a library entry that a takedown names. The
+    // old words go first: a lookup that finds nothing (withdrawn, instrumental) or only a
+    // taken-down record leaves none.
     tx.execute_typed(
-        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid",
-        &[(&recording, Type::TEXT)],
+        "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid OR entry_id = $2::text::uuid",
+        &[(&recording, Type::TEXT), (&id, Type::TEXT)],
     )
     .await
     .map_err(|_| StoreError)?;
     // The takedown check repeats the `CASE` above: a record taken down by id is never indexed.
     if let Some((record, body)) = lyrics.and_then(|l| Some((l.lrclib_id, l.index_body()?))) {
         tx.execute_typed(
-            "INSERT INTO public.track_lyrics_index (track_id, lrclib_id, body)
-             SELECT $1::text::uuid, $2, $3
+            "INSERT INTO public.track_lyrics_index (track_id, entry_id, lrclib_id, body)
+             SELECT $1::text::uuid, $4::text::uuid, $2, $3
              WHERE NOT EXISTS (SELECT 1 FROM public.lrclib_takedowns WHERE lrclib_id = $2)",
             &[
                 (&recording, Type::TEXT),
                 (&record, Type::INT8),
                 (&body, Type::TEXT),
+                (&id, Type::TEXT),
             ],
         )
         .await
@@ -145,7 +147,8 @@ pub(crate) async fn remove(
     tx.execute_typed(
         "WITH affected AS (
              SELECT lrclib_id FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lrclib_id IS NOT NULL
-             UNION SELECT lrclib_id FROM public.track_lyrics_index WHERE track_id = $1::text::uuid
+             UNION SELECT lrclib_id FROM public.track_lyrics_index
+             WHERE track_id = $1::text::uuid OR entry_id = $1::text::uuid
              UNION SELECT lrclib_id FROM public.lrclib_takedowns WHERE track_id = $1::text::uuid
              UNION SELECT $2::bigint WHERE $2 IS NOT NULL
          ), recorded AS (
@@ -153,7 +156,8 @@ pub(crate) async fn remove(
              SELECT lrclib_id, $1::text::uuid FROM affected ON CONFLICT (lrclib_id) DO NOTHING
          ), unindexed AS (
              DELETE FROM public.track_lyrics_index
-             WHERE track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected)
+             WHERE track_id = $1::text::uuid OR entry_id = $1::text::uuid
+                OR lrclib_id IN (SELECT lrclib_id FROM affected)
          )
          UPDATE public.track_lyrics SET lyrics = NULL WHERE lyrics IS NOT NULL AND
              (track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected))",

@@ -475,4 +475,4 @@ sha256 = "de81563fa333edee18f1036684c8b253674a15908bc5f09d963d28268c14aeb0"
 [[migration]]
 file = "0094_lyrics_index_by_recording.sql"
 target = "app"
-sha256 = "93f7e7a7f746f7887743c09ade7ad4384d97f41257c4600cdf1a1cafe7218d48"
+sha256 = "8b9d93e5e5cdc57a21e0a8b79c99fbd9396458b4a548ef33a189632bd354940c"
