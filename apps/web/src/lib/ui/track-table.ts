@@ -13,6 +13,8 @@ export interface TrackRow {
 	albumHref?: string;
 	artUrl: string | null;
 	durationMs: number | null;
+	/** Completed plays across members; present only above the API's privacy floor. */
+	plays?: number;
 	/** Epoch seconds, only where the list knows when the song was added. */
 	addedAt?: number;
 	/** The MusicBrainz recording and artist, where the list knows them: what Hide and Don't play this artist act on. */

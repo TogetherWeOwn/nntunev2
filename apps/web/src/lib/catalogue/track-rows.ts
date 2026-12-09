@@ -25,6 +25,7 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: artAt(track.art_url, 250),
 		durationMs: track.duration_ms,
+		...(track.plays !== undefined && { plays: track.plays }),
 		playable: track.available,
 		...(track.snippet && { snippet: track.snippet })
 	};

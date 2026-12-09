@@ -43,6 +43,22 @@ describe('catalogue parsing', () => {
 		expect(album.tracks[0]).toMatchObject({ medium_no: 1, track_no: 2, available: false, release: 'T' });
 	});
 
+	it('keeps play counts and monthly listeners only when the API sent a valid count', () => {
+		const detail = parseArtist({
+			artist: { mbid: A, name: 'Aurora', monthly_listeners: 1234 },
+			top_tracks: [
+				{ mbid: B, title: 'Counted', available: true, plays: 12345 },
+				{ mbid: C, title: 'Bare', available: true },
+				{ mbid: A, title: 'Odd', available: true, plays: '9' }
+			]
+		});
+		expect(detail.artist.monthly_listeners).toBe(1234);
+		expect(detail.top_tracks.map((row) => row.plays)).toEqual([12345, undefined, undefined]);
+		expect('plays' in detail.top_tracks[1]!).toBe(false);
+		expect('monthly_listeners' in parseArtist({ artist: { mbid: A, name: 'Aurora', monthly_listeners: -1 } }).artist).toBe(false);
+		expect(parseAlbum({ album: { mbid: A, title: 'T' }, tracks: [{ mbid: B, title: 'One', available: true, plays: 3 }] }).tracks[0]?.plays).toBe(3);
+	});
+
 	it('builds art paths on the public same-origin route', () => {
 		expect(artistImagePath(A.toUpperCase(), 250)).toBe(`/v1/art/artist/${A}/250`);
 		expect(artistImagePath('bad')).toBeNull();

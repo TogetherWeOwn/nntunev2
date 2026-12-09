@@ -31,6 +31,18 @@ export const tracks = albums.flatMap((album, a) => [0, 1].map((slot) => {
 	};
 }));
 
+/** Counts only some songs carry, as the API leaves a count out below its privacy floor; the first artist also has monthly listeners. */
+const plays: Record<string, number> = { [mbid(4, 1)]: 48210, [mbid(4, 2)]: 9876, [mbid(4, 4)]: 1234567 };
+const withPlays = <T extends { mbid: string }>(row: T) => (plays[row.mbid] !== undefined ? { ...row, plays: plays[row.mbid] } : row);
+export const monthlyListeners = { [artists[0].mbid]: 1284903 } as Record<string, number>;
+
+/** A Daylist for a member with history: every row is playable, with the track id playback opens. */
+export const daylist = {
+	slot: '2026-12-09-morning', part: 'morning', title: 'Wednesday morning', subtitle: 'Aurora Signals, Paper Satellites and more',
+	tracks: tracks.filter((row) => row.available).map(({ medium_no: _m, track_no: _t, ...row }) => ({ ...row, track_id: row.mbid })), reason: null
+};
+export const emptyDaylist = { slot: '2026-12-09-morning', part: 'morning', title: 'Wednesday morning', subtitle: '', tracks: [], reason: 'no_history' };
+
 /** An artist with no image and nothing playable: every track needs a Request. */
 export const bareArtist = { mbid: mbid(1, 90), name: 'Quiet Harbor', type: 'Person', country: null };
 const bareAlbums = [['Album', 'Slow Water', 2023], ['Single', 'Pier Lights', 2024]].map(([type, title, year], n) => ({
@@ -49,7 +61,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 	// Signed-in pages read and write the account library; a spec that seeds saved items installs its own over this.
 	await installAccountLibrary(page);
 	const json = (route: import('@playwright/test').Route, body: unknown, status = 200) => route.fulfill({ status, json: body });
-	await page.route((url) => /^\/v1\/(search|art\/|artists\/|release-groups\/|tracks\/|me\/settings|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
+	await page.route((url) => /^\/v1\/(search|art\/|artists\/|release-groups\/|tracks\/|me\/settings|me\/daylist|me\/likes\/session|me\/track-requests|track-requests)/.test(url.pathname), async (route) => {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
 		const parts = pathname.split('/');
@@ -69,6 +81,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			});
 		}
 		if (pathname === '/v1/me/settings') return json(route, { show_unavailable: true });
+		if (pathname === '/v1/me/daylist') return json(route, daylist);
 		if (parts[2] === 'art') {
 			const [kind, id] = [parts[3], parts[4]];
 			if (kind === 'artist' && id === bareArtist.mbid) return json(route, { error: 'not found' }, 404);
@@ -93,9 +106,9 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			if (!artist) return json(route, { error: 'not found' }, 404);
 			const owned = albums.filter((row) => row.artist_mbid === artist.mbid);
 			return json(route, {
-				artist: strip(artist),
+				artist: { ...strip(artist), ...(monthlyListeners[artist.mbid] !== undefined && { monthly_listeners: monthlyListeners[artist.mbid] }) },
 				albums: owned.map(({ artist: _a, artist_mbid: _m, release_mbid: _r, image: _i, ...row }) => row),
-				top_tracks: tracks.filter((row) => row.artist_mbid === artist.mbid).sort((a, b) => Number(b.available) - Number(a.available)).map(({ medium_no: _m, track_no: _t, ...row }) => row)
+				top_tracks: tracks.filter((row) => row.artist_mbid === artist.mbid).sort((a, b) => Number(b.available) - Number(a.available)).map(({ medium_no: _m, track_no: _t, ...row }) => withPlays(row))
 			});
 		}
 		if (parts[2] === 'release-groups') {
@@ -103,7 +116,7 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 			if (!album) return json(route, { error: 'not found' }, 404);
 			return json(route, {
 				album: strip(album),
-				tracks: tracks.filter((row) => row.release_mbid === album.release_mbid).map(({ art_url: _a, release: _r, year: _y, ...row }) => row)
+				tracks: tracks.filter((row) => row.release_mbid === album.release_mbid).map(({ art_url: _a, release: _r, year: _y, ...row }) => withPlays(row))
 			});
 		}
 		if (parts[2] === 'tracks') {

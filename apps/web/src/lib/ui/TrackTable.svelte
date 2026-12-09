@@ -24,6 +24,7 @@
 	import { addToPlaylistAction } from '../library/playlist-menu.js';
 	import Artwork from '../player/Artwork.svelte';
 	import { hidden, hiddenMenuActions } from '../settings/hidden.svelte.js';
+	import { formatCount, formatCountShort } from '../format.js';
 	import { formatTrackDuration } from '../trackRequests.js';
 	import type { TrackRow } from './track-table.js';
 
@@ -43,6 +44,7 @@
 
 	const hasAlbum = $derived(rows.some((row) => row.album));
 	const hasDate = $derived(rows.some((row) => row.addedAt !== undefined));
+	const hasPlays = $derived(rows.some((row) => row.plays !== undefined));
 	let selectedKey = $state<string | null>(null);
 	const tabKey = $derived(rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key);
 	let list = $state<HTMLOListElement>();
@@ -114,11 +116,12 @@
 </script>
 
 <div class="wrap">
-<div class="songs" class:compact={view === 'compact'} class:asks={request && rows.some((row) => !row.playable)} class:album={hasAlbum} class:date={hasDate}>
+<div class="songs" class:compact={view === 'compact'} class:asks={request && rows.some((row) => !row.playable)} class:album={hasAlbum} class:date={hasDate} class:counted={hasPlays}>
 	<div class="head" aria-hidden="true">
 		<span class="index">#</span><span>Title</span>
 		{#if hasAlbum}<span class="album-cell">Album</span>{/if}
 		{#if hasDate}<span class="date-cell">{dateLabel}</span>{/if}
+		{#if hasPlays}<span class="plays-cell">Plays</span>{/if}
 		<span></span><span class="duration"><Icon name="clock" size={16} /></span><span></span>
 	</div>
 	<ol bind:this={list} aria-label={label} data-testid={listTestId}>
@@ -153,7 +156,9 @@
 						{#if row.playable}<span class="title">{row.title}{#if current}<span class="nt-visually-hidden">, now playing</span>{/if}</span>
 						{:else}<span class="title">{row.title}</span>{/if}
 						{#if row.artist}
-							<span class="artist">{#if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}</span>
+							<span class="artist">{#if row.artistHref}<a href={row.artistHref}>{row.artist}</a>{:else}{row.artist}{/if}{#if row.plays !== undefined}<span class="inline-plays" aria-hidden="true"> · {formatCountShort(row.plays)}</span>{/if}</span>
+						{:else if row.plays !== undefined}
+							<span class="artist inline-plays" aria-hidden="true">{formatCountShort(row.plays)}</span>
 						{/if}
 						{#if row.snippet}<span class="snippet">“{row.snippet}”</span>{/if}
 						{#if hid}
@@ -163,6 +168,7 @@
 				</span>
 				{#if hasAlbum}<span class="album-cell">{#if row.album && row.albumHref}<a href={row.albumHref}>{row.album}</a>{:else}{row.album ?? ''}{/if}</span>{/if}
 				{#if hasDate}<span class="date-cell">{row.addedAt === undefined ? '' : addedOn(row.addedAt)}</span>{/if}
+				{#if hasPlays}<span class="plays-cell">{#if row.plays !== undefined}<span aria-hidden="true">{formatCountShort(row.plays)}</span><span class="nt-visually-hidden">{formatCount(row.plays)} plays</span>{/if}</span>{/if}
 				<span class="heart-cell">
 					{#if heart}
 						<button type="button" class="heart" class:on={heart.liked} aria-label={`Like ${row.title}`} aria-pressed={heart.liked}
@@ -187,7 +193,7 @@
 
 <style>
 	.wrap { container-type: inline-size; }
-	.songs { --cols: 2.5rem minmax(0, 1fr) 2.5rem var(--dur, 3.25rem) 2.5rem; }
+	.songs { --cols: 2.5rem minmax(0, 1fr) var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 	.asks { --dur: 6.5rem; }
 	.duration.ask { white-space: nowrap; }
 	.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--nt-space-px-12); padding-inline: var(--nt-space-px-16); }
@@ -228,7 +234,9 @@
 	.row .note button { padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; text-decoration: underline; cursor: pointer; }
 	.dim .title { color: var(--nt-fg-muted); }
 	.dim .title-cell :global(.art) { opacity: 0.55; }
-	.album-cell, .date-cell { display: none; }
+	.counted { --pc: 5rem; }
+	.album-cell, .date-cell, .inline-plays { display: none; }
+	.plays-cell { color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; text-align: end; }
 	.duration { display: grid; justify-items: end; color: var(--nt-fg-muted); font-size: var(--nt-text-sm); font-variant-numeric: tabular-nums; }
 	.row button.heart, .row button.more { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; min-block-size: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; }
 	.row:hover :is(.heart, .more), .row:focus-within :is(.heart, .more), .row button.heart.on, :is(.heart, .more):focus-visible { opacity: 1; }
@@ -237,19 +245,20 @@
 	.row button.heart[aria-disabled='true'] { cursor: wait; }
 	@media (pointer: coarse) { .row button.heart, .row button.more { opacity: 1; } }
 	@container (min-width: 56.25rem) {
-		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 2.5rem var(--dur, 3.25rem) 2.5rem; }
+		.album { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.album .album-cell { display: block; }
 	}
 	@container (min-width: 68.75rem) {
-		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem 2.5rem var(--dur, 3.25rem) 2.5rem; }
-		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem 2.5rem var(--dur, 3.25rem) 2.5rem; }
+		.album.date { --cols: 2.5rem minmax(0, 6fr) minmax(0, 4fr) 8rem var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
+		.date:not(.album) { --cols: 2.5rem minmax(0, 1fr) 8rem var(--pc,) 2.5rem var(--dur, 3.25rem) 2.5rem; }
 		.date .date-cell { display: block; }
 	}
 	@container (max-width: 37.5rem) {
 		.songs { --cols: minmax(0, 1fr) auto 2.5rem; }
 		.head { display: none; }
 		.row { padding-inline: var(--nt-space-px-8); }
-		.index, .heart-cell, .duration:not(.ask) { display: none; }
+		.index, .heart-cell, .plays-cell, .duration:not(.ask) { display: none; }
+		.inline-plays { display: inline; }
 		.duration.ask { grid-column: 2; }
 		.more-cell { grid-column: 3; }
 		.row button.more { opacity: 1; }

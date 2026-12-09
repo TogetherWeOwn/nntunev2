@@ -39,6 +39,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     let artist_page = Page::Artist(ArtistPage {
         albums: vec![album_hit(300)],
         candidates: (1..=12).map(hit).collect(),
+        pool: Vec::new(),
         artist,
     });
     let track = |release: u32, no: i16| AlbumTrack {

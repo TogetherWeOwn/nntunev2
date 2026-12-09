@@ -44,6 +44,9 @@ test('an artist with some tracks available plays, follows and filters releases',
 	const list = page.getByRole('list', { name: 'Popular tracks' });
 	await expect(list.getByRole('listitem')).toHaveCount(4);
 	await expect(page.getByRole('button', { name: 'See more' })).toHaveCount(0);
+	await expect(page.getByText('1,284,903 monthly listeners')).toBeVisible();
+	await expect(list.getByText('48,210 plays')).toBeVisible();
+	await expect(list.getByText('1,234,567 plays')).toBeVisible();
 
 	const follow = page.getByRole('button', { name: 'Follow', exact: true });
 	await follow.click();
