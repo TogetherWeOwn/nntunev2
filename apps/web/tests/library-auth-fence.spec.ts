@@ -9,31 +9,8 @@ test.beforeEach(({ page }) => page.addInitScript(({ current, contextKey, favorit
 	sessionStorage.setItem(contextKey, 'bound');
 	sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify(['bound', current]));
 	localStorage.setItem(favoritesKey, '["track"]');
-	localStorage.setItem('nntune.library.recent-finds.v1.bound', '["Scoped query"]');
 	Object.defineProperty(navigator, 'clipboard', { value: undefined });
 }, { current, contextKey, favoritesKey }));
-
-for (const status of [503, 200]) test(`recent searches withholds queries after verifier response ${status} and keeps Undo scoped`, async ({ page }) => {
-	const key = 'nntune.library.recent-finds.v1.bound';
-	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: [] } }));
-	await page.route('**/api/library', (route) => route.fulfill({ headers: { 'x-nntune-session-binding': current }, json: [] }));
-	await page.route(verifier, (route) => route.fulfill({ json: { session_binding: current } }));
-	await page.route(verifier, (route) => route.fulfill({ status, json: { session_binding: 'E'.repeat(43) } }), { times: 1 });
-	await page.goto('/library/recent');
-	const searches = page.getByRole('region', { name: 'Recent searches' });
-	const retry = searches.getByRole('button', { name: 'Retry recent searches' });
-	await expect(retry).toBeVisible();
-	await expect(searches.getByRole('link', { name: 'Scoped query' })).toHaveCount(0);
-	await retry.click();
-	await expect(searches.getByRole('link', { name: 'Scoped query' })).toBeVisible();
-	await searches.getByRole('button', { name: 'Clear recent searches' }).click();
-	const stored = () => page.evaluate((key) => localStorage.getItem(key), key);
-	expect(await stored()).toBe('[]');
-	await page.getByRole('link', { name: 'Back to Your Library' }).click();
-	await expect(page).toHaveURL(/\/library$/);
-	await page.getByRole('button', { name: 'Undo' }).click();
-	expect(await stored()).toBe('["Scoped query"]');
-});
 
 for (const view of ['Library', 'Liked']) test(`${view} keeps a local favorite edit in its original visit`, async ({ page }) => {
 	await page.route('**/api/library', (route) => route.fulfill({ headers: { 'x-nntune-session-binding': current },
@@ -177,7 +154,7 @@ for (const view of ['Home', 'Albums', 'Artists']) {
 		await page.goto(home ? '/home' : '/library/tracks');
 		if (!home) await page.getByRole('button', { name: view, exact: true }).click();
 		const row = page.getByText(home ? 'Scoped track' : view === 'Albums' ? 'Scoped album' : 'Scoped artist', { exact: true });
-		const gatedRegion = page.getByRole('region', { name: home ? 'Recent searches' : 'Library collections' });
+		const gatedRegion = page.getByRole('region', { name: 'Library collections' });
 		await checking;
 		await expect(row.or(gatedRegion)).toHaveCount(0);
 		fail.resolve();
@@ -187,7 +164,6 @@ for (const view of ['Home', 'Albums', 'Artists']) {
 		if (home) {
 			const discovery = page.getByRole('region', { name: 'Discover your library' });
 			await expect(discovery.getByRole('link', { name: 'Scoped track', exact: true })).toBeVisible();
-			await expect(gatedRegion.getByRole('link', { name: 'Scoped query' })).toBeVisible();
 		} else {
 			await expect(row).toBeVisible();
 			await page.evaluate(() => {

@@ -13,16 +13,21 @@ const catalogue = [
 	{ id: unplayed, occurrence_key: 'Job_Unplayed:1', recording_mbids: [unplayed], title: 'Unplayed Title' }
 ];
 
-test('Recent lists only metered plays and clears them on an auth transition', async ({ page }) => {
+test('Recent lists only metered plays as a track table and clears them on an auth transition', async ({ page }) => {
+	await page.setViewportSize({ width: 1600, height: 900 });
 	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: plays } }));
 	await page.route('**/v1/library', (route) => route.fulfill({ json: catalogue }));
 	await page.goto('/library/recent');
 
-	const history = page.getByRole('region', { name: 'Recently played' });
-	const entries = history.getByRole('listitem');
+	const history = page.getByRole('main');
+	const entries = history.getByRole('list', { name: 'Recently played' }).getByRole('listitem');
+	await expect(history.getByRole('heading', { level: 1, name: 'Recently played' })).toBeVisible();
+	await expect(history).toContainText('3 songs');
 	await expect(entries).toHaveText([/Coral Horizon/, /Coral Horizon/, /Unknown track/]);
-	await expect(entries.first().locator('time')).toHaveAttribute('datetime', '2023-11-14T22:13:22.000Z');
-	await expect(page.getByRole('region', { name: 'Recent searches' })).toBeVisible();
+	await expect(entries.first()).toContainText('Nov 14, 2023');
+	await expect(history.getByText('Played', { exact: true })).toBeVisible();
+	await expect(entries.nth(2).getByRole('button', { name: /Play/ })).toHaveCount(0);
+	await expect(page.getByText('Recent searches')).toHaveCount(0);
 
 	await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
 		key: 'nntune.library.auth-transition.v1'
@@ -46,7 +51,7 @@ test('Recent stays signed out when pending catalogue enrichment completes', asyn
 	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: plays } }));
 	await page.goto('/library/recent');
 
-	const history = page.getByRole('region', { name: 'Recently played' });
+	const history = page.getByRole('main');
 	const signIn = history.getByRole('link', { name: 'Sign in' });
 	await expect(page.locator('html')).toHaveAttribute('data-recent-catalogue-pending', 'true');
 	await expect(history.getByRole('status')).toContainText('Loading');
@@ -75,7 +80,7 @@ test('Recent offers sign-in when the initial history request returns 401', async
 	await page.route('**/v1/me/history', (route) => route.fulfill({ status: 401, json: {} }));
 	await page.goto('/library/recent');
 
-	const history = page.getByRole('region', { name: 'Recently played' });
+	const history = page.getByRole('main');
 	await expect(history.getByRole('link', { name: 'Sign in' })).toBeVisible();
 	await expect(history.getByRole('listitem')).toHaveCount(0);
 });
@@ -85,7 +90,7 @@ test('Recent explains when the browser cannot verify history', async ({ page }) 
 	let requests = 0;
 	await page.route('**/v1/me/history', (route) => { requests++; return route.fulfill({ json: { items: plays } }); });
 	await page.goto('/library/recent');
-	const history = page.getByRole('region', { name: 'Recently played' });
+	const history = page.getByRole('main');
 	await expect(history.getByRole('status')).toContainText('Web Locks support');
 	await expect(history.getByRole('button', { name: 'Retry' })).toHaveCount(0);
 	expect(requests).toBe(0);
@@ -98,11 +103,11 @@ for (const missedEvent of [false, true]) test(`Recent retries once after a read 
 		: route.fulfill({ json: { items: [] } }));
 	await page.goto('/library/recent');
 
-	const history = page.getByRole('region', { name: 'Recently played' });
+	const history = page.getByRole('main');
 	await expect(history.getByRole('alert')).toContainText('Could not load');
 	if (missedEvent) await page.evaluate(() => localStorage.setItem('nntune.auth.generation.v1', 'replacement-session'));
 	await history.getByRole('button', { name: 'Retry' }).click();
-	await expect(history.getByText('No recent plays yet.')).toBeVisible();
+	await expect(history.getByText('Songs you play will appear here')).toBeVisible();
 	await expect(history.getByRole('listitem')).toHaveCount(0);
 	expect(requests).toBe(2);
 });
@@ -125,7 +130,7 @@ test('Recent refuses a pending history response from the previous account', asyn
 	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: [] } }));
 	await page.route('**/v1/library', (route) => route.fulfill({ json: catalogue }));
 	await page.goto('/library/recent');
-	const history = page.getByRole('region', { name: 'Recently played' });
+	const history = page.getByRole('main');
 	await expect(page.locator('html')).toHaveAttribute('data-history-pending', 'true');
 	await page.evaluate(() => {
 		const key = 'nntune.auth.generation.v1';
@@ -134,7 +139,7 @@ test('Recent refuses a pending history response from the previous account', asyn
 	});
 	await expect(page.locator('html')).toHaveAttribute('data-history-aborted', 'true');
 	await history.getByRole('button', { name: 'Retry' }).click();
-	await expect(history.getByText('No recent plays yet.')).toBeVisible();
+	await expect(history.getByText('Songs you play will appear here')).toBeVisible();
 	await page.evaluate(() => new Promise<void>((resolve) => {
 		window.dispatchEvent(new Event('release-old-history'));
 		const channel = new MessageChannel();
@@ -145,7 +150,7 @@ test('Recent refuses a pending history response from the previous account', asyn
 		};
 		channel.port2.postMessage(null);
 	}));
-	await expect(history.getByText('No recent plays yet.')).toBeVisible();
+	await expect(history.getByText('Songs you play will appear here')).toBeVisible();
 	await expect(history.getByRole('listitem')).toHaveCount(0);
 });
 
@@ -153,7 +158,7 @@ test('Recent clears already-rendered history when the account session retires', 
 	await page.route('**/v1/me/history', (route) => route.fulfill({ json: { items: plays } }));
 	await page.route('**/v1/library', (route) => route.fulfill({ json: catalogue }));
 	await page.goto('/library/recent');
-	const history = page.getByRole('region', { name: 'Recently played' });
+	const history = page.getByRole('main');
 	await expect(history.getByRole('listitem')).toHaveCount(3);
 	await page.evaluate(() => {
 		const key = 'nntune.auth.generation.v1';
