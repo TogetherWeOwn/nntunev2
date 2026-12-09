@@ -1988,6 +1988,37 @@ pub trait Store {
     ) -> impl Future<Output = Result<AdminWriteOutcome, StoreError>> {
         async { Err(StoreError) }
     }
+    // --- API-key playback approval (migration 0101) ---------------------------
+    //
+    // Fail-closed defaults; production and the test fake override them.
+    /// Whether `user_id`'s API key may start a play: always while the
+    /// `api_playback_approval_required` switch is off, else only for a
+    /// service account or an approved member.
+    fn api_playback_allowed(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// The switch and the members it would gate (`crate::api_playback`).
+    fn api_playback_overview(
+        &self,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::api_playback::Overview, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Approve or revoke one member with its audit row in one admin write
+    /// transaction (`AdminWriteOutcome::Applied` even when already so).
+    fn admin_set_api_playback_approval(
+        &self,
+        _actor_user_id: &str,
+        _subject_user_id: &str,
+        _approved: bool,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<AdminWriteOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
     // --- Missing-track requests (migration 0066) ------------------------------
     //
     // Every seam fails closed (`Err`): an unprovisioned store can never
@@ -7318,6 +7349,9 @@ mod taste_exclusions;
 #[path = "daylist.rs"]
 mod daylist;
 
+#[path = "api_playback_http.rs"]
+mod api_playback_http;
+
 #[path = "track_requests_http.rs"]
 mod track_requests_http;
 
@@ -11620,6 +11654,9 @@ where
             Err(_) => return unavailable(),
         }
         if matches!(route, PlayIssue) {
+            if let Some(response) = api_playback_http::refusal(ctx, user_id).await {
+                return response;
+            }
             if let Some(response) = service_play_issue(ctx, req, user_id, credential_id).await {
                 return response;
             }
@@ -12070,6 +12107,12 @@ where
             heap_route(|| credentials_revoke(ctx, req)).await
         }
         ("GET", "/v1/admin/settings") => heap_route(|| admin_settings_list(ctx, req)).await,
+        ("GET", api_playback_http::ADMIN_PATH) => {
+            heap_route(|| api_playback_http::overview(ctx, req)).await
+        }
+        ("PUT", path) if path.starts_with(api_playback_http::ADMIN_ITEM_PREFIX) => {
+            heap_route(|| api_playback_http::approve(ctx, req)).await
+        }
         ("POST", "/v1/admin/ingest") => heap_route(|| admin_ingest_upload(ctx, req)).await,
         // The entry preserves the list query string for this
         // route (the runtime strips it by default), so the status
@@ -12419,6 +12462,8 @@ pub(crate) mod tests {
         /// Mirror of `app_settings` (migration 0028), keyed by setting
         /// key with the raw stored text.
         app_settings_rows: RefCell<HashMap<String, String>>,
+        /// Mirror of `api_playback_approvals` (migration 0101).
+        api_playback_approvals: RefCell<HashSet<String>>,
         rate_limit_slots: RefCell<HashMap<(String, String, u32), u64>>,
         delete_user_before_next_challenge: RefCell<Option<String>>,
         delete_user_after_next_challenge: RefCell<Option<String>>,
@@ -12726,6 +12771,10 @@ pub(crate) mod tests {
     }
 
     impl FakeStore {
+        fn api_playback_switch(&self) -> bool {
+            let key = crate::admin::SettingKey::ApiPlaybackApprovalRequired.as_str();
+            self.app_settings_rows.borrow().get(key).map(String::as_str) == Some("1")
+        }
         fn check_taste_write(
             &self,
             user_id: &str,
@@ -16049,6 +16098,111 @@ pub(crate) mod tests {
                 serde_json::json!({"key": key, "old": previous, "new": new_value}),
             ));
             Ok(AdminWriteOutcome::Applied(previous))
+        }
+        async fn api_playback_allowed(&self, user_id: &str) -> Result<bool, StoreError> {
+            if !self.api_playback_switch() {
+                return Ok(true);
+            }
+            Ok(self.service_accounts.borrow().contains(user_id)
+                || self.api_playback_approvals.borrow().contains(user_id))
+        }
+        async fn api_playback_overview(
+            &self,
+            now: u64,
+        ) -> Result<crate::api_playback::Overview, StoreError> {
+            let approved = self.api_playback_approvals.borrow();
+            let service = self.service_accounts.borrow();
+            let mut keyed: HashMap<String, (u64, Option<u64>)> = HashMap::new();
+            for row in self.native_credentials.borrow().values() {
+                let record = &row.record;
+                let live = record.revoked_at.is_none() && record.expires_at > now;
+                let streams = record
+                    .scopes
+                    .contains(&crate::native_rest::Scope::StreamRead);
+                if live && streams && !service.contains(&record.user_id) {
+                    let entry = keyed.entry(record.user_id.clone()).or_default();
+                    entry.0 += 1;
+                    entry.1 = entry.1.max(row.last_used_at);
+                }
+            }
+            let mut holders: Vec<crate::api_playback::Holder> = keyed
+                .iter()
+                .map(
+                    |(user_id, (keys, last_used_at))| crate::api_playback::Holder {
+                        user_id: user_id.clone(),
+                        approved: approved.contains(user_id),
+                        last_used_at: *last_used_at,
+                        keys: *keys,
+                    },
+                )
+                .collect();
+            holders.extend(
+                approved
+                    .iter()
+                    .filter(|id| !keyed.contains_key(*id))
+                    .map(|id| crate::api_playback::Holder {
+                        user_id: id.clone(),
+                        approved: true,
+                        last_used_at: None,
+                        keys: 0,
+                    }),
+            );
+            holders.sort_by(|a, b| {
+                (a.approved, std::cmp::Reverse(a.last_used_at), &a.user_id).cmp(&(
+                    b.approved,
+                    std::cmp::Reverse(b.last_used_at),
+                    &b.user_id,
+                ))
+            });
+            let approved_total = holders.iter().filter(|h| h.approved).count() as u64;
+            let holders_total = holders.len() as u64;
+            Ok(crate::api_playback::Overview {
+                switch: self.api_playback_switch(),
+                holders,
+                approved_total,
+                holders_total,
+                would_lose_total: holders_total - approved_total,
+            })
+        }
+        async fn admin_set_api_playback_approval(
+            &self,
+            actor_user_id: &str,
+            subject_user_id: &str,
+            approved: bool,
+            source_ip: &str,
+            now: u64,
+        ) -> Result<AdminWriteOutcome, StoreError> {
+            match self.user_role(actor_user_id).await? {
+                role if crate::admin::is_admin_role(role.as_deref()) => {}
+                _ => return Ok(AdminWriteOutcome::ActorNotAdmin),
+            }
+            if !self.users.borrow().contains_key(subject_user_id) {
+                return Ok(AdminWriteOutcome::SubjectMissing);
+            }
+            if self.deleting_users.borrow().contains(subject_user_id) {
+                return Ok(AdminWriteOutcome::AccountDeleting);
+            }
+            let changed = if approved {
+                self.api_playback_approvals
+                    .borrow_mut()
+                    .insert(subject_user_id.to_string())
+            } else {
+                self.api_playback_approvals
+                    .borrow_mut()
+                    .remove(subject_user_id)
+            };
+            if changed {
+                let action = if approved {
+                    crate::admin::API_PLAYBACK_APPROVED_AUDIT_ACTION
+                } else {
+                    crate::admin::API_PLAYBACK_REVOKED_AUDIT_ACTION
+                };
+                self.audits.borrow_mut().push(vault::AuditEvent {
+                    subject_user_id: Some(subject_user_id.to_string()),
+                    ..vault::audit_event(actor_user_id, action, true, source_ip, now)
+                });
+            }
+            Ok(AdminWriteOutcome::Applied(None))
         }
         async fn claim_webhook_event(&self, event_id: &str) -> Result<bool, StoreError> {
             if *self.fail_billing.borrow() {
@@ -25798,6 +25952,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn api_playback_approval_gates_member_key_starts_only_while_on() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        let start = |now| {
+            bearer_play_at(
+                &h,
+                now,
+                &secret,
+                "/v1/plays",
+                serde_json::json!({"track_id": "track-9", "session_id": "player-1"}),
+                None,
+                None,
+            )
+        };
+        let key = crate::admin::SettingKey::ApiPlaybackApprovalRequired.as_str();
+        // Off by default: an unapproved member key starts a play as before.
+        let (status, issued) = start(NOW);
+        assert_eq!(status, 200, "{issued}");
+        // On: a play already running keeps its heartbeat and its end.
+        h.store
+            .app_settings_rows
+            .borrow_mut()
+            .insert(key.to_string(), "1".to_string());
+        let (play_id, epoch) = (issued["play_id"].clone(), issued["lease_epoch"].clone());
+        let beat = serde_json::json!({
+            "session_id": "player-1", "play_id": play_id, "lease_epoch": epoch,
+        });
+        let (status, body) = bearer_play_at(
+            &h,
+            NOW + 1,
+            &secret,
+            "/v1/plays/heartbeat",
+            beat,
+            None,
+            None,
+        );
+        assert_eq!((status, body["lease"].as_str()), (200, Some("active")));
+        let end = serde_json::json!({"session_id": "player-1", "lease_epoch": epoch});
+        let path = end_path(play_id.as_str().unwrap());
+        let (status, _) = bearer_play_at(&h, NOW + 2, &secret, &path, end, None, None);
+        assert_eq!(status, 200);
+        // On: a new start, and so a renewal, is refused before any lease work.
+        let held = h.store.playback_leases.borrow().clone();
+        let (status, body) = start(NOW + 3);
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (403, Some("api_playback_not_approved"))
+        );
+        assert_eq!(*h.store.playback_leases.borrow(), held);
+        // Approved: it starts again. Service accounts never need approval.
+        let user = "user-plays-1".to_string();
+        h.store
+            .api_playback_approvals
+            .borrow_mut()
+            .insert(user.clone());
+        assert_eq!(start(NOW + 4).0, 200);
+        h.store.api_playback_approvals.borrow_mut().clear();
+        assert_eq!(start(NOW + 5).0, 403);
+        h.store.service_accounts.borrow_mut().insert(user);
+        assert_eq!(start(NOW + 6).0, 200);
+    }
+
+    #[test]
     fn play_end_by_session_cookie_frees_the_lease() {
         let h = headless_play_harness();
         let cookie = play_user(&h);
@@ -29944,6 +30160,84 @@ pub(crate) mod tests {
             Some("30")
         );
         assert_eq!(h.store.audits.borrow().len(), audit_count);
+    }
+
+    #[test]
+    fn admin_api_playback_lists_holders_and_approves_idempotently() {
+        let (h, _, _) = headless_bearer_harness("stream:read", false);
+        let member = magic_login(&h, "plays@example.com");
+        let admin = seed_admin(&h, "admin1", "admin@example.com");
+        let path = "/v1/admin/api-playback/user-plays-1";
+        let put = |cookie: &str, path: &str, approved: bool| {
+            h.call_full(
+                "PUT",
+                path,
+                Some(serde_json::json!({"approved": approved}).to_string()),
+                Some(cookie.to_string()),
+                Some(ORIGIN),
+            )
+        };
+        let read = || {
+            let resp = h.call_full(
+                "GET",
+                "/v1/admin/api-playback",
+                None,
+                Some(admin.clone()),
+                None,
+            );
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+        };
+        let audits = || {
+            h.store
+                .audits
+                .borrow()
+                .iter()
+                .filter(|a| a.action.starts_with("api_playback."))
+                .map(|a| (a.action.clone(), a.subject_user_id.clone()))
+                .collect::<Vec<_>>()
+        };
+        // Non-admins get the plain 404 on both routes and nothing changes.
+        let denied = h.call_full(
+            "GET",
+            "/v1/admin/api-playback",
+            None,
+            Some(member.clone()),
+            None,
+        );
+        assert_eq!(denied.status, 404, "{}", denied.body);
+        assert_eq!(put(&member, path, true).status, 404);
+        assert!(h.store.api_playback_approvals.borrow().is_empty());
+        // The minted key makes its member a holder who would lose playback.
+        let listed = read();
+        assert_eq!(listed["switch"], false);
+        assert_eq!(listed["holders"][0]["user_id"], "user-plays-1");
+        assert_eq!(listed["holders"][0]["keys"], 1);
+        assert_eq!(listed["holders"][0]["approved"], false);
+        assert_eq!(listed["holders_total"], 1);
+        assert_eq!(listed["would_lose_total"], 1);
+        // Approve twice and revoke twice: each state change audits once.
+        for _ in 0..2 {
+            assert_eq!(put(&admin, path, true).status, 200);
+        }
+        assert_eq!(read()["holders"][0]["approved"], true);
+        assert_eq!(read()["would_lose_total"], 0);
+        assert_eq!(
+            audits(),
+            [(
+                "api_playback.approved".to_string(),
+                Some("user-plays-1".to_string())
+            )]
+        );
+        for _ in 0..2 {
+            assert_eq!(put(&admin, path, false).status, 200);
+        }
+        assert_eq!(audits().len(), 2);
+        assert_eq!(audits()[1].0, "api_playback.revoked");
+        // An unknown member is 422, never the 404 a lost session reads.
+        let unknown = put(&admin, "/v1/admin/api-playback/nobody", true);
+        assert_eq!(unknown.status, 422, "{}", unknown.body);
+        assert_eq!(audits().len(), 2);
     }
 
     #[test]

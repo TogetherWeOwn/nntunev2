@@ -1195,6 +1195,16 @@ To switch it off, set the variable to `false` and redeploy: the mount stops serv
 the `nntune.com/rest/*` route in the dashboard too if it should not reach the Worker at all.
 Rotating the keyring means a new secret value with `previous_version` kept until old keys retire.
 
+## API-key playback approval
+
+Migration `0101` adds `api_playback_approvals`. Approval is off until a
+reauthenticated administrator sends `PUT /v1/admin/settings/api_playback_approval_required`
+with `{"value":1}`; `{"value":0}` switches it off again and every key plays as
+before. Read `GET /v1/admin/api-playback` first: `would_lose_total` is how many
+members with an active key a switch-on would refuse. The admin page is
+the API playback section of `/admin/invite-policy`. Service accounts never need approval. See
+[playback leases](playback-leases.md#authentication).
+
 ## LRCLIB lyrics takedown
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
