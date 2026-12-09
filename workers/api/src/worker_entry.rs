@@ -3162,6 +3162,7 @@ fn member_settings_from_row(
             .transpose()?,
         email_news: row.try_get("email_news").map_err(|_| StoreError)?,
         email_new_music: row.try_get("email_new_music").map_err(|_| StoreError)?,
+        autoplay: row.try_get("autoplay").map_err(|_| StoreError)?,
     })
 }
 
@@ -5772,6 +5773,7 @@ impl Store for PgStore {
                         (&set_birthday, Type::BOOL),
                         (&gender, Type::TEXT),
                         (&set_gender, Type::BOOL),
+                        (&patch.autoplay, Type::BOOL),
                     ],
                 )
                 .await
@@ -8611,6 +8613,59 @@ impl Store for PgStore {
                     })?;
                 self.attach_credits(&mirror, &mut hits).await;
                 Ok(hits)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn radio_ingested(
+        &self,
+    ) -> Result<Vec<(String, Option<crate::radio::Candidate>)>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::radio_cache::ingested(&client)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.radio_ingested"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn radio_pool(
+        &self,
+        seeds: &[crate::radio::Seed],
+        recordings: &[String],
+    ) -> Result<Option<crate::radio::Pool>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::radio_mirror::read(&tx, seeds, recordings)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.radio");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn radio_store(&self, songs: &[crate::radio::Candidate]) -> Result<(), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::radio_cache::store(&client, songs)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.radio_store"))
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -12493,6 +12548,7 @@ pub(crate) fn route_path(
             Method::Get,
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",
         ) => (),
+        (Method::Get, "/v1/radio") => (),
         (Method::Get, path) if crate::native_rest::catalogue_page_id(path).is_some() => (),
         (Method::Get, path)
             if crate::catalogue_extras::Route::parse(path).is_some_and(|r| r.has_query()) => {}

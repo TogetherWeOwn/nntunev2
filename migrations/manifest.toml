@@ -491,3 +491,13 @@ sha256 = "9fa0543f451873116da8d0692c5991dd4453be1cf9cf429e6fca57f6e8296af4"
 file = "0097_mb_release_label_by_label.sql"
 target = "mirror"
 sha256 = "4955f8d8e43c1d109e093e4d869ff601e1a13e779587fb7503a13a3361c67e2a"
+
+[[migration]]
+file = "0098_member_autoplay.sql"
+target = "app"
+sha256 = "f2f0a7424e6ead5a7c0b1c3cadd4fd2e4701bead11241d884a0eaba83a1f824f"
+
+[[migration]]
+file = "0099_radio_track_features.sql"
+target = "app"
+sha256 = "1853c4097c0fe3c9d2d60ecc018374ac7cfce10ed7699922fa982a24719959e1"

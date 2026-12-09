@@ -2845,6 +2845,31 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<serde_json::Value>, StoreError>> {
         async { Ok(None) }
     }
+    /// The recordings of the shared library's songs, in a stable order and
+    /// capped, each with its cached radio facts when it has them. The app
+    /// database only: it never reads the mirror.
+    fn radio_ingested(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(String, Option<crate::radio::Candidate>)>, StoreError>>
+    {
+        async { Ok(Vec::new()) }
+    }
+    /// The seeds' profiles and the songs of `recordings` from the mirror;
+    /// `None` when a seed is not in it.
+    fn radio_pool(
+        &self,
+        _seeds: &[crate::radio::Seed],
+        _recordings: &[String],
+    ) -> impl Future<Output = Result<Option<crate::radio::Pool>, StoreError>> {
+        async { Ok(None) }
+    }
+    /// Cache radio facts for `songs`, replacing any already cached.
+    fn radio_store(
+        &self,
+        _songs: &[crate::radio::Candidate],
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Ok(()) }
+    }
     /// Titles of the given (recording, release) pairs from the mirror.
     fn catalogue_titles(
         &self,
@@ -6626,6 +6651,62 @@ where
         .iter_mut()
         .for_each(|hit| hit.track.set_playable(&available));
     catalogue_response(&serde_json::json!({ "items": found }))
+}
+
+/// `GET /v1/radio`: playable songs that sound like the seeds, best first.
+/// Session only. The shared library's songs are ranked first from cached
+/// facts, which this request tops up with a few mirror reads, and only the
+/// best few are checked for playability, because the whole playable set is
+/// too slow to build. With browser playback off nothing is playable, so the
+/// answer is empty; a seed the mirror does not know is a 404.
+async fn radio<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request, query: &str) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    if req.authorization.is_some() {
+        return not_found();
+    }
+    let user_id = match catalogue_caller(ctx, req, None).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    let Some(parsed) = crate::radio::parse_radio_query(query) else {
+        return validation_failed("invalid radio query");
+    };
+    if browser_playback_policy(ctx.store, ctx.cfg).is_none() {
+        return catalogue_response(&serde_json::json!({"seeds": [], "items": []}));
+    }
+    let Ok(ingested) = ctx.store.radio_ingested().await else {
+        return unavailable();
+    };
+    let (cached, missing) = crate::radio::plan(ingested);
+    let pool = match ctx.store.radio_pool(&parsed.seeds, &missing).await {
+        Ok(Some(pool)) => pool,
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let (pool, filled) = crate::radio::merge(cached, pool, &missing);
+    if !filled.is_empty() {
+        // A failed cache write costs the next request a re-read, not this answer.
+        let _ = ctx.store.radio_store(&filled).await;
+    }
+    let shortlist = crate::radio::shortlist(&parsed, &pool);
+    let asked: Vec<&str> = shortlist
+        .iter()
+        .map(|c| c.track.recording_mbid.as_str())
+        .collect();
+    let playable = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+        Ok(Some(playable)) => playable,
+        Ok(None) => return catalogue_response(&serde_json::json!({"seeds": [], "items": []})),
+        Err(_) => return unavailable(),
+    };
+    catalogue_response(&serde_json::json!({
+        "seeds": pool.seeds.iter().map(crate::radio::ResolvedSeed::json).collect::<Vec<_>>(),
+        "items": crate::radio::items(&shortlist, &playable, parsed.limit),
+    }))
 }
 
 /// `GET /v1/search/suggest`: up to eight typeahead suggestions; each track
@@ -11322,6 +11403,7 @@ fn is_fixed_path(path: &str) -> bool {
             | "/v1/search/suggest"
             | "/v1/new-releases"
             | "/v1/search/lyrics"
+            | "/v1/radio"
     )
 }
 
@@ -11800,6 +11882,10 @@ where
         {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
             return heap_route(|| lyrics_search(ctx, req, bearer, query)).await;
+        }
+        // Size-capped like lyrics search: radio is not part of browser playback.
+        ("GET", _) if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/radio" => {
+            return heap_route(|| radio(ctx, req, query)).await;
         }
         ("GET", _) if !cfg!(feature = "browser-playback-worker") && bare_path == "/v1/search" => {
             let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
@@ -12464,6 +12550,11 @@ pub(crate) mod tests {
         daylist_events: RefCell<Vec<crate::daylist_plan::Play>>,
         /// The `(from, until)` of each daylist history read.
         daylist_reads: RefCell<Vec<(i64, i64)>>,
+        radio_ingested: RefCell<Vec<(String, Option<crate::radio::Candidate>)>>,
+        radio_pool: RefCell<Option<crate::radio::Pool>>,
+        radio_asked: RefCell<Vec<(Vec<crate::radio::Seed>, Vec<String>)>>,
+        radio_stored: RefCell<Vec<Vec<crate::radio::Candidate>>>,
+        radio_store_fails: std::cell::Cell<bool>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
@@ -15221,6 +15312,28 @@ pub(crate) mod tests {
                 .filter(|row| mbids.contains(&row.recording_mbid))
                 .cloned()
                 .collect())
+        }
+        async fn radio_ingested(
+            &self,
+        ) -> Result<Vec<(String, Option<crate::radio::Candidate>)>, StoreError> {
+            Ok(self.radio_ingested.borrow().clone())
+        }
+        async fn radio_store(&self, songs: &[crate::radio::Candidate]) -> Result<(), StoreError> {
+            self.radio_stored.borrow_mut().push(songs.to_vec());
+            if self.radio_store_fails.get() {
+                return Err(StoreError);
+            }
+            Ok(())
+        }
+        async fn radio_pool(
+            &self,
+            seeds: &[crate::radio::Seed],
+            recordings: &[String],
+        ) -> Result<Option<crate::radio::Pool>, StoreError> {
+            self.radio_asked
+                .borrow_mut()
+                .push((seeds.to_vec(), recordings.to_vec()));
+            Ok(self.radio_pool.borrow().clone())
         }
         async fn service_catalogue_tracks(
             &self,
@@ -24343,6 +24456,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_playlists.rs");
     include!("../tests/fixtures/play_counts_daylist.rs");
     include!("../tests/fixtures/member_mixes.rs");
+    include!("../tests/fixtures/radio.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {
