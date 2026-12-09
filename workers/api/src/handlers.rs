@@ -12594,7 +12594,6 @@ pub(crate) mod tests {
         browser_receipt: RefCell<Option<browser_playback_relay::BrowserReceipt>>,
         browser_playback_armed: std::cell::Cell<bool>,
         browser_playable: RefCell<Vec<(String, crate::catalogue::Audio)>>,
-        /// Each recording list `browser_playable_tracks` was asked for.
         browser_playback_opens: std::cell::Cell<usize>,
         /// Queued service-key outcomes (front first) and the calls taking them.
         service_opens: RefCell<
