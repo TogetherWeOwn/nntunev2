@@ -15,6 +15,8 @@ use crate::{
 pub const MAX_PLAYLISTS: i64 = 500;
 pub const MAX_FOLDERS: i64 = 100;
 pub const MAX_TRACKS: usize = 5000;
+/// Tracks across all of one member's playlists.
+pub const MAX_MEMBER_TRACKS: i64 = 50_000;
 pub const MAX_COVER_BYTES: usize = 100 * 1024;
 
 type Arg<'a> = (&'a (dyn ToSql + Sync), Type);
@@ -157,6 +159,8 @@ const COUNT_FOLDERS: &str =
     "SELECT count(*) FROM public.member_playlist_folders WHERE user_id = $1";
 const COUNT_TRACKS: &str =
     "SELECT count(*) FROM public.member_playlist_tracks WHERE playlist_id = $1";
+const COUNT_MEMBER_TRACKS: &str = "SELECT count(*) FROM public.member_playlist_tracks t \
+    JOIN public.member_playlists p ON p.id = t.playlist_id WHERE p.user_id = $1";
 const INSERT_PLAYLIST: &str = "INSERT INTO public.member_playlists \
     (id, user_id, folder_id, name, description, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)";
 const TOUCH: &str =
@@ -263,18 +267,34 @@ async fn folder_is_theirs(db: &impl PgQuery, user: &str, folder: &str) -> Result
     row.try_get(0).map_err(|_| StoreError)
 }
 
+/// Why the member's playlists no longer fit, once a write has landed in the
+/// open transaction; the caller drops the transaction to undo it.
+async fn over_track_limit(
+    db: &impl PgQuery,
+    user: &str,
+) -> Result<Option<&'static str>, StoreError> {
+    Ok(
+        (count(db, COUNT_MEMBER_TRACKS, user).await? > MAX_MEMBER_TRACKS)
+            .then_some("too many tracks across playlists"),
+    )
+}
+
 async fn append(
     db: &impl PgQuery,
+    user: &str,
     id: &str,
     tracks: &[String],
     now: i64,
-) -> Result<bool, StoreError> {
+) -> Result<Option<&'static str>, StoreError> {
     let args = [text(&id), (&tracks, Type::TEXT_ARRAY), (&now, Type::INT8)];
     db.execute_typed(APPEND, &args)
         .await
         .map_err(|_| StoreError)?;
     let total = count(db, COUNT_TRACKS, id).await?;
-    Ok(usize::try_from(total).is_ok_and(|total| total <= MAX_TRACKS))
+    if !usize::try_from(total).is_ok_and(|total| total <= MAX_TRACKS) {
+        return Ok(Some("playlist is full"));
+    }
+    over_track_limit(db, user).await
 }
 
 async fn insert_playlist(
@@ -368,8 +388,8 @@ async fn write(
             if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
                 return Ok(Outcome::Invalid("too many playlists"));
             }
-            if !append(tx, &id, &tracks, now).await? {
-                return Ok(Outcome::Invalid("playlist is full"));
+            if let Some(why) = append(tx, user, &id, &tracks, now).await? {
+                return Ok(Outcome::Invalid(why));
             }
             return playlist(tx, user, &id).await;
         }
@@ -420,14 +440,17 @@ async fn write(
             if count(tx, COUNT_PLAYLISTS, user).await? > MAX_PLAYLISTS {
                 return Ok(Outcome::Invalid("too many playlists"));
             }
+            if let Some(why) = over_track_limit(tx, user).await? {
+                return Ok(Outcome::Invalid(why));
+            }
             return playlist(tx, user, &copy).await;
         }
         Command::AddTracks(id, tracks) => {
             if !touch(tx, user, id, now).await? {
                 return Ok(Outcome::NotFound);
             }
-            if !append(tx, id, &tracks, now).await? {
-                return Ok(Outcome::Invalid("playlist is full"));
+            if let Some(why) = append(tx, user, id, &tracks, now).await? {
+                return Ok(Outcome::Invalid(why));
             }
             return playlist(tx, user, id).await;
         }
@@ -523,10 +546,10 @@ async fn write(
                     .await
                     .map_err(|_| StoreError)?;
                 let id: String = row.try_get(0).map_err(|_| StoreError)?;
-                if row.try_get::<_, bool>(1).map_err(|_| StoreError)?
-                    && !append(tx, &id, &item.tracks, now).await?
-                {
-                    return Ok(Outcome::Invalid("playlist is full"));
+                if row.try_get::<_, bool>(1).map_err(|_| StoreError)? {
+                    if let Some(why) = append(tx, user, &id, &item.tracks, now).await? {
+                        return Ok(Outcome::Invalid(why));
+                    }
                 }
                 mapping.push(json!({"local_id": item.local_id, "id": id}));
             }

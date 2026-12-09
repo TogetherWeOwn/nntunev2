@@ -34,6 +34,16 @@ fn tracks(playlist: &Value) -> Vec<String> {
     serde_json::from_value(playlist["track_mbids"].clone()).unwrap()
 }
 
+async fn member_tracks(db: &Client, user: &str) -> i64 {
+    db.query_one(
+        "SELECT count(*) FROM member_playlist_tracks t JOIN member_playlists p ON p.id = t.playlist_id WHERE p.user_id = $1",
+        &[&user],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
 fn new_playlist(name: &str, tracks: Vec<String>) -> Command<'_> {
     Command::Create {
         name: name.into(),
@@ -243,6 +253,49 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         .await,
         "invalid"
     ));
+    // All of a member's playlists together are capped too: duplicates stop
+    // short of it and leave no half-made copy, and an import adds nothing.
+    let mut refused = false;
+    for _ in 0..11 {
+        if is(
+            run(&mut db, &alice, Command::Duplicate(&full_id)).await,
+            "invalid",
+        ) {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused);
+    let held = member_tracks(&db, &alice).await;
+    assert!(held <= MAX_MEMBER_TRACKS && held > MAX_MEMBER_TRACKS - MAX_TRACKS as i64);
+    let before: i64 = db
+        .query_one(
+            "SELECT count(*) FROM member_playlists WHERE user_id = $1",
+            &[&alice],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let over = Command::Import(vec![ImportRow {
+        local_id: "local-over".into(),
+        name: "Over the cap".into(),
+        tracks: mbids(0..MAX_TRACKS),
+    }]);
+    assert!(is(run(&mut db, &alice, over).await, "invalid"));
+    assert!(is(
+        run(&mut db, &alice, new_playlist("Over", mbids(0..MAX_TRACKS))).await,
+        "invalid"
+    ));
+    let after: i64 = db
+        .query_one(
+            "SELECT count(*) FROM member_playlists WHERE user_id = $1",
+            &[&alice],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(before, after);
+    assert_eq!(member_tracks(&db, &alice).await, held);
     done(&mut db, &alice, Command::DeleteFolder(&folder_id)).await;
     let moved = done(&mut db, &alice, Command::Read(&copy_id)).await;
     assert_eq!(moved["folder_id"], Value::Null);
