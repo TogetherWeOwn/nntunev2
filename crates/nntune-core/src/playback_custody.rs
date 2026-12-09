@@ -16,6 +16,8 @@ use crate::s3_locator::S3MediaMetadata;
 
 pub const RESOLVE_PATH: &str = "/internal/v1/private-playback/resolve";
 pub const LEASE_PATH: &str = "/internal/v1/private-playback/lease";
+/// The API opens a protected play on Stream here; the MAC covers the JSON body.
+pub const PLAY_OPEN_PATH: &str = "/internal/play-open";
 pub const SECRET_BINDING: &str = "PRIVATE_PLAYBACK_CUSTODY_SECRET";
 pub const AUTH_SCHEME: &str = "PlaybackCustody";
 /// Exact plaintext response length carried from Stream to the API service.
@@ -72,6 +74,19 @@ pub fn signature(secret: &[u8], path: &str, bearer: &str) -> Option<[u8; 32]> {
     mac.update(path.as_bytes());
     mac.update(b"\n");
     mac.update(bearer.as_bytes());
+    Some(mac.finalize().into_bytes().into())
+}
+
+/// MAC for [`PLAY_OPEN_PATH`]: the same key and `path`, `\n`, then the exact
+/// body bytes, which Stream must verify before parsing them.
+pub fn play_open_signature(secret: &[u8], body: &[u8]) -> Option<[u8; 32]> {
+    if secret.len() < 32 || !(1..=1024).contains(&body.len()) {
+        return None;
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).ok()?;
+    mac.update(PLAY_OPEN_PATH.as_bytes());
+    mac.update(b"\n");
+    mac.update(body);
     Some(mac.finalize().into_bytes().into())
 }
 

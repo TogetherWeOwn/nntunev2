@@ -2,7 +2,9 @@ use nntune_core::{
     media::{KeyMode, Profile, VerifiedHeader, PLAIN_CHUNK_SIZE},
     media_envelope::{wrap_scheme2, EnvelopeContext},
     origin_sealer::OriginSealer,
-    playback_custody::{signature, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH},
+    playback_custody::{
+        play_open_signature, signature, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH,
+    },
     s3_signing::{encode_query_value, S3SigningKey},
 };
 
@@ -172,6 +174,18 @@ fn custody_macs_require_a_bounded_bearer_and_bind_the_operation() {
     }
     assert!(signature(&secret[..31], RESOLVE_PATH, "v4.payload.signature").is_none());
     assert!(signature(&secret, "/not-a-custody-path", "v4.payload.signature").is_none());
+
+    let open = play_open_signature(&secret, br#"{"play_id":"p"}"#).unwrap();
+    assert_ne!(
+        Some(open),
+        play_open_signature(&secret, br#"{"play_id":"q"}"#)
+    );
+    assert_ne!(
+        Some(open),
+        play_open_signature(&[4; 32], br#"{"play_id":"p"}"#)
+    );
+    assert!(play_open_signature(&secret, b"").is_none());
+    assert!(play_open_signature(&secret[..31], b"{}").is_none());
 }
 
 #[test]
