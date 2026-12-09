@@ -382,3 +382,109 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn play_counts_are_read_only_from_three_distinct_members() {
+    let client = connect().await;
+    let suffix = rand::random::<u64>();
+    let members: Vec<String> = (0..4).map(|n| format!("counts-{suffix:x}-{n}")).collect();
+    for member in &members {
+        seed_owner(&client, member).await;
+    }
+    let (a, b) = (
+        format!("counts-{suffix:x}-a"),
+        format!("counts-{suffix:x}-b"),
+    );
+    // One ledger row is one play: `seconds` of audio served, at `at`. Returns its key.
+    let play = |member: usize, track: &str, seconds: i32, at: i64| {
+        let (user, track) = (members[member].clone(), track.to_owned());
+        let client = &client;
+        async move {
+            let key = format!("play:{user}:{track}:{:x}", rand::random::<u64>());
+            let bytes = i64::from(seconds) * 48_000;
+            client
+                .execute(
+                    "INSERT INTO public.stream_play_ledger \
+                     (idempotency_key, user_id, track_id, period_month, stream_seconds, bytes_served, recorded_at) \
+                     VALUES ($1, $2, $3, '2026-12', $4, $5, $6)",
+                    &[&key, &user, &track, &seconds, &bytes, &at],
+                )
+                .await
+                .unwrap();
+            key
+        }
+    };
+    // `a`: three members, one of them twice in a day. `b`: two members play it and a third stops after 10 seconds.
+    for (member, at) in [(0, 1000), (0, 1000), (1, 1000), (2, 100)] {
+        play(member, &a, 60, at).await;
+    }
+    for member in 0..2 {
+        play(member, &b, 60, 1000).await;
+    }
+    play(2, &b, 10, 1000).await;
+    let ids = [a.clone(), b.clone()];
+    let read = |since: i64| crate::play_counts::read(&client, &ids, &ids, since);
+
+    let counts = read(50).await.unwrap();
+    // Three member-days (a member's repeats in one day count once), shown to the nearest 5.
+    assert_eq!(counts.tracks.get(&a), Some(&5));
+    assert_eq!(counts.tracks.get(&b), None);
+    assert_eq!(counts.monthly_listeners, Some(5));
+    // Only plays since the cutoff make monthly listeners; two members are below the floor.
+    assert_eq!(read(500).await.unwrap().monthly_listeners, None);
+    // Today is left out, so a play that just landed cannot be told apart from the count before it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    play(3, &b, 60, now).await;
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
+    // A third member playing `b` on an earlier day lifts it over the floor; a private-session play never counts.
+    let key = play(3, &b, 60, 1000).await;
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), Some(&5));
+    client
+        .execute(
+            "INSERT INTO public.private_plays (user_id, play_key, marked_at) VALUES ($1, $2, 1000)",
+            &[&members[3], &key],
+        )
+        .await
+        .unwrap();
+    assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
+
+    // The Daylist history: only UUID-shaped ids that join a track, inside [from, until),
+    // of 30 seconds or more and outside private sessions.
+    let row = client
+        .query_one(
+            "INSERT INTO public.tracks (mbid, release_id, title, medium_no, track_no) \
+             VALUES (gen_random_uuid(), gen_random_uuid(), 'T', 1, 1) RETURNING id::text, mbid::text",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (track, recording): (String, String) = (row.get(0), row.get(1));
+    play(0, &track, 60, 1500).await;
+    play(0, &track, 60, 2000).await;
+    play(0, &track, 20, 1600).await;
+    let private = play(0, &track, 60, 1700).await;
+    client
+        .execute(
+            "INSERT INTO public.private_plays (user_id, play_key, marked_at) VALUES ($1, $2, 1700)",
+            &[&members[0], &private],
+        )
+        .await
+        .unwrap();
+    let found = crate::play_counts::history(&client, &members[0], 0, 2000)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].track_id.as_str(), found[0].mbid.as_str()),
+        (track.as_str(), recording.as_str())
+    );
+    for member in &members {
+        client
+            .execute("DELETE FROM public.users WHERE id = $1", &[member])
+            .await
+            .unwrap();
+    }
+}

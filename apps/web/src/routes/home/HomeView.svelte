@@ -15,6 +15,7 @@
 	import { memberPlaylists } from '#lib/library/member-playlists.svelte.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import NewReleasesShelf from './NewReleasesShelf.svelte';
+	import DaylistCard from './DaylistCard.svelte';
 	import QuickAccess from './QuickAccess.svelte';
 	import { albumHref, shelfHref, trackHref } from './links.js';
 	import { greeting, quickTiles, type Tile } from './quick-access.js';
@@ -103,6 +104,8 @@
 	<h1 class="nt-workbench-title">{hello}</h1>
 
 	{#if !requiresSignIn && !accessRefused}<QuickAccess {tiles} />{/if}
+
+	{#if !requiresSignIn && !accessRefused}<DaylistCard />{/if}
 
 	{#if recent.length > 0}
 		<Shelf title="Recently played" href="/library/recent">

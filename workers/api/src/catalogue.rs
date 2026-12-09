@@ -1076,6 +1076,19 @@ pub fn recording_occurrence_statement() -> &'static str {
     )
 }
 
+/// The first mirror occurrence of each of many recordings, in
+/// [`tracks_list_statement`]'s columns. Parameters: recording MBIDs ($1, text
+/// array, shape-checked by the caller).
+pub fn recordings_occurrence_statement() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    track_occurrences(
+        &SQL,
+        "SELECT DISTINCT ON (t.recording_mbid) t.* FROM mb_track t \
+     WHERE t.recording_mbid = ANY($1::text[]::uuid[]) \
+     ORDER BY t.recording_mbid ASC, t.release_mbid ASC, t.medium_no ASC, t.track_no ASC",
+    )
+}
+
 /// Largest `limit` a paged `GET /v1/tracks` request may ask for.
 pub const CATALOGUE_TRACKS_MAX_LIMIT: usize = 100;
 

@@ -8548,6 +8548,72 @@ impl Store for PgStore {
         .await
     }
 
+    async fn play_counts(
+        &self,
+        shown: &[String],
+        artist: &[String],
+        since: u64,
+    ) -> Result<crate::play_counts::Plays, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                crate::play_counts::read(&db, shown, artist, i64_of(since)?)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.play_counts");
+                        StoreError
+                    })
+            },
+            crate::play_counts::READ_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn daylist_history(
+        &self,
+        user_id: &str,
+        from: i64,
+        until: i64,
+    ) -> Result<Vec<crate::daylist_plan::Play>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                crate::play_counts::history(&db, user_id, from, until)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.daylist_history");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn mirror_tracks(
+        &self,
+        mbids: &[String],
+    ) -> Result<Vec<crate::catalogue::TrackDbRow>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let db = self.connect_mirror().await?;
+                let rows = db
+                    .query_typed(
+                        crate::catalogue::recordings_occurrence_statement(),
+                        &[(&mbids, Type::TEXT_ARRAY)],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                    })?;
+                rows.iter().map(catalogue_track_from_row).collect()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn service_catalogue_tracks(
         &self,
         user_id: &str,
@@ -11903,9 +11969,12 @@ pub(crate) fn route_path(
     url: impl FnOnce() -> Option<url::Url>,
 ) -> String {
     use crate::native_rest::admin_invite_tree_user;
-    use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
+    use crate::native_rest::{DAYLIST_PATH, MEMBER_INVITE_HISTORY_PATH};
     match (method, path.as_str()) {
-        (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
+        (
+            Method::Get,
+            "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH | DAYLIST_PATH,
+        ) => (),
         (
             Method::Get,
             "/v1/search" | "/v1/search/suggest" | "/v1/search/lyrics" | "/v1/new-releases",

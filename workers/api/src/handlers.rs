@@ -2810,6 +2810,31 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::catalogue_detail::Titles, StoreError>> {
         async { Ok(Default::default()) }
     }
+    /// Play counts that cleared the privacy threshold; see [`crate::play_counts`].
+    fn play_counts(
+        &self,
+        _shown: &[String],
+        _artist: &[String],
+        _since: u64,
+    ) -> impl Future<Output = Result<crate::play_counts::Plays, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+    /// The member's finished plays in `[from, until)`, newest first.
+    fn daylist_history(
+        &self,
+        _user_id: &str,
+        _from: i64,
+        _until: i64,
+    ) -> impl Future<Output = Result<Vec<crate::daylist_plan::Play>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
+    /// The first mirror occurrence of each recording.
+    fn mirror_tracks(
+        &self,
+        _mbids: &[String],
+    ) -> impl Future<Output = Result<Vec<crate::catalogue::TrackDbRow>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -6640,15 +6665,21 @@ where
         }
     };
     let untitled = page.untitled(&available);
-    let titles = if untitled.is_empty() {
-        Default::default()
-    } else {
-        match ctx.store.catalogue_titles(&untitled).await {
-            Ok(titles) => titles,
-            Err(_) => return unavailable(),
+    let (shown, artist) = page.play_targets(&available);
+    let since = ctx.now.saturating_sub(crate::play_counts::MONTH_SECS);
+    let titles = async {
+        if untitled.is_empty() {
+            return Ok(Default::default());
         }
+        ctx.store.catalogue_titles(&untitled).await
     };
-    catalogue_response(&page.render(&available, &titles, playable_only))
+    let (titles, plays) =
+        futures_util::future::join(titles, ctx.store.play_counts(&shown, &artist, since)).await;
+    let Ok(titles) = titles else {
+        return unavailable();
+    };
+    let plays = plays.unwrap_or_default();
+    catalogue_response(&page.render(&available, &titles, playable_only, &plays))
 }
 
 /// `GET /v1/artists/{mbid}/extras`, `/pick` and `/sections/{section}`: the
@@ -7032,6 +7063,9 @@ mod member_devices_http;
 mod member_hidden;
 #[path = "member_settings.rs"]
 mod member_settings;
+
+#[path = "daylist.rs"]
+mod daylist;
 
 #[path = "track_requests_http.rs"]
 mod track_requests_http;
@@ -11111,6 +11145,7 @@ pub fn is_known_path(path: &str) -> bool {
             | member_hidden::PATH
             | crate::native_rest::MEMBER_LIBRARY_PATH
             | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
+            | daylist::PATH
             | "/v1/library"
             | "/api/library"
             | "/v1/artists"
@@ -11690,6 +11725,9 @@ where
         ("POST", crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH) => {
             heap_route(|| member_library::import(ctx, req)).await
         }
+        ("GET", _) if bare_path == daylist::PATH => {
+            heap_route(|| daylist::get(ctx, req, query)).await
+        }
         ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
         ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
         ("GET", _) if bare_path == crate::native_rest::MEMBER_INVITE_HISTORY_PATH => {
@@ -12226,6 +12264,11 @@ pub(crate) mod tests {
         /// The answer `catalogue_extra` gives, and the requests it was asked.
         extra_answer: RefCell<Option<serde_json::Value>>,
         extra_asked: RefCell<Vec<crate::catalogue_extras::Extra>>,
+        /// Counts the store answers; `None` is a store failure.
+        play_counts: RefCell<Option<crate::play_counts::Plays>>,
+        daylist_events: RefCell<Vec<crate::daylist_plan::Play>>,
+        /// The `(from, until)` of each daylist history read.
+        daylist_reads: RefCell<Vec<(i64, i64)>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
@@ -14826,6 +14869,41 @@ pub(crate) mod tests {
         ) -> Result<Option<serde_json::Value>, StoreError> {
             self.extra_asked.borrow_mut().push(extra.clone());
             Ok(self.extra_answer.borrow().clone())
+        }
+        async fn play_counts(
+            &self,
+            _: &[String],
+            _: &[String],
+            _: u64,
+        ) -> Result<crate::play_counts::Plays, StoreError> {
+            self.play_counts.borrow().clone().ok_or(StoreError)
+        }
+        async fn daylist_history(
+            &self,
+            _: &str,
+            from: i64,
+            until: i64,
+        ) -> Result<Vec<crate::daylist_plan::Play>, StoreError> {
+            self.daylist_reads.borrow_mut().push((from, until));
+            Ok(self
+                .daylist_events
+                .borrow()
+                .iter()
+                .filter(|p| (from..until).contains(&p.recorded_at))
+                .cloned()
+                .collect())
+        }
+        async fn mirror_tracks(
+            &self,
+            mbids: &[String],
+        ) -> Result<Vec<crate::catalogue::TrackDbRow>, StoreError> {
+            Ok(self
+                .catalogue_tracks
+                .borrow()
+                .iter()
+                .filter(|row| mbids.contains(&row.recording_mbid))
+                .cloned()
+                .collect())
         }
         async fn service_catalogue_tracks(
             &self,
@@ -23945,6 +24023,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_hidden.rs");
     include!("../tests/fixtures/member_library.rs");
     include!("../tests/fixtures/member_playlists.rs");
+    include!("../tests/fixtures/play_counts_daylist.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

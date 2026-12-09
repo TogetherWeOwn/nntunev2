@@ -27,6 +27,7 @@ use crate::{
     catalogue::{display_title, display_title_join, release_art_path, Playable},
     catalogue_credit::{Credit, Credited},
     catalogue_search::{album, artist, playable_first, AlbumHit, ArtistHit, TrackHit},
+    play_counts::Plays,
     postgres::PgQuery,
 };
 
@@ -126,6 +127,8 @@ pub struct ArtistPage {
     pub artist: ArtistHit,
     pub albums: Vec<AlbumHit>,
     pub candidates: Vec<TrackHit>,
+    /// The recordings monthly listeners count over: the same set whatever `playable` says.
+    pub pool: Vec<String>,
 }
 
 impl ArtistPage {
@@ -242,7 +245,52 @@ pub enum Page {
     Album(AlbumPage),
 }
 
+/// A row with its play count, when enough members played it.
+#[derive(Serialize)]
+struct Played<T> {
+    #[serde(flatten)]
+    row: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plays: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct Listened {
+    #[serde(flatten)]
+    hit: ArtistHit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    monthly_listeners: Option<i64>,
+}
+
+fn plays_of(plays: &Plays, track_id: &Option<String>) -> Option<i64> {
+    track_id
+        .as_ref()
+        .and_then(|id| plays.tracks.get(id))
+        .copied()
+}
+
 impl Page {
+    /// The playable track ids a page may show a count for, and the artist's
+    /// own, whose listeners make `monthly_listeners`.
+    pub fn play_targets(&self, available: &Playable) -> (Vec<String>, Vec<String>) {
+        let ids = |mbids: Vec<&str>| -> Vec<String> {
+            mbids
+                .into_iter()
+                .filter_map(|mbid| available.get(mbid).cloned().flatten())
+                .collect()
+        };
+        match self {
+            Self::Artist(page) => (
+                page.top_tracks(available)
+                    .into_iter()
+                    .filter_map(|t| t.track_id)
+                    .collect(),
+                ids(page.pool.iter().map(String::as_str).collect()),
+            ),
+            Self::Album(_) => (ids(self.recordings()), Vec::new()),
+        }
+    }
+
     /// The distinct recordings whose `available` flag the response needs.
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = match self {
@@ -275,6 +323,7 @@ impl Page {
         available: &Playable,
         titles: &Titles,
         playable_only: bool,
+        plays: &Plays,
     ) -> serde_json::Value {
         match self {
             Self::Artist(page) => {
@@ -290,16 +339,35 @@ impl Page {
                     }
                 }
                 tracks.retain(|t| !t.title.is_empty());
+                let tracks: Vec<_> = tracks
+                    .into_iter()
+                    .map(|t| Played {
+                        plays: plays_of(plays, &t.track_id),
+                        row: t,
+                    })
+                    .collect();
+                let artist = Listened {
+                    hit: page.artist,
+                    monthly_listeners: plays.monthly_listeners,
+                };
                 serde_json::json!({
                     "top_tracks": tracks,
-                    "artist": page.artist,
+                    "artist": artist,
                     "albums": page.albums,
                 })
             }
             Self::Album(page) => {
                 let mut page = page.resolve(available);
                 page.tracks.retain(|t| t.available || !playable_only);
-                serde_json::json!({"album": page.album, "tracks": page.tracks})
+                let tracks: Vec<_> = page
+                    .tracks
+                    .into_iter()
+                    .map(|t| Played {
+                        plays: plays_of(plays, &t.track_id),
+                        row: t,
+                    })
+                    .collect();
+                serde_json::json!({"album": page.album, "tracks": tracks})
             }
         }
     }
@@ -400,11 +468,26 @@ async fn artist_page(
             track_id: None,
         });
     }
+    // A playable-only page lists other recordings than the plain one; listeners count over the plain set either way.
+    let pool = match only {
+        None => candidates.iter().map(|t| t.mbid.clone()).collect(),
+        Some(_) => {
+            let rows = db.query_typed(ARTIST_TRACKS_SQL, &[param(mbid)]).await?;
+            let mut pool: Vec<String> = rows
+                .iter()
+                .map(|r| r.try_get("mbid"))
+                .collect::<Result<_, _>>()?;
+            pool.sort_unstable();
+            pool.dedup();
+            pool
+        }
+    };
     let albums = albums.iter().map(album).collect::<Result<_, _>>()?;
     Ok(Some(ArtistPage {
         artist,
         albums,
         candidates,
+        pool,
     }))
 }
 
