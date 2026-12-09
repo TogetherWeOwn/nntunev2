@@ -2993,6 +2993,31 @@ impl PgStore {
         })
     }
 
+    /// The member's hidden songs and artists, read on a connection the caller holds.
+    async fn hidden_rows(
+        &self,
+        db: &impl crate::postgres::PgQuery,
+        user_id: &str,
+    ) -> Result<Vec<crate::preference_rows::HiddenRow>, StoreError> {
+        let rows = db
+            .query_typed(
+                crate::preference_rows::hidden_list_statement(),
+                &[(&user_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| self.statement_failed("api.db.statement_failed.hidden_list"))?;
+        rows.iter()
+            .map(|row| {
+                Ok(crate::preference_rows::HiddenRow {
+                    kind: row.try_get("kind").map_err(|_| StoreError)?,
+                    mbid: row.try_get("mbid").map_err(|_| StoreError)?,
+                    title: row.try_get("title").map_err(|_| StoreError)?,
+                    artist: row.try_get("artist").map_err(|_| StoreError)?,
+                })
+            })
+            .collect()
+    }
+
     /// Opaque `StoreError` for a failed statement, after an
     /// `api.db.statement_failed.<operation>` record (`event` names it).
     fn statement_failed(&self, event: &str) -> StoreError {
@@ -5844,23 +5869,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let db = self.connect().await?;
-                let rows = db
-                    .query_typed(
-                        crate::preference_rows::hidden_list_statement(),
-                        &[(&user_id, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| self.statement_failed("api.db.statement_failed.hidden_list"))?;
-                rows.iter()
-                    .map(|row| {
-                        Ok(crate::preference_rows::HiddenRow {
-                            kind: row.try_get("kind").map_err(|_| StoreError)?,
-                            mbid: row.try_get("mbid").map_err(|_| StoreError)?,
-                            title: row.try_get("title").map_err(|_| StoreError)?,
-                            artist: row.try_get("artist").map_err(|_| StoreError)?,
-                        })
-                    })
-                    .collect()
+                self.hidden_rows(&db, user_id).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8629,6 +8638,63 @@ impl Store for PgStore {
                         self.statement_failed("api.db.statement_failed.catalogue_tracks")
                     })?;
                 rows.iter().map(catalogue_track_from_row).collect()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn member_mix_candidates(
+        &self,
+        user_id: &str,
+        now: u64,
+        follow: &[String],
+    ) -> Result<crate::mixes::Candidates, StoreError> {
+        use crate::{mixes, mixes_store};
+        Self::bounded(
+            async {
+                let app = self.connect().await?;
+                let fail = |event: &str| {
+                    let event = event.to_owned();
+                    move |_| self.statement_failed(&event)
+                };
+                let history = mixes_store::history(&app, user_id, now)
+                    .await
+                    .map_err(fail("api.db.statement_failed.mix_history"))?;
+                let mut marks = mixes_store::marks(&app, user_id, now)
+                    .await
+                    .map_err(fail("api.db.statement_failed.mix_marks"))?;
+                // Songs and artists the member hid; the web app only skips them at play time.
+                marks.extend(
+                    self.hidden_rows(&app, user_id)
+                        .await?
+                        .into_iter()
+                        .map(|row| match row.kind.as_str() {
+                            "artist" => mixes::Mark::BlockArtist(row.mbid),
+                            _ => mixes::Mark::BlockTrack(row.mbid),
+                        }),
+                );
+                let known = mixes::known_recordings(&history, &marks);
+                let mut candidates = mixes::Candidates::new(history, marks, follow.to_vec());
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                let mut facts = mixes_store::songs(&tx, &known)
+                    .await
+                    .map_err(fail("api.db.statement_failed.mix_songs"))?;
+                candidates.add_songs(known.iter().filter_map(|mbid| facts.remove(mbid)));
+                let more = mixes_store::more_songs(
+                    &tx,
+                    &mixes::wanted_artists(&candidates),
+                    mixes::recent_year(now),
+                )
+                .await
+                .map_err(fail("api.db.statement_failed.mix_more_songs"))?;
+                candidates.add_songs(more);
+                Ok(candidates)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -11990,11 +12056,15 @@ pub(crate) fn route_path(
     url: impl FnOnce() -> Option<url::Url>,
 ) -> String {
     use crate::native_rest::admin_invite_tree_user;
-    use crate::native_rest::{DAYLIST_PATH, MEMBER_INVITE_HISTORY_PATH};
+    use crate::native_rest::{DAYLIST_PATH, MEMBER_INVITE_HISTORY_PATH, MEMBER_MIXES_PATH};
     match (method, path.as_str()) {
         (
             Method::Get,
-            "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH | DAYLIST_PATH,
+            "/v1/admin/ingest"
+            | "/v1/tracks"
+            | MEMBER_INVITE_HISTORY_PATH
+            | DAYLIST_PATH
+            | MEMBER_MIXES_PATH,
         ) => (),
         (
             Method::Get,

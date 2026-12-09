@@ -596,6 +596,7 @@ pub(crate) fn member_library_item(
     Some((kind, id, pin))
 }
 pub(crate) const DAYLIST_PATH: &str = "/v1/me/daylist";
+pub(crate) const MEMBER_MIXES_PATH: &str = "/v1/me/mixes";
 pub(crate) const MEMBER_INVITES_PATH: &str = "/v1/me/invites";
 pub(crate) const MEMBER_INVITE_HISTORY_PATH: &str = "/v1/me/invites/history";
 pub(crate) const ADMIN_INVITE_BATCH_PATH: &str = "/v1/admin/invites/batch";
@@ -716,6 +717,7 @@ pub fn scope_for_operation_with(
                     | MEMBER_LIBRARY_PATH
                     | MEMBER_HIDDEN_PATH
                     | DAYLIST_PATH
+                    | MEMBER_MIXES_PATH
                     | MEMBER_INVITES_PATH
                     | MEMBER_INVITE_HISTORY_PATH
             ) {

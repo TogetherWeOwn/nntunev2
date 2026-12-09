@@ -126,6 +126,24 @@ liveSuite('live member', () => {
     });
   });
 
+  test('made for you: the hub opens, and a mix page lists its songs', async ({ page, journey }) => {
+    await journey.step('open /made-for-you', () => page.goto('/made-for-you'));
+    const first = page.getByRole('main').getByRole('article').first();
+    const empty = page.getByRole('heading', { name: 'Your mixes will show up here' });
+    await journey.step('hub: mixes or the empty state', async () => {
+      await expect(page.getByRole('heading', { level: 1, name: 'Made For You' })).toBeVisible();
+      await expect(first.or(empty)).toBeVisible();
+    });
+    test.skip(await empty.isVisible(), 'this account has too little listening for mixes');
+    await journey.step('open the first mix', async () => {
+      await first.getByRole('link').click();
+      await expect(page).toHaveURL(/\/made-for-you\/[a-z0-9-]+$/);
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.getByRole('list', { name: / tracks$/ }).getByRole('listitem').first()).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Save to Your Library' })).toBeVisible();
+    });
+  });
+
   test('request a song: a missing track lands on /requests', async ({ page, journey }) => {
     // A request cannot be withdrawn and starts a real fetch, so it runs only when asked for.
     const query = process.env.NNTUNE_LIVE_REQUEST_QUERY;

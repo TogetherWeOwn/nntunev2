@@ -40,7 +40,6 @@ export const DESIGN_STRINGS_EN: Record<DesignStringKey, string> = {
 	'design.icon.user': 'Account',
 	'design.icon.volume-2': 'Volume',
 	'design.icon.volume-x': 'Mute',
-	'design.icon.lyrics': 'Lyrics',
 	'design.icon.maximize': 'Expand',
 	'design.icon.more-horizontal': 'More options',
 	'design.icon.download': 'Download',

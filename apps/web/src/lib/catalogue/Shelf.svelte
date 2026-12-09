@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
-	let { title, href, controls, children }: { title: string; href?: string; controls?: Snippet; children: Snippet } = $props();
+	let { title, href, controls, wrap = false, children }: { title: string; href?: string; controls?: Snippet; /** Lay the cards out as a wrapping grid instead of one scrolling row. */ wrap?: boolean; children: Snippet } = $props();
 	const id = $props.id();
 </script>
 
@@ -11,7 +11,7 @@
 		{#if href}<a {href} aria-label={`Show all ${title}`}>Show all</a>{/if}
 	</header>
 	{@render controls?.()}
-	<div class="row">{@render children()}</div>
+	<div class="row" class:wrap>{@render children()}</div>
 </section>
 
 <style>
@@ -23,4 +23,6 @@
 	.row { display: flex; gap: var(--nt-space-px-8); margin-inline: calc(-1 * var(--nt-space-px-12)); padding-inline: var(--nt-space-px-12); overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: var(--nt-space-px-12); scrollbar-width: none; }
 	.row::-webkit-scrollbar { display: none; }
 	.row > :global(*) { flex: none; scroll-snap-align: start; }
+	.row.wrap { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); overflow: visible; }
+	.row.wrap > :global(*) { inline-size: auto; }
 </style>
