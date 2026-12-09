@@ -32,8 +32,9 @@ liveSuite('live saves and follows', () => {
         await journey.step('follow the artist', async () => {
           await page.goto(artistHref!);
           await expect(follow).toBeVisible();
-          if ((await follow.textContent())?.trim() === 'Follow') await follow.click();
-          await expect(follow).toHaveText('Following');
+          if ((await follow.getAttribute('aria-pressed')) !== 'true') await follow.click();
+          await expect(follow).toHaveAttribute('aria-pressed', 'true');
+          await expect(follow).toHaveAttribute('aria-label', 'Following');
           await shot('artist-following');
         });
         await journey.step('both are on the account', async () => {
@@ -69,7 +70,7 @@ liveSuite('live saves and follows', () => {
         });
       } finally {
         await page.goto(artistHref!);
-        if (!hadArtist && (await follow.textContent())?.trim() === 'Following') await follow.click();
+        if (!hadArtist && (await follow.getAttribute('aria-pressed')) === 'true') await follow.click();
         await page.goto(LOVER);
         if (!hadAlbum && (await save.getAttribute('aria-pressed')) === 'true') await save.click();
         await expect.poll(async () => {
