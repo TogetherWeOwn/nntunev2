@@ -223,3 +223,30 @@ The target starts the track through its own `POST /v1/plays`, so the plan,
 monthly hours and private-listening rules apply to it exactly as to any other
 start. The sending player must end its own play first, or the target's start
 can fail the concurrent-stream limit with `429`.
+
+## Protected pieces
+
+The protected player reads a track as 10 second sealed pieces instead of one
+file. It is off by default and sits beside `/v1/plays/media`, which does not
+change. `PROTECTED_PLAYER` is `off`, `admin` or `on` ([ops](ops.md#protected-player-on-production));
+off, the piece route and a `client_pub` start answer as unknown routes.
+
+- **Start.** The browser start (`POST /v1/plays` with `x-nntune-browser-playback`)
+  may carry `client_pub`, the lowercase hex of a 65-byte uncompressed P-256
+  point. The API then asks Stream to open the key agreement over the `STREAM`
+  binding (`POST /internal/play-open`, authorized by the custody key through
+  `play_open_signature` in `crates/nntune-core/src/playback_custody.rs`) and
+  adds `serverPub` and `protocol` to the reply. A protected start always takes
+  over the account's one stream, as a pressed play does.
+- **Trap.** The lease and receipt commit before Stream is asked, so a refused
+  open answers `503` and leaves a lease the client never learns of. The next
+  start takes over; nothing else clears it.
+- **Piece.** `GET /v1/plays/pieces/{track}/{tab}/{play}/{n}` shares every check
+  of the media route in `workers/api/src/browser_playback_relay.rs`, plus the
+  switch. It differs in three ways: a lease that no longer holds the play is
+  `409` `superseded` (media keeps `404`), a client `Range` is never forwarded,
+  and the reply is an opaque `application/octet-stream`, never audio.
+- **Pace.** Stream charges each granted piece to the account's listening clock
+  and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
+  no room; the API passes it through. In `admin` mode the role is read on every
+  piece, so a demoted admin loses the route at once.

@@ -1230,6 +1230,22 @@ members with an active key a switch-on would refuse. The admin page is
 the API playback section of `/admin/invite-policy`. Service accounts never need approval. See
 [playback leases](playback-leases.md#authentication).
 
+### Protected player on production
+
+The protected piece player ([playback leases](playback-leases.md#protected-pieces)) is off until
+the `production` Environment variable `PROTECTED_PLAYER_PRODUCTION` is `admin` or `on`, and it needs
+the playback arm. Each deploy then renders the API var `PROTECTED_PLAYER`:
+
+- `admin` admits accounts with the admin role and the user ids in the Environment variable
+  `PROTECTED_PLAYER_PRODUCTION_ALLOW`, a comma list of up to 20 ids, rendered as
+  `PROTECTED_PLAYER_ALLOW` (test accounts);
+- `on` admits every account the private-listening cohort admits.
+
+To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the var is
+not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as
+unknown routes. Plays already started finish on their own grants; the `/v1/plays/media` player is
+never affected.
+
 ## LRCLIB lyrics takedown
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
