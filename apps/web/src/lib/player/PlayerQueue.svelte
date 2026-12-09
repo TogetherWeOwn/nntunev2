@@ -18,7 +18,7 @@
 
 	interface Props {
 		state: QueueState;
-		/** Side-panel presentation: art rows, Now playing and Next in queue, no workbench strip. */
+		/** Side-panel presentation: art rows, Now playing and Next up, no workbench strip. */
 		panel?: boolean;
 		/** Transport stays with the host page: called when Next is activated. */
 		onnext?: () => void;
