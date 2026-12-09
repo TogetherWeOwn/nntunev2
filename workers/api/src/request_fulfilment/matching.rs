@@ -90,13 +90,18 @@ fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
     let other_artist = want
         .as_deref()
         .is_some_and(|w| !generic(w) && !got.is_empty() && !w.contains(&got) && !got.contains(w));
+    // What the hit is called: a recording's own title, or the album a release target is.
+    let named = match release {
+        true => track.album.as_deref(),
+        false => Some(track.title.as_str()),
+    };
     let (w, t) = (
         key(&without_edition(&hints.title)),
-        key(&without_edition(&track.title)),
+        named.map(|n| key(&without_edition(n))),
     );
-    let other_title =
-        !release && !w.is_empty() && !t.is_empty() && !w.contains(&t) && !t.contains(&w);
-    other_artist || other_title
+    let other_name =
+        t.is_some_and(|t| !w.is_empty() && !t.is_empty() && !w.contains(&t) && !t.contains(&w));
+    other_artist || other_name
 }
 
 /// A failed read while confirming by tracklist: the source or the mirror.

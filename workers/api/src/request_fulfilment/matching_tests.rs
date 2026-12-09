@@ -490,6 +490,23 @@ fn hits_by_another_artist_or_title_do_not_make_a_request_need_review() {
     d.mirror.hints.get_mut(REC).unwrap().isrcs.clear();
     d.source.results.insert("Artist/Title".into(), vec![hit]);
     assert!(parked(&matched(&d, recording(), 0)));
+    // Real case: Twilight by Elmer Bernstein finds his scores of other films.
+    let mut d = deps(doubt());
+    d.mirror.hints.get_mut(REL).unwrap().isrcs.clear();
+    let mut hit = track("t1", 1);
+    hit.album = Some("Cape Fear".into());
+    d.source.results.insert("Artist/Title".into(), vec![hit]);
+    assert!(parked(&matched(&d, release(), 0)));
+    // An edition of the requested album is a real doubt.
+    let mut d = deps(doubt());
+    d.mirror.hints.get_mut(REL).unwrap().isrcs.clear();
+    let mut hit = track("t1", 1);
+    hit.album = Some("Title (Deluxe Edition)".into());
+    d.source.results.insert("Artist/Title".into(), vec![hit]);
+    assert_eq!(
+        why(&matched(&d, release(), 0)),
+        ["artist_title_ambiguous", "isrc_ambiguous"]
+    );
     // The same title by the same artist is a real doubt.
     let job = matched(&deps(doubt()), recording(), 0);
     assert_eq!(why(&job), ["artist_title_ambiguous", "isrc_ambiguous"]);
