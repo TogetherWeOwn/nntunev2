@@ -80,12 +80,12 @@ test('Edit details renames, describes and covers a playlist, cropped to a small 
 	await dialog.locator('input[type=file]').setInputFiles(photo);
 	await expect(dialog.getByRole('heading', { name: 'Crop photo' })).toBeVisible();
 	const frame = dialog.getByRole('group', { name: /^Crop area/ });
+	// The crop handler ignores keys until the photo has decoded, which is when Use photo enables.
+	await expect(dialog.getByRole('button', { name: 'Use photo' })).toBeEnabled();
 	await frame.focus();
 	await page.keyboard.press('ArrowLeft');
 	await page.keyboard.press('+');
-	// Click only once the photo has decoded and both keys have been applied; Use photo reads that crop.
 	await expect(dialog.getByRole('slider', { name: 'Zoom' })).toHaveValue('1.2');
-	await expect(dialog.getByRole('button', { name: 'Use photo' })).toBeEnabled();
 	await dialog.getByRole('button', { name: 'Use photo' }).click();
 	await expect(dialog.getByRole('heading', { name: 'Edit details' })).toBeVisible();
 	const upload = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith('/cover'));

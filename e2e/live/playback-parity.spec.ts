@@ -24,16 +24,17 @@ const optionsButton = (page: Page) => page.getByRole('button', { name: 'Playback
 /**
  * Plays track 1 of Lover through to its end and judges the change to the next track from the real output.
  * The first part runs at 8x so the whole track is buffered from its start (a seek would split the buffer, and
- * a split buffer rightly keeps the player on the ordinary end-of-track advance); the last 20 s play at speed 1.
+ * a split buffer rightly keeps the player on the ordinary end-of-track advance); the last 90 s play at speed 1, so the hand-over
+ * (which starts up to about 65 media seconds early at 8x) happens at normal speed.
  */
 async function handover(page: Page) {
   await playLover(page);
   const outgoing = await audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc);
   const marksBefore = await transitionMarks(page);
   await audio(page).evaluate((a: HTMLAudioElement) => { a.playbackRate = 8; });
-  await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement, src: string) => a.currentSrc !== src || a.duration - a.currentTime < 20, outgoing), { timeout: 90_000 }).toBe(true);
+  await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement, src: string) => a.currentSrc !== src || a.duration - a.currentTime < 90, outgoing), { timeout: 90_000 }).toBe(true);
   await audio(page).evaluate((a: HTMLAudioElement) => { a.playbackRate = 1; });
-  await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc), { timeout: 60_000 }).not.toBe(outgoing);
+  await expect.poll(() => audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc), { timeout: 120_000 }).not.toBe(outgoing);
   const incoming = await audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc);
   await audioEvent(page, 'ended', outgoing, 45_000);
   await page.waitForTimeout(3000);
@@ -50,7 +51,7 @@ const transitionMarks = (page: Page) =>
 
 liveSuite('playback parity', () => {
   test('eight player features', async ({ page, journey }) => {
-    test.setTimeout(420_000);
+    test.setTimeout(600_000);
     await installAudioProbe(page);
     await page.setViewportSize(viewports.desktop);
     await journey.step('play', () => playLover(page));
