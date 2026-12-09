@@ -1996,6 +1996,7 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         scope: crate::private_playback::browser::BrowserScope<'_>,
         max_title_bytes: Option<i32>,
+        release: Option<&str>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
         let page = crate::private_library::shared_page(
             db,
@@ -2004,6 +2005,7 @@ impl PgStore {
             scope,
             max_title_bytes,
             SUBSONIC_SNAPSHOT_CAP,
+            release,
         )
         .await;
         self.finish_private_page(page).await
@@ -12307,6 +12309,15 @@ pub async fn subsonic_mount(
                 catalogue_art::subsonic(&env, store, principal.user_id(), policy, &input).await,
             );
         }
+        // getAlbum reads its own album, which can be older than the newest-tracks snapshot.
+        let params = nntune_subsonic::endpoints::Params::parse(merged);
+        let album = matches!(
+            nntune_subsonic::routes::route(path),
+            nntune_subsonic::routes::Route::Endpoint("getAlbum")
+        )
+        .then(|| params.get("id"))
+        .flatten()
+        .filter(|id| crate::catalogue::is_catalogue_mbid(id));
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
                 let settings = private_browser_worker::Settings::load(&env).ok_or(StoreError)?;
@@ -12319,6 +12330,7 @@ pub async fn subsonic_mount(
                                 policy,
                                 settings.scope(),
                                 Some(SUBSONIC_ROW_TEXT_BYTES),
+                                album,
                             )
                             .await
                             .map(Option::unwrap_or_default)

@@ -432,7 +432,8 @@ fn entries(rows: &[tokio_postgres::Row]) -> Result<Option<Vec<LibraryEntry>>, St
 }
 
 /// The newest `limit` playable tracks of the shared catalogue for a caller in the listening
-/// cohort: every track browser play opens, whoever published it.
+/// cohort: every track browser play opens, whoever published it. `release` narrows the page
+/// to one release, so an album older than the newest `limit` tracks still opens by id.
 pub(crate) async fn shared_page(
     db: &impl PgQuery,
     user: &str,
@@ -440,6 +441,7 @@ pub(crate) async fn shared_page(
     scope: BrowserScope<'_>,
     max_title_bytes: Option<i32>,
     limit: i64,
+    release: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
     let publication = scope.publication;
     let expires = i64::try_from(policy.expires_at).map_err(|_| StoreError)?;
@@ -453,6 +455,7 @@ pub(crate) async fn shared_page(
                 "CASE WHEN octet_length(t.title) > $9 THEN NULL ELSE t.title END AS title, ",
                 "t.duration_ms, t.track_no, t.medium_no, s.accepted_seq, s.track_id ",
                 include_str!("private_library_shared.sql"),
+                " AND ($12::text IS NULL OR t.release_id = $12::text::uuid)",
                 ") d ORDER BY accepted_seq DESC, track_id LIMIT $8) ",
                 "SELECT page.*, access.allowed FROM access LEFT JOIN page ON true ",
                 "ORDER BY page.accepted_seq DESC, page.track_id"
@@ -469,6 +472,7 @@ pub(crate) async fn shared_page(
                 (&max_title_bytes, Type::INT4),
                 (&uuid_text(publication.provider_configuration), Type::TEXT),
                 (&publication.bucket, Type::TEXT),
+                (&release, Type::TEXT),
             ],
         )
         .await

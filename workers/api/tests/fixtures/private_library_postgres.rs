@@ -361,18 +361,25 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     // The shared catalogue needs no admission: the owner and the invitee list and play it alike,
     // and a caller outside the cohort gets nothing.
     for user in [ISSUER, RECIPIENT] {
-        let entries = shared_page(&writer, user, policy, scope, None, 50)
+        let entries = shared_page(&writer, user, policy, scope, None, 50, None)
             .await
             .unwrap()
             .unwrap();
         assert!(entries.iter().any(|e| e.id == track));
+        for (release, listed) in [(MBID, true), (OTHER_RELEASE, false)] {
+            let entries = shared_page(&writer, user, policy, scope, None, 50, Some(release))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(entries.iter().any(|e| e.id == track), listed, "{release}");
+        }
         assert!(
             shared_has_release(&writer, user, policy, scope, &[MBID.to_owned()])
                 .await
                 .unwrap()
         );
     }
-    assert!(shared_page(&writer, "catalogue-other", policy, scope, None, 50)
+    assert!(shared_page(&writer, "catalogue-other", policy, scope, None, 50, None)
         .await
         .unwrap()
         .is_none());

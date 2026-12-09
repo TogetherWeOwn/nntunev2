@@ -62,7 +62,8 @@ before loading the keyring or calling the credential store.
 
 The mount requires private-listening entitlement. It lists the shared catalogue, the same
 tracks browser play opens (the newest 1,024), whoever published them, with canonical NNTune
-track IDs and release groups with fallback labels where metadata is absent. No per-member
+track IDs and release groups with fallback labels where metadata is absent. `getAlbum` reads
+its own release instead, so an older album, or another edition of one, still opens by id. No per-member
 admission is needed. Playback rechecks the credential and entitlement before using the shared
 Stream binding, lease and FLAC meter. Same-track Range requests reuse the credential's live
 lease. Verify seeks and track changes in Amperfy, Feishin and Symfonium in the authorized window.
