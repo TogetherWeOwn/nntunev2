@@ -121,6 +121,7 @@ function createSavedStore() {
 	// them when the first context appears under the same auth generation (a page restored from
 	// the back/forward cache can miss the transition signal). A transition always drops them.
 	function reload(adopt = false) {
+		if (!adopt) attempted = false;
 		const sameAccount = unsavedGeneration === undefined || unsavedGeneration === authGeneration();
 		const unsaved = adopt && !loadedKey && sameAccount ? items : [];
 		loadedKey = currentKey();
@@ -148,12 +149,16 @@ function createSavedStore() {
 		});
 	}
 
+	// Loaded on use: it needs the app environment, which shared components and first loads skip.
+	let scoping: Promise<string | undefined> | undefined;
+	const ensureScope = () =>
+		(scoping ??= import('./scope.js').then((scope) => scope.ensureLibraryScope()).finally(() => (scoping = undefined)));
+
 	function commit(next: SavedItem[]) {
 		items = next.slice(0, MAX_SAVED_ITEMS);
 		if (!loadedKey) {
-			// Loaded on use: it needs the app environment, which shared components and first loads skip.
-			return void import('./scope.js').then(async (scope) => {
-				unsavedGeneration ??= await scope.ensureLibraryScope();
+			return void ensureScope().then((generation) => {
+				unsavedGeneration ??= generation;
 				sync();
 			}, () => {});
 		}
@@ -167,6 +172,16 @@ function createSavedStore() {
 	function sync() {
 		if (currentKey() !== loadedKey) reload(true);
 		else hydrate();
+		acquire();
+	}
+
+	// A browser with no device scope yet (a new tab or device) gets one here, so the account copy loads
+	// without waiting for a save. Signed out, the check finds no session and nothing is stored.
+	let attempted = false;
+	function acquire() {
+		if (loadedKey || attempted || typeof window === 'undefined') return;
+		attempted = true;
+		void ensureScope().then(() => void (currentKey() && reload(true)), () => {});
 	}
 
 	async function client() {
@@ -270,6 +285,7 @@ function createSavedStore() {
 	const has = (kind: SavedKind, id: string) => items.some(sameItem(kind, norm(kind, id)));
 
 	reload();
+	acquire();
 
 	return {
 		get items(): SavedItem[] {

@@ -281,4 +281,13 @@ describe('saved items on the account', () => {
 		expect(saved.has('album', uuid(1))).toBe(true);
 		expect(readToasts().map((toast) => toast.message)).toEqual(['Your library is full. Remove something to save more.']);
 	});
+	it('loads the account copy in a browser that has no device scope yet', async () => {
+		session.map.delete(LIBRARY_AUTH_CONTEXT_KEY);
+		saved.reload();
+		const server = accountServer([wire(1, 'Account copy', 10)]);
+		vi.mocked(ensureLibraryScope).mockImplementationOnce(async () => (session.setItem(LIBRARY_AUTH_CONTEXT_KEY, 'fresh'), undefined));
+		saved.sync();
+		await vi.waitFor(() => expect(saved.has('album', uuid(1))).toBe(true));
+		expect(server.calls[0]).toMatchObject({ method: 'GET' });
+	});
 });
