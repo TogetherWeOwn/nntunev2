@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getMixes, parseMixes, type Mix } from './mixes-client.js';
-import { homeMixes, mixCovers, mixGroups, mixPlaylistId, mixSavedItem, mixTint } from './mixes.js';
+import { homeMixes, mixCovers, mixGroups, mixPlaylistName, mixTint } from './mixes.js';
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const song = (n: number, extra: object = {}) => ({ mbid: id(n), title: `Song ${n}`, artist: 'Artist', release_mbid: id(n % 5 + 1), available: true, track_id: id(n + 20), ...extra });
@@ -83,23 +83,12 @@ describe('mix helpers', () => {
 		expect(mixCovers(parsedMix('daily-1', 'daily', { tracks: [song(1, { release_mbid: null })] }))).toEqual([]);
 	});
 
-	it('gives a mix a new saved id each day, and Discover and Release Radar one per week', () => {
-		const idOn = (key: string, kind: string, day: string, week: string) =>
-			mixPlaylistId(parseMixes({ generated_for: day, week, mixes: [mix(key, kind)] }).mixes[0]!);
-		expect(idOn('daily-1', 'daily', '2026-12-09', '2026-W50')).not.toBe(idOn('daily-1', 'daily', '2026-12-10', '2026-W50'));
-		expect(idOn('discover', 'discover', '2026-12-09', '2026-W50')).toBe(idOn('discover', 'discover', '2026-12-11', '2026-W50'));
-		expect(idOn('discover', 'discover', '2026-12-09', '2026-W50')).not.toBe(idOn('discover', 'discover', '2026-12-14', '2026-W51'));
-	});
-
-	it('saves a mix as one stable playlist of its playable recordings', () => {
-		const picked = parsedMix('daily-2', 'daily', { title: 'Daily Mix 2', tracks: [1, 2, 3].map((n) => song(n, { release_mbid: id(1), art_url: `/v1/releases/${id(1)}/art` })) });
-		expect(mixPlaylistId(picked)).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
-		expect(mixPlaylistId(picked)).toBe(mixPlaylistId({ id: 'daily-2', period: '2026-12-09' }));
-		expect(mixPlaylistId(picked)).not.toBe(mixPlaylistId({ id: 'daily-3', period: '2026-12-09' }));
-		expect(mixSavedItem(picked)).toEqual({
-			kind: 'playlist', id: mixPlaylistId(picked), title: 'Daily Mix 2', subtitle: 'Made for you',
-			artPath: `/v1/art/release/${id(1)}/250`, trackIds: [id(1), id(2), id(3)]
-		});
-		expect(mixSavedItem(picked)).toEqual(mixSavedItem(picked));
+	it('names a saved mix for its day, and Discover and Release Radar for their week', () => {
+		const nameOn = (key: string, kind: string, title: string, day: string, week: string) =>
+			mixPlaylistName(parseMixes({ generated_for: day, week, mixes: [mix(key, kind, { title })] }).mixes[0]!);
+		expect(nameOn('daily-1', 'daily', 'Daily Mix 1', '2026-12-09', '2026-W50')).toBe('Daily Mix 1 · 9 Dec');
+		expect(nameOn('daily-1', 'daily', 'Daily Mix 1', '2026-12-10', '2026-W50')).toBe('Daily Mix 1 · 10 Dec');
+		expect(nameOn('discover', 'discover', 'Discover', '2026-12-09', '2026-W50')).toBe('Discover · week 50');
+		expect(nameOn('discover', 'discover', 'Discover', '2026-12-11', '2026-W50')).toBe('Discover · week 50');
 	});
 });

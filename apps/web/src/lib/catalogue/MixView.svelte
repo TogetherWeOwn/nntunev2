@@ -1,18 +1,21 @@
 <script lang="ts">
 	import '../design/signed-in.css';
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { saved } from '../library/saved.svelte.js';
+	import { memberPlaylists } from '../library/member-playlists.svelte.js';
+	import { playlistHref } from '../library/playlist-menu.js';
 	import { getAppPlayer } from '../player/appPlayerContext.js';
 	import { currentTrack } from '../player/queue.js';
 	import { catalogueVisibility } from '../settings/catalogue-visibility.svelte.js';
 	import ErrorReference from '../shell/ErrorReference.svelte';
+	import { pushToast } from '../shell/toasts.js';
 	import ActionRow from '../ui/ActionRow.svelte';
 	import CollectionHeader from '../ui/CollectionHeader.svelte';
 	import TrackTable from '../ui/TrackTable.svelte';
 	import { rowsSummary, type TrackRow } from '../ui/track-table.js';
 	import type { CatalogueTrack } from './client.js';
 	import MixCover from './MixCover.svelte';
-	import { mixPlaylistId, mixSavedItem, mixTint } from './mixes.js';
+	import { mixPlaylistName, mixTint } from './mixes.js';
 	import { loadMixesWhileMounted, mixes } from './mixes.svelte.js';
 	import { playId, playTracks, shuffled } from './play.js';
 	import RequestButton from './RequestButton.svelte';
@@ -26,6 +29,7 @@
 	const mix = $derived(view.kind === 'ready' ? view.data.mixes.find((entry) => entry.id === id) : undefined);
 
 	loadMixesWhileMounted();
+	onMount(() => void memberPlaylists.load());
 
 	const row = (track: CatalogueTrack): TrackRow => ({
 		key: track.mbid, id: playId(track), title: track.title, artist: track.artist,
@@ -35,13 +39,19 @@
 	});
 	const rows = $derived(mix?.tracks.map(row) ?? []);
 	const missingRows = $derived(catalogueVisibility.showUnavailable ? (mix?.missing.map(row) ?? []) : []);
-	const isSaved = $derived(mix ? saved.has('playlist', mixPlaylistId(mix)) : false);
+	const savedAs = $derived(mix ? memberPlaylists.playlists.find((row) => row.name === mixPlaylistName(mix)) : undefined);
+	const isSaved = $derived(!!savedAs);
 	const tint = $derived(mix && `color-mix(in srgb, var(--nt-accent) ${mixTint(mix.id).strength}%, var(--nt-bg))`);
 
-	function toggleSaved() {
-		if (mix) saved.toggle(mixSavedItem(mix));
+	// A saved mix is a playlist the member owns and may edit, so saving again opens it rather than deleting it.
+	async function toggleSaved() {
+		if (!mix) return;
+		if (savedAs) return void goto(playlistHref(savedAs.id));
+		const name = mixPlaylistName(mix);
+		const made = await memberPlaylists.create({ name, tracks: mix.tracks.map((track) => track.mbid) });
+		if (made) pushToast(`Saved ${name} to Your Library`);
 	}
-	const menuLabel = $derived(isSaved ? 'Remove from Your Library' : 'Save to Your Library');
+	const menuLabel = $derived(isSaved ? 'Open saved playlist' : 'Save to Your Library');
 </script>
 
 <svelte:head><title>{mix ? `${mix.title} — NNTune` : 'Made For You — NNTune'}</title></svelte:head>
