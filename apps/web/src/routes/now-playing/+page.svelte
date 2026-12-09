@@ -10,7 +10,6 @@
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
-	import { sampleCoverColour } from '#lib/ui/cover-colour.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 
 	// A loader can supply verified local cues for the current queue entry.
@@ -27,15 +26,6 @@
 	const artist = $derived(track ? displayArtist(track) : null);
 	// The entry's showLyrics opens lyrics for the track playing on arrival only, not every later track.
 	const arrivedOn = player.selection.track?.id;
-	let hero = $state<string | null>(null);
-	$effect(() => {
-		const src = track?.artworkUrl;
-		hero = null;
-		if (!src) return;
-		const abort = new AbortController();
-		void sampleCoverColour(src, abort.signal).then((found) => { if (!abort.signal.aborted) hero = found; });
-		return () => abort.abort();
-	});
 	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
 	$effect(() => {
@@ -131,7 +121,7 @@
 	<title>Now Playing — NNTune</title>
 </svelte:head>
 
-<main class="expanded" class:fullscreen-unavailable={!fullscreenAvailable} id="main-content" style:--hero={hero ?? 'var(--nt-accent)'} use:observeFullscreen>
+<main class="expanded" class:fullscreen-unavailable={!fullscreenAvailable} id="main-content" use:observeFullscreen>
 	<header class="expanded-header">
 		{#if page.state.nowPlayingFromMini === true}
 			<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>
@@ -220,13 +210,13 @@
 		line-height: normal;
 		overflow-wrap: anywhere;
 	}
-	/* The shell paints every <main> with the pane colour, so the cover's gradient sits behind the content instead. */
+	/* The shell paints every <main> with the pane colour, so the accent gradient sits behind the content instead. */
 	.expanded::before {
 		content: '';
 		position: absolute;
 		inset: 0;
 		z-index: -1;
-		background: linear-gradient(to bottom, color-mix(in srgb, var(--hero) 40%, var(--nt-shell-pane)), var(--nt-shell-pane) 85%);
+		background: linear-gradient(to bottom, color-mix(in srgb, var(--nt-accent) 30%, var(--nt-shell-pane)), var(--nt-shell-pane) 85%);
 	}
 	.expanded:fullscreen { overflow: auto; }
 	.expanded-header {

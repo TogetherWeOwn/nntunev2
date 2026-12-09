@@ -27,7 +27,7 @@
 
 <section class="queue-panel" class:page aria-labelledby={titleId} bind:this={root}>
 	<header>
-		<svelte:element this={page ? 'h1' : 'h2'} id={titleId}>Queue</svelte:element>
+		{#if page}<h1 id={titleId}>Queue</h1>{:else}<h2 id={titleId}>Queue</h2>{/if}
 		{#if !page}
 			<button type="button" aria-label="Close queue panel" title="Close queue panel" onclick={close}><Icon name="x" size={18} /></button>
 		{/if}

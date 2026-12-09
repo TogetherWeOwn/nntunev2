@@ -140,7 +140,7 @@
 		max-inline-size: 65ch;
 		margin-block-start: var(--nt-space-3);
 		border-radius: var(--nt-radius-pane);
-		background: color-mix(in srgb, var(--hero, var(--nt-accent)) 40%, var(--nt-shell-pane));
+		background: color-mix(in srgb, var(--nt-accent) 30%, var(--nt-shell-pane));
 		font-size: var(--nt-text-sm);
 	}
 	details[open] {
@@ -158,7 +158,7 @@
 		position: sticky;
 		inset-block-start: 0;
 		z-index: 1;
-		background: color-mix(in srgb, var(--hero, var(--nt-accent)) 40%, var(--nt-shell-pane));
+		background: color-mix(in srgb, var(--nt-accent) 30%, var(--nt-shell-pane));
 	}
 	ol {
 		list-style: none;
