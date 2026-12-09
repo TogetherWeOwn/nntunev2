@@ -5,7 +5,7 @@ use futures_util::StreamExt;
 use nntune_core::{
     digest_enrollment::{PlaybackManifest, StoredManifest},
     media_envelope::EnvelopeContext,
-    playback_custody::{self, CustodySnapshot, LEASE_PATH, RESOLVE_PATH},
+    playback_custody::{self, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH},
     s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
 };
 use zeroize::Zeroizing;
@@ -34,6 +34,8 @@ struct Resolved {
     media: S3MediaMetadata,
     manifest: StoredManifest,
     record: [u8; 230],
+    /// Absent when the API predates the clock headers.
+    clock: Option<PlayClock>,
 }
 
 impl<'a> WorkerSource<'a> {
@@ -131,6 +133,11 @@ impl<'a> WorkerSource<'a> {
         if response.status_code() != 200 {
             return None;
         }
+        let header = |name| response.headers().get(name).ok().flatten();
+        let clock = PlayClock::from_headers(
+            header(playback_custody::LEASE_SLOT_HEADER).as_deref(),
+            header(playback_custody::TRACK_DURATION_HEADER).as_deref(),
+        );
         let mut stream = Box::pin(response.stream().ok()?);
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
@@ -181,7 +188,15 @@ impl<'a> WorkerSource<'a> {
             media,
             manifest,
             record,
+            clock,
         })
+    }
+
+    /// The play's lease slot and track length with its plaintext size, once
+    /// resolved; `None` when the API sent no clock headers.
+    pub(super) fn clock(&self) -> Option<(PlayClock, u64)> {
+        let resolved = self.resolved.get()?;
+        Some((resolved.clock?, resolved.snapshot.plaintext_len))
     }
 }
 
