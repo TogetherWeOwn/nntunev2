@@ -42,6 +42,7 @@ pub mod catalogue_detail;
 #[path = "../tests/fixtures/catalogue_playback_wasm.rs"]
 mod catalogue_playback_wasm;
 pub mod catalogue_search;
+#[cfg(not(feature = "browser-playback-worker"))]
 pub mod catalogue_share;
 pub mod catalogue_suggest;
 pub mod credential_session_store;
