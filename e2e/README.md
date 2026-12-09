@@ -282,7 +282,7 @@ How the suite uses them:
 
 ## Live signed-in suite
 
-`live/` holds signed-in journeys (login, search, autocomplete, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, on a disposable remote desktop, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, create and delete playlists; it never submits a song request and never touches passkey, billing or account settings.
+`live/` holds signed-in journeys (login, search, live search, albums, playback, queue, library, playlists, requests) timed step by step against production. It runs only from the ops host, on a disposable remote desktop, with a short-lived member session in a Playwright `storageState` file; with `NNTUNE_LIVE_STATE` unset every spec skips, and no CI job runs it. The owner account may save, create and delete playlists; it never submits a song request and never touches passkey, billing or account settings.
 
 The suite reads the member's own requests at run time, so nobody supplies a list. A member sees the album page, never the exact edition, so a ready release request is complete when every track on the requested release has a playable match on its release group's album page: the same recording, or the same title ignoring case and surrounding space. A ready recording request is complete when that recording is `available` to that member. A failure names the request and its unmatched tracks. The request list returns at most 100 rows with no cursor, so the check fails if it is full.
 

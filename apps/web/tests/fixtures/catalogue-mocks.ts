@@ -53,14 +53,6 @@ export async function installCatalogueMocks(page: Page): Promise<void> {
 		const request = route.request();
 		const { pathname, searchParams } = new URL(request.url());
 		const parts = pathname.split('/');
-		if (pathname === '/v1/search/suggest') {
-			const q = (searchParams.get('q') ?? '').toLowerCase();
-			const hit = (text: string) => text.toLowerCase().startsWith(q);
-			return json(route, { query: q, items: [
-				...artists.filter((row) => hit(row.name)).map((row) => ({ kind: 'artist', mbid: row.mbid, title: row.name, subtitle: 'Artist' })),
-				...albums.filter((row) => hit(row.title)).map((row) => ({ kind: 'album', mbid: row.mbid, title: row.title, subtitle: `Album · ${row.artist}` }))
-			].slice(0, 8) });
-		}
 		if (pathname === '/v1/search/lyrics') {
 			const limit = Number(searchParams.get('limit') ?? 5);
 			return json(route, { items: tracks.slice(0, 4).map((row) => ({ ...strip(row), snippet: `${row.title.toLowerCase()} on the quiet water` })).slice(0, limit) });
