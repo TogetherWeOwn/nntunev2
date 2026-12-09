@@ -58,7 +58,12 @@ fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, b
         true => track.album.as_deref().map(bare) == Some(bare(&hints.title)),
         false => key(&track.title) == key(&hints.title),
     };
-    (!same_artist, !same_title)
+    // An album target is told from its compilation copies by artist first; a recording
+    // by its title first, as the source may credit it to fewer artists than MusicBrainz.
+    match release {
+        true => (!same_artist, !same_title),
+        false => (!same_title, !same_artist),
+    }
 }
 
 /// A failed read while confirming by tracklist: the source or the mirror.
@@ -101,7 +106,7 @@ async fn by_tracklist<D: MatchDeps>(
             upcs.push(upc);
         }
     }
-    let mut confirmed: Vec<Vec<SourceTrack>> = Vec::new();
+    let recording = target.kind == TargetKind::Recording;
     for upc in upcs.into_iter().take(MAX_TRACKLIST_ALBUMS) {
         let found = d.source().search(&SearchQuery::Upc(upc.clone())).await?;
         let on_album =
@@ -112,26 +117,22 @@ async fn by_tracklist<D: MatchDeps>(
         let Some(first) = album.first() else {
             continue;
         };
-        if tracklist_confirms(&album, release) && !d.mirror().other_edition(target, first).await? {
-            confirmed.push(album);
+        if !tracklist_confirms(&album, release) || d.mirror().other_edition(target, first).await? {
+            continue;
+        }
+        let track = match recording {
+            true => track_of_recording(&album, release, &target.mbid),
+            false => album.iter().find(|t| t.album_source_id.is_some()),
+        };
+        if let Some(track) = track {
+            return Ok(Tracklist::Confirmed(Box::new(Chosen {
+                candidate: Candidate::from(track),
+                release_mbid: Some(release.release_mbid.clone()),
+                recording_mbid: recording.then(|| target.mbid.clone()),
+            })));
         }
     }
-    let Some(album) = confirmed.first() else {
-        return Ok(Tracklist::NoAlbum);
-    };
-    let recording = target.kind == TargetKind::Recording;
-    let track = match recording {
-        true => track_of_recording(album, release, &target.mbid),
-        false => album.iter().find(|t| t.album_source_id.is_some()),
-    };
-    Ok(match track {
-        Some(track) => Tracklist::Confirmed(Box::new(Chosen {
-            candidate: Candidate::from(track),
-            release_mbid: Some(release.release_mbid.clone()),
-            recording_mbid: recording.then(|| target.mbid.clone()),
-        })),
-        None => Tracklist::NoAlbum,
-    })
+    Ok(Tracklist::NoAlbum)
 }
 
 /// Searches the source (barcode, ISRC, then text) and accepts a
@@ -148,6 +149,7 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         true => d.mirror().tracklist_without_isrcs(&job.target).await?,
         false => None,
     };
+    let by_tracks = tracklist.is_some();
     let mut walked: Vec<SourceTrack> = Vec::new();
     'search: for query in queries(&hints) {
         let found = match d.source().search(&query).await {
@@ -179,7 +181,9 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         let target = &target;
         let mut outcomes = stream::iter(&reachable)
             .map(|track| async move {
-                let by_barcode = match track.upc.is_some() {
+                // A release without ISRCs is confirmed by its whole tracklist after the walk,
+                // not by one track's barcode: the fetched files carry no ISRC to check the rest.
+                let by_barcode = match track.upc.is_some() && !by_tracks {
                     true => d.mirror().barcode_at(target, track).await?,
                     false => None,
                 };

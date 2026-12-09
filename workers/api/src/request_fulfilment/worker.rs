@@ -421,6 +421,9 @@ async fn step<D: FulfilmentDeps>(
             }
         }
         State::Failed { reason } if reason == NOT_ON_SOURCE => {
+            // A new attempt: the week it was parked must not count against its throttle window.
+            let mut job = job;
+            job.created_at = now;
             transition(job, State::Queued, now, now)
         }
         State::NeedsReview { .. } | State::Playable | State::Failed { .. } => job,

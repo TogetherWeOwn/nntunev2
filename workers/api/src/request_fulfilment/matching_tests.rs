@@ -327,6 +327,12 @@ fn a_tracklist_that_is_not_the_release_never_confirms_it() {
     let mut d = zama(190_000);
     d.mirror.tracklist = None;
     assert!(parked(&matched(&d, release(), 0)));
+    // One track's barcode verdict never stands in for the tracklist of a release without ISRCs.
+    let mut d = zama(193_400);
+    d.mirror
+        .barcodes
+        .insert(format!("{ZAMA_UPC}-1"), album_on(REL));
+    assert!(parked(&matched(&d, release(), 0)));
     // Albums the mirror knows by the barcode of another release of the group are not this release.
     let mut d = zama(190_000);
     for upc in [ZAMA_UPC, ZAMA_UPC_DELUXE] {

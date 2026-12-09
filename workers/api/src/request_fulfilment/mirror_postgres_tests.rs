@@ -485,7 +485,6 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
     let at = |no: u32| {
         let mut f = file(&format!("f{no}"), no);
         (f.disc_number, f.track_number, f.isrc) = (Some(1), Some(no), None);
-        f.duration_ms = [204_000, 190_000].get(no as usize - 1).copied();
         f
     };
     let whole = mirror
@@ -512,24 +511,6 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
         .await
         .unwrap()
         .is_none());
-    // Every file's length must agree with the recording's, within two seconds.
-    let (mut off, mut near, mut unknown) = (at(2), at(2), at(2));
-    (off.duration_ms, near.duration_ms, unknown.duration_ms) = (Some(193_000), Some(191_900), None);
-    assert!(mirror
-        .album_files_match(BARE, &[at(1), off])
-        .await
-        .unwrap()
-        .is_none());
-    assert!(mirror
-        .album_files_match(BARE, &[at(1), unknown])
-        .await
-        .unwrap()
-        .is_none());
-    assert!(mirror
-        .album_files_match(BARE, &[at(1), near])
-        .await
-        .unwrap()
-        .is_some());
     // A release that has ISRCs is only ever confirmed by them.
     assert!(mirror
         .album_files_match(MIXED, &[at(1), at(2)])

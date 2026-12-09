@@ -493,5 +493,8 @@ fn a_job_not_on_the_source_is_matched_again_after_a_week() {
         .results
         .insert("GBAAA0000001".into(), vec![track("t1", 1)]);
     block_on(run_tick(&d, 7 * 86_400)).unwrap();
-    assert_eq!(d.store.job("r1").unwrap().state.as_str(), "fetching");
+    let job = d.store.job("r1").unwrap();
+    assert_eq!(job.state.as_str(), "fetching");
+    // A new attempt: the parked week is not part of its throttle window.
+    assert_eq!(job.created_at, 7 * 86_400);
 }

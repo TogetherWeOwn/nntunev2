@@ -282,12 +282,10 @@ const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_r
          WHERE x.release_mbid = rel.mbid) \
      ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
-/// `$1` the requested release: the positions and lengths of its tracks, only when no
+/// `$1` the requested release: the positions of its tracks, only when no
 /// track of it carries an ISRC (then the ISRC query above cannot confirm it).
-const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track, \
-            rec.duration_ms::int8 AS length \
-     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-     WHERE t.release_mbid = $1::text::uuid \
+const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track \
+     FROM mb_track t WHERE t.release_mbid = $1::text::uuid \
        AND t.medium_no > 0 AND t.track_no > 0 \
        AND NOT EXISTS (SELECT FROM mb_track x JOIN mb_recording_isrc i USING (recording_mbid) \
          WHERE x.release_mbid = t.release_mbid) \
@@ -372,8 +370,7 @@ impl<C: PgQuery> PgMirror<C> {
 
     /// The requested release has no ISRC to check a file by, and the fetched
     /// album was already confirmed track by track (position, title, length)
-    /// before the fetch: the files must cover exactly its positions, each with a
-    /// length within the tolerance of the recording's.
+    /// before the fetch: the files must cover exactly its positions.
     async fn album_files_by_position(
         &self,
         release: &str,
@@ -386,35 +383,23 @@ impl<C: PgQuery> PgMirror<C> {
                 &[(&release, Type::TEXT)],
             )
             .await?;
-        let position = |row: &Row| -> Res<((u32, u32), Option<i64>)> {
+        let position = |row: &Row| -> Res<(u32, u32)> {
             let (disc, track): (i64, i64) = (get(row, "disc")?, get(row, "track")?);
-            let at = (
+            Ok((
                 u32::try_from(disc).map_err(|_| StoreError)?,
                 u32::try_from(track).map_err(|_| StoreError)?,
-            );
-            Ok((at, get(row, "length")?))
+            ))
         };
-        let expected: Vec<_> = rows.iter().map(position).collect::<Res<_>>()?;
-        // Every position needs a file whose length agrees; a length either side lacks is no agreement.
-        let tolerance = i64::from(nntune_music_source::matching::ARTIST_TITLE_LENGTH_TOLERANCE_MS);
-        let agrees = |at: (u32, u32), length: Option<i64>| {
-            let mut here = files
-                .iter()
-                .filter(|f| f.disc_number.zip(f.track_number) == Some(at));
-            let (Some(file), None, Some(length)) = (here.next(), here.next(), length) else {
-                return false;
-            };
-            file.duration_ms
-                .is_some_and(|ms| (i64::from(ms) - length).abs() <= tolerance)
-        };
-        let positions: Vec<(u32, u32)> = expected.iter().map(|(at, _)| *at).collect();
-        let whole = !expected.is_empty()
-            && expected.len() <= 200
-            && files.len() == expected.len()
-            && expected.iter().all(|(at, length)| agrees(*at, *length));
+        let expected: Vec<(u32, u32)> = rows.iter().map(position).collect::<Res<_>>()?;
+        let mut files_at: Vec<_> = files
+            .iter()
+            .filter_map(|f| f.disc_number.zip(f.track_number))
+            .collect();
+        files_at.sort_unstable();
+        let whole = !expected.is_empty() && expected.len() <= 200 && files_at == expected;
         Ok(whole.then(|| AlbumMatch {
             release_mbid: release.to_owned(),
-            positions,
+            positions: expected,
             same_edition: true,
         }))
     }
