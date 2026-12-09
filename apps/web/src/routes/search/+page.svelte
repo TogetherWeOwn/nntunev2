@@ -20,6 +20,7 @@
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
+	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import SearchBox from '#lib/search/SearchBox.svelte';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
@@ -169,7 +170,7 @@
 	{:else if view && query.length >= QUERY_MIN}
 		<div class="results" aria-busy={phase === 'loading'}>
 			{#if total}
-				<SearchResultsView results={view} tab={tab.id} {tabHref} {playingId} onplay={play} />
+				<SearchResultsView results={view} tab={tab.id} {tabHref} {playingId} playing={player.transportStatus === 'playing'} onplay={play} />
 			{:else}
 				<div class="notice empty">
 					<p><strong>No {tab.id === 'all' ? 'results' : tab.label.toLowerCase()} for “{query}”</strong></p>
@@ -190,10 +191,16 @@
 			<div class="recents" role="group" aria-labelledby="recent-searches">
 				<header>
 					<h2 id="recent-searches">Recent searches</h2>
-					<button type="button" onclick={() => saveRecentFinds(session, local, (recents = []))}>Clear</button>
+					<button type="button" onclick={() => saveRecentFinds(session, local, (recents = []))}>Clear all</button>
 				</header>
 				<ul role="list">
-					{#each recents as recent (recent)}<li><a href={tabHref('all', recent)}><Icon name="search" size={16} />{recent}</a></li>{/each}
+					{#each recents as recent (recent)}
+						<li>
+							<a href={tabHref('all', recent)}><Icon name="search" size={20} />{recent}</a>
+							<button type="button" aria-label={`Remove ${recent} from recent searches`}
+								onclick={() => saveRecentFinds(session, local, (recents = recents.filter((entry) => entry !== recent)))}><Icon name="x" size={18} /></button>
+						</li>
+					{/each}
 				</ul>
 			</div>
 		{/if}
@@ -214,8 +221,8 @@
 				</Shelf>
 			{/if}
 		{/if}
-		{#if libraryEmpty}
-			<p class="nt-signed-empty">Nothing in your library yet. Search above for something to play, or <a href="/requests">request music</a>.</p>
+		{#if libraryEmpty && !recents.length}
+			<EmptyState icon="search" title="Find something to play" hint="Search above for songs, artists and albums." action={{ label: 'Request music', href: '/requests' }} />
 		{/if}
 	{/if}
 </main>
@@ -238,8 +245,15 @@
 	.empty p:last-child { color: var(--nt-fg-muted); }
 	.recents header { display: flex; align-items: baseline; justify-content: space-between; }
 	.recents h2 { margin: 0; font-size: var(--nt-text-2xl); font-weight: var(--nt-weight-strong); }
-	.recents button { padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
-	.recents ul { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); margin: var(--nt-space-px-8) 0 0; padding: 0; list-style: none; }
-	.recents a { display: inline-flex; align-items: center; gap: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); padding-inline: var(--nt-space-px-16); border-radius: var(--nt-radius-pill); background: var(--nt-surface-tint); color: var(--nt-fg); text-decoration: none; }
-	.recents a:hover { background: var(--nt-surface-tint-hover); }
+	.recents header button { padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
+	.recents header button:hover { color: var(--nt-fg); text-decoration: underline; }
+	.recents ul { display: grid; margin: var(--nt-space-px-8) 0 0; padding: 0; list-style: none; }
+	.recents li { display: flex; align-items: center; border-radius: var(--nt-radius-sm); }
+	.recents li:hover, .recents li:focus-within { background: var(--nt-shell-hover); }
+	.recents a { display: flex; flex: 1; align-items: center; gap: var(--nt-space-px-16); min-inline-size: 0; min-block-size: 3rem; padding-inline: var(--nt-space-px-12); color: var(--nt-fg); text-decoration: none; }
+	.recents a:focus-visible { outline-offset: -2px; }
+	.recents li button { display: grid; place-items: center; inline-size: 2rem; block-size: 2rem; min-block-size: 0; margin-inline-end: var(--nt-space-px-8); padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nt-fg-muted); cursor: pointer; opacity: 0; }
+	.recents li:hover button, .recents li:focus-within button { opacity: 1; }
+	.recents li button:hover { color: var(--nt-fg); }
+	@media (pointer: coarse) { .recents li button { opacity: 1; } }
 </style>

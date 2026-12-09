@@ -8,11 +8,14 @@
 	import MediaCard from './MediaCard.svelte';
 	import Shelf from './Shelf.svelte';
 	import TopResult from './TopResult.svelte';
-	import TrackList from './TrackList.svelte';
+	import RequestButton from './RequestButton.svelte';
+	import { playId } from './play.js';
+	import { catalogueTrackRow } from './track-rows.js';
+	import TrackTable from '../ui/TrackTable.svelte';
 	import type { CatalogueAlbum, CatalogueTrack } from './client.js';
 
-	let { results, tab, tabHref, playingId, onplay }: {
-		results: SearchResults; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null;
+	let { results, tab, tabHref, playingId, playing = false, onplay }: {
+		results: SearchResults; tab: Tab; tabHref: (tab: Tab) => string; playingId: string | null; playing?: boolean;
 		onplay: (tracks: readonly CatalogueTrack[], index: number) => void;
 	} = $props();
 
@@ -25,6 +28,12 @@
 	const albumLines = (album: CatalogueAlbum) => [[album.year, album.artist].filter(Boolean).join(' · ')];
 </script>
 
+{#snippet songTable()}
+	<TrackTable rows={songs.map(catalogueTrackRow)} label="Songs" {playingId} {playing}
+		onplay={(row) => onplay(songs, songs.findIndex((track) => playId(track) === row.id))}>
+		{#snippet request(row)}<RequestButton kind="recording" mbid={row.key} title={row.title} />{/snippet}
+	</TrackTable>
+{/snippet}
 {#snippet artistCards()}
 	{#each artists as artist (artist.mbid)}
 		<MediaCard title={artist.name} lines={['Artist']} art={artistImagePath(artist.mbid, 250)} href={`/artist/${artist.mbid}`} round />
@@ -51,14 +60,14 @@
 		{#if songs.length}
 			<div role="group" aria-labelledby="songs-result">
 				<h2 id="songs-result">Songs</h2>
-				<TrackList label="Songs" tracks={songs} {playingId} onplay={(index) => onplay(songs, index)} />
+				{@render songTable()}
 			</div>
 		{/if}
 	</div>
 	{#if artists.length}<Shelf title="Artists" href={tabHref('artists')}>{@render artistCards()}</Shelf>{/if}
 	{#if albums.length}<Shelf title="Albums" href={tabHref('albums')}>{@render albumCards()}</Shelf>{/if}
 {:else if tab === 'songs'}
-	<TrackList label="Songs" tracks={songs} {playingId} onplay={(index) => onplay(songs, index)} />
+	{@render songTable()}
 {:else}
 	<div class="grid">{@render (tab === 'artists' ? artistCards : albumCards)()}</div>
 {/if}
