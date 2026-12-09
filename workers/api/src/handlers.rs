@@ -2862,6 +2862,17 @@ pub trait Store {
     > {
         async { Ok(Default::default()) }
     }
+    /// What `GET /v1/me/mixes` ranks, before anything is known to be playable:
+    /// the member's plays and marks, and the mirror's facts for at most
+    /// `mixes::MAX_CANDIDATES` recordings they played, liked or may want.
+    fn member_mix_candidates(
+        &self,
+        _user_id: &str,
+        _now: u64,
+        _follow: &[String],
+    ) -> impl Future<Output = Result<crate::mixes::Candidates, StoreError>> {
+        async { Err(StoreError) }
+    }
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -6936,6 +6947,16 @@ pub(crate) async fn available_recordings(
         .collect())
 }
 
+/// The private-listening policy, when browser playback is on.
+fn browser_playback_policy<'c>(
+    store: &impl Store,
+    cfg: &'c Config,
+) -> Option<&'c crate::private_listening::PrivateListening> {
+    cfg.private_listening
+        .as_ref()
+        .filter(|_| store.browser_playback_enabled())
+}
+
 /// Recording to the track id browser play opens, or `None` when browser
 /// playback is off and the library ledger answers instead. With no `mbids`,
 /// the whole playable catalogue.
@@ -6945,11 +6966,7 @@ async fn browser_playable(
     user_id: &str,
     mbids: Option<&[&str]>,
 ) -> Result<Option<crate::catalogue::Playable>, StoreError> {
-    let Some(policy) = cfg
-        .private_listening
-        .as_ref()
-        .filter(|_| store.browser_playback_enabled())
-    else {
+    let Some(policy) = browser_playback_policy(store, cfg) else {
         return Ok(None);
     };
     let valid: Option<Vec<&str>> = mbids.map(|mbids| {
@@ -7131,6 +7148,10 @@ pub(crate) mod member_playlists_http;
 mod member_devices_http;
 #[path = "member_hidden.rs"]
 mod member_hidden;
+
+#[path = "member_mixes.rs"]
+mod member_mixes;
+
 #[path = "member_settings.rs"]
 mod member_settings;
 
@@ -11224,6 +11245,7 @@ fn is_fixed_path(path: &str) -> bool {
             | crate::native_rest::MEMBER_LIBRARY_PATH
             | crate::native_rest::MEMBER_LIBRARY_IMPORT_PATH
             | daylist::PATH
+            | member_mixes::PATH
             | "/v1/library"
             | "/api/library"
             | "/v1/artists"
@@ -11797,6 +11819,9 @@ where
         ("POST", "/v1/session/logout") => heap_route(|| session_logout(ctx, req)).await,
         ("POST", "/v1/session/revoke-all") => heap_route(|| session_revoke_all(ctx, req)).await,
         ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
+        ("GET", _) if bare_path == member_mixes::PATH => {
+            heap_route(|| member_mixes::get(ctx, req, query)).await
+        }
         ("GET", member_settings::PATH) => heap_route(|| member_settings::get(ctx, req)).await,
         ("PUT", member_settings::PATH) => heap_route(|| member_settings::put(ctx, req)).await,
         ("GET", member_hidden::PATH) => heap_route(|| member_hidden::list(ctx, req)).await,
@@ -12343,6 +12368,9 @@ pub(crate) mod tests {
         member_show_unavailable: RefCell<HashMap<String, bool>>,
         member_hidden: RefCell<Vec<(String, crate::preference_rows::HiddenRow)>>,
         member_library: RefCell<Vec<(String, crate::preference_rows::LibraryItem)>>,
+        mix_candidates: RefCell<Option<crate::mixes::Candidates>>,
+        /// The size of each playable lookup's recording list; `None` is the whole catalogue.
+        playable_asked: RefCell<Vec<Option<usize>>>,
         suggestions: RefCell<Vec<crate::catalogue_suggest::Suggestion>>,
         new_releases: RefCell<crate::catalogue_new_releases::Feed>,
         new_releases_queries: RefCell<Vec<crate::catalogue_new_releases::NewReleasesQuery>>,
@@ -12932,6 +12960,17 @@ pub(crate) mod tests {
             Ok(())
         }
 
+        async fn member_mix_candidates(
+            &self,
+            _: &str,
+            _: u64,
+            follow: &[String],
+        ) -> Result<crate::mixes::Candidates, StoreError> {
+            let mut candidates = self.mix_candidates.borrow().clone().ok_or(StoreError)?;
+            candidates.follow = follow.to_vec();
+            Ok(candidates)
+        }
+
         async fn browser_playable_tracks(
             &self,
             _: &str,
@@ -12939,6 +12978,9 @@ pub(crate) mod tests {
             recordings: Option<&[&str]>,
         ) -> Result<crate::catalogue::Playable, StoreError> {
             let playable = self.browser_playable.borrow();
+            self.playable_asked
+                .borrow_mut()
+                .push(recordings.map(|recordings| recordings.len()));
             let wanted = |mbid: &str| recordings.is_none_or(|r| r.contains(&mbid));
             Ok(playable
                 .iter()
@@ -24136,6 +24178,7 @@ pub(crate) mod tests {
     include!("../tests/fixtures/member_library.rs");
     include!("../tests/fixtures/member_playlists.rs");
     include!("../tests/fixtures/play_counts_daylist.rs");
+    include!("../tests/fixtures/member_mixes.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

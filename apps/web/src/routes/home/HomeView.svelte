@@ -8,6 +8,7 @@
 	import { ApiClient } from '#lib/api/client.js';
 	import { artistImagePath } from '#lib/catalogue/client.js';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
+	import MixShelf from '#lib/catalogue/MixShelf.svelte';
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { artAt, libraryArt } from '#lib/library/art.js';
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
@@ -106,6 +107,8 @@
 	{#if !requiresSignIn && !accessRefused}<QuickAccess {tiles} />{/if}
 
 	{#if !requiresSignIn && !accessRefused}<DaylistCard />{/if}
+
+	{#if !requiresSignIn && !accessRefused}<MixShelf />{/if}
 
 	{#if recent.length > 0}
 		<Shelf title="Recently played" href="/library/recent">

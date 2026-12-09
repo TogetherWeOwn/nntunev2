@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import Artwork from '../player/Artwork.svelte';
 	import type { TrackRequestKind } from '../api/client.js';
@@ -6,10 +7,12 @@
 	import RequestButton from './RequestButton.svelte';
 
 	// `save` puts a Save or Follow toggle on the art; `pin` puts a Pin toggle there for an item that is already saved.
-	let { title, lines = [], art, color = null, href, round = false, available = true, onplay, request, save, pin }: {
-		title: string; lines?: readonly string[]; art: string | null; color?: string | null; href: string; round?: boolean; available?: boolean;
+	let { title, lines = [], art = null, color = null, href, round = false, available = true, onplay, request, save, pin, cover }: {
+		title: string; lines?: readonly string[]; art?: string | null; color?: string | null; href: string; round?: boolean; available?: boolean;
 		onplay?: () => void; request?: { kind: TrackRequestKind; mbid: string };
 		save?: SavedTarget; pin?: { kind: SavedKind; id: string };
+		/** Replaces the artwork, for a cover that is drawn rather than fetched. */
+		cover?: Snippet;
 	} = $props();
 	const isSaved = $derived(!!save && saved.has(save.kind, save.id));
 	const follows = $derived(save?.kind === 'artist');
@@ -18,7 +21,7 @@
 
 <article class="card" class:round>
 	<div class="art">
-		<Artwork src={art} {color} sizes="9.5rem" alt={`${title} artwork`} class="image" />
+		{#if cover}<div class="image">{@render cover()}</div>{:else}<Artwork src={art} {color} sizes="9.5rem" alt={`${title} artwork`} class="image" />{/if}
 		{#if !available}<span class="chip">Not in catalogue</span>{/if}
 		{#if save}
 			<button type="button" class="toggle" class:on={isSaved} aria-pressed={isSaved} aria-label={`${follows ? 'Follow' : 'Save'} ${title}`}

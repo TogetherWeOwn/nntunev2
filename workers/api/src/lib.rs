@@ -92,6 +92,8 @@ mod magic_redemption;
 pub mod member_devices;
 pub mod member_playlists;
 pub mod meter_sink;
+pub mod mixes;
+pub mod mixes_store;
 pub mod music_source_runtime;
 pub mod native_rest;
 pub mod original_source;
