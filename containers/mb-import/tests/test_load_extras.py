@@ -58,8 +58,9 @@ def write_fixture(directory, gzipped=("mb_area", "mb_artist_link")):
         lines = []
         for row in FIXTURE[table]:
             kept = iter(row)
-            fields = [next(kept) if name != "-" else "ignored" for name in columns[:-1]]
-            lines.append("\t".join([*fields, TS]) + "\n")
+            stamped = columns[-1] == "-"
+            fields = [next(kept) if name != "-" else "ignored" for name in (columns[:-1] if stamped else columns)]
+            lines.append("\t".join([*fields, TS] if stamped else fields) + "\n")
         text = "".join(lines)
         path = directory / f"mbdump-{sidecar}.tsv"
         if table in gzipped:
@@ -84,7 +85,8 @@ class OfflineTest(unittest.TestCase):
         created = set(re.findall(r"CREATE TABLE IF NOT EXISTS public\.(\w+)", sql))
         self.assertEqual(created - {"mb_extras_load"}, set(load_extras.SIDECARS))
         for table, (_, spec) in load_extras.SIDECARS.items():
-            self.assertEqual(spec.split()[-1], "-", f"{table} sidecar must end with the dump timestamp")
+            if table != "mb_artist_genre":  # wikidata_genres.py writes no timestamp
+                self.assertEqual(spec.split()[-1], "-", f"{table} sidecar must end with the dump timestamp")
 
     def test_dry_run_counts_rows_and_hashes_decoded_bytes(self):
         result = run(self.dir, "--dry-run")

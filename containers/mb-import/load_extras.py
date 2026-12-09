@@ -19,7 +19,7 @@ from pathlib import Path
 
 # table -> (sidecar name, sidecar columns). A column is a table column name or
 # "-" for a field the table does not keep. Every sidecar ends with the ETL's
-# dump timestamp, the last "-". Rows load in this order; it does not matter, as
+# dump timestamp, the last "-" (artist_genre, written by wikidata_genres.py, has none). Rows load in this order; it does not matter, as
 # the tables have no foreign keys.
 SIDECARS = {
     "mb_area": ("area", "mbid name iso_3166_1 -"),
@@ -27,7 +27,7 @@ SIDECARS = {
                                       "end_date end_prec ended -"),
     "mb_artist_alias": ("artist_alias", "artist_mbid name locale - is_primary -"),
     "mb_genre": ("genre", "mbid name -"),
-    "mb_artist_genre": ("artist_genre", "artist_mbid genre_mbid -"),
+    "mb_artist_genre": ("artist_genre", "artist_mbid genre_mbid"),
     "mb_release_group_info": ("release_group_info", "release_group_mbid first_release_date "
                                                     "first_release_prec secondary_types -"),
     "mb_release_info": ("release_info", "release_mbid release_date release_prec country -"),
@@ -47,8 +47,9 @@ class LoadError(Exception):
     pass
 
 
-def locate(directory, sidecar):
-    found = [p for p in (directory / f"mbdump-{sidecar}.tsv", directory / f"mbdump-{sidecar}.tsv.gz") if p.is_file()]
+def locate(directories, sidecar):
+    found = [p for d in directories for p in (d / f"mbdump-{sidecar}.tsv", d / f"mbdump-{sidecar}.tsv.gz")
+             if p.is_file()]
     if len(found) != 1:
         raise LoadError(f"expected exactly one mbdump-{sidecar}.tsv or .tsv.gz, found {len(found)}")
     return found[0]
@@ -137,7 +138,8 @@ def load(table, columns, path, digest, count):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directories", type=Path, nargs="+",
+                        help="the curated snapshot, then any directory holding mbdump-artist_genre.tsv")
     parser.add_argument("--only", action="append", choices=sorted(SIDECARS), metavar="TABLE")
     parser.add_argument("--dry-run", action="store_true", help="check files and column counts, no database")
     args = parser.parse_args(argv)
@@ -147,7 +149,7 @@ def main(argv=None):
         sidecar, spec = SIDECARS[table]
         columns = spec.split()
         try:
-            path = locate(args.directory, sidecar)
+            path = locate(args.directories, sidecar)
             scanned[table] = (columns, path, *scan(path, len(columns)))
         except (LoadError, OSError, EOFError) as error:
             print(f"load_extras: {table}: {error}", file=sys.stderr)

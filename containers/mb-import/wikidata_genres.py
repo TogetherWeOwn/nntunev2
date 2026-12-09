@@ -31,7 +31,7 @@ from collections import Counter
 from pathlib import Path
 
 API = "https://www.wikidata.org/w/api.php"
-USER_AGENT = "nntune-genre-sidecar/1.0"
+USER_AGENT = "nntune-genre-sidecar/1.0 (https://github.com/TogetherWeOwn/nntunev2)"
 BATCH = 50
 MIN_INTERVAL = 0.5
 MAX_ATTEMPTS = 6

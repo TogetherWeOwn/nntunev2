@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import load_extras
 import wikidata_genres as wg
 
 ROCK, POP, HIPHOP = ("00000000-0000-4000-8000-00000000000%d" % n for n in (1, 2, 3))
@@ -132,6 +133,9 @@ class WikidataGenresTest(unittest.TestCase):
             self.output(),
             f"{artist(1)}\t{ROCK}\n{artist(1)}\t{HIPHOP}\n{artist(2)}\t{HIPHOP}\n",
         )
+        # The loader must accept exactly what this tool writes.
+        width = len(load_extras.SIDECARS["mb_artist_genre"][1].split())
+        self.assertEqual(load_extras.scan(self.out / "mbdump-artist_genre.tsv", width)[1], 3)
         self.assertEqual(report["p136_values_mapped_by_qid"], 1)
         self.assertEqual(report["p136_values_mapped_by_label"], 2)
         self.assertEqual(report["p136_values_unmapped"], 3)

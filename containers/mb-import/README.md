@@ -887,7 +887,7 @@ replay and refresh jobs never touch them. The new tables copy
 granted. Apply it through the protected mirror modes like `0065`; creating
 empty tables blocks nothing. Rollback is a forward migration dropping them.
 
-`python3 -I load_extras.py <curated-dir>` (in the image as `/job/load_extras.py`)
+`python3 -I load_extras.py <curated-dir> [<genre-dir>]` (in the image as `/job/load_extras.py`)
 fills them from the ETL sidecars, which may be `.tsv` or `.tsv.gz`. The
 connection comes from the libpq `PG*` environment, never argv. For each table,
 one transaction refuses a table that already holds rows, `COPY`s the sidecar
