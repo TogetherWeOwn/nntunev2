@@ -13,6 +13,7 @@
 	import Shelf from '#lib/catalogue/Shelf.svelte';
 	import { enqueueTracks, firstPlayIndex, playTracks } from '#lib/catalogue/play.js';
 	import { catalogueRow, shareTrack } from '#lib/catalogue/track-rows.js';
+	import { formatCount } from '#lib/format.js';
 	import { saved } from '#lib/library/saved.svelte.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
@@ -51,7 +52,11 @@
 		try { return new Intl.DisplayNames(undefined, { type: 'region' }).of(code) ?? code; } catch { return code; }
 	}
 
-	const facts = $derived([detail?.artist.type, country(detail?.artist.country ?? null)].filter((part): part is string => !!part));
+	const listeners = $derived(detail?.artist.monthly_listeners);
+	const facts = $derived([
+		detail?.artist.type, country(detail?.artist.country ?? null),
+		listeners === undefined ? null : `${formatCount(listeners)} monthly listeners`
+	].filter((part): part is string => !!part));
 
 	const toggleFollow = () => detail && saved.toggle({
 		kind: 'artist', id: mbid, title: detail.artist.name, subtitle: 'Artist', artPath: artistImagePath(mbid, 250)

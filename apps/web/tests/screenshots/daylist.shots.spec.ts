@@ -1,0 +1,103 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test as base, type Page } from '@playwright/test';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { mkdir } from 'node:fs/promises';
+import { daylist, emptyDaylist, installCatalogueMocks } from '../fixtures/catalogue-mocks.js';
+import { withIsolatedViteFixture } from '../vite-fixture.helpers.js';
+
+const webRoot = decodeURIComponent(new URL('../../', import.meta.url).pathname);
+const shotDir = process.env['SHOT_DIR'];
+const test = base.extend<object, { origin: string }>({
+	origin: [async ({}, use) => {
+		await withIsolatedViteFixture({
+			configFile: false,
+			mode: 'browser-fixtures',
+			root: `${webRoot}tests/fixtures/daylist/`,
+			publicDir: `${webRoot}static`,
+			resolve: { alias: {
+				'#lib': `${webRoot}src/lib`,
+				'$app/state': `${webRoot}tests/fixtures/daylist/state.ts`,
+				'$app/navigation': `${webRoot}tests/fixtures/daylist/navigation.ts`,
+				'$app/env/public': `${webRoot}tests/fixtures/library-public-env.ts`
+			} },
+			plugins: [svelte({ configFile: false, compilerOptions: { runes: true } })],
+			server: { host: '127.0.0.1', port: 0, fs: { allow: [webRoot] } }
+		}, use);
+	}, { scope: 'worker' }]
+});
+
+const failure = (status: number) => ({ status, headers: { 'x-request-id': '0123456789abcdef' }, json: { code: 'x', message: 'x', retryable: false } });
+
+/** `reply` replaces the default Daylist: a body, or an error status. */
+async function open(page: Page, origin: string, reply?: object | number) {
+	await installCatalogueMocks(page);
+	if (typeof reply === 'number') await page.route('**/v1/me/daylist**', (route) => route.fulfill(failure(reply)));
+	else if (reply) await page.route('**/v1/me/daylist**', (route) => route.fulfill({ json: reply }));
+	await page.goto(origin);
+}
+
+const settle = (page: Page) => page.evaluate(async () => {
+	await document.fonts.ready;
+	await Promise.all([...document.images].map((img) => img.decode().catch(() => undefined)));
+});
+
+test('the Daylist asks for the local UTC offset, lists its songs and saves them as a playlist', async ({ page, origin }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const asked = page.waitForRequest((request) => request.url().includes('/v1/me/daylist?utc_offset='));
+	await open(page, origin);
+	expect(new URL((await asked).url()).searchParams.get('utc_offset')).toBe(String(-new Date().getTimezoneOffset()));
+	await expect(page.getByRole('heading', { level: 1, name: 'Wednesday morning' })).toBeVisible();
+	await expect(page.getByText('Daylist', { exact: true })).toBeVisible();
+	await expect(page.getByText(`${daylist.tracks.length} songs`)).toBeVisible();
+	await expect(page.getByRole('list', { name: 'Wednesday morning songs' }).getByRole('listitem')).toHaveCount(daylist.tracks.length);
+	await expect(page.getByRole('button', { name: 'Play Wednesday morning' })).toBeEnabled();
+	await page.getByRole('button', { name: 'Save as playlist' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'View playlist' })).toHaveAttribute('href', /^\/playlist\/[0-9a-f-]{36}$/);
+	await expect(page.getByRole('button', { name: 'Save as playlist' })).toHaveCount(0);
+	const { violations } = await new AxeBuilder({ page }).analyze();
+	expect(violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
+});
+
+test('no history says the Daylist is on its way and points at search', async ({ page, origin }) => {
+	await open(page, origin, emptyDaylist);
+	await expect(page.getByRole('heading', { name: 'Your Daylist is on its way' })).toBeVisible();
+	await expect(page.getByText('Listen to a few songs and come back.')).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Find songs' })).toHaveAttribute('href', '/search');
+	await expect(page.getByRole('button', { name: /^Play / })).toHaveCount(0);
+});
+
+test('signed-out and failed loads say so, and a failure shows its reference', async ({ page, origin }) => {
+	await open(page, origin, 401);
+	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+	await open(page, origin, 503);
+	await expect(page.getByRole('alert')).toContainText('Something went wrong.');
+	await expect(page.getByText('0123456789abcdef')).toBeVisible();
+	await page.unroute('**/v1/me/daylist**');
+	await page.getByRole('button', { name: 'Try again' }).click();
+	await expect(page.getByRole('heading', { level: 1, name: 'Wednesday morning' })).toBeVisible();
+});
+
+for (const [name, viewport, touch] of [['desktop', { width: 1440, height: 900 }, false], ['foldable', { width: 884, height: 1104 }, false], ['phone', { width: 390, height: 844 }, true]] as const) {
+	test(`screenshot ${name}`, async ({ browser, origin }) => {
+		test.skip(!shotDir, 'set SHOT_DIR to write screenshots');
+		await mkdir(shotDir!, { recursive: true });
+		const context = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: 'dark' });
+		const page = await context.newPage();
+		for (const [file, reply] of [['ready', undefined], ['empty', emptyDaylist], ['signed-out', 401], ['error', 503]] as const) {
+			await open(page, origin, reply);
+			await expect(page.getByRole('heading').first()).toBeVisible();
+			await settle(page);
+			await page.screenshot({ path: `${shotDir}/daylist-${file}-${name}.png`, fullPage: true });
+		}
+		await open(page, origin, undefined);
+		await page.getByRole('button', { name: 'Save as playlist' }).click();
+		await page.screenshot({ path: `${shotDir}/daylist-saved-${name}.png`, fullPage: true });
+		await installCatalogueMocks(page);
+		await page.route('**/v1/me/daylist**', () => undefined);
+		await page.goto(origin);
+		await expect(page.getByRole('status')).toBeAttached();
+		await page.screenshot({ path: `${shotDir}/daylist-loading-${name}.png` });
+		await context.close();
+	});
+}

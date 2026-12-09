@@ -50,3 +50,12 @@ export function formatBytes(bytes: number): string {
 	}
 	return `${Number.isInteger(rounded) && index > 0 ? rounded.toFixed(0) : rounded} ${units[index]}`;
 }
+
+const wholeNumber = new Intl.NumberFormat();
+const shortNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+
+/** A count with thousands separators, e.g. `1,234`. */
+export const formatCount = (count: number) => wholeNumber.format(count);
+
+/** A count for a narrow cell: whole below 10,000, compact above (`12K`, `1.2M`). */
+export const formatCountShort = (count: number) => (count < 10_000 ? wholeNumber : shortNumber).format(count);
