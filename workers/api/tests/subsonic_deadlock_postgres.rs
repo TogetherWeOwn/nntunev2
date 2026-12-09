@@ -147,6 +147,7 @@ fn claims() -> SessionClaims {
         issued_at: 1,
         expires_at: 99_999,
         rotation_counter: 0,
+        dbsc: false,
     }
 }
 

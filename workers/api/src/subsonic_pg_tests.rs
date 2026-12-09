@@ -456,6 +456,7 @@ fn claims() -> crate::session::SessionClaims {
         issued_at: 100,
         expires_at: 1000,
         rotation_counter: 0,
+        dbsc: false,
     }
 }
 
@@ -823,6 +824,7 @@ async fn app_role_flow(admin: &Client, app: &mut Client) -> Result<(), String> {
         issued_at: 100,
         expires_at: 1000,
         rotation_counter: 0,
+        dbsc: false,
     };
     if !insert(&mut *app, &issued.prepared, &claims)
         .await
