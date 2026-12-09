@@ -7871,6 +7871,72 @@ impl Store for PgStore {
         .await
     }
 
+    async fn artist_extras(
+        &self,
+        mbid: &str,
+        only: Option<&[String]>,
+    ) -> Result<Option<crate::catalogue_artist_extras::Extras>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_artist_extras::read_extras(&tx, mbid, only)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.artist_extras");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn artist_section(
+        &self,
+        mbid: &str,
+        section: crate::catalogue_artist_extras::Section,
+    ) -> Result<Option<crate::catalogue_artist_extras::SectionPage>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_artist_extras::read_section(&tx, mbid, section)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.artist_section");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn artist_pick(&self, track_ids: &[String]) -> Result<Option<String>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                crate::catalogue_artist_extras::read_pick(&db, track_ids)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.artist_pick");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn catalogue_titles(
         &self,
         wanted: &[String],
@@ -10575,6 +10641,15 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/tracks/{mbid}".to_string()
+    } else if let Some(route) = crate::catalogue_artist_extras::route(bare) {
+        match route {
+            crate::catalogue_artist_extras::Route::Extras(_) => {
+                "/v1/artists/{mbid}/extras".to_string()
+            }
+            crate::catalogue_artist_extras::Route::Section(..) => {
+                "/v1/artists/{mbid}/sections/{section}".to_string()
+            }
+        }
     } else if let Some(page) = ["/v1/artists/", "/v1/release-groups/"]
         .into_iter()
         .find(|prefix| {
