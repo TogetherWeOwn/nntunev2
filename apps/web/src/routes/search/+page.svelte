@@ -20,7 +20,6 @@
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
 	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
-	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import SearchBox from '#lib/search/SearchBox.svelte';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 
@@ -222,7 +221,7 @@
 			{/if}
 		{/if}
 		{#if libraryEmpty && !recents.length}
-			<EmptyState icon="search" title="Find something to play" hint="Search above for songs, artists and albums." action={{ label: 'Request music', href: '/requests' }} />
+			<p class="nt-signed-empty">Nothing in your library yet. Search above for something to play, or <a href="/requests">request music</a>.</p>
 		{/if}
 	{/if}
 </main>

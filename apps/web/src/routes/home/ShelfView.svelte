@@ -10,7 +10,6 @@
 	import { libraryItemKey, toLibraryItems, type LibraryItem } from '#lib/library/cache.js';
 	import { loadCollections, type Collection } from '#lib/library/collections.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
-	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import { albumHref, SHELVES, trackHref, type ShelfId } from './links.js';
 
 	let { shelf }: { shelf: ShelfId } = $props();
@@ -74,7 +73,7 @@
 			{/each}
 		</div>
 	{:else}
-		<EmptyState icon="library" title="Nothing here yet" hint="Songs, albums and artists you save appear here." action={{ label: 'Find songs', href: '/search' }} />
+		<p class="nt-signed-empty">Nothing here yet. <a href="/search">Find songs</a> to build your library.</p>
 	{/if}
 </main>
 

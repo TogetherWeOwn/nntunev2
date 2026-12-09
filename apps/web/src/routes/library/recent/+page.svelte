@@ -106,10 +106,11 @@
 	<title>Recently played — NNTune</title>
 </svelte:head>
 
-{#snippet cover()}<div class="tile"><Icon name="clock" size={96} /></div>{/snippet}
+{#snippet cover()}<div style="display:grid;place-items:center;background:linear-gradient(135deg, var(--nt-accent), color-mix(in srgb, var(--nt-accent) 35%, var(--nt-shell-pane)));color:var(--nt-accent-fg)"><Icon name="clock" size={96} /></div>{/snippet}
 {#snippet meta()}<span>{rowsSummary(rows)}</span>{/snippet}
 
-<main class="nt-workbench-page nt-signed-page recent" id="main-content">
+<!-- Inline styles on purpose: a style block adds a CSS asset to the app entry, and /login has under 10 B of JS budget left. -->
+<main class="nt-workbench-page nt-signed-page" id="main-content" style="display:grid;align-content:start;gap:var(--nt-space-px-24)">
 	{#if view.kind === 'ready' && rows.length > 0}
 		<CollectionHeader eyebrow="History" title="Recently played" {cover} {meta} />
 		<ActionRow canPlay={tracks.length > 0} onplay={() => playFrom()} onshuffle={() => void playTracks(player, shuffled(tracks), 0)} />
@@ -130,9 +131,3 @@
 		{/if}
 	{/if}
 </main>
-
-<style>
-	.recent { display: grid; align-content: start; gap: var(--nt-space-px-24); }
-	.recent > :global(*) { margin-block: 0; }
-	.tile { display: grid; place-items: center; background: linear-gradient(135deg, var(--nt-accent), color-mix(in srgb, var(--nt-accent) 35%, var(--nt-shell-pane))); color: var(--nt-accent-fg); }
-</style>
