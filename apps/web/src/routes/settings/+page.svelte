@@ -11,6 +11,8 @@
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 	import { catalogueVisibility } from '#lib/settings/catalogue-visibility.svelte.js';
 	import { onMount } from 'svelte';
+	import PrivateListening from '#lib/player/PrivateListening.svelte';
+	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
 
 	const appearanceControl = getShellAppearance()?.();
 
@@ -90,13 +92,15 @@
 
 	<section aria-labelledby="settings-library-heading">
 		<h2 class="nt-workbench-heading" id="settings-library-heading">Your Library</h2>
-		<p>Your library, favorites and recent searches stay on this device and are never uploaded.</p>
+		<p>Your saved albums, artists and playlists and your recent searches stay on this device and are never uploaded.</p>
 		<ul class="nt-rows" role="list">
 			<li><a class="nt-row" href="/library">Open Your Library</a></li>
-			<li><a class="nt-row" href="/library/liked">Open Liked</a></li>
+			<li><a class="nt-row" href="/library/liked">Open Liked Songs</a></li>
 			<li><a class="nt-row" href="/library/recent">Open Recently played</a></li>
 		</ul>
 	</section>
+
+	{#if PUBLIC_BROWSER_PLAYBACK}<PrivateListening />{/if}
 
 	<section aria-labelledby="settings-account-heading">
 		<h2 class="nt-workbench-heading" id="settings-account-heading">Account</h2>

@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 const { library, player } = PRIVATE_MUSIC;
 const first = {
@@ -29,8 +30,7 @@ async function openInvitedLibrary(page: Page, origin: string) {
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const { id } of tracks) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`))
-			.locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${id}"]`)));
 	}
 	return fixture;
 }
@@ -60,7 +60,7 @@ test('system Previous switches from the predecessor to restart at three seconds'
 		(items, id) => items.map((item) => item.getAttribute(id)), player.queueId
 	);
 	const expectedOrder = tracks.map(({ id }) => id);
-	await expect.poll(queueOrder).toEqual(expectedOrder);
+	await expect.poll(queueOrder).toEqual([second.id]);
 	await expect(active).toHaveAttribute(player.queueId, second.id);
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement, source) =>
 		node.currentSrc === source && !node.paused && node.currentTime > 0.2, currentSource)).toBe(true);
@@ -91,7 +91,7 @@ test('system Previous switches from the predecessor to restart at three seconds'
 		node.isConnected && node.currentSrc === source && !node.paused && !node.ended &&
 		!node.error && !node.seeking && node.currentTime > 0.2, currentSource)).toBe(true);
 	await expect(active).toHaveAttribute(player.queueId, second.id);
-	await expect.poll(queueOrder).toEqual(expectedOrder);
+	await expect.poll(queueOrder).toEqual([second.id]);
 	expect(grants).toEqual([initialGrant]);
 
 	const move = await previousAt(2.75);

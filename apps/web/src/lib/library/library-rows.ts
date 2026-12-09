@@ -1,0 +1,47 @@
+import type { CatalogueTrack } from '../catalogue/client.js';
+import { playId } from '../catalogue/play.js';
+import { libraryArt } from './art.js';
+import { libraryItemKey, type LibraryItem } from './cache.js';
+import { trackLikeTarget } from './likes.js';
+import { displayArtist, displayTitle } from './order.js';
+import type { TrackRow } from '../ui/track-table.js';
+
+const MBID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const href = (route: string, mbid: unknown) => (typeof mbid === 'string' && MBID.test(mbid) ? `/${route}/${mbid.toLowerCase()}` : undefined);
+
+/** A song resolved from the catalogue, for a heart whose song is not in the listing. */
+export function rowFromCatalogue(target: string, track: CatalogueTrack): TrackRow {
+	const artistHref = href('artist', track.artist_mbid);
+	const albumHref = track.release ? href('album', track.release_mbid) : undefined;
+	return {
+		key: target, id: playId(track), title: track.title, artist: track.artist,
+		...(artistHref && { artistHref }), album: track.release, ...(albumHref && { albumHref }),
+		artUrl: track.art_url, durationMs: track.duration_ms, likeTargetId: target, playable: track.available,
+		// Song links open the listing, which does not have this one.
+		unlinkable: true
+	};
+}
+
+/** The listing's rows as the table shows them. Library rows are catalogue songs with audio, so all play. */
+export function rowsFromLibrary(items: readonly LibraryItem[]): TrackRow[] {
+	return items.map((item) => {
+		const release = typeof item.release === 'string' && item.release.trim() ? item.release : null;
+		const duration = typeof item.duration_ms === 'number' && item.duration_ms > 0 ? item.duration_ms : null;
+		const target = trackLikeTarget(item.id, item.like_target_id);
+		const artistHref = href('artist', item.artist_mbid);
+		const albumHref = release ? href('album', item.release_mbid) : undefined;
+		return {
+			key: libraryItemKey(item),
+			id: item.id,
+			title: displayTitle(item),
+			artist: displayArtist(item),
+			...(artistHref && { artistHref }),
+			album: release,
+			...(albumHref && { albumHref }),
+			artUrl: libraryArt(item, 250),
+			durationMs: duration,
+			...(target && { likeTargetId: target }),
+			playable: true
+		};
+	});
+}

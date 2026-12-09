@@ -10,7 +10,7 @@
 	 * highlightId a deep-linked row: tinted, and scrolled into view once it exists
 	 * view        'list' (56px rows with cover art) or 'compact' (40px, artist inline)
 	 * likes       a row's account heart; omit it, or return undefined, where a row cannot be liked
-	 * onqueue / onshare  menu entries, shown only when given
+	 * onqueue / oncopylink / onshare  menu entries, shown only when given
 	 * extraActions  page-specific menu entries, added after the standard ones
 	 * dateLabel   the date column's header, "Date added" unless the list's dates mean something else
 	 * request     what an unplayable row shows in place of play (a Request button)
@@ -30,12 +30,12 @@
 
 	let {
 		rows, label, onplay, playingId = null, playing = false, highlightId = null, view = 'list', likes,
-		onplaynext, onqueue, onshare, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
+		onplaynext, onqueue, oncopylink, onshare, extraActions, request, dateLabel = 'Date added', listTestId, itemTestId
 	}: {
 		rows: readonly TrackRow[]; label: string; onplay: (row: TrackRow) => void;
 		playingId?: string | null; playing?: boolean; highlightId?: string | null; view?: 'list' | 'compact';
 		likes?: (row: TrackRow) => RowLike | undefined;
-		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
+		onplaynext?: (row: TrackRow) => void; onqueue?: (row: TrackRow) => void; oncopylink?: (row: TrackRow) => void; onshare?: (row: TrackRow) => void;
 		extraActions?: (row: TrackRow) => MenuAction[]; request?: Snippet<[TrackRow]>; dateLabel?: string;
 		listTestId?: string; itemTestId?: string;
 	} = $props();
@@ -43,8 +43,14 @@
 	const hasAlbum = $derived(rows.some((row) => row.album));
 	const hasDate = $derived(rows.some((row) => row.addedAt !== undefined));
 	let selectedKey = $state<string | null>(null);
+	const tabKey = $derived(rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key);
 	let list = $state<HTMLOListElement>();
 	let menu = $state.raw<MenuRequest | null>(null);
+	// A menu snapshots account state, so it closes when that row's account controls are withdrawn.
+	let menuHeartRow = $state.raw<TrackRow>();
+	$effect(() => {
+		if (menu && menuHeartRow && !likes?.(menuHeartRow)) menu = null;
+	});
 	let pointer = 'mouse';
 	let scrolledFor: string | null = null;
 
@@ -62,19 +68,21 @@
 	function actionsFor(row: TrackRow): MenuAction[] {
 		const heart = likes?.(row);
 		return [
-			...(onplaynext ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
-			...(onqueue ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
+			...(onplaynext && row.playable ? [{ label: 'Play next', run: () => onplaynext(row) }] : []),
+			...(onqueue && row.playable ? [{ label: 'Add to queue', run: () => onqueue(row) }] : []),
 			...(row.artistHref ? [{ label: 'Go to artist', run: () => void goto(row.artistHref!) }] : []),
 			...(row.albumHref ? [{ label: 'Go to album', run: () => void goto(row.albumHref!) }] : []),
 			...(row.playable ? [addToPlaylistAction([row.id])] : []),
 			...(heart ? [{ label: heart.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs', disabled: heart.pending, run: () => void heart.toggle() }] : []),
 			...(onshare ? [{ label: 'Share', run: () => onshare(row) }] : []),
+			...(oncopylink && !row.unlinkable ? [{ label: 'Copy link', run: () => oncopylink(row) }] : []),
 			...(extraActions?.(row) ?? [])
 		];
 	}
 
 	function openMenu(row: TrackRow, invoker: HTMLElement, point?: { x: number; y: number }) {
 		const anchor = invoker.matches('li') ? invoker.querySelector<HTMLElement>('.more') ?? invoker : invoker;
+		menuHeartRow = likes?.(row) ? row : undefined;
 		menu = { ...menuAt(anchor, `Actions for ${row.title}`, actionsFor(row)), ...point };
 	}
 
@@ -115,9 +123,10 @@
 				<li class="group"><Icon name="disc-3" size={16} />{row.group}</li>
 			{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the row repeats what its Play button and Enter do; every control inside stays a real button or link -->
-			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key}
+			<li class="row" class:current class:dim={!row.playable} class:selected={selectedKey === row.key} class:request={!row.playable && request}
 				class:highlighted={row.id === highlightId} data-highlighted={row.id === highlightId ? '' : undefined} data-id={row.id} data-testid={itemTestId}
-				aria-current={current ? 'true' : undefined} tabindex={index === 0 || selectedKey === row.key ? 0 : -1}
+				aria-current={current ? 'true' : undefined} tabindex={row.key === tabKey ? 0 : -1}
+				onfocus={() => (selectedKey = row.key)}
 				use:contextMenu={(invoker, point) => openMenu(row, invoker, point)}
 				onpointerdown={(event) => (pointer = event.pointerType)}
 				onclick={(event) => rowClick(event, row)}

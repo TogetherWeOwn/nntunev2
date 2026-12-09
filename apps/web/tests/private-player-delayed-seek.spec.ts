@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { playQueuedTrack, serveFlac, test } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 type DelayedSeekAudio = HTMLAudioElement & {
 	delaySeeked?: () => void;
@@ -85,7 +86,7 @@ test('a delayed private seek completion leaves the replacement seek pending', as
 	await fixture.signIn();
 	await page.goto(origin + library.path);
 	for (const track of tracks) {
-		await page.getByTestId(library.item).filter({ hasText: track.title }).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).filter({ hasText: track.title }));
 	}
 	const [firstGrant] = await Promise.all([
 		page.waitForResponse(origin + player.plays),

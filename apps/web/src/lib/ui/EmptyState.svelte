@@ -3,8 +3,8 @@
 	 * An empty list: an icon, a bold one-line title, one muted sentence and one pill button or link.
 	 *
 	 * icon     an `Icon` name
-	 * title    "Songs you like will appear here"
-	 * hint     "Save songs by tapping the heart."
+	 * title    "Nothing new yet"
+	 * hint     "New songs show up here as soon as they can play."
 	 * action   { label, href } renders a link; { label, onclick } renders a button
 	 */
 	import Icon from '../design/Icon.svelte';

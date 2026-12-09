@@ -4,6 +4,7 @@ import { privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from '../../../e2e/helpers/
 import { LIBRARY_AUTH_CONTEXT_KEY, LIBRARY_SNAPSHOT_KEY } from '../src/lib/library/cache.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { fixtureCookie, hasFixtureSession, test } from './helpers/private-music-fixture.js';
+import { pageAction, queueSong } from './helpers/library-page.js';
 
 test('retrying a failed second publication preserves the first track selected for playback', async ({ browser, page, origin }) => {
 	// The protected trial upload accepts tone-a only. Seed the earlier publication separately.
@@ -45,14 +46,14 @@ test('retrying a failed second publication preserves the first track selected fo
 	await page.goto(`${origin}${library.path}`);
 	await expect(publishedRow).toBeVisible();
 	await expect.poll(readSnapshot).toEqual({ savedAt: before.toISOString(), items: [published] });
-	await publishedRow.locator(library.select).click();
+	await queueSong(publishedRow);
 	await expect(active).toHaveAttribute(player.queueId, published.id);
 	const refreshAt = async (time: string, items: (typeof published)[]) => {
 		const date = new Date(time);
 		await page.clock.setFixedTime(date);
 		const [listing] = await Promise.all([
 			page.waitForResponse(`${origin}${library.api}`),
-			page.getByRole('button', { name: library.refresh, exact: true }).click()
+			pageAction(page, 'Refresh')
 		]);
 		expect(listing.status()).toBe(200);
 		await expect.poll(readSnapshot).toEqual({ savedAt: date.toISOString(), items });

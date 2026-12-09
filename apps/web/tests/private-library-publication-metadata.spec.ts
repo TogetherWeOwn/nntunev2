@@ -3,6 +3,7 @@ import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { freshTrialPublication, privateStagingAudio, PRIVATE_TRIAL_UPLOAD } from '../../../e2e/helpers/private-staging-fixture.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { nextButton, pageAction, queueSong } from './helpers/library-page.js';
 
 test('the invited Library keeps late metadata with each same-title publication through selection', async ({
 	browser, page, origin
@@ -28,7 +29,7 @@ test('the invited Library keeps late metadata with each same-title publication t
 	const refresh = async () => {
 		const [listing] = await Promise.all([
 			page.waitForResponse(origin + library.api),
-			page.getByRole('button', { name: library.refresh, exact: true }).click()
+			pageAction(page, 'Refresh')
 		]);
 		expect(listing.status()).toBe(200);
 	};
@@ -73,33 +74,25 @@ test('the invited Library keeps late metadata with each same-title publication t
 		await owner.close();
 	}
 
-	const selection = (id: string) => row(id).getByRole('checkbox', { name: `Select ${title}`, exact: true });
 	const queue = page.getByTestId(player.queueItem);
 	const active = page.locator(player.currentQueueItem);
 	const audio = page.getByTestId(player.audio);
-	const expectLabels = async (queued = false) => {
+	const expectLabels = async () => {
 		for (const { id, artist } of [publication, companion]) {
-			await expect(row(id).getByRole('button', {
-				name: `${title} — ${artist}${queued ? ' — Queued' : ''}`, exact: true
-			})).toBeVisible();
+			await expect(row(id)).toContainText(title);
+			await expect(row(id)).toContainText(artist);
 		}
 	};
 	await refresh();
 	await expect.poll(rowIds).toEqual([publishedId, companion.id]);
 	for (const id of [publishedId, companion.id]) {
-		await expect(row(id).getByRole('button', { name: title, exact: true })).toBeVisible();
+		await expect(row(id).getByText(title, { exact: true })).toBeVisible();
 	}
-	await selection(publishedId).check();
-	await expect(selection(companion.id)).not.toBeChecked();
-
 	enriched = true;
 	await refresh();
 	await expect.poll(rowIds).toEqual([companion.id, publishedId]);
 	await expectLabels();
-	await expect(selection(publishedId)).toBeChecked();
-	await expect(selection(companion.id)).not.toBeChecked();
-	await selection(companion.id).check();
-	await page.getByRole('button', { name: 'Append selected', exact: true }).click();
+	for (const id of [publishedId, companion.id]) await queueSong(row(id));
 	await expect.poll(() => queue.evaluateAll((items, attribute) =>
 		items.map((item) => item.getAttribute(attribute)), player.queueId)).toEqual([publishedId, companion.id]);
 	await expect(active).toHaveAttribute(player.queueId, publishedId);
@@ -120,7 +113,7 @@ test('the invited Library keeps late metadata with each same-title publication t
 	};
 	await expectPlayingMetadata(() => page.getByRole('region', { name: 'Player', exact: true })
 		.getByRole('button', { name: 'Play', exact: true }).click(), publication);
-	await expectPlayingMetadata(() => page.getByTestId(player.next).click(), companion);
+	await expectPlayingMetadata(() => nextButton(page).click(), companion);
 	await expect.poll(rowIds).toEqual([companion.id, publishedId]);
-	await expectLabels(true);
+	await expectLabels();
 });

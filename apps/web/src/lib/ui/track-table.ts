@@ -22,6 +22,8 @@ export interface TrackRow {
 	/** What the row shows instead of its position, such as the track number on its disc. */
 	number?: number;
 	playable: boolean;
+	/** No "Copy link": the song is not one a link can open. */
+	unlinkable?: boolean;
 }
 
 export type SortId = 'custom' | 'title' | 'artist' | 'album' | 'added' | 'duration';

@@ -5,6 +5,7 @@ import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixtur
 import { installCatalogueMocks } from './fixtures/catalogue-mocks.js';
 import { mockInvitedLibraryPlayback } from './fixtures/invited-library-playback.js';
 import { test as invitedLibraryTest } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 /**
  * Axe accessibility gate: each scanned route must report zero serious or
@@ -91,15 +92,20 @@ async function visit(page: Page, route: string) {
 	// state through the URL the top-bar search and the page share (?q=).
 	const url = route === '/search' ? '/search?q=Fjord' : route;
 	if (route === '/library/liked') {
-		// Liked projects stored favorites onto the library rows; seed a
-		// fixed auth context so the remove controls render populated.
-		await page.addInitScript(() => {
+		// Liked Songs lists the account's hearts joined to the library rows.
+		const binding = 'A'.repeat(43);
+		await page.addInitScript((binding) => {
 			sessionStorage.setItem('nntune.library.auth-context.v1', 'axe-populated');
-			localStorage.setItem(
-				'nntune.library.favorites.v1.axe-populated',
-				JSON.stringify(['mango', 'apple'])
-			);
-		});
+			sessionStorage.setItem('nntune.library.session-binding.v1', JSON.stringify(['axe-populated', binding]));
+		}, binding);
+		await page.route('**/api/library', (r) => r.fulfill({
+			headers: { 'x-nntune-session-binding': binding },
+			json: ['mango', 'apple'].map((id) => ({ id, like_target_id: id, title: id, artist: 'Acceptance Band' }))
+		}));
+		const items = ['mango', 'apple'].map((target_id) => ({ kind: 'track', target_id, created_at: 1_790_000_000 }));
+		await page.route('**/v1/me/likes', (r) => r.fulfill({ json: { session_binding: binding, items } }));
+		await page.route('**/v1/me/likes/session', (r) => r.fulfill({ json: { session_binding: binding, items: [] } }));
+		await page.route('**/v1/me/taste/session', (r) => r.fulfill({ json: { session_binding: binding, items: [] } }));
 	}
 	await page.goto(url, { waitUntil: 'load' });
 	await expect(page.locator('main')).toBeVisible();
@@ -113,7 +119,7 @@ async function visit(page: Page, route: string) {
 		await expect(page.getByText(/results? for/)).toBeVisible();
 	}
 	if (route === '/library/liked') {
-		await expect(page.getByRole('button', { name: /from Liked/ }).first()).toBeVisible();
+		await expect(page.getByRole('button', { name: /^Like / }).first()).toBeVisible();
 	}
 	await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
 }
@@ -150,8 +156,8 @@ invitedLibraryTest.describe('Library player', () => {
 			await fixture.signIn();
 			await page.goto(`${origin}${PRIVATE_MUSIC.library.path}`);
 			const main = page.getByRole('main');
-			await expect(main.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
-			await main.getByRole('button', { name: track.title, exact: true }).click();
+			await expect(main.getByRole('heading', { name: 'New on NNTune', exact: true })).toBeVisible();
+			await queueSong(main.getByTestId(PRIVATE_MUSIC.library.item));
 
 			const player = page.getByRole('region', { name: 'Player', exact: true });
 			const play = player.getByRole('button', { name: 'Play', exact: true });

@@ -29,7 +29,6 @@
 	} = $props();
 
 	let searching = $state(false);
-	let sortOpen = $state(false);
 	let moreMenu = $state.raw<MenuRequest | null>(null);
 	let input = $state<HTMLInputElement>();
 
@@ -38,15 +37,17 @@
 		queueMicrotask(() => input?.focus());
 	}
 
+	function sortMenu(): MenuAction[] {
+		return [
+			{ label: 'Sort by', children: (sorts ?? []).map((id) => ({ label: SORTS[id].label, checked: sort === id, run: () => (sort = id) })) },
+			{ label: 'View as', children: [['list', 'List'], ['compact', 'Compact']].map(([id, text]) => ({ label: text, checked: view === id, run: () => (view = id as 'list' | 'compact') })) }
+		];
+	}
+
 	function closeSearch() {
 		if (!query) searching = false;
 	}
 </script>
-
-<svelte:window
-	onclick={(event) => { if (sortOpen && !(event.target as Element).closest('.sort-root')) sortOpen = false; }}
-	onkeydown={(event) => { if (event.key === 'Escape') sortOpen = false; }}
-/>
 
 <div class="actions">
 	{#if lead}
@@ -83,27 +84,9 @@
 			{:else}
 				<button type="button" class="round" aria-label="Search in list" onclick={openSearch}><Icon name="search" size={20} /></button>
 			{/if}
-			<div class="sort-root">
-				<button type="button" class="sort" aria-haspopup="menu" aria-expanded={sortOpen} onclick={() => (sortOpen = !sortOpen)}>
-					{view === 'compact' ? 'Compact' : SORTS[sort].label}<Icon name="chevron-down" size={14} />
-				</button>
-				{#if sortOpen}
-					<div class="popover" role="menu" aria-label="Sort and view">
-						<p class="heading">Sort by</p>
-						{#each sorts as id (id)}
-							<button type="button" role="menuitemradio" aria-checked={sort === id} onclick={() => { sort = id; sortOpen = false; }}>
-								{SORTS[id].label}{#if sort === id}<Icon name="check" size={14} />{/if}
-							</button>
-						{/each}
-						<p class="heading">View as</p>
-						{#each [['list', 'List'], ['compact', 'Compact']] as const as [id, text] (id)}
-							<button type="button" role="menuitemradio" aria-checked={view === id} onclick={() => { view = id; sortOpen = false; }}>
-								{text}{#if view === id}<Icon name="check" size={14} />{/if}
-							</button>
-						{/each}
-					</div>
-				{/if}
-			</div>
+			<button type="button" class="sort" aria-haspopup="menu" onclick={(event) => (moreMenu = menuAt(event.currentTarget, 'Sort and view', sortMenu()))}>
+				{view === 'compact' ? 'Compact' : SORTS[sort].label}<Icon name="chevron-down" size={14} />
+			</button>
 		</div>
 	{/if}
 </div>
@@ -126,13 +109,7 @@
 	.find { display: flex; align-items: center; gap: var(--nt-space-px-8); padding-inline: var(--nt-space-px-12); border-radius: var(--nt-radius-sm); background: var(--nt-surface-tint-hover); color: var(--nt-fg-muted); }
 	.find input { inline-size: min(14rem, 40vw); min-block-size: 2rem; padding: 0; border: 0; background: none; color: var(--nt-fg); font: inherit; font-size: var(--nt-text-sm); outline: none; }
 	.find:focus-within { outline: 2px solid var(--nt-focus-ring); }
-	.sort-root { position: relative; }
 	.actions button.sort { display: flex; align-items: center; gap: var(--nt-space-px-4); padding-inline: var(--nt-space-px-8); min-block-size: var(--nt-control-sm); font-size: var(--nt-text-sm); }
-	.popover { position: absolute; z-index: var(--nt-z-popover); inset-block-start: 100%; inset-inline-end: 0; display: grid; min-inline-size: 12rem; padding: var(--nt-space-px-4); border-radius: var(--nt-radius-pane); background: var(--nt-shell-elevated); box-shadow: var(--nt-shadow-overlay); }
-	.heading { margin: 0; padding: var(--nt-space-px-8) var(--nt-space-px-12) var(--nt-space-px-4); color: var(--nt-fg-muted); font-size: var(--nt-text-xs); }
-	.actions .popover button { min-block-size: 0; border: 0; background: none; font: inherit; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: var(--nt-space-px-8); padding: var(--nt-space-px-8) var(--nt-space-px-12); border-radius: var(--nt-radius-sm); color: var(--nt-fg); font-size: var(--nt-text-sm); text-align: start; }
-	.actions .popover button[aria-checked='true'] { color: var(--nt-accent); }
-	.actions .popover button:hover { background: var(--nt-shell-hover); }
 	@media (width <= 40rem) { .actions { gap: var(--nt-space-px-4); } .tools { gap: var(--nt-space-px-4); } }
 	@media (prefers-reduced-motion: reduce) { .actions button.play:hover:not(:disabled) { transform: none; } }
 </style>

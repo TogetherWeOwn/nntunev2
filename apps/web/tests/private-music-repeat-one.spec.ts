@@ -2,6 +2,7 @@ import { expect, type Request } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { privateStagingAudio } from '../../../e2e/helpers/private-staging-fixture.js';
 import { fixtureCookie, hasFixtureSession, serveFlac, test } from './helpers/private-music-fixture.js';
+import { expectRepeat, queueSong, setRepeat } from './helpers/library-page.js';
 
 const listener = 'synthetic-listener';
 const binding = 'A'.repeat(43);
@@ -93,14 +94,11 @@ for (const { name, failFirstLoad } of [
 
 		await page.goto(origin + library.path);
 		for (const { id } of [first, successor]) {
-			await rows.and(page.locator(`[${library.id}="${id}"]`)).locator(library.select).click();
+			await queueSong(rows.and(page.locator(`[${library.id}="${id}"]`)));
 		}
 		await expect.poll(queueIds).toEqual([first.id, successor.id]);
 		await expect(active).toHaveAttribute(contract.queueId, first.id);
-		const repeat = page.getByLabel('Repeat', { exact: true });
-		const repeatStatus = page.getByTestId('repeat-status');
-		await repeat.selectOption('one');
-		await expect(repeatStatus).toHaveText('Repeat: One');
+		await setRepeat(page, 'one');
 		await expect(audio).toHaveCount(0);
 		expect(grants).toHaveLength(0);
 		const firstGrant = page.waitForRequest(grantUrl);
@@ -121,9 +119,7 @@ for (const { name, failFirstLoad } of [
 		}
 		await expectPlayingNearStart(initialPath);
 		await expect(retry).toHaveCount(0);
-		await expect(repeat).toHaveValue('one');
-		await expect(repeatStatus).toBeVisible();
-		await expect(repeatStatus).toHaveText('Repeat: One');
+		await expectRepeat(page, 'one');
 
 		// Let Chromium play the fixture to completion at its normal speed.
 		const end = await audio.evaluate((node: HTMLAudioElement) => new Promise<{
@@ -141,9 +137,7 @@ for (const { name, failFirstLoad } of [
 		await expectPlayingNearStart(replayPath);
 		await expect(active, 'natural completion keeps the first track selected').toHaveAttribute(contract.queueId, first.id);
 		await expect(player.getByTestId('library-now-playing')).toHaveText(first.title);
-		await expect(repeat).toHaveValue('one');
-		await expect(repeatStatus).toBeVisible();
-		await expect(repeatStatus).toHaveText('Repeat: One');
+		await expectRepeat(page, 'one');
 		await expect.poll(queueIds).toEqual([first.id, successor.id]);
 		expect([...mediaRequests]).toEqual([initialPath, replayPath]);
 		// A repeat is a fresh start for the same tab, with no retry play ID.

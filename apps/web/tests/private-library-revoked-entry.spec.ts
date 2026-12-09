@@ -77,7 +77,7 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 		const rows = tab.getByTestId(library.item);
 		await expect(rows).toHaveCount(1);
 		await expect(rows).toHaveAttribute(library.id, invitee.track.id);
-		await expect(rows.getByRole('button', { name: invitee.track.title, exact: true })).toBeVisible();
+		await expect(rows.getByText(invitee.track.title, { exact: true })).toBeVisible();
 		await expect(tab.locator('html')).toHaveAttribute(observedRow, 'true');
 		await expect(tab).toHaveURL(libraryUrl);
 	}
@@ -99,7 +99,7 @@ test('a revoked invitee cannot reopen Library directly while a valid invitee can
 	try {
 		await openLibrary(page);
 		await listingRequested;
-		await expect(page.getByRole('status').filter({ hasText: 'Loading your library…' })).toBeVisible();
+		await expect(page.getByRole('status').filter({ hasText: 'Loading new songs…' })).toBeVisible();
 		expect(await readSnapshot()).toBe(snapshot);
 		await expect(page.getByTestId(library.item)).toHaveCount(0);
 	} finally {

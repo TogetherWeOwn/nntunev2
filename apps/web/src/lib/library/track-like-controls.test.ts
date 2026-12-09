@@ -1,9 +1,9 @@
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
-import TrackRows from '../../routes/library/tracks/TrackRows.svelte';
 import { ApiClient } from '../api/client.js';
 import PlayerQueue from '../player/PlayerQueue.svelte';
 import { createQueue } from '../player/queue.js';
+import TrackTable from '../ui/TrackTable.svelte';
 import type { LibraryRefreshUpdate } from './refresh.js';
 import { createTrackLikeControls, type TrackLikeControls } from './track-like-controls.js';
 
@@ -49,11 +49,9 @@ function ownership() {
 function surfaces(likeControls?: TrackLikeControls, interactionsUnavailable = false) {
 	const noop = () => {};
 	return [
-		render(TrackRows, { props: {
-			tracks: [track], favoriteIds: new Set<string>(), queuedIds: new Set<string>(), selectedIds: [],
-			likeControls, ontogglefavorite: noop, onrowclick: noop, onselectionclick: noop,
-			onselectionchange: noop, ontrackdragstart: noop, ontrackdragend: noop,
-			ontrackplay: noop, ontrackmenu: noop, oncopylink: noop
+		render(TrackTable, { props: {
+			rows: [{ key: track.id, id: track.id, title: track.title, artist: null, album: null, artUrl: null, durationMs: null, playable: true }],
+			label: 'Songs', onplay: noop, likes: likeControls && ((row: { id: string }) => likeControls(row.id))
 		} }).body,
 		render(PlayerQueue, { props: {
 			state: createQueue([track]), likeControls, ontogglefavorite: noop, interactionsUnavailable
@@ -64,7 +62,6 @@ function surfaces(likeControls?: TrackLikeControls, interactionsUnavailable = fa
 function expectLikeButtons(controls: TrackLikeControls, pressed: boolean, disabled: boolean) {
 	for (const body of surfaces(controls)) {
 		expect(body).toContain(`aria-label="Like Night Drive" aria-pressed="${pressed}" aria-disabled="${disabled}"`);
-		expect(body).toContain('aria-label="Star Night Drive"');
 	}
 }
 
@@ -81,8 +78,8 @@ describe('injected track and queue Like controls', () => {
 		publish(next);
 		for (const body of surfaces(controls)) {
 			expect(body).not.toContain('aria-label="Like Night Drive"');
-			expect(body).toContain('aria-label="Star Night Drive"');
 		}
+		expect(surfaces(controls)[1]).toContain('aria-label="Star Night Drive"');
 		await toggle();
 		expect(fetchFn).not.toHaveBeenCalled();
 	});

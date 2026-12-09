@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { queueSong } from './helpers/library-page.js';
 
 /**
  * Builder-owned supplements for the library native restart control.
@@ -11,7 +12,7 @@ import { expect, test, type Page } from '@playwright/test';
  * under 100 characters. Review supplements cover later same-source share
  * navigation, native changes between events, and repeated live outcomes.
  * Same harness shape as the protected bank: the
- * real `/library` route with `/api/library` fulfilled in-test and
+ * real `/library/tracks` route with `/api/library` fulfilled in-test and
  * `/test-audio/**` held pending. No real decoder, no network media.
  */
 
@@ -42,11 +43,8 @@ async function openLibrary(page: Page, items: Item[] = ITEMS) {
 	await expect(page.getByTestId('library-item')).toHaveCount(items.length);
 }
 
-async function selectRow(page: Page, id: string, title: string) {
-	const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	await row(page, id)
-		.getByRole('button', { name: new RegExp(`^${escaped}( — |$)`) })
-		.click();
+async function selectRow(page: Page, id: string) {
+	await queueSong(row(page, id));
 }
 
 async function mockMedia(page: Page, time: number, duration = 120) {
@@ -80,9 +78,9 @@ async function signalMedia(page: Page) {
 }
 
 async function restartCoral(page: Page) {
-	await selectRow(page, 'rb-coral', 'Coral Night');
-	await selectRow(page, 'rb-pine', 'Pine Morning');
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await selectRow(page, 'rb-coral');
+	await selectRow(page, 'rb-pine');
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 	await mockMedia(page, 30);
 	await signalMedia(page);
 	await restartButton(page).click();
@@ -90,12 +88,12 @@ async function restartCoral(page: Page) {
 	await expect(restartButton(page)).toBeEnabled();
 }
 
-test('selecting another queue row clears the restart outcome and availability', async ({ page }) => {
+test('playing another queue row clears the restart outcome and availability', async ({ page }) => {
 	await openLibrary(page);
 	await restartCoral(page);
 
-	await queueRow(page, 'rb-pine').getByRole('button', { name: 'Select Pine Morning' }).click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
+	await queueRow(page, 'rb-pine').getByRole('button', { name: 'Play Pine Morning — North' }).click();
+	await expect(page.getByTestId('library-now-playing')).toContainText('Pine Morning');
 
 	await expect(restartStatus(page)).toHaveText('');
 	await expect(restartButton(page)).toBeDisabled();
@@ -104,7 +102,7 @@ test('selecting another queue row clears the restart outcome and availability', 
 test('the restart button cannot seek a source retired during the position read', async ({ page }) => {
 	await openLibrary(page);
 	await restartCoral(page);
-	const selectPine = queueRow(page, 'rb-pine').getByRole('button', { name: 'Select Pine Morning' });
+	const selectPine = queueRow(page, 'rb-pine').getByRole('button', { name: 'Play Pine Morning — North' });
 	await selectPine.evaluate((button) => { button.id = 'restart-test-select-pine'; });
 	await audio(page).evaluate((el) => {
 		let armed = false, reads = 0;
@@ -120,9 +118,9 @@ test('the restart button cannot seek a source retired during the position read',
 		});
 	});
 	await signalMedia(page);
-	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await expect(page.getByTestId('library-now-playing')).toContainText('Coral Night');
 	await restartButton(page).click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
+	await expect(page.getByTestId('library-now-playing')).toContainText('Pine Morning');
 	await expect(page.locator('body')).toHaveAttribute('data-restart-writes', '0');
 	await expect(restartStatus(page)).toHaveText('');
 });
@@ -131,7 +129,7 @@ for (const gesture of ['jump', 'restart'] as const) {
 	for (const change of ['source replacement', 'detachment'] as const) {
 		test(`${gesture} refuses ${change} hidden by the audio instance accessors`, async ({ page }) => {
 			await openLibrary(page);
-			await selectRow(page, 'rb-coral', 'Coral Night');
+			await selectRow(page, 'rb-coral');
 			await mockMedia(page, 30);
 			await signalMedia(page);
 			const button = gesture === 'restart' ? restartButton(page) : page.getByRole('button', { name: 'Forward 10 seconds' });
@@ -212,7 +210,7 @@ for (const invalid of ['range', 'duration'] as const) {
 for (const outcome of ['Restarted', 'Already at the start of', 'Could not restart'] as const) {
 	test(`repeating ${outcome} replaces the text inside the single polite region`, async ({ page }) => {
 		await openLibrary(page);
-		await selectRow(page, 'rb-coral', 'Coral Night');
+		await selectRow(page, 'rb-coral');
 		await mockMedia(page, outcome === 'Already at the start of' ? 0 : 30);
 		await signalMedia(page);
 		if (outcome === 'Could not restart') {
@@ -242,7 +240,7 @@ for (const outcome of ['Restarted', 'Already at the start of', 'Could not restar
 test('a long track title keeps the restart outcome under 100 characters', async ({ page }) => {
 	expect(LONG_TITLE.length).toBeGreaterThan(80);
 	await openLibrary(page, LONG_ITEMS);
-	await selectRow(page, 'rb-long', LONG_TITLE);
+	await selectRow(page, 'rb-long');
 	await mockMedia(page, 30);
 	await signalMedia(page);
 

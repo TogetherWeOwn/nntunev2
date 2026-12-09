@@ -15,11 +15,9 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			await installApprovedDesignFixture(page);
 			await page.goto('/library/tracks');
 			await expect(page.getByTestId('library-list')).toBeVisible();
-			await page.getByRole('button', { name: 'Albums', exact: true }).click();
-			await expect(page.getByText('Catalogue fixture album')).toBeVisible();
 			const navigation = page.getByRole('navigation', { name: 'Primary', exact: true });
 			await Promise.all([page.waitForURL('/home'), navigation.getByRole('link', { name: 'Home', exact: true }).click()]);
-			await page.goto('/library/tracks?view=albums');
+			await page.goto('/library/tracks');
 			await prepareApprovedDesignPlayback(page);
 			const snapshot = approvedDesignScreenshot(page, suffix);
 			await snapshot('library');
@@ -35,15 +33,6 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			await favorite.click();
 			await expect(favorite).toHaveAttribute('aria-pressed', 'false');
 			await expect(page.getByTestId('player-favorite-status')).toHaveText('Unstarred Northern Drift.');
-			await page.getByRole('button', { name: 'Back', exact: true }).click();
-			await page.getByRole('link', { name: /Catalogue fixture album/ }).click();
-			await expect(page.getByRole('heading', { name: 'All albums' })).toBeVisible();
-			await expect(page.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Catalogue fixture album');
-			await page.getByRole('searchbox', { name: 'Filter library' }).fill('Glass Harbor');
-			await page.getByRole('button', { name: 'Select', exact: true }).click();
-			await page.getByRole('checkbox', { name: 'Select Glass Harbor', exact: true }).check();
-			await page.getByRole('button', { name: 'Like', exact: true }).click();
-			await expect(page.getByRole('region', { name: 'Favorites', exact: true }).getByRole('button', { name: /Glass Harbor/ })).toBeVisible();
 		});
 	});
 }

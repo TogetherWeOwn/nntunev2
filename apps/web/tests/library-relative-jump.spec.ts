@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { queueSong } from './helpers/library-page.js';
 
 /**
  * Back/Forward 10 seconds on the native `/library` player. Logic lives in
@@ -30,10 +31,8 @@ async function openWithTrack(page: Page) {
 		};
 	});
 	await page.goto('/library/tracks');
-	await page
-		.locator('[data-testid="library-item"][data-id="rj-coral"]')
-		.getByRole('button', { name: /^Coral Night( — |$)/ })
-		.click();
+	await queueSong(page
+		.locator('[data-testid="library-item"][data-id="rj-coral"]'));
 	await expect(audio(page)).toHaveCount(1);
 }
 

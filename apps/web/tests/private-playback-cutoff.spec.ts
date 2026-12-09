@@ -5,6 +5,7 @@ import {
 	expectPlaybackRefusal, fixtureCookie, hasFixtureSession, observeMediaSources, playQueuedTrack,
 	privateListeningRefusal, serveFlac, test
 } from './helpers/private-music-fixture.js';
+import { queueSong } from './helpers/library-page.js';
 
 test('an open private player refuses to switch tracks at cohort cutoff', async ({ page, context, origin }) => {
 	const { library, player } = PRIVATE_MUSIC;
@@ -64,7 +65,7 @@ test('an open private player refuses to switch tracks at cohort cutoff', async (
 	const current = page.locator(player.currentQueueItem);
 	await page.goto(origin + library.path);
 	for (const track of catalogue) {
-		await page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)).locator(library.select).click();
+		await queueSong(page.getByTestId(library.item).and(page.locator(`[${library.id}="${track.id}"]`)));
 	}
 	await expect(queue).toHaveCount(2);
 	await expect(current).toHaveAttribute(player.queueId, first.id);
