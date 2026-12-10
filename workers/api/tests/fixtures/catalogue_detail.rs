@@ -1,7 +1,9 @@
 
 #[test]
 fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
-    use crate::catalogue_detail::{AlbumInfo, AlbumPage, AlbumTrack, ArtistPage, Edition, Page};
+    use crate::catalogue_detail::{
+        AlbumInfo, AlbumPage, AlbumTrack, ArtistAlbum, ArtistPage, Edition, Page,
+    };
     use crate::catalogue_search::AlbumHit;
     let mbid = |n: u32| format!("bbbbbbbb-0000-4000-8000-{n:012}");
     let (mut h, cookie, secret) = play_bearer_harness("library:read", false);
@@ -38,7 +40,12 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         explicit: None,
     };
     let artist_page = Page::Artist(ArtistPage {
-        albums: vec![album_hit(300)],
+        albums: vec![ArtistAlbum {
+            hit: album_hit(300),
+            release_mbid: mbid(500),
+            track_count: 3,
+            reissue: false,
+        }],
         candidates: (1..=12).map(hit).collect(),
         pool: Vec::new(),
         artist,
@@ -102,6 +109,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     assert_eq!((top[0]["mbid"].clone(), top[0]["available"].clone()), (mbid(112).into(), true.into()));
     assert!(top[1..].iter().all(|t| t["available"] == false));
     assert_eq!(page["albums"][0]["art_url"], format!("/v1/release-groups/{}/art", mbid(300)));
+    assert_eq!((page["albums"][0]["release_mbid"].clone(), page["albums"][0]["track_count"].clone()), (mbid(500).into(), 3.into()));
     h.store.detail_page.replace(None);
     for path in [
         format!("/v1/artists/{}", mbid(2)),

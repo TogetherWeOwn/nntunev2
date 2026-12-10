@@ -3,7 +3,9 @@
 //!
 //! Every lookup is a primary-key or `mb_release` index read (`artist_mbid`,
 //! `release_group_mbid`); `mb_release_group` has no artist index, so an
-//! artist's albums are found through their releases. MusicBrainz has no
+//! artist's albums are found through their releases. Each edition of an album
+//! (the rule below) is its own card on the artist page, opened by one of its
+//! releases and showing that release's cover. MusicBrainz has no
 //! popularity data: top tracks are the ones the caller can already play,
 //! then the recordings of the artist's earliest Album-type releases. The
 //! candidates are the first few editions of each album group: every edition of
@@ -45,24 +47,39 @@ const TOP_TRACKS: usize = 10;
 pub(crate) const ARTIST_SQL: &str =
     "SELECT mbid::text AS mbid, name, type, country::text AS country \
      FROM mb_artist WHERE mbid = $1::text::uuid";
-// Only the newest 200 groups (with ties) are joined to `mb_release_group`; a
-// prolific artist has up to thousands. They hold the newest 100 typed ones
-// unless 100 or more of them are untyped or missing there, and then the list is
-// only shorter, never different. `$2` is the recordings the caller can play, or
-// NULL for every album: only groups holding one stay, with their full year.
+// A card per edition, by the album page's rule (see `GROUP_EDITIONS_SQL`), for
+// the newest 200 groups (with ties) and at most 500 cards, the web's `ROW_LIMIT`.
+// Only those groups are joined to `mb_release_group`; a prolific artist has up
+// to thousands. A card is the edition's first release, so `reissue` marks one
+// dated after its group's earliest edition. `$2` is the recordings the caller
+// can play, or NULL for every edition: only groups and editions holding one stay.
 const ARTIST_ALBUMS_SQL: &str =
-    "SELECT g.mbid::text AS mbid, g.name AS title, g.\"type\" AS type, \
-     h.year, g.artist_mbid::text AS artist_mbid, a.name AS artist \
-     FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
-         rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
-       WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
-         AND ($2::text[] IS NULL OR r.release_group_mbid IN (SELECT r2.release_group_mbid \
-           FROM mb_track t JOIN mb_release r2 ON r2.mbid = t.release_mbid \
-           WHERE t.recording_mbid = ANY($2::text[]::uuid[]))) \
-       GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
-     JOIN mb_release_group g ON g.mbid = h.gid LEFT JOIN mb_artist a ON a.mbid = g.artist_mbid \
-     WHERE g.\"type\" IS NOT NULL \
-     ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 100";
+    "WITH grp AS (SELECT g.mbid, g.name, g.\"type\", g.artist_mbid, h.year \
+       FROM (SELECT gid, year FROM (SELECT r.release_group_mbid AS gid, min(r.year) AS year, \
+           rank() OVER (ORDER BY min(r.year) DESC NULLS LAST) AS rk FROM mb_release r \
+         WHERE r.artist_mbid = $1::text::uuid AND r.release_group_mbid IS NOT NULL \
+           AND ($2::text[] IS NULL OR r.release_group_mbid IN (SELECT r2.release_group_mbid \
+             FROM mb_track t JOIN mb_release r2 ON r2.mbid = t.release_mbid \
+             WHERE t.recording_mbid = ANY($2::text[]::uuid[]))) \
+         GROUP BY r.release_group_mbid) x WHERE rk <= 200) h \
+       JOIN mb_release_group g ON g.mbid = h.gid WHERE g.\"type\" IS NOT NULL \
+       ORDER BY h.year DESC NULLS LAST, g.name ASC, g.mbid ASC LIMIT 200), \
+     rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.title, r.year, \
+         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS rec \
+       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+       WHERE r.release_group_mbid IN (SELECT mbid FROM grp) \
+       GROUP BY r.release_group_mbid, r.mbid, r.title, r.year), \
+     ed AS (SELECT gid, rec, min(mbid::text) AS release_mbid, min(year) AS year, \
+         (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
+         min(min(year)) OVER (PARTITION BY gid) AS first_year \
+       FROM rel GROUP BY gid, rec, COALESCE(year::text, mbid::text)) \
+     SELECT grp.mbid::text AS mbid, ed.title, grp.\"type\" AS type, ed.year, \
+       grp.artist_mbid::text AS artist_mbid, a.name AS artist, ed.release_mbid, \
+       cardinality(ed.rec) AS track_count, COALESCE(ed.year > ed.first_year, false) AS reissue \
+     FROM ed JOIN grp ON grp.mbid = ed.gid LEFT JOIN mb_artist a ON a.mbid = grp.artist_mbid \
+     WHERE $2::text[] IS NULL OR ed.rec && $2::text[]::uuid[] \
+     ORDER BY grp.year DESC NULLS LAST, grp.name ASC, grp.mbid ASC, \
+       ed.year ASC NULLS LAST, ed.release_mbid ASC LIMIT 500";
 pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, release_type, \
          row_number() OVER (PARTITION BY COALESCE(release_group_mbid, mbid) \
            ORDER BY year ASC NULLS LAST, mbid ASC) AS n \
@@ -143,13 +160,26 @@ const GROUP_EDITIONS_SQL: &str = concat!(
     " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
 );
 
+/// One discography card: an edition of `hit`'s release group, opened by
+/// `release_mbid`, with its own title, year and cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistAlbum {
+    #[serde(flatten)]
+    pub hit: AlbumHit,
+    pub release_mbid: String,
+    pub track_count: i32,
+    /// Dated after the group's earliest edition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reissue: bool,
+}
+
 /// An artist with their albums and the tracks `top_tracks` ranks. Cached as
 /// [`StoredArtist`]: a candidate is only its recording, release and year.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "StoredArtist", into = "StoredArtist")]
 pub struct ArtistPage {
     pub artist: ArtistHit,
-    pub albums: Vec<AlbumHit>,
+    pub albums: Vec<ArtistAlbum>,
     pub candidates: Vec<TrackHit>,
     /// The recordings monthly listeners count over: the same set whatever `playable` says.
     pub pool: Vec<String>,
@@ -158,7 +188,7 @@ pub struct ArtistPage {
 #[derive(Serialize, Deserialize)]
 struct StoredArtist {
     artist: ArtistHit,
-    albums: Vec<AlbumHit>,
+    albums: Vec<ArtistAlbum>,
     /// Recording, release, year.
     tracks: Vec<(String, String, Option<i16>)>,
     /// `None` when the pool is the candidates' recordings, as on a plain page.
@@ -659,7 +689,20 @@ async fn artist_page(
             pool
         }
     };
-    let albums = albums.iter().map(album).collect::<Result<_, _>>()?;
+    let albums = albums
+        .iter()
+        .map(|row| {
+            let mut hit = album(row)?;
+            let release_mbid: String = row.try_get("release_mbid")?;
+            hit.art_url = release_art_path(&release_mbid).unwrap_or(hit.art_url);
+            Ok(ArtistAlbum {
+                hit,
+                track_count: row.try_get("track_count")?,
+                reissue: row.try_get("reissue")?,
+                release_mbid,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
     Ok(Some(ArtistPage {
         artist,
         albums,
@@ -748,8 +791,22 @@ mod tests {
             country: None,
         };
         let candidates = vec![candidate(&artist, "r1".into(), "e1".into(), Some(1999))];
+        let album = |reissue| ArtistAlbum {
+            hit: AlbumHit {
+                mbid: "g".into(),
+                title: "Album (Deluxe)".into(),
+                r#type: None,
+                year: Some(2008),
+                artist_mbid: None,
+                artist: None,
+                art_url: "/v1/releases/e1/art".into(),
+            },
+            release_mbid: "e1".into(),
+            track_count: 14,
+            reissue,
+        };
         let page = Page::Artist(ArtistPage {
-            albums: Vec::new(),
+            albums: vec![album(false), album(true)],
             pool: vec!["r1".into()],
             candidates: candidates.clone(),
             artist: artist.clone(),
