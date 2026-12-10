@@ -2896,7 +2896,6 @@ pub trait Store {
     fn catalogue_suggest(
         &self,
         _query: &crate::catalogue_suggest::SuggestQuery,
-        _only: Option<&[String]>,
     ) -> impl Future<Output = Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError>> {
         async { Ok(Vec::new()) }
     }
@@ -2916,6 +2915,13 @@ pub trait Store {
         _only: Option<&[String]>,
     ) -> impl Future<Output = Result<Option<crate::catalogue_detail::Page>, StoreError>> {
         async { Ok(None) }
+    }
+    /// Every recording on the artist's own releases, for a `playable=1` page to ask about.
+    fn artist_recordings(
+        &self,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
+        async { Ok(Vec::new()) }
     }
     fn new_releases(
         &self,
@@ -6987,24 +6993,31 @@ where
     let Some(parsed) = crate::catalogue_suggest::parse_suggest_query(query) else {
         return validation_failed("invalid search query");
     };
-    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, parsed.playable).await {
-        Ok(only) => only,
-        Err(_) => return unavailable(),
-    };
-    let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
-    let Ok(found) = ctx.store.catalogue_suggest(&parsed, scope.as_deref()).await else {
+    // The cached catalogue part is the same for everyone; `playable=1` asks only about its tracks.
+    let Ok(mut found) = ctx.store.catalogue_suggest(&parsed).await else {
         return unavailable();
     };
-    let ids = found
+    let tracks = found
         .iter()
         .filter(|s| s.kind == crate::catalogue_suggest::Kind::Track);
-    let ids: Vec<&str> = ids.map(|s| s.mbid.as_str()).collect();
-    let available = match only {
-        Some(available) => available,
-        None => match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await {
+    let tracks: Vec<String> = tracks.map(|s| s.mbid.clone()).collect();
+    let ids: Vec<&str> = tracks.iter().map(String::as_str).collect();
+    let browser = match parsed.playable && bearer.is_none() {
+        true => browser_playable(ctx.store, ctx.cfg, &user_id, Some(&ids)).await,
+        false => Ok(None),
+    };
+    let available = match browser {
+        Ok(Some(available)) => {
+            found.retain(|s| {
+                s.kind != crate::catalogue_suggest::Kind::Track || available.contains(&s.mbid)
+            });
+            available
+        }
+        Ok(None) => match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &ids).await {
             Ok(available) => available,
             Err(_) => return unavailable(),
         },
+        Err(_) => return unavailable(),
     };
     let flags = explicit_flags(ctx.store, &ids).await;
     let mut items = crate::catalogue_suggest::compose(found, &available);
@@ -7122,16 +7135,33 @@ where
         "playable=1" => true,
         _ => return validation_failed("invalid query"),
     };
-    let only = match playable_only(ctx.store, ctx.cfg, &user_id, bearer, wanted).await {
-        Ok(only) => only,
-        Err(_) => return unavailable(),
-    };
+    // `playable=1` asks about this page's own recordings, never the whole playable
+    // catalogue: an album lists them itself, an artist's come from the mirror first.
+    let wanted = wanted && bearer.is_none();
+    let mut only = None;
+    if wanted && kind == Kind::Artist && browser_playback_policy(ctx.store, ctx.cfg).is_some() {
+        let Ok(recordings) = ctx.store.artist_recordings(mbid).await else {
+            return unavailable();
+        };
+        let asked: Vec<&str> = recordings.iter().map(String::as_str).collect();
+        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&asked)).await {
+            Ok(only) => only,
+            Err(_) => return unavailable(),
+        };
+    }
     let scope: Option<Vec<String>> = only.as_ref().map(|p| p.recordings().cloned().collect());
     let page = match ctx.store.catalogue_page(kind, mbid, scope.as_deref()).await {
         Ok(Some(page)) => page,
         Ok(None) => return not_found(),
         Err(_) => return unavailable(),
     };
+    if wanted && kind == Kind::ReleaseGroup {
+        only = match browser_playable(ctx.store, ctx.cfg, &user_id, Some(&page.recordings())).await
+        {
+            Ok(only) => only,
+            Err(_) => return unavailable(),
+        };
+    }
     let playable_only = only.is_some();
     let available = match only {
         Some(available) => available,
@@ -12907,6 +12937,8 @@ pub(crate) mod tests {
         chart_reads: RefCell<Vec<(crate::catalogue_charts::Chart, u64)>>,
         /// The `only` each mirror catalogue read was given.
         catalogue_only: RefCell<Vec<Option<Vec<String>>>>,
+        /// What the mirror lists on the next artist's own releases.
+        artist_recordings: RefCell<Vec<String>>,
         /// The limit each mirror search was asked for, and each browser playable
         /// read's recording list (`None` is the whole catalogue).
         search_limits: RefCell<Vec<usize>>,
@@ -15611,12 +15643,11 @@ pub(crate) mod tests {
         async fn catalogue_suggest(
             &self,
             _: &crate::catalogue_suggest::SuggestQuery,
-            only: Option<&[String]>,
         ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
-            self.catalogue_only
-                .borrow_mut()
-                .push(only.map(<[String]>::to_vec));
             Ok(self.suggestions.borrow().clone())
+        }
+        async fn artist_recordings(&self, _: &str) -> Result<Vec<String>, StoreError> {
+            Ok(self.artist_recordings.borrow().clone())
         }
         async fn new_releases(
             &self,

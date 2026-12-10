@@ -8368,13 +8368,11 @@ impl Store for PgStore {
     async fn catalogue_suggest(
         &self,
         query: &crate::catalogue_suggest::SuggestQuery,
-        only: Option<&[String]>,
     ) -> Result<Vec<crate::catalogue_suggest::Suggestion>, StoreError> {
         Self::bounded(
             async {
-                // What the caller can play is theirs alone: never cached.
                 let key = suggest_cache::key(&query.q);
-                let cache = only.is_none().then_some(key.as_str());
+                let cache = Some(key.as_str());
                 if let Some(hit) = catalogue_cache::get(cache).await {
                     return Ok(hit);
                 }
@@ -8384,7 +8382,7 @@ impl Store for PgStore {
                 tx.set_local_statement_timeout(suggest_cache::BUDGET_MS)
                     .await
                     .map_err(|_| StoreError)?;
-                let mut found = crate::catalogue_suggest::suggest_mirror(&tx, query, only)
+                let mut found = crate::catalogue_suggest::suggest_mirror(&tx, query)
                     .await
                     .inspect_err(|_| {
                         self.statement_failed("api.db.statement_failed.catalogue_suggest");
@@ -8491,6 +8489,33 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+    }
+
+    async fn artist_recordings(&self, mbid: &str) -> Result<Vec<String>, StoreError> {
+        let key = mirror_page_key(self.env.as_ref(), "artist-recordings", mbid);
+        let found = Self::bounded(
+            async {
+                catalogue_cache::through(key.as_deref(), catalogue_cache::PAGE_TTL_SECS, async {
+                    self.require_mirror()?;
+                    let mut mirror = self.connect_mirror().await?;
+                    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                    tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    crate::catalogue_detail::artist_recordings(&tx, mbid)
+                        .await
+                        .map(Some)
+                        .map_err(|_| {
+                            self.statement_failed("api.db.statement_failed.artist_recordings");
+                            StoreError
+                        })
+                })
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await?;
+        Ok(found.unwrap_or_default())
     }
 
     async fn artist_extras(
