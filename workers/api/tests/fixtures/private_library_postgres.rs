@@ -569,6 +569,25 @@ async fn shared_lyrics_lookup(
         let found = shared_entry(db, RECIPIENT, policy, scope, id).await.unwrap();
         assert!(found.is_some_and(|entry| id != track || entry.id == track));
     }
+    // Ingest retains a winner for a day; older published tracks must still read.
+    let retain = |until: &'static str| async move {
+        db.execute(
+            &format!(
+                "UPDATE public.storage_validated_digest_winners SET retain_until = {until} \
+                 WHERE object_id IN (SELECT object_id FROM public.catalogue_s3_sources \
+                 WHERE track_id = $1::text::uuid)"
+            ),
+            &[&track],
+        )
+        .await
+        .unwrap()
+    };
+    assert!(retain("now() - interval '1 day'").await > 0);
+    assert!(shared_entry(db, RECIPIENT, policy, scope, track)
+        .await
+        .unwrap()
+        .is_some());
+    retain("now() + interval '1 day'").await;
     assert!(shared_entry(db, "catalogue-other", policy, scope, track)
         .await
         .unwrap()
