@@ -2,8 +2,8 @@
 	import '#lib/design/page.css';
 	import { onMount } from 'svelte';
 	import {
-		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX,
-		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus
+		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX, TRACK_REQUEST_QUOTA_UNLIMITED,
+		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus, type TrackRequestUsage
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -17,6 +17,9 @@
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+	/** Quota periods start and end at UTC instants, so their dates are shown in UTC. */
+	const periodFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+	const UNLIMITED = String(TRACK_REQUEST_QUOTA_UNLIMITED);
 	let owner: Fence | undefined;
 	let queue = $state.raw<TrackRequest[] | null>(null);
 	/** The session binding read before the queue; every read and write echoes it. */
@@ -29,6 +32,9 @@
 	let notice = $state('');
 	let queueError = $state('');
 	let plansError = $state('');
+	let memberId = $state('');
+	let usage = $state.raw<TrackRequestUsage | null>(null);
+	let usageError = $state('');
 	let error = $state('');
 	let heading: HTMLHeadingElement;
 
@@ -36,7 +42,8 @@
 		if (queue && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		busy = notice = queueError = plansError = '';
+		busy = notice = queueError = plansError = usageError = memberId = '';
+		usage = null;
 		owner = binding = undefined;
 		queue = null;
 		unsettled = [];
@@ -145,7 +152,8 @@
 		if (owner === fence) await reloadQueue(fence);
 	}
 
-	const parseDraft = (draft: string) => /^[0-9]+$/.test(draft) ? Number(draft) : NaN;
+	/** `-1` is the unlimited allowance; the plan's Unlimited checkbox sets it. */
+	const parseDraft = (draft: string) => /^(-1|[0-9]+)$/.test(draft) ? Number(draft) : NaN;
 	const isFree = (plan: Plan) => plan.plan_id === 'free';
 	const dirty = (plan: Plan) => plan.draftEnabled !== plan.enabled || parseDraft(plan.draft) !== (plan.monthly_quota ?? 0);
 	const locked = (plan: Plan) => busy === `plan:${plan.plan_id}` || plan.stale;
@@ -155,7 +163,7 @@
 		if (request || !owner || isFree(plan) || plan.stale) return;
 		const quota = parseDraft(plan.draft);
 		if (!isTrackRequestQuota(quota)) {
-			plan.error = `Enter a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}.`;
+			plan.error = `Enter a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}, or choose unlimited.`;
 			return;
 		}
 		if (!dirty(plan)) return;
@@ -186,6 +194,20 @@
 		});
 		if (owner === fence && plan.stale) await run(fence, (client, signal) => client.readAdminPlanFeatures(signal), applyPlans,
 			(cause) => { if (!denied(cause)) plansError = 'Couldn’t refresh the plans. Reload to see current values.'; });
+	}
+
+	/** Read-only usage for one member, from the invite tree's member ID. */
+	async function lookup(event: SubmitEvent) {
+		event.preventDefault();
+		const id = memberId.trim();
+		if (request || !owner || !id) return;
+		usage = null;
+		usageError = '';
+		await run(owner, (client, signal) => client.readAdminTrackRequestUsage(id, signal), (read) => { usage = read; }, (cause) => {
+			if (denied(cause)) return;
+			usageError = cause instanceof TypeError || (cause instanceof ApiError && cause.status === 422)
+				? 'No member has that ID.' : 'Couldn’t read usage. Try again.';
+		});
 	}
 
 	const actions: { status: TrackRequestStatus; label: string; when: TrackRequestStatus[] }[] = [
@@ -249,7 +271,7 @@
 		{#if plans.length}
 			<section aria-labelledby="plans-heading">
 				<h2 class="nt-workbench-heading" id="plans-heading">Plan features</h2>
-				<p>Each paid plan can turn track requests on and set a monthly quota. Save each plan separately.</p>
+				<p>Each paid plan can turn track requests on and set how many a member may make each billing period, or allow unlimited. Save each plan separately.</p>
 				{#if plansError}<p role="alert">{plansError}</p>{/if}
 				{#each plans as plan (plan.plan_id)}
 					<form class="nt-panel" aria-labelledby={`plan-${plan.plan_id}-legend`} onsubmit={(event) => savePlan(event, plan)}>
@@ -262,24 +284,58 @@
 									disabled={locked(plan)} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>
 							</div>
-							<label class="nt-field" for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
+							<div class="check">
+								<input id={`plan-${plan.plan_id}-unlimited`} type="checkbox" checked={plan.draft === UNLIMITED}
+									disabled={locked(plan)} onchange={(event) => {
+										plan.draft = event.currentTarget.checked ? UNLIMITED : '0';
+										plan.error = '';
+										plan.saved = false;
+									}} />
+								<label for={`plan-${plan.plan_id}-unlimited`}>Unlimited requests</label>
+							</div>
+							{#if plan.draft !== UNLIMITED}
+								<label class="nt-field" for={`plan-${plan.plan_id}-quota`}>Requests allowed per billing period (0–{TRACK_REQUEST_QUOTA_MAX})</label>
+							{/if}
 							<div class="controls">
-								<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
-									readonly={locked(plan)} aria-invalid={!!plan.error}
-									aria-describedby={plan.error ? `plan-${plan.plan_id}-error` : undefined}
-									oninput={() => { plan.error = ''; plan.saved = false; }} />
+								{#if plan.draft !== UNLIMITED}
+									<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
+										readonly={locked(plan)} aria-invalid={!!plan.error}
+										aria-describedby={plan.error ? `plan-${plan.plan_id}-error` : undefined}
+										oninput={() => { plan.error = ''; plan.saved = false; }} />
+								{/if}
 								{#if !isFree(plan)}
 									<button class="nt-button" aria-label={`Save ${plan.plan_id}`}
 										aria-disabled={!!request || !dirty(plan) || plan.stale}>Save</button>
 								{/if}
 							</div>
 							{#if plan.error}<div id={`plan-${plan.plan_id}-error`} role="alert">{plan.error}</div>{/if}
-							<div role="status">{busy === `plan:${plan.plan_id}` ? 'Saving…' : plan.saved ? `Saved: ${plan.enabled ? 'enabled' : 'off'}, ${plan.monthly_quota} a month.` : ''}</div>
+							<div role="status">{busy === `plan:${plan.plan_id}` ? 'Saving…' : plan.saved ? `Saved: ${plan.enabled ? 'enabled' : 'off'}, ${plan.monthly_quota === TRACK_REQUEST_QUOTA_UNLIMITED ? 'unlimited requests' : `${plan.monthly_quota} per billing period`}.` : ''}</div>
 						</fieldset>
 					</form>
 				{/each}
 			</section>
 		{/if}
+
+		<section aria-labelledby="usage-heading">
+			<h2 class="nt-workbench-heading" id="usage-heading">Member usage</h2>
+			<p>See how many requests a member has made this billing period. Find the member ID in the invite tree. Admins and the owner are unlimited.</p>
+			<form class="nt-panel" aria-labelledby="usage-heading" onsubmit={lookup}>
+				<label class="nt-field" for="usage-member">Member ID</label>
+				<div class="controls">
+					<input id="usage-member" bind:value={memberId} autocomplete="off" spellcheck="false" />
+					<button class="nt-button" aria-disabled={!!request || !memberId.trim()}>Look up</button>
+				</div>
+			</form>
+			{#if usageError}<p role="alert">{usageError}</p>{/if}
+			{#if usage}
+				<dl aria-label={`Usage for ${usage.user_id}`}>
+					<dt>Member</dt><dd>{usage.user_id}</dd>
+					<dt>Requests used</dt><dd class="num">{usage.limit === null ? `${usage.used} (unlimited)` : `${usage.used} of ${usage.limit}`}</dd>
+					<dt>Period starts</dt><dd>{periodFormat.format(usage.period_start * 1000)} UTC</dd>
+					<dt>Resets</dt><dd>{periodFormat.format(usage.period_end * 1000)} UTC</dd>
+				</dl>
+			{/if}
+		</section>
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
@@ -295,4 +351,9 @@
 	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
 	.nt-table td { white-space: nowrap; }
+	#usage-member { inline-size: 16rem; }
+	.num { font-variant-numeric: tabular-nums; }
+	dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--nt-space-px-4) var(--nt-space-px-12); margin-block: var(--nt-space-px-8); }
+	dt { font-weight: var(--nt-weight-strong); }
+	dd { margin: 0; overflow-wrap: anywhere; }
 </style>

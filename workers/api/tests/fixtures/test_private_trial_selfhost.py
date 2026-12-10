@@ -455,8 +455,6 @@ class Qualification(unittest.TestCase):
         self.assertTrue(json.loads(cluster.query(app, probe, "app ledger probe")))
         for denied in ("UPDATE schema_migrations SET sha256 = NULL WHERE false",
                        "UPDATE users SET role = 'admin' WHERE false", "SELECT key_hmac FROM native_rest_credentials",
-                       "DELETE FROM subsonic_credentials WHERE false",
-                       "UPDATE subsonic_credentials SET user_id = user_id WHERE false",
                        "INSERT INTO private_library_admissions (invite_id) VALUES (1)",
                        "UPDATE storage_validated_digest_winners SET deleting_at = NULL WHERE false",
                        "UPDATE storage_validated_digest_references SET object_id = NULL WHERE false",

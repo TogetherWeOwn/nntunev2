@@ -17,11 +17,32 @@ import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
 import { ApiError, parseErrorBody } from './errors.js';
 import { isMemberInviteCode } from './invites.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+import type { SolveChallenge } from '../turnstile.js';
 
 export { ApiError } from './errors.js';
 export { isMemberInviteCode } from './invites.js';
 
 export type FetchFn = typeof fetch;
+
+/** Added to a browser play start that sent `client_pub`: the server's key and the piece protocol version. */
+export type ProtectedStartReply = { serverPub: string; protocol: number };
+
+/** The session reply's capability flag: true only when the account may use the protected player. */
+export const protectedPlayerFlag = (data: unknown): boolean =>
+	typeof data === 'object' && data !== null && 'protected_player' in data && data.protected_player === true;
+
+/** The key and protocol a protected start answers with. The engine refuses a protocol it does not speak when the play opens. */
+export function protectedStartReply(data: unknown): ProtectedStartReply | undefined {
+	if (typeof data !== 'object' || data === null || !('serverPub' in data) || !('protocol' in data)) return;
+	const { serverPub, protocol } = data;
+	return typeof protocol === 'number' && typeof serverPub === 'string' && /^04[0-9a-f]{128}$/.test(serverPub) ? { serverPub, protocol } : undefined;
+}
+
+export type PlayPiece =
+	| { kind: 'piece'; bytes: ArrayBuffer }
+	| { kind: 'budget'; retryAfterSeconds: number | null }
+	| { kind: 'superseded' }
+	| { kind: 'not_found' };
 
 export interface ApiClientOptions {
 	baseUrl: string;
@@ -30,7 +51,19 @@ export interface ApiClientOptions {
 	signal?: AbortSignal;
 	/** Cookie-only account work. Supply a binding only for contracts that require it. */
 	session?: { owner: AccountSession; binding?: string };
+	/** Solves a Turnstile challenge; defaults to the Cloudflare widget, loaded only when asked for. */
+	solveChallenge?: SolveChallenge;
 }
+
+const widgetChallenge: SolveChallenge = (siteKey, action) =>
+	import('../turnstile.js').then(({ solveChallenge }) => solveChallenge(siteKey, action));
+
+const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+const PRESOLVE_BEFORE_END_MS = 90_000;
+
+/** A solved play-start token stays usable for 300 s; drop it a little early. */
+const CHALLENGE_TOKEN_MS = 240_000;
 
 /** Documented re-auth code (S7): stale provider credential. */
 export const PROVIDER_AUTH_EXPIRED_CODE = 'provider_auth_expired';
@@ -336,11 +369,42 @@ const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
 const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
 const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
+const ADMIN_TRACK_REQUEST_USAGE = '/v1/admin/track-request-usage';
+const ADMIN_API_PLAYBACK = '/v1/admin/api-playback';
+/** The switch for requiring approval, and the members whose API keys it would stop (or has approved). */
+export type ApiPlaybackHolder = { user_id: string; approved: boolean; last_used_at: number | null; keys: number };
+export type ApiPlaybackOverview = {
+	switch: boolean; holders: ApiPlaybackHolder[]; approved_total: number; holders_total: number; would_lose_total: number;
+};
+const isMemberId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const isApiPlaybackHolder = (value: unknown): value is ApiPlaybackHolder => {
+	const row = value as Partial<ApiPlaybackHolder> | null;
+	return isMemberId(row?.user_id) && typeof row.approved === 'boolean' && isCount(row.keys) &&
+		(row.last_used_at === null || isEpoch(row.last_used_at));
+};
+const ADMIN_RIPPING = '/v1/admin/ripping-suspects';
+/** One pattern the log-only detector found in a member's last week of plays. */
+export type RippingFinding = { pattern: string; detail: string };
+/** `strong` is round-the-clock or all-day listening, or two patterns at once. The detector acts on nothing. */
+export type RippingSuspect = { user_id: string; strong: boolean; plays: number; hours: number; findings: RippingFinding[] };
+export type RippingOverview = { enabled: boolean; window_days: number; truncated: boolean; suspects: RippingSuspect[] };
+const isRippingFinding = (value: unknown): value is RippingFinding => {
+	const row = value as Partial<RippingFinding> | null;
+	return typeof row?.pattern === 'string' && /^[a-z_]{1,40}$/.test(row.pattern) && typeof row.detail === 'string' &&
+		row.detail.length <= 200;
+};
+const isRippingSuspect = (value: unknown): value is RippingSuspect => {
+	const row = value as Partial<RippingSuspect> | null;
+	return isMemberId(row?.user_id) && typeof row.strong === 'boolean' && isCount(row.plays) && isCount(row.hours) &&
+		Array.isArray(row.findings) && row.findings.length >= 1 && row.findings.length <= 6 && row.findings.every(isRippingFinding);
+};
 export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
 export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
 export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
 export const TRACK_REQUEST_QUOTA_MAX = 10_000;
+/** The stored quota that grants a plan unlimited requests. */
+export const TRACK_REQUEST_QUOTA_UNLIMITED = -1;
 export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
 /**
  * The Worker's search rule: 3–100 characters after trimming, no control
@@ -409,6 +473,8 @@ export type CreatedTrackRequest = {
 export type AdminTrackRequest = TrackRequest & { revision: number };
 /** `revision` is 0 for an untouched plan; a plan write echoes the one it was shown. */
 export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
+/** One member's spend in their current quota window `[period_start, period_end)`; `limit` is null when unlimited. */
+export type TrackRequestUsage = { user_id: string; used: number; limit: number | null; period_start: number; period_end: number };
 
 const isTrackRequestMbid = (value: unknown): value is string =>
 	typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -417,7 +483,8 @@ const isTrackRequestId = (value: unknown): value is string =>
 const isTrackRequestPlanId = (value: unknown): value is string =>
 	typeof value === 'string' && /^[a-z0-9-]{1,32}$/.test(value);
 export const isTrackRequestQuota = (value: unknown): value is number =>
-	typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= TRACK_REQUEST_QUOTA_MAX;
+	typeof value === 'number' && Number.isInteger(value) && value >= TRACK_REQUEST_QUOTA_UNLIMITED &&
+		value <= TRACK_REQUEST_QUOTA_MAX;
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const isStatus = (value: unknown): value is TrackRequestStatus =>
@@ -425,6 +492,10 @@ const isStatus = (value: unknown): value is TrackRequestStatus =>
 const isKind = (value: unknown): value is TrackRequestKind => TRACK_REQUEST_KINDS.includes(value as TrackRequestKind);
 const isSmallInt = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isInteger(value) && value >= -32_768 && value <= 32_767;
+const invalidApiPlayback = (status: number) =>
+	new ApiError(status, 'request_failed', 'Invalid API playback response', null, false);
+const invalidRipping = (status: number) =>
+	new ApiError(status, 'request_failed', 'Invalid ripping detector response', null, false);
 const invalidTrackRequests = (status: number) =>
 	new ApiError(status, 'request_failed', 'Invalid track request response', null, false);
 
@@ -524,7 +595,8 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	return ((method === 'POST' || method === 'DELETE') && route.startsWith('/v1/me/devices/')) ||
 		(route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
-		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
+		(method === 'GET' && ([ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route) ||
+			route.startsWith(`${ADMIN_TRACK_REQUEST_USAGE}/`))) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
@@ -604,8 +676,14 @@ export class ApiClient {
 	private readonly signal?: AbortSignal;
 	private readonly session?: ApiClientOptions['session'];
 	private token: string | null = null;
+	private readonly solveChallenge: SolveChallenge;
+	/** Play-start challenge state: the pass an earlier challenge earned, and a token solved ahead of time. */
+	private playPass: string | undefined;
+	private playToken: { value: string; at: number } | undefined;
+	private presolving = false;
 
-	constructor({ baseUrl, fetchFn, signal, session }: ApiClientOptions) {
+	constructor({ baseUrl, fetchFn, signal, session, solveChallenge }: ApiClientOptions) {
+		this.solveChallenge = solveChallenge ?? widgetChallenge;
 		this.baseUrl = parseApiBaseUrl(baseUrl, true)?.href.replace(/\/+$/, '') ?? '';
 		this.signal = signal;
 		if (session?.binding !== undefined && !validSessionBinding(session.binding)) {
@@ -648,15 +726,85 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
-		return this.requestWithStatus<unknown>(toggle ? '/v1/me/private-session' : '/v1/plays', {
-			method: toggle ? 'PUT' : 'POST', signal, body: JSON.stringify(body),
+		const send = (challenge?: object) => this.requestWithStatus<unknown>(toggle ? '/v1/me/private-session' : '/v1/plays', {
+			method: toggle ? 'PUT' : 'POST', signal, body: JSON.stringify(challenge ? { ...body, challenge } : body),
 			headers: { 'content-type': 'application/json', [SESSION_BINDING_HEADER]: binding,
 				...(!toggle && { 'x-nntune-browser-playback': '1' }) }
 		});
+		if (toggle) return send();
+		return this.noteChallenge(await this.startWithChallenge(send, signal));
+	}
+
+	/**
+	 * A play start owes a Turnstile challenge only while the admin switch is
+	 * on. Send what we hold (a token solved ahead of time, or the pass an
+	 * earlier one earned); if the API still asks, solve once and retry.
+	 */
+	private async startWithChallenge<R>(send: (challenge?: object) => Promise<R>, signal: AbortSignal): Promise<R> {
+		const token = this.playToken && Date.now() - this.playToken.at < CHALLENGE_TOKEN_MS ? this.playToken.value : undefined;
+		this.playToken = undefined;
+		const hidden = pageHidden();
+		try {
+			return await send(token || this.playPass ? { token, pass: this.playPass, hidden } : undefined);
+		} catch (error) {
+			if (!(error instanceof ApiError) || error.code !== 'turnstile_required' || !error.siteKey ||
+				pageHidden()) throw error;
+			const solved = await this.solveChallenge(error.siteKey, 'play');
+			if (signal.aborted) throw error;
+			return send({ token: solved, pass: this.playPass, hidden: false });
+		}
+	}
+
+	/** Keep the pass from a start reply, start solving the next challenge when asked, and hide the field from callers. */
+	private noteChallenge<R extends { data: unknown }>(reply: R): R {
+		const { data } = reply;
+		if (typeof data !== 'object' || data === null || !('turnstile' in data)) return reply;
+		const { turnstile, ...rest } = data as { turnstile?: { pass?: unknown; due?: unknown; site_key?: unknown } } & Record<string, unknown>;
+		if (typeof turnstile?.pass === 'string') this.playPass = turnstile.pass;
+		if (turnstile?.due === true && typeof turnstile.site_key === 'string') {
+			// A token lives 300 s: solve it about a minute before the track ends, not at the boundary.
+			const duration = (rest as { durationMs?: unknown }).durationMs;
+			const ahead = typeof duration === 'number' ? Math.max(0, duration - PRESOLVE_BEFORE_END_MS) : 0;
+			setTimeout(() => this.presolve(turnstile.site_key as string), ahead);
+		}
+		return { ...reply, data: rest };
+	}
+
+	/** Solve the next challenge while the page is visible, so it never lands at a track boundary. */
+	private presolve(siteKey: string): void {
+		if (this.presolving || this.playToken || pageHidden()) return;
+		this.presolving = true;
+		this.solveChallenge(siteKey, 'play')
+			.then((value) => { this.playToken = { value, at: Date.now() }; })
+			.catch(() => undefined)
+			.finally(() => { this.presolving = false; });
+	}
+
+	/**
+	 * One sealed 10 second piece of a protected play. The refusals the player acts on come back
+	 * as values; anything else throws.
+	 */
+	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
+		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
+		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
+		try {
+			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
+			return { kind: 'piece', bytes: await data.arrayBuffer() };
+		} catch (error) {
+			if (error instanceof ApiError) {
+				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
+					return { kind: 'budget', retryAfterSeconds: error.retryAfterSeconds ?? null };
+				}
+				if (error.status === 409 && error.code === 'superseded') return { kind: 'superseded' };
+				if (error.status === 404) return { kind: 'not_found' };
+			}
+			throw error;
+		}
 	}
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
@@ -734,7 +882,29 @@ export class ApiClient {
 	 * and known addresses (the API never reveals which emails exist).
 	 */
 	async requestMagicLink(email: string, signal?: AbortSignal): Promise<MagicLinkResult> {
-		return this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email }, signal);
+		return this.withSigninChallenge((turnstile_token) =>
+			this.postWithSignal<MagicLinkResult>('/v1/auth/magic/start', { email, turnstile_token }, signal));
+	}
+
+	/**
+	 * Run a sign-in start. While the admin switch is on the API answers
+	 * `turnstile_required` with its site key; solve the challenge and send
+	 * the same request again with the token. With the switch off this is
+	 * one plain request.
+	 */
+	private async withSigninChallenge<T>(send: (token?: string) => Promise<T>): Promise<T> {
+		try {
+			return await send();
+		} catch (error) {
+			if (!(error instanceof ApiError) || error.code !== 'turnstile_required' || !error.siteKey) throw error;
+			let token: string;
+			try {
+				token = await this.solveChallenge(error.siteKey, 'signin');
+			} catch {
+				throw new ApiError(403, 'turnstile_required', 'The security check could not run. Allow challenges.cloudflare.com and try again.');
+			}
+			return send(token);
+		}
 	}
 
 	/** Redeem an emailed magic-link token (the `/auth/magic` page). */
@@ -1046,6 +1216,75 @@ export class ApiClient {
 		return { plans: rows, binding };
 	}
 
+	/** Read-only: what one member has spent in their current quota window. A member id nobody holds answers 422 (404 is the hidden admin namespace). */
+	async readAdminTrackRequestUsage(userId: string, signal: AbortSignal): Promise<TrackRequestUsage> {
+		if (!isTrackRequestId(userId)) throw new TypeError('Invalid member id');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_TRACK_REQUEST_USAGE}/${userId}`, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const { used, limit, period_start: start, period_end: end } = data ?? {};
+		if (status !== 200 || data?.user_id !== userId || !isCount(used) || (limit !== null && !isCount(limit)) ||
+			!isEpoch(start) || !isEpoch(end) || end <= start)
+			throw invalidTrackRequests(status);
+		return { user_id: userId, used, limit, period_start: start, period_end: end };
+	}
+
+	/** Admin read: the approval switch, the holders (at most 200, unapproved first) and the totals. No key material. */
+	async readApiPlayback(signal: AbortSignal): Promise<ApiPlaybackOverview> {
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			ADMIN_API_PLAYBACK, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const { switch: on, holders, approved_total, holders_total, would_lose_total } = data ?? {};
+		if (status !== 200 || typeof on !== 'boolean' || !Array.isArray(holders) || holders.length > 200 ||
+			!holders.every(isApiPlaybackHolder) || !isCount(approved_total) || !isCount(holders_total) || !isCount(would_lose_total))
+			throw invalidApiPlayback(status);
+		return { switch: on, holders, approved_total, holders_total, would_lose_total };
+	}
+
+	/** Admin read: whether the log-only detector records, and the members whose last week shows a pattern (at most 200). */
+	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			ADMIN_RIPPING, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const { enabled, window_days, truncated, suspects } = data ?? {};
+		if (status !== 200 || typeof enabled !== 'boolean' || !isCount(window_days) || typeof truncated !== 'boolean' ||
+			!Array.isArray(suspects) || suspects.length > 200 || !suspects.every(isRippingSuspect))
+			throw invalidRipping(status);
+		return { enabled, window_days, truncated, suspects };
+	}
+
+	/** Turns detector recording on or off through the audited settings write. Do not retry. */
+	async setRippingDetector(on: boolean, signal: AbortSignal): Promise<boolean> {
+		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
+			`${ADMIN_SETTINGS}/ripping_detector`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: on ? 1 : 0 }) }
+		);
+		if (status !== 200 || data?.key !== 'ripping_detector' || data.value !== (on ? 1 : 0)) throw invalidRipping(status);
+		return on;
+	}
+
+	/** Audited and idempotent admin write for one member. An unknown member answers 422 (404 is the hidden admin namespace). Do not retry. */
+	async setApiPlaybackApproval(userId: string, approved: boolean, signal: AbortSignal): Promise<boolean> {
+		if (!isMemberId(userId) || typeof approved !== 'boolean') throw new TypeError('Invalid API playback approval');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_API_PLAYBACK}/${userId}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approved }) }
+		);
+		if (status !== 200 || data?.user_id !== userId || data.approved !== approved) throw invalidApiPlayback(status);
+		return approved;
+	}
+
+	/** Turns the approval requirement on or off through the audited settings write. Do not retry. */
+	async setApiPlaybackSwitch(on: boolean, signal: AbortSignal): Promise<boolean> {
+		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
+			`${ADMIN_SETTINGS}/api_playback_approval_required`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: on ? 1 : 0 }) }
+		);
+		if (status !== 200 || data?.key !== 'api_playback_approval_required' || data.value !== (on ? 1 : 0))
+			throw invalidApiPlayback(status);
+		return on;
+	}
+
 	/**
 	 * Audited admin write for one paid plan from the revision the page shows, under the queue read's session binding.
 	 * A changed plan answers 409; the free plan is refused server-side. Do not retry.
@@ -1094,16 +1333,16 @@ export class ApiClient {
 	 * Neither registration endpoint may forward its credential-bearing POST.
 	 */
 	async registerStart(email: string, signal?: AbortSignal, inviteCode?: string): Promise<RegisterStartResponse> {
-		const { data, status } = await this.requestWithStatus<unknown>(
+		const { data, status } = await this.withSigninChallenge((turnstile_token) => this.requestWithStatus<unknown>(
 			'/v1/auth/passkey/register/start',
 			{
 				method: 'POST',
 				redirect: 'error',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ email, invite_code: inviteCode }),
+				body: JSON.stringify({ email, invite_code: inviteCode, turnstile_token }),
 				signal
 			}
-		);
+		));
 		return validateRegisterStart(data, status);
 	}
 
@@ -1123,15 +1362,15 @@ export class ApiClient {
 	 * success body is shape-checked before it returns, as in `registerStart`.
 	 */
 	async loginStart(email: string, signal?: AbortSignal): Promise<LoginStartResponse> {
-		const { data, status } = await this.requestWithStatus<unknown>(
+		const { data, status } = await this.withSigninChallenge((turnstile_token) => this.requestWithStatus<unknown>(
 			'/v1/auth/passkey/login/start',
 			{
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ email }),
+				body: JSON.stringify({ email, turnstile_token }),
 				signal
 			}
-		);
+		));
 		return validateLoginStart(data, status);
 	}
 
@@ -1293,7 +1532,12 @@ export class ApiClient {
 				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
 				const paywall = throttled || !limits ? null : (await limits)?.paywallFromResponse({ status: response.status, headers: response.headers, body }) ?? null;
 				if (limits) assertCurrent();
-				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
+				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
+				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
+				const wait = response.headers.get('retry-after');
+				if (wait && /^\d{1,6}$/.test(wait)) failure.retryAfterSeconds = Number(wait);
+				throw failure;
 			}
 			if (response.status === 204) {
 				void response.body?.cancel().catch(() => undefined);

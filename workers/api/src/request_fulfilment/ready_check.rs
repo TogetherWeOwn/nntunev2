@@ -291,7 +291,13 @@ mod run {
             .map(|(mbid, (tracks, page))| {
                 let page = page.clone();
                 let page = page.map_or(Value::Null, |p| {
-                    p.render(&playable, &untitled, false, &Default::default())
+                    p.render(
+                        &playable,
+                        &untitled,
+                        false,
+                        &Default::default(),
+                        &Default::default(),
+                    )
                 });
                 (*mbid, (tracks.as_slice(), page))
             })

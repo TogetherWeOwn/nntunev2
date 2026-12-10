@@ -1,7 +1,7 @@
 //! Internal Stream service projection of the exact committed browser receipt.
 use std::{num::NonZeroU64, time::UNIX_EPOCH};
 
-use nntune_core::playback_custody::{self, CustodySnapshot, LEASE_PATH, RESOLVE_PATH};
+use nntune_core::playback_custody::{self, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use worker::{
@@ -53,6 +53,44 @@ pub(super) fn service_fetcher(env: &Env, name: &str) -> WorkerResult<Fetcher> {
             Err(error)
         }
     })
+}
+
+/// Ask Stream to open a protected play's key agreement; its public key.
+pub(super) async fn play_open(
+    env: &Env,
+    open: &crate::protected_player::PlayOpen<'_>,
+) -> Result<String, StoreError> {
+    let body = serde_json::to_string(open).map_err(|_| StoreError)?;
+    let secret = custody_secret(env).ok_or(StoreError)?;
+    let mac = playback_custody::play_open_signature(secret.as_bytes(), body.as_bytes())
+        .ok_or(StoreError)?;
+    let authorization = format!(
+        "{} {}",
+        playback_custody::AUTH_SCHEME,
+        mac.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let headers = worker::Headers::new();
+    headers
+        .set("authorization", &authorization)
+        .and_then(|()| headers.set("content-type", "application/json"))
+        .map_err(|_| StoreError)?;
+    let mut init = worker::RequestInit::new();
+    init.with_method(worker::Method::Post)
+        .with_headers(headers)
+        .with_body(Some(body.into()))
+        .with_redirect(worker::RequestRedirect::Manual);
+    let url = format!("https://nntune-stream{}", playback_custody::PLAY_OPEN_PATH);
+    let reply = stream_service(env)
+        .map_err(|_| StoreError)?
+        .fetch(url, Some(init))
+        .await
+        .map_err(|_| StoreError)?;
+    let mut reply = Response::try_from(reply).map_err(|_| StoreError)?;
+    if reply.status_code() != 200 {
+        return Err(StoreError);
+    }
+    let reply = reply.bytes().await.map_err(|_| StoreError)?;
+    crate::protected_player::server_pub(&reply).ok_or(StoreError)
 }
 
 pub(super) fn can_open(env: &Env) -> bool {
@@ -186,22 +224,11 @@ async fn serve(
         return fixed_response(404);
     };
     let scope = settings.scope();
-    let subsonic_enabled = env
-        .var("SUBSONIC_REST_ENABLED")
-        .ok()
-        .is_some_and(|value| value.to_string() == "1");
     let reply = super::with_deadline(
         async {
             let mut db = store.connect().await?;
             let Some(receipt) = playback
-                .load_for_stream(
-                    &db,
-                    bearer,
-                    scope,
-                    now,
-                    subsonic_enabled,
-                    cfg.headless_playback,
-                )
+                .load_for_stream(&db, bearer, scope, now, cfg.headless_playback)
                 .await?
             else {
                 return Ok(None);
@@ -219,7 +246,11 @@ async fn serve(
             else {
                 return Ok(None);
             };
-            Ok(Some(Some(project(&receipt, resolved, bearer)?)))
+            let clock = PlayClock {
+                slot: receipt.slot,
+                duration_ms: receipt.relay().duration_ms,
+            };
+            Ok(Some(Some((project(&receipt, resolved, bearer)?, clock))))
         },
         4_500,
         StoreError,
@@ -228,11 +259,14 @@ async fn serve(
     match reply {
         Ok(None) => fixed_response(404),
         Ok(Some(None)) => fixed_response(204),
-        Ok(Some(Some(snapshot))) => {
+        Ok(Some(Some((snapshot, clock)))) => {
             let mut response = Response::from_json(&snapshot)?;
             response
                 .headers_mut()
                 .set("cache-control", "private, no-store")?;
+            for (name, value) in clock.headers() {
+                response.headers_mut().set(name, &value)?;
+            }
             Ok(response)
         }
         Err(_) => fixed_response(503),

@@ -179,8 +179,7 @@ pub struct ReleaseDbRow {
 }
 
 /// A [`ReleaseDbRow`] plus its release group, as the native `/v1/releases`
-/// reads return it. The group rides beside the row instead of inside it
-/// because Subsonic's memory budget charges `size_of::<ReleaseDbRow>()` per row.
+/// reads return it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseWithGroup {
     pub row: ReleaseDbRow,
@@ -354,6 +353,8 @@ pub struct TrackResponse {
     /// The track id playback opens, when the caller plays by track.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<bool>,
 }
 
 /// Caller-visible library entry: the M1 row (`id`, `recording_mbids`,
@@ -451,6 +452,7 @@ pub fn track_response(row: &TrackDbRow, available: bool) -> TrackResponse {
         cover_dominant_color: None,
         available,
         track_id: None,
+        explicit: None,
     }
     .single_credit()
 }
@@ -600,6 +602,7 @@ pub fn assemble_release_detail(
                 cover_dominant_color: detail.cover_dominant_color.clone(),
                 available: available.contains(&track.recording_mbid),
                 track_id: available.track_id(&track.recording_mbid, Some(&release.mbid)),
+                explicit: None,
             })
             .map(TrackResponse::single_credit)
             .collect(),
@@ -1000,9 +1003,6 @@ pub fn artists_list_statement() -> &'static str {
 /// ordered by MBID. Parameters: the caller's well-formed member release
 /// MBIDs ($1, same cast and pre-filter as above), row bound ($2,
 /// [`CATALOGUE_MAX_PAGE_SIZE`]).
-///
-/// Subsonic reads this one: its per-row byte charge stays exact, so the
-/// release group column lives only in [`releases_list_with_group_statement`].
 pub fn releases_list_statement() -> &'static str {
     "SELECT r.mbid::text AS mbid, r.title, r.release_type, r.year, \
      r.artist_mbid::text AS artist_mbid, a.name AS artist_name \

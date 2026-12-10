@@ -500,7 +500,7 @@ pub fn playback_lease_slot_release_statement() -> &'static str {
 
 /// Parameters: user_id, now. The earliest lapse among the user's live
 /// extra slots, or NULL when none is live. One-lease callers (private
-/// listening, browser and Subsonic playback) refuse while this is set.
+/// listening and browser playback) refuse while this is set.
 pub fn playback_lease_slots_live_statement() -> &'static str {
     "SELECT MIN(LEAST(expires_at, continuation_deadline)) AS lapse FROM playback_lease_slots WHERE user_id = $1 AND expires_at > $2 AND continuation_deadline > $2"
 }

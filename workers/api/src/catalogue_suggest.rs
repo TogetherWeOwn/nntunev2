@@ -10,7 +10,6 @@ use tokio_postgres::{types::Type, Error, Row};
 use crate::{
     catalogue::release_art_path,
     catalogue_credit::{Credit, Credited, CreditedArtist},
-    catalogue_search::Only,
     handlers::StoreError,
     postgres::PgQuery,
 };
@@ -21,8 +20,7 @@ pub const SUGGEST_LIMIT: usize = 8;
 /// as `/v1/search` ranks them (similarity plus `0.3 * ln(1 + releases)`); a symbol-only title
 /// is shown, and also matched, as its alias.
 /// `$1` is the lowered query, `$2` its LIKE pattern, `$3` the length of the
-/// pattern's literal prefix (the part the index narrows on); `$4`, `$5` and `$6`
-/// are the artists, release groups and recordings to keep, or NULL for all. A short prefix matches
+/// pattern's literal prefix (the part the index narrows on). A short prefix matches
 /// tens of thousands of rows ("the": 880 ms of tracks), so albums start at 4
 /// characters and tracks at 5; artists are cheap at any length. Tracks come in
 /// eights, more than the slots, so the caller's playable ones can move up.
@@ -30,11 +28,9 @@ const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
    NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
  FROM mb_search_artist WHERE lower(name) LIKE $2 \
-   AND ($4::text[] IS NULL OR mbid = ANY($4::text[]::uuid[])) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
 UNION ALL (SELECT 1, mbid::text, name, artist_name, type, NULL, NULL, NULL \
  FROM mb_search_album WHERE $3 >= 4 AND lower(name) LIKE $2 \
-   AND ($5::text[] IS NULL OR mbid = ANY($5::text[]::uuid[])) \
  ORDER BY similarity(name, $1) + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3) \
 UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, release_group_mbid::text, \
    artist_mbid::text FROM ( \
@@ -42,14 +38,12 @@ UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, r
     s.artist_mbid, similarity(s.title, $1) + 0.3 * ln(1 + s.pop) AS score \
   FROM mb_search_track s LEFT JOIN mb_recording_display_title d ON d.recording_mbid = s.mbid \
   WHERE $3 >= 5 AND lower(s.title) LIKE $2 \
-    AND ($6::text[] IS NULL OR s.mbid = ANY($6::text[]::uuid[])) \
   ORDER BY score DESC, s.title, s.mbid LIMIT 8) \
  UNION ALL \
  (SELECT s.mbid, d.title, s.artist_name, s.release_mbid, s.release_group_mbid, s.artist_mbid, \
     similarity(d.title, $1) + 0.3 * ln(1 + s.pop) AS score \
   FROM mb_recording_display_title d JOIN mb_search_track s ON s.mbid = d.recording_mbid \
   WHERE $3 >= 5 AND lower(d.title) LIKE $2 AND NOT lower(s.title) LIKE $2 \
-    AND ($6::text[] IS NULL OR s.mbid = ANY($6::text[]::uuid[])) \
   ORDER BY score DESC, d.title, s.mbid LIMIT 8)) t \
  ORDER BY score DESC, title, mbid LIMIT 8)";
 
@@ -59,7 +53,6 @@ UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, r
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
  FROM mb_search_album WHERE $1 <% search_text \
-   AND ($2::text[] IS NULL OR mbid = ANY($2::text[]::uuid[])) \
  ORDER BY greatest(similarity(search_text, $1), 0.8 * word_similarity($1, search_text)) \
    + 0.3 * ln(1 + releases) DESC, name, mbid LIMIT 3";
 
@@ -124,6 +117,8 @@ pub struct Suggestion {
     pub album_mbid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub explicit: Option<bool>,
     /// A track's credited artists; `subtitle` shows them as `artist_credit`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub artists: Vec<CreditedArtist>,
@@ -161,6 +156,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
             available: None,
             artists: Vec::new(),
             artist_credit: None,
+            explicit: None,
             mbid,
         },
         1 => {
@@ -174,6 +170,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 available: None,
                 artists: Vec::new(),
                 artist_credit: None,
+                explicit: None,
                 mbid,
             }
         }
@@ -193,6 +190,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 available: Some(false),
                 artists,
                 artist_credit,
+                explicit: None,
                 mbid,
             }
         }
@@ -207,7 +205,6 @@ fn count(items: &[Suggestion], kind: Kind) -> usize {
 pub(crate) async fn suggest_mirror(
     db: &impl PgQuery,
     query: &SuggestQuery,
-    only: Option<&[String]>,
 ) -> Result<Vec<Suggestion>, StoreError> {
     let (q, literal) = (&query.q, query.literal_prefix_len());
     // One literal character (or none, a bare `%`) would read most of every view.
@@ -215,13 +212,6 @@ pub(crate) async fn suggest_mirror(
         return Ok(Vec::new());
     }
     let pattern = query.like_pattern();
-    let only = match only {
-        Some(recordings) => Some(Only::read(db, recordings).await?),
-        None => None,
-    };
-    let artists = only.as_ref().map(|o| o.artists.as_slice());
-    let groups = only.as_ref().map(|o| o.groups.as_slice());
-    let recordings = only.as_ref().map(|o| o.recordings.as_slice());
     let rows = db
         .query_typed(
             PREFIX_SQL,
@@ -229,9 +219,6 @@ pub(crate) async fn suggest_mirror(
                 (q, Type::TEXT),
                 (&pattern, Type::TEXT),
                 (&literal, Type::INT4),
-                (&artists, Type::TEXT_ARRAY),
-                (&groups, Type::TEXT_ARRAY),
-                (&recordings, Type::TEXT_ARRAY),
             ],
         )
         .await
@@ -246,7 +233,7 @@ pub(crate) async fn suggest_mirror(
         && count(&found, Kind::Album) + count(&found, Kind::Track) == 0
     {
         let rows = db
-            .query_typed(FILL_SQL, &[(q, Type::TEXT), (&groups, Type::TEXT_ARRAY)])
+            .query_typed(FILL_SQL, &[(q, Type::TEXT)])
             .await
             .map_err(|_| StoreError)?;
         for row in &rows {

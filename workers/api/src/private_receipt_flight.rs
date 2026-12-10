@@ -139,7 +139,6 @@ impl PrivatePlayback<'_> {
         if self
             .receipt_policy(
                 &caller,
-                user,
                 lease.expires_at,
                 lease.continuation_deadline,
                 &pins,
@@ -166,8 +165,8 @@ impl PrivatePlayback<'_> {
         Ok(Some((receipt, read.current?)))
     }
 
-    /// Stream's receipt for a slot-zero browser play. Extra slots and Subsonic
-    /// or service-key receipts are left to the serial path.
+    /// Stream's receipt for a slot-zero browser play. Extra slots and
+    /// service-key receipts are left to the serial path.
     pub(super) async fn slot_zero_stream_receipt(
         &self,
         db: &impl PgQuery,
@@ -200,11 +199,7 @@ impl PrivatePlayback<'_> {
         );
         let read = flight(db, &user, &track, &play, scope, session_and_access).await?;
         let (lease, pins) = match slot_zero(read.lease)? {
-            Some((lease, pins))
-                if pins.service_credential.is_none() && pins.subsonic_credential.is_none() =>
-            {
-                (lease, pins)
-            }
+            Some((lease, pins)) if pins.service_credential.is_none() => (lease, pins),
             // An extra slot may still hold a play that slot zero does not.
             None if !headless_enabled => return Ok(REFUSED),
             slot_zero => {
@@ -228,7 +223,6 @@ impl PrivatePlayback<'_> {
         if self
             .receipt_policy(
                 &caller,
-                &user,
                 lease.expires_at,
                 lease.continuation_deadline,
                 &pins,

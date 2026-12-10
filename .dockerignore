@@ -16,9 +16,10 @@ crates/*/
 !crates/nntune-core/
 !crates/nntune-logging/
 !crates/nntune-music-source/
+!crates/nntune-piece/
+!crates/nntune-player-engine/
 !crates/nntune-popular-feed/
 !crates/nntune-ssrf-guard/
-!crates/nntune-subsonic/
 !crates/nntune-test-fixtures/
 !crates/nntune-test-music-source/
 !crates/nntune-test-nntp/

@@ -10,6 +10,7 @@
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { hiddenMenuActions, isQueueTrackBlocked } from '../settings/hidden.svelte.js';
 	import { shellQueue } from '../shell/queue-panel.svelte.js';
+	import { openCredits } from '../catalogue/openCredits.js';
 	import Artwork from './Artwork.svelte';
 	import CurrentTrackFavorite from './CurrentTrackFavorite.svelte';
 	import { getAppPlayer } from './appPlayerContext.js';
@@ -43,7 +44,7 @@
 	const artistMbid = $derived(queuedArtist ?? (found?.trackId === trackId ? found?.artistMbid : null));
 
 	const songs = $derived(recordingIds([track ?? undefined]));
-	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist, artistMbid }) : []);
+	const hideActions = $derived(track ? hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: displayTitle(track), artist: track.artistName ?? artist, artistMbid }) : []);
 
 	function dismiss(toggle: string): void {
 		shellQueue.nowPlaying = false;
@@ -77,7 +78,7 @@
 			<span class="tools">
 				{#if songs.length}
 					<button type="button" class="close" aria-label="More options" aria-haspopup="menu"
-						onclick={(event) => (menu = menuAt(event.currentTarget, 'More options', [addToPlaylistAction(songs)]))}><Icon name="more-horizontal" size={18} /></button>
+						onclick={(event) => (menu = menuAt(event.currentTarget, 'More options', [addToPlaylistAction(songs), { label: 'Show credits', run: () => void openCredits(songs[0]!) }]))}><Icon name="more-horizontal" size={18} /></button>
 				{/if}
 				<CurrentTrackFavorite currentFavorite={player.currentFavorite} snapshot={$queue} compact />
 			</span>

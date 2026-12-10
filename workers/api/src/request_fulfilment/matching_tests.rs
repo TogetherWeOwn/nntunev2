@@ -414,6 +414,104 @@ fn an_album_under_another_editions_barcode_is_not_the_requested_edition() {
     assert!(!matches!(job.state, State::Fetching { .. }), "{job:?}");
 }
 
+#[test]
+fn an_album_the_text_search_found_is_confirmed_when_its_barcode_search_finds_nothing() {
+    // Real case: ZAMA ZAMA's own barcode returns nothing from the source, yet the artist
+    // and title search lists the album under it.
+    let mut d = zama(190_000);
+    d.mirror.hints.get_mut(REL).unwrap().barcodes = vec![ZAMA_UPC.into()];
+    let album = vec![
+        zama_track("z-1", ZAMA_UPC, 1, "Stiek Uit", 204_000),
+        zama_track("z-2", ZAMA_UPC, 2, "UGLY BOY", 190_400),
+    ];
+    d.source.results.remove(ZAMA_UPC);
+    d.source
+        .results
+        .insert("Die Antwoord/ZAMA ZAMA".into(), album);
+    let job = matched(&d, release(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+
+    // A bigger album the barcode search lists is not the release because ten of its tracks were walked.
+    d.source.results.insert(
+        ZAMA_UPC.into(),
+        vec![
+            zama_track("z-1", ZAMA_UPC, 1, "Stiek Uit", 204_000),
+            zama_track("z-2", ZAMA_UPC, 2, "UGLY BOY", 190_400),
+            zama_track("z-3", ZAMA_UPC, 3, "Extra", 100_000),
+        ],
+    );
+    assert!(parked(&matched_again(&d)));
+    d.source.results.remove(ZAMA_UPC);
+
+    // Half the album is not the tracklist.
+    d.source
+        .results
+        .get_mut("Die Antwoord/ZAMA ZAMA")
+        .unwrap()
+        .pop();
+    assert!(parked(&matched_again(&d)));
+}
+
+#[test]
+fn hits_by_another_artist_or_title_do_not_make_a_request_need_review() {
+    // Real cases: "Frozen" by Andy Garfield finds other artists' "Frozen"; an interview
+    // finds a song by the same artist with another title.
+    let doubt = || MatchOutcome::NeedsReview {
+        reasons: vec![
+            ReviewReason::ArtistTitleAmbiguous,
+            ReviewReason::IsrcAmbiguous,
+        ],
+    };
+    let by_other = |target: Target| {
+        let mut d = deps(doubt());
+        let mut hit = track("t1", 1);
+        hit.artist = "Someone Else".into();
+        d.mirror.hints.get_mut(REL).unwrap().isrcs.clear();
+        d.mirror.hints.get_mut(REC).unwrap().isrcs.clear();
+        d.source.results.insert("Artist/Title".into(), vec![hit]);
+        matched(&d, target, 0)
+    };
+    assert!(parked(&by_other(release())));
+    assert!(parked(&by_other(recording())));
+
+    // A hit by the target's own ISRC stays a doubt, however its names are spelled.
+    let mut d = deps(doubt());
+    let mut hit = track("t1", 1);
+    hit.artist = "Someone Else".into();
+    d.source.results.insert("GBAAA0000001".into(), vec![hit]);
+    assert_eq!(
+        why(&matched(&d, release(), 0)),
+        ["artist_title_ambiguous", "isrc_ambiguous"]
+    );
+
+    let mut d = deps(doubt());
+    let mut hit = track("t1", 1);
+    hit.title = "Another Song".into();
+    d.mirror.hints.get_mut(REC).unwrap().isrcs.clear();
+    d.source.results.insert("Artist/Title".into(), vec![hit]);
+    assert!(parked(&matched(&d, recording(), 0)));
+    // Real case: Twilight by Elmer Bernstein finds his scores of other films.
+    let mut d = deps(doubt());
+    d.mirror.hints.get_mut(REL).unwrap().isrcs.clear();
+    let mut hit = track("t1", 1);
+    hit.album = Some("Cape Fear".into());
+    d.source.results.insert("Artist/Title".into(), vec![hit]);
+    assert!(parked(&matched(&d, release(), 0)));
+    // An edition of the requested album is a real doubt.
+    let mut d = deps(doubt());
+    d.mirror.hints.get_mut(REL).unwrap().isrcs.clear();
+    let mut hit = track("t1", 1);
+    hit.album = Some("Title (Deluxe Edition)".into());
+    d.source.results.insert("Artist/Title".into(), vec![hit]);
+    assert_eq!(
+        why(&matched(&d, release(), 0)),
+        ["artist_title_ambiguous", "isrc_ambiguous"]
+    );
+    // The same title by the same artist is a real doubt.
+    let job = matched(&deps(doubt()), recording(), 0);
+    assert_eq!(why(&job), ["artist_title_ambiguous", "isrc_ambiguous"]);
+}
+
 fn matched_again(d: &Deps) -> FulfilmentJob {
     let job = d.store.job("r1").unwrap();
     block_on(match_target(d, job, 0)).unwrap()

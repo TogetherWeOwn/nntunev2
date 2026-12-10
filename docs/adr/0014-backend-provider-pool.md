@@ -77,8 +77,7 @@ and with many; no code path may assume a second account exists.
 
 Credentials are service credentials: created and rotated by the operator
 through an admin-only path, stored only as envelope ciphertext, decrypted
-in memory at connection time, and never exposed to users, clients or the
-Subsonic surface. KEK rotation re-wraps pool rows the same way it did
+in memory at connection time, and never exposed to users or clients. KEK rotation re-wraps pool rows the same way it did
 vault rows.
 
 ### Connection budgeting

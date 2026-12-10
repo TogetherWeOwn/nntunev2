@@ -77,5 +77,6 @@ describe('release dates', () => {
 	it('picks the newest dated album, first listed on a tie', () => {
 		expect(latestRelease([{ year: 2020, id: 1 }, { year: null, id: 2 }, { year: 2024, id: 3 }, { year: 2024, id: 4 }])?.id).toBe(3);
 		expect(latestRelease([{ year: null }])).toBeNull();
+		expect(latestRelease([{ year: 2024, id: 1, reissue: true as const }, { year: 2020, id: 2 }])?.id).toBe(2);
 	});
 });

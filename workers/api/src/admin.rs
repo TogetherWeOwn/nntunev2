@@ -34,6 +34,11 @@ pub fn is_admin_role(stored: Option<&str>) -> bool {
 /// target in `subject_user_id`, old-to-new in `details`).
 pub const ROLE_CHANGED_AUDIT_ACTION: &str = "user.role_changed";
 
+/// Audit actions for an admin approving or revoking a member's API-key
+/// playback (actor in `user_id`, member in `subject_user_id`).
+pub const API_PLAYBACK_APPROVED_AUDIT_ACTION: &str = "api_playback.approved";
+pub const API_PLAYBACK_REVOKED_AUDIT_ACTION: &str = "api_playback.revoked";
+
 /// Audit action for an admin-driven settings write (old-to-new in
 /// `details`).
 pub const SETTINGS_CHANGED_AUDIT_ACTION: &str = "settings.changed";
@@ -54,6 +59,18 @@ pub enum SettingKey {
     InviteMemberPerWindow,
     /// Global lyrics switch. Defaults off until release admission.
     LyricsEnabled,
+    /// Turnstile challenge at sign-in. Defaults off.
+    TurnstileSignin,
+    /// Turnstile challenge at play start. Defaults off.
+    TurnstilePlay,
+    /// Chrome device-bound sessions at sign-in. Defaults off.
+    DbscEnabled,
+    /// While on, a member's API key starts plays only once an admin approved
+    /// that member (`api_playback_approvals`). Defaults off.
+    ApiPlaybackApprovalRequired,
+    /// Record per-play listening signals for the log-only ripping detector.
+    /// Defaults off.
+    RippingDetector,
 }
 
 /// Every typed key, in stable display order.
@@ -62,6 +79,11 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
     SettingKey::LyricsEnabled,
+    SettingKey::TurnstileSignin,
+    SettingKey::TurnstilePlay,
+    SettingKey::DbscEnabled,
+    SettingKey::ApiPlaybackApprovalRequired,
+    SettingKey::RippingDetector,
 ];
 
 impl SettingKey {
@@ -71,6 +93,11 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
             SettingKey::LyricsEnabled => "lyrics_enabled",
+            SettingKey::TurnstileSignin => "turnstile_signin_enabled",
+            SettingKey::TurnstilePlay => "turnstile_play_enabled",
+            SettingKey::DbscEnabled => "dbsc_enabled",
+            SettingKey::ApiPlaybackApprovalRequired => "api_playback_approval_required",
+            SettingKey::RippingDetector => "ripping_detector",
         }
     }
 
@@ -90,6 +117,10 @@ impl SettingKey {
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
             SettingKey::LyricsEnabled => 1,
+            SettingKey::TurnstileSignin | SettingKey::TurnstilePlay => 0,
+            SettingKey::DbscEnabled => 0,
+            SettingKey::ApiPlaybackApprovalRequired => 0,
+            SettingKey::RippingDetector => 0,
         }
     }
 
@@ -101,8 +132,22 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => (1, 30),
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
-            SettingKey::LyricsEnabled => (0, 1),
+            SettingKey::LyricsEnabled
+            | SettingKey::TurnstileSignin
+            | SettingKey::TurnstilePlay
+            | SettingKey::DbscEnabled
+            | SettingKey::ApiPlaybackApprovalRequired
+            | SettingKey::RippingDetector => (0, 1),
         }
+    }
+
+    /// True for the two Turnstile switches, which need the Worker's
+    /// Turnstile keys before they may be turned on.
+    pub fn needs_turnstile(self) -> bool {
+        matches!(
+            self,
+            SettingKey::TurnstileSignin | SettingKey::TurnstilePlay
+        )
     }
 
     /// Validate a candidate value from a request body.

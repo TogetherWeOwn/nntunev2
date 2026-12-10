@@ -24,7 +24,11 @@ export class ApiError extends Error {
 	readonly paywall: PaywallModel | null;
 	/** Whether retrying the same request may succeed (envelope flag). */
 	readonly retryable: boolean;
+	/** The `Retry-After` header, in seconds, when the response carried a whole number. */
+	retryAfterSeconds?: number;
 	requestId?: string;
+	/** Public Turnstile site key, carried by `turnstile_required`. */
+	siteKey?: string;
 
 	constructor(
 		status: number,
@@ -51,6 +55,8 @@ export const KNOWN_ERROR_CODES = new Set([
 	'plan_limit_exceeded',
 	'subscription_required',
 	'forbidden',
+	'turnstile_required',
+	'api_playback_not_approved',
 	'not_found',
 	'conflict',
 	'account_deleting',
@@ -66,7 +72,9 @@ export const KNOWN_ERROR_CODES = new Set([
 	'upstream_circuit_open',
 	'transport_port_not_allowed',
 	'service_unavailable',
-	'library_full'
+	'library_full',
+	'superseded',
+	'piece_budget_exhausted'
 ]);
 
 /**

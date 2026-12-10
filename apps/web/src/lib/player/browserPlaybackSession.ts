@@ -1,6 +1,7 @@
 import { API_REQUEST_TIMEOUT_MS, ApiClient, ApiError } from '../api/client.js';
 import type { AccountSession } from '../auth-fence.js';
 import { createBrowserPlaybackGrant, type BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { protectedPlayerAllowed } from './protected/capability.js';
 
 export type PrivateListeningState = { enabled: boolean; pending: boolean; feedback: string };
 const PRIVATE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -12,14 +13,25 @@ export function createBrowserPlaybackSession(
 	const signal = AbortSignal.any([owner.signal, lifetime.signal]);
 	const isCurrent = () => !signal.aborted && owner.isCurrent();
 	const api = new ApiClient({ baseUrl: '', fetchFn, session: { owner, binding } });
+	// The protected player's code is fetched only for an account the session read allowed to use it.
+	const protectedStarter = protectedPlayerAllowed(binding)
+		? import('./protected/start.js').then(({ createProtectedStarter }) =>
+			createProtectedStarter((...args) => api.fetchPlayPiece(...args))).catch(() => undefined)
+		: undefined;
 	const grant = createBrowserPlaybackGrant(owner, binding, async ({ trackId, playbackSessionId, playId, autoAdvance }, signal) => {
 		const wall = Date.now(), monotonic = performance.now();
-		const { status, data, headers } = await api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId, auto_advance: autoAdvance }, signal);
-		if (status !== 200) return;
+		const post = (clientPub?: string) => api.writeBrowserPlayback({ track_id: trackId, session_id: playbackSessionId, play_id: playId,
+			auto_advance: autoAdvance, ...(clientPub && { client_pub: clientPub }) }, signal);
+		// Without the capability nothing is awaited, so the start is dispatched inside the fence as before.
+		const starter = protectedStarter && await protectedStarter;
+		const started = starter && await starter.start({ trackId, playbackSessionId, playId }, post);
+		const { status, data, headers } = started?.reply ?? await post();
+		if (status !== 200) return void started?.discard?.();
+		const protectedPlay = started?.play && { protectedPlay: started.play, discardProtected: started.discard };
 		const ttl = headers.get('x-nntune-playback-ttl');
-		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data };
+		if (ttl === null || !/^\d{1,3}$/.test(ttl)) return { data, ...protectedPlay };
 		const duration = Number(ttl) * 1000;
-		return { data, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
+		return { data, ...protectedPlay, expired: () => Math.max(Date.now() - wall, performance.now() - monotonic) >= duration };
 	}, playbackSessionId);
 	let enabled = false, uncertain = false, pending = false;
 	let tail = Promise.resolve();
@@ -37,7 +49,7 @@ export function createBrowserPlaybackSession(
 	}
 	return {
 		owner, binding,
-		dispose() { lifetime.abort(); grant.dispose(); clearTimeout(expiry); },
+		dispose() { lifetime.abort(); grant.dispose(); clearTimeout(expiry); void protectedStarter?.then((starter) => starter?.dispose()); },
 		setPrivate(next: boolean) {
 			if (!isCurrent() || pending) return;
 			pending = true;

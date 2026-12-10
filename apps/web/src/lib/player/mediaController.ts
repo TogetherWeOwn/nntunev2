@@ -17,9 +17,10 @@ import type { SystemSeekGuard } from './systemSeek.js';
 import { bindSystemTransport } from './systemTransport.js';
 import { applyMediaSession, clearMediaSession } from './mediaSession.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { isNativeAudio, type PlaybackElement } from './playbackElement.js';
 import type { ShareTarget } from './shareTimestamp.js';
 
-export type MediaAttachment = { readonly audio: HTMLAudioElement; playing: boolean; soughtToEnd: boolean | { end: number; seekDuration: number; played: TimeRanges; settled?: number; progressed?: boolean; tailProgress?: boolean } };
+export type MediaAttachment = { readonly audio: PlaybackElement; playing: boolean; soughtToEnd: boolean | { end: number; seekDuration: number; played: TimeRanges; settled?: number; progressed?: boolean; tailProgress?: boolean } };
 export type PlaybackStatus = 'unavailable' | 'paused' | 'starting' | 'playing' | 'blocked' | 'error' | 'retrying';
 
 type PlayOutcome = 'playing' | 'blocked' | 'error' | undefined;
@@ -60,11 +61,12 @@ function describeRestart(words: string, title: string): string {
 }
 
 // Queued native events belong to the element, not to a receipt or controller.
-const mountedAudio = new WeakSet<HTMLAudioElement>();
+const mountedAudio = new WeakSet<PlaybackElement>();
 const nativeIsConnected = typeof Node === 'undefined' ? undefined : Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected')?.get;
 const nativeGetAttribute = typeof Element === 'undefined' ? undefined : Element.prototype.getAttribute;
 
-function matchesNativeSource(audio: HTMLAudioElement, source: string): boolean {
+function matchesNativeSource(audio: PlaybackElement, source: string): boolean {
+	if (audio.selfRendered) return audio.isConnected && audio.getAttribute('src') === source;
 	return nativeIsConnected?.call(audio) === true && nativeGetAttribute?.call(audio, 'src') === source;
 }
 
@@ -96,16 +98,16 @@ export function createMediaController(
 	let applyingShare: { revision: number; retry: boolean } | undefined;
 	let positioning = false;
 	let nextPosition: (() => void) | undefined;
-	let pendingReconnect: { audio: HTMLAudioElement; abort: () => void } | undefined;
+	let pendingReconnect: { audio: PlaybackElement; abort: () => void } | undefined;
 
-	function cancelPendingReconnect(audio?: HTMLAudioElement): void {
+	function cancelPendingReconnect(audio?: PlaybackElement): void {
 		if (!pendingReconnect || (audio && pendingReconnect.audio !== audio)) return;
 		const active = pendingReconnect;
 		pendingReconnect = undefined;
 		active.abort();
 	}
 
-	function pause(audio: HTMLAudioElement | undefined): void {
+	function pause(audio: PlaybackElement | undefined): void {
 		// A track handed to the transition keeps playing out its tail.
 		if (audio && !audio.paused && !transition.keeps(audio)) audio.pause();
 	}
@@ -127,7 +129,7 @@ export function createMediaController(
 	}
 
 	function readPlayback(
-		audio: HTMLAudioElement, matches: () => boolean, active: PlaybackStatus, stopped: PlaybackStatus = 'paused'
+		audio: PlaybackElement, matches: () => boolean, active: PlaybackStatus, stopped: PlaybackStatus = 'paused'
 	): PlaybackStatus | undefined {
 		const state = audio.error ? 'error' : audio.paused || audio.ended ? stopped : active;
 		if (!matches()) return;
@@ -152,7 +154,7 @@ export function createMediaController(
 	const transition = createTransition<EndSuccessor>({
 		outgoing() {
 			const target = transportTarget();
-			return target?.matches() ? { audio: target.audio, channel: target.attachment.channel } : undefined;
+			return target?.matches() && isNativeAudio(target.audio) ? { audio: target.audio, channel: target.attachment.channel } : undefined;
 		},
 		plan() {
 			if (!selection?.prepare || destroyed || queue.purging) return;
@@ -364,7 +366,7 @@ export function createMediaController(
 		seekFeedback.update((feedback) => ({ ...feedback, restartCanSeek: false, restartStatus: '', jumpStatus: '' }));
 	}
 
-	function observeSeeking(audio: HTMLAudioElement, matches: () => boolean): void {
+	function observeSeeking(audio: PlaybackElement, matches: () => boolean): void {
 		if (!matches()) return;
 		const target = lastJumpTarget;
 		// Keep the jump's own queued event, even after a newer no-write outcome.
@@ -378,7 +380,7 @@ export function createMediaController(
 		clearJumpFeedback();
 	}
 
-	function retire(): HTMLAudioElement | undefined {
+	function retire(): PlaybackElement | undefined {
 		pausedTransport?.abort();
 		const previous = current;
 		cancelPendingReconnect(previous?.audio);
@@ -484,7 +486,7 @@ export function createMediaController(
 				return;
 			}
 			if (!ownsPlay()) return;
-			if (gate && audio && (!await gate(audio, attachment?.channel) || !ownsPlay())) return;
+			if (gate && audio && (!isNativeAudio(audio) || !await gate(audio, attachment?.channel) || !ownsPlay())) return;
 			try {
 				if (audio?.isConnected && audio.getAttribute('src') === streamUrl && ownsPlay()) {
 					const play = audio.play;
@@ -501,7 +503,7 @@ export function createMediaController(
 		if (ownsPlay()) selection.announce(suffix ? `${lead} ${suffix}` : lead, true);
 	}
 
-	function matchesSource(audio: HTMLAudioElement, source: string, isCurrent: () => boolean): boolean {
+	function matchesSource(audio: PlaybackElement, source: string, isCurrent: () => boolean): boolean {
 		try {
 			// Either instance accessor can change what the other last observed. End
 			// with a DOM snapshot that does not call back into those accessors.
@@ -531,7 +533,7 @@ export function createMediaController(
 		}
 	}
 
-	function retryShare(audio: HTMLAudioElement | undefined, revision: number): void {
+	function retryShare(audio: PlaybackElement | undefined, revision: number): void {
 		if (!audio || !pendingShare.current || pendingShare.revision !== revision || nextPosition) return;
 		if (applyingShare?.revision === revision) {
 			applyingShare.retry = true;
@@ -611,7 +613,7 @@ export function createMediaController(
 		});
 	}
 
-	function observeAbsoluteSeek(audio: HTMLAudioElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): void {
+	function observeAbsoluteSeek(audio: PlaybackElement, matches: () => boolean, feedback?: string, replay = false, nativeSeeking = false, onUnavailable?: () => void): void {
 		const attachment = attachmentVersion;
 		const observed = readAbsoluteSeek(audio);
 		if (!observed.enabled) onUnavailable?.();
@@ -895,7 +897,7 @@ export function createMediaController(
 		get audio() { return current?.audio; },
 		sharePosition: () => selectedSource() ? current?.audio.currentTime : 0,
 		get attachment(): MediaAttachment | undefined { return current; },
-		attach(audio: HTMLAudioElement): () => void {
+		attach(audio: PlaybackElement): () => void {
 			if (destroyed || queue.purging) return () => {};
 			pausedTransport?.abort();
 			if (mountedAudio.has(audio)) throw new Error('Native observations require a fresh audio element');
@@ -918,7 +920,7 @@ export function createMediaController(
 				if (matches()) observeAbsoluteSeek(audio, matches, undefined, false, type === 'seeking');
 			};
 			const capture = () => {
-				if (current === receipt && !receipt.channel) receipt.channel = graph.connect(audio, { silent: transition.silentStart });
+				if (current === receipt && !receipt.channel && isNativeAudio(audio)) receipt.channel = graph.connect(audio, { silent: transition.silentStart });
 			};
 			function listenForNativeEvents(): void {
 				const observe = (event: Event) => {
@@ -968,6 +970,9 @@ export function createMediaController(
 						case 'error':
 							if (audio.error === null) return;
 							break;
+						case 'waiting':
+							if (!audio.paused && !audio.ended && matches()) readPlayback(audio, matches, 'starting');
+							return;
 						case 'ratechange': return speed.observe({ audio, matches });
 						case 'ended': return handleEnded(receipt, source, matches);
 						case 'seeked': return;
@@ -1008,8 +1013,10 @@ export function createMediaController(
 					transition.observe('ratechange');
 					return settlement;
 				}, { signal: receipt.listeners.signal });
+				// Only the protected engine reports stalls this way; native media keeps its status.
 				for (const type of ['play', 'playing', 'pause', 'error', 'ended', 'emptied', 'seeking',
-					'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked']) {
+					'loadedmetadata', 'durationchange', 'canplay', 'progress', 'timeupdate', 'seeked',
+					...(audio.selfRendered ? ['waiting'] : [])]) {
 					audio.addEventListener(type, (event) => {
 						const settlement = observe(event);
 						if (event.currentTarget === audio && type !== 'play' && type !== 'playing' && type !== 'pause') observePosition(type);
@@ -1038,7 +1045,7 @@ export function createMediaController(
 			}
 			observePosition();
 			capture();
-			transition.watch(audio, receipt.listeners.signal);
+			if (isNativeAudio(audio)) transition.watch(audio, receipt.listeners.signal);
 			if (previous && !transition.keeps(previous.audio)) previous.channel?.disconnect();
 			pause(previous?.audio);
 			return () => {

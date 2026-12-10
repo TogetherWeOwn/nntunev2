@@ -2,17 +2,19 @@ use std::{future::poll_fn, pin::pin, rc::Rc};
 
 use ::worker::{Context, Date, Env, Request, Response, Result};
 use futures_channel::oneshot;
-use futures_util::future::{join, select, Either};
+use futures_util::future::{join3, select, Either};
 use nntune_core::original_source::reader::AsyncReadControl;
 
 use super::*;
 use crate::{
+    clock::{range_cost_ms, AdmitRequest},
     enrolled_playback::read_observation::{production_smoke_enabled, ReadObservation},
     original_play::worker::{channel, WorkerOriginalControl},
     play_route::PLAY_CONTENT_TYPE,
-    runtime::{api_error_response, report_delivered_ack},
+    runtime::{admit_log_only, api_error_response, report_delivered_ack},
 };
 
+pub(crate) mod piece;
 mod source;
 
 pub(crate) async fn serve(
@@ -49,6 +51,7 @@ pub(crate) async fn serve(
                 verified,
                 source.as_ref(),
                 now,
+                async |_, _| Ok(request.range.clone()),
                 |range| {
                     let (response, writer) = if range.status == 416 {
                         let value = range.content_range.as_deref();
@@ -90,7 +93,26 @@ pub(crate) async fn serve(
             let error = result.err().unwrap_or_else(ApiError::internal_error);
             let _ = ready.send(api_error_response(&error, None));
         }
-        join(
+        // Log-only: charge the bytes the response actually wrote, after the
+        // client is done, so the clock adds no latency and cannot touch playback.
+        let admit = delivered
+            .as_ref()
+            .zip(source.as_ref().and_then(|s| s.clock()))
+            .map(|(interval, (clock, plaintext_len))| AdmitRequest {
+                slot: clock.slot,
+                play_id: interval.play_id.clone(),
+                cost_ms: range_cost_ms(interval.len(), clock.duration_ms.get(), plaintext_len),
+                enforce: false,
+                delivered: None,
+            });
+        let user_id = delivered.as_ref().map(|interval| interval.user_id.clone());
+        let admit_env = env.clone();
+        join3(
+            async {
+                if let (Some(admit), Some(user_id)) = (admit, user_id) {
+                    admit_log_only(admit_env, user_id, request.trace_id.clone(), admit).await;
+                }
+            },
             async {
                 if let Some(interval) = delivered {
                     let (start, end) = (interval.start, interval.end);

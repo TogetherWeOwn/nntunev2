@@ -6,7 +6,7 @@ import { openShare } from '../share/openShare.js';
 import type { ShareTarget } from '../share/target.js';
 import type { TrackRow } from '../ui/track-table.js';
 import type { CatalogueTrack } from './client.js';
-import { playId } from './play.js';
+import { creditFields, playId } from './play.js';
 
 /**
  * A catalogue track as a row of the shared table. `album: false` drops the Album column, for a list
@@ -17,10 +17,8 @@ export function catalogueRow(track: CatalogueTrack, index: number, { album = tru
 		key: `${track.mbid}:${index}`,
 		id: playId(track),
 		title: track.title,
-		artist: track.artist,
+		...creditFields(track),
 		recordingMbid: track.mbid,
-		...(track.artist_mbid && { artistMbid: track.artist_mbid }),
-		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }),
 		album: album ? track.release : null,
 		...(album && track.release_mbid && { albumHref: `/album/${track.release_mbid}` }),
 		artUrl: artAt(track.art_url, 250),

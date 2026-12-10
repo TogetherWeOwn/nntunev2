@@ -1,0 +1,12 @@
+{
+  "license": "CC0-1.0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source": "Original 1.8 s stereo sine tones (44.1 kHz, 16-bit) generated with FFmpeg for the player engine's tests.",
+  "tracks": [
+    {
+      "file": "tone.flac",
+      "bytes": 43918,
+      "sha256": "a855cacb627ef236235cc96a719366fc2ca9749ae9a39e9cc450d87a708f1fef"
+    }
+  ]
+}

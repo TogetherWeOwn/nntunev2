@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 const MAX_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Sources the format names that this server holds no member-scoped data for.
-const NOT_COLLECTED: [&str; 17] = [
+const NOT_COLLECTED: [&str; 16] = [
     "sessions",
     "app_keys",
     "libraries",
@@ -23,7 +23,6 @@ const NOT_COLLECTED: [&str; 17] = [
     "deletion_state",
     "security_activity",
     "legacy_provider_vault",
-    "subsonic_credentials",
     "listenbrainz_links",
     "follows",
 ];

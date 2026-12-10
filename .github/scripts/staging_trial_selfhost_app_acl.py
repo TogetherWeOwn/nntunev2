@@ -1,7 +1,6 @@
 """Grant and audit the temporary stock trial application's SQL privileges."""
 
 import argparse
-import re
 from pathlib import Path
 
 from apply_migration import ADVISORY_LOCK_KEY
@@ -98,26 +97,9 @@ PLAYBACK = {
     },
 }
 
-# Subsonic credential mint, list and revoke, and /rest verification and stream
-# access (workers/api/src/subsonic_pg.rs, private_library.rs). No code deletes.
-# The api_role_grants Postgres test proves every column below is required.
-SUBSONIC = {
-    "subsonic_credentials": {
-        "SELECT": "id user_id label subsonic_username scope auth_mode api_key_hmac pepper_version "
-                  "token_secret_encrypted token_envelope_version token_payload_format token_kek_version "
-                  "token_dek_wrapped_nonce token_dek_wrapped token_payload_nonce created_at last_used_at "
-                  "revoked_at attempt_window attempt_count",
-        "INSERT": "id user_id label subsonic_username scope auth_mode api_key_hmac pepper_version "
-                  "token_secret_encrypted token_envelope_version token_payload_format token_kek_version "
-                  "token_dek_wrapped_nonce token_dek_wrapped token_payload_nonce created_at",
-        "UPDATE": "last_used_at pepper_version api_key_hmac attempt_count attempt_window revoked_at",
-    },
-}
-
-
 def app_entries(app):
     entries = [(*app, "DATABASE", DATABASE, "CONNECT", ""), (*app, "SCHEMA", "public", "USAGE", "")]
-    for table, clauses in (AUTH | PLAYBACK | SUBSONIC | {name: {"SELECT": cols} for name, cols in READ.items()}).items():
+    for table, clauses in (AUTH | PLAYBACK | {name: {"SELECT": cols} for name, cols in READ.items()}).items():
         entries.extend((*app, "TABLE", f"public.{table}", privilege, cols)
                        for privileges, cols in clauses.items() for privilege in privileges.split())
     entries.extend((*app, "SEQUENCE", f"public.{table}_id_seq", "USAGE", "")
@@ -131,11 +113,6 @@ def app_entries(app):
         (*app, "TABLE", "public.storage_validated_digest_winners", "UPDATE", "read_until"),
     ])
     return entries
-
-
-def ci_grants_sql(role):
-    """The same object grants for a disposable CI role; CONNECT is per database."""
-    return change([e for e in app_entries((role, 0)) if e[2] != "DATABASE"], "GRANT") + "\n"
 
 
 def app_acl_sql(pins, *, install):
@@ -163,13 +140,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pins", type=Path, nargs="?")
     parser.add_argument("--install", action="store_true")
-    parser.add_argument("--ci-grants", metavar="ROLE", help="print the grants for a disposable CI role")
     args = parser.parse_args()
-    if args.ci_grants:
-        if args.pins or args.install or not re.fullmatch(r"nntune_ci_[a-z0-9_]{1,40}", args.ci_grants):
-            parser.error("--ci-grants takes only an nntune_ci_ role")
-        print(ci_grants_sql(args.ci_grants), end="")
-        raise SystemExit(0)
     if not args.pins:
         parser.error("pins are required")
     pins = selfhost_target_config(args.pins.read_text(encoding="utf-8"))

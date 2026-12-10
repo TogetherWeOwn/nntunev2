@@ -6,7 +6,7 @@ const deployedOrigins = new Set(['https://nntune.com', 'https://staging.nntune.c
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 const sessionCookie = '__Host-nntune-session';
 
-export async function memberPageDenial({ route, url, cookies, setHeaders }: RequestEvent) {
+export async function memberPageDenial({ route, url, cookies, setHeaders, locals }: RequestEvent) {
 	if (isGuestRoute(route.id)) return;
 
 	const api = SESSION_API;
@@ -17,7 +17,12 @@ export async function memberPageDenial({ route, url, cookies, setHeaders }: Requ
 	};
 	const unauthenticated = () => url.pathname.startsWith('/api/')
 		? Response.json(
-			{ code: 'unauthorized', message: 'unauthorized', retryable: false },
+			{
+				code: 'unauthorized',
+				message: 'unauthorized',
+				retryable: false,
+				request_id: locals.traceId?.slice(0, 16)
+			},
 			{ status: 401, headers: { 'cache-control': 'private, no-store' } }
 		)
 		: denied(303, '/login');

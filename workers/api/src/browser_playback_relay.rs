@@ -1,13 +1,14 @@
 //! Private media relay. The trusted issuer supplies the committed receipt.
 
 use super::{
-    internal, not_found, private_listening_required, require_active_account, session_and_listening,
-    session_binding, unavailable,
+    internal, json_response, not_found, private_listening_required, require_active_account,
+    session_and_listening, session_binding, unavailable,
 };
 use super::{AsyncDns, Ctx, Dialer, Mailer, Request, Response, SingleUseStore, Store};
 use crate::play_grant::{self, IssuedGrant};
 use crate::playback::LeaseRow;
-use std::num::NonZeroU64;
+use sha2::{Digest, Sha256};
+use std::{cell::RefCell, collections::HashMap, num::NonZeroU64};
 
 pub(crate) struct BrowserGrant<'a> {
     pub(super) user_id: &'a str,
@@ -61,6 +62,65 @@ impl BrowserReceipt {
 }
 
 pub(crate) const MEDIA_PREFIX: &str = "/v1/plays/media/";
+/// The protected piece route: the media route's path, then the piece number.
+pub(crate) const PIECE_PREFIX: &str = "/v1/plays/pieces/";
+
+/// What the first piece of a play proved, kept for the rest of its pieces.
+/// A piece passes the whole media check once, then rides this until its
+/// grant or [`PIECE_PASS_SECS`] ends: a replaced lease, a demoted role or a
+/// signed-out session stops new passes at once and a pass already held at its
+/// end. Per isolate and best effort: another isolate just runs the full check.
+struct PiecePass {
+    track_id: String,
+    authorization: String,
+    until: u64,
+}
+
+const MAX_PIECE_PASSES: usize = 512;
+/// A pass outlasts most tracks and no longer than this, which bounds how long
+/// a demoted role or a signed-out session keeps its pieces.
+const PIECE_PASS_SECS: u64 = 300;
+
+thread_local! {
+    /// By the session cookie's digest and `{track}/{tab}/{play}`: a cookie that
+    /// was never checked, or a path it was not checked for, finds nothing.
+    static PIECE_PASSES: RefCell<HashMap<([u8; 32], String), PiecePass>> = RefCell::default();
+}
+
+fn pass_key(cookie: &str, trio: &str) -> ([u8; 32], String) {
+    (Sha256::digest(cookie.as_bytes()).into(), trio.to_owned())
+}
+
+fn piece_pass(cookie: &str, trio: &str, now: u64) -> Option<(String, String)> {
+    PIECE_PASSES.with_borrow(|passes| {
+        let pass = passes.get(&pass_key(cookie, trio))?;
+        (pass.until > now).then(|| (pass.track_id.clone(), pass.authorization.clone()))
+    })
+}
+
+fn remember_piece_pass(cookie: &str, trio: &str, pass: PiecePass, now: u64) {
+    PIECE_PASSES.with_borrow_mut(|passes| {
+        if passes.len() >= MAX_PIECE_PASSES {
+            passes.retain(|_, held| held.until > now);
+        }
+        if passes.len() >= MAX_PIECE_PASSES {
+            passes.clear();
+        }
+        passes.insert(pass_key(cookie, trio), pass);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn forget_piece_passes() {
+    PIECE_PASSES.with_borrow_mut(HashMap::clear);
+}
+
+/// The lease no longer holds this play: the player must start again.
+fn superseded() -> Response {
+    let error =
+        crate::api_error::ApiError::by_code("superseded", "playback lease no longer active");
+    json_response(error.status, serde_json::json!(error))
+}
 
 /// Use the configured Stream service with redirects disabled. Stream the
 /// receiver's body with inbound cancellation so it can account for delivery.
@@ -87,6 +147,7 @@ pub(crate) async fn relay<S, M, D, N, T>(
     committed: Option<&BrowserGrant<'_>>,
     fetch_site: Option<&str>,
     range: Option<&str>,
+    asn: Option<u32>,
     stream_get: impl AsyncFnOnce(StreamGet<'_>) -> T,
 ) -> Result<T, Response>
 where
@@ -106,6 +167,31 @@ where
     {
         return Err(not_found());
     }
+    // `{track}/{tab}/{play}/{n}`: the number is checked against the path the
+    // receipt rebuilds, which also refuses any non-canonical spelling.
+    let piece = match req.path.strip_prefix(PIECE_PREFIX) {
+        None => None,
+        Some(rest) => Some(
+            rest.rsplit_once('/')
+                .filter(|(_, n)| n.len() <= 6)
+                .and_then(|(trio, n)| Some((trio, n.parse::<u32>().ok()?)))
+                .ok_or_else(not_found)?,
+        ),
+    };
+    if let (Some((trio, n)), Some(cookie), None) = (piece, req.cookie.as_deref(), committed) {
+        // The full check also refuses a non-canonical spelling of `n`.
+        let canonical = req.path == format!("{PIECE_PREFIX}{trio}/{n}");
+        if let Some((track_id, authorization)) =
+            piece_pass(cookie, trio, ctx.now).filter(|_| canonical)
+        {
+            return Ok(stream_get(StreamGet {
+                path: format!("/piece/{track_id}/{n}"),
+                authorization,
+                range: None,
+            })
+            .await);
+        }
+    }
     let policy = ctx.cfg.private_listening.as_ref();
     let open_policy = policy.filter(|policy| ctx.now < policy.expires_at);
     let (claims, admitted) = match open_policy {
@@ -120,14 +206,23 @@ where
     if !matches!(admitted, Some(Ok(true))) {
         require_active_account(ctx.store, &claims.user_id).await?;
     }
+    if piece.is_some()
+        && !ctx
+            .cfg
+            .protected_player
+            .allows(ctx.store, &claims.user_id)
+            .await
+    {
+        return Err(not_found());
+    }
     let receipt;
     let (grant, version, policy_end, reread) = match committed {
         #[cfg(test)]
         Some(grant) => (BrowserGrant { ..*grant }, "v3", None, None),
         _ => {
-            let path = req
-                .path
-                .strip_prefix(MEDIA_PREFIX)
+            let path = piece
+                .map(|(trio, _)| trio)
+                .or_else(|| req.path.strip_prefix(MEDIA_PREFIX))
                 .filter(|path| path.len() <= 512 + 128 + 30 + 2)
                 .ok_or_else(not_found)?;
             let deadline = match (policy, admitted) {
@@ -164,7 +259,11 @@ where
     if claims.user_id != grant.user_id
         || session_binding(&claims) != grant.session_binding
         || !valid_grant(secret, &grant, track_id, ctx.now, version)
-        || req.path != format!("{MEDIA_PREFIX}{track_id}/{session_id}/{play_id}")
+        || req.path
+            != match piece {
+                Some((_, n)) => format!("{PIECE_PREFIX}{track_id}/{session_id}/{play_id}/{n}"),
+                None => format!("{MEDIA_PREFIX}{track_id}/{session_id}/{play_id}"),
+            }
     {
         return Err(not_found());
     }
@@ -198,15 +297,51 @@ where
             && lease.epoch == *epoch
             && grant.grant.exp_unix <= cutoff
     }) {
-        return Err(not_found());
+        return Err(if piece.is_some() {
+            superseded()
+        } else {
+            not_found()
+        });
     }
 
-    Ok(stream_get(StreamGet {
-        path: format!("/play/{track_id}"),
-        authorization: play_grant::bearer(&grant.grant.token),
+    // Stream paces a piece itself, so a client's Range never reaches it.
+    let authorization = play_grant::bearer(&grant.grant.token);
+    let (path, range) = match piece {
+        Some((trio, n)) => {
+            if let (Some(cookie), Some(_)) = (req.cookie.as_deref(), policy_end) {
+                let pass = PiecePass {
+                    track_id: track_id.clone(),
+                    authorization: authorization.clone(),
+                    until: grant.grant.exp_unix.min(ctx.now + PIECE_PASS_SECS),
+                };
+                remember_piece_pass(cookie, trio, pass, ctx.now);
+            }
+            (format!("/piece/{track_id}/{n}"), None)
+        }
+        None => (format!("/play/{track_id}"), range),
+    };
+    let stream = stream_get(StreamGet {
+        path,
+        authorization,
         range,
-    })
-    .await)
+    });
+    if piece.is_some() {
+        return Ok(stream.await);
+    }
+    // The detector's signal rides beside the Stream fetch and its result is
+    // dropped: a failed write never fails playback, and a slow one holds the
+    // first byte back only up to the signal's own short bound.
+    let signal = crate::ripping::Signal {
+        user_id: grant.user_id,
+        track_id,
+        play_id,
+        now_ms: crate::worker_entry::now_millis(),
+        range_start: crate::ripping::range_start(range),
+        asn,
+    };
+    let (_, response) =
+        futures_util::future::join(ctx.store.record_play_signal(&signal), stream).await;
+    Ok(response)
 }
 
 fn valid_grant(

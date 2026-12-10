@@ -4,7 +4,7 @@ use nntune_api::handlers::{Store, StoreError};
 use nntune_api::playback::LeaseAcquire::Acquired;
 use nntune_api::worker_entry::{
     catalogue_store_for_postgres_test, private_aware_lease_for_postgres_test as acquire,
-    SubsonicSnapshotCatalogueStore,
+    PreflightHookStore,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 use tokio_postgres::Client;

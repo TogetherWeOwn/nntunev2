@@ -191,7 +191,7 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
+- After the public edge cutover, the apex serves the homepage and sign-in. `www` permanently redirects to the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;
@@ -853,7 +853,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | Repair service (ingest `REPAIR_CONTAINER` target) | `nntune-repair-staging` | `nntune-repair` |
 | Transcode service (ingest `TRANSCODE_CONTAINER` target) | `nntune-transcode-staging` | `nntune-transcode` |
 | MB service (ingest `MB_API` target; per-env `name` committed in `workers/mb/wrangler.toml:24,:61,:80`) | `nntune-mb-staging` | `nntune-mb-production` |
-| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` and `www.nntune.com` serve the public home after the public edge cutover. Other `www` page requests use the apex. |
+| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` serves the public home after the public edge cutover. `www.nntune.com` has no Worker route: a zone redirect rule sends every request to the apex with a permanent 301, keeping path and query. |
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
@@ -1028,14 +1028,13 @@ version goes live. A version rollback keeps it.
 
 [worker-settings]: https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/settings/methods/edit/
 
-Before any real Subsonic credentials are provisioned, the operator must
-read back query-string redaction in the deployed production API Worker's
-observability settings and verify it in that Worker's invocation log:
+The operator reads back query-string redaction in the deployed production API
+Worker's observability settings and verifies it in that Worker's invocation log:
 
 1. Send a read-only
    `GET /v1/plans?redaction_probe=synthetic-only` through the production
-   Access policy. Include no application session, authorization header or
-   Subsonic credentials. An application `401` is expected without a
+   Access policy. Include no application session or
+   authorization header. An application `401` is expected without a
    session; an Access denial is not a probe.
 2. Match the request by time, method and path in the **production API
    Worker** invocation logs. Do not use a web Worker event or treat a
@@ -1043,7 +1042,7 @@ observability settings and verify it in that Worker's invocation log:
    string. The API's `/v1/*` route still matches with a query; its exact
    `/healthz` route does not.
 
-Repeat both checks after relevant uploads or mount/configuration changes,
+Repeat both checks after relevant uploads or configuration changes,
 which can change the effective setting. Record the deployed SHA and outcome,
 not the raw URL or log event. Keep raw request URLs and query strings out
 of application log fields independently, per the
@@ -1118,7 +1117,7 @@ current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
 
-The deploy ships code only, with one exception ([Subsonic](#subsonic-on-production)).
+The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
 logins, the native REST pepper, Sonari and Kofra keys) live on the deployed
 Workers and are never uploaded here, so `wrangler deploy` keeps them. Change one with
@@ -1148,11 +1147,11 @@ protection is a main-only branch policy. By purpose — read
 
 | Purpose | Names |
 |---|---|
-| Cloudflare | secrets `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `PRODUCTION_CLOUDFLARE_API_TOKEN` (Workers Scripts Read and Write on the account, no expiry; it deploys the API, Stream and web Workers) |
+| Cloudflare | secrets `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `PRODUCTION_CLOUDFLARE_API_TOKEN` (Workers Scripts Read and Write on the account, no expiry; it deploys the API, Stream and web Workers, and the mail relay through `deploy-production-mail.yml`, which also reads secret `PRODUCTION_MAIL_RELAY_BEARER` for its probes) |
 | App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one); secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` while Subsonic is on |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
@@ -1169,31 +1168,102 @@ alert runtime is a separate, older mechanism whose only deploy lane and
 producer were both staging-only and are now retired; see
 `workers/observability/README.md` before relying on it.
 
-### Subsonic on production
+## Turnstile
 
-Only the owner's admin account is served: every other account gets error 50, "Not available.", on every
-`/rest` route, because the API hands any app the whole plain audio file.
+Cloudflare Turnstile (free) can challenge sign-in starts (`register/start`, `login/start`,
+`magic/start`) and new play starts from a member session. Service-account bearer keys never see it.
+It is built, and off:
 
-The Subsonic API is served at `https://nntune.com/rest` (clients take `https://nntune.com` as the
-server address). It is off until the `production` Environment variable
-`PRODUCTION_SUBSONIC_ENABLED` is `true` and the secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` holds the
-keyring JSON described in `workers/api/src/subsonic_config.rs`. Then each deploy:
+- The API Worker takes the widget's secret key as the secret `TURNSTILE_SECRET_KEY` and its public site
+  key as the var `TURNSTILE_SITE_KEY`, both or neither. With neither, the two switches below cannot be
+  turned on and nothing changes. A secret Cloudflare rejects lets requests through unchallenged rather than lock
+  everyone out, so check a new key by reading a sign-in start with a bad token. Previews carry Cloudflare's published test pair, which always passes.
+- The production deploy does not upload these yet. Wire the secret and the var into
+  `deploy-production.yml` in the change that hands over the real widget keys (create the widget for
+  `nntune.com` in managed mode); never `wrangler secret put` from a laptop.
+- Two admin settings, both `0` until switched, each a reauthenticated
+  `PUT /v1/admin/settings/{key}` with `{"value":1}` (`0` turns it off at once, no deploy):
+  `turnstile_signin_enabled` and `turnstile_play_enabled`. A write of `1` is refused while the keys are absent.
+- A play challenge is not asked on every track. A solved token earns a pass that keeps new plays starting for
+  20 minutes; a hidden page (locked phone, background tab) may keep going on an older pass for up to 3 hours and
+  the player solves the next challenge when the page is visible again. Failed challenges are not a ripping signal.
 
-- renders `SUBSONIC_REST_ENABLED=1` (it renders `0` when off, so the flag can be switched back);
-- uploads the keyring as the API's `SUBSONIC_INDEX_PEPPER` secret through `wrangler deploy
-  --secrets-file`, which adds to the secrets the API already holds;
-- adds the `nntune.com/rest/*` Workers route for `nntune-api` last, with
-  `ci/production_subsonic_route.py`, then requires `/rest/ping` to answer with a Subsonic envelope.
+## Device-bound sessions (Chrome)
 
-The route is added by a separate call because a `routes` key in the API's Wrangler config would
-replace every route the API holds. The token `PRODUCTION_CLOUDFLARE_API_TOKEN` needs Workers Routes
-edit on the `nntune.com` zone for that step. The nntune.com apex has no Access policy, so no bypass
-is needed. The admin account also needs the private-listening cohort and an `apiKey` minted with
-`POST /v1/subsonic-credentials`: [Subsonic client smoke procedure](subsonic-client-smoke.md).
+Apply migration `0102`, then deploy. The feature is off: with no `dbsc_enabled` row the API reads it as off,
+and sign-in is exactly as before. To turn it on, a reauthenticated administrator sends
+`PUT /v1/admin/settings/dbsc_enabled` with `{"value":1}`; `{"value":0}` turns it off.
 
-To switch it off, set the variable to `false` and redeploy: the mount stops serving. Delete
-the `nntune.com/rest/*` route in the dashboard too if it should not reach the Worker at all.
-Rotating the keyring means a new secret value with `previous_version` kept until old keys retire.
+On, a sign-in response offers Chrome a registration. Chrome (Windows with a TPM, from Chrome 145) proves a device
+key, and that session's cookie becomes a 10-minute cookie that only the key can renew, so a copied cookie
+stops working within about 11 minutes. Firefox, Safari and Chrome without secure key storage ignore the offer and keep the
+24-hour cookie. Sessions that were signed in before the switch stay as they are; only new sign-ins are offered.
+Turning it off needs no clean-up: a bound session's next renewal swaps in an ordinary cookie and tells Chrome to stop.
+
+The cookie rule lives in this build. Before reverting to a build without the feature after the setting has been on,
+revoke every session that has a device key (`UPDATE sessions SET revoked = TRUE WHERE dbsc_public_key IS NOT NULL`,
+through the normal operations lane): an older build does not know the rule and would accept a copied bound cookie
+until its session ends. Turning the setting off alone is safe. Separately, the 10-minute freshness window for
+credential minting runs from sign-in, so a cookie copied in the first 10 minutes after sign-in can still mint an
+API key; binding does not change that.
+
+Two limits of the first release. The registration challenge travels in a sign-in response header that page JavaScript can
+read, so script running on the site during sign-in could bind its own key (script on the site can already act as the member;
+binding does not defend against it). And the sign-in cookie dies when Chrome's registration lands, so a request still carrying
+it at that moment gets a 401; a lost registration response leaves the member to sign in again.
+
+A bound session depends on Chrome renewing the cookie. If Chrome cannot (key store busy, refresh endpoint failing), the
+member is signed out until they sign in again. Watch sign-in errors after turning it on.
+
+The test method without Windows hardware: `handlers::tests::dbsc_*` signs the same proofs Chrome does, from the spec. A real-browser pass needs
+Chrome on Windows: sign in on a `preview:site` build with the setting on, confirm the `__Host-nntune-session` cookie in DevTools
+(Application, Cookies) is renewed every 10 minutes without a sign-in prompt, then copy the cookie value into `curl` and confirm a
+call to `/v1/plans` answers 401 after 11 minutes.
+
+## API-key playback approval
+
+Migration `0101` adds `api_playback_approvals`. Approval is off until a
+reauthenticated administrator sends `PUT /v1/admin/settings/api_playback_approval_required`
+with `{"value":1}`; `{"value":0}` switches it off again and every key plays as
+before. Read `GET /v1/admin/api-playback` first: `would_lose_total` is how many
+members with an active key a switch-on would refuse. The admin page is
+the API playback section of `/admin/invite-policy`. Service accounts never need approval. See
+[playback leases](playback-leases.md#authentication).
+
+### Protected player on production
+
+The protected piece player ([playback leases](playback-leases.md#protected-pieces)) is off until
+the `production` Environment variable `PROTECTED_PLAYER_PRODUCTION` is `admin` or `on`, and it needs
+the playback arm. Each deploy then renders the API var `PROTECTED_PLAYER`:
+
+- `admin` admits accounts with the admin role and the user ids in the Environment variable
+  `PROTECTED_PLAYER_PRODUCTION_ALLOW`, a comma list of up to 20 ids, rendered as
+  `PROTECTED_PLAYER_ALLOW` (test accounts);
+- `on` admits every account the private-listening cohort admits.
+
+The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`--var`, `off` when
+unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
+the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
+only to accounts the API admits.
+
+To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
+is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as
+unknown routes, and the pages lose the WebAssembly token. Plays already started finish on their own
+grants; the `/v1/plays/media` player is never affected.
+
+## Ripping detector (log-only)
+
+Migration `0103` adds `play_signals`. Recording is off until a reauthenticated administrator sends
+`PUT /v1/admin/settings/ripping_detector` with `{"value":1}`; `{"value":0}` stops it at once. On, each range request
+on the browser media relay upserts one row per play (start time, requests, seeks, pauses, network number) beside the
+Stream fetch, bounded at 500 ms. Each isolate reads the setting once a minute, so switching on takes up to a minute and
+switching off stops writes at once; while off the relay adds no query per request. That once-a-minute read also deletes
+rows older than 30 days, up to 100 at a time, so retention needs no timer. TWO Music's service
+lane never uses the relay and service accounts are skipped by the write.
+
+`GET /v1/admin/ripping-suspects` reads the last seven days, adds the audio each play delivered from the ledger, and
+lists members with the pattern each shows. It changes nothing on any account. Rules, thresholds and the rules that are
+recorded but not built: [ripping detector](security/ripping-detector.md).
 
 ## LRCLIB lyrics takedown
 

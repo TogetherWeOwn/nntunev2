@@ -8,10 +8,14 @@ var, and `verify` confirms the secrets survived and the new build is serving.
 import json
 import os
 import sys
+import time
 import urllib.request
 
 WORKERS = ("nntune-api", "nntune-stream")
 API = "https://api.cloudflare.com/client/v4"
+# Cloudflare's settings read can omit secrets for a few seconds after a version goes live (run 48441102416).
+READ_ATTEMPTS = 5
+READ_DELAY_SECONDS = 3
 
 
 def live_state(fetch=None):
@@ -35,7 +39,9 @@ def _fetch(worker):
 
 
 # Artwork and the Stream pipelined first byte are switched off by omitting these, so withdrawing them is not a dropped var.
-OMIT_TO_DISABLE_VARS = {"ART_ENABLED", "ART_PUBLIC_ORIGIN", "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"}
+OMIT_TO_DISABLE_VARS = {
+    "ART_ENABLED", "ART_PUBLIC_ORIGIN", "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE",
+}
 
 
 def dropped_vars(snapshot, worker, rendered_vars):
@@ -45,6 +51,14 @@ def dropped_vars(snapshot, worker, rendered_vars):
 def lost_secrets(snapshot, live):
     return {w: sorted(set(snapshot[w]["secrets"]) - set(live[w]["secrets"])) for w in WORKERS
             if set(snapshot[w]["secrets"]) - set(live[w]["secrets"])}
+
+
+def read_until_secrets_present(snapshot, fetch=None, attempts=READ_ATTEMPTS, delay=READ_DELAY_SECONDS, sleep=None):
+    for read in range(1, attempts + 1):
+        live = live_state(fetch)
+        if not lost_secrets(snapshot, live) or read == attempts:
+            return live, read
+        (sleep or time.sleep)(delay)
 
 
 def stale_builds(live, sha):
@@ -64,9 +78,9 @@ def main(argv, fetch=None):
             sys.exit(f"The {argv[2]} config would drop live vars: {', '.join(missing)}")
     elif command == "verify":
         snapshot = json.load(open(argv[1], encoding="utf-8"))
-        live = live_state(fetch)
+        live, reads = read_until_secrets_present(snapshot, fetch)
         if lost_secrets(snapshot, live):
-            sys.exit(f"Secrets lost by the deploy: {lost_secrets(snapshot, live)}")
+            sys.exit(f"Secrets lost by the deploy after {reads} reads: {lost_secrets(snapshot, live)}")
         if stale_builds(live, os.environ["DEPLOY_SHA"]):
             sys.exit(f"Not serving {os.environ['DEPLOY_SHA']}: {stale_builds(live, os.environ['DEPLOY_SHA'])}")
         print("Live Workers kept every secret and serve the deployed build.")

@@ -62,7 +62,7 @@ pub const ALL_SCOPES: [&str; 6] = [
 ];
 
 /// A single granted scope. Exact, case-sensitive, no trimming: anything
-/// outside [`ALL_SCOPES`] (including `"subsonic"`, `""`, `"Library:Read"`)
+/// outside [`ALL_SCOPES`] (including `""`, `"Library:Read"`)
 /// is not a scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
@@ -157,9 +157,7 @@ pub(crate) fn lowercase_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Versioned HMAC pepper from the Worker-secret keyring (separate from the
-/// Subsonic pepper so either surface rotates without forcing the other).
-/// The bytes are secret: `Debug` names the version only.
+/// Versioned HMAC pepper from the Worker-secret keyring. The bytes are secret: `Debug` names the version only.
 pub struct Pepper<'a> {
     pub version: u32,
     pub bytes: &'a [u8],
@@ -795,7 +793,7 @@ pub fn scope_for_operation_with(
             if path == "/v1/plans" || path == "/v1/me/usage" || path == "/v1/me/subscription" {
                 return SessionOnly;
             }
-            if path == "/v1/credentials" || path == "/v1/subsonic-credentials" {
+            if path == "/v1/credentials" {
                 return SessionOnly;
             }
             if one_segment_after("/v1/operations/", path) {
@@ -869,9 +867,10 @@ pub fn scope_for_operation_with(
             // Session-only writes (never reachable by bearer).
             if path == "/v1/indexers"
                 || path == "/v1/credentials"
-                || path == "/v1/subsonic-credentials"
                 || path == "/v1/auth/passkey/login/start"
                 || path == "/v1/session/refresh"
+                || path == "/v1/session/dbsc/start"
+                || path == "/v1/session/dbsc/refresh"
                 || path == "/v1/session/revoke-all"
                 || path == "/v1/billing/checkout"
                 || path == "/v1/billing/portal"
@@ -955,9 +954,6 @@ pub fn scope_for_operation_with(
                 || member_library_item(path).is_some_and(|(_, _, pin)| !pin)
                 || hidden_item(path)
             {
-                return SessionOnly;
-            }
-            if one_segment_after("/v1/subsonic-credentials/", path) {
                 return SessionOnly;
             }
             if target_after("/v1/credentials/", path) {

@@ -6,6 +6,7 @@ import { minify } from 'terser';
 
 import { cspSources } from './src/lib/security/headers.js';
 import { YOUTUBE_API_ORIGIN, YOUTUBE_EMBED_ORIGIN } from './src/lib/player/musicVideo.js';
+import { TURNSTILE_ORIGIN } from './src/lib/turnstile.js';
 import { CLOUDFLARE_BEACON_SRC as CLOUDFLARE_BEACON, CLOUDFLARE_RUM_ORIGIN } from './src/lib/observability/web-analytics.js';
 import { documentPaths, withDocumentShells } from './document-shells.mjs';
 
@@ -122,9 +123,10 @@ export default defineConfig(({ command, mode, isPreview }) => {
 							'self',
 							CLOUDFLARE_BEACON,
 							`${CLOUDFLARE_BEACON}/`,
+							TURNSTILE_ORIGIN,
 							...(videoFixtures ? [YOUTUBE_API_ORIGIN] as const : [])
 						],
-						...(videoFixtures ? { 'frame-src': [YOUTUBE_EMBED_ORIGIN] } : {}),
+						'frame-src': ['self', TURNSTILE_ORIGIN, ...(videoFixtures ? [YOUTUBE_EMBED_ORIGIN] as const : [])],
 						'script-src-attr': [
 							'unsafe-hashes',
 							'sha256-7dQwUgLau1NFCCGjfn9FsYptB6ZtWxJin6VohGIu20I='

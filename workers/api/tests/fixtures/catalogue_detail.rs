@@ -1,7 +1,9 @@
 
 #[test]
 fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
-    use crate::catalogue_detail::{AlbumInfo, AlbumPage, AlbumTrack, ArtistPage, Edition, Page};
+    use crate::catalogue_detail::{
+        AlbumInfo, AlbumPage, AlbumTrack, ArtistAlbum, ArtistPage, Edition, Page,
+    };
     use crate::catalogue_search::AlbumHit;
     let mbid = |n: u32| format!("bbbbbbbb-0000-4000-8000-{n:012}");
     let (mut h, cookie, secret) = play_bearer_harness("library:read", false);
@@ -35,9 +37,16 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     let artist_page = Page::Artist(ArtistPage {
-        albums: vec![album_hit(300)],
+        albums: vec![ArtistAlbum {
+            hit: album_hit(300),
+            release_mbid: mbid(500),
+            track_count: 3,
+            reissue: false,
+            original: true,
+        }],
         candidates: (1..=12).map(hit).collect(),
         pool: Vec::new(),
         artist,
@@ -64,18 +73,22 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         countries: Vec::new(),
         tracks: (1..=n).map(|n| track(releases[0], n)).collect(),
     };
+    let group_page = || AlbumPage {
+        album: AlbumInfo {
+            hit: album_hit(300),
+            release_mbid: None,
+        },
+        requested: None,
+        editions: vec![
+            edition(&[500, 501], "Album", 1999, 3),
+            edition(&[600], "Album (Remaster)", 2020, 4),
+        ],
+        group: vec![mbid(700)],
+    };
     let album_page = |requested: Option<u32>| {
         Page::Album(AlbumPage {
-            album: AlbumInfo {
-                hit: album_hit(300),
-                release_mbid: None,
-            },
             requested: requested.map(mbid),
-            editions: vec![
-                edition(&[500, 501], "Album", 1999, 3),
-                edition(&[600], "Album (Remaster)", 2020, 4),
-            ],
-            group: vec![mbid(700)],
+            ..group_page()
         })
     };
     h.store.track_shared_audio.borrow_mut().insert(mbid(112));
@@ -101,6 +114,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
     assert_eq!((top[0]["mbid"].clone(), top[0]["available"].clone()), (mbid(112).into(), true.into()));
     assert!(top[1..].iter().all(|t| t["available"] == false));
     assert_eq!(page["albums"][0]["art_url"], format!("/v1/release-groups/{}/art", mbid(300)));
+    assert_eq!((page["albums"][0]["release_mbid"].clone(), page["albums"][0]["track_count"].clone()), (mbid(500).into(), 3.into()));
     h.store.detail_page.replace(None);
     for path in [
         format!("/v1/artists/{}", mbid(2)),
@@ -125,9 +139,39 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         rows.map(|t| (t["mbid"].as_str().unwrap().to_owned(), t["track_id"].as_str().map(str::to_owned), t["other_version"] == true))
             .collect()
     };
+    // The search and suggest cards of the album show the cover of the edition the page opens on.
+    let cards = |h: &Harness| {
+        use crate::catalogue_suggest::{Kind, Suggestion};
+        let group_art = format!("/v1/release-groups/{}/art", mbid(300));
+        h.store.search_results.replace(crate::catalogue_search::SearchResults {
+            albums: vec![album_hit(300)],
+            ..Default::default()
+        });
+        h.store.suggestions.replace(vec![Suggestion {
+            kind: Kind::Album,
+            mbid: mbid(300),
+            title: "Album".into(),
+            subtitle: String::new(),
+            art_url: Some(group_art),
+            album_mbid: None,
+            available: None,
+            explicit: None,
+            artists: Vec::new(),
+            artist_credit: None,
+        }]);
+        let search = get(h, "/v1/search?q=album").1;
+        let suggest = get(h, "/v1/search/suggest?q=album").1;
+        (search["albums"][0]["art_url"].clone(), suggest["items"][0]["art_url"].clone())
+    };
+    let agree = |h: &Harness, release: u32| {
+        let page = open(h, None);
+        assert_eq!(page["album"]["release_mbid"], mbid(release), "{page}");
+        let art = serde_json::Value::from(format!("/v1/releases/{}/art", mbid(release)));
+        assert_eq!(cards(h), (art.clone(), art));
+    };
+    h.store.group_pages.replace(vec![group_page()]);
     // Nothing playable: the earliest edition.
-    let page = open(&h, None);
-    assert_eq!(page["album"]["release_mbid"], mbid(500), "{page}");
+    agree(&h, 500);
     let copy = |recording: u32, release: u32, track: &str| {
         (mbid(recording), crate::catalogue::Audio { release: Some(mbid(release)), track_id: Some(track.into()) })
     };
@@ -141,7 +185,11 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
         copy(1003, 999, "comp-3"),
     ]);
     // The album opens on the edition that plays the most.
-    assert_eq!(open(&h, None)["album"]["release_mbid"], mbid(600));
+    agree(&h, 600);
+    // Without editions from the mirror the cards keep the group's cover.
+    h.store.group_pages.replace(Vec::new());
+    let group_art = serde_json::Value::from(format!("/v1/release-groups/{}/art", mbid(300)));
+    assert_eq!(cards(&h), (group_art.clone(), group_art));
     let page = open(&h, Some(500));
     assert_eq!((&page["album"]["release_mbid"], &page["album"]["title"]), (&mbid(500).into(), &"Album".into()), "{page}");
     let want = [(1001, Some("orig-1"), false), (1002, None, true), (1003, Some("comp-3"), false)];

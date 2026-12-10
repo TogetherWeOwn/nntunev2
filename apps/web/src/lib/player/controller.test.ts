@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { clearMiniPlayerHint, onMiniPlayerHint, readMiniPlayerHint, type MiniPlayerHint } from '../shell/mini-player.js';
 import { createPlayerController } from './controller.svelte.js';
 import { createQueue, currentTrack } from './queue.js';
+import type { PlaybackElement } from './playbackElement.js';
 
 test('route-independent move, remove and clear preserve queue identity and report only real edits', () => {
 	const initial = createQueue([
@@ -224,7 +225,7 @@ test('final teardown retires all receipts before native pause and leaves a fresh
 	const initial = createQueue([{ id: 'coral', title: 'Coral', artist: '', streamUrl: '/coral' }]);
 	const { promise, resolve } = Promise.withResolvers<void>();
 	const flush = vi.fn(() => promise);
-	const matchesNative = (audio: HTMLAudioElement, source: string) =>
+	const matchesNative = (audio: PlaybackElement, source: string) =>
 		audio.isConnected && audio.getAttribute('src') === source;
 	const player = createPlayerController(initial, { flush }, matchesNative);
 	const fresh = createPlayerController(initial, { flush: async () => {} }, matchesNative);

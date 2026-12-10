@@ -98,16 +98,33 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         now_unix.as_secs(),
     )
     .map_err(|_| ApiError::unauthorized())?;
-    serve_verified(request, verified, source, now, start, report).await
+    let range = async |_, _| Ok(request.range.clone());
+    serve_verified(request, verified, source, now, range, start, report).await
+}
+
+/// The catalogue reference as the uuid the meter keys a track by.
+pub fn catalogue_track_id(reference: [u8; 16]) -> String {
+    let id = format!("{:032x}", u128::from_be_bytes(reference));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    )
 }
 
 /// The Worker verifies the bearer before setting up request cancellation.
 /// Check the clock again when the pump starts without redoing the signature.
+/// `range` picks the `Range` to serve once the plaintext length and the
+/// catalogue reference are known; the play route passes the request's own.
 async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     request: &PlayRouteRequest,
     (grant, digest): (Grant, String),
     source: Option<&S>,
     now: impl Fn() -> SystemTime,
+    range: impl AsyncFnOnce(u64, [u8; 16]) -> Result<Option<String>, ApiError>,
     start: impl FnOnce(ResponseRange) -> Result<Option<W>, ApiError>,
     report: impl FnOnce(DeliveredInterval),
 ) -> Result<(), ApiError> {
@@ -147,12 +164,13 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     {
         return Err(ApiError::not_found());
     }
+    let range = range(len, reference).await?;
     let locator = media.media.locator();
     let page_versions = pins.page_versions;
     let configuration = pins.provider_configuration;
     let map = u128::from_be_bytes(pins.map_id);
-    let (outcome, play) = EnrolledPlayback::start(request.range.as_deref(), pins, media, now())
-        .map_err(|_| unavailable())?;
+    let (outcome, play) =
+        EnrolledPlayback::start(range.as_deref(), pins, media, now()).map_err(|_| unavailable())?;
     let (offset, size, status, content_range) = match outcome {
         RangeOutcome::Full => (0, len, 200, None),
         RangeOutcome::Partial(slice) => (
@@ -256,18 +274,10 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     let mut delivery = Delivery::new(size, |served| {
         // The signed URL can name a recording MBID. Settlement uses the
         // verified publication reference, which also keys the privacy mark.
-        let id = format!("{:032x}", u128::from_be_bytes(reference));
         report(DeliveredInterval {
             user_id: grant.user_id.clone(),
             play_id: grant.play_id.clone().expect("v4 has a play id"),
-            track_id: format!(
-                "{}-{}-{}-{}-{}",
-                &id[..8],
-                &id[8..12],
-                &id[12..16],
-                &id[16..20],
-                &id[20..]
-            ),
+            track_id: catalogue_track_id(reference),
             start: offset,
             end: offset + served,
             file_bytes: Some(len),

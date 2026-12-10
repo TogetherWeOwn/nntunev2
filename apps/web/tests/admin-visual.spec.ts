@@ -29,6 +29,20 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await page.route('**/v1/admin/settings', (route) => route.fulfill({ json: {
 			settings: { invite_member_min_paid_months: 3, invite_member_per_window: 2, invite_default_expiry_days: 7 }
 		} }));
+		await page.route('**/v1/admin/api-playback', (route) => route.fulfill({ json: {
+			switch: false, approved_total: 1, holders_total: 2, would_lose_total: 1,
+			holders: [
+				{ user_id: 'fixture-member', approved: false, last_used_at: 1_891_000_000, keys: 2 },
+				{ user_id: 'fixture-owner', approved: true, last_used_at: null, keys: 0 }
+			]
+		} }));
+		await page.route('**/v1/admin/ripping-suspects', (route) => route.fulfill({ json: {
+			enabled: true, window_days: 7, truncated: false,
+			suspects: [{ user_id: 'fixture-ripper', strong: true, plays: 400, hours: 130, findings: [
+				{ pattern: 'all_day', detail: '20+ hours of audio a day on each of 3 days in a row' },
+				{ pattern: 'hosting_network', detail: '15 of 20 plays came from cloud or hosting networks' }
+			] }]
+		} }));
 		await page.route('**/v1/admin/track-requests', (route) => route.fulfill({ json: {
 			session_binding: visualBinding,
 			requests: [{
@@ -37,10 +51,15 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1
 			}]
 		} }));
+		await page.route('**/v1/admin/track-request-usage/fixture-member', (route) => route.fulfill({ json: {
+			user_id: 'fixture-member', used: 3, limit: 5, period_start: 1_893_456_000, period_end: 1_896_134_400
+		} }));
 		await page.route('**/v1/admin/plan-features', (route) => route.fulfill({ json: {
 			session_binding: visualBinding,
 			plans: [{ plan_id: 'plus', features: { track_requests: {
 				enabled: true, monthly_quota: 5, updated_at: 1_891_000_000, revision: 1
+			} } }, { plan_id: 'pro', features: { track_requests: {
+				enabled: true, monthly_quota: -1, updated_at: 1_891_000_000, revision: 1
 			} } }]
 		} }));
 
@@ -73,6 +92,11 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		const table = main.getByRole('region', { name: 'Track request queue' });
 		await expect(table.getByRole('rowheader', { name: visualRelease.title })).toBeVisible();
 		await expectVisual(page, main, `request-queue-${name}`);
+
+		await main.getByLabel('Member ID').fill('fixture-member');
+		await main.getByRole('button', { name: 'Look up' }).click();
+		await expect(main.getByRole('definition').filter({ hasText: '3 of 5' })).toBeVisible();
+		await expectVisual(page, main.getByRole('region', { name: 'Member usage' }), `request-usage-${name}`);
 
 		if (width === 375) {
 			await table.press('ArrowRight');

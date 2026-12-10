@@ -17,7 +17,6 @@ DOMAIN = "nntune.com"
 API = "nntune-api"
 WEB = "nntune-web"
 API_PATHS = ("/v1/*", "/healthz", "/api/library")
-SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
@@ -31,9 +30,9 @@ FULFILMENT_CRON = "*/5 * * * *"
 FULFILMENT_CPU_MS = 300_000
 
 
-def checked(env, key, pattern):
+def checked(env, key, pattern, max_len=253):
     value = env.get(key, "")
-    if len(value) > 253 or not re.fullmatch(pattern, value):
+    if len(value) > max_len or not re.fullmatch(pattern, value):
         raise ValueError(f"{key} is missing or invalid")
     return value
 
@@ -152,6 +151,16 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and variables["PRIVATE_PLAYBACK_ENABLED"] == "true"):
             raise ValueError("Headless playback needs the ingest and playback arms")
         variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
+    protected = env.get("PROTECTED_PLAYER_PRODUCTION", "")
+    if protected not in ("", "false", "off"):
+        # Unset renders no var, so the Worker's own default (off) holds; a deploy drops a live var it omits.
+        if protected not in ("admin", "on") or variables["PRIVATE_PLAYBACK_ENABLED"] != "true":
+            raise ValueError("PROTECTED_PLAYER_PRODUCTION is invalid or the playback arm is off")
+        variables["PROTECTED_PLAYER"] = protected
+        if protected == "admin" and env.get("PROTECTED_PLAYER_PRODUCTION_ALLOW"):
+            variables["PROTECTED_PLAYER_ALLOW"] = checked(
+                env, "PROTECTED_PLAYER_PRODUCTION_ALLOW", r"[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64}){0,19}",
+                max_len=20 * 64 + 19)
     if fixture_arm:
         if "HEADLESS_PLAYBACK" in variables:
             raise ValueError("MUSIC-P1 fixture needs headless playback off")
@@ -166,8 +175,6 @@ def api_config(env, *, verified_hyperdrive_ids):
             raise ValueError("Invalid production artwork origin")
         variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
         services.append({"binding": "ART_MB", "service": MB})
-    # Rendered both ways: a deploy drops live vars it omits, so "0" is how Subsonic is switched back off.
-    variables["SUBSONIC_REST_ENABLED"] = "1" if switch(env, "PRODUCTION_SUBSONIC_ENABLED") else "0"
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
@@ -487,15 +494,11 @@ def music_source_secrets(env):
 
 def edge_plan(env):
     access = {"owner": {"domain": DOMAIN, "decision": "allow"}}
-    api_paths = API_PATHS
-    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
-        api_paths = (*api_paths, SUBSONIC_PATH)
-        access["subsonic"] = {"domain": f"{DOMAIN}{SUBSONIC_PATH}", "decision": "bypass"}
     return {
         "dns": {"name": DOMAIN, "type": "AAAA", "content": "100::", "ttl": 1, "proxied": True},
         "routes": [
             {"pattern": f"{DOMAIN}/*", "script": WEB},
-            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in api_paths),
+            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in API_PATHS),
         ],
         "access": access,
     }

@@ -35,6 +35,17 @@ and client on it, and that limit answers with a plain 404 before the
 per-key budget is checked. A `429` therefore comes only from requests that
 clear the address limit.
 
+**Approval for member keys (off by default).** While the admin setting
+`api_playback_approval_required` is `1`, `POST /v1/plays` with a member's key
+answers `403 api_playback_not_approved` unless an admin approved that member.
+Heartbeat, end and a renewal naming a live play stay open, so a play in
+flight finishes; a service account and cookie sessions are never gated; a store
+error answers `503`. Admins read `GET /v1/admin/api-playback` (the switch, members with an
+active `stream:read` key or an approval, and totals; no key material) and write
+`PUT /v1/admin/api-playback/{user_id}` `{"approved": true|false}` (audited as
+`api_playback.approved` / `api_playback.revoked`, idempotent, `422` for an
+unknown member). Both are session-only like the rest of `/v1/admin`.
+
 Grants from `POST /v1/plays` stream through the stream Worker's
 `GET /play/{track_id}` route at the returned `stream_url`. Send a grant only
 to that URL, never to an origin you configured yourself. A `null`
@@ -212,3 +223,42 @@ The target starts the track through its own `POST /v1/plays`, so the plan,
 monthly hours and private-listening rules apply to it exactly as to any other
 start. The sending player must end its own play first, or the target's start
 can fail the concurrent-stream limit with `429`.
+
+## Protected pieces
+
+The protected player reads a track as 10 second sealed pieces instead of one
+file. It is off by default and sits beside `/v1/plays/media`, which does not
+change. `PROTECTED_PLAYER` is `off`, `admin` or `on` ([ops](ops.md#protected-player-on-production));
+off, the piece route and a `client_pub` start answer as unknown routes.
+`GET /v1/me/likes/session` adds `"protected_player": true` for an account the switch admits and
+nothing otherwise; the web Worker allows WebAssembly in its CSP only while its own
+`PROTECTED_PLAYER` is not `off`.
+
+- **Start.** The browser start (`POST /v1/plays` with `x-nntune-browser-playback`)
+  may carry `client_pub`, the lowercase hex of a 65-byte uncompressed P-256
+  point. The API then asks Stream to open the key agreement over the `STREAM`
+  binding (`POST /internal/play-open`, authorized by the custody key through
+  `play_open_signature` in `crates/nntune-core/src/playback_custody.rs`) and
+  adds `serverPub` and `protocol` to the reply. A protected start always takes
+  over the account's one stream, as a pressed play does.
+- **Trap.** The lease and receipt commit before Stream is asked, so a refused
+  open answers `503` and leaves a lease the client never learns of. The next
+  start takes over; nothing else clears it.
+- **Piece.** `GET /v1/plays/pieces/{track}/{tab}/{play}/{n}` shares every check
+  of the media route in `workers/api/src/browser_playback_relay.rs`, plus the
+  switch. A play's first piece runs them and the rest ride a pass held for at
+  most five minutes, on both the API and Stream, so a replaced lease or a
+  demoted role stops new passes at once and a held one at its end. It differs in three ways: a lease that no longer holds the play is
+  `409` `superseded` (media keeps `404`), a client `Range` is never forwarded,
+  and the reply is an opaque `application/octet-stream`, never audio.
+- **Pace.** Stream charges each granted piece to the account's listening clock
+  and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
+  no room; the API passes it through. The Durable Object keeps each play's
+  transport key sealed under a key derived from `PLAY_GRANT_SECRET`, so rotating
+  that secret ends the open plays: their pieces answer `404` and the player starts again.
+- **Renewal.** Each renewal raises the lease epoch and the open play lasts only
+  as long as its grant, so a renewal must resend `client_pub` and takes a new
+  `serverPub`; without it, pieces answer `404`.
+- **Media route.** The receipt does not record that a play is protected, so the
+  same play can still be read whole through `/v1/plays/media`. The clock paces
+  nothing until that route is closed for the accounts that use pieces.

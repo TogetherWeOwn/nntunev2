@@ -286,5 +286,84 @@ describe('admin track requests', () => {
 			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 3 }, signal())
 			.catch((cause: unknown) => cause);
 		expect(stale).toMatchObject({ status: 409, code: 'conflict' });
+		await expect(write({ enabled: true, monthly_quota: -2, expected_revision: 0 })).rejects.toThrow(TypeError);
+		await expect(client(200, { plan_id: 'plus', feature: 'track_requests', enabled: true, monthly_quota: -1 })
+			.api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: -1, expected_revision: 0 }, signal()))
+			.resolves.toEqual({ enabled: true, monthly_quota: -1 });
+	});
+
+	it('reads one member’s usage and refuses a mismatched or malformed answer', async () => {
+		const usage = { user_id: 'u1', used: 2, limit: null, period_start: 1_700_000_000, period_end: 1_702_592_000 };
+		const { api, calls } = client(200, usage);
+		await expect(api.readAdminTrackRequestUsage('u1', signal())).resolves.toEqual(usage);
+		expect(calls[0].url).toBe('https://api.example.com/v1/admin/track-request-usage/u1');
+		expect(bindingOf(calls[0])).toBe(BINDING);
+		const read = (body: object, status = 200) => client(status, body).api.readAdminTrackRequestUsage('u1', signal());
+		await expectInvalid(read({ ...usage, user_id: 'u2' }), 200);
+		await expectInvalid(read({ ...usage, used: -1 }), 200);
+		await expectInvalid(read({ ...usage, period_end: usage.period_start }), 200);
+		await expect(api.readAdminTrackRequestUsage('../x', signal())).rejects.toThrow(TypeError);
+		await expect(read({ code: 'validation_failed', message: 'no member has that id' }, 422)).rejects.toMatchObject({ status: 422 });
+	});
+});
+
+describe('admin API playback approval', () => {
+	const holder = { user_id: ID, approved: false, last_used_at: 1_790_000_000, keys: 2 };
+	const overview = { switch: true, holders: [holder, { ...holder, user_id: 'm2', approved: true, last_used_at: null, keys: 0 }],
+		approved_total: 1, holders_total: 2, would_lose_total: 1 };
+
+	it('reads the switch, holders and totals, and refuses a malformed read', async () => {
+		const { api, calls } = client(200, { ...overview, extra: 1 });
+		await expect(api.readApiPlayback(signal())).resolves.toEqual(overview);
+		expect([calls[0].url, calls[0].init.method]).toEqual(['https://api.example.com/v1/admin/api-playback', 'GET']);
+		await expectInvalid(client(200, { ...overview, switch: 1 }).api.readApiPlayback(signal()), 200);
+		await expectInvalid(client(200, { ...overview, holders: [{ ...holder, keys: -1 }] }).api.readApiPlayback(signal()), 200);
+		await expectInvalid(client(200, { ...overview, would_lose_total: null }).api.readApiPlayback(signal()), 200);
+	});
+
+	it('approves and revokes one member, and flips the switch through the settings write', async () => {
+		const approve = client(200, { user_id: ID, approved: true });
+		await expect(approve.api.setApiPlaybackApproval(ID, true, signal())).resolves.toBe(true);
+		expect([approve.calls[0].url, approve.calls[0].init.method, approve.calls[0].init.body]).toEqual([
+			`https://api.example.com/v1/admin/api-playback/${ID}`, 'PUT', JSON.stringify({ approved: true })
+		]);
+		await expectInvalid(client(200, { user_id: ID, approved: true }).api.setApiPlaybackApproval(ID, false, signal()), 200);
+		await expect(approve.api.setApiPlaybackApproval('../x', true, signal())).rejects.toThrow(TypeError);
+		const unknown = await client(422, { code: 'validation_failed', message: 'no member has that id', retryable: false })
+			.api.setApiPlaybackApproval(ID, true, signal()).catch((cause: unknown) => cause);
+		expect(unknown).toMatchObject({ status: 422, code: 'validation_failed' });
+
+		const flip = client(200, { key: 'api_playback_approval_required', value: 1, previous_value: 0 });
+		await expect(flip.api.setApiPlaybackSwitch(true, signal())).resolves.toBe(true);
+		expect([flip.calls[0].url, flip.calls[0].init.body]).toEqual([
+			'https://api.example.com/v1/admin/settings/api_playback_approval_required', JSON.stringify({ value: 1 })
+		]);
+		await expectInvalid(client(200, { key: 'api_playback_approval_required', value: 1 }).api.setApiPlaybackSwitch(false, signal()), 200);
+	});
+});
+
+describe('admin ripping detector', () => {
+	const suspect = { user_id: ID, strong: true, plays: 400, hours: 130,
+		findings: [{ pattern: 'all_day', detail: '20+ hours of audio a day on each of 3 days in a row' }] };
+	const overview = { enabled: true, window_days: 7, truncated: false, suspects: [suspect] };
+
+	it('reads the switch and suspects, and refuses a malformed read', async () => {
+		const { api, calls } = client(200, { ...overview, extra: 1 });
+		await expect(api.readRippingSuspects(signal())).resolves.toEqual(overview);
+		expect([calls[0].url, calls[0].init.method]).toEqual(['https://api.example.com/v1/admin/ripping-suspects', 'GET']);
+		const read = (body: object) => client(200, body).api.readRippingSuspects(signal());
+		await expectInvalid(read({ ...overview, enabled: 1 }), 200);
+		await expectInvalid(read({ ...overview, suspects: [{ ...suspect, findings: [] }] }), 200);
+		await expectInvalid(read({ ...overview, suspects: [{ ...suspect, hours: -1 }] }), 200);
+		await expectInvalid(read({ ...overview, suspects: [{ ...suspect, findings: [{ pattern: 'All Day', detail: 'x' }] }] }), 200);
+	});
+
+	it('flips recording through the settings write', async () => {
+		const flip = client(200, { key: 'ripping_detector', value: 1, previous_value: 0 });
+		await expect(flip.api.setRippingDetector(true, signal())).resolves.toBe(true);
+		expect([flip.calls[0].url, flip.calls[0].init.body]).toEqual([
+			'https://api.example.com/v1/admin/settings/ripping_detector', JSON.stringify({ value: 1 })
+		]);
+		await expectInvalid(client(200, { key: 'ripping_detector', value: 0 }).api.setRippingDetector(true, signal()), 200);
 	});
 });

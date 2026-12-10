@@ -97,4 +97,4 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/deploy_test_site.py "$SITE_KEY" "$SOURCE" "$WORKERS_DEV_SUBDOMAIN" \
-            "$RUNNER_TEMP/site-artifact" baseline | tee -a "$GITHUB_STEP_SUMMARY"
+            "$RUNNER_TEMP/site-artifact" | tee -a "$GITHUB_STEP_SUMMARY"

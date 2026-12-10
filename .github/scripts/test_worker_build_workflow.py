@@ -604,13 +604,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         prepare = items["Prepare pinned Stream and Repair tools"]
         build = items["Build Stream or Repair through Wrangler dry-run"]
         smoke = items["Exercise concurrent Rust span identity in real workerd"]
-        relay = items["Exercise the Subsonic playback relay through the release Worker"]
-        self.assertEqual("matrix.leg == 's3'", relay["if"])
         self.assertEqual("matrix.leg == 'bundles' || matrix.leg == 's3'", prepare["if"])
         self.assertEqual(prepare["if"], build["if"])
         self.assertEqual("${{ matrix.leg == 's3' && 'repair' || 'stream' }}", build["env"]["WORKER"])
         self.assertIn("worker_tools.py install stream", prepare["run"])
-        for earlier, later in ((smoke, transcode), (relay, prepare), (prepare, build)):
+        for earlier, later in ((smoke, transcode), (prepare, build)):
             self.assertLess(workflow_steps.index(earlier), workflow_steps.index(later))
         for step in (transcode, build):
             self.assertIn("deploy --dry-run --containers-rollout=none", step["run"])
@@ -689,6 +687,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             stub.write_text(
                 '#!/bin/bash\n'
                 'if [[ "$2 $3" == "versions upload" ]]; then\n'
+                '  echo "$*" > "$STUB_ARGS"\n'
                 '  while [ "$1" != --secrets-file ]; do shift; done\n'
                 '  cp "$2" "$STUB_SECRETS"\n'
                 '  echo "Worker Version ID: 12345678-1234-1234-1234-123456789abc"\n'
@@ -702,6 +701,19 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(secrets.read_text()), {"CF_WEB_ANALYTICS_TOKEN": expected})
+            args = Path(temp, "web-args-seen.txt")
+            for value, expected in (("", "off"), ("false", "off"), ("off", "off"), ("admin", "admin"), ("on", "on"), ("true", None)):
+                env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40, "GITHUB_RUN_ID": "1",
+                       "GITHUB_RUN_ATTEMPT": "1", "PROTECTED_PLAYER_PRODUCTION": value, "STUB_SECRETS": str(secrets),
+                       "STUB_ARGS": str(args)}
+                args.unlink(missing_ok=True)
+                result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(args.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"--var PROTECTED_PLAYER:{expected} ", args.read_text())
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()),
                              ["npx", "web-secrets-seen.json", "web-upload.log"])
 

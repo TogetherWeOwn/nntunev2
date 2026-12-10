@@ -1,5 +1,6 @@
 import type { AudioChannel } from './audioGraph.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import { isNativeAudio, type PlaybackElement } from './playbackElement.js';
 
 /**
  * Starts the next track before the current one ends, so the hand-over has no gap (gapless) or an
@@ -24,7 +25,7 @@ export interface Timing {
 	playMs: number;
 }
 
-export const DEFAULT_TIMING: Timing = { grantMs: 700, readyMs: 400, playMs: 80 };
+export const DEFAULT_TIMING: Timing = { grantMs: 700, readyMs: 2000, playMs: 80 };
 const GRANT_GUARD_S = 0.5;
 /** A held grant is dropped when a seek moves the end this much further out than the grant lead. */
 const HOLD_SLACK_S = 10;
@@ -110,6 +111,8 @@ export interface TransitionOptions {
 	/** Test seam and A/B switch: `globalThis.__nntuneEarlyTransition = false` keeps only the end-of-track advance. */
 	disabled?: () => boolean;
 	now?: () => number;
+	/** Starting estimate of the latencies, refined from every transition. */
+	timing?: Timing;
 }
 
 const WATCHED_EVENTS = new Set(['timeupdate', 'progress', 'playing', 'seeked', 'ratechange', 'durationchange', 'loadedmetadata', 'pause']);
@@ -118,11 +121,12 @@ const playingNow = (audio: Playable) => !audio.paused && !audio.ended && !audio.
 export function createTransition<Plan extends { trackId: string }>(host: TransitionHost<Plan>, {
 	crossfadeSeconds,
 	disabled = () => (globalThis as { __nntuneEarlyTransition?: boolean }).__nntuneEarlyTransition === false,
-	now = () => performance.now()
+	now = () => performance.now(),
+	timing: initialTiming = DEFAULT_TIMING
 }: TransitionOptions) {
 	type Phase = 'idle' | 'preparing' | 'armed' | 'starting' | 'overlapping';
 	let phase: Phase = 'idle';
-	let timing = DEFAULT_TIMING;
+	let timing = initialTiming;
 	let watched: HTMLAudioElement | undefined;
 	let waitTimer: ReturnType<typeof setTimeout> | undefined;
 	let safetyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -330,12 +334,12 @@ export function createTransition<Plan extends { trackId: string }>(host: Transit
 			return entry.grant;
 		},
 		/** Whether the audio is being handed over or is still playing out its tail. */
-		keeps: (audio: HTMLAudioElement) => audio === handoff || audio === outgoing?.audio,
+		keeps: (audio: PlaybackElement) => audio === handoff || audio === outgoing?.audio,
 		/** Whether a new element attached now starts faded out, because it will be crossfaded in. */
 		get silentStart(): boolean { return phase === 'starting' && !!outgoing?.channel && crossfadeSeconds() > 0; },
 		/** Keep a retired element in the document, where removal would pause it. Call from its detach cleanup. */
-		adopt(audio: HTMLAudioElement): void {
-			if (audio !== outgoing?.audio || typeof document === 'undefined') return;
+		adopt(audio: PlaybackElement): void {
+			if (!isNativeAudio(audio) || audio !== outgoing?.audio || typeof document === 'undefined') return;
 			try {
 				holder ??= Object.assign(document.createElement('div'), { hidden: true });
 				audio.dataset.retiring = '';

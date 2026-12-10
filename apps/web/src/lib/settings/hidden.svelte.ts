@@ -121,7 +121,7 @@ export const isQueueTrackBlocked = (track: Track) =>
 
 /** The same entries for a queue slot, whose id is a library id unless it carries a recording MBID. */
 export const queueTrackMenuActions = (track: Track) =>
-	hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: track.title, artist: track.artist, artistMbid: track.artistMbid });
+	hiddenMenuActions({ recordingMbid: track.recordingMbid ?? track.id, title: track.title, artist: track.artistName ?? track.artist, artistMbid: track.artistMbid });
 
 /** Menu entries every track menu shares: hide or show the song, block or allow its artist. */
 export function hiddenMenuActions(song: { recordingMbid?: string | null; title: string; artist?: string | null; artistMbid?: string | null }): { label: string; run: () => void }[] {

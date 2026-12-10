@@ -86,7 +86,7 @@
 			// The shelf is a bonus: a failed read just leaves it out.
 			if (album.artist_mbid) {
 				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
-					(artist) => { if (!signal.aborted) more = artist.albums.filter((other) => other.mbid !== album.mbid).slice(0, 12); },
+					(artist) => { if (!signal.aborted) more = artist.albums.filter((other, i, all) => other.mbid !== album.mbid && all.findIndex((o) => o.mbid === other.mbid) === i).slice(0, 12); },
 					() => undefined
 				);
 			}
@@ -157,6 +157,7 @@
 		{:else}
 			<p class="empty">Nothing to play from this album yet. <a href="/settings">Show songs we don’t have yet</a></p>
 		{/if}
+		{#await import('./TrackCredits.svelte') then { default: Credits }}<Credits footer mbid={album.release_mbid ?? album.mbid} />{/await}
 		{@const others = data.versions.filter((v) => v.release_mbid !== album.release_mbid)}
 		{#if others.length}
 			<Shelf title="Other versions">

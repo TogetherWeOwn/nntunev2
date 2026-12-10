@@ -290,9 +290,8 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      # Byte-exact handler comparison still runs in rust-test.
-      - name: Validate golden fixtures and exercise synthetic DNS
-        run: python3 scripts/check-subsonic-fixtures.py && python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
+      - name: Exercise synthetic DNS
+        run: python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
   # No checked-in NZB fixtures anywhere (TWO-1169), and no journey NZB at
   # all since the secret-held staging leg retired under the CC0-only
   # fixture rule (docs/fixture-audio-licences.md). Owner rule (public
@@ -340,12 +339,10 @@ jobs:
         run: python3 .github/scripts/test_ci_fixture_secrets.py
       - name: Test staging apply and offline account-export boundaries
         run: python3 .github/scripts/test_staging_apply.py && python3 scripts/test_account_export.py && python3 scripts/test_cf_health_check.py
-      - name: Test the offline staging observer and private trial capacity readback
-        run: python3 -I .github/scripts/test_subsonic_staging_observer.py && python3 -I scripts/test_staging_trial_c0_readback.py
-      - name: Test Subsonic staging off-and-drained verifier and adapter offline
-        run: python3 -I .github/scripts/test_subsonic_staging_cleanup.py && python3 -I .github/scripts/test_subsonic_staging_off_drain.py
-      - name: Test Subsonic staging telemetry, health and API identity offline
-        run: python3 -I .github/scripts/test_subsonic_staging_telemetry.py && python3 -I .github/scripts/test_subsonic_staging_health.py && python3 -I .github/scripts/test_staging_api_identity.py
+      - name: Test the private trial capacity readback offline
+        run: python3 -I scripts/test_staging_trial_c0_readback.py
+      - name: Test staging API identity offline
+        run: python3 -I .github/scripts/test_staging_api_identity.py
       - name: Test the staging Worker startup budget
         run: python3 -I .github/scripts/test_check_worker_startup.py
       - name: Test offline playable-artist root coverage (synthetic only)
@@ -830,29 +827,6 @@ jobs:
           persist-credentials: false
       - name: Test offline private-trial setup recovery decisions
         run: python3 -I .github/scripts/test_private_trial_setup_recovery.py
-      # No staging environment or network. exec lets Actions signal the
-      # actual fixture process, not a shell waiting for its child.
-      - name: Fail an armed synthetic Subsonic step
-        id: subsonic_failure
-        continue-on-error: true
-        run: exec python3 -I scripts/test-subsonic-actions-cleanup.py arm failure "$RUNNER_TEMP/subsonic-failure.json"
-      - name: Verify Subsonic finalization after step failure
-        if: ${{ always() }}
-        env:
-          STEP_OUTCOME: ${{ steps.subsonic_failure.outcome }}
-        run: python3 -I scripts/test-subsonic-actions-cleanup.py finalize failure "$RUNNER_TEMP/subsonic-failure.json" --outcome "$STEP_OUTCOME"
-      - name: Time out an armed synthetic Subsonic step
-        id: subsonic_timeout
-        continue-on-error: true
-        timeout-minutes: 1
-        run: exec python3 -I scripts/test-subsonic-actions-cleanup.py arm timeout "$RUNNER_TEMP/subsonic-timeout.json"
-      - name: Verify Subsonic finalization after native step timeout
-        if: ${{ always() }}
-        env:
-          STEP_OUTCOME: ${{ steps.subsonic_timeout.outcome }}
-        run: python3 -I scripts/test-subsonic-actions-cleanup.py finalize timeout "$RUNNER_TEMP/subsonic-timeout.json" --outcome "$STEP_OUTCOME"
-      - name: Rehearse synthetic Subsonic recovery after process loss
-        run: python3 -I scripts/test-subsonic-actions-cleanup.py rehearse-process-loss
 
 
   # Real-Postgres migration tests: applies every migrations/*.sql, in order,
@@ -1215,52 +1189,11 @@ jobs:
           printf '%s\n' "$inventory_billing" | grep -Fx 'target_fold_before_slot_release_does_not_borrow_live_proof: test'
           printf '%s\n' "$inventory_billing" | grep -Fx 'trialing_row_recovers_to_active_and_past_due_on_the_same_paid_evidence: test'
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test billing_reconcile_postgres
-          inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib worker_entry::subsonic_pg::postgres_tests -- --list)"
-          printf '%s\n' "$inventory"
-          test "$(printf '%s\n' "$inventory" | grep -c '^worker_entry::subsonic_pg::postgres_tests::.*: test$')" -eq 16
-          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::app_role_grants_are_exactly_what_subsonic_paths_use: test'
-          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_credential_mutations_keep_the_cap_and_fences: test'
-          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_credential_projection_charges_bounded_fields: test'
-          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_account_projects_only_bounded_email_and_live_role_flags: test'
-          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_membership_admits_only_complete_owner_scoped_pages: test'
-          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_session_enforces_admission_before_reindexing: test'
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib worker_entry::subsonic_pg::postgres_tests
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test credential_session_postgres
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test subsonic_deadlock_postgres
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test ingest_manifest_postgres
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test ingest_classifications_postgres
-          psql "$NNTUNE_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE nntune_ci_latin1 TEMPLATE template0 ENCODING 'LATIN1' LOCALE_PROVIDER libc LOCALE 'C'"
-          test_name='worker_entry::subsonic_mirror::postgres_tests::staging_mirror_counts_combined_text_and_keeps_exact_occurrences'
-          inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --list --exact)"
-          printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
-          cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
-      - name: Prove the trial app role's Subsonic grants on disposable PostgreSQL
-        if: matrix.leg == 'retry'
-        env:
-          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_subsonic_acl_ci
-        run: |
-          set -euo pipefail
-          psql postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE nntune_subsonic_acl_ci TEMPLATE nntune_ci'
-          # The same overlay and ledger tables the trial target has, so every
-          # reviewed app grant resolves.
-          for pair in storage_s3_locator_intents:workers/api/tests/fixtures/storage_s3_locator_schema.sql \
-                      catalogue_s3_sources:workers/ingest/tests/fixtures/catalogue_source_schema.sql \
-                      private_library_admissions:workers/api/src/private_library_schema.sql; do
-            if [ "$(psql "$NNTUNE_TEST_DATABASE_URL" -X -At -c "SELECT to_regclass('public.${pair%%:*}') IS NULL")" = t ]; then
-              psql "$NNTUNE_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -1 -f "${pair#*:}"
-            fi
-          done
-          psql "$NNTUNE_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
-            -c 'CREATE TABLE IF NOT EXISTS public.schema_migrations (file text PRIMARY KEY, sha256 text NOT NULL)'
-          NNTUNE_TEST_APP_GRANTS_SQL="$(python3 -B .github/scripts/staging_trial_selfhost_app_acl.py --ci-grants nntune_ci_subsonic_app)"
-          export NNTUNE_TEST_APP_GRANTS_SQL
-          test_name='worker_entry::subsonic_pg::postgres_tests::app_role_grants_are_exactly_what_subsonic_paths_use'
-          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
-          cargo test "${args[@]}" -- --exact --ignored | tee "$RUNNER_TEMP/subsonic-acl-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/subsonic-acl-test.log"
       - name: Exercise native PgStore billing reconciliation
         if: matrix.leg == 'retry'
         timeout-minutes: 4
@@ -1684,7 +1617,6 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p test_deploy_test_site.py
           node --check .github/scripts/test_site_gateway.mjs
           node --check .github/scripts/test_site_app.mjs
-          node --check .github/scripts/fixtures/subsonic_origin.mjs
   # Production Worker secret-shape guard (deploy-production.yml upload
   # gate): the checker stays dependency-free, so node --test runs it with
   # no install. The suite pins every refusal spelling (quoted/spaced
@@ -1715,8 +1647,12 @@ jobs:
         run: python3 -I -B ci/test_production_launch_config.py
       - name: Unit-test the production live-var guard (offline)
         run: python3 -I -B ci/test_production_worker_state.py
-      - name: Unit-test the production Subsonic route step (offline)
-        run: python3 -I -B ci/test_production_subsonic_route.py
+      - name: Unit-test the production API route step (offline)
+        run: python3 -I -B ci/test_production_api_route.py
+      - name: Unit-test the production mail relay and its release helper (offline)
+        run: |
+          node --test ci/production-mail/worker.test.mjs
+          python3 -I -B ci/test_production_mail_relay.py
       - name: Rehearse production Access smoke
         run: node --test ci/test-production-access-smoke.mjs
       - name: Unit-test applying every pending production migration (offline)
@@ -2403,7 +2339,7 @@ jobs:
           set -e
           test "$status" -ne 0
           grep -Eq 'the `#\[global_allocator\]` in (conflicting_allocator_dep|nntune_api) conflicts with global allocator in: (nntune_api|conflicting_allocator_dep)' "$RUNNER_TEMP/ledger-conflict.log"
-      - name: Exercise staging body adapter in a synthetic WASM stream runtime
+      - name: Exercise the music source and fulfilment download adapters in a synthetic WASM runtime
         if: matrix.leg == 'ledger'
         env:
           RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
@@ -2411,10 +2347,7 @@ jobs:
           set -euo pipefail
           cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/staging-body-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
-          STAGING_BODY_WASM_JS="$RUNNER_TEMP/staging-body-js/nntune_api.js" node --test workers/api/tests/staging_body_wasm.cjs workers/api/tests/staging_request_wasm.cjs workers/api/tests/music_source_transport_wasm.cjs workers/api/tests/fulfilment_download_wasm.cjs
-      - name: Exercise unmounted staging admission through Worker responses
-        if: matrix.leg == 'ledger'
-        run: STAGING_BODY_WASM_JS="$RUNNER_TEMP/ledger-js/nntune_api.js" node --test workers/api/tests/staging_dispatch_wasm.cjs
+          STAGING_BODY_WASM_JS="$RUNNER_TEMP/staging-body-js/nntune_api.js" node --test workers/api/tests/music_source_transport_wasm.cjs workers/api/tests/fulfilment_download_wasm.cjs
       - name: Exercise private trial dispatch and cleanup confirmation in the Worker runtime
         if: matrix.leg == 'trial'
         env:
@@ -2467,7 +2400,7 @@ jobs:
           FIXTURE_RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
-          # This leg's own service: migrate it before seeding the Subsonic cohort.
+          # This leg's own service: migrate it before seeding.
           bash workers/api/tests/run_migration_tests.sh --migrate-only
           RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features catalogue-playback-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/catalogue-playback-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
@@ -2523,15 +2456,6 @@ jobs:
             workers/mb/build/index_bg.wasm
           retention-days: 1
           if-no-files-found: error
-      # Reads the cohort the catalogue step seeded, so it runs in that leg
-      # against its own release API bundle.
-      - name: Exercise the Subsonic playback relay through the release Worker
-        if: matrix.leg == 's3'
-        run: |
-          set -euo pipefail
-          (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-api-relay.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api-relay.log"
-          node --test workers/ingest/tests/fixtures/subsonic_playback_fetch.cjs
       - name: Exercise owned transport in a separate test Worker
         if: matrix.leg == 'boundary'
         run: |
@@ -2582,33 +2506,16 @@ jobs:
             -c 'SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()')
           test "$tls_ready" = t
           NODE_EXTRA_CA_CERTS="$cert" node --test workers/api/tests/fixtures/private_trial_cleanup_runner.cjs
-      - name: Exclude the Subsonic measurement mount and deadline test from release Wasm
-        if: matrix.leg == 'bundles'
-        run: |
-          if grep -aEq 'SUBSONIC_MEASUREMENT_LEASE|subsonic-connect-deadline-(proof|ok)' workers/api/build/index_bg.wasm; then
-            printf '%s\n' 'Subsonic measurement or deadline test marker found in release Wasm' >&2
-            exit 1
-          else
-            # Only a clean no-match passes; a missing or unreadable bundle fails.
-            test "$?" -eq 1
-          fi
-      - name: Rehearse the offline Subsonic staging schedule
-        if: matrix.leg == 'trial'
-        run: python3 -I scripts/test-subsonic-staging-runner.py
       - name: Exercise Worker routing with disposable PostgreSQL
         if: matrix.leg == 'bundles'
         run: |
           set -euo pipefail
-          experiment="$RUNNER_TEMP/subsonic-measurement-build"
-          (cd workers/api && worker-build --release --out-dir "$experiment" -- --locked --features encrypted-upload-caller,subsonic-staging-measurement) 2>&1 | tee "$RUNNER_TEMP/worker-measurement.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-measurement.log"
           python3 -I workers/api/tests/test_worker_routing_postgres_smoke.py
           python3 -I workers/api/tests/test_pg_protocol_frames.py
           python3 -I workers/api/tests/test_pg_commit_barrier.py
           python3 -I workers/api/tests/test_pg_close_observer.py
           python3 -I workers/api/tests/test_commit_relay_fragmentation.py
-          python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture \
-            --measurement-bundle "$experiment/worker/shim.mjs"
+          python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture
         env:
           NNTUNE_SMOKE_PG_PASSWORD: ci-throwaway
       - name: Exclude owned transport test entry points from release Wasm

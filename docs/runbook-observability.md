@@ -28,12 +28,19 @@ path exists. The staging alert
 consumer has a credential-bearing Discord webhook path. The retired YouTube
 spike has no serving deployment.
 
-The protected mail relay workflow applies full-rate logs and traces on publish.
-For a serving relay, use its `observability-on` phase with the reviewed
-`PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN` (Worker, deployment, version, build
-and desired `enabled` state).
-The settings update keeps the existing version and hostname. The matching
-`observability-off` phase restores telemetry to disabled on the same live pin.
+The mail relay has its own workflow, [`deploy-production-mail.yml`](../.github/workflows/deploy-production-mail.yml).
+It runs on a merge that changes `ci/production-mail/**` and on a manual dispatch. It
+reads the serving Worker (bindings, telemetry, compatibility date, workers.dev state),
+renders the config from that record and refuses any change except `BUILD_SHA`. The
+secrets are never uploaded, so the bearer and the recipient stay as they are. After the
+deploy it proves the same bindings and telemetry, then checks that an unauthenticated
+request returns 401 with an `x-request-id` that matches the JSON `request_id`, that the
+authenticated health check returns 204 with the new build, and that a send to a stranger
+is refused with 403 and its own reference (no mail leaves). A failed deploy or proof puts the
+previous version back at 100%. A push refuses while the repository bearer is empty, malformed or
+not the relay's; only a manual dispatch with `bearerless=true` skips the authenticated 204 and 403
+checks, and then the 401 and its reference, the unchanged bindings and the rollback still apply. A live relay whose telemetry is not the reviewed full-rate setting is refused,
+not overwritten.
 
 The web Worker adds the same-origin loader
 [`rum-init.js`](../apps/web/static/rum-init.js) to every page it renders when

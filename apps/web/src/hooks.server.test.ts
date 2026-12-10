@@ -1,11 +1,17 @@
 import { text } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
+const bindings = vi.hoisted(() => ({
+	CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined,
+	PROTECTED_PLAYER: undefined as string | undefined
+}));
 vi.mock('$app/env/private', () => ({
 	SESSION_API: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
+	},
+	get PROTECTED_PLAYER() {
+		return bindings.PROTECTED_PLAYER;
 	}
 }));
 
@@ -131,6 +137,30 @@ describe('frame protection', () => {
 	});
 });
 
+describe('protected player script policy', () => {
+	const csp = "default-src 'self'; script-src 'self' 'nonce-abc'; script-src-attr 'unsafe-hashes'; frame-ancestors 'none'";
+	const policy = async () => {
+		const page = new Response(PAGE, { headers: { 'content-type': 'text/html', 'content-security-policy': csp } });
+		return (await renderRequest('https://nntune.com/', '/', { response: page })).headers.get('content-security-policy');
+	};
+
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		bindings.PROTECTED_PLAYER = undefined;
+	});
+
+	it('adds only the WebAssembly token, and only when the switch is not off', async () => {
+		for (const mode of [undefined, 'off', 'true', 'ON', '']) {
+			bindings.PROTECTED_PLAYER = mode;
+			expect(await policy(), String(mode)).toBe(csp);
+		}
+		for (const mode of ['admin', 'on']) {
+			bindings.PROTECTED_PLAYER = mode;
+			expect(await policy(), mode).toBe(csp.replace("script-src 'self'", "script-src 'wasm-unsafe-eval' 'self'"));
+		}
+	});
+});
+
 describe('signed-out visitors', () => {
 	const files = {
 		...import.meta.glob('/src/routes/**/+page.svelte'),
@@ -167,6 +197,10 @@ describe('signed-out visitors', () => {
 
 	it('are denied on paths no route matches', async () => {
 		expect((await renderRequest('https://nntune.com/no-such-page', null)).status).toBe(303);
-		expect((await renderRequest('https://nntune.com/api/no-such-endpoint', null)).status).toBe(401);
+		const denied = await renderRequest('https://nntune.com/api/no-such-endpoint', null);
+		expect(denied.status).toBe(401);
+		const reference = denied.headers.get('x-request-id');
+		expect(reference).toMatch(/^[0-9a-f]{16}$/);
+		expect(await denied.json()).toMatchObject({ code: 'unauthorized', request_id: reference });
 	});
 });

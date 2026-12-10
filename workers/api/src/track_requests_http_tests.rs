@@ -36,6 +36,7 @@ fn routes() -> Vec<(&'static str, String, Option<String>)> {
             ),
         ),
         ("GET", "/v1/admin/plan-features".into(), None),
+        ("GET", "/v1/admin/track-request-usage/plus1".into(), None),
         (
             "PUT",
             "/v1/admin/plan-features/plus/track_requests".into(),
@@ -310,6 +311,35 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     let deleting = ask_bound(&h, &pro, Some(&pro_binding), "recording", SONG_B);
     assert_eq!(deleting.status, 409);
     assert_eq!(body(&deleting)["code"], "account_deleting");
+}
+
+#[test]
+fn admin_usage_reads_one_members_window_and_admins_are_unlimited() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    let plus = magic_login(&h, "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 201);
+    let usage = |user: &str| {
+        let path = format!("/v1/admin/track-request-usage/{user}");
+        send(&h, "GET", &path, None, &admin)
+    };
+
+    let member = body(&usage("plus1"));
+    assert_eq!((&member["user_id"], &member["used"], &member["limit"]), (&json!("plus1"), &json!(1), &json!(1)));
+    let (start, end) = (member["period_start"].as_u64().unwrap(), member["period_end"].as_u64().unwrap());
+    assert!(start <= NOW && NOW < end, "{member}");
+    // Admins and the owner never have a cap.
+    let unlimited = body(&usage("admin1"));
+    assert_eq!((&unlimited["used"], &unlimited["limit"]), (&json!(0), &json!(null)));
+    // A member without a paid plan has a limit of 0; an unknown id is a 422 and a malformed one the unknown path.
+    seed_user(&h, "free1", "free@example.com");
+    assert_eq!(body(&usage("free1"))["limit"], json!(0));
+    assert_eq!(usage("nobody").status, 422);
+    for id in ["a/b", ""] {
+        assert_eq!(usage(id).status, 404, "{id:?}");
+    }
 }
 
 #[test]
@@ -895,49 +925,6 @@ fn seed_key_issues_and_revokes_a_service_account_credential() {
     assert_eq!(audits_with(&h, &format!("service_credential_revoked:{id}")), 1);
     let foreign = service_call(&h, Some(SEED_KEY), "POST", REVOKE, json!({"user_id": "member1", "id": id}));
     assert_eq!(foreign.status, 404);
-}
-
-#[test]
-fn seed_key_issues_and_revokes_an_owner_subsonic_key() {
-    const ISSUE: &str = "/v1/internal/subsonic-credentials";
-    let mut h = enabled();
-    seed_admin(&h, "admin1", "admin@example.com");
-    h.config.track_requests_owner = Some("admin1".into());
-    h.config.track_requests_seed_key = Some(SEED_KEY.into());
-    h.config.subsonic_index = Some(
-        crate::subsonic_config::SubsonicIndexConfig::parse(
-            &json!({"current_version": 1, "keys": {"1": crate::b64::encode(&[7; 32])}}).to_string(),
-        )
-        .unwrap(),
-    );
-    let label = json!({"label": "smoke"});
-    assert_eq!(service_call(&h, Some("wrong"), "POST", ISSUE, label.clone()).status, 404);
-    assert!(h.store.subsonic_credentials.borrow().is_empty());
-
-    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, label);
-    assert_eq!(made.status, 201, "{}", made.body);
-    let made = body(&made);
-    assert!(made["api_key"].as_str().is_some_and(|key| !key.is_empty()));
-    let id = made["id"].as_str().unwrap().to_string();
-    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "admin1");
-
-    let gone = service_call(&h, Some(SEED_KEY), "POST", "/v1/internal/subsonic-credentials/revoke", json!({"id": id}));
-    assert_eq!(gone.status, 200, "{}", gone.body);
-    assert!(h.store.subsonic_credentials.borrow()[&id].1.revoked_at.is_some());
-
-    let named = |user_id: &str| json!({"label": "smoke", "user_id": user_id});
-    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1")).status, 404);
-    seed_user(&h, "bot1", "bot@example.com");
-    h.store.service_accounts.borrow_mut().insert("bot1".into());
-    let made = service_call(&h, Some(SEED_KEY), "POST", ISSUE, named("bot1"));
-    assert_eq!(made.status, 201, "{}", made.body);
-    let id = body(&made)["id"].as_str().unwrap().to_string();
-    assert_eq!(h.store.subsonic_credentials.borrow()[&id].0, "bot1");
-    let revoke = "/v1/internal/subsonic-credentials/revoke";
-    let wrong = json!({"id": id, "user_id": "admin1"});
-    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, wrong).status, 404);
-    let gone = json!({"id": id, "user_id": "bot1"});
-    assert_eq!(service_call(&h, Some(SEED_KEY), "POST", revoke, gone).status, 200);
 }
 
 #[test]

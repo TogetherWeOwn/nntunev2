@@ -63,7 +63,7 @@ user credentials are purged, never migrated into the pool.
 What does **not** change: catalog identity, matching and the manifest
 producer (§6 mechanics now run for admin ingest into the shared catalogue),
 the envelope format (rule 1; only the source rows' AAD owner/row inputs
-change, as specified there), Subsonic credentials (rule 2), entitlement
+change, as specified there), entitlement
 (rule 4), flows/partitions (rule 5), the fenced-deletion machinery for
 user-owned data, and library-scoped read gating as the launch access rule.
 Whether catalogue browsing stays library-scoped once the catalogue is
@@ -129,13 +129,6 @@ Unless stated otherwise, new ids are UUID, timestamps are `timestamptz`, and
 schema, not part of the already-applied auth migration.
 
 ```text
-subsonic_credentials  id PK, user_id FK, label,
-                      subsonic_username TEXT UNIQUE (generated non-PII),
-                      api_key_hmac TEXT NULL, pepper_version INTEGER NULL,
-                      UNIQUE (pepper_version, api_key_hmac),
-                      token_secret_encrypted BYTEA NULL + token_* envelope fields,
-                      auth_mode TEXT ('apikey'|'token'|'both', default 'apikey'),
-                      scope TEXT DEFAULT 'subsonic', created_at, last_used_at, revoked_at
 plans                 id TEXT PK ('free' reserved/non-selectable,'plus','pro','max'),
                       price_cents, stream_hours_month, max_concurrent_streams
 plan_prices           stripe_price_id TEXT PK, plan_id FK → plans NOT NULL,
@@ -467,7 +460,7 @@ deleted_billing_tombstones id UUID PK, stripe_customer_id TEXT NULL,
                       -- strip plus-tags) under the BILLING_EMAIL_PEPPER
                       -- versioned keyring (Worker secret: current_version plus at
                       -- most one previous_version with a version→key map, v1 at
-                      -- launch; same shape as SUBSONIC_INDEX_PEPPER in rule 2).
+                      -- launch; lifecycle in rule 2).
                       -- Debt lookup tries every retained pepper version against
                       -- the composite (pepper_version, email_hmac) index. A
                       -- version is retired only after no tombstone row references
@@ -505,7 +498,6 @@ users ──< auth_challenges / audit_log (logical ownership)
 invite_codes ──< users (invite_code_hash, logical reference)
 users ──1 billing_accounts ──< billing_operations
 users ──< subscriptions >── plans ──< plan_prices
-users ──< subsonic_credentials
 pool_providers (service-owned, ADR 0014; no user FK) ──< ingest/stream attribution
 users ──< ingest_jobs / play_event_outbox / play_events / delete_operations
 users ──< libraries ──< library_tracks >── tracks >── releases >── artists
@@ -571,17 +563,17 @@ all live rows and retained backups have a verified decrypt/restore path. Any
 actual rotation/retirement needs its existing security authorization and no-downtime
 procedure; this ADR performs or approves no credential mutation.
 
-### 2. Subsonic credential lookup and pepper lifecycle
+### 2. Pepper keyring lifecycle
 
-Default `auth_mode='apikey'` stores HMAC-SHA256(apiKey) under the current
-`SUBSONIC_INDEX_PEPPER` version, with `pepper_version`. That Worker secret is a
+An HMAC-indexed column stores HMAC-SHA256 of its secret under the current pepper
+version, with `pepper_version`. The pepper is a Worker secret holding a
 **versioned keyring**, not a single replace-in-place pepper: its structured value
 contains `current_version`, optional `previous_version`, and the corresponding
 version→key map. At most those two versions are loaded; key material stays in
 Worker secrets, never ordinary config or SQL. Validate both referenced entries
 before deploying a transition. Generate 256-bit CSPRNG keys server-side (128 bits
-is the minimum entropy floor), show once, never store plaintext. Requests carry
-`apiKey` **without `u`**. Bare SHA-256 is not the target.
+is the minimum entropy floor), show once, never store plaintext. Bare SHA-256 is
+not the target.
 
 During an authorized pepper transition, try at most current and previous
 version/digest pairs against the composite unique index. On an old-version match,
@@ -591,15 +583,6 @@ unrevoked credentials still use it; dormant clients must authenticate/migrate
 or explicitly reissue their credentials through an authenticated flow first.
 No time-based silent retirement that locks them out, and no plaintext recovery.
 Do not start another transition while an older supported version remains.
-
-The opt-in `t`/`s` form needs a reversible secret. Look up the generated non-PII
-`subsonic_username` (never email), unwrap exactly that row's versioned token
-envelope, and verify `md5(secret + salt)`. CHECK constraints require HMAC/version
-for `apikey`/`both`, token envelope for `token`/`both`, and forbid unintended
-extra credential material. `both` uses independently generated API-key and token
-secrets, never a reversible copy of the HMAC-indexed API key. Scope, revocation
-and rate limits apply before handler access. These credentials do not authenticate
-native REST (ADR 0006).
 
 ### 3. Library, source and byte ownership have distinct writers
 
@@ -865,8 +848,7 @@ concurrent replacement retires stale mappings exactly as in §6. Thus a key
 collision cannot pick an arbitrary user's row or revive a superseded source.
 
 Also remove empty library/playlist containers, the legacy vault row (credential
-purge), Subsonic
-credentials, sessions, magic-link/WebAuthn rows and other user-FK children;
+purge), sessions, magic-link/WebAuthn rows and other user-FK children;
 then, in the same transaction as the final `DELETE FROM users` after taking
 `SELECT ... FOR UPDATE` on the users row (auth writers hold `FOR SHARE`, so
 they serialize against it), `DELETE FROM auth_challenges WHERE user_id=$1`
@@ -1259,14 +1241,12 @@ keys on conflict or discard data. An MBID is never a local track id/source FK.
 
 Catalog access is library-scoped by default. Every read or write that takes or
 returns a catalog id — native `/v1/artists`, `/v1/releases`, `/v1/tracks`,
-`/v1/search`, `/v1/playlists` (including embedded track rows), `/v1/plays`,
-`/v1/library`, and Subsonic `getArtist`, `getAlbum`, `getSong`, `search3`,
-`getPlaylist(s)`, `getCoverArt`, `stream`, `scrobble`, plus `getMusicDirectory`/
-`getAlbumList2`/`getIndexes` and any directory/list/index call where it lists
+`/v1/search`, `/v1/playlists` (including embedded track rows), `/v1/plays`
+and `/v1/library`, and any list call where it lists
 catalog rows — resolves ids only through the caller's own libraries:
 `libraries(user_id = caller) → library_tracks → tracks → releases → artists`.
-A non-member artist/release/track id returns 404 (native) or Subsonic error 70;
-`search3`/search returns only member rows. A new endpoint that takes or returns
+A non-member artist/release/track id returns 404;
+search returns only member rows. A new endpoint that takes or returns
 a catalog id is denied until it declares how it applies this gate.
 Public playlists (`playlists.is_public=TRUE`, retained from 0003) are the one
 visibility exception, and they are metadata-only for non-owners: a non-owner
@@ -1320,12 +1300,12 @@ is therefore the primary. Other sizes/renditions are deferred, not extra rows or
 unbounded transforms. `content_hash=NULL` means uncached, not unrecoverable;
 ADR 0003 defines refill and FK-safe expiry.
 
-The `coverArt` id in `getAlbum`, `getSong` and `search3` is the opaque
-`coverart:{release_id}`, never the raw hash. `getCoverArt` checks release membership
+The cover art id is the opaque
+`coverart:{release_id}`, never the raw hash. Cover art checks release membership
 and current entitlement **before** resolving the art descriptor, reading R2 or scheduling a refill. It
 serves the original from `nntunev2-art-{staging,prod}`, or takes the art-specific
 refetch path. A non-member, unknown id, unavailable artwork or raw-hash request
-returns 404 (native) / Subsonic error 70; temporary upstream failures are retryable
+returns 404; temporary upstream failures are retryable
 errors, not a cross-user fallback. Play/scrobble writes resolve the played track
 through the same memberships before accepting the event.
 
@@ -1338,8 +1318,7 @@ written under ADR 0006's gate. Catalogue existence alone does not make a
 track addable: a membership write by raw track id for a track outside the
 caller's reachable set (not already reachable through the caller's own
 memberships, an own dormant playlist entry, or an entitled catalogue
-surface when one ships) is itself rejected 404 (native) / Subsonic error
-70 — for local and mirror-verified tracks alike — so a write can never mint
+surface when one ships) is itself rejected 404 — for local and mirror-verified tracks alike — so a write can never mint
 the membership that would make an unreachable track readable, and the
 rejection reveals nothing about whether the id exists. No entitled catalogue
 discovery/add surface is specified or delivered by this alignment. A new
@@ -1374,19 +1353,17 @@ with stable positions and counts, but become dormant — dormancy is determined
 by the absence of that caller's `library_tracks` membership. Reads return only
 the entry id and position with a `dormant: track not in any library` tombstone
 instead of track metadata (the tombstone exposes no track id), and
-`stream`/`scrobble` for a dormant entry return 404 (native) or Subsonic error
-70. The track's curated `track_sources` row (rule 3 as revised: retained with
+`stream`/`scrobble` for a dormant entry return 404. The track's curated `track_sources` row (rule 3 as revised: retained with
 the catalogue, independent of this caller) permits restoring that same local
 or verified track to an own library **only** through the entry-keyed restore
 operation `POST /v1/playlists/{playlist_id}/entries/{entry_id}/restore`
 with body `{library_id}` (declared in ADR 0006): it resolves playlist, entry
 and destination-library ownership first, and requires the owned `entry_id`
-to belong to the path `{playlist_id}` (mismatch returns 404 native / Subsonic
-70, even if the caller owns both playlists). Only then does it resolve the
+to belong to the path `{playlist_id}` (mismatch returns 404, even if the caller owns both playlists). Only then does it resolve the
 track through the entry and its curated source — never through a caller-supplied
 catalog id — insert the library membership, and re-activate matching dormant entries in place without
 reordering. A plain `POST /v1/library` with a non-member track id cannot perform
-this restore and stays 404/70. Evicted media is not rebuilt by restore: the
+this restore and stays 404. Evicted media is not rebuilt by restore: the
 next play serves through the backend pool and ADR 0013 refill handles the
 cache. If the track itself was removed from the catalogue (source deleted
 with it), neither the restore operation nor a library edit can restore
@@ -1444,15 +1421,15 @@ retaining its `release_mbid_hint` without guessing. Also require:
   A's library and outside B's reachable set. User B requests that local
   artist, release and track's ids on every catalog endpoint (including
   playlist reads, cover art, plays/scrobble, and directory/list/index calls) and
-  gets 404 (native) or Subsonic error 70, and `search3`/search never returns
+  gets 404, and search never returns
   them; only rows reachable through the caller's own `library_tracks`
   memberships are readable. B then attempts to add that local track id to B's
   library and to a B playlist by raw id: the membership writes themselves are
-  rejected 404 / error 70 (a track outside the caller's reachable set is not
+  rejected 404 (a track outside the caller's reachable set is not
   addable by id — holding an id confers nothing, and the write must not mint
   the membership that would make it readable), and every read endpoint —
   including the playlist, cover art for the release, and a scrobble for the
-  track — still returns 404 / error 70. The same write rejection applies to a
+  track — still returns 404. The same write rejection applies to a
   mirror-verified catalogue track outside the caller's reachable set at
   launch; catalogue tracks become addable only through a caller-reachable
   surface (own membership, entry-keyed restore, or an entitled catalogue
@@ -1497,15 +1474,15 @@ retaining its `release_mbid_hint` without guessing. Also require:
 - Playlist/library consistency: for both a local and a mirror-verified track T,
   remove T from its last library while P references it. Assert stable P entry ids,
   positions and counts, unchanged non-NULL `playlist_tracks.track_id`, tombstones/no
-  metadata and stream/scrobble 404/70; the curated source is retained with the
+  metadata and stream/scrobble 404; the curated source is retained with the
   catalogue regardless of any user's references (2026-11-03 revision). Restore via the public
   entry-keyed operation `POST /v1/playlists/{playlist_id}/entries/{entry_id}/restore`
   with an own `{library_id}` and assert entries re-activate in place and
   playback then serves via the shared cache or backend pool; a plain `POST /v1/library` with the
-  dormant track id stays 404/70 and does not restore. Negative cases: restoring
+  dormant track id stays 404 and does not restore. Negative cases: restoring
   with another user's entry id, an own entry from a different path playlist
   (even when the caller owns both), or a dormant entry whose track left the
-  catalogue returns 404/70 without a membership write. A new subscriber with
+  catalogue returns 404 without a membership write. A new subscriber with
   neither membership nor an own dormant entry cannot add by raw id; no
   first-membership availability is claimed before an entitled catalogue
   surface is separately specified and shipped. Deleting the last playlist entry (or playlist)
@@ -1515,14 +1492,14 @@ retaining its `release_mbid_hint` without guessing. Also require:
   holding T with no playlist reference, and assert only the user rows are removed
   (including after a crash between batches) while T, its curated source and
   the global mapping survive in the catalogue. After such an ordinary
-  user-row deletion, re-add/restore of the deleted entries is rejected 404/70
+  user-row deletion, re-add/restore of the deleted entries is rejected 404
   not because the source disappeared — it did not — but because the entries
   and memberships themselves are gone and there is no add-by-raw-id path:
   membership is minted only through a caller-reachable surface (entry-keyed
   restore of a still-owned dormant entry, or an entitled catalogue surface
   when one ships). Separately, catalogue removal (the catalogue-lifecycle
   deletion of the track and its curated source, the only way a curated
-  source disappears) makes restore/re-add 404/70 because the track no longer
+  source disappears) makes restore/re-add 404 because the track no longer
   exists, per the negative cases above. Any membership removal retains the curated source. Race
   re-add against catalogue track removal: no committed membership may lack its
   track. A playlist
@@ -1658,7 +1635,7 @@ retaining its `release_mbid_hint` without guessing. Also require:
   delete-cancel request is sent to stripe-mock with OpenAPI validation and
   accepted (no `cancellation_details[reason]`).
 - Cover art: B requests A's local art by `coverart:{release_id}` or raw hash and
-  receives 404/70 **before any fetch**. A's member request refills embedded art from
+  receives 404 **before any fetch**. A's member request refills embedded art from
   the curated source recorded at ingest; a verified-release member refills CAA
   art without any provider fetch. Neither path touches the audio cache gauge.
   Expire the art pointer after 30 idle days, then sweep: no FK failure, descriptor
@@ -1666,7 +1643,7 @@ retaining its `release_mbid_hint` without guessing. Also require:
   Test post-write retry, crashes before/after pointer publication, two authorized
   concurrent refills, GC racing publication, source replacement during embedded
   fetch, and membership removal before publication/serve. No stale source, missing
-  byte object or another user's local art may be served; unavailable art is 404/70.
+  byte object or another user's local art may be served; unavailable art is 404.
   Assert the post-write stage acts as the job owner, not a system principal;
   repeated negative hits do no upstream work before `retry_after`, and a source
   change clears that wait including `transient_failures`. Three consecutive
@@ -2020,7 +1997,7 @@ work. Production DB creation/migration remains gated by the ops contract.
   stay local with `release_mbid_hint`, even if the manifest claims exact positions.
   Manifest positions are not a substitute for the mirror. These are implementation
   follow-ups, not changes to the merged mirror or pipeline in this docs-only PR.
-- **Stream/Subsonic/billing:** implement the target writers, envelope/pepper
+- **Stream/billing:** implement the target writers, envelope/pepper
   constraints, entitlement checks (no cache grants — ADR 0013), pool budgets
   (ADR 0014) and lifecycle with their contract tests.
   These changes are not implied by merging this document. Existing in-flight

@@ -2,7 +2,9 @@
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
+	import { openCredits } from '#lib/catalogue/openCredits.js';
 	import Icon from '#lib/design/Icon.svelte';
+	import { recordingIds } from '#lib/library/playlist-rows.js';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import FormatBadge, { sourceIsFlac } from '#lib/player/FormatBadge.svelte';
 	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
@@ -24,6 +26,7 @@
 	const lossless = $derived(sourceIsFlac(streamUrl));
 	const paused = $derived(player.transportStatus === 'paused');
 	const artist = $derived(track ? displayArtist(track) : null);
+	const songId = $derived(recordingIds([track ?? undefined])[0]);
 	// The entry's showLyrics opens lyrics for the track playing on arrival only, not every later track.
 	const arrivedOn = player.selection.track?.id;
 	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
@@ -169,6 +172,7 @@
 						{#if canPlay && controls}
 							<div class="favorite"><controls.ExpandedTrackFavorite /></div>
 						{/if}
+						{#if songId}<button type="button" class="credits-link" onclick={() => void openCredits(songId)}>Show credits</button>{/if}
 					</div>
 					{#if canPlay}
 						<div class="expanded-controls" data-testid="expanded-controls">
@@ -281,6 +285,8 @@
 	}
 	.artist { margin: .5rem 0 0; color: var(--nt-fg-muted); font-size: var(--nt-text-base); }
 	.artist strong { color: var(--nt-fg); }
+	.credits-link { justify-self: start; padding: 0; border: 0; background: none; color: var(--nt-fg-muted); font: inherit; font-size: var(--nt-text-sm); font-weight: var(--nt-weight-strong); cursor: pointer; }
+	.credits-link:hover { color: var(--nt-fg); text-decoration: underline; }
 	.favorite { position: absolute; inset: auto 0 .1rem auto; }
 	.expanded-controls { display: grid; margin-block-start: 1.15rem; }
 	.expanded-controls :global(.nt-player-transport) { margin: .83rem 0 1.35rem; }

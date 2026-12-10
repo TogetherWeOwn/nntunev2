@@ -115,6 +115,7 @@ pub async fn rotate_with_retry(
                 issued_at: u64::try_from(issued_at).map_err(|_| StoreError)?,
                 expires_at: u64::try_from(expires_at).map_err(|_| StoreError)?,
                 rotation_counter: u32::try_from(counter).map_err(|_| StoreError)?,
+                dbsc: false,
             })
         })
         .transpose()?;
@@ -147,6 +148,7 @@ mod tests {
             issued_at: 20,
             expires_at: 40,
             rotation_counter: 0,
+            dbsc: false,
         };
         let next = SessionClaims {
             rotation_counter: 1,

@@ -36,12 +36,14 @@ pub struct PrivateReceipt {
     caller: PlaybackCaller,
     accepted_seq: i64,
     music: ResolvedMusic,
+    /// The lease slot holding the play. Zero until `load_for_stream` finds
+    /// the play in an extra slot.
+    pub(crate) slot: u32,
 }
 
 #[derive(Clone)]
 enum PlaybackCaller {
     Browser(SessionClaims),
-    Subsonic(String),
     /// A service account's `stream:read` native credential id.
     ServiceKey(String),
 }
@@ -56,9 +58,6 @@ impl PlaybackCaller {
     ) -> Result<bool, StoreError> {
         match self {
             Self::Browser(claims) => authorized(db, policy, claims).await,
-            Self::Subsonic(credential) => {
-                crate::private_library::subsonic_access(db, user, credential, track, policy).await
-            }
             Self::ServiceKey(credential) => {
                 crate::private_library::service_key_access(db, user, credential, track, policy)
                     .await
@@ -274,6 +273,7 @@ impl PrivatePlayback<'_> {
                 caller: PlaybackCaller::Browser(claims),
                 accepted_seq: pins.accepted_seq,
                 music,
+                slot: 0,
             };
             tx.commit().await.map_err(|_| StoreError)?;
             Ok((now() < deadline).then_some(receipt))

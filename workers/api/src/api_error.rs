@@ -66,6 +66,16 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "turnstile_required",
+        status: 403,
+        retryable: false,
+    },
+    CodeSpec {
+        code: "api_playback_not_approved",
+        status: 403,
+        retryable: false,
+    },
+    CodeSpec {
         code: "not_found",
         status: 404,
         retryable: false,
@@ -86,6 +96,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "superseded",
+        status: 409,
+        retryable: false,
+    },
+    CodeSpec {
         code: "payload_too_large",
         status: 413,
         retryable: false,
@@ -97,6 +112,11 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
     CodeSpec {
         code: "rate_limited",
+        status: 429,
+        retryable: true,
+    },
+    CodeSpec {
+        code: "piece_budget_exhausted",
         status: 429,
         retryable: true,
     },
@@ -184,6 +204,9 @@ impl ApiError {
     }
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::by_code("forbidden", message)
+    }
+    pub fn api_playback_not_approved(message: impl Into<String>) -> Self {
+        Self::by_code("api_playback_not_approved", message)
     }
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::by_code("not_found", message)

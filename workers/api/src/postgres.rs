@@ -6,8 +6,8 @@
 use std::future::Future;
 
 use tokio_postgres::{
-    types::{BorrowToSql, ToSql, Type},
-    Client, Error, IsolationLevel, Row, RowStream, Transaction,
+    types::{ToSql, Type},
+    Client, Error, IsolationLevel, Row, Transaction,
 };
 
 /// A connection that can execute only SQL with explicit parameter types.
@@ -376,27 +376,9 @@ impl_pg_billing!(PgClient, 0);
 impl_pg_billing!(Client);
 
 impl PgTransaction<'_> {
-    pub(crate) async fn query_typed_raw<P, I>(
-        &self,
-        sql: &str,
-        params: I,
-    ) -> Result<RowStream, Error>
-    where
-        P: BorrowToSql,
-        I: IntoIterator<Item = (P, Type)>,
-    {
-        self.0.query_typed_raw(sql, params).await
-    }
-
     pub(crate) async fn set_local_statement_timeout(&self, ms: u64) -> Result<(), Error> {
         self.0
             .batch_execute(&format!("SET LOCAL statement_timeout = {ms}"))
-            .await
-    }
-
-    pub(crate) async fn set_local_subsonic_timeouts(&self) -> Result<(), Error> {
-        self.0
-            .batch_execute("SET LOCAL statement_timeout = '1s'; SET LOCAL lock_timeout = '1s'")
             .await
     }
 

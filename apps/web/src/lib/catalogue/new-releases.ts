@@ -52,7 +52,7 @@ export function releaseLine(release: CatalogueRelease): string {
 	return [release.artist, when].filter(Boolean).join(' · ');
 }
 
-/** The newest dated album already in an artist's discography; the first listed wins a tie. */
-export function latestRelease<T extends { year: number | null }>(albums: readonly T[]): T | null {
-	return albums.reduce<T | null>((best, album) => (album.year !== null && (!best || album.year > best.year!) ? album : best), null);
+/** The newest dated album already in an artist's discography, reissues aside; the first listed wins a tie. */
+export function latestRelease<T extends { year: number | null; reissue?: true }>(albums: readonly T[]): T | null {
+	return albums.reduce<T | null>((best, album) => (album.year !== null && !album.reissue && (!best || album.year > best.year!) ? album : best), null);
 }

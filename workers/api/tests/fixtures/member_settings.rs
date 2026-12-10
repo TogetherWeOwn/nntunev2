@@ -206,6 +206,7 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OTHER), hit(OWNED), hit(SECOND)],
@@ -239,12 +240,35 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     // Without the flag the page is the limit asked for and every row stays, marked.
     assert_eq!(get("/v1/search?q=time").status, 200);
     assert_eq!(h.store.search_limits.borrow()[2], 10);
-    assert_eq!(get("/v1/search/suggest?q=time&playable=1").status, 200);
-    assert_eq!(sorted(&h.store.catalogue_only.borrow()[0]), [OWNED, SECOND]);
+    // Typeahead reads the shared cached part, then asks about only its tracks.
+    let suggestion = |mbid: &str| crate::catalogue_suggest::Suggestion {
+        kind: crate::catalogue_suggest::Kind::Track,
+        title: "Time".into(),
+        subtitle: "Song".into(),
+        art_url: None,
+        album_mbid: None,
+        available: Some(false),
+        artists: Vec::new(),
+        artist_credit: None,
+        explicit: None,
+        mbid: mbid.into(),
+    };
+    h.store.suggestions.replace(vec![suggestion(OTHER), suggestion(OWNED)]);
+    let suggested = |response: Response| {
+        assert_eq!(response.status, 200, "{}", response.body);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        body["items"].as_array().unwrap().iter().map(|t| t["mbid"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(suggested(get("/v1/search/suggest?q=time&playable=1")), [OWNED]);
+    assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned()])));
+    assert_eq!(suggested(get("/v1/search/suggest?q=time")), [OWNED, OTHER]);
     // Artist and album pages take the flag through `route_path`; anything else is refused.
+    // An artist page asks about the artist's own recordings and scopes the mirror read to the playable ones.
     let page = "/v1/artists/bbbbbbbb-0000-4000-8000-000000000001";
+    h.store.artist_recordings.replace(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()]);
     assert_eq!(get(&format!("{page}?playable=1")).status, 404);
-    assert_eq!(sorted(&h.store.catalogue_only.borrow()[1]), [OWNED, SECOND]);
+    assert_eq!(sorted(&h.store.catalogue_only.borrow()[0]), [OWNED, SECOND]);
+    assert_eq!(h.store.playable_reads.borrow().last(), Some(&Some(vec![OTHER.to_owned(), OWNED.to_owned(), SECOND.to_owned()])));
     assert_eq!(get(&format!("{page}?playable=2")).status, 422);
     // An album page keeps only the rows the member can play.
     let row = |mbid: &str, no: i16| crate::catalogue_detail::AlbumTrack {
@@ -290,7 +314,16 @@ fn playable_reads_search_and_filter_only_what_the_member_can_play() {
     };
     assert_eq!(mbids(get(album)), [OTHER, OWNED]);
     assert_eq!(mbids(get(&format!("{album}?playable=1"))), [OWNED]);
+    // An album page is read unscoped and shared; only its own recordings are asked about.
+    assert_eq!(h.store.catalogue_only.borrow().last(), Some(&None));
+    assert_eq!(sorted(h.store.playable_reads.borrow().last().unwrap()), [OWNED, OTHER].map(str::to_owned));
+    assert!(h.store.playable_reads.borrow().iter().all(Option::is_some), "a page asked for the whole playable catalogue");
     // Browser playback off: no row is dropped as unplayable, and the page is still the limit asked for.
     h.store.browser_playback_armed.set(false);
     assert_eq!(tracks(get("/v1/search?q=time&limit=2&playable=1")).len(), 2);
+    // An artist page then reads unscoped, with no recording list asked for.
+    let asked = h.store.playable_reads.borrow().len();
+    get(&format!("{page}?playable=1"));
+    assert_eq!(h.store.catalogue_only.borrow().last(), Some(&None));
+    assert_eq!(h.store.playable_reads.borrow().len(), asked);
 }

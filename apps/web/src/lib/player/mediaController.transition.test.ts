@@ -21,13 +21,13 @@ async function playing(buffered = true) {
 
 test('a buffered track hands over to its successor with one early grant and keeps playing until it ends', async () => {
 	const { media, queue, requests, first, early } = await playing();
-	advance(first, 118.4);
+	advance(first, 116.8);
 	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
 	expect(early()).toHaveLength(1);
 	// Still the old track: the early grant alone changes neither the queue nor the decoder.
 	expect([queue.snapshot.currentIndex, first.pause.mock.calls.length]).toEqual([0, 0]);
 
-	advance(first, 119.6);
+	advance(first, 118);
 	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
 	const successor = media.audio as unknown as Fake & { play: ReturnType<typeof vi.fn> };
 	expect(successor).not.toBe(first);
@@ -48,7 +48,7 @@ test('a refused early grant changes nothing, and the ordinary end of track asks 
 	const { player, media, queue, fetchFn, requests, first, early } = await playing();
 	fetchFn.mockResolvedValueOnce(new Response(null, { status: 409 }));
 	const announcement = player.queueAnnouncement.text;
-	advance(first, 118.4);
+	advance(first, 116.8);
 	await vi.waitFor(() => expect(early()).toHaveLength(1));
 	await vi.waitFor(() => expect(media.transition.phase).toBe('idle'));
 	expect([queue.snapshot.currentIndex, first.pause.mock.calls.length, player.queueAnnouncement.text]).toEqual([0, 0, announcement]);
@@ -64,7 +64,7 @@ test('a refused early grant changes nothing, and the ordinary end of track asks 
 
 test('a grant already held when the track ends is used instead of asking again', async () => {
 	const { media, queue, requests, first, early } = await playing();
-	advance(first, 118.4);
+	advance(first, 116.8);
 	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
 	const asked = requests().length;
 	first.finish();
@@ -88,7 +88,7 @@ test.each([
 	}]
 ])('nothing is requested early when %s', async (_name, prepare) => {
 	const { media, first, early } = await prepare();
-	advance(first, 118.9);
+	advance(first, 117.5);
 	await Promise.resolve();
 	expect(early()).toHaveLength(0);
 	expect(media.transition.phase).toBe('idle');
@@ -96,9 +96,9 @@ test.each([
 
 test('pausing while both tracks are playing pauses both, and the old tail is not resumed', async () => {
 	const { media, queue, first } = await playing();
-	advance(first, 118.4);
+	advance(first, 116.8);
 	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
-	advance(first, 119.6);
+	advance(first, 118);
 	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
 	const successor = media.audio as unknown as Fake & { play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn> };
 	advance(first, 119.95);
@@ -111,9 +111,9 @@ test('pausing while both tracks are playing pauses both, and the old tail is not
 
 test('a pause before the new track has started cancels its start', async () => {
 	const { media, queue, first } = await playing();
-	advance(first, 118.4);
+	advance(first, 116.8);
 	await vi.waitFor(() => expect(media.transition.phase).toBe('armed'));
-	advance(first, 119.6);
+	advance(first, 118);
 	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
 	const successor = media.audio as unknown as Fake & { play: ReturnType<typeof vi.fn> };
 	media.pauseCurrent();

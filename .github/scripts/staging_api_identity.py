@@ -15,7 +15,6 @@ MAX_BODY = 1024 * 1024
 MAX_DEPLOY_OUTPUT = 64 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-PREFIX = "SUBSONIC_MEASUREMENT_"
 
 
 class Unavailable(Exception):
@@ -171,13 +170,6 @@ def verify_build(result, version_id, expected_sha):
     return by_name
 
 
-def verify_version(result, version_id, expected_sha):
-    by_name = verify_build(result, version_id, expected_sha)
-    enable = by_name.get(PREFIX + "ENABLE")
-    off = enable is None or (enable["type"] == "plain_text" and enable.get("text") == "0")
-    require(off and PREFIX + "LEASE" not in by_name and PREFIX + "DB" not in by_name, "default-off-not-verified")
-
-
 def receipt(body, expected_sha, account, read, script=SCRIPT, stream_enabled=None):
     require(valid(SHA, expected_sha), "expected-build-shape")
     require(valid(re.compile(r"[0-9a-f]{32}"), account), "account-config")
@@ -195,7 +187,7 @@ def receipt(body, expected_sha, account, read, script=SCRIPT, stream_enabled=Non
         require(field(mode, "type") == "plain_text" and field(mode, "text") == stream_enabled,
                 "stream-mode-mismatch")
     else:
-        verify_version(version, version_id, expected_sha)
+        verify_build(version, version_id, expected_sha)
     require(current_deployment(read(deployments), version_id) == deployment_id, "deployment-changed-during-readback")
     if script == STREAM:
         return {"identity": "matched", "worker": script, "deployment_id": deployment_id,
@@ -205,12 +197,12 @@ def receipt(body, expected_sha, account, read, script=SCRIPT, stream_enabled=Non
 
 def matched_receipt(deployment_id, version_id, build_sha):
     return {"identity": "matched", "deployment_id": deployment_id, "version_id": version_id,
-            "build_sha": build_sha, "enable_flag": "off", "lease": "absent", "measurement_db_binding": "absent"}
+            "build_sha": build_sha}
 
 
 # Only static producer codes may cross the report boundary; new codes fail closed.
 REPORTABLE_REASONS = (
-    "account-config", "credential-config", "default-off-not-verified", "deploy-output-unavailable",
+    "account-config", "credential-config", "deploy-output-unavailable",
     "deployed-version-mismatch", "deployment-changed-during-readback", "deployment-not-single-version",
     "deployment-shape", "deployment-traffic-shape", "deployments-auth-denied", "expected-build-shape",
     "provider-body-limit", "provider-http-status", "provider-response-shape", "provider-transport",

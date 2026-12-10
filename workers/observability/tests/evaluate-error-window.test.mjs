@@ -417,7 +417,7 @@ test('multiple breached rules are all named in sorted order', () => {
 test('invalid breakdown keys fold into unknown without losing totals', () => {
   const observations = [
     obs({ release: 'NOTHEX', error_class: 'Bad!', route: 'not a route' }),
-    obs({ release: 42, error_class: null, route: 'GET /rest/ping.view%3Ft%3Dsynthetic' }),
+    obs({ release: 42, error_class: null, route: 'GET /v1/ping%3Ft%3Dsynthetic' }),
     obs(),
     failedObs(),
   ];

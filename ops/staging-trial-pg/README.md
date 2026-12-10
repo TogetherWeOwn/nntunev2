@@ -74,11 +74,7 @@ table-level `DELETE` on `users`, so keep the catalog synthetic throughout
 the trial. Use only email-bound `@example.test` invites and repeat the
 read-only audit immediately before arming and after containment, before
 withdrawing the app role. The migration ledger grants only
-`SELECT (file, sha256)`. Subsonic credentials get column `SELECT`, mint
-`INSERT` and the verify and revoke `UPDATE` columns, never `DELETE`. To roll
-back only that grant, run `REVOKE ALL ON public.subsonic_credentials FROM
-nntune_trial_app;` in the same bootstrap transaction shape, then audit with
-the previous revision.
+`SELECT (file, sha256)`.
 
 Verify the new role over the pinned TLS route and complete the
 disarmed Hyperdrive probe (retired runbook)
@@ -117,3 +113,5 @@ explicit origin port. The origin TLS documentation describes a custom CA
 and `verify-full` with a separate invocation. C0 must establish that the
 combined configuration works with both controls intact. Stage A does not
 establish that capability or admit a live target. [Tunnel/Access documentation](https://developers.cloudflare.com/hyperdrive/configuration/connect-to-private-database/) · [Origin TLS documentation](https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/)
+
+The trial role no longer needs any grant on `subsonic_credentials`. Revoke old ones if a trial role still holds them.

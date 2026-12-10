@@ -18,7 +18,7 @@ async fn stream_receipt(
     now: impl Fn() -> SystemTime + Copy,
 ) -> Option<PrivateReceipt> {
     service
-        .load_for_stream(reader, grant, scope, now, false, false)
+        .load_for_stream(reader, grant, scope, now, false)
         .await
         .unwrap()
 }
@@ -55,6 +55,8 @@ pub(super) async fn receipt_retries(
         play_id: None,
         request_id: Some("09845e3c-8711-4d64-9c63-997b43d09a6b".into()),
         auto_advance: false,
+        challenge: None,
+        client_pub: None,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -394,6 +396,8 @@ async fn newest_play_wins(
         play_id: None,
         request_id: None,
         auto_advance: false,
+        challenge: None,
+        client_pub: None,
     };
     // Takeover never skips the access checks.
     set_state("invite").await;
@@ -424,6 +428,8 @@ async fn newest_play_wins(
             play_id,
             request_id: None,
             auto_advance,
+            challenge: None,
+            client_pub: None,
         };
         assert!(open(reader, &again).await.is_none());
     }

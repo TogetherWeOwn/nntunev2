@@ -24,6 +24,7 @@ fn search_marks_what_each_caller_can_play() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     h.store.search_results.replace(crate::catalogue_search::SearchResults {
         tracks: vec![hit(OWNED), hit(SERVICE_ONLY)],
@@ -171,6 +172,7 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
             art_url: None,
             available: false,
             track_id: None,
+            explicit: None,
         },
         snippet: "a line of the song".into(),
     };
@@ -197,4 +199,53 @@ fn lyrics_search_needs_three_words_and_keeps_rank_order_with_availability() {
         .map(|i| (i["mbid"].as_str().unwrap(), i["available"].as_bool().unwrap(), i["snippet"].as_str().unwrap()))
         .collect();
     assert_eq!(items, [(OTHER, false, "a line of the song"), (OWNED, true, "a line of the song")]);
+}
+
+#[test]
+fn explicit_flag_is_added_after_the_catalogue_and_omitted_when_unknown() {
+    const KNOWN: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const UNANSWERED: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+    let (h, cookie, _) = play_bearer_harness("library:read", false);
+    seed_catalogue(&h);
+    let hit = |mbid: &str| crate::catalogue_search::TrackHit {
+        mbid: mbid.into(),
+        title: "Time".into(),
+        artist_mbid: None,
+        artist: None,
+        artists: vec![],
+        artist_credit: None,
+        release_mbid: None,
+        release: None,
+        year: None,
+        duration_ms: None,
+        art_url: None,
+        available: false,
+        track_id: None,
+        explicit: None,
+    };
+    h.store.search_results.replace(crate::catalogue_search::SearchResults {
+        tracks: vec![hit(KNOWN), hit(UNANSWERED)],
+        ..Default::default()
+    });
+    let item = |mbid: &str| serde_json::json!({"kind": "track", "mbid": mbid, "title": "T", "subtitle": ""});
+    h.store.suggestions.replace(serde_json::from_value(serde_json::json!([item(KNOWN), item(UNANSWERED)])).unwrap());
+    h.store.explicit.replace(HashMap::from([
+        (KNOWN.to_owned(), Some(true)),
+        (UNANSWERED.to_owned(), None),
+        (CAT_REC_A.to_owned(), Some(false)),
+    ]));
+    let get = |path: &str| {
+        let response = h.call_full("GET", path, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(response.status, 200, "{}", response.body);
+        serde_json::from_str::<serde_json::Value>(&response.body).unwrap()
+    };
+    let explicit = |items: &serde_json::Value| {
+        items.as_array().unwrap().iter().map(|item| item.get("explicit").cloned()).collect::<Vec<_>>()
+    };
+    let expected = [Some(serde_json::json!(true)), None];
+    assert_eq!(explicit(&get("/v1/search?q=time")["tracks"]), expected);
+    assert_eq!(explicit(&get("/v1/search/suggest?q=ti")["items"]), expected);
+    assert_eq!(get(&format!("/v1/tracks/{CAT_REC_A}"))["explicit"], false);
+    h.store.explicit.replace(HashMap::new());
+    assert_eq!(get(&format!("/v1/tracks/{CAT_REC_A}")).get("explicit"), None);
 }

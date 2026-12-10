@@ -1,5 +1,5 @@
 import { isMbid, type CatalogueTrack } from '../catalogue/client.js';
-import { playId } from '../catalogue/play.js';
+import { creditFields, playId } from '../catalogue/play.js';
 import type { TrackRow } from '../ui/track-table.js';
 
 /** A playlist keeps recording ids; one that the catalogue cannot resolve shows as an unavailable row. */
@@ -15,8 +15,7 @@ export const recordingIds = (songs: readonly ({ mbid?: string; recordingMbid?: s
 
 export function trackRow(track: CatalogueTrack): TrackRow {
 	return {
-		key: track.mbid, id: playId(track), mbid: track.mbid, title: track.title, artist: track.artist,
-		...(track.artist_mbid && { artistHref: `/artist/${track.artist_mbid}` }), album: track.release,
+		key: track.mbid, id: playId(track), mbid: track.mbid, title: track.title, ...creditFields(track), album: track.release,
 		...(track.release_mbid && { albumHref: `/album/${track.release_mbid}` }), artUrl: track.art_url,
 		durationMs: track.duration_ms, playable: track.available
 	};
