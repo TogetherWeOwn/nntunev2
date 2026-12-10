@@ -7139,7 +7139,7 @@ where
     // catalogue: an album lists them itself, an artist's come from the mirror first.
     let wanted = wanted && bearer.is_none();
     let mut only = None;
-    if wanted && kind == Kind::Artist {
+    if wanted && kind == Kind::Artist && browser_playback_policy(ctx.store, ctx.cfg).is_some() {
         let Ok(recordings) = ctx.store.artist_recordings(mbid).await else {
             return unavailable();
         };

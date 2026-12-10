@@ -73,12 +73,13 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
      SELECT t.recording_mbid::text AS mbid, rel.mbid::text AS release_mbid, rel.year \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
-// Every recording on the artist's own releases, so a playable-only page asks the
-// private catalogue about these and not the other way round. The cap is a guard for
-// a "Various Artists"-sized release list; a normal artist has hundreds.
-const ARTIST_RECORDINGS_SQL: &str = "SELECT DISTINCT t.recording_mbid::text AS mbid \
+// The recordings on the artist's own releases, so a playable-only page asks the private
+// catalogue about these and not the other way round. The limit counts track rows, not
+// recordings: the join streams, so a "Various Artists"-sized release list stops early
+// instead of sorting every row, and a normal artist (Taylor Swift: 27k rows) fits whole.
+const ARTIST_RECORDINGS_SQL: &str = "SELECT t.recording_mbid::text AS mbid \
      FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
-     WHERE r.artist_mbid = $1::text::uuid LIMIT 20000";
+     WHERE r.artist_mbid = $1::text::uuid LIMIT 50000";
 // One "recording release" string per shown track, not two arrays: a second
 // array's code pushed the browser playback Worker over its Wasm ceiling.
 // The artist's playable recordings, on the earliest release that holds each.
@@ -592,7 +593,13 @@ pub(crate) async fn playlist_artists(
     let rows = db
         .query_typed(PLAYLIST_ARTISTS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
         .await?;
-    rows.iter().map(|row| row.try_get("mbid")).collect()
+    let mut mbids: Vec<String> = rows
+        .iter()
+        .map(|row| row.try_get("mbid"))
+        .collect::<Result<_, _>>()?;
+    mbids.sort_unstable();
+    mbids.dedup();
+    Ok(mbids)
 }
 
 /// Read a page on one mirror transaction; `None` when the id is unknown.
