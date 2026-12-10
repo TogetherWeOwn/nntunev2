@@ -1,7 +1,7 @@
 //! The per-recording `explicit` flag. Reads serve what `public.recording_explicit`
 //! holds; recordings without a fresh answer are queued and, after the response,
-//! read from their titles and, only when [`DEEZER_LOOKUP`] is on, looked up at
-//! Deezer by ISRC (docs/guardrails.md, "Deezer").
+//! read from their titles, otherwise looked up at Deezer by ISRC
+//! (docs/guardrails.md, "Deezer").
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,9 +16,6 @@ use crate::postgres::PgQuery;
 /// How long a lookup with no answer stands before it is asked again. An answer
 /// (true or false) is kept until something needs it re-checked.
 pub const NO_ANSWER_TTL_SECS: i64 = 7 * 86_400;
-/// Off until the owner approves Deezer's terms for NNTune (docs/guardrails.md,
-/// "Deezer"); turning it on is this one line.
-pub const DEEZER_LOOKUP: bool = false;
 /// Recordings one request may send to Deezer.
 pub const FILL_CAP: usize = 6;
 const REQUEST_TIMEOUT_MS: u32 = 2_000;
@@ -197,7 +194,6 @@ pub async fn fill(
     transport: &impl HttpTransport,
     mbids: &[String],
     now: i64,
-    deezer: bool,
 ) -> Result<(usize, usize), StoreError> {
     let claimed: Vec<String> = app
         .query_typed(
@@ -233,8 +229,8 @@ pub async fn fill(
                 titled.push(mbid);
                 values.push(explicit);
             }
-            (None, Some(isrcs)) if deezer => ask.push((mbid, isrcs)),
-            (None, _) => {}
+            (None, Some(isrcs)) => ask.push((mbid, isrcs)),
+            (None, None) => {}
         }
     }
     // Each answer is saved before the next lookup, so a deadline loses none.

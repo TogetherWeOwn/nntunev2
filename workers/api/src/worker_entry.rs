@@ -11841,15 +11841,7 @@ pub(crate) async fn fill_explicit(env: Env, misses: Vec<String>) {
             let (app, mirror) = (store.connect().await?, store.connect_mirror().await?);
             let now = i64_of(now_millis() / 1000)?;
             let transport = crate::music_source_runtime::WorkerTransport;
-            crate::explicit_flag::fill(
-                &*app,
-                &mirror,
-                &transport,
-                &misses,
-                now,
-                crate::explicit_flag::DEEZER_LOOKUP,
-            )
-            .await
+            crate::explicit_flag::fill(&*app, &mirror, &transport, &misses, now).await
         },
         EXPLICIT_FILL_DEADLINE_MS,
         StoreError,
