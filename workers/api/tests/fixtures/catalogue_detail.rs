@@ -45,6 +45,7 @@ fn artist_and_album_pages_flag_playable_tracks_and_hide_unknown_ids() {
             release_mbid: mbid(500),
             track_count: 3,
             reissue: false,
+            original: true,
         }],
         candidates: (1..=12).map(hit).collect(),
         pool: Vec::new(),

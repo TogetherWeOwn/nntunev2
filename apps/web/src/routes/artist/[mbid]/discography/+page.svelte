@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { artistImagePath } from '#lib/catalogue/client.js';
-	import { artistView, cardId, cardLines, saveIds } from '#lib/catalogue/artist-view.svelte.js';
+	import { artistView, cardId, cardLines, saveId } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
@@ -29,7 +29,6 @@
 		{#if artist.current}
 			{@const current = artist.current}
 			{@const lines = cardLines(detail.albums)}
-			{@const saveId = saveIds(detail.albums)}
 			<section class="releases" aria-label="Releases">
 				<ReleaseChips tabs={artist.tabs} {current} onpick={artist.pick} />
 				<div class="grid">

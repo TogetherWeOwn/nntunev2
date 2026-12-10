@@ -71,11 +71,12 @@ const ARTIST_ALBUMS_SQL: &str =
        GROUP BY r.release_group_mbid, r.mbid, r.title, r.year), \
      ed AS (SELECT gid, rec, min(mbid::text) AS release_mbid, min(year) AS year, \
          (array_agg(title ORDER BY length(title) DESC, mbid ASC))[1] AS title, \
-         min(min(year)) OVER (PARTITION BY gid) AS first_year \
+         min(min(year)) OVER (PARTITION BY gid) AS first_year, \
+         row_number() OVER (PARTITION BY gid ORDER BY min(year) ASC NULLS LAST, min(mbid::text)) = 1 AS original \
        FROM rel GROUP BY gid, rec, COALESCE(year::text, mbid::text)) \
      SELECT grp.mbid::text AS mbid, ed.title, grp.\"type\" AS type, ed.year, \
        grp.artist_mbid::text AS artist_mbid, a.name AS artist, ed.release_mbid, \
-       cardinality(ed.rec) AS track_count, COALESCE(ed.year > ed.first_year, false) AS reissue \
+       cardinality(ed.rec) AS track_count, COALESCE(ed.year > ed.first_year, false) AS reissue, ed.original \
      FROM ed JOIN grp ON grp.mbid = ed.gid LEFT JOIN mb_artist a ON a.mbid = grp.artist_mbid \
      WHERE $2::text[] IS NULL OR ed.rec && $2::text[]::uuid[] \
      ORDER BY grp.year DESC NULLS LAST, grp.name ASC, grp.mbid ASC, \
@@ -171,6 +172,9 @@ pub struct ArtistAlbum {
     /// Dated after the group's earliest edition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reissue: bool,
+    /// The group's first edition, whatever the playable filter drops.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original: bool,
 }
 
 /// An artist with their albums and the tracks `top_tracks` ranks. Cached as
@@ -699,6 +703,7 @@ async fn artist_page(
                 hit,
                 track_count: row.try_get("track_count")?,
                 reissue: row.try_get("reissue")?,
+                original: row.try_get("original")?,
                 release_mbid,
             })
         })
@@ -804,6 +809,7 @@ mod tests {
             release_mbid: "e1".into(),
             track_count: 14,
             reissue,
+            original: !reissue,
         };
         let page = Page::Artist(ArtistPage {
             albums: vec![album(false), album(true)],

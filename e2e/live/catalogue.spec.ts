@@ -142,6 +142,13 @@ liveSuite('live catalogue', () => {
       await expect(page.getByRole('button', { name: 'Play Taylor Swift', exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { level: 2, name: 'About', exact: true })).toBeVisible();
     });
+    await journey.step('discography lists each edition as its own album card', async () => {
+      await page.goto(`${ARTIST}/discography`);
+      const links = page.locator('main article a.title[href^="/album/"]');
+      await expect(links.first()).toBeVisible();
+      const hrefs = await links.evaluateAll((all) => all.map((a) => a.getAttribute('href')));
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    });
   });
 
   test('new releases: the page lists releases or says there are none', async ({ page, journey }) => {

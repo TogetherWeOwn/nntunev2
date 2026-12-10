@@ -21,12 +21,8 @@ export const releaseFilters = [
 /** An edition card opens its own release; a card with none opens its album. */
 export const cardId = (album: CatalogueAlbum) => album.release_mbid ?? album.mbid;
 
-/** An album's first card saves as the album, as every other page saves it; its later editions save as their releases. */
-export function saveIds(albums: readonly CatalogueAlbum[]) {
-	const first = new Map<string, string>();
-	for (const album of albums) if (!first.has(album.mbid)) first.set(album.mbid, cardId(album));
-	return (album: CatalogueAlbum) => (first.get(album.mbid) === cardId(album) ? album.mbid : cardId(album));
-}
+/** An album's first edition saves as the album, as every other page saves it, in any filter; later editions save as their releases. */
+export const saveId = (album: CatalogueAlbum) => (album.original ? album.mbid : cardId(album));
 
 /** Cards of one album that share a title and year add their song counts, so they can be told apart. */
 export function cardLines(albums: readonly CatalogueAlbum[]) {

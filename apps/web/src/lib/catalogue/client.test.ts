@@ -41,12 +41,12 @@ describe('catalogue parsing', () => {
 			artist: { mbid: A, name: 'Aurora' },
 			albums: [
 				{ mbid: B, title: 'Glass (Deluxe)', year: 2020, release_mbid: C, art_url: `/v1/releases/${C}/art`, track_count: 16, reissue: true },
-				{ mbid: B, title: 'Glass', year: 2019, release_mbid: A, art_url: `/v1/release-groups/${B}/art` },
+				{ mbid: B, title: 'Glass', year: 2019, release_mbid: A, original: true, art_url: `/v1/release-groups/${B}/art` },
 				{ mbid: B, title: 'Glass', reissue: 'yes', track_count: -1, art_url: `/v1/release-groups/${B}/art` }
 			]
 		});
-		expect(detail.albums.map((row) => [row.release_mbid, row.art_url, row.track_count, row.reissue])).toEqual([
-			[C, `/v1/art/release/${C}/500`, 16, true], [A, `/v1/art/release-group/${B}/500`, undefined, undefined], [null, `/v1/art/release-group/${B}/500`, undefined, undefined]
+		expect(detail.albums.map((row) => [row.release_mbid, row.art_url, row.track_count, row.reissue, row.original])).toEqual([
+			[C, `/v1/art/release/${C}/500`, 16, true, undefined], [A, `/v1/art/release-group/${B}/500`, undefined, undefined, true], [null, `/v1/art/release-group/${B}/500`, undefined, undefined, undefined]
 		]);
 	});
 

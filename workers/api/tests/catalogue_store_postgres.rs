@@ -1730,6 +1730,7 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
         albums
             .map(|a| {
                 let reissue = a.get("reissue").is_some();
+                let original = a.get("original").is_some();
                 let (group, art) = (&a["mbid"], &a["art_url"]);
                 let release = a["release_mbid"].as_str().unwrap();
                 assert_eq!(art, &format!("/v1/releases/{release}/art"), "{a}");
@@ -1739,7 +1740,8 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
                     a["title"],
                     a["year"],
                     a["track_count"],
-                    reissue
+                    reissue,
+                    original
                 ])
             })
             .collect::<Vec<_>>()
@@ -1747,10 +1749,18 @@ async fn artist_page_lists_each_edition_as_its_own_card() {
     assert_eq!(
         cards(None).await,
         serde_json::from_value::<Vec<serde_json::Value>>(serde_json::json!([
-            [NEWER_GROUP, NEWER, "Newer", 2010, 1, false],
-            [GROUP, PRESSING, "Album", 2000, 1, false],
-            [GROUP, DELUXE, "Album (Deluxe Edition)", 2008, 2, true],
-            [GROUP, UNDATED, "Album", null, 1, false],
+            [NEWER_GROUP, NEWER, "Newer", 2010, 1, false, true],
+            [GROUP, PRESSING, "Album", 2000, 1, false, true],
+            [
+                GROUP,
+                DELUXE,
+                "Album (Deluxe Edition)",
+                2008,
+                2,
+                true,
+                false
+            ],
+            [GROUP, UNDATED, "Album", null, 1, false, false],
         ]))
         .unwrap()
     );
