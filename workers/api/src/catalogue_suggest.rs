@@ -124,6 +124,8 @@ pub struct Suggestion {
     pub album_mbid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub explicit: Option<bool>,
     /// A track's credited artists; `subtitle` shows them as `artist_credit`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub artists: Vec<CreditedArtist>,
@@ -161,6 +163,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
             available: None,
             artists: Vec::new(),
             artist_credit: None,
+            explicit: None,
             mbid,
         },
         1 => {
@@ -174,6 +177,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 available: None,
                 artists: Vec::new(),
                 artist_credit: None,
+                explicit: None,
                 mbid,
             }
         }
@@ -193,6 +197,7 @@ fn suggestion(row: &Row) -> Result<Suggestion, Error> {
                 available: Some(false),
                 artists,
                 artist_credit,
+                explicit: None,
                 mbid,
             }
         }

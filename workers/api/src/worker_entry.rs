@@ -8435,6 +8435,28 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(not(feature = "browser-playback-worker"))]
+    async fn explicit_flags(
+        &self,
+        mbids: &[&str],
+    ) -> Result<HashMap<String, Option<bool>>, StoreError> {
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                let rows = db
+                    .query_typed(
+                        crate::explicit_flag::READ_SQL,
+                        &[(&mbids, Type::TEXT_ARRAY)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::explicit_flag::split_rows(&rows, mbids, i64_of(now_millis() / 1000)?)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// The page is shared catalogue data, cached per colo; a read scoped to what
     /// the caller can play is theirs alone and goes straight to the mirror.
     async fn catalogue_page(
@@ -11798,6 +11820,47 @@ fn served_display_path(path: &str) -> String {
 pub(crate) fn build_sha_from_env(env: &Env) -> String {
     crate::logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
 }
+
+/// Looks up the recordings the isolate's recent reads left without a fresh `explicit` flag.
+/// Runs under `wait_until`, so a failure is only logged.
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-playback-worker")))]
+pub(crate) async fn fill_explicit(env: Env, misses: Vec<String>) {
+    let store = PgStore {
+        app_client: Default::default(),
+        mirror_binding: MirrorBinding::from_env(&env),
+        env: Some(env),
+        trace_id: crate::logging::resolve_trace_id(None),
+        #[cfg(feature = "billing-owned-wasm-test")]
+        work_deadline_observer: None,
+        #[cfg(feature = "billing-owned-wasm-test")]
+        cancel_token_observer: None,
+    };
+    let filled = with_deadline(
+        async {
+            store.require_mirror()?;
+            let (app, mirror) = (store.connect().await?, store.connect_mirror().await?);
+            let now = i64_of(now_millis() / 1000)?;
+            let transport = crate::music_source_runtime::WorkerTransport;
+            crate::explicit_flag::fill(&*app, &mirror, &transport, &misses, now).await
+        },
+        EXPLICIT_FILL_DEADLINE_MS,
+        StoreError,
+    )
+    .await;
+    let fields = match filled {
+        Ok((claimed, answered)) => serde_json::json!({"claimed": claimed, "answered": answered}),
+        Err(_) => serde_json::json!({"error_class": "service_unavailable"}),
+    };
+    let level = if filled.is_ok() {
+        crate::logging::Level::Info
+    } else {
+        crate::logging::Level::Warn
+    };
+    let _ = emit_record(level, "api.explicit.fill", &store.trace_id, fields);
+}
+
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-playback-worker")))]
+const EXPLICIT_FILL_DEADLINE_MS: u64 = 25_000;
 
 /// Wall-clock milliseconds for record timestamps.
 #[cfg(target_arch = "wasm32")]

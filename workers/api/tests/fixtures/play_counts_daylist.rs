@@ -38,6 +38,7 @@ fn pages_show_counts_that_cleared_the_threshold_and_survive_a_store_failure() {
         art_url: None,
         available: false,
         track_id: None,
+        explicit: None,
     };
     h.store.detail_page.replace(Some(crate::catalogue_detail::Page::Artist(
         crate::catalogue_detail::ArtistPage {

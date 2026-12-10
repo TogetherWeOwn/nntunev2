@@ -202,6 +202,7 @@ mod tests {
             art_url: None,
             available: false,
             track_id: None,
+            explicit: None,
         };
         let found = vec![
             ("b".to_owned(), "line b".to_owned()),
