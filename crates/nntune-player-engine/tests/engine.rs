@@ -7,7 +7,7 @@ use nntune_piece::SUBCHUNK_BYTES;
 use nntune_player_engine::{Fault, Identity, Session, State, Unit};
 use support::*;
 
-const TONE: &[u8] = include_bytes!("fixtures/tone.flac");
+const TONE: &[u8] = include_bytes!("../../../fixtures/cc0/player-engine-tone/tone.flac");
 /// Output skipped before comparing, so the start-up fade is not compared.
 const AFTER_FADE: usize = 600;
 
