@@ -9776,6 +9776,33 @@ impl Store for PgStore {
         .await
     }
 
+    async fn record_play_signal(
+        &self,
+        signal: &crate::ripping::Signal<'_>,
+    ) -> Result<(), StoreError> {
+        // A signal is never worth a long wait: the relay runs it beside the
+        // Stream fetch and drops the result.
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::ripping::record_on(&client, signal).await
+            },
+            1_500,
+        )
+        .await
+    }
+
+    async fn ripping_overview(&self, now_ms: u64) -> Result<crate::ripping::Overview, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::ripping::overview_on(&client, now_ms).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn track_request_plan_features(
         &self,
     ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
@@ -11649,6 +11676,9 @@ where
         None,
         headers.get("sec-fetch-site").map(String::as_str),
         headers.get("range").map(String::as_str),
+        headers
+            .get(crate::ripping::ASN_HEADER)
+            .and_then(|asn| asn.parse().ok()),
         stream_get,
     )
     .await;
@@ -12340,6 +12370,11 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     // bearer): the raw `Authorization` value rides the request's
     // `authorization` field only, never the cookie or query shapes (which
     // the gates never read). Nothing in this module logs header values.
+    // The network number is Cloudflare's, never a request header: only the
+    // runtime's value is ever put here.
+    if let Some(asn) = req.cf().and_then(|cf| cf.asn()) {
+        headers_map.insert(crate::ripping::ASN_HEADER.to_owned(), asn.to_string());
+    }
     let request = handlers::Request {
         method: req.method().to_string(),
         path: route_path(req.method(), path.clone(), || req.url().ok()),

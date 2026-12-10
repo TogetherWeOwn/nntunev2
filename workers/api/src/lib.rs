@@ -133,6 +133,7 @@ pub mod radio_mirror;
 pub mod random;
 pub mod rate_limit;
 pub mod request_fulfilment;
+pub mod ripping;
 pub mod rotation;
 pub mod session;
 pub mod session_retry_store;

@@ -2113,6 +2113,23 @@ pub trait Store {
     ) -> impl Future<Output = Result<AdminWriteOutcome, StoreError>> {
         async { Err(StoreError) }
     }
+    // --- Ripping detector (migration 0103) ------------------------------------
+    /// Record one browser-relay request for the log-only detector. Playback
+    /// never waits on a failure here; the default does nothing, and the
+    /// store writes only while the `ripping_detector` setting is on.
+    fn record_play_signal(
+        &self,
+        _signal: &crate::ripping::Signal<'_>,
+    ) -> impl Future<Output = Result<(), StoreError>> {
+        async { Ok(()) }
+    }
+    /// The last week's plays read for the patterns (`crate::ripping`).
+    fn ripping_overview(
+        &self,
+        _now_ms: u64,
+    ) -> impl Future<Output = Result<crate::ripping::Overview, StoreError>> {
+        async { Err(StoreError) }
+    }
     // --- Missing-track requests (migration 0066) ------------------------------
     //
     // Every seam fails closed (`Err`): an unprovisioned store can never
@@ -7541,6 +7558,8 @@ mod daylist;
 
 #[path = "api_playback_http.rs"]
 mod api_playback_http;
+#[path = "ripping_http.rs"]
+mod ripping_http;
 
 #[path = "track_requests_http.rs"]
 mod track_requests_http;
@@ -12389,6 +12408,7 @@ where
         ("PUT", path) if path.starts_with(api_playback_http::ADMIN_ITEM_PREFIX) => {
             heap_route(|| api_playback_http::approve(ctx, req)).await
         }
+        ("GET", ripping_http::ADMIN_PATH) => heap_route(|| ripping_http::overview(ctx, req)).await,
         ("POST", "/v1/admin/ingest") => heap_route(|| admin_ingest_upload(ctx, req)).await,
         // The entry preserves the list query string for this
         // route (the runtime strips it by default), so the status
@@ -12952,6 +12972,11 @@ pub(crate) mod tests {
         play_windows: RefCell<HashMap<String, crate::ledger::PlayWindow>>,
         private_play_marks: RefCell<HashSet<(String, String)>>,
         fail_history_read: RefCell<bool>,
+        /// Detector signals the relay recorded: `(play_id, range_start, asn)`.
+        play_signals: RefCell<Vec<(String, u64, Option<u32>)>>,
+        fail_signal_write: RefCell<bool>,
+        /// Plays the suspects read evaluates.
+        ripping_samples: RefCell<Vec<crate::ripping::PlaySample>>,
         /// Catalogue slice-1 fixtures: joined library rows by user id plus
         /// the shared mirror collections and per-release track lists.
         /// Tests seed these in store (query) order; the bound and the
@@ -16328,6 +16353,36 @@ pub(crate) mod tests {
                     title: title.clone(),
                     artist_name: Some("Fixture Artist".to_string()),
                 }))
+        }
+        async fn record_play_signal(
+            &self,
+            signal: &crate::ripping::Signal<'_>,
+        ) -> Result<(), StoreError> {
+            if *self.fail_signal_write.borrow() {
+                return Err(StoreError);
+            }
+            self.play_signals.borrow_mut().push((
+                signal.play_id.to_owned(),
+                signal.range_start,
+                signal.asn,
+            ));
+            Ok(())
+        }
+        async fn ripping_overview(
+            &self,
+            _now_ms: u64,
+        ) -> Result<crate::ripping::Overview, StoreError> {
+            Ok(crate::ripping::Overview {
+                enabled: self
+                    .app_settings_rows
+                    .borrow()
+                    .get("ripping_detector")
+                    .map(String::as_str)
+                    == Some("1"),
+                window_days: crate::ripping::WINDOW_DAYS,
+                truncated: false,
+                suspects: crate::ripping::evaluate(&self.ripping_samples.borrow()),
+            })
         }
         async fn app_settings(&self) -> Result<Vec<(String, String)>, StoreError> {
             Ok(self
@@ -24817,6 +24872,7 @@ pub(crate) mod tests {
             Some(&receipt),
             Some("same-origin"),
             range,
+            Some(7922),
             async |upstream: StreamGet<'_>| {
                 assert_eq!(upstream.path, format!("/play/{track_id}"));
                 assert!(upstream.authorization == crate::play_grant::bearer(&token.token));
@@ -24824,10 +24880,16 @@ pub(crate) mod tests {
             },
         ))
         .unwrap();
+        // The relay hands the detector the play, where the range began and
+        // the network number; refusals below record nothing.
+        assert_eq!(
+            *h.store.play_signals.borrow(),
+            [(play_id.to_string(), 2, Some(7922))]
+        );
 
         let refused = |req: &Request, receipt: Option<&BrowserGrant<'_>>, site: Option<&str>| {
             let result: Result<(), Response> =
-                block_on(relay(&ctx, req, receipt, site, range, async |_| {
+                block_on(relay(&ctx, req, receipt, site, range, None, async |_| {
                     panic!("refusal contacted the receiver")
                 }));
             assert_eq!(result.unwrap_err().status, 404);
@@ -24867,6 +24929,21 @@ pub(crate) mod tests {
         refused_grant(&receipt);
         assert_eq!(leases.borrow()[user_id], newer);
         leases.borrow_mut().insert(user_id.into(), lease.clone());
+        assert_eq!(h.store.play_signals.borrow().len(), 1);
+        // A failed signal write never fails or delays the play.
+        *h.store.fail_signal_write.borrow_mut() = true;
+        let reached: bool = block_on(relay(
+            &ctx,
+            &req,
+            Some(&receipt),
+            Some("same-origin"),
+            range,
+            None,
+            async |_| true,
+        ))
+        .unwrap();
+        assert!(reached);
+        assert_eq!(h.store.play_signals.borrow().len(), 1);
         let missing_duration = TrackMeterMeta {
             track_duration_ms: None,
             ..meta
@@ -30226,6 +30303,53 @@ pub(crate) mod tests {
             Some("30")
         );
         assert_eq!(h.store.audits.borrow().len(), audit_count);
+    }
+
+    #[test]
+    fn admin_ripping_suspects_is_admin_only_and_lists_patterns() {
+        let h = harness();
+        seed_user(&h, "member1", "member@example.com");
+        let member = magic_login(&h, "member@example.com");
+        let admin = seed_admin(&h, "admin1", "admin@example.com");
+        let read = |cookie: &str| {
+            h.call_full(
+                "GET",
+                "/v1/admin/ripping-suspects",
+                None,
+                Some(cookie.to_string()),
+                None,
+            )
+        };
+        assert_eq!(read(&member).status, 404);
+        let empty = read(&admin);
+        assert_eq!(empty.status, 200, "{}", empty.body);
+        let empty: serde_json::Value = serde_json::from_str(&empty.body).unwrap();
+        assert_eq!(empty["enabled"], false);
+        assert_eq!(empty["suspects"], serde_json::json!([]));
+        h.store
+            .app_settings_rows
+            .borrow_mut()
+            .insert("ripping_detector".into(), "1".into());
+        let hosted = |i: u64| crate::ripping::PlaySample {
+            user_id: "ripper-1".into(),
+            track_id: format!("t{i}"),
+            first_at_ms: 1_795_996_800_000 + i * 600_000,
+            seeks: 0,
+            pauses: 0,
+            asn: Some(16509),
+            seconds: 200,
+            duration_ms: Some(200_000),
+            album: None,
+        };
+        *h.store.ripping_samples.borrow_mut() = (0..12).map(hosted).collect();
+        let listed: serde_json::Value = serde_json::from_str(&read(&admin).body).unwrap();
+        assert_eq!(listed["enabled"], true);
+        assert_eq!(listed["suspects"][0]["user_id"], "ripper-1");
+        assert_eq!(listed["suspects"][0]["strong"], false);
+        assert_eq!(
+            listed["suspects"][0]["findings"][0]["pattern"],
+            "hosting_network"
+        );
     }
 
     #[test]

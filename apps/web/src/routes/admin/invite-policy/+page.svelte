@@ -4,7 +4,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
 		ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue,
-		type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey
+		type ApiPlaybackHolder, type ApiPlaybackOverview, type InvitePolicyKey, type RippingOverview
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -26,8 +26,11 @@
 	let writing = $state(false);
 	let error = $state('');
 	let overview = $state.raw<ApiPlaybackOverview | null>(null);
+	let ripping = $state.raw<RippingOverview | null>(null);
 	let notice = $state('');
 	let playbackError = $state('');
+	let rippingNotice = $state('');
+	let rippingError = $state('');
 	let heading: HTMLHeadingElement;
 
 	function clear(message = unavailable) {
@@ -36,8 +39,8 @@
 		request = saving = undefined;
 		owner = undefined;
 		rows = [];
-		overview = null;
-		notice = playbackError = '';
+		overview = ripping = null;
+		notice = playbackError = rippingNotice = rippingError = '';
 		error = message;
 	}
 
@@ -56,6 +59,7 @@
 				rows = fields.map((field) => ({ ...field, confirmed: policy[field.key], draft: String(policy[field.key]), error: '', saved: false }));
 			}, () => clear());
 			if (owner) await readPlayback(owner);
+			if (owner) await readRipping(owner);
 		})();
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
@@ -128,6 +132,21 @@
 		});
 		writing = false;
 		if (owner === fence) await readPlayback(fence);
+	}
+
+	const readRipping = (fence: Fence) => run(fence, (client, signal) => client.readRippingSuspects(signal), (read) => { ripping = read; },
+		(cause) => { if (!denied(cause)) rippingError = 'Couldn’t read the ripping detector. Reload to see current suspects.'; });
+
+	async function setDetector(on: boolean) {
+		if (request || !owner) return;
+		const fence = owner;
+		rippingNotice = rippingError = '';
+		writing = true;
+		await run(fence, (client, signal) => client.setRippingDetector(on, signal),
+			() => { rippingNotice = on ? 'The detector is now recording.' : 'The detector stopped recording.'; },
+			(cause) => { if (!denied(cause)) rippingError = 'The server didn’t confirm the change. Check the status before trying again.'; });
+		writing = false;
+		if (owner === fence) await readRipping(fence);
 	}
 
 	const setSwitch = (on: boolean) => writePlayback((client, signal) => client.setApiPlaybackSwitch(on, signal),
@@ -224,6 +243,55 @@
 				<p role="status">Checking API playback…</p>
 			{/if}
 		</section>
+
+		<section aria-labelledby="ripping-heading">
+			<h2 class="nt-workbench-heading" id="ripping-heading">Ripping detector</h2>
+			{#if rippingError}<p role="alert">{rippingError}</p>{/if}
+			{#if ripping}
+				<p>
+					{#if ripping.enabled}
+						The detector is recording each play’s timing, seeks and network. It only records and lists; it never changes an account.
+					{:else}
+						The detector is off. Nothing is recorded, and the list below shows what was recorded earlier.
+					{/if}
+				</p>
+				<button type="button" class="nt-button" aria-disabled={!!request} onclick={() => setDetector(!ripping?.enabled)}>
+					{ripping.enabled ? 'Stop recording' : 'Start recording'}
+				</button>
+				<div role="status">{writing ? 'Saving…' : rippingNotice}</div>
+
+				<h3 class="nt-workbench-heading" id="suspects-heading">Suspects, last {ripping.window_days} days</h3>
+				{#if ripping.suspects.length}
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
+					<div class="nt-table-wrap" tabindex="0" role="region" aria-labelledby="suspects-caption">
+						<table class="nt-table">
+							<caption id="suspects-caption" class="nt-visually-hidden">Members whose listening shows a ripping pattern</caption>
+							<thead>
+								<tr><th scope="col">Member ID</th><th scope="col">Strength</th><th scope="col">Plays</th><th scope="col">Hours</th><th scope="col">Why</th></tr>
+							</thead>
+							<tbody>
+								{#each ripping.suspects as row (row.user_id)}
+									<tr>
+										<th scope="row">{row.user_id}</th>
+										<td>{row.strong ? 'Strong' : 'Weak'}</td>
+										<td class="nt-num">{row.plays}</td>
+										<td class="nt-num">{row.hours}</td>
+										<td class="why">
+											<ul>{#each row.findings as finding (finding.pattern)}<li>{finding.detail}</li>{/each}</ul>
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+					{#if ripping.truncated}<p>The list covers only the most recent plays.</p>{/if}
+				{:else}
+					<p class="nt-empty">No member shows a pattern.</p>
+				{/if}
+			{:else if !rippingError}
+				<p role="status">Checking the ripping detector…</p>
+			{/if}
+		</section>
 	{:else if !error}
 		<p role="status">Checking access…</p>
 	{/if}
@@ -234,4 +302,6 @@
 	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-px-8); }
 	.controls input { inline-size: 8rem; max-inline-size: 100%; }
 	button[aria-disabled='true'] { opacity: 0.65; }
+	td.why { min-inline-size: 16rem; }
+	td ul { margin: 0; padding-inline-start: var(--nt-space-px-16, 1rem); }
 </style>

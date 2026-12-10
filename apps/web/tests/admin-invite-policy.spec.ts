@@ -15,6 +15,9 @@ async function mock(page: Page, write?: (route: Route) => Promise<void>, read?: 
 	await page.route('**/v1/admin/api-playback', (route) => route.fulfill({
 		json: { switch: false, holders: [], approved_total: 0, holders_total: 0, would_lose_total: 0 }
 	}));
+	await page.route('**/v1/admin/ripping-suspects', (route) => route.fulfill({
+		json: { enabled: false, window_days: 7, truncated: false, suspects: [] }
+	}));
 	await page.route(/\/v1\/admin\/settings(?:\/[^/]+)?$/, async (route) => {
 		const request = route.request();
 		const url = new URL(request.url());
@@ -179,4 +182,28 @@ for (const method of ['GET', 'PUT']) test(`ignores late ${method} data across an
 	await expect(controls(page)).toHaveCount(0);
 	await expect(page.getByText(/^Saved /)).toHaveCount(0);
 	if (method === 'PUT') await expect(page.getByRole('heading', { name: 'Admin policy', level: 1 })).toBeFocused();
+});
+
+test('lists detector suspects with the reason and switches recording on', async ({ page }) => {
+	const writes = await mock(page);
+	let enabled = false;
+	await page.route('**/v1/admin/ripping-suspects', (route) => route.fulfill({ json: {
+		enabled, window_days: 7, truncated: false,
+		suspects: [
+			{ user_id: 'fixture-ripper', strong: true, plays: 400, hours: 130, findings: [
+				{ pattern: 'all_day', detail: '20+ hours of audio a day on each of 3 days in a row' },
+				{ pattern: 'hosting_network', detail: '15 of 20 plays came from cloud or hosting networks' }
+			] }
+		]
+	} }));
+	await page.goto(path);
+	const section = page.getByRole('region', { name: 'Members whose listening shows a ripping pattern' });
+	await expect(page.getByRole('heading', { name: 'Ripping detector' })).toBeVisible();
+	await expect(page.getByText('The detector is off.')).toBeVisible();
+	await expect(section.getByRole('row', { name: /fixture-ripper Strong 400 130/ })).toContainText('cloud or hosting networks');
+	enabled = true;
+	await page.getByRole('button', { name: 'Start recording' }).click();
+	await expect(page.getByText('The detector is now recording.')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
+	expect(writes).toEqual([{ key: 'ripping_detector', body: { value: 1 } }]);
 });

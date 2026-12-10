@@ -341,3 +341,29 @@ describe('admin API playback approval', () => {
 		await expectInvalid(client(200, { key: 'api_playback_approval_required', value: 1 }).api.setApiPlaybackSwitch(false, signal()), 200);
 	});
 });
+
+describe('admin ripping detector', () => {
+	const suspect = { user_id: ID, strong: true, plays: 400, hours: 130,
+		findings: [{ pattern: 'all_day', detail: '20+ hours of audio a day on each of 3 days in a row' }] };
+	const overview = { enabled: true, window_days: 7, truncated: false, suspects: [suspect] };
+
+	it('reads the switch and suspects, and refuses a malformed read', async () => {
+		const { api, calls } = client(200, { ...overview, extra: 1 });
+		await expect(api.readRippingSuspects(signal())).resolves.toEqual(overview);
+		expect([calls[0].url, calls[0].init.method]).toEqual(['https://api.example.com/v1/admin/ripping-suspects', 'GET']);
+		const read = (body: object) => client(200, body).api.readRippingSuspects(signal());
+		await expectInvalid(read({ ...overview, enabled: 1 }), 200);
+		await expectInvalid(read({ ...overview, suspects: [{ ...suspect, findings: [] }] }), 200);
+		await expectInvalid(read({ ...overview, suspects: [{ ...suspect, hours: -1 }] }), 200);
+		await expectInvalid(read({ ...overview, suspects: [{ ...suspect, findings: [{ pattern: 'All Day', detail: 'x' }] }] }), 200);
+	});
+
+	it('flips recording through the settings write', async () => {
+		const flip = client(200, { key: 'ripping_detector', value: 1, previous_value: 0 });
+		await expect(flip.api.setRippingDetector(true, signal())).resolves.toBe(true);
+		expect([flip.calls[0].url, flip.calls[0].init.body]).toEqual([
+			'https://api.example.com/v1/admin/settings/ripping_detector', JSON.stringify({ value: 1 })
+		]);
+		await expectInvalid(client(200, { key: 'ripping_detector', value: 0 }).api.setRippingDetector(true, signal()), 200);
+	});
+});

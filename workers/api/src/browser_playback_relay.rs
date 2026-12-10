@@ -96,6 +96,7 @@ pub(crate) async fn relay<S, M, D, N, T>(
     committed: Option<&BrowserGrant<'_>>,
     fetch_site: Option<&str>,
     range: Option<&str>,
+    asn: Option<u32>,
     stream_get: impl AsyncFnOnce(StreamGet<'_>) -> T,
 ) -> Result<T, Response>
 where
@@ -243,12 +244,27 @@ where
         Some((_, n)) => (format!("/piece/{track_id}/{n}"), None),
         None => (format!("/play/{track_id}"), range),
     };
-    Ok(stream_get(StreamGet {
+    let stream = stream_get(StreamGet {
         path,
         authorization: play_grant::bearer(&grant.grant.token),
         range,
-    })
-    .await)
+    });
+    if piece.is_some() {
+        return Ok(stream.await);
+    }
+    // The detector's signal rides beside the Stream fetch and its result is
+    // dropped: a failed write never fails playback, and a slow one holds the
+    // first byte back only up to the signal's own short bound.
+    let signal = crate::ripping::Signal {
+        user_id: grant.user_id,
+        track_id,
+        play_id,
+        now_ms: crate::worker_entry::now_millis(),
+        range_start: crate::ripping::range_start(range),
+        asn,
+    };
+    let (_, response) = futures_util::future::join(ctx.store.record_play_signal(&signal), stream).await;
+    Ok(response)
 }
 
 fn valid_grant(

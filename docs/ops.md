@@ -1246,6 +1246,19 @@ not rendered, the Worker defaults to off, and the piece route and `client_pub` s
 unknown routes. Plays already started finish on their own grants; the `/v1/plays/media` player is
 never affected.
 
+## Ripping detector (log-only)
+
+Migration `0103` adds `play_signals`. Recording is off until a reauthenticated administrator sends
+`PUT /v1/admin/settings/ripping_detector` with `{"value":1}`; `{"value":0}` stops it at once. On, each range request
+on the browser media relay upserts one row per play (start time, requests, seeks, pauses, network number) beside the
+Stream fetch; with the setting off the same statement writes nothing. Rows older than 30 days are deleted, up to 100 at
+a time, by that statement, so retention needs no timer and also runs while the setting is off. TWO Music's service
+lane never uses the relay and service accounts are skipped by the write.
+
+`GET /v1/admin/ripping-suspects` reads the last seven days, adds the audio each play delivered from the ledger, and
+lists members with the pattern each shows. It changes nothing on any account. Rules, thresholds and the rules that are
+recorded but not built: [ripping detector](security/ripping-detector.md).
+
 ## LRCLIB lyrics takedown
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
