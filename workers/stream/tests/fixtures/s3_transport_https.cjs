@@ -608,7 +608,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     }]);
     // version | id length | play id | epoch | piece | salt | expires_at, then 16 KiB sub-chunks.
     const id = play.length, head = bytes.subarray(0, 39 + id);
-    assert.equal(head[0], 1);
+    assert.equal(head[0], 2);
     assert.equal(head.subarray(3, 3 + id).toString(), play);
     assert.equal(head.readBigUInt64BE(3 + id), 42n);
     assert.equal(head.readUInt32BE(11 + id), 0);
