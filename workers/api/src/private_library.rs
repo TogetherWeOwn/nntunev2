@@ -257,7 +257,9 @@ pub(crate) async fn art_releases(
 
 /// A published track of the one shared catalogue, by its track id or its recording MBID, as
 /// browser play opens it: whoever published it, with no per-member admission. The earliest
-/// publication wins, so a recording keeps one cache key. `None` when nothing matches.
+/// publication wins, so a recording keeps one cache key. `None` when nothing matches. A winner's
+/// `retain_until` only guards its deletion (ingest sets it a day out), and browser play ignores it,
+/// so this does too.
 #[cfg(any(
     target_arch = "wasm32",
     all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")

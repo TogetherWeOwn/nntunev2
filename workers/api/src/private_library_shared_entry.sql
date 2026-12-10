@@ -12,7 +12,7 @@ WHERE (SELECT allowed FROM access) AND s.accepted_seq > 0
   AND (w.environment_id, w.library_id) = ($4::text::uuid, $5::text::uuid)
   AND n.owner_id IS NULL AND extract(epoch FROM statement_timestamp()) < $6
   AND NOT w.quarantined AND w.deleting_at IS NULL
-  AND w.retain_until > statement_timestamp() AND w.delete_until <= statement_timestamp()
+  AND w.delete_until <= statement_timestamp()
   ORDER BY accepted_seq, track_id LIMIT $8
 )
 SELECT page.*, access.allowed FROM access LEFT JOIN page ON true

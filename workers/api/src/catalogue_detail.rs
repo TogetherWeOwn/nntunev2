@@ -667,13 +667,7 @@ pub(crate) async fn playlist_artists(
     let rows = db
         .query_typed(PLAYLIST_ARTISTS_SQL, &[(&recordings, Type::TEXT_ARRAY)])
         .await?;
-    let mut mbids: Vec<String> = rows
-        .iter()
-        .map(|row| row.try_get("mbid"))
-        .collect::<Result<_, _>>()?;
-    mbids.sort_unstable();
-    mbids.dedup();
-    Ok(mbids)
+    rows.iter().map(|row| row.try_get("mbid")).collect()
 }
 
 /// Read a page on one mirror transaction; `None` when the id is unknown.
