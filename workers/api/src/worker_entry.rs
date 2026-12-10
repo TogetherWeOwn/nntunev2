@@ -9785,9 +9785,11 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                crate::ripping::record_on(&client, signal).await
+                crate::ripping::record_gated(&client, signal)
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.play_signal"))
             },
-            1_500,
+            crate::ripping::SIGNAL_TIMEOUT_MS,
         )
         .await
     }

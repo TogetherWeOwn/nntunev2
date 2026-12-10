@@ -1251,8 +1251,9 @@ never affected.
 Migration `0103` adds `play_signals`. Recording is off until a reauthenticated administrator sends
 `PUT /v1/admin/settings/ripping_detector` with `{"value":1}`; `{"value":0}` stops it at once. On, each range request
 on the browser media relay upserts one row per play (start time, requests, seeks, pauses, network number) beside the
-Stream fetch; with the setting off the same statement writes nothing. Rows older than 30 days are deleted, up to 100 at
-a time, by that statement, so retention needs no timer and also runs while the setting is off. TWO Music's service
+Stream fetch, bounded at 500 ms. Each isolate reads the setting once a minute, so switching on takes up to a minute and
+switching off stops writes at once; while off the relay adds no query per request. That once-a-minute read also deletes
+rows older than 30 days, up to 100 at a time, so retention needs no timer. TWO Music's service
 lane never uses the relay and service accounts are skipped by the write.
 
 `GET /v1/admin/ripping-suspects` reads the last seven days, adds the audio each play delivered from the ledger, and

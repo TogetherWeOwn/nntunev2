@@ -520,4 +520,4 @@ sha256 = "5def696dbc70e98ee0f2e4f6353269f611f68726047e31d9cb87f221ad680cfd"
 [[migration]]
 file = "0103_play_signals.sql"
 target = "app"
-sha256 = "56985df0f17438322cc8b839a1dcf834fafadce1120e89faddc531d2db6e11fb"
+sha256 = "76b5b59c8ebcafa9a7769b71e9ee2f3fd61b53af35d6eb5db8b245398290d7c2"

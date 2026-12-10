@@ -403,13 +403,55 @@ fn hosting_share_needs_enough_plays_and_half_of_them() {
 }
 
 #[test]
-fn two_patterns_at_once_is_strong() {
+fn two_listening_patterns_at_once_is_strong() {
+    // Twelve whole albums back to back at an even pace: albums and timing.
+    let mut samples = Vec::new();
+    let mut at = T0;
+    for release in 0..12 {
+        for track in 1..=10 {
+            let mut sample = play("r7", &format!("b{release}-{track}"), at, 240, HOME);
+            sample.album = Some(AlbumPosition {
+                release_id: format!("release-{release}"),
+                medium_no: 1,
+                track_no: track,
+                release_tracks: 10,
+            });
+            samples.push(sample);
+            at += 240_000;
+        }
+    }
+    let suspects = evaluate(&samples);
+    assert_eq!(suspects.len(), 1);
+    assert!(suspects[0].strong);
+    assert_eq!(suspects[0].findings.len(), 2);
+}
+
+#[test]
+fn a_hosting_network_adds_no_strength() {
     let mut samples = ripper_machine_regular();
     for sample in &mut samples {
         sample.asn = Some(CLOUD);
     }
     let suspects = evaluate(&samples);
     assert_eq!(suspects.len(), 1);
-    assert!(suspects[0].strong);
+    assert!(!suspects[0].strong);
     assert_eq!(suspects[0].findings.len(), 2);
+}
+
+#[test]
+fn even_spacing_is_judged_per_run() {
+    // Two short evenly spaced runs a day apart are not one 100-start run.
+    let mut samples = Vec::new();
+    for run in 0..2 {
+        for n in 0..60 {
+            samples.push(play(
+                "r8",
+                &format!("c{run}-{n}"),
+                T0 + run * DAY_MS + n * 240_000,
+                240,
+                HOME,
+            ));
+        }
+    }
+    assert!(evaluate(&samples).is_empty());
 }

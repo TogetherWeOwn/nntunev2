@@ -9,8 +9,8 @@ real listening before any account is touched. Setting and runbook: [ops](../ops.
 One `play_signals` row per play on the browser media relay (`/v1/plays/media`), only while the `ripping_detector`
 setting is on: the play's first request time in milliseconds, how many range requests it took, how many started past
 byte 0 (`seeks`), how many came more than 40 seconds after the previous one (`pauses`), and the network number
-Cloudflare reports. No address is stored. Rows are deleted 30 days after the play began. Delivered audio is not copied:
-the suspects read joins the ledger.
+Cloudflare reports. No address is stored. Rows are deleted 30 days after the play began and go with the member. Delivered audio is not copied: the suspects
+read joins the ledger, so its hours are audio the relay delivered, not audio the member heard.
 
 The relay sees range requests, not the player. A play served by one long request shows no pause and no seek however the
 member used the pause button, so those two counts under-report on today's player. That is the main thing tuning has to
@@ -30,8 +30,10 @@ pattern and a set of real-member shapes through the same code.
 | `machine_regular` | 100 or more track-to-track start gaps with a standard deviation under 50 ms |
 | `hosting_network` | half or more of the plays, at least 10, came from a cloud or hosting network |
 
-`round_the_clock` and `all_day`, or any two patterns together, list the member as strong. One of the other four is
-weak: a member behind a VPN on a hosting network shows `hosting_network` alone.
+`round_the_clock` and `all_day`, or any two of the listening patterns together, list the member as strong. The network
+pattern never adds strength: a member behind a VPN shows `hosting_network` alone and stays weak. The hosting list is
+ASNs of cloud and VPN providers, so a corporate network on one is flagged the same way. `machine_regular` is judged
+per run of plays; a silence of 30 minutes starts a new run.
 
 ## Rules recorded for later, not built
 

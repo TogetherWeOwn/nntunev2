@@ -24,6 +24,7 @@
 	let request = $state<AbortController>();
 	let saving = $state<InvitePolicyKey>();
 	let writing = $state(false);
+	let rippingWriting = $state(false);
 	let error = $state('');
 	let overview = $state.raw<ApiPlaybackOverview | null>(null);
 	let ripping = $state.raw<RippingOverview | null>(null);
@@ -141,11 +142,11 @@
 		if (request || !owner) return;
 		const fence = owner;
 		rippingNotice = rippingError = '';
-		writing = true;
+		rippingWriting = true;
 		await run(fence, (client, signal) => client.setRippingDetector(on, signal),
 			() => { rippingNotice = on ? 'The detector is now recording.' : 'The detector stopped recording.'; },
 			(cause) => { if (!denied(cause)) rippingError = 'The server didn’t confirm the change. Check the status before trying again.'; });
-		writing = false;
+		rippingWriting = false;
 		if (owner === fence) await readRipping(fence);
 	}
 
@@ -258,7 +259,7 @@
 				<button type="button" class="nt-button" aria-disabled={!!request} onclick={() => setDetector(!ripping?.enabled)}>
 					{ripping.enabled ? 'Stop recording' : 'Start recording'}
 				</button>
-				<div role="status">{writing ? 'Saving…' : rippingNotice}</div>
+				<div role="status">{rippingWriting ? 'Saving…' : rippingNotice}</div>
 
 				<h3 class="nt-workbench-heading" id="suspects-heading">Suspects, last {ripping.window_days} days</h3>
 				{#if ripping.suspects.length}

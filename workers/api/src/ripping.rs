@@ -10,6 +10,7 @@
 //! Service accounts (TWO Music) never use the browser relay and are skipped
 //! by the write as well.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -23,8 +24,13 @@ use crate::postgres::PgQuery;
 pub const WINDOW_DAYS: u64 = 7;
 /// A signal row is deleted this long after its play began.
 pub const RETENTION_DAYS: u64 = 30;
+/// The signal write gives up after this long. It runs beside the Stream fetch,
+/// so while the detector is on it can hold the first byte back by at most this.
+pub const SIGNAL_TIMEOUT_MS: u64 = 500;
+/// How long an isolate trusts the setting it last read.
+const SETTING_REFRESH_SECS: u64 = 60;
 /// Rows the suspects read loads at most; `truncated` says when it hit this.
-pub const MAX_ROWS: i64 = 100_000;
+pub const MAX_ROWS: i64 = 50_000;
 /// Suspects one answer lists.
 pub const MAX_SUSPECTS: usize = 200;
 
@@ -44,6 +50,8 @@ const NO_BREAK_SECONDS: u64 = 40 * 3600;
 const PAUSE_MS: i64 = 40_000;
 const MIN_TRANSITIONS: usize = 100;
 const MAX_GAP_STD_MS: f64 = 50.0;
+/// A silence this long ends one run of back-to-back plays.
+const RUN_BREAK_MS: u64 = 30 * 60 * 1000;
 const MIN_ASN_PLAYS: usize = 10;
 const HOSTING_SHARE_PERCENT: usize = 50;
 
@@ -93,6 +101,58 @@ pub struct Signal<'a> {
     pub asn: Option<u32>,
 }
 
+thread_local! {
+    /// The setting as this isolate last read it, with the second it was read.
+    static SWITCH: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
+}
+
+/// Record one request's signal while the setting is on. While it is off the
+/// relay pays one query a minute per isolate, which also deletes expired rows,
+/// and nothing otherwise. Turning it on takes effect within a minute; turning
+/// it off stops writes at once because the write statement checks it too.
+pub(crate) async fn record_gated(
+    client: &impl PgQuery,
+    signal: &Signal<'_>,
+) -> Result<(), StoreError> {
+    let now_secs = signal.now_ms / 1000;
+    let on = match SWITCH.get() {
+        Some((read_at, on)) if now_secs.saturating_sub(read_at) < SETTING_REFRESH_SECS => on,
+        _ => {
+            let on = refresh_on(client, signal.now_ms).await?;
+            SWITCH.set(Some((now_secs, on)));
+            on
+        }
+    };
+    if on {
+        record_on(client, signal).await
+    } else {
+        Ok(())
+    }
+}
+
+/// Read the setting and delete up to 100 rows past retention.
+async fn refresh_on(client: &impl PgQuery, now_ms: u64) -> Result<bool, StoreError> {
+    let key = SettingKey::RippingDetector.as_str();
+    let purge_before = purge_before(now_ms)?;
+    let row = client
+        .query_typed_one(
+            "WITH purge AS (
+                 DELETE FROM public.play_signals
+                 WHERE play_id IN (SELECT play_id FROM public.play_signals
+                                   WHERE first_at_ms < $1 LIMIT 100 FOR UPDATE SKIP LOCKED)
+             )
+             SELECT COALESCE((SELECT value = '1' FROM public.app_settings WHERE key = $2), false)",
+            &[(&purge_before, Type::INT8), (&key, Type::TEXT)],
+        )
+        .await?;
+    Ok(row.try_get::<_, bool>(0)?)
+}
+
+fn purge_before(now_ms: u64) -> Result<i64, StoreError> {
+    let now = i64::try_from(now_ms).map_err(|_| StoreError)?;
+    Ok(now.saturating_sub(i64::try_from(RETENTION_DAYS * DAY_MS).unwrap_or(0)))
+}
+
 /// Write one request's signal and delete up to 100 rows past retention, in
 /// one statement. The write needs the setting on and a member who is not a
 /// service account; the clean-up runs either way so turning the setting off
@@ -103,7 +163,7 @@ pub(crate) async fn record_on(
 ) -> Result<(), StoreError> {
     let key = SettingKey::RippingDetector.as_str();
     let now = i64::try_from(signal.now_ms).map_err(|_| StoreError)?;
-    let purge_before = now.saturating_sub(i64::try_from(RETENTION_DAYS * DAY_MS).unwrap_or(0));
+    let purge_before = purge_before(signal.now_ms)?;
     let range_start = i64::try_from(signal.range_start).unwrap_or(i64::MAX);
     let asn = signal.asn.and_then(|asn| i32::try_from(asn).ok());
     client
@@ -111,7 +171,8 @@ pub(crate) async fn record_on(
             "WITH purge AS (
                  DELETE FROM public.play_signals
                  WHERE play_id IN (SELECT play_id FROM public.play_signals
-                                   WHERE first_at_ms < $7 AND play_id <> $1 LIMIT 100)
+                                   WHERE first_at_ms < $7 AND play_id <> $1
+                                   LIMIT 100 FOR UPDATE SKIP LOCKED)
              )
              INSERT INTO public.play_signals AS s
                  (play_id, user_id, track_id, first_at_ms, last_at_ms, requests, seeks, pauses, asn)
@@ -187,8 +248,9 @@ pub struct Finding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Suspect {
     pub user_id: String,
-    /// Round-the-clock or all-day listening, or two patterns at once. A
-    /// single other pattern is weak: a VPN alone shows the network pattern.
+    /// Round-the-clock or all-day listening, or two listening patterns at
+    /// once. The network pattern never adds strength: a member on a VPN in a
+    /// hosting network is weak unless their listening says otherwise.
     pub strong: bool,
     pub plays: usize,
     pub hours: u32,
@@ -227,7 +289,11 @@ pub fn evaluate(samples: &[PlaySample]) -> Vec<Suspect> {
         if findings.is_empty() {
             continue;
         }
-        let strong = findings.len() > 1
+        let behaviours = findings
+            .iter()
+            .filter(|f| f.pattern != "hosting_network")
+            .count();
+        let strong = behaviours > 1
             || findings
                 .iter()
                 .any(|f| matches!(f.pattern, "round_the_clock" | "all_day"));
@@ -356,23 +422,30 @@ fn no_breaks(plays: &[&PlaySample]) -> Option<Finding> {
 }
 
 fn machine_regular(plays: &[&PlaySample]) -> Option<Finding> {
-    let gaps: Vec<f64> = plays
-        .windows(2)
-        .map(|pair| (pair[1].first_at_ms - pair[0].first_at_ms) as f64)
-        .collect();
-    if gaps.len() < MIN_TRANSITIONS {
-        return None;
+    let mut runs: Vec<Vec<f64>> = vec![Vec::new()];
+    for pair in plays.windows(2) {
+        let gap = pair[1].first_at_ms - pair[0].first_at_ms;
+        if gap > RUN_BREAK_MS {
+            runs.push(Vec::new());
+        } else if let Some(run) = runs.last_mut() {
+            run.push(gap as f64);
+        }
     }
-    let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
-    let variance = gaps.iter().map(|gap| (gap - mean).powi(2)).sum::<f64>() / gaps.len() as f64;
-    let std = variance.sqrt();
-    (std < MAX_GAP_STD_MS).then(|| Finding {
-        pattern: "machine_regular",
-        detail: format!(
-            "{} track starts spaced {std:.0} ms apart on average deviation",
-            gaps.len() + 1
-        ),
-    })
+    runs.iter()
+        .filter(|gaps| gaps.len() >= MIN_TRANSITIONS)
+        .find_map(|gaps| {
+            let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+            let variance =
+                gaps.iter().map(|gap| (gap - mean).powi(2)).sum::<f64>() / gaps.len() as f64;
+            let std = variance.sqrt();
+            (std < MAX_GAP_STD_MS).then(|| Finding {
+                pattern: "machine_regular",
+                detail: format!(
+                    "{} track starts in one run, spaced within {std:.0} ms of even",
+                    gaps.len() + 1
+                ),
+            })
+        })
 }
 
 fn hosting_network(plays: &[&PlaySample]) -> Option<Finding> {

@@ -7,8 +7,9 @@
 -- start of the file or after a long gap, and the network number), never an
 -- address. Nothing reads it to act on an account; the admin suspects list
 -- reads it beside `stream_play_ledger`. Rows are deleted 30 days after the
--- play began by the same statement that writes new ones. Rows go with the
--- member.
+-- play began, up to 100 at a time, by the relay's own queries, so no timer
+-- is needed. Rows go with the member and are left out of the account export
+-- (a bare timing count that no member-facing feature reads).
 --
 -- Rollback: a build that does not read this table ignores it; drop it in a
 -- later forward migration.
