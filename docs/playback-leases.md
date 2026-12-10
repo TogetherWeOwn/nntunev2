@@ -243,13 +243,16 @@ off, the piece route and a `client_pub` start answer as unknown routes.
   start takes over; nothing else clears it.
 - **Piece.** `GET /v1/plays/pieces/{track}/{tab}/{play}/{n}` shares every check
   of the media route in `workers/api/src/browser_playback_relay.rs`, plus the
-  switch. It differs in three ways: a lease that no longer holds the play is
+  switch. A play's first piece runs them and the rest ride a pass held for at
+  most five minutes, on both the API and Stream, so a replaced lease or a
+  demoted role stops new passes at once and a held one at its end. It differs in three ways: a lease that no longer holds the play is
   `409` `superseded` (media keeps `404`), a client `Range` is never forwarded,
   and the reply is an opaque `application/octet-stream`, never audio.
 - **Pace.** Stream charges each granted piece to the account's listening clock
   and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
-  no room; the API passes it through. In `admin` mode the role is read on every
-  piece, so a demoted admin loses the route at once.
+  no room; the API passes it through. The Durable Object keeps each play's
+  transport key sealed under a key derived from `PLAY_GRANT_SECRET`, so rotating
+  that secret ends the open plays: their pieces answer `404` and the player starts again.
 - **Renewal.** Each renewal raises the lease epoch and the open play lasts only
   as long as its grant, so a renewal must resend `client_pub` and takes a new
   `serverPub`; without it, pieces answer `404`.

@@ -12507,11 +12507,20 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     if let Some((route, result)) = playback_response {
         let result = result.and_then(|response| response.map_err(|_| handlers::unavailable()));
         let mut error_class = None;
-        let response = result.or_else(|refusal| {
+        let mut response = result.or_else(|refusal| {
             error_class = response_error_code(refusal.status, &refusal.body);
             render(&refusal, &[], &trace_id)
         })?;
         let status = response.status_code();
+        // Stream's refusals pass through whole, and its 429 is a budget or a
+        // pool refusal: only the body says which.
+        if error_class.is_none() && status >= 400 {
+            let body = match response.cloned() {
+                Ok(mut copy) => copy.text().await.unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            error_class = response_error_code(status, &body);
+        }
         let level = if status >= 500 {
             crate::logging::Level::Error
         } else {
@@ -12635,6 +12644,18 @@ mod billing_store_postgres_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passed_through_stream_refusal_keeps_its_own_class() {
+        let budget = r#"{"code":"piece_budget_exhausted","message":"listening budget used up","retryable":true}"#;
+        assert_eq!(
+            served_error_class(429, budget).as_deref(),
+            Some("piece_budget_exhausted")
+        );
+        assert_eq!(served_error_class(429, "").as_deref(), Some("rate_limited"));
+        assert_eq!(response_error_code(416, ""), None);
+        assert_eq!(served_error_class(416, "").as_deref(), Some("client_error"));
+    }
 
     #[test]
     fn stripe_livemode_is_live_only_on_an_exact_one() {

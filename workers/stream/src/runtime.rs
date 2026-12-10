@@ -748,13 +748,17 @@ impl NntpPool {
             Err(e) => return ProbeReply::from(Err(e)),
         };
         let now_unix = Date::now().as_millis() / 1000;
+        let Some(at_rest) = self.at_rest() else {
+            return ProbeReply::from(Err(piece::busy()));
+        };
         let Ok(mut plays) = self.load_open_plays().await else {
             return ProbeReply::from(Err(piece::busy()));
         };
-        let reply = match piece::open_play(&mut plays, &request, now_unix, &mut fill_random) {
-            Ok(reply) => reply,
-            Err(e) => return ProbeReply::from(Err(e)),
-        };
+        let reply =
+            match piece::open_play(&mut plays, &at_rest, &request, now_unix, &mut fill_random) {
+                Ok(reply) => reply,
+                Err(e) => return ProbeReply::from(Err(e)),
+            };
         match self.save_open_plays(&plays).await {
             Ok(()) => reply.into(),
             Err(()) => ProbeReply::from(Err(piece::busy())),
@@ -782,8 +786,12 @@ impl NntpPool {
         if plays.prune(now / 1000) && self.save_open_plays(&plays).await.is_err() {
             return ProbeReply::from(Err(piece::busy()));
         }
+        let Some(at_rest) = self.at_rest() else {
+            return ProbeReply::from(Err(piece::busy()));
+        };
         piece::admit_piece(
             &plays,
+            &at_rest,
             &self.clocks,
             now,
             &request,
@@ -792,6 +800,13 @@ impl NntpPool {
         )
         .await
         .into()
+    }
+
+    /// Open plays are sealed under the play-grant secret, which every Worker
+    /// that serves a piece already holds.
+    fn at_rest(&self) -> Option<piece::AtRest> {
+        let secret = self.env.secret(PLAY_GRANT_SECRET_BINDING).ok()?;
+        piece::AtRest::new(secret.to_string().as_bytes())
     }
 
     async fn load_open_plays(&self) -> core::result::Result<OpenPlays, ()> {

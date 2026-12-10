@@ -1,4 +1,5 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
 use ::worker::{wasm_bindgen::JsValue, web_sys, Fetcher};
 use futures_util::StreamExt;
@@ -13,6 +14,7 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::{
     enrolled_playback::s3_transport::{hex, now, valid_version, Deadline, S3Body, S3Reader},
+    piece::{Passes, PASS_SECS},
     runtime::{api_service, POOL_BINDING},
 };
 
@@ -24,8 +26,21 @@ pub(super) struct WorkerSource<'a> {
     reader: S3Reader,
     root_version: [u8; 16],
     root: Zeroizing<[u8; 32]>,
-    resolved: OnceCell<Resolved>,
+    resolved: OnceCell<Rc<Resolved>>,
     pipelined: bool,
+    /// Pieces of one play share what the first one resolved and its live lease.
+    reuse: bool,
+}
+
+/// What the first piece resolved and its live lease, for the rest of the play
+/// ([`crate::piece::Passes`]).
+struct PiecePass {
+    resolved: Rc<Resolved>,
+    lease_live: bool,
+}
+
+thread_local! {
+    static PIECE_PASSES: RefCell<Passes<PiecePass>> = RefCell::default();
 }
 
 struct Resolved {
@@ -96,7 +111,48 @@ impl<'a> WorkerSource<'a> {
             root: Zeroizing::new(decode_hex(&secret("PRIVATE_PLAYBACK_ROOT_KEY")?)?),
             resolved: OnceCell::new(),
             pipelined: var("PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE").as_deref() == Some("true"),
+            reuse: false,
         })
+    }
+
+    /// Serve pieces: resolve once and check the lease live once per play.
+    pub(super) fn reusing_across_pieces(mut self) -> Self {
+        self.reuse = true;
+        self
+    }
+
+    fn pass_key(&self) -> [u8; 32] {
+        grant::sha256(self.bearer.as_bytes())
+    }
+
+    fn unix_now() -> u64 {
+        now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
+
+    fn held<T>(&self, read: impl FnOnce(&mut PiecePass) -> T) -> Option<T> {
+        if !self.reuse {
+            return None;
+        }
+        PIECE_PASSES
+            .with_borrow_mut(|passes| passes.get_mut(&self.pass_key(), Self::unix_now()).map(read))
+    }
+
+    fn hold(&self, grant: &Grant, resolved: &Rc<Resolved>) {
+        if self.reuse {
+            let now = Self::unix_now();
+            let until = (grant.exp_unix)
+                .min(resolved.snapshot.usable_until_unix)
+                .min(now + PASS_SECS);
+            let pass = PiecePass {
+                resolved: resolved.clone(),
+                lease_live: false,
+            };
+            PIECE_PASSES.with_borrow_mut(|passes| {
+                passes.insert(self.pass_key(), pass, until, now);
+            });
+        }
     }
 
     async fn request(&self, path: &str, grant: &Grant) -> Option<(Response, Deadline)> {
@@ -204,7 +260,15 @@ impl PrivateSource for WorkerSource<'_> {
     type Body = S3Body;
 
     async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>> {
-        self.resolved.set(self.load(grant).await?).ok()?;
+        let resolved = match self.held(|pass| pass.resolved.clone()) {
+            Some(held) => held,
+            None => {
+                let loaded = Rc::new(self.load(grant).await?);
+                self.hold(grant, &loaded);
+                loaded
+            }
+        };
+        self.resolved.set(resolved).ok()?;
         let resolved = self.resolved.get()?;
         Some(CatalogueMedia {
             reference: resolved.snapshot.catalogue_reference,
@@ -221,9 +285,17 @@ impl PrivateSource for WorkerSource<'_> {
     }
 
     async fn lease_live(&self, grant: &Grant) -> bool {
-        self.request(LEASE_PATH, grant)
+        if self.held(|pass| pass.lease_live) == Some(true) {
+            return true;
+        }
+        let live = self
+            .request(LEASE_PATH, grant)
             .await
-            .is_some_and(|(response, _)| response.status_code() == 204)
+            .is_some_and(|(response, _)| response.status_code() == 204);
+        if live {
+            self.held(|pass| pass.lease_live = true);
+        }
+        live
     }
 
     async fn lease_state(&self, grant: &Grant) -> Option<bool> {

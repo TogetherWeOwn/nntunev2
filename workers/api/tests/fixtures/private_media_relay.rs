@@ -608,6 +608,7 @@ fn protected_pieces_follow_the_switch_and_every_media_check() {
     }
 
     // A lease another start replaced answers 409 here and the media route's 404 there.
+    browser_playback_relay::forget_piece_passes();
     let replaced = LeaseRow {
         epoch: lease.epoch + 1,
         ..lease.clone()
@@ -633,6 +634,86 @@ fn protected_pieces_follow_the_switch_and_every_media_check() {
 
     h.store.browser_receipt.take();
     assert_eq!(serve(&h, &piece, &headers), Some(404));
+}
+
+#[test]
+fn a_play_passes_the_media_check_once_and_its_pieces_ride_the_pass() {
+    use crate::protected_player::ProtectedPlayer;
+    use crate::worker_entry::{relay_media, CollectedBody};
+
+    const PIECES: u32 = 25;
+    let (mut h, mut media, headers) = media_relay_fixture();
+    let (lease, bearer) = install_browser_play(&h, &mut media, 0, MEDIA_EPOCH);
+    h.config.protected_player = ProtectedPlayer::On;
+    let body = CollectedBody::Complete(Vec::new());
+    let piece = |n: u32| Request {
+        path: format!("/v1/plays/pieces/track/tab-1/{}/{n}", lease.play_id),
+        ..media.clone()
+    };
+    let serve = |h: &Harness, ctx_now: u64, n: u32| {
+        let ctx = Ctx {
+            now: ctx_now,
+            ..h.ctx()
+        };
+        block_on(relay_media(&ctx, &piece(n), &body, &headers, async |get| {
+            assert_eq!(get.path, format!("/piece/track/{n}"));
+            assert!(get.headers().eq([("authorization", bearer.as_str())]));
+            200
+        }))
+        .map(|served| served.unwrap_or_else(|refusal| refusal.status))
+    };
+
+    // Before: every piece repeats the whole check (a forgotten pass is a miss).
+    for n in 0..PIECES {
+        browser_playback_relay::forget_piece_passes();
+        assert_eq!(serve(&h, 10, n), Some(200));
+    }
+    assert_eq!(h.store.browser_receipt_loads.get(), PIECES as usize);
+
+    // After: the first piece runs it and the rest ride the pass.
+    h.store.browser_receipt_loads.set(0);
+    browser_playback_relay::forget_piece_passes();
+    for n in 0..PIECES {
+        assert_eq!(serve(&h, 10, n), Some(200));
+    }
+    assert_eq!(h.store.browser_receipt_loads.get(), 1);
+
+    // A pass is for its own cookie and play path.
+    let stranger = Request {
+        cookie: Some("nntune_session=forged".into()),
+        ..piece(0)
+    };
+    let refused = block_on(relay_media(&media_relay_context(&h), &stranger, &body, &headers, async |_| {
+        panic!("a cookie that never passed reached Stream")
+    }));
+    assert!(refused.is_some_and(|result| result.is_err()));
+    let other_play = Request {
+        path: piece(0).path.replace(&lease.play_id, "private_other"),
+        ..piece(0)
+    };
+    let refused = block_on(relay_media(&media_relay_context(&h), &other_play, &body, &headers, async |_| {
+        panic!("a play that never passed reached Stream")
+    }));
+    assert!(refused.is_some_and(|result| result.is_err()));
+
+    // The pass ends with the grant: at its expiry the full check runs again
+    // and finds the lease replaced.
+    h.store.playback_leases.borrow_mut().insert(
+        "member".into(),
+        LeaseRow {
+            epoch: lease.epoch + 1,
+            ..lease.clone()
+        },
+    );
+    assert_eq!(serve(&h, 11, 1), Some(200));
+    let expired = block_on(relay_media(
+        &Ctx { now: 12, ..h.ctx() },
+        &piece(1),
+        &body,
+        &headers,
+        async |_| panic!("an expired pass reached Stream"),
+    ));
+    assert!(expired.is_some_and(|result| result.is_err()));
 }
 
 #[test]

@@ -30,9 +30,9 @@ FULFILMENT_CRON = "*/5 * * * *"
 FULFILMENT_CPU_MS = 300_000
 
 
-def checked(env, key, pattern):
+def checked(env, key, pattern, max_len=253):
     value = env.get(key, "")
-    if len(value) > 253 or not re.fullmatch(pattern, value):
+    if len(value) > max_len or not re.fullmatch(pattern, value):
         raise ValueError(f"{key} is missing or invalid")
     return value
 
@@ -159,7 +159,8 @@ def api_config(env, *, verified_hyperdrive_ids):
         variables["PROTECTED_PLAYER"] = protected
         if protected == "admin" and env.get("PROTECTED_PLAYER_PRODUCTION_ALLOW"):
             variables["PROTECTED_PLAYER_ALLOW"] = checked(
-                env, "PROTECTED_PLAYER_PRODUCTION_ALLOW", r"[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64}){0,19}")
+                env, "PROTECTED_PLAYER_PRODUCTION_ALLOW", r"[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64}){0,19}",
+                max_len=20 * 64 + 19)
     if fixture_arm:
         if "HEADLESS_PLAYBACK" in variables:
             raise ValueError("MUSIC-P1 fixture needs headless playback off")

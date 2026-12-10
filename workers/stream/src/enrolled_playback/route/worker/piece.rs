@@ -31,7 +31,8 @@ pub(crate) async fn serve(
     let (Some(play_id), Some(epoch)) = (grant.play_id.clone(), grant.lease_epoch) else {
         return api_error_response(&ApiError::not_found(), None);
     };
-    let source = WorkerSource::from_env(env, token, request.trace_id.as_deref(), None);
+    let source = WorkerSource::from_env(env, token, request.trace_id.as_deref(), None)
+        .map(WorkerSource::reusing_across_pieces);
     let out = Rc::new(RefCell::new(Vec::new()));
     let granted = RefCell::new(None);
     let retry_after = Cell::new(None);
