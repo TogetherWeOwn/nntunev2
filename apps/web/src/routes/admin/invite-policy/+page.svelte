@@ -144,7 +144,7 @@
 		rippingNotice = rippingError = '';
 		rippingWriting = true;
 		await run(fence, (client, signal) => client.setRippingDetector(on, signal),
-			() => { rippingNotice = on ? 'The detector is now recording.' : 'The detector stopped recording.'; },
+			() => { rippingNotice = on ? 'The detector is now recording, within a minute.' : 'The detector stopped recording.'; },
 			(cause) => { if (!denied(cause)) rippingError = 'The server didn’t confirm the change. Check the status before trying again.'; });
 		rippingWriting = false;
 		if (owner === fence) await readRipping(fence);

@@ -118,6 +118,9 @@ pub(crate) async fn record_gated(
     let on = match SWITCH.get() {
         Some((read_at, on)) if now_secs.saturating_sub(read_at) < SETTING_REFRESH_SECS => on,
         _ => {
+            // A refresh that fails or times out leaves "off" for the minute
+            // instead of retrying on every request.
+            SWITCH.set(Some((now_secs, false)));
             let on = refresh_on(client, signal.now_ms).await?;
             SWITCH.set(Some((now_secs, on)));
             on

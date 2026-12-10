@@ -30,7 +30,7 @@ pattern and a set of real-member shapes through the same code.
 | `machine_regular` | 100 or more track-to-track start gaps with a standard deviation under 50 ms |
 | `hosting_network` | half or more of the plays, at least 10, came from a cloud or hosting network |
 
-`round_the_clock` and `all_day`, or any two of the listening patterns together, list the member as strong. The network
+Either `round_the_clock` or `all_day`, or any two of the listening patterns together, lists the member as strong. The network
 pattern never adds strength: a member behind a VPN shows `hosting_network` alone and stays weak. The hosting list is
 ASNs of cloud and VPN providers, so a corporate network on one is flagged the same way. `machine_regular` is judged
 per run of plays; a silence of 30 minutes starts a new run.

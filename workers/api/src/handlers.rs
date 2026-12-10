@@ -2114,8 +2114,8 @@ pub trait Store {
         async { Err(StoreError) }
     }
     // --- Ripping detector (migration 0103) ------------------------------------
-    /// Record one browser-relay request for the log-only detector. Playback
-    /// never waits on a failure here; the default does nothing, and the
+    /// Record one browser-relay request for the log-only detector. A failed
+    /// write never fails playback, and a slow one waits only its short bound; the default does nothing, and the
     /// store writes only while the `ripping_detector` setting is on.
     fn record_play_signal(
         &self,

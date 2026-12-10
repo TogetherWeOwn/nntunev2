@@ -203,7 +203,7 @@ test('lists detector suspects with the reason and switches recording on', async 
 	await expect(section.getByRole('row', { name: /fixture-ripper Strong 400 130/ })).toContainText('cloud or hosting networks');
 	enabled = true;
 	await page.getByRole('button', { name: 'Start recording' }).click();
-	await expect(page.getByText('The detector is now recording.')).toBeVisible();
+	await expect(page.getByText('The detector is now recording, within a minute.')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
 	expect(writes).toEqual([{ key: 'ripping_detector', body: { value: 1 } }]);
 });
