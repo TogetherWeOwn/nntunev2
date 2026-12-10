@@ -239,6 +239,29 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"):
             launch.api_config(armed | {"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "1"}, verified_hyperdrive_ids=ids)
 
+    def test_protected_player_is_off_unless_armed_and_needs_the_playback_arm(self):
+        armed = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
+        ids = (APP_DB,)
+        gate = lambda env: launch.api_config(armed | env, verified_hyperdrive_ids=ids)["vars"]
+        for value in ("", "false", "off"):
+            with self.subTest(value=value):
+                variables = gate({"PROTECTED_PLAYER_PRODUCTION": value,
+                                  "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1"})
+                self.assertTrue({"PROTECTED_PLAYER", "PROTECTED_PLAYER_ALLOW"}.isdisjoint(variables))
+        self.assertEqual(gate({"PROTECTED_PLAYER_PRODUCTION": "on", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1"})
+                         ["PROTECTED_PLAYER"], "on")
+        self.assertNotIn("PROTECTED_PLAYER_ALLOW", gate({"PROTECTED_PLAYER_PRODUCTION": "on",
+                                                         "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1"}))
+        variables = gate({"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1,u_2"})
+        self.assertEqual((variables["PROTECTED_PLAYER"], variables["PROTECTED_PLAYER_ALLOW"]), ("admin", "member-1,u_2"))
+        self.assertNotIn("PROTECTED_PLAYER_ALLOW", gate({"PROTECTED_PLAYER_PRODUCTION": "admin"}))
+        for invalid in ({"PROTECTED_PLAYER_PRODUCTION": "true"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "a b"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "a,,b"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "on", "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "false"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                gate(invalid)
+
     def test_music_fixture_requires_protected_plan_and_disarms_for_headless(self):
         auth, writer, fulfilment = "d" * 32, "e" * 32, "f" * 32
         ids = (APP_DB, auth, writer)

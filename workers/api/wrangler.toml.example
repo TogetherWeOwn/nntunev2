@@ -39,6 +39,12 @@ SESSION_TTL_SECS = "86400"
 # BUILD_SHA = "unknown"
 # INVITES_REQUIRED = "true"
 # ALLOW_LOOPBACK_DEV = "true"          # local dev only, never staging/prod
+# Protected piece player (docs/playback-leases.md): unset or "off" keeps the
+# piece route and `client_pub` starts answering as unknown routes. "admin"
+# admits admin accounts and the user ids in PROTECTED_PLAYER_ALLOW (comma
+# list); "on" admits every account the private-listening cohort admits.
+# PROTECTED_PLAYER = "admin"
+# PROTECTED_PLAYER_ALLOW = "<user-id>,<user-id>"
 # EMAIL_WEBHOOK_URL = "https://<mail-provider-webhook>"  # magic-link delivery
 # Staging-only emailed-code retrieval seam (POST /api/test-codes, returns
 # the issued code for example.test mailboxes without minting; see

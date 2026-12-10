@@ -151,6 +151,15 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and variables["PRIVATE_PLAYBACK_ENABLED"] == "true"):
             raise ValueError("Headless playback needs the ingest and playback arms")
         variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
+    protected = env.get("PROTECTED_PLAYER_PRODUCTION", "")
+    if protected not in ("", "false", "off"):
+        # Unset renders no var, so the Worker's own default (off) holds; a deploy drops a live var it omits.
+        if protected not in ("admin", "on") or variables["PRIVATE_PLAYBACK_ENABLED"] != "true":
+            raise ValueError("PROTECTED_PLAYER_PRODUCTION is invalid or the playback arm is off")
+        variables["PROTECTED_PLAYER"] = protected
+        if protected == "admin" and env.get("PROTECTED_PLAYER_PRODUCTION_ALLOW"):
+            variables["PROTECTED_PLAYER_ALLOW"] = checked(
+                env, "PROTECTED_PLAYER_PRODUCTION_ALLOW", r"[A-Za-z0-9_-]{1,64}(,[A-Za-z0-9_-]{1,64}){0,19}")
     if fixture_arm:
         if "HEADLESS_PLAYBACK" in variables:
             raise ValueError("MUSIC-P1 fixture needs headless playback off")

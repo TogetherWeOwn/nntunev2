@@ -39,6 +39,38 @@ describe('API error code registry', () => {
 	});
 });
 
+describe('ApiClient.fetchPlayPiece', () => {
+	it('returns the piece bytes and types the refusals the player acts on', async () => {
+		const failure = (status: number, code: string, headers: Record<string, string> = {}) =>
+			new Response(JSON.stringify({ code, message: 'no', retryable: status === 429 }), {
+				status, headers: { 'content-type': 'application/json', ...headers }
+			});
+		const replies = [
+			new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
+			failure(429, 'piece_budget_exhausted', { 'retry-after': '7' }),
+			failure(409, 'superseded'),
+			failure(404, 'not_found'),
+			failure(503, 'service_unavailable')
+		];
+		const urls: string[] = [];
+		const fetchFn = (async (url: unknown) => {
+			urls.push(String(url));
+			return replies.shift() as Response;
+		}) as unknown as typeof fetch;
+		const client = new ApiClient({ baseUrl: '', fetchFn });
+		const signal = new AbortController().signal;
+		const piece = await client.fetchPlayPiece('track', 'tab', 'play', 0, signal);
+		expect(piece.kind === 'piece' && [...new Uint8Array(piece.bytes)]).toEqual([1, 2, 3]);
+		expect(urls).toEqual(['/v1/plays/pieces/track/tab/play/0']);
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 1, signal)).toEqual({ kind: 'budget', retryAfterSeconds: 7 });
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 2, signal)).toEqual({ kind: 'superseded' });
+		expect(await client.fetchPlayPiece('track', 'tab', 'play', 3, signal)).toEqual({ kind: 'not_found' });
+		await expect(client.fetchPlayPiece('track', 'tab', 'play', 4, signal)).rejects.toBeInstanceOf(ApiError);
+		await expect(client.fetchPlayPiece('track', 'tab', 'play', -1, signal)).rejects.toBeInstanceOf(RangeError);
+		await expect(new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }).fetchPlayPiece('track', 'tab', 'play', 0, signal)).rejects.toThrow('same-origin');
+	});
+});
+
 describe('ApiClient', () => {
 
 	it('sends a Bearer token when one is set', async () => {

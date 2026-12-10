@@ -96,6 +96,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "superseded",
+        status: 409,
+        retryable: false,
+    },
+    CodeSpec {
         code: "payload_too_large",
         status: 413,
         retryable: false,
@@ -107,6 +112,11 @@ pub const REGISTRY: &[CodeSpec] = &[
     },
     CodeSpec {
         code: "rate_limited",
+        status: 429,
+        retryable: true,
+    },
+    CodeSpec {
+        code: "piece_budget_exhausted",
         status: 429,
         retryable: true,
     },

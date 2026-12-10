@@ -2,9 +2,10 @@
 //!
 //! Pins `decide_pool_action` over method x path x owner-name: wrong method,
 //! unknown path, owner-less right route (refused before any dial), and the
-//! four named-route successes (`POST /probe` -> `RunProbe`,
+//! six named-route successes (`POST /probe` -> `RunProbe`,
 //! `POST /body` -> `RunBody`, `POST /delivered` -> `RunDelivered`,
-//! `POST /admit` -> `RunAdmit`). Every refusal yields `Respond(..)` and never
+//! `POST /admit` -> `RunAdmit`, `POST /play-open` -> `RunPlayOpen`,
+//! `POST /piece` -> `RunPiece`). Every refusal yields `Respond(..)` and never
 //! a `Run*` action; the three `ProbeDecision` renderings (status/body)
 //! are pinned so a swapped matrix or a `503 -> 200` mutant turns this suite
 //! red. Pure calls only: no sockets, providers, or Durable Objects.
@@ -45,6 +46,42 @@ fn matrix() -> Vec<Cell> {
             path: "/admit",
             has_owner: true,
             expected: PoolAction::RunAdmit,
+        },
+        Cell {
+            method: "POST",
+            path: "/play-open",
+            has_owner: true,
+            expected: PoolAction::RunPlayOpen,
+        },
+        Cell {
+            method: "POST",
+            path: "/piece",
+            has_owner: true,
+            expected: PoolAction::RunPiece,
+        },
+        Cell {
+            method: "POST",
+            path: "/play-open",
+            has_owner: false,
+            expected: PoolAction::Respond(ProbeDecision::OwnerMissing),
+        },
+        Cell {
+            method: "POST",
+            path: "/piece",
+            has_owner: false,
+            expected: PoolAction::Respond(ProbeDecision::OwnerMissing),
+        },
+        Cell {
+            method: "GET",
+            path: "/piece",
+            has_owner: true,
+            expected: PoolAction::Respond(ProbeDecision::NotFound),
+        },
+        Cell {
+            method: "POST",
+            path: "/piece/",
+            has_owner: true,
+            expected: PoolAction::Respond(ProbeDecision::NotFound),
         },
         // Owner-less right route: refused before any dial.
         Cell {

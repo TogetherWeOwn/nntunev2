@@ -355,6 +355,12 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     if truthy("HEADLESS_PLAYBACK") {
         config = config.with_headless_playback(true);
     }
+    // Protected pieces (`docs/playback-leases.md`): off unless the operator
+    // sets the var to `admin` or `on`.
+    config = config.with_protected_player(crate::protected_player::ProtectedPlayer::parse(
+        env_string(env, "PROTECTED_PLAYER").as_deref(),
+        env_string(env, "PROTECTED_PLAYER_ALLOW").as_deref(),
+    ));
     // Dedicated native-REST bearer keyring (ADR 0010, migration 0019):
     // both halves present and valid, or neither (endpoints fail closed
     // per-request). A half-configured keyring refuses to start, like the
@@ -5953,6 +5959,14 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+    }
+
+    async fn open_protected_play(
+        &self,
+        open: &crate::protected_player::PlayOpen<'_>,
+    ) -> Result<String, StoreError> {
+        let env = self.env.as_ref().ok_or(StoreError)?;
+        Self::bounded(private_browser_custody::play_open(env, open), 4_500).await
     }
 
     #[cfg(not(feature = "browser-playback-worker"))]
@@ -11620,8 +11634,10 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    use handlers::browser_playback_relay::{relay, MEDIA_PREFIX};
-    if request.method != "GET" || !request.path.starts_with(MEDIA_PREFIX) {
+    use handlers::browser_playback_relay::{relay, MEDIA_PREFIX, PIECE_PREFIX};
+    // Off, a piece path is an unknown route like any other.
+    let piece = !ctx.cfg.protected_player.is_off() && request.path.starts_with(PIECE_PREFIX);
+    if request.method != "GET" || !(piece || request.path.starts_with(MEDIA_PREFIX)) {
         return None;
     }
     if *collected != CollectedBody::Complete(Vec::new()) {
@@ -12115,6 +12131,7 @@ fn owns_browser_playback_path(path: &str) -> bool {
             | RESOLVE_PATH
     ) || crate::native_rest::play_end_target(path).is_some()
         || path.starts_with(handlers::browser_playback_relay::MEDIA_PREFIX)
+        || path.starts_with(handlers::browser_playback_relay::PIECE_PREFIX)
         || path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX)
         || catalogue_art::Target::path(path).is_some()
         || ["/v1/tracks/", "/v1/releases/"].into_iter().any(|prefix| {
@@ -12438,7 +12455,17 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             stream_get,
         ))
         .await
-        .map(|response| ("GET /v1/plays/media/{track}/{tab}/{play}".into(), response)),
+        .map(|response| {
+            let route = if request
+                .path
+                .starts_with(handlers::browser_playback_relay::PIECE_PREFIX)
+            {
+                "GET /v1/plays/pieces/{track}/{tab}/{play}/{n}"
+            } else {
+                "GET /v1/plays/media/{track}/{tab}/{play}"
+            };
+            (route.into(), response)
+        }),
     };
     if let Some((route, result)) = playback_response {
         let result = result.and_then(|response| response.map_err(|_| handlers::unavailable()));

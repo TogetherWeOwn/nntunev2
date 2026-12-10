@@ -36,6 +36,12 @@ pub const DELIVERED_PATH: &str = "/delivered";
 /// method). Debits the account's clock and may record a delivered interval
 /// in the same call (`crate::clock`); only the stream Worker calls it.
 pub const ADMIT_PATH: &str = "/admit";
+/// Play-open route on the pool Durable Object: agrees one play's key
+/// (`crate::piece`). Only the stream Worker calls it.
+pub const PLAY_OPEN_PATH: &str = "/play-open";
+/// Piece route on the pool Durable Object: releases one piece's key behind
+/// the listening clock (`crate::piece`). Only the stream Worker calls it.
+pub const PIECE_PATH: &str = "/piece";
 
 /// Play route: method the public Worker fetch serves.
 pub const PLAY_METHOD: &str = "GET";
@@ -44,6 +50,10 @@ pub const PLAY_METHOD: &str = "GET";
 pub const PLAY_PATH_PREFIX: &str = "/play/";
 /// Exact public path forwarded to the API's signed source callback handler.
 pub const SOURCE_CALLBACK_PATH: &str = "/v1/internal/request-fulfilment/source-callback";
+/// Internal-host path the API opens a protected play on (`POST`).
+pub const INTERNAL_PLAY_OPEN_PATH: &str = nntune_core::playback_custody::PLAY_OPEN_PATH;
+/// Internal-host path prefix of one sealed piece: `/piece/{track_id}/{n}` (`GET`).
+pub const PIECE_PATH_PREFIX: &str = "/piece/";
 
 /// Fallback for an unmatched public Worker request.
 pub const PUBLIC_FETCH_STATUS: u16 = 404;
@@ -117,15 +127,22 @@ pub enum PoolAction {
     RunDelivered,
     /// Run request validation for one listening-clock debit (`POST /admit`).
     RunAdmit,
+    /// Agree one play's key (`POST /play-open`).
+    RunPlayOpen,
+    /// Release one piece's key behind the clock (`POST /piece`).
+    RunPiece,
 }
 
-/// Decide what one Durable Object request runs: the probe, body, delivered or
-/// admit route, or a portable refusal. Exact method+path
+/// Decide what one Durable Object request runs: the probe, body, delivered,
+/// admit, play-open or piece route, or a portable refusal. Exact method+path
 /// only, and a right-route request on an owner-less instance is refused
 /// before any dial.
 pub fn decide_pool_action(method: &str, path: &str, has_owner_name: bool) -> PoolAction {
     if method != PROBE_METHOD
-        || !matches!(path, PROBE_PATH | BODY_PATH | DELIVERED_PATH | ADMIT_PATH)
+        || !matches!(
+            path,
+            PROBE_PATH | BODY_PATH | DELIVERED_PATH | ADMIT_PATH | PLAY_OPEN_PATH | PIECE_PATH
+        )
     {
         return PoolAction::Respond(ProbeDecision::NotFound);
     }
@@ -136,6 +153,8 @@ pub fn decide_pool_action(method: &str, path: &str, has_owner_name: bool) -> Poo
         BODY_PATH => PoolAction::RunBody,
         DELIVERED_PATH => PoolAction::RunDelivered,
         ADMIT_PATH => PoolAction::RunAdmit,
+        PLAY_OPEN_PATH => PoolAction::RunPlayOpen,
+        PIECE_PATH => PoolAction::RunPiece,
         _ => PoolAction::RunProbe,
     }
 }
@@ -190,6 +209,10 @@ pub enum PublicRoute {
     Play { track_id: String },
     /// The API verifies this notice and updates its owner request queue.
     SourceCallback,
+    /// The API opens a protected play (`POST /internal/play-open`, internal host only).
+    PlayOpen,
+    /// One sealed piece of a track (`GET /piece/<track_id>/<n>`, internal host only).
+    Piece { track_id: String, n: u32 },
     /// Everything else: the [`decide_public_fetch`] `404`.
     NotFound,
 }
@@ -203,11 +226,34 @@ pub fn parse_play_path(path: &str) -> Option<String> {
     crate::meter::is_valid_key_field(track_id, 512).then(|| track_id.to_string())
 }
 
+/// Extract the track id and piece number from a piece-route path. The number
+/// is a plain decimal of at most six digits with no leading zero.
+pub fn parse_piece_path(path: &str) -> Option<(String, u32)> {
+    let (track_id, n) = path.strip_prefix(PIECE_PATH_PREFIX)?.split_once('/')?;
+    let plain = (1..=6).contains(&n.len())
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && (n == "0" || !n.starts_with('0'));
+    if !plain || !crate::meter::is_valid_key_field(track_id, 512) {
+        return None;
+    }
+    Some((track_id.to_string(), n.parse().ok()?))
+}
+
 /// Decide what one public Worker fetch request runs. Playback accepts GET,
 /// the source callback accepts POST, and the Durable Object routes stay private.
-pub fn decide_public_route(method: &str, path: &str) -> PublicRoute {
+/// Play-open and pieces answer only a request that came over the service
+/// binding (`internal`).
+pub fn decide_public_route(method: &str, path: &str, internal: bool) -> PublicRoute {
     if method == "POST" && path == SOURCE_CALLBACK_PATH {
         return PublicRoute::SourceCallback;
+    }
+    if internal && method == "POST" && path == INTERNAL_PLAY_OPEN_PATH {
+        return PublicRoute::PlayOpen;
+    }
+    if internal && method == PLAY_METHOD {
+        if let Some((track_id, n)) = parse_piece_path(path) {
+            return PublicRoute::Piece { track_id, n };
+        }
     }
     if method != PLAY_METHOD {
         return PublicRoute::NotFound;
@@ -289,7 +335,7 @@ mod tests {
     #[test]
     fn public_callback_route_requires_exact_post_path() {
         assert_eq!(
-            decide_public_route("POST", SOURCE_CALLBACK_PATH),
+            decide_public_route("POST", SOURCE_CALLBACK_PATH, false),
             PublicRoute::SourceCallback
         );
         for (method, path) in [
@@ -302,8 +348,49 @@ mod tests {
             ),
             ("POST", "/v1/track-requests"),
         ] {
-            assert_eq!(decide_public_route(method, path), PublicRoute::NotFound);
+            assert_eq!(
+                decide_public_route(method, path, false),
+                PublicRoute::NotFound
+            );
         }
+    }
+
+    #[test]
+    fn play_open_and_pieces_answer_only_the_internal_host_with_exact_shapes() {
+        let piece = PublicRoute::Piece {
+            track_id: "track-9".into(),
+            n: 12,
+        };
+        assert_eq!(
+            decide_public_route("POST", INTERNAL_PLAY_OPEN_PATH, true),
+            PublicRoute::PlayOpen
+        );
+        assert_eq!(decide_public_route("GET", "/piece/track-9/12", true), piece);
+        for (method, path, internal) in [
+            ("POST", INTERNAL_PLAY_OPEN_PATH, false),
+            ("GET", INTERNAL_PLAY_OPEN_PATH, true),
+            ("GET", "/piece/track-9/12", false),
+            ("POST", "/piece/track-9/12", true),
+            ("GET", "/piece/track-9/012", true),
+            ("GET", "/piece/track-9/1234567", true),
+            ("GET", "/piece/track-9/-1", true),
+            ("GET", "/piece/track-9/4294967296", true),
+            ("GET", "/piece/track-9", true),
+            ("GET", "/piece//1", true),
+            ("GET", "/piece/a/b/1", true),
+            ("GET", "/piece/track-9/1/", true),
+        ] {
+            assert_eq!(
+                decide_public_route(method, path, internal),
+                PublicRoute::NotFound,
+                "{method} {path} internal={internal}"
+            );
+        }
+        assert_eq!(
+            parse_piece_path("/piece/t/0"),
+            Some(("t".to_string(), 0)),
+            "piece zero is plain"
+        );
     }
 
     #[test]
@@ -417,6 +504,8 @@ mod tests {
             .expect("public fetch handler");
         let body = tokens(&public_fetch.block);
         assert!(body.contains("routes :: decide_public_route"));
+        assert!(body.contains("PublicRoute :: PlayOpen"));
+        assert!(body.contains("PublicRoute :: Piece"));
         assert!(body.contains("routes :: decide_public_fetch"));
         assert!(body.contains("play_fetch"));
         assert!(body.contains("forward_source_callback"));
@@ -479,7 +568,7 @@ mod tests {
             "Durable Object fetch handler must not carry cfg/other attributes"
         );
         let expected_durable_object_fetch = syn::parse_str::<syn::ImplItemFn>(
-            "async fn fetch(&self, mut req: Request) -> Result<Response> {\n                let has_owner_name = self.state.id().name().is_some();\n                match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {\n                    PoolAction::Respond(ProbeDecision::NotFound) => Response::error(ProbeDecision::NotFound.body(), ProbeDecision::NotFound.status(),),\n                    PoolAction::Respond(decision) => respond(route_reply(decision)),\n                    PoolAction::RunProbe => respond(self.probe(&mut req).await),\n                    PoolAction::RunBody => respond_body(self.body(&mut req).await),\n                    PoolAction::RunDelivered => respond(self.delivered(&mut req).await),\n                    PoolAction::RunAdmit => respond(self.admit(&mut req).await),\n                }\n            }",
+            "async fn fetch(&self, mut req: Request) -> Result<Response> {\n                let has_owner_name = self.state.id().name().is_some();\n                match routes::decide_pool_action(&req.inner().method(), &req.path(), has_owner_name) {\n                    PoolAction::Respond(ProbeDecision::NotFound) => Response::error(ProbeDecision::NotFound.body(), ProbeDecision::NotFound.status(),),\n                    PoolAction::Respond(decision) => respond(route_reply(decision)),\n                    PoolAction::RunProbe => respond(self.probe(&mut req).await),\n                    PoolAction::RunBody => respond_body(self.body(&mut req).await),\n                    PoolAction::RunDelivered => respond(self.delivered(&mut req).await),\n                    PoolAction::RunAdmit => respond(self.admit(&mut req).await),\n                    PoolAction::RunPlayOpen => respond(self.play_open(&mut req).await),\n                    PoolAction::RunPiece => respond(self.piece(&mut req).await),\n                }\n            }",
         )
         .expect("parse expected Durable Object handler");
         assert_eq!(

@@ -369,6 +369,21 @@ fn every_store_method_races_its_statements_through_the_shared_seam() {
                 function_body(&source, "asyncfnacquire_private_aware_lease("),
                 "acquire_private_aware_lease",
             );
+        } else if name == "open_protected_play" {
+            // A Stream service-binding call, not a statement: no database
+            // client exists to escape the seam, so the whole body must be
+            // the one bounded call.
+            let body = function_body(piece, name);
+            assert!(
+                body.ends_with(
+                    "Self::bounded(private_browser_custody::play_open(env,open),4_500).await}"
+                ),
+                "open_protected_play must race its one Stream call through Self::bounded"
+            );
+            assert!(
+                !body.contains("connect"),
+                "open_protected_play opens no database client"
+            );
         } else if name == "invite_by_hash" {
             let lookup = function_body(piece, name)
                 .strip_suffix("lookup.resolve(&mutclient).await}")

@@ -56,6 +56,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: true,
     },
     CodeSpec {
+        code: "piece_budget_exhausted",
+        status: 429,
+        retryable: true,
+    },
+    CodeSpec {
         code: "internal_error",
         status: 500,
         retryable: true,
@@ -108,6 +113,7 @@ fn public_message(code: &str) -> &'static str {
         "invalid_request" => "invalid request",
         "range_not_satisfiable" => "range not satisfiable",
         "rate_limited" => "too many requests",
+        "piece_budget_exhausted" => "listening budget used up",
         "corrupt_content" => "content could not be decoded",
         "transport_port_not_allowed" => "upstream endpoint not allowed",
         "upstream_unavailable" => "upstream unavailable",
@@ -167,6 +173,9 @@ impl ApiError {
     }
     pub fn rate_limited() -> Self {
         Self::from_code("rate_limited")
+    }
+    pub fn piece_budget_exhausted() -> Self {
+        Self::from_code("piece_budget_exhausted")
     }
     pub fn internal_error() -> Self {
         Self::from_code("internal_error")

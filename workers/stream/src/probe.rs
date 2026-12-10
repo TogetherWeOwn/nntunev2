@@ -127,12 +127,22 @@ impl ProbeError {
 }
 
 /// HTTP answer for one probe call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProbeReply {
     pub status: u16,
     /// JSON: a [`ProbeOutcome`] on `200`, `{"error": <code>}` otherwise.
     pub body: String,
     pub retry_after_secs: Option<u64>,
+}
+
+/// The body of a granted piece carries its key, so it stays out of `Debug`.
+impl std::fmt::Debug for ProbeReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeReply")
+            .field("status", &self.status)
+            .field("retry_after_secs", &self.retry_after_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<Result<ProbeOutcome, ProbeError>> for ProbeReply {

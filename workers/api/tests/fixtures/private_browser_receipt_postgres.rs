@@ -56,6 +56,7 @@ pub(super) async fn receipt_retries(
         request_id: Some("09845e3c-8711-4d64-9c63-997b43d09a6b".into()),
         auto_advance: false,
         challenge: None,
+        client_pub: None,
     };
     let set_private = async |tab: &str| {
         writer.execute(
@@ -396,6 +397,7 @@ async fn newest_play_wins(
         request_id: None,
         auto_advance: false,
         challenge: None,
+        client_pub: None,
     };
     // Takeover never skips the access checks.
     set_state("invite").await;
@@ -427,6 +429,7 @@ async fn newest_play_wins(
             request_id: None,
             auto_advance,
             challenge: None,
+            client_pub: None,
         };
         assert!(open(reader, &again).await.is_none());
     }

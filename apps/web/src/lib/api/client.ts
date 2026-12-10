@@ -24,6 +24,15 @@ export { isMemberInviteCode } from './invites.js';
 
 export type FetchFn = typeof fetch;
 
+/** Added to a browser play start that sent `client_pub`: the server's key and the piece protocol version. */
+export type ProtectedStartReply = { serverPub: string; protocol: number };
+
+export type PlayPiece =
+	| { kind: 'piece'; bytes: ArrayBuffer }
+	| { kind: 'budget'; retryAfterSeconds: number | null }
+	| { kind: 'superseded' }
+	| { kind: 'not_found' };
+
 export interface ApiClientOptions {
 	baseUrl: string;
 	fetchFn?: FetchFn;
@@ -688,7 +697,7 @@ export class ApiClient {
 		});
 	}
 
-	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean } | { enabled: boolean }), signal: AbortSignal) {
+	async writeBrowserPlayback(body: { session_id: string } & ({ track_id: string; play_id?: string; auto_advance?: boolean; client_pub?: string } | { enabled: boolean }), signal: AbortSignal) {
 		const binding = this.session?.binding;
 		if (this.baseUrl || !binding) throw new Error('Browser playback requires a verified same-origin session');
 		const toggle = 'enabled' in body;
@@ -744,6 +753,29 @@ export class ApiClient {
 			.then((value) => { this.playToken = { value, at: Date.now() }; })
 			.catch(() => undefined)
 			.finally(() => { this.presolving = false; });
+	}
+
+	/**
+	 * One sealed 10 second piece of a protected play. The refusals the player acts on come back
+	 * as values; anything else throws.
+	 */
+	async fetchPlayPiece(trackId: string, tabId: string, playId: string, n: number, signal: AbortSignal): Promise<PlayPiece> {
+		if (this.baseUrl) throw new Error('Protected playback requires a same-origin session');
+		if (!Number.isInteger(n) || n < 0 || n > 999_999) throw new RangeError('Invalid piece number');
+		const path = `/v1/plays/pieces/${[trackId, tabId, playId].map(encodeURIComponent).join('/')}/${n}`;
+		try {
+			const { data } = await this.requestWithStatus<Blob>(path, { method: 'GET', signal }, { binary: true });
+			return { kind: 'piece', bytes: await data.arrayBuffer() };
+		} catch (error) {
+			if (error instanceof ApiError) {
+				if (error.status === 429 && error.code === 'piece_budget_exhausted') {
+					return { kind: 'budget', retryAfterSeconds: error.retryAfterSeconds ?? null };
+				}
+				if (error.status === 409 && error.code === 'superseded') return { kind: 'superseded' };
+				if (error.status === 404) return { kind: 'not_found' };
+			}
+			throw error;
+		}
 	}
 
 	async delete<T>(path: string, headers?: Record<string, string>, body?: unknown, keepalive?: boolean): Promise<T> {
@@ -1452,6 +1484,8 @@ export class ApiClient {
 				const failure = new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 				const siteKey = (body as { site_key?: unknown } | null)?.site_key;
 				if (parsed.code === 'turnstile_required' && typeof siteKey === 'string') failure.siteKey = siteKey;
+				const wait = response.headers.get('retry-after');
+				if (wait && /^\d{1,6}$/.test(wait)) failure.retryAfterSeconds = Number(wait);
 				throw failure;
 			}
 			if (response.status === 204) {
