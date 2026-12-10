@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { artistImagePath } from '#lib/catalogue/client.js';
-	import { artistView, cardId, cardLines } from '#lib/catalogue/artist-view.svelte.js';
+	import { artistView, cardId, cardLines, saveIds } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import LatestRelease from '#lib/catalogue/LatestRelease.svelte';
 	import { latestRelease } from '#lib/catalogue/new-releases.js';
@@ -108,9 +108,10 @@
 			<Shelf title="Discography" href={`/artist/${mbid}/discography`}>
 				{#snippet controls()}<ReleaseChips tabs={artist.tabs} {current} onpick={artist.pick} />{/snippet}
 				{@const lines = cardLines(albums)}
+				{@const saveId = saveIds(albums)}
 				{#each albums.filter(current.match) as album (cardId(album))}
 					<MediaCard title={album.title} lines={lines(album)} art={artAt(album.art_url, 250)} href={`/album/${cardId(album)}`}
-						save={{ kind: 'album', id: cardId(album), title: album.title, subtitle: album.artist ?? head.name, artPath: album.art_url }} />
+						save={{ kind: 'album', id: saveId(album), title: album.title, subtitle: album.artist ?? head.name, artPath: album.art_url }} />
 				{/each}
 			</Shelf>
 		{:else if !popular.length}

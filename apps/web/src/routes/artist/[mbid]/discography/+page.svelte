@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { artistImagePath } from '#lib/catalogue/client.js';
-	import { artistView, cardId, cardLines } from '#lib/catalogue/artist-view.svelte.js';
+	import { artistView, cardId, cardLines, saveIds } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import MediaCard from '#lib/catalogue/MediaCard.svelte';
 	import ReleaseChips from '#lib/catalogue/ReleaseChips.svelte';
@@ -29,12 +29,13 @@
 		{#if artist.current}
 			{@const current = artist.current}
 			{@const lines = cardLines(detail.albums)}
+			{@const saveId = saveIds(detail.albums)}
 			<section class="releases" aria-label="Releases">
 				<ReleaseChips tabs={artist.tabs} {current} onpick={artist.pick} />
 				<div class="grid">
 					{#each detail.albums.filter(current.match) as album (cardId(album))}
 						<MediaCard title={album.title} lines={lines(album)} art={artAt(album.art_url, 250)} href={`/album/${cardId(album)}`}
-						save={{ kind: 'album', id: cardId(album), title: album.title, subtitle: album.artist ?? detail.artist.name, artPath: album.art_url }} />
+						save={{ kind: 'album', id: saveId(album), title: album.title, subtitle: album.artist ?? detail.artist.name, artPath: album.art_url }} />
 					{/each}
 				</div>
 			</section>
