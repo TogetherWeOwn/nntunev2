@@ -68,6 +68,9 @@ pub enum SettingKey {
     /// While on, a member's API key starts plays only once an admin approved
     /// that member (`api_playback_approvals`). Defaults off.
     ApiPlaybackApprovalRequired,
+    /// Record per-play listening signals for the log-only ripping detector.
+    /// Defaults off.
+    RippingDetector,
 }
 
 /// Every typed key, in stable display order.
@@ -80,6 +83,7 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::TurnstilePlay,
     SettingKey::DbscEnabled,
     SettingKey::ApiPlaybackApprovalRequired,
+    SettingKey::RippingDetector,
 ];
 
 impl SettingKey {
@@ -93,6 +97,7 @@ impl SettingKey {
             SettingKey::TurnstilePlay => "turnstile_play_enabled",
             SettingKey::DbscEnabled => "dbsc_enabled",
             SettingKey::ApiPlaybackApprovalRequired => "api_playback_approval_required",
+            SettingKey::RippingDetector => "ripping_detector",
         }
     }
 
@@ -115,6 +120,7 @@ impl SettingKey {
             SettingKey::TurnstileSignin | SettingKey::TurnstilePlay => 0,
             SettingKey::DbscEnabled => 0,
             SettingKey::ApiPlaybackApprovalRequired => 0,
+            SettingKey::RippingDetector => 0,
         }
     }
 
@@ -130,7 +136,8 @@ impl SettingKey {
             | SettingKey::TurnstileSignin
             | SettingKey::TurnstilePlay
             | SettingKey::DbscEnabled
-            | SettingKey::ApiPlaybackApprovalRequired => (0, 1),
+            | SettingKey::ApiPlaybackApprovalRequired
+            | SettingKey::RippingDetector => (0, 1),
         }
     }
 

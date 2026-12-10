@@ -36,6 +36,13 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 				{ user_id: 'fixture-owner', approved: true, last_used_at: null, keys: 0 }
 			]
 		} }));
+		await page.route('**/v1/admin/ripping-suspects', (route) => route.fulfill({ json: {
+			enabled: true, window_days: 7, truncated: false,
+			suspects: [{ user_id: 'fixture-ripper', strong: true, plays: 400, hours: 130, findings: [
+				{ pattern: 'all_day', detail: '20+ hours of audio a day on each of 3 days in a row' },
+				{ pattern: 'hosting_network', detail: '15 of 20 plays came from cloud or hosting networks' }
+			] }]
+		} }));
 		await page.route('**/v1/admin/track-requests', (route) => route.fulfill({ json: {
 			session_binding: visualBinding,
 			requests: [{

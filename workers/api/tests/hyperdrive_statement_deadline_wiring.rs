@@ -191,6 +191,13 @@ fn assert_bounded(piece: &str, name: &str) {
             "crate::play_counts::READ_TIMEOUT_MS",
             "self.connect()",
         )
+    } else if name == "record_play_signal" {
+        // The detector's write rides beside the Stream fetch and gives up early.
+        (
+            "Self::bounded",
+            "crate::ripping::SIGNAL_TIMEOUT_MS",
+            "self.connect()",
+        )
     } else if name == "live_match" {
         // TWO Music abandons a live request after 8 s.
         ("Self::bounded", "LIVE_MATCH_TIMEOUT_MS", "self.connect()")

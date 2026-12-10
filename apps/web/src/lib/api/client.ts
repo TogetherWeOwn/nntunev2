@@ -371,6 +371,22 @@ const isApiPlaybackHolder = (value: unknown): value is ApiPlaybackHolder => {
 	return isMemberId(row?.user_id) && typeof row.approved === 'boolean' && isCount(row.keys) &&
 		(row.last_used_at === null || isEpoch(row.last_used_at));
 };
+const ADMIN_RIPPING = '/v1/admin/ripping-suspects';
+/** One pattern the log-only detector found in a member's last week of plays. */
+export type RippingFinding = { pattern: string; detail: string };
+/** `strong` is round-the-clock or all-day listening, or two patterns at once. The detector acts on nothing. */
+export type RippingSuspect = { user_id: string; strong: boolean; plays: number; hours: number; findings: RippingFinding[] };
+export type RippingOverview = { enabled: boolean; window_days: number; truncated: boolean; suspects: RippingSuspect[] };
+const isRippingFinding = (value: unknown): value is RippingFinding => {
+	const row = value as Partial<RippingFinding> | null;
+	return typeof row?.pattern === 'string' && /^[a-z_]{1,40}$/.test(row.pattern) && typeof row.detail === 'string' &&
+		row.detail.length <= 200;
+};
+const isRippingSuspect = (value: unknown): value is RippingSuspect => {
+	const row = value as Partial<RippingSuspect> | null;
+	return isMemberId(row?.user_id) && typeof row.strong === 'boolean' && isCount(row.plays) && isCount(row.hours) &&
+		Array.isArray(row.findings) && row.findings.length >= 1 && row.findings.length <= 6 && row.findings.every(isRippingFinding);
+};
 export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
 export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
@@ -467,6 +483,8 @@ const isSmallInt = (value: unknown): value is number =>
 	typeof value === 'number' && Number.isInteger(value) && value >= -32_768 && value <= 32_767;
 const invalidApiPlayback = (status: number) =>
 	new ApiError(status, 'request_failed', 'Invalid API playback response', null, false);
+const invalidRipping = (status: number) =>
+	new ApiError(status, 'request_failed', 'Invalid ripping detector response', null, false);
 const invalidTrackRequests = (status: number) =>
 	new ApiError(status, 'request_failed', 'Invalid track request response', null, false);
 
@@ -1210,6 +1228,28 @@ export class ApiClient {
 			!holders.every(isApiPlaybackHolder) || !isCount(approved_total) || !isCount(holders_total) || !isCount(would_lose_total))
 			throw invalidApiPlayback(status);
 		return { switch: on, holders, approved_total, holders_total, would_lose_total };
+	}
+
+	/** Admin read: whether the log-only detector records, and the members whose last week shows a pattern (at most 200). */
+	async readRippingSuspects(signal: AbortSignal): Promise<RippingOverview> {
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			ADMIN_RIPPING, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const { enabled, window_days, truncated, suspects } = data ?? {};
+		if (status !== 200 || typeof enabled !== 'boolean' || !isCount(window_days) || typeof truncated !== 'boolean' ||
+			!Array.isArray(suspects) || suspects.length > 200 || !suspects.every(isRippingSuspect))
+			throw invalidRipping(status);
+		return { enabled, window_days, truncated, suspects };
+	}
+
+	/** Turns detector recording on or off through the audited settings write. Do not retry. */
+	async setRippingDetector(on: boolean, signal: AbortSignal): Promise<boolean> {
+		const { data, status } = await this.requestWithStatus<{ key?: unknown; value?: unknown } | null>(
+			`${ADMIN_SETTINGS}/ripping_detector`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: on ? 1 : 0 }) }
+		);
+		if (status !== 200 || data?.key !== 'ripping_detector' || data.value !== (on ? 1 : 0)) throw invalidRipping(status);
+		return on;
 	}
 
 	/** Audited and idempotent admin write for one member. An unknown member answers 422 (404 is the hidden admin namespace). Do not retry. */
