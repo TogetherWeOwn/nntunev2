@@ -7,7 +7,8 @@ JOIN public.storage_validated_digest_references r
 JOIN public.storage_library_namespaces n
   ON (n.id, n.environment_id) = (w.library_id, w.environment_id)
 WHERE (SELECT allowed FROM access) AND s.accepted_seq > 0
-  AND (s.track_id = $7::text::uuid OR t.mbid = $7::text::uuid)
+  AND s.track_id IN (SELECT $7::text::uuid UNION ALL
+      SELECT m.id FROM public.tracks m WHERE m.mbid = $7::text::uuid)
   AND (w.environment_id, w.library_id) = ($4::text::uuid, $5::text::uuid)
   AND n.owner_id IS NULL AND extract(epoch FROM statement_timestamp()) < $6
   AND NOT w.quarantined AND w.deleting_at IS NULL
