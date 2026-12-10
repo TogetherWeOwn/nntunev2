@@ -107,6 +107,8 @@ pub fn from_title(title: &str) -> Option<bool> {
         })
 }
 
+// Shared by every request the isolate is serving at once, so one request may
+// take another's misses or drop its own past the cap; the next read notes them again.
 thread_local! {
     static MISSES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }

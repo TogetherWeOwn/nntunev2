@@ -11821,7 +11821,7 @@ pub(crate) fn build_sha_from_env(env: &Env) -> String {
     crate::logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
 }
 
-/// Looks up the recordings a request left without a fresh `explicit` flag.
+/// Looks up the recordings the isolate's recent reads left without a fresh `explicit` flag.
 /// Runs under `wait_until`, so a failure is only logged.
 #[cfg(all(target_arch = "wasm32", not(feature = "browser-playback-worker")))]
 pub(crate) async fn fill_explicit(env: Env, misses: Vec<String>) {
