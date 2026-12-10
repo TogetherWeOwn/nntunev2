@@ -71,7 +71,7 @@ const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
 /// A list waits this long for its cards' edition covers, then keeps the group's image.
-const COVER_READ_MS: u64 = 1_500;
+const COVER_READ_MS: u64 = 4_000;
 
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
