@@ -6,7 +6,8 @@ import { CACHE_BYTES, CACHE_PIECES, PieceCache } from './pieceCache.js';
 
 const dir = new URL('../../../../static/player-engine/', import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, dir));
-const manifest = JSON.parse(read('manifest.json').toString()) as {
+const text = (name: string) => readFileSync(new URL(name, dir), 'utf8');
+const manifest = JSON.parse(text('manifest.json')) as {
 	wasm: string;
 	worklet: string;
 	protocol: number;
@@ -33,7 +34,7 @@ describe('the committed engine artifact', () => {
 
 	it('exports exactly what the worklet reaches', () => {
 		const exported = WebAssembly.Module.exports(new WebAssembly.Module(read(manifest.wasm))).map((e) => e.name);
-		const source = read(manifest.worklet).toString();
+		const source = text(manifest.worklet);
 		const reached = new Set([...source.matchAll(/\bwasm\.([A-Za-z0-9_$]+)/g)].map((m) => m[1]));
 		// Memory, and the two hooks wasm-bindgen exports for `panic = "abort"`; nothing else is exported.
 		for (const name of ['memory', '__abort_handler', '__instance_terminated']) reached.add(name);
@@ -41,7 +42,7 @@ describe('the committed engine artifact', () => {
 	});
 
 	it('only calls Engine methods the glue defines', () => {
-		const source = read(manifest.worklet).toString();
+		const source = text(manifest.worklet);
 		const glue = /class Engine \{([\s\S]*?)\n\}\n/.exec(source)?.[1] ?? '';
 		const methods = new Set([...glue.matchAll(/^\t?\s{4}(?:static )?([a-z_]+)\(/gm)].map((m) => m[1]));
 		const processor = source.slice(source.indexOf('class NntuneEngineProcessor'));
@@ -51,7 +52,7 @@ describe('the committed engine artifact', () => {
 	});
 
 	it('needs no TextDecoder at load', () => {
-		const source = read(manifest.worklet).toString();
+		const source = text(manifest.worklet);
 		const prelude = source.indexOf("typeof TextDecoder === 'undefined'");
 		const decoder = source.indexOf('new TextDecoder');
 		expect(prelude).toBeGreaterThanOrEqual(0);
