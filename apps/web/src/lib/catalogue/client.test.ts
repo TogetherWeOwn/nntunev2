@@ -65,7 +65,10 @@ describe('catalogue parsing', () => {
 		expect(album.album.release_mbid).toBe(B);
 		const shown = parseAlbum({ album: { mbid: A, title: 'T', release_mbid: B, art_url: `/v1/releases/${B}/art` }, tracks: [{ mbid: C, title: 'One', available: true }] });
 		expect([shown.album.art_url, shown.tracks[0]?.art_url]).toEqual([`/v1/art/release/${B}/500`, `/v1/art/release/${B}/500`]);
-		expect(parseAlbum({ album: { mbid: A, title: 'T', release_mbid: B, art_url: `/v1/releases/${C}/art` } }).album.art_url).toBeNull();
+		// A list row names the edition its page shows in the art path alone; its release_mbid, when it has one, is another release.
+		const cover = (art_url: string, release_mbid?: string) => parseSearch({ albums: [{ mbid: A, title: 'T', art_url, ...(release_mbid && { release_mbid }) }] }).albums[0]?.art_url;
+		expect([cover(`/v1/releases/${C}/art`), cover(`/v1/releases/${C.toUpperCase()}/art`, B)]).toEqual([`/v1/art/release/${C}/500`, `/v1/art/release/${C}/500`]);
+		expect([cover('/v1/releases/nope/art'), cover(`/v1/releases/${C}/art/x`), cover(`https://evil.example/v1/releases/${C}/art`)]).toEqual([null, null, null]);
 		expect(album.tracks[0]).toMatchObject({ medium_no: 1, track_no: 2, available: false, release: 'T', other_version: true });
 		expect(album.versions).toEqual([{ release_mbid: C, title: 'T (Remaster)', year: 2020, countries: ['JP'], track_count: 16, playable_count: 0 }]);
 	});

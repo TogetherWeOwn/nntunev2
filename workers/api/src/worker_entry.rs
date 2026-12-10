@@ -8518,6 +8518,30 @@ impl Store for PgStore {
         Ok(found.unwrap_or_default())
     }
 
+    async fn group_editions(
+        &self,
+        groups: &[&str],
+    ) -> Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_detail::group_editions(&tx, groups)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.group_editions");
+                        StoreError
+                    })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn artist_extras(
         &self,
         mbid: &str,

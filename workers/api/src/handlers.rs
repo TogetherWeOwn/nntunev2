@@ -2923,6 +2923,14 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<String>, StoreError>> {
         async { Ok(Vec::new()) }
     }
+    /// The editions of release groups as the album page builds them, to say
+    /// which one each page shows. Groups the mirror lacks are absent.
+    fn group_editions(
+        &self,
+        _groups: &[&str],
+    ) -> impl Future<Output = Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
     fn new_releases(
         &self,
         _query: &crate::catalogue_new_releases::NewReleasesQuery,
@@ -6870,6 +6878,13 @@ where
         found.albums.truncate(parsed.limit);
         found.artists.truncate(parsed.limit);
     }
+    let groups: Vec<&str> = found.albums.iter().map(|a| a.mbid.as_str()).collect();
+    let covers = shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await;
+    for album in &mut found.albums {
+        if let Some(cover) = shown_cover(&covers, &album.mbid) {
+            album.art_url = cover;
+        }
+    }
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
         "artists": found.artists,
@@ -7032,6 +7047,16 @@ where
     items
         .iter_mut()
         .for_each(|s| s.explicit = flags.get(&s.mbid).copied().flatten());
+    let groups: Vec<&str> = (items.iter())
+        .filter(|s| s.kind == crate::catalogue_suggest::Kind::Album)
+        .map(|s| s.mbid.as_str())
+        .collect();
+    let covers = shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await;
+    for item in &mut items {
+        if let Some(cover) = shown_cover(&covers, &item.mbid) {
+            item.art_url = Some(cover);
+        }
+    }
     catalogue_response(&serde_json::json!({
         "query": parsed.q,
         "items": items,
@@ -7060,9 +7085,16 @@ where
         Ok(parsed) => parsed,
         Err(message) => return validation_failed(message),
     };
-    let Ok(feed) = ctx.store.new_releases(&parsed).await else {
+    let Ok(mut feed) = ctx.store.new_releases(&parsed).await else {
         return unavailable();
     };
+    let groups: Vec<&str> = feed.items.iter().map(|i| i.hit.mbid.as_str()).collect();
+    let covers = shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await;
+    for item in &mut feed.items {
+        if let Some(cover) = shown_cover(&covers, &item.hit.mbid) {
+            item.hit.art_url = cover;
+        }
+    }
     match available_recordings(ctx.store, ctx.cfg, &user_id, bearer, &feed.recordings()).await {
         Ok(available) => catalogue_response(&feed.render(&available)),
         Err(_) => unavailable(),
@@ -7089,9 +7121,16 @@ where
         Err(resp) => return resp,
     };
     let body = if chart.albums() {
-        let Ok(found) = ctx.store.chart_albums(chart, ctx.now).await else {
+        let Ok(mut found) = ctx.store.chart_albums(chart, ctx.now).await else {
             return unavailable();
         };
+        let groups: Vec<&str> = found.entries.iter().map(|e| e.hit.mbid.as_str()).collect();
+        let covers = shown_covers(ctx.store, ctx.cfg, &user_id, None, &groups).await;
+        for entry in &mut found.entries {
+            if let Some(cover) = shown_cover(&covers, &entry.hit.mbid) {
+                entry.hit.art_url = cover;
+            }
+        }
         match available_recordings(ctx.store, ctx.cfg, &user_id, None, &found.recordings()).await {
             Ok(available) => charts::albums_response(chart, found, &available),
             Err(_) => return unavailable(),
@@ -7240,7 +7279,18 @@ where
             Err(_) => unavailable(),
         },
         Route::Section(_, section) => match ctx.store.artist_section(mbid, section).await {
-            Ok(Some(page)) => catalogue_response(&page.render()),
+            Ok(Some(mut page)) => {
+                if let crate::catalogue_artist_extras::Items::Albums(albums) = &mut page.items {
+                    let groups: Vec<&str> = albums.iter().map(|a| a.mbid.as_str()).collect();
+                    let covers = shown_covers(ctx.store, ctx.cfg, &user_id, bearer, &groups).await;
+                    for album in albums {
+                        if let Some(cover) = shown_cover(&covers, &album.mbid) {
+                            album.art_url = cover;
+                        }
+                    }
+                }
+                catalogue_response(&page.render())
+            }
             Ok(None) => not_found(),
             Err(_) => unavailable(),
         },
@@ -7406,6 +7456,55 @@ pub(crate) async fn available_recordings(
         .filter(|state| state.available)
         .map(|state| (state.mbid, None))
         .collect())
+}
+
+/// Albums read in one `shown_covers` call; a longer list keeps the group cover past it.
+const SHOWN_COVER_GROUPS: usize = 100;
+
+/// Release group to the release whose cover its album page shows for this
+/// caller, in one mirror read and one availability read. Covers only add: a
+/// failed read leaves every row with its group's cover.
+async fn shown_covers(
+    store: &impl Store,
+    cfg: &Config,
+    user_id: &str,
+    bearer: Option<(&str, &str)>,
+    groups: &[&str],
+) -> std::collections::HashMap<String, String> {
+    let mut seen = std::collections::HashSet::new();
+    let groups: Vec<&str> = (groups.iter().copied())
+        .filter(|g| crate::catalogue::is_catalogue_mbid(g) && seen.insert(*g))
+        .take(SHOWN_COVER_GROUPS)
+        .collect();
+    if groups.is_empty() {
+        return Default::default();
+    }
+    let Ok(pages) = store.group_editions(&groups).await else {
+        return Default::default();
+    };
+    let available = {
+        let mut recordings: Vec<&str> = pages.iter().flat_map(|p| p.recordings()).collect();
+        recordings.sort_unstable();
+        recordings.dedup();
+        available_recordings(store, cfg, user_id, bearer, &recordings).await
+    };
+    let Ok(available) = available else {
+        return Default::default();
+    };
+    pages
+        .into_iter()
+        .filter_map(|page| {
+            let group = page.album.hit.mbid.clone();
+            Some((group, page.shown_release(&available)?))
+        })
+        .collect()
+}
+
+/// The own-origin art path of the release `group`'s page shows, when known.
+fn shown_cover(covers: &std::collections::HashMap<String, String>, group: &str) -> Option<String> {
+    covers
+        .get(group)
+        .and_then(|release| crate::catalogue::release_art_path(release))
 }
 
 /// The private-listening policy, when browser playback is on.

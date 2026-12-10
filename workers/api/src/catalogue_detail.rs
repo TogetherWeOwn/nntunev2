@@ -167,6 +167,23 @@ const GROUP_EDITIONS_SQL: &str = concat!(
     display_title_join!(),
     " ORDER BY kept.year ASC NULLS LAST, kept.releases[1], t.medium_no, t.track_no"
 );
+// The same editions as `GROUP_EDITIONS_SQL`, for many groups at once and with the
+// recordings of each edition in place of its tracks' titles: only the album
+// page's choice of cover reads it, so the grouping, the cap and the order must
+// stay identical to that statement.
+const GROUPS_EDITIONS_SQL: &str = "WITH rel AS (SELECT r.release_group_mbid AS gid, r.mbid, r.year, \
+         array_agg(t.recording_mbid ORDER BY t.medium_no, t.track_no) AS recordings \
+       FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+       WHERE r.release_group_mbid = ANY($1::text[]::uuid[]) GROUP BY r.release_group_mbid, r.mbid, r.year), \
+     ed AS (SELECT gid, array_agg(mbid::text ORDER BY mbid ASC) AS releases, min(year) AS year, \
+         recordings, cardinality(recordings) AS n, row_number() OVER (PARTITION BY gid \
+           ORDER BY min(year) ASC NULLS LAST, cardinality(recordings), min(mbid::text)) AS k \
+       FROM rel GROUP BY gid, recordings, COALESCE(year::text, mbid::text)), \
+     kept AS (SELECT * FROM (SELECT ed.*, sum(n) OVER (PARTITION BY gid ORDER BY k) AS upto FROM ed) e \
+       WHERE k = 1 OR (k <= 200 AND upto <= 6000)) \
+     SELECT kept.gid::text AS gid, kept.releases, kept.year, kept.recordings::text[] AS recordings, \
+       CASE WHEN kept.k = 1 THEN (SELECT array_agg(mbid::text) FROM rel WHERE rel.gid = kept.gid) END AS album \
+     FROM kept ORDER BY kept.gid, kept.year ASC NULLS LAST, kept.releases[1]";
 
 /// One discography card: an edition of `hit`'s release group, opened by
 /// `release_mbid`, with its own title, year and cover.
@@ -371,6 +388,26 @@ impl AlbumPage {
         editions.chain(&self.group).cloned().collect()
     }
 
+    /// Every recording of every edition, which is what the page asks about.
+    fn track_mbids(&self) -> impl Iterator<Item = &str> {
+        (self.editions.iter()).flat_map(|e| e.tracks.iter().map(|t| t.mbid.as_str()))
+    }
+
+    /// The distinct recordings of every edition, sorted.
+    pub(crate) fn recordings(&self) -> Vec<&str> {
+        let mut mbids: Vec<&str> = self.track_mbids().collect();
+        mbids.sort_unstable();
+        mbids.dedup();
+        mbids
+    }
+
+    /// The release whose cover the page shows, opened without a release: a
+    /// list card that shows it agrees with the page it opens. `None` for an
+    /// album with no edition, which keeps the group's cover.
+    pub fn shown_release(self, available: &Playable) -> Option<String> {
+        self.resolve(available).0.release_mbid
+    }
+
     /// The opened release's edition, else the one with the most playable
     /// tracks, then the fewest unplayable, then the earliest. With nothing
     /// playable only the date counts, or the shortest sampler would stand for
@@ -517,9 +554,7 @@ impl Page {
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = match self {
             Self::Artist(page) => page.candidates.iter().map(|t| t.mbid.as_str()).collect(),
-            Self::Album(page) => (page.editions.iter())
-                .flat_map(|e| e.tracks.iter().map(|t| t.mbid.as_str()))
-                .collect(),
+            Self::Album(page) => page.track_mbids().collect(),
         };
         mbids.sort_unstable();
         mbids.dedup();
@@ -734,6 +769,72 @@ async fn artist_page(
         candidates,
         pool,
     }))
+}
+
+/// The editions of each of `groups` as the album page builds them, without
+/// titles or countries: enough to say which edition the page shows. A group the
+/// mirror lacks, or one with no release holding tracks, is absent.
+pub(crate) async fn group_editions(
+    db: &impl PgQuery,
+    groups: &[&str],
+) -> Result<Vec<AlbumPage>, Error> {
+    let rows = db
+        .query_typed(GROUPS_EDITIONS_SQL, &[(&groups, Type::TEXT_ARRAY)])
+        .await?;
+    let mut pages: Vec<AlbumPage> = Vec::new();
+    for row in &rows {
+        let gid: String = row.try_get("gid")?;
+        if pages.last().is_none_or(|p| p.album.hit.mbid != gid) {
+            pages.push(AlbumPage {
+                album: AlbumInfo {
+                    hit: AlbumHit {
+                        mbid: gid,
+                        title: String::new(),
+                        r#type: None,
+                        year: None,
+                        artist_mbid: None,
+                        artist: None,
+                        art_url: String::new(),
+                    },
+                    release_mbid: None,
+                },
+                requested: None,
+                editions: Vec::new(),
+                group: Vec::new(),
+            });
+        }
+        let Some(page) = pages.last_mut() else {
+            continue;
+        };
+        if let Some(album) = row.try_get::<_, Option<Vec<String>>>("album")? {
+            page.group = album;
+        }
+        let releases: Vec<String> = row.try_get("releases")?;
+        let lead = releases.first().cloned().unwrap_or_default();
+        let tracks = (row.try_get::<_, Vec<String>>("recordings")?.into_iter())
+            .map(|mbid| AlbumTrack {
+                mbid,
+                title: String::new(),
+                medium_no: 0,
+                track_no: 0,
+                duration_ms: None,
+                artist: None,
+                artist_mbid: None,
+                release_mbid: lead.clone(),
+                available: false,
+                track_id: None,
+                other_version: false,
+            })
+            .collect();
+        page.editions.push(Edition {
+            releases,
+            title: String::new(),
+            year: row.try_get("year")?,
+            countries: Vec::new(),
+            tracks,
+        });
+    }
+    Ok(pages)
 }
 
 /// `mbid` is a release group or one of its releases; the page names the group
@@ -994,5 +1095,95 @@ mod tests {
         };
         assert_eq!(cover(Some(OPENED)), format!("/v1/releases/{OPENED}/art"));
         assert_eq!(cover(None), format!("/v1/releases/{OTHER}/art"));
+    }
+
+    #[test]
+    fn a_list_cover_is_the_one_the_page_renders_for_the_same_playable_set() {
+        const GROUP: &str = "088345b2-2604-344d-bf53-0fc1628629b8";
+        const FIRST: &str = "2db7d61a-b687-4956-b67c-105a56011bef";
+        const DELUXE: &str = "1de625a1-55a5-4f8a-96f9-6d0a2a37ddcd";
+        let page = AlbumPage {
+            album: AlbumInfo {
+                hit: AlbumHit {
+                    mbid: GROUP.into(),
+                    title: String::new(),
+                    r#type: None,
+                    year: None,
+                    artist_mbid: None,
+                    artist: None,
+                    art_url: format!("/v1/release-groups/{GROUP}/art"),
+                },
+                release_mbid: None,
+            },
+            requested: None,
+            editions: [
+                (FIRST, &["a", "b", "c"][..]),
+                (DELUXE, &["a", "b", "c", "d"][..]),
+            ]
+            .map(|(release, recordings)| Edition {
+                releases: vec![release.into()],
+                title: String::new(),
+                year: None,
+                countries: Vec::new(),
+                tracks: recordings
+                    .iter()
+                    .map(|mbid| AlbumTrack {
+                        mbid: (*mbid).into(),
+                        title: String::new(),
+                        medium_no: 1,
+                        track_no: 1,
+                        duration_ms: None,
+                        artist: None,
+                        artist_mbid: None,
+                        release_mbid: release.into(),
+                        available: false,
+                        track_id: None,
+                        other_version: false,
+                    })
+                    .collect(),
+            })
+            .into(),
+            group: vec![FIRST.into(), DELUXE.into()],
+        };
+        let playable = |on: &[(&str, &str)]| -> Playable {
+            on.iter()
+                .map(|(recording, release)| {
+                    let audio = Audio {
+                        release: Some((*release).into()),
+                        track_id: None,
+                    };
+                    ((*recording).into(), audio)
+                })
+                .collect()
+        };
+        let cases = [
+            (playable(&[]), FIRST),
+            (playable(&[("d", DELUXE)]), DELUXE),
+            (playable(&[("a", FIRST), ("b", FIRST), ("c", FIRST)]), FIRST),
+            (
+                playable(&[("a", DELUXE), ("b", DELUXE), ("c", DELUXE), ("d", DELUXE)]),
+                DELUXE,
+            ),
+        ];
+        for (available, shown) in cases {
+            let listed = page.clone().shown_release(&available);
+            let rendered = Page::Album(page.clone()).render(
+                &available,
+                &Default::default(),
+                false,
+                &Default::default(),
+                &Default::default(),
+            );
+            assert_eq!(listed.as_deref(), Some(shown));
+            assert_eq!(
+                rendered["album"]["art_url"],
+                format!("/v1/releases/{shown}/art")
+            );
+        }
+        let bare = AlbumPage {
+            editions: Vec::new(),
+            ..page
+        };
+        assert_eq!(bare.shown_release(&Playable::default()), None);
     }
 }
