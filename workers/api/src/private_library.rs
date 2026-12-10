@@ -266,8 +266,10 @@ pub(crate) async fn shared_entry(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
+    scope: crate::private_catalogue_read::PublicationScope<'_>,
     id: &str,
 ) -> Result<Option<LibraryEntry>, StoreError> {
+    let library = (uuid_text(scope.environment), uuid_text(scope.library));
     let statement = concat!(
         "WITH access(allowed) AS (",
         include_str!("private_listening_access.sql"),
@@ -276,9 +278,12 @@ pub(crate) async fn shared_entry(
         ", s.accepted_seq, s.track_id ",
         include_str!("private_library_shared_entry.sql")
     );
-    Ok(read_page(db, statement, user, policy, None, Some(id))
-        .await?
-        .and_then(|entries| entries.into_iter().next()))
+    let library = (library.0.as_str(), library.1.as_str());
+    Ok(
+        read_page(db, statement, user, policy, library, None, Some(id))
+            .await?
+            .and_then(|entries| entries.into_iter().next()),
+    )
 }
 
 pub(crate) async fn page(
@@ -313,7 +318,20 @@ pub(crate) async fn page(
             include_str!("private_library_page_end.sql")
         )
     };
-    read_page(db, statement, user, policy, max_title_bytes, track_id).await
+    let Some(scope) = &policy.library_scope else {
+        return Ok(Some(Vec::new()));
+    };
+    let library = (scope.environment_id.as_str(), scope.library_id.as_str());
+    read_page(
+        db,
+        statement,
+        user,
+        policy,
+        library,
+        max_title_bytes,
+        track_id,
+    )
+    .await
 }
 
 async fn read_page(
@@ -321,12 +339,10 @@ async fn read_page(
     statement: &str,
     user: &str,
     policy: &PrivateListening,
+    (environment, library): (&str, &str),
     max_title_bytes: Option<i32>,
     track_id: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
-    let Some(scope) = &policy.library_scope else {
-        return Ok(Some(Vec::new()));
-    };
     let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
     let rows = db
         .query_typed(
@@ -335,8 +351,8 @@ async fn read_page(
                 (&user, Type::TEXT),
                 (&policy.owner_user_id, Type::TEXT),
                 (&policy.invite_ids, Type::INT8_ARRAY),
-                (&scope.environment_id, Type::TEXT),
-                (&scope.library_id, Type::TEXT),
+                (&environment, Type::TEXT),
+                (&library, Type::TEXT),
                 (
                     &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
                     Type::INT8,
