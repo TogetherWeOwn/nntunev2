@@ -1,14 +1,19 @@
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
+import type { ProtectedPlay } from './protected/play.js';
 import type { QueuedPlaySource } from './queueController.js';
 
 type Target = { readonly trackId: string; readonly playId?: string; readonly autoAdvance?: boolean };
 type Owner = { readonly sessionBinding: string; readonly playbackSessionId: string };
 type Reply = Owner & { trackId: string; playId: string; durationMs: number };
-type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{ data: unknown; expired?: () => boolean } | undefined>;
+type Prepare = (request: Owner & Target, signal: AbortSignal) => Promise<{
+	data: unknown; expired?: () => boolean; protectedPlay?: ProtectedPlay; discardProtected?: () => void
+} | undefined>;
 export type BrowserPlaybackSource = QueuedPlaySource & {
 	readonly trackId: string;
 	readonly playId: string;
 	readonly expired?: () => boolean;
+	/** Set when the engine, not an <audio> element, plays this grant. Its stream URL is only a marker. */
+	readonly protectedPlay?: ProtectedPlay;
 };
 
 function validId(value: unknown): value is string {
@@ -32,6 +37,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 			if (opening || !prepare || !current() || !validSessionBinding(sessionBinding) || !validId(trackId) ||
 				(playId !== undefined && !validId(playId))) return false;
 			opening = true;
+			let discardProtected: (() => void) | undefined;
 			try {
 				// Hold the auth fence for dispatch and publication. The transport
 				// observes cancellation while its response is pending.
@@ -40,6 +46,7 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 				});
 				if (!dispatched) return false;
 				const prepared = await dispatched.pending;
+				discardProtected = prepared?.discardProtected;
 				const reply = prepared?.data as Reply | undefined;
 				if (!reply || Object.keys(reply).length !== 5 || reply.sessionBinding !== sessionBinding ||
 					reply.playbackSessionId !== playbackSessionId || reply.trackId !== trackId || !validId(reply.playId) ||
@@ -52,12 +59,15 @@ export function createBrowserPlaybackGrant(owner: AccountSession, sessionBinding
 						onDiscarded?.();
 						return false;
 					}
-					publish({ streamUrl: `/v1/plays/media/${trackId}/${playbackSessionId}/${issuedPlayId}`, trackId,
-						playId: issuedPlayId, expired: prepared?.expired, isCurrent: ownsAccount }, durationMs);
+					const protectedPlay = prepared?.protectedPlay;
+					publish({ streamUrl: protectedPlay ? `protected:${issuedPlayId}` : `/v1/plays/media/${trackId}/${playbackSessionId}/${issuedPlayId}`, trackId,
+						playId: issuedPlayId, expired: prepared?.expired, isCurrent: ownsAccount, ...(protectedPlay && { protectedPlay }) }, durationMs);
+					discardProtected = undefined;
 					return true;
 				})) ?? false;
 			} finally {
 				opening = false;
+				discardProtected?.();
 			}
 		}
 	};

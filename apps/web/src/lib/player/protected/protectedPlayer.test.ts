@@ -1,0 +1,225 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { get } from 'svelte/store';
+import { SESSION_BINDING_HEADER, type AccountSession } from '../../auth-fence.js';
+import { binding, initial, receipt } from '../fixtures/browserPlayback.js';
+import type { EnginePlayback, EngineState } from '../engine/types.js';
+
+vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: '' }));
+
+const SERVER_PUB = `04${'ab'.repeat(64)}`;
+
+class FakePlayback extends EventTarget implements EnginePlayback {
+	state: EngineState = 'idle';
+	position = 0;
+	constructor(readonly durationMs: number) { super(); }
+	play = vi.fn(async () => { this.state = 'playing'; });
+	pause = vi.fn(() => { this.state = 'paused'; });
+	seek = vi.fn(async (ms: number) => { this.position = ms; });
+	setVolume = vi.fn();
+	setRate = vi.fn();
+	close = vi.fn();
+	positionMs = () => this.position;
+	bufferedUntilMs = () => this.position + 10_000;
+	emit(type: string, detail?: unknown) {
+		this.dispatchEvent(detail === undefined ? new Event(type) : new CustomEvent(type, { detail }));
+	}
+}
+
+const engine = vi.hoisted(() => ({
+	loads: 0, begins: 0, failLoad: undefined as unknown, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
+}));
+vi.mock('../engine/index.js', () => ({
+	loadEngine: async () => {
+		engine.loads += 1;
+		if (engine.failLoad) throw engine.failLoad;
+		return {
+			begin: async () => ({ clientPub: `04${(++engine.begins).toString(16).padStart(128, '0')}` }),
+			open: async (args: { durationMs: number }) => {
+				const playback = engine.make(args.durationMs);
+				engine.opened.push({ args, playback });
+				return playback;
+			},
+			dispose: vi.fn()
+		};
+	}
+}));
+
+const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
+const playbacks = () => engine.opened.map(({ playback }) => playback as FakePlayback);
+
+beforeEach(() => {
+	engine.loads = engine.begins = 0;
+	engine.failLoad = undefined;
+	engine.opened.length = 0;
+	engine.make = (ms) => new FakePlayback(ms);
+	vi.resetModules();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Response | undefined = () => undefined) {
+	const [{ createPlayerController }, { noteProtectedPlayer }, { EngineAudio }] = await Promise.all([
+		import('../controller.svelte.js'), import('./capability.js'), import('./engineAudio.js')
+	]);
+	noteProtectedPlayer(binding, allowed);
+	const lifetime = new AbortController();
+	const account: AccountSession = { generation: 'first', signal: lifetime.signal,
+		isCurrent: () => !lifetime.signal.aborted, run: async (work) => !lifetime.signal.aborted ? work() : undefined };
+	const bodies: Record<string, unknown>[] = [];
+	const pieces: string[] = [];
+	let starts = 0;
+	const fetchFn = vi.fn<typeof fetch>(async (path, init) => {
+		if (init?.method === 'GET') {
+			pieces.push(String(path));
+			return new Response(new Uint8Array([1, 2, 3]));
+		}
+		expect(new Headers(init?.headers).get(SESSION_BINDING_HEADER)).toBe(binding);
+		const body = JSON.parse(String(init?.body));
+		bodies.push(body);
+		const refused = serverAnswer(body.client_pub);
+		if (refused) return refused;
+		const playId = body.play_id ?? `play-${++starts}`;
+		return Response.json({ ...receipt(body.session_id, body.track_id, playId),
+			...(body.client_pub && { serverPub: SERVER_PUB, protocol: 1 }) }, { headers: { 'x-nntune-playback-ttl': '60' } });
+	});
+	const notices: string[] = [];
+	const hosts: InstanceType<typeof EngineAudio>[] = [];
+	const player = createPlayerController(initial, { flush: async () => {
+		const { streamUrl, protectedPlay } = player.selection;
+		if (!streamUrl || media.audio || !protectedPlay) return;
+		const audio = new EngineAudio({ isConnected: true }, streamUrl, protectedPlay, (message) => notices.push(message));
+		hosts.push(audio);
+		media.attach(audio);
+		audio.announce();
+	} }, undefined, { fetchFn });
+	const { media } = player;
+	player.bindBrowserPlayback(account, binding);
+	player.reconcileLibrary(initial.tracks, () => true);
+	return { player, media, bodies, pieces, notices, hosts, destroy: () => { player.destroy(); lifetime.abort(); } };
+}
+
+test('an account without the capability never loads the engine and starts plays exactly as before', async () => {
+	const { player, media, bodies, destroy } = await setup(false);
+	await media.playCurrent();
+	expect(Object.keys(bodies[0]!).sort()).toEqual(['session_id', 'track_id']);
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\/[^/]+\/play-1$/);
+	expect(player.selection.protectedPlay).toBeUndefined();
+	expect(engine.loads).toBe(0);
+	destroy();
+});
+
+test('an allowed account starts on the engine and its pieces come from the piece route', async () => {
+	const { player, media, bodies, pieces, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(bodies[0]).toMatchObject({ track_id: 'first', client_pub: `04${'1'.padStart(128, '0')}` });
+	expect(player.selection.streamUrl).toBe('protected:play-1');
+	const [playback] = playbacks();
+	expect(engine.opened[0]!.args).toMatchObject({ trackId: 'first', playId: 'play-1', serverPub: SERVER_PUB, durationMs: 120_000 });
+	expect(playback!.play).toHaveBeenCalledOnce();
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	expect(hosts[0]!.duration).toBe(120);
+
+	const fetchPiece = engine.opened[0]!.args.fetchPiece as (n: number, signal: AbortSignal) => Promise<unknown>;
+	await expect(fetchPiece(2, new AbortController().signal)).resolves.toMatchObject({ kind: 'piece' });
+	expect(pieces).toEqual([expect.stringMatching(/^\/v1\/plays\/pieces\/first\/[^/]+\/play-1\/2$/)]);
+	destroy();
+});
+
+test('the engine drives the transport: stalls, seeks, volume and the end of the track', async () => {
+	const { media, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	const [playback] = playbacks();
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+
+	playback!.emit('state', 'buffering');
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('starting'));
+	playback!.emit('state', 'playing');
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+
+	media.seek(media.attachmentVersion, 30);
+	expect(playback!.seek).toHaveBeenCalledWith(30_000);
+	expect(hosts[0]!.currentTime).toBe(30);
+
+	media.sound.setVolume(0.5);
+	expect(playback!.setVolume).toHaveBeenLastCalledWith(0.5);
+	media.sound.toggleMute();
+	expect(playback!.setVolume).toHaveBeenLastCalledWith(0);
+
+	media.pauseCurrent();
+	expect(playback!.pause).toHaveBeenCalled();
+	expect(get(media.playbackStatus)).toBe('paused');
+	destroy();
+});
+
+test('another device taking over stops the play with a notice, and Retry renews it with a fresh key', async () => {
+	const { player, media, bodies, notices, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	const [first] = playbacks();
+	first!.position = 41_000;
+	first!.emit('error', 'superseded');
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('error'));
+	expect(notices).toEqual(['Playing on another device.']);
+
+	await media.retryCurrent();
+	expect(bodies[1]).toMatchObject({ play_id: 'play-1', client_pub: `04${'2'.padStart(128, '0')}` });
+	const [, second] = playbacks();
+	expect(engine.opened[1]!.args).toMatchObject({ playId: 'play-1' });
+	expect(first!.close).toHaveBeenCalled();
+	expect(second!.seek).toHaveBeenCalledWith(41_000);
+	expect(second!.play).toHaveBeenCalled();
+	expect(player.selection.streamUrl).toBe('protected:play-1');
+	expect(hosts).toHaveLength(1);
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	destroy();
+});
+
+test('a browser that cannot run the engine plays on the old player and is not asked again', async () => {
+	engine.failLoad = unsupported;
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(Object.keys(bodies[0]!).sort()).toEqual(['session_id', 'track_id']);
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\//);
+
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
+	expect(bodies).toHaveLength(2);
+	expect(bodies[1]).not.toHaveProperty('client_pub');
+	expect(engine.loads).toBe(1);
+	destroy();
+});
+
+test('an engine that fails after the start reuses that play on the old player', async () => {
+	engine.make = () => { throw unsupported; };
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(bodies).toHaveLength(1);
+	expect(bodies[0]).toHaveProperty('client_pub');
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\/[^/]+\/play-1$/);
+	destroy();
+});
+
+test('a start the server answers "not found" for is asked again without a key', async () => {
+	const { player, media, bodies, destroy } = await setup(true, (clientPub) => clientPub ? new Response(null, { status: 404 }) : undefined);
+	await media.playCurrent();
+	expect(bodies.map((body) => 'client_pub' in body)).toEqual([true, false]);
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\//);
+	destroy();
+});
+
+test('the session read grants the capability only for an exact true', async () => {
+	const { readSessionBinding } = await import('../../library/session-verification.js');
+	const { protectedPlayerAllowed } = await import('./capability.js');
+	const owner: AccountSession = { generation: 'g', signal: new AbortController().signal, isCurrent: () => true, run: async (work) => work() };
+	for (const [flag, expected] of [[true, true], ['true', false], [1, false], [undefined, false]] as const) {
+		vi.stubGlobal('fetch', vi.fn(async () => Response.json({ session_binding: binding, protected_player: flag })));
+		await readSessionBinding(owner.signal, owner);
+		expect(protectedPlayerAllowed(binding), String(flag)).toBe(expected);
+	}
+});
+
+test('the protected host answers to the player test id and carries no audio element', async () => {
+	const { render } = await import('svelte/server');
+	const view = (await import('./ProtectedAudio.svelte')).default;
+	const { body } = render(view, { props: { mediaRevision: 0, streamUrl: 'protected:play-1', attachNativeAudio: () => () => {}, notice: () => {},
+		play: { playId: 'play-1', view, playback: new FakePlayback(1), follow: () => () => {}, replace() {}, close() {} } } });
+	expect(body).toContain('data-testid="audio-player"');
+	expect(body).not.toContain('<audio');
+});

@@ -149,7 +149,7 @@ export function createPlayerController(
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
 		const streamUrl = streamFor(track);
-		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening) };
+		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
 	});
 
 	function playQueued(id: string): void {
