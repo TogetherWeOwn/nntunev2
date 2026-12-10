@@ -50,16 +50,26 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 			// A play that began on the old player renews there.
 			const renewing = playId === undefined ? undefined : plays.get(playId);
 			if (disposed || (playId !== undefined && !renewing) || (useOldPlayer && !renewing)) return;
-			let loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
+			let starting: Promise<PlayerEngine>, loaded: PlayerEngine, shown: ProtectedPlay['view'], clientPub: string;
 			try {
-				engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine());
+				starting = engine ??= import('../engine/index.js').then(({ loadEngine }) => loadEngine());
 				view ??= import('./ProtectedAudio.svelte').then((module) => module.default);
-				[loaded, shown] = await Promise.all([engine, view]);
-				({ clientPub } = await loaded.begin());
+				[loaded, shown] = await Promise.all([starting, view]);
 			} catch (error) {
 				engine = view = undefined;
 				if (!cannotRun(error)) throw error;
 				useOldPlayer = true;
+				return;
+			}
+			try {
+				({ clientPub } = await loaded.begin());
+			} catch (error) {
+				if (!cannotRun(error)) throw error;
+				// A crashed engine answers nothing again: drop it so the next start builds a new one.
+				if (engine === starting) {
+					engine = undefined;
+					loaded.dispose();
+				}
 				return;
 			}
 			let reply: StartReply;
@@ -80,7 +90,7 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 			}
 			let playback;
 			try {
-				playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs,
+				playback = await loaded.open({ trackId, playId: answer.playId, serverPub: keys.serverPub, durationMs: answer.durationMs, protocol: keys.protocol,
 					fetchPiece: (n, signal) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal) });
 			} catch (error) {
 				if (!cannotRun(error) || renewing) throw error;

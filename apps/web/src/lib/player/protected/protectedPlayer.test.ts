@@ -7,6 +7,7 @@ import type { EnginePlayback, EngineState } from '../engine/types.js';
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: '' }));
 
 const SERVER_PUB = `04${'ab'.repeat(64)}`;
+const ENGINE_PROTOCOL = 2;
 
 class FakePlayback extends EventTarget implements EnginePlayback {
 	state: EngineState = 'idle';
@@ -26,30 +27,37 @@ class FakePlayback extends EventTarget implements EnginePlayback {
 }
 
 const engine = vi.hoisted(() => ({
-	loads: 0, begins: 0, failLoad: undefined as unknown, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
+	loads: 0, begins: 0, disposed: 0, failLoad: undefined as unknown, failBegin: undefined as unknown, serverProtocol: 2, opened: [] as { args: Record<string, unknown>; playback: unknown }[], make: undefined as unknown as (ms: number) => unknown
 }));
+const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
 vi.mock('../engine/index.js', () => ({
 	loadEngine: async () => {
 		engine.loads += 1;
 		if (engine.failLoad) throw engine.failLoad;
+		const crashed = engine.failBegin;
+		engine.failBegin = undefined;
 		return {
-			begin: async () => ({ clientPub: `04${(++engine.begins).toString(16).padStart(128, '0')}` }),
-			open: async (args: { durationMs: number }) => {
+			begin: async () => {
+				if (crashed) throw crashed;
+				return { clientPub: `04${(++engine.begins).toString(16).padStart(128, '0')}` };
+			},
+			open: async (args: { durationMs: number; protocol?: number }) => {
+				if (args.protocol !== undefined && args.protocol !== ENGINE_PROTOCOL) throw unsupported;
 				const playback = engine.make(args.durationMs);
 				engine.opened.push({ args, playback });
 				return playback;
 			},
-			dispose: vi.fn()
+			dispose: () => { engine.disposed += 1; }
 		};
 	}
 }));
 
-const unsupported = Object.assign(new Error('unsupported'), { code: 'unsupported' });
 const playbacks = () => engine.opened.map(({ playback }) => playback as FakePlayback);
 
 beforeEach(() => {
-	engine.loads = engine.begins = 0;
-	engine.failLoad = undefined;
+	engine.loads = engine.begins = engine.disposed = 0;
+	engine.failLoad = engine.failBegin = undefined;
+	engine.serverProtocol = ENGINE_PROTOCOL;
 	engine.opened.length = 0;
 	engine.make = (ms) => new FakePlayback(ms);
 	vi.resetModules();
@@ -79,7 +87,7 @@ async function setup(allowed: boolean, serverAnswer: (clientPub?: string) => Res
 		if (refused) return refused;
 		const playId = body.play_id ?? `play-${++starts}`;
 		return Response.json({ ...receipt(body.session_id, body.track_id, playId),
-			...(body.client_pub && { serverPub: SERVER_PUB, protocol: 1 }) }, { headers: { 'x-nntune-playback-ttl': '60' } });
+			...(body.client_pub && { serverPub: SERVER_PUB, protocol: engine.serverProtocol }) }, { headers: { 'x-nntune-playback-ttl': '60' } });
 	});
 	const notices: string[] = [];
 	const hosts: InstanceType<typeof EngineAudio>[] = [];
@@ -193,6 +201,31 @@ test('an engine that fails after the start reuses that play on the old player', 
 	expect(bodies).toHaveLength(1);
 	expect(bodies[0]).toHaveProperty('client_pub');
 	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\/[^/]+\/play-1$/);
+	destroy();
+});
+
+test('a server speaking another protocol than the engine is answered on the old player', async () => {
+	engine.serverProtocol = ENGINE_PROTOCOL + 1;
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(bodies).toHaveLength(1);
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\/[^/]+\/play-1$/);
+	expect(player.selection.protectedPlay).toBeUndefined();
+	destroy();
+});
+
+test('a crashed engine is dropped, the play goes to the old player, and the next play gets a new engine', async () => {
+	engine.failBegin = Object.assign(new Error('worklet_failed'), { code: 'worklet_failed' });
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(Object.keys(bodies[0]!).sort()).toEqual(['session_id', 'track_id']);
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\//);
+	expect(engine.disposed).toBe(1);
+
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
+	expect(engine.loads).toBe(2);
+	expect(bodies[1]).toHaveProperty('client_pub');
+	expect(player.selection.streamUrl).toBe('protected:play-2');
 	destroy();
 });
 
