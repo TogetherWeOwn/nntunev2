@@ -73,6 +73,12 @@ pub(crate) const ARTIST_TRACKS_SQL: &str = "WITH ed AS (SELECT mbid, year, relea
      SELECT t.recording_mbid::text AS mbid, rel.mbid::text AS release_mbid, rel.year \
      FROM rel JOIN mb_track t ON t.release_mbid = rel.mbid \
      ORDER BY rel.ord ASC, t.medium_no ASC, t.track_no ASC LIMIT 2000";
+// Every recording on the artist's own releases, so a playable-only page asks the
+// private catalogue about these and not the other way round. The cap is a guard for
+// a "Various Artists"-sized release list; a normal artist has hundreds.
+const ARTIST_RECORDINGS_SQL: &str = "SELECT DISTINCT t.recording_mbid::text AS mbid \
+     FROM mb_release r JOIN mb_track t ON t.release_mbid = r.mbid \
+     WHERE r.artist_mbid = $1::text::uuid LIMIT 20000";
 // One "recording release" string per shown track, not two arrays: a second
 // array's code pushed the browser playback Worker over its Wasm ceiling.
 // The artist's playable recordings, on the earliest release that holds each.
@@ -600,6 +606,13 @@ pub(crate) async fn read(
         Kind::Artist => artist_page(db, &mbid, only).await?.map(Page::Artist),
         Kind::ReleaseGroup => album_page(db, &mbid).await?.map(Page::Album),
     })
+}
+
+pub(crate) async fn artist_recordings(db: &impl PgQuery, mbid: &str) -> Result<Vec<String>, Error> {
+    let rows = db
+        .query_typed(ARTIST_RECORDINGS_SQL, &[param(&mbid)])
+        .await?;
+    rows.iter().map(|row| row.try_get("mbid")).collect()
 }
 
 async fn artist_page(
