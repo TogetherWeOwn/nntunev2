@@ -8957,21 +8957,13 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let mut db = self.connect().await?;
-                let private = if let Some(policy) = policy.filter(|p| p.library_scope.is_some()) {
-                    let Some(rows) =
-                        crate::private_library::page(&*db, user_id, policy, None, Some(id)).await?
-                    else {
-                        return Ok(Lookup::Missing);
-                    };
-                    match rows.into_iter().next() {
-                        Some(entry) => Some(entry),
-                        None => {
-                            crate::private_library::recording_entry(&*db, user_id, policy, id)
-                                .await?
-                        }
+                // Lyrics follow what browser play opens: any published track, not only the
+                // caller's own or admitted ones.
+                let private = match policy.filter(|p| p.library_scope.is_some()) {
+                    Some(policy) => {
+                        crate::private_library::shared_entry(&*db, user_id, policy, id).await?
                     }
-                } else {
-                    None
+                    None => None,
                 };
                 // A recording MBID names a publication, whose track id keys the cache and takedowns.
                 let key_id = private

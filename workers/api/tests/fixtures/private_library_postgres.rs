@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     private_library::{
-        art_releases, page, stage_admission, Admission,
+        art_releases, page, shared_entry, stage_admission, Admission,
     },
     worker_entry::playback_store_for_postgres_test,
 };
@@ -325,6 +325,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     for member in [&request, &unrelated] {
         assert!(!ids(handle(&ctx, member).await).contains(&track));
     }
+    Box::pin(shared_lyrics_lookup(&writer, policy, &track)).await;
     let tx = writer.transaction().await.unwrap();
     assert!(stage_admission(&tx, Some(policy), admission).await.unwrap());
     tx.commit().await.unwrap();
@@ -539,6 +540,23 @@ async fn verify_replacement(
 
     // Library order reflects the new admission sequence. The canonical row is stable.
     assert_eq!(listing().await, [original_row, companion_row]);
+}
+
+// Lyrics follow what browser play opens, so a member with no admission to the track still
+// finds it, by its track id or its recording; a caller outside the cohort does not.
+async fn shared_lyrics_lookup(db: &Client, policy: &crate::private_listening::PrivateListening, track: &str) {
+    for id in [track, MBID] {
+        assert!(page(db, RECIPIENT, policy, None, Some(id))
+            .await
+            .unwrap()
+            .is_some_and(|entries| entries.is_empty()));
+        let found = shared_entry(db, RECIPIENT, policy, id).await.unwrap();
+        assert!(found.is_some_and(|entry| id != track || entry.id == track));
+    }
+    assert!(shared_entry(db, "catalogue-other", policy, track)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 fn ids(response: Response) -> Vec<String> {
