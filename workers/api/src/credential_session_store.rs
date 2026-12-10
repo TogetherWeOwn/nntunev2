@@ -122,8 +122,9 @@ pub async fn insert_service_credential(
 }
 
 /// Revoke sessions before native credentials in one transaction. Return only the
-/// newly revoked native count. The session UPDATE conflicts with issuance's FOR SHARE lock. Under READ COMMITTED the following
-/// credential UPDATE sees any issuance that committed before that lock released.
+/// newly revoked native count. The session UPDATE conflicts with issuance's FOR SHARE
+/// lock. Under READ COMMITTED the following credential UPDATE sees any issuance that
+/// committed before that lock released.
 /// Revocation never acquires a user lock after the session lock, preserving the
 /// user -> session -> credential lock order of issuance and account deletion.
 pub async fn revoke_sessions_and_native_credentials(
