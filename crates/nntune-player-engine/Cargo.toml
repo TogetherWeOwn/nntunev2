@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 claxon = "0.4"
-nntune-piece = { path = "../nntune-piece" }
+nntune-piece = { version = "0.1.0", path = "../nntune-piece" }
 sha2 = "0.11"
 zeroize = "1"
 
