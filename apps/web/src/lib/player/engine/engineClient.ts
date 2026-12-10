@@ -88,6 +88,7 @@ export class EngineClient implements PlayerEngine {
 	/** How the compiled module reached the worklet: sent as a module, or as bytes compiled there. */
 	readonly transport: 'module' | 'bytes';
 	private active: Playback | null = null;
+	private sessions = 0;
 
 	private constructor(
 		context: AudioContext,
@@ -147,17 +148,21 @@ export class EngineClient implements PlayerEngine {
 		if (!serverPub || serverPub.length !== 65 || !Number.isFinite(args.durationMs) || args.durationMs <= 0) throw new EngineError('auth', 'bad play parameters');
 		this.active?.close();
 		this.active = null;
+		const session = ++this.sessions;
 		const reply = await this.link.call({
 			type: 'open',
+			session,
 			playId: encoder.encode(args.playId),
 			trackId: encoder.encode(args.trackId),
 			serverPub,
 			durationMs: args.durationMs
 		});
+		if (session !== this.sessions) throw new EngineError('superseded');
 		const code = faultCode(reply.code ?? 0);
 		if (code) throw new EngineError(code);
 		const playback = new Playback({
 			playId: args.playId,
+			session,
 			durationMs: args.durationMs,
 			fetchPiece: args.fetchPiece,
 			link: this.link,

@@ -11,21 +11,26 @@ export interface WorkletStatus {
 	starved: boolean;
 	queued: number;
 	seekReady: boolean;
+	/** The `seq` of the last seek the worklet took; `seekReady`, `starved` and `queued` answer that seek. */
+	seekSeq: number;
 	/** Where a seek landed after its target, or -1. */
 	lateMs: number;
 	/** The worklet's `currentTime` when it reported. */
 	at: number;
 }
 
+/** Everything but `begin` carries the `session` of the open it is for; the worklet drops a message for any other. */
 type Outgoing =
 	| { type: 'begin'; seed: ArrayBuffer }
-	| { type: 'open'; playId: Uint8Array; trackId: Uint8Array; serverPub: Uint8Array; durationMs: number }
-	| { type: 'piece'; n: number; bytes: ArrayBuffer; nowS: number }
-	| { type: 'seek'; ms: number; allowLate: boolean }
-	| { type: 'finish' }
-	| { type: 'play'; playing: boolean }
-	| { type: 'rate'; rate: number }
-	| { type: 'close' };
+	| { type: 'open'; session: number; playId: Uint8Array; trackId: Uint8Array; serverPub: Uint8Array; durationMs: number }
+	| { type: 'piece'; session: number; n: number; bytes: ArrayBuffer; nowS: number }
+	| { type: 'seek'; session: number; seq: number; ms: number; allowLate: boolean }
+	| { type: 'finish'; session: number }
+	| { type: 'play'; session: number; playing: boolean }
+	| { type: 'rate'; session: number; rate: number }
+	| { type: 'close'; session: number };
+
+export type Scoped = Exclude<Outgoing, { type: 'begin' | 'open' }>;
 
 type Reply = { pub?: ArrayBuffer; code?: number };
 
@@ -46,6 +51,7 @@ export class WorkletLink {
 	private nextId = 1;
 	private readonly pending = new Map<number, { resolve: (reply: Reply) => void; reject: (error: EngineError) => void }>();
 	private readonly ready: Promise<number>;
+	private dead = false;
 
 	constructor(private readonly node: AudioWorkletNode) {
 		this.ready = new Promise((resolve, reject) => {
@@ -86,11 +92,12 @@ export class WorkletLink {
 		return Promise.race([this.ready, timeout]).finally(() => clearTimeout(timer));
 	}
 
-	post(msg: Outgoing, transfer: Transferable[] = []): void {
+	post(msg: Scoped, transfer: Transferable[] = []): void {
 		this.node.port.postMessage(msg, transfer);
 	}
 
 	call(msg: Extract<Outgoing, { type: 'begin' | 'open' | 'seek' }>, transfer: Transferable[] = []): Promise<Reply> {
+		if (this.dead) return Promise.reject(new EngineError('worklet_failed'));
 		const id = this.nextId++;
 		return new Promise((resolve, reject) => {
 			this.pending.set(id, { resolve, reject });
@@ -99,6 +106,7 @@ export class WorkletLink {
 	}
 
 	private crash(): void {
+		this.dead = true;
 		for (const call of this.pending.values()) call.reject(new EngineError('worklet_failed'));
 		this.pending.clear();
 		this.handlers?.onCrash();

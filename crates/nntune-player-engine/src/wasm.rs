@@ -184,9 +184,8 @@ impl Engine {
             .unwrap_or(-1.0)
     }
 
-    /// Drop the play and its keys.
+    /// Drop the play and its keys. A key pair made by `begin` for the next play stays.
     pub fn close(&mut self) {
         self.session = None;
-        self.pending = None;
     }
 }

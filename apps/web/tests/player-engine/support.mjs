@@ -148,7 +148,13 @@ export function pieceSource({ sealer, file, durationMs, script = () => null, del
 		const attempt = (attempts.get(n) ?? 0) + 1;
 		attempts.set(n, attempt);
 		log.push({ n, attempt, at: performance.now() });
-		if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+		const delay = typeof delayMs === 'function' ? delayMs(n, attempt) : delayMs;
+		if (delay) {
+			await new Promise((resolve, reject) => {
+				const timer = setTimeout(resolve, delay);
+				signal.addEventListener('abort', () => (clearTimeout(timer), reject(signal.reason)), { once: true });
+			});
+		}
 		if (signal.aborted) throw signal.reason;
 		const scripted = script(n, attempt);
 		if (scripted) return scripted;
@@ -230,25 +236,29 @@ export async function until(check, ms = 8000, step = 20) {
 	return false;
 }
 
-/** A loaded engine playing a fixture track, with the rendered audio captured. */
-export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, script, delayMs = 0, protocol } = {}) {
+/**
+ * A loaded engine playing a fixture track, with the rendered audio captured. `engine` plays on one
+ * that is already loaded; `beforeOpen` runs between `begin` and `open`, as the start request does.
+ */
+export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, script, delayMs = 0, protocol, engine: loaded, playId, beforeOpen } = {}) {
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();
-	const engine = await engineModule.loadEngine();
+	const engine = loaded ?? (await engineModule.loadEngine());
 	const { clientPub } = await engine.begin();
-	const play = `play-${Math.random().toString(36).slice(2)}`;
+	const play = playId ?? `play-${Math.random().toString(36).slice(2)}`;
 	const track = 'track-1';
 	const sealer = await Sealer.create({ clientPub, play, track, label: `nntune-piece-v${manifest.protocol}`, version: manifest.protocol });
 	const file = flac({ seconds, rate, bits });
 	const durationMs = Math.round(seconds * 1000);
 	const source = pieceSource({ sealer, file, durationMs, script, delayMs });
 	const cap = capture(engine.context, engine.output);
+	await beforeOpen?.();
 	const started = performance.now();
 	const playback = await engine.open({ trackId: track, playId: play, serverPub: sealer.serverPubHex, durationMs, fetchPiece: source.fetchPiece, protocol: protocol ?? manifest.protocol });
 	const events = [];
 	for (const type of ['state', 'ended', 'error', 'time']) {
 		playback.addEventListener(type, (e) => events.push({ type, detail: e.detail, at: performance.now() }));
 	}
-	return { engine, playback, source, cap, events, durationMs, openMs: performance.now() - started, sampleRate: engine.context.sampleRate };
+	return { engine, playback, play, source, cap, events, durationMs, openMs: performance.now() - started, sampleRate: engine.context.sampleRate };
 }
 
 /**

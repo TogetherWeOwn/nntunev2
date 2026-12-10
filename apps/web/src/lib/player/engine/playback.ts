@@ -1,6 +1,6 @@
 import { ApiError } from '../../api/errors.js';
 import { EngineError, faultCode } from './errors.js';
-import type { WorkletLink, WorkletStatus } from './link.js';
+import type { LinkHandlers, Scoped, WorkletLink, WorkletStatus } from './link.js';
 import { PieceCache } from './pieceCache.js';
 import type { EngineErrorCode, EnginePlayback, EngineState, PieceFetch } from './types.js';
 
@@ -13,6 +13,8 @@ const MIN_BUDGET_WAIT_S = 1;
 const MAX_BUDGET_WAIT_S = 60;
 
 type Fetched = { kind: 'piece'; bytes: ArrayBuffer } | { kind: 'missing' };
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 const sleep = (ms: number, signal: AbortSignal) =>
 	new Promise<void>((resolve, reject) => {
@@ -31,11 +33,15 @@ const sleep = (ms: number, signal: AbortSignal) =>
 interface SeekJob {
 	ms: number;
 	piece: number;
+	/** The id the worklet echoes once it has taken this job's seek; a status with another id is not about this job. */
+	seq: number;
 	done: () => void;
 }
 
 export interface PlaybackArgs {
 	playId: string;
+	/** The worklet session this play was opened as. */
+	session: number;
 	durationMs: number;
 	fetchPiece: PieceFetch;
 	link: WorkletLink;
@@ -47,6 +53,8 @@ export interface PlaybackArgs {
 export class Playback extends EventTarget implements EnginePlayback {
 	readonly durationMs: number;
 	private readonly link: WorkletLink;
+	private readonly session: number;
+	private readonly handlers: LinkHandlers;
 	private readonly context: AudioContext;
 	private readonly fetchPiece: PieceFetch;
 	private readonly setVolumeNode: (v: number) => void;
@@ -67,6 +75,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private endedSent = false;
 	private abort = new AbortController();
 	private seekJob: SeekJob | null = null;
+	private seekCalls = 0;
 	private pumping = false;
 	private again = false;
 	private waiters = new Set<() => void>();
@@ -75,15 +84,17 @@ export class Playback extends EventTarget implements EnginePlayback {
 		super();
 		this.durationMs = args.durationMs;
 		this.link = args.link;
+		this.session = args.session;
 		this.context = args.context;
 		this.fetchPiece = args.fetchPiece;
 		this.setVolumeNode = args.setVolume;
 		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
 		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
-		this.link.handlers = {
+		this.handlers = {
 			onStatus: (status) => this.onStatus(status),
 			onCrash: () => this.fail('worklet_failed')
 		};
+		this.link.handlers = this.handlers;
 	}
 
 	get state(): EngineState {
@@ -92,7 +103,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	/** Fetch piece 0 and hand it over. The worklet only decodes while the context runs, so this does not wait for that. */
 	async start(): Promise<void> {
-		this.link.post({ type: 'rate', rate: this.rate });
+		this.send({ type: 'rate', rate: this.rate });
 		await this.feed(0);
 		this.guard();
 	}
@@ -116,14 +127,14 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.guard();
 		if (this.current === 'ended') await this.seek(0);
 		this.wantsPlay = true;
-		this.link.post({ type: 'play', playing: true });
+		this.send({ type: 'play', playing: true });
 		await Promise.race([
 			this.context.resume(),
 			new Promise<void>((resolve) => setTimeout(resolve, 500))
 		]);
 		if (this.context.state !== 'running') {
 			this.wantsPlay = false;
-			this.link.post({ type: 'play', playing: false });
+			this.send({ type: 'play', playing: false });
 			throw new DOMException('The audio context could not start', 'NotAllowedError');
 		}
 		this.refresh();
@@ -133,7 +144,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	pause(): void {
 		this.wantsPlay = false;
 		if (this.closed) return;
-		this.link.post({ type: 'play', playing: false });
+		this.send({ type: 'play', playing: false });
 	}
 
 	seek(ms: number): Promise<void> {
@@ -147,6 +158,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			const job: SeekJob = {
 				ms: target,
 				piece: Math.min(Math.floor(target / PIECE_MS), this.lastIndex),
+				seq: ++this.seekCalls,
 				done: () => {
 					if (this.seekJob === job) this.seekJob = null;
 					resolve();
@@ -163,7 +175,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	setRate(r: number): void {
 		this.rate = Math.min(2, Math.max(0.5, r));
-		this.link.post({ type: 'rate', rate: this.rate });
+		this.send({ type: 'rate', rate: this.rate });
 	}
 
 	close(): void {
@@ -172,10 +184,14 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.abort.abort();
 		this.seekJob?.done();
 		this.cache.clear();
-		this.link.handlers = null;
-		this.link.post({ type: 'close' });
+		if (this.link.handlers === this.handlers) this.link.handlers = null;
+		this.send({ type: 'close' });
 		this.current = 'idle';
 		this.wake();
+	}
+
+	private send(msg: DistributiveOmit<Scoped, 'session'>, transfer: Transferable[] = []): void {
+		this.link.post({ ...msg, session: this.session }, transfer);
 	}
 
 	private guard(): void {
@@ -269,13 +285,13 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private async restartSeek(job: SeekJob): Promise<void> {
 		await this.until(() => this.status?.hasInfo === true);
 		if (this.seekJob !== job) return;
-		const reply = await this.link.call({ type: 'seek', ms: job.ms, allowLate: job.piece === 0 });
+		job.seq = ++this.seekCalls;
+		const reply = await this.link.call({ type: 'seek', session: this.session, seq: job.seq, ms: job.ms, allowLate: job.piece === 0 });
 		const code = faultCode(reply.code ?? 0);
 		if (code) return this.fail(code);
 		if (this.seekJob !== job) return;
 		this.pushed = -1;
 		this.inputFinished = false;
-		if (this.status) this.status = { ...this.status, seekReady: false, lateMs: -1, starved: false, queued: 0 };
 		this.refresh();
 		await this.feed(job.piece);
 	}
@@ -291,7 +307,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 				return this.finishInput();
 			}
 			this.pushed = n;
-			this.link.post({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000) }, [fetched.bytes]);
+			this.send({ type: 'piece', n, bytes: fetched.bytes, nowS: Math.floor(Date.now() / 1000) }, [fetched.bytes]);
 			if (n >= this.maxIndex) this.finishInput();
 		} catch (error) {
 			if (!signal.aborted) this.crashed(error);
@@ -300,7 +316,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private finishInput(): void {
 		this.inputFinished = true;
-		this.link.post({ type: 'finish' });
+		this.send({ type: 'finish' });
 	}
 
 	private async obtain(n: number, signal: AbortSignal): Promise<Fetched> {
@@ -375,6 +391,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	}
 
 	private async stepSeek(job: SeekJob, s: WorkletStatus): Promise<void> {
+		if (s.seekSeq !== job.seq) return;
 		if (s.lateMs >= 0 && job.piece > 0) {
 			job.piece -= 1;
 			await this.restartSeek(job);

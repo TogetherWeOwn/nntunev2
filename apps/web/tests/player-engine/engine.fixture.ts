@@ -191,6 +191,130 @@ test('a superseded play stops with an error', async ({ page }) => {
 	expect((r as any).playAgain).toBe('superseded');
 });
 
+test('plays follow each other on one engine, and an old play closing late leaves the new one alone', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, wait } = support;
+		const tone = async (h: Win) => {
+			const m = h.cap.mark();
+			await wait(800);
+			const heard = h.cap.left(m);
+			return { rms: rms(heard), hz: frequency(heard.subarray(h.sampleRate * 0.2), h.sampleRate), state: h.playback.state };
+		};
+		const out: Record<string, unknown> = {};
+		const first = await support.session(engine, { seconds: 25 });
+		await first.playback.play();
+		out.first = await tone(first);
+
+		// The next track: begin, the start request, then open.
+		const second = await support.session(engine, { seconds: 25, engine: first.engine });
+		await second.playback.play();
+		out.second = await tone(second);
+		out.firstAfterSecond = first.playback.state;
+
+		first.playback.close();
+		out.afterLateClose = await tone(second);
+		out.positionAfterLateClose = second.playback.positionMs();
+
+		// The old play stops while the next one's start request is in flight.
+		const third = await support.session(engine, { seconds: 25, engine: first.engine, beforeOpen: () => second.playback.close() });
+		await third.playback.play();
+		out.third = await tone(third);
+
+		// A renewal of the same play takes a new key; the old half closes late.
+		const fourth = await support.session(engine, { seconds: 25, engine: first.engine, playId: third.play });
+		await fourth.playback.play();
+		third.playback.close();
+		out.renewed = await tone(fourth);
+
+		// A retry after the old play was superseded.
+		const fifth = await support.session(engine, { seconds: 25, engine: first.engine, script: (n: number) => (n === 1 ? { kind: 'superseded' } : null) });
+		await fifth.playback.play();
+		await fifth.playback.seek(12_000);
+		out.superseded = fifth.playback.state;
+		const sixth = await support.session(engine, { seconds: 25, engine: first.engine });
+		await sixth.playback.play();
+		out.retry = await tone(sixth);
+		first.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	for (const heard of [x.first, x.second, x.afterLateClose, x.third, x.renewed, x.retry]) {
+		expect(heard.state).toBe('playing');
+		expect(heard.rms).toBeGreaterThan(0.1);
+		expect(Math.abs(heard.hz - 440)).toBeLessThan(6);
+	}
+	expect(x.firstAfterSecond).toBe('idle');
+	expect(x.positionAfterLateClose).toBeGreaterThan(1000);
+	expect(x.superseded).toBe('error');
+});
+
+test('a second seek while the read-ahead is still being fetched ends playing at its own target', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, wait, until } = support;
+		const h = await support.session(engine, { seconds: 25, delayMs: (n: number) => (n === 2 ? 2500 : 0) });
+		const { playback, source, cap } = h;
+		await playback.play();
+		await playback.seek(16_000);
+		const readAhead = await until(() => source.log.some((l: any) => l.n === 2), 3000);
+		await playback.seek(3_000);
+		const landed = playback.positionMs();
+		const m = cap.mark();
+		await wait(1500);
+		const heard = cap.left(m);
+		const out = {
+			readAhead,
+			landed,
+			pos: playback.positionMs(),
+			state: playback.state,
+			rms: rms(heard),
+			hz: frequency(heard.subarray(h.sampleRate * 0.2), h.sampleRate),
+			fetched: source.log.map((l: any) => l.n)
+		};
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.readAhead).toBe(true);
+	expect(x.landed).toBeGreaterThan(2_500);
+	expect(x.landed).toBeLessThan(4_000);
+	expect(x.state).toBe('playing');
+	expect(x.pos).toBeGreaterThan(4_000);
+	expect(x.pos).toBeLessThan(6_500);
+	expect(x.rms).toBeGreaterThan(0.1);
+	expect(Math.abs(x.hz - 440)).toBeLessThan(6);
+	expect(x.fetched.filter((n: number) => n === 2)).toHaveLength(1);
+});
+
+test('a crashed worklet fails its play and every later call fast, and a fresh engine plays', async ({ page }) => {
+	await load(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const h = await support.session(engine, { seconds: 8 });
+		const crashed = new Promise((resolve) => h.playback.addEventListener('error', (e: any) => resolve(e.detail)));
+		// A message the processor cannot handle throws inside the worklet.
+		h.engine.node.port.postMessage({ type: 'open', id: 999, session: 999, playId: null, trackId: null, serverPub: null, durationMs: 1 });
+		const first = await Promise.race([crashed, support.wait(3000).then(() => 'hung')]);
+		const asked = performance.now();
+		const begin = await Promise.race([h.engine.begin().then(() => 'resolved', (e: any) => e.code), support.wait(3000).then(() => 'hung')]);
+		const out: Record<string, unknown> = { first, state: h.playback.state, begin, beginMs: performance.now() - asked };
+		h.engine.dispose();
+		const fresh = await support.session(engine, { seconds: 8 });
+		out.fresh = fresh.playback.state;
+		fresh.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.first).toBe('worklet_failed');
+	expect(x.state).toBe('error');
+	expect(x.begin).toBe('worklet_failed');
+	expect(x.beginMs).toBeLessThan(1000);
+	expect(x.fresh).toMatch(/loading|paused/);
+});
+
 test('a missing first piece is unavailable and a foreign protocol is unsupported', async ({ page }) => {
 	await load(page);
 	const r = await page.evaluate(async () => {
