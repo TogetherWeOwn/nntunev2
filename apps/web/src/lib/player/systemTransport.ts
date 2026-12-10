@@ -1,3 +1,4 @@
+import type { PlaybackElement } from './playbackElement.js';
 import type { Readable } from 'svelte/store';
 import { displayArtist, displayTitle } from '../library/order.js';
 import {
@@ -9,7 +10,7 @@ import { bindSystemSeek, type SystemSeekOwner } from './systemSeek.js';
 /** The native attachment owns this registration, not a route or queue revision. */
 export function bindSystemTransport(
 	queue: Readable<QueueState>,
-	audio: HTMLAudioElement,
+	audio: PlaybackElement,
 	readTrack: () => Track | null,
 	{ playCurrent, pauseCurrent, onNext, onPrevious }: Pick<MediaSessionHandlers, 'onNext' | 'onPrevious'> & {
 		playCurrent: () => Promise<void>; pauseCurrent: () => void;
