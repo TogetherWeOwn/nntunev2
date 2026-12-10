@@ -1680,6 +1680,98 @@ async fn album_page_lists_each_edition_and_opens_the_one_asked_for() {
 }
 
 #[tokio::test]
+async fn artist_page_lists_each_edition_as_its_own_card() {
+    const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const NEWER_GROUP: &str = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const PRESSING: &str = "11111111-1111-4111-8111-111111111111";
+    const DELUXE: &str = "22222222-2222-4222-8222-222222222222";
+    const UNDATED: &str = "33333333-3333-4333-8333-333333333333";
+    const NEWER: &str = "44444444-4444-4444-8444-444444444444";
+    const BONUS: &str = "55555555-5555-4555-8555-555555555555";
+    // RELEASE and PRESSING are one edition, shown as its first release; the
+    // deluxe reissue and the undated copy of the original tracklist are two
+    // more, in a group older than NEWER_GROUP's only edition.
+    let seed = format!(
+            "CREATE TEMP TABLE mb_release_group (mbid uuid PRIMARY KEY, name text, type text, artist_mbid uuid);
+             INSERT INTO mb_artist (mbid, name) VALUES ('{SNAPSHOT_ARTIST}', 'Artist');
+             INSERT INTO mb_release_group VALUES ('{GROUP}', 'Album', 'Album', '{SNAPSHOT_ARTIST}'),
+                 ('{NEWER_GROUP}', 'Newer', 'Album', '{SNAPSHOT_ARTIST}');
+             INSERT INTO mb_release (mbid, title, year, artist_mbid, release_group_mbid) VALUES
+                 ('{RELEASE}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{PRESSING}', 'Album', 2000, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{DELUXE}', 'Album (Deluxe Edition)', 2008, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{UNDATED}', 'Album', NULL, '{SNAPSHOT_ARTIST}', '{GROUP}'),
+                 ('{NEWER}', 'Newer', 2010, '{SNAPSHOT_ARTIST}', '{NEWER_GROUP}');
+             INSERT INTO mb_track VALUES ('{RELEASE}', '{RECORDING}', 1, 1), ('{PRESSING}', '{RECORDING}', 1, 1),
+                 ('{DELUXE}', '{RECORDING}', 1, 1), ('{DELUXE}', '{BONUS}', 1, 2),
+                 ('{UNDATED}', '{RECORDING}', 1, 1), ('{NEWER}', '{OTHER_RELEASE}', 1, 1);"
+    );
+    // The store hands out its one mirror connection once, so each read has its own.
+    let cards = async |only: Option<&[String]>| {
+        let mirror = mirror_client().await;
+        mirror.batch_execute(&seed).await.unwrap();
+        let store = catalogue_store_for_postgres_test(
+            client(false).await,
+            true,
+            Ok(mirror),
+            Default::default(),
+        );
+        let page = store
+            .catalogue_page(Kind::Artist, SNAPSHOT_ARTIST, only)
+            .await;
+        let page = page.unwrap().unwrap().render(
+            &Default::default(),
+            &Default::default(),
+            false,
+            &Default::default(),
+            &Default::default(),
+        );
+        let albums = page["albums"].as_array().unwrap().iter();
+        albums
+            .map(|a| {
+                let reissue = a.get("reissue").is_some();
+                let original = a.get("original").is_some();
+                let (group, art) = (&a["mbid"], &a["art_url"]);
+                let release = a["release_mbid"].as_str().unwrap();
+                assert_eq!(art, &format!("/v1/releases/{release}/art"), "{a}");
+                serde_json::json!([
+                    group,
+                    release,
+                    a["title"],
+                    a["year"],
+                    a["track_count"],
+                    reissue,
+                    original
+                ])
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        cards(None).await,
+        serde_json::from_value::<Vec<serde_json::Value>>(serde_json::json!([
+            [NEWER_GROUP, NEWER, "Newer", 2010, 1, false, true],
+            [GROUP, PRESSING, "Album", 2000, 1, false, true],
+            [
+                GROUP,
+                DELUXE,
+                "Album (Deluxe Edition)",
+                2008,
+                2,
+                true,
+                false
+            ],
+            [GROUP, UNDATED, "Album", null, 1, false, false],
+        ]))
+        .unwrap()
+    );
+    // Only an edition holding a playable recording stays, and only its group.
+    let playable = [BONUS.to_owned()];
+    let only = cards(Some(&playable)).await;
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0][1], DELUXE);
+}
+
+#[tokio::test]
 async fn share_card_reads_one_mirror_row_per_kind() {
     use nntune_api::{catalogue_share, postgres::PgClient};
     const GROUP: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";

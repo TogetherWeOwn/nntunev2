@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { artistImagePath } from '#lib/catalogue/client.js';
-	import { artistView } from '#lib/catalogue/artist-view.svelte.js';
+	import { artistView, cardId, cardLines, saveId } from '#lib/catalogue/artist-view.svelte.js';
 	import ArtistStates from '#lib/catalogue/ArtistStates.svelte';
 	import LatestRelease from '#lib/catalogue/LatestRelease.svelte';
 	import { latestRelease } from '#lib/catalogue/new-releases.js';
@@ -107,9 +107,10 @@
 			{@const current = artist.current}
 			<Shelf title="Discography" href={`/artist/${mbid}/discography`}>
 				{#snippet controls()}<ReleaseChips tabs={artist.tabs} {current} onpick={artist.pick} />{/snippet}
-				{#each albums.filter(current.match) as album (album.mbid)}
-					<MediaCard title={album.title} lines={[[album.year, album.type].filter(Boolean).join(' · ')]} art={artAt(album.art_url, 250)} href={`/album/${album.mbid}`}
-						save={{ kind: 'album', id: album.mbid, title: album.title, subtitle: album.artist ?? head.name, artPath: album.art_url }} />
+				{@const lines = cardLines(albums)}
+				{#each albums.filter(current.match) as album (cardId(album))}
+					<MediaCard title={album.title} lines={lines(album)} art={artAt(album.art_url, 250)} href={`/album/${cardId(album)}`}
+						save={{ kind: 'album', id: saveId(album), title: album.title, subtitle: album.artist ?? head.name, artPath: album.art_url }} />
 				{/each}
 			</Shelf>
 		{:else if !popular.length}
