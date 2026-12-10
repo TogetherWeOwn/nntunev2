@@ -255,36 +255,27 @@ pub(crate) async fn art_releases(
     .collect()
 }
 
-/// An admitted publication of recording `mbid`, for API callers that name tracks by
-/// recording. `page` keeps its exact track-id match because playback access checks share it.
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn recording_entry(
+/// A published track of the one shared catalogue, by its track id or its recording MBID, as
+/// browser play opens it: whoever published it, with no per-member admission. The earliest
+/// publication wins, so a recording keeps one cache key. `None` when nothing matches.
+#[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
+pub(crate) async fn shared_entry(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
-    mbid: &str,
+    id: &str,
 ) -> Result<Option<LibraryEntry>, StoreError> {
-    let tracks = db
-        .query_typed(
-            "SELECT t.id::text FROM public.tracks t \
-             JOIN public.catalogue_s3_sources s ON s.track_id = t.id \
-             WHERE t.mbid = $1::text::uuid ORDER BY EXISTS (SELECT 1 \
-               FROM public.private_library_admissions a \
-               WHERE a.track_id = t.id AND a.recipient_id = $2) DESC, t.id LIMIT 8",
-            &[(&mbid, Type::TEXT), (&user, Type::TEXT)],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-    for track in tracks {
-        let id: String = track.try_get(0).map_err(|_| StoreError)?;
-        let Some(rows) = page(db, user, policy, None, Some(&id)).await? else {
-            break;
-        };
-        if let Some(entry) = rows.into_iter().next() {
-            return Ok(Some(entry));
-        }
-    }
-    Ok(None)
+    let statement = concat!(
+        "WITH access(allowed) AS (",
+        include_str!("private_listening_access.sql"),
+        "), page AS (",
+        include_str!("private_library_projection.sql"),
+        ", s.accepted_seq, s.track_id ",
+        include_str!("private_library_shared_entry.sql")
+    );
+    Ok(read_page(db, statement, user, policy, None, Some(id))
+        .await?
+        .and_then(|entries| entries.into_iter().next()))
 }
 
 pub(crate) async fn page(
@@ -294,10 +285,6 @@ pub(crate) async fn page(
     max_title_bytes: Option<i32>,
     track_id: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
-    let Some(scope) = &policy.library_scope else {
-        return Ok(Some(Vec::new()));
-    };
-    let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
     // The owner reads their own verified publications. Invitees still need
     // a separate admission for the exact publication they were granted.
     let statement = if user == policy.owner_user_id {
@@ -323,6 +310,21 @@ pub(crate) async fn page(
             include_str!("private_library_page_end.sql")
         )
     };
+    read_page(db, statement, user, policy, max_title_bytes, track_id).await
+}
+
+async fn read_page(
+    db: &impl PgQuery,
+    statement: &str,
+    user: &str,
+    policy: &PrivateListening,
+    max_title_bytes: Option<i32>,
+    track_id: Option<&str>,
+) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
+    let Some(scope) = &policy.library_scope else {
+        return Ok(Some(Vec::new()));
+    };
+    let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
     let rows = db
         .query_typed(
             statement,
