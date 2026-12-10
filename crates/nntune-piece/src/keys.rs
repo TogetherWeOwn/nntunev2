@@ -105,7 +105,7 @@ impl PieceKey {
     }
 
     pub fn derive(transport: &TransportKey, slot: &PieceSlot<'_>, salt: &Salt) -> Result<Self> {
-        let mut info = Vec::new();
+        let mut info = HKDF_INFO_LABEL.to_vec();
         lp(&mut info, slot.play_id.as_bytes());
         lp(&mut info, &slot.epoch.0.to_be_bytes());
         lp(&mut info, &slot.piece.0.to_be_bytes());

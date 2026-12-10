@@ -735,7 +735,7 @@ mod tests {
                 &mut |b| rig.rng.fill(b),
             )
             .expect("play opens");
-            assert_eq!(reply.protocol, 1);
+            assert_eq!(reply.protocol, PROTOCOL_VERSION);
             let server = PublicKey::parse(&hex_decode::<65>(&reply.server_pub).expect("hex"))
                 .expect("server key");
             let shared = SharedSecret::agree(&self.secret, &server).expect("agreement");

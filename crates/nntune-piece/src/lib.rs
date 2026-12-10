@@ -17,12 +17,12 @@ pub use geometry::PieceGeometry;
 pub use keys::{Agreement, PieceKey, PublicKey, SharedSecret, TransportKey};
 pub use seal::{open_piece, seal_piece, Header, SealedPiece};
 
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 pub const PIECE_MS: u64 = 10_000;
 pub const SUBCHUNK_BYTES: usize = 16 * 1024;
 pub const TAG_BYTES: usize = 16;
 pub const SALT_BYTES: usize = 16;
-pub const HKDF_INFO_LABEL: &[u8] = b"nntune-piece-v1";
+pub const HKDF_INFO_LABEL: &[u8] = b"nntune-piece-v2";
 /// Longest play or track id, matching the stream ledger's key field rule.
 pub const MAX_ID_BYTES: usize = 512;
 /// Largest plaintext one sealed piece may carry.

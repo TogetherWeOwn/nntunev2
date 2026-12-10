@@ -4,7 +4,7 @@
 use crate::handlers::Store;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u8 = 1;
+pub const PROTOCOL: u8 = 2;
 
 /// `PROTECTED_PLAYER`: who may start protected plays and read pieces.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -121,8 +121,8 @@ mod tests {
         let reply = |key: &str, protocol: u8| {
             format!(r#"{{"server_pub":"{key}","protocol":{protocol}}}"#).into_bytes()
         };
-        assert_eq!(server_pub(&reply(&key, 1)), Some(key.clone()));
-        assert_eq!(server_pub(&reply(&key, 2)), None);
-        assert_eq!(server_pub(&reply("04", 1)), None);
+        assert_eq!(server_pub(&reply(&key, PROTOCOL)), Some(key.clone()));
+        assert_eq!(server_pub(&reply(&key, PROTOCOL + 1)), None);
+        assert_eq!(server_pub(&reply("04", PROTOCOL)), None);
     }
 }
