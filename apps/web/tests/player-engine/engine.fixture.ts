@@ -231,6 +231,36 @@ test('a first-piece budget refusal recovers at Retry-After and then plays', asyn
 	expect(x.rms).toBeGreaterThan(0.1);
 });
 
+test('a seek and a play during a first-piece budget wait resolve at Retry-After and land at the target', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { until, wait } = support;
+		const h = await support.session(engine, {
+			seconds: 25,
+			script: (n: number, attempt: number) => (n === 0 && attempt === 1 ? { kind: 'budget', retryAfterSeconds: 1 } : null)
+		});
+		const settled = (promise: Promise<void>) =>
+			Promise.race([promise.then(() => 'resolved', (e: any) => 'rejected:' + e?.code), wait(6000).then(() => 'pending')]);
+		const seeking = settled(h.playback.seek(5000));
+		const playing = settled(h.playback.play());
+		const out: Record<string, unknown> = { seek: await seeking, play: await playing };
+		await until(() => h.playback.state === 'playing', 3000);
+		out.state = h.playback.state;
+		out.position = h.playback.positionMs();
+		out.attempts = h.source.log.filter((l: any) => l.n === 0).length;
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.seek).toBe('resolved');
+	expect(x.play).toBe('resolved');
+	expect(x.state).toBe('playing');
+	expect(x.position).toBeGreaterThan(4800);
+	expect(x.position).toBeLessThan(8000);
+	expect(x.attempts).toBe(2);
+});
+
 test('the context suspends when a play is paused, ended or closed, and plays and seeks again', async ({ page }) => {
 	await loadRealtime(page);
 	const r = await page.evaluate(async () => {

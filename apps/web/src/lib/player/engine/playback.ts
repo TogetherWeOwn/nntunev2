@@ -160,9 +160,12 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.guard();
 		const target = Math.min(Math.max(0, ms), Math.max(0, this.durationMs - 1));
 		this.seekJob?.done();
-		this.abort.abort();
-		this.abort = new AbortController();
-		this.budgetWait = false;
+		// Piece 0 alone supplies the stream info a seek waits for, so its fetch outlives the seek.
+		if (this.status?.hasInfo) {
+			this.abort.abort();
+			this.abort = new AbortController();
+			this.budgetWait = false;
+		}
 		return new Promise<void>((resolve) => {
 			const job: SeekJob = {
 				ms: target,
@@ -175,7 +178,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 			};
 			this.seekJob = job;
 			this.settle();
-			if (this.context.state === 'suspended') void this.context.resume().catch(() => {});
+			if (this.context.state !== 'running') void this.context.resume().catch(() => {});
 			void this.restartSeek(job).catch((error) => this.crashed(error));
 		});
 	}
