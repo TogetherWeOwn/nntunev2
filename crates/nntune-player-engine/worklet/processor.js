@@ -45,6 +45,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 			}
 			case 'piece':
 				engine.push_piece(msg.n, new Uint8Array(msg.bytes), msg.nowS);
+					engine.read_stream_info();
 				break;
 			case 'seek': {
 				this.seekSeq = msg.seq;

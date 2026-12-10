@@ -174,6 +174,131 @@ test('a budget refusal shows buffering and recovers at Retry-After', async ({ pa
 	expect(x.rms).toBeGreaterThan(0.1);
 });
 
+test('a budget refusal on the first piece does not hold open, and another selection starts at once', async ({ page }) => {
+	await load(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { until, wait } = support;
+		const waiting = await support.session(engine, {
+			seconds: 25,
+			script: (n: number, attempt: number) => (n === 0 && attempt === 1 ? { kind: 'budget', retryAfterSeconds: 4 } : null)
+		});
+		const out: Record<string, unknown> = { openMs: waiting.openMs, state: waiting.playback.state };
+		const next = await support.session(engine, { seconds: 25, engine: waiting.engine });
+		out.nextOpenMs = next.openMs;
+		out.waitingAfter = waiting.playback.state;
+		await wait(4500);
+		out.attempts = waiting.source.log.filter((l: any) => l.n === 0).length;
+		out.nextState = next.playback.state;
+		out.nextHasInfo = await until(() => next.playback.bufferedUntilMs() > 0, 3000);
+		next.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.openMs).toBeLessThan(1500);
+	expect(x.state).toBe('buffering');
+	expect(x.nextOpenMs).toBeLessThan(1500);
+	expect(x.waitingAfter).toBe('idle');
+	expect(x.attempts).toBe(1);
+	expect(x.nextState).not.toBe('error');
+	expect(x.nextHasInfo).toBe(true);
+});
+
+test('a first-piece budget refusal recovers at Retry-After and then plays', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, until } = support;
+		const h = await support.session(engine, {
+			seconds: 25,
+			script: (n: number, attempt: number) => (n === 0 && attempt === 1 ? { kind: 'budget', retryAfterSeconds: 1 } : null)
+		});
+		const out: Record<string, unknown> = { openMs: h.openMs, state: h.playback.state };
+		await h.playback.play();
+		const m = h.cap.mark();
+		await until(() => h.cap.left(m).length > h.sampleRate, 3000);
+		out.state2 = h.playback.state;
+		out.attempts = h.source.log.filter((l: any) => l.n === 0).length;
+		out.rms = rms(h.cap.left(m));
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.openMs).toBeLessThan(1000);
+	expect(x.state).toBe('buffering');
+	expect(x.state2).toBe('playing');
+	expect(x.attempts).toBe(2);
+	expect(x.rms).toBeGreaterThan(0.1);
+});
+
+test('the context suspends when a play is paused, ended or closed, and plays and seeks again', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, wait, until } = support;
+		const h = await support.session(engine, { seconds: 12 });
+		const { playback, cap } = h;
+		const context = h.engine.context;
+		const settled = async (state: string) => until(() => context.state === state, 2500);
+		const heard = async () => {
+			const m = cap.mark();
+			await wait(700);
+			const seg = cap.left(m);
+			return { rms: rms(seg), hz: frequency(seg.subarray(h.sampleRate * 0.2), h.sampleRate) };
+		};
+		const out: Record<string, unknown> = {};
+		await playback.play();
+		out.playingState = context.state;
+
+		playback.pause();
+		out.suspendedAfterPause = await settled('suspended');
+		await playback.play();
+		out.resumed = { state: context.state, ...(await heard()) };
+
+		playback.pause();
+		await settled('suspended');
+		const asked = performance.now();
+		await playback.seek(7_000);
+		out.seekWhilePaused = { ms: performance.now() - asked, pos: playback.positionMs(), state: playback.state };
+		out.suspendedAfterSeek = await settled('suspended');
+		await playback.play();
+		out.afterSeek = { pos: playback.positionMs(), ...(await heard()) };
+
+		await playback.seek(11_000);
+		out.ended = await until(() => playback.state === 'ended', 4000);
+		out.suspendedAfterEnd = await settled('suspended');
+		await playback.play();
+		out.replay = { pos: playback.positionMs(), state: playback.state, ...(await heard()) };
+
+		playback.close();
+		out.suspendedAfterClose = await settled('suspended');
+		const next = await support.session(engine, { seconds: 12, engine: h.engine });
+		await next.playback.play();
+		out.nextPlay = { state: context.state, ...(await heard()) };
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.playingState).toBe('running');
+	expect(x.suspendedAfterPause).toBe(true);
+	expect(x.resumed.state).toBe('running');
+	expect(x.suspendedAfterSeek).toBe(true);
+	expect(x.seekWhilePaused.ms).toBeLessThan(3000);
+	expect(x.seekWhilePaused.state).toBe('paused');
+	expect(Math.abs(x.seekWhilePaused.pos - 7000)).toBeLessThan(500);
+	expect(x.afterSeek.pos).toBeGreaterThan(7_000);
+	expect(x.ended).toBe(true);
+	expect(x.suspendedAfterEnd).toBe(true);
+	expect(x.replay.state).toBe('playing');
+	expect(x.replay.pos).toBeLessThan(3000);
+	expect(x.suspendedAfterClose).toBe(true);
+	expect(x.nextPlay.state).toBe('running');
+	for (const heard of [x.resumed, x.afterSeek, x.replay, x.nextPlay]) {
+		expect(heard.rms).toBeGreaterThan(0.1);
+		expect(Math.abs(heard.hz - 440)).toBeLessThan(6);
+	}
+});
+
 test('a superseded play stops with an error', async ({ page }) => {
 	await loadRealtime(page);
 	const r = await page.evaluate(async () => {
@@ -315,7 +440,7 @@ test('a crashed worklet fails its play and every later call fast, and a fresh en
 	expect(x.fresh).toMatch(/loading|paused/);
 });
 
-test('a missing first piece is unavailable and a foreign protocol is unsupported', async ({ page }) => {
+test('a missing first piece is unavailable, a foreign protocol and a three-channel stream are unsupported', async ({ page }) => {
 	await load(page);
 	const r = await page.evaluate(async () => {
 		const { support, engine } = window as Win;
@@ -330,9 +455,14 @@ test('a missing first piece is unavailable and a foreign protocol is unsupported
 		} catch (e: any) {
 			codes.protocol = e.code;
 		}
+		try {
+			await support.session(engine, { seconds: 5, channels: 3 });
+		} catch (e: any) {
+			codes.channels = e.code;
+		}
 		return codes;
 	});
-	expect(r).toEqual({ missing: 'unavailable', protocol: 'unsupported' });
+	expect(r).toEqual({ missing: 'unavailable', protocol: 'unsupported', channels: 'unsupported' });
 });
 
 test('plays 96 kHz 24-bit through the context rate', async ({ page }) => {

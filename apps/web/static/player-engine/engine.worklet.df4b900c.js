@@ -151,6 +151,9 @@ class Engine {
         const ret = wasm.engine_queued_pieces(this.__wbg_ptr);
         return ret >>> 0;
     }
+    read_stream_info() {
+        wasm.engine_read_stream_info(this.__wbg_ptr);
+    }
     /**
      * @param {number} ms
      * @param {boolean} allow_late
@@ -454,6 +457,7 @@ class NntuneEngineProcessor extends AudioWorkletProcessor {
 			}
 			case 'piece':
 				engine.push_piece(msg.n, new Uint8Array(msg.bytes), msg.nowS);
+					engine.read_stream_info();
 				break;
 			case 'seek': {
 				this.seekSeq = msg.seq;

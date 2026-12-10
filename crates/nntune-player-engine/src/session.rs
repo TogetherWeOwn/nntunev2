@@ -19,6 +19,8 @@ const SEEK_SLACK_MS: u64 = 150;
 /// The header's `expires_at` is advisory and the page's clock can be wrong.
 const EXPIRY_GRACE_S: u64 = 600;
 const FADE_MS: f64 = 5.0;
+/// Enough to decrypt the first sub-chunk and read the stream info that opens it.
+const STREAM_INFO_UNITS: usize = 8;
 pub const MIN_RATE: f64 = 0.5;
 pub const MAX_RATE: f64 = 2.0;
 
@@ -364,6 +366,17 @@ impl Session {
 
     fn ring_target(&self) -> usize {
         usize::try_from(self.src_rate() * RING_MS / 1000).unwrap_or(usize::MAX)
+    }
+
+    /// Read the stream info from the pieces pushed so far, so a stream this engine cannot
+    /// play is refused before the audio thread runs.
+    pub fn read_stream_info(&mut self) {
+        for _ in 0..STREAM_INFO_UNITS {
+            if self.info.is_some() || self.fault.is_some() {
+                return;
+            }
+            self.work_unit();
+        }
     }
 
     /// At most one sub-chunk decrypt or one FLAC frame decode.

@@ -31,8 +31,8 @@ function utf8Number(n) {
 	return out;
 }
 
-/** A stereo FLAC of two sines, written with verbatim subframes. `rate`, `bits` 16 or 24. */
-export function flac({ rate = 44100, bits = 16, seconds, hzLeft = 440, hzRight = 880, block = 4096 }) {
+/** A FLAC of one sine per channel (stereo unless `channels` says otherwise), written with verbatim subframes. `rate`, `bits` 16 or 24. */
+export function flac({ rate = 44100, bits = 16, seconds, hzLeft = 440, hzRight = 880, block = 4096, channels = 2 }) {
 	const total = Math.floor(rate * seconds);
 	const width = bits / 8;
 	const amp = (2 ** (bits - 1) - 1) * 0.5;
@@ -40,17 +40,17 @@ export function flac({ rate = 44100, bits = 16, seconds, hzLeft = 440, hzRight =
 	const push = (...bytes) => out.push(...bytes);
 	push(0x66, 0x4c, 0x61, 0x43, 0x80, 0, 0, 34);
 	push(block >> 8, block & 0xff, block >> 8, block & 0xff, 0, 0, 0, 0, 0, 0);
-	const packed = (BigInt(rate) << 44n) | (1n << 41n) | (BigInt(bits - 1) << 36n) | BigInt(total);
+	const packed = (BigInt(rate) << 44n) | (BigInt(channels - 1) << 41n) | (BigInt(bits - 1) << 36n) | BigInt(total);
 	for (let i = 7; i >= 0; i--) push(Number((packed >> BigInt(i * 8)) & 0xffn));
 	for (let i = 0; i < 16; i++) push(0);
 	let frameNo = 0;
 	const frames = [];
 	for (let at = 0; at < total; at += block, frameNo++) {
 		const size = Math.min(block, total - at);
-		const head = [0xff, 0xf8, 0x70, (1 << 4) | ((bits === 16 ? 0b100 : 0b110) << 1), ...utf8Number(frameNo), (size - 1) >> 8, (size - 1) & 0xff];
+		const head = [0xff, 0xf8, 0x70, ((channels - 1) << 4) | ((bits === 16 ? 0b100 : 0b110) << 1), ...utf8Number(frameNo), (size - 1) >> 8, (size - 1) & 0xff];
 		head.push(crc8(head));
 		const frame = [...head];
-		for (const hz of [hzLeft, hzRight]) {
+		for (const hz of [hzLeft, hzRight, 660, 550].slice(0, channels)) {
 			frame.push(0b00000010);
 			for (let i = 0; i < size; i++) {
 				const v = Math.round(Math.sin(((at + i) * hz * 2 * Math.PI) / rate) * amp);
@@ -240,14 +240,14 @@ export async function until(check, ms = 8000, step = 20) {
  * A loaded engine playing a fixture track, with the rendered audio captured. `engine` plays on one
  * that is already loaded; `beforeOpen` runs between `begin` and `open`, as the start request does.
  */
-export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, script, delayMs = 0, protocol, engine: loaded, playId, beforeOpen } = {}) {
+export async function session(engineModule, { seconds = 25, rate = 44100, bits = 16, channels = 2, script, delayMs = 0, protocol, engine: loaded, playId, beforeOpen } = {}) {
 	const manifest = await (await fetch('/player-engine/manifest.json')).json();
 	const engine = loaded ?? (await engineModule.loadEngine());
 	const { clientPub } = await engine.begin();
 	const play = playId ?? `play-${Math.random().toString(36).slice(2)}`;
 	const track = 'track-1';
 	const sealer = await Sealer.create({ clientPub, play, track, label: `nntune-piece-v${manifest.protocol}`, version: manifest.protocol });
-	const file = flac({ seconds, rate, bits });
+	const file = flac({ seconds, rate, bits, channels });
 	const durationMs = Math.round(seconds * 1000);
 	const source = pieceSource({ sealer, file, durationMs, script, delayMs });
 	const cap = capture(engine.context, engine.output);

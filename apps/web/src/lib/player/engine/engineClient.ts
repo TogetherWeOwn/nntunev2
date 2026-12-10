@@ -4,6 +4,8 @@ import { Playback } from './playback.js';
 import type { EnginePlayback, PlayerEngine, PieceFetch } from './types.js';
 
 export const DEFAULT_ASSET_BASE = '/player-engine/';
+/** How long nothing needs to play before the context suspends, so a pause or a skip does not toggle the audio thread. */
+const IDLE_SUSPEND_MS = 1000;
 
 interface Manifest {
 	wasm: string;
@@ -89,6 +91,7 @@ export class EngineClient implements PlayerEngine {
 	readonly transport: 'module' | 'bytes';
 	private active: Playback | null = null;
 	private sessions = 0;
+	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
 	private constructor(
 		context: AudioContext,
@@ -167,9 +170,11 @@ export class EngineClient implements PlayerEngine {
 			fetchPiece: args.fetchPiece,
 			link: this.link,
 			context: this.context,
-			setVolume: (v) => this.volume.gain.setTargetAtTime(v, this.context.currentTime, 0.01)
+			setVolume: (v) => this.volume.gain.setTargetAtTime(v, this.context.currentTime, 0.01),
+			idle: (resting) => this.idle(playback, resting)
 		});
 		this.active = playback;
+		this.idle(playback, false);
 		try {
 			await playback.start();
 		} catch (error) {
@@ -179,9 +184,23 @@ export class EngineClient implements PlayerEngine {
 		return playback;
 	}
 
+	private idle(from: Playback, resting: boolean): void {
+		if (from !== this.active) return;
+		if (!resting) {
+			clearTimeout(this.idleTimer);
+			this.idleTimer = undefined;
+			return;
+		}
+		this.idleTimer ??= setTimeout(() => {
+			this.idleTimer = undefined;
+			void Promise.resolve().then(() => this.context.suspend()).catch(() => {});
+		}, IDLE_SUSPEND_MS);
+	}
+
 	dispose(): void {
 		this.active?.close();
 		this.active = null;
+		clearTimeout(this.idleTimer);
 		this.node.disconnect();
 		this.volume.disconnect();
 		if (this.ownsContext) void this.context.close();

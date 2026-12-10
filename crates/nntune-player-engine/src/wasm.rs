@@ -93,6 +93,12 @@ impl Engine {
             })
     }
 
+    pub fn read_stream_info(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.read_stream_info();
+        }
+    }
+
     pub fn seek(&mut self, ms: f64, allow_late: bool) -> u32 {
         self.session
             .as_mut()

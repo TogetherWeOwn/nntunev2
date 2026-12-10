@@ -279,6 +279,28 @@ fn more_than_two_channels_is_unsupported() {
     assert_eq!(failed, Some(Fault::Unsupported));
 }
 
+#[test]
+fn the_stream_info_is_read_without_rendering() {
+    let server = Server::new();
+    let mut s = server.open(1000, 44_100);
+    s.push_piece(0, server.seal(0, &flac(&Spec::stereo16())), NOW)
+        .unwrap();
+    assert!(!s.has_stream_info());
+    s.read_stream_info();
+    assert!(s.has_stream_info());
+    assert_eq!(s.fault(), None);
+
+    let spec = Spec {
+        channels: 3,
+        seconds: 0.5,
+        ..Spec::stereo16()
+    };
+    let mut s = server.open(500, 44_100);
+    s.push_piece(0, server.seal(0, &flac(&spec)), NOW).unwrap();
+    s.read_stream_info();
+    assert_eq!(s.fault(), Some(Fault::Unsupported));
+}
+
 fn freq(out: &[[f32; 2]], rate: u32) -> f64 {
     let crossings = out
         .windows(2)

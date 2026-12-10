@@ -47,6 +47,8 @@ export interface PlaybackArgs {
 	link: WorkletLink;
 	context: AudioContext;
 	setVolume: (v: number) => void;
+	/** Tells the owner of the context whether this play needs it to keep running. */
+	idle: (resting: boolean) => void;
 }
 
 /** One track play: feeds sealed pieces to the worklet on schedule and mirrors its state. */
@@ -58,6 +60,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 	private readonly context: AudioContext;
 	private readonly fetchPiece: PieceFetch;
 	private readonly setVolumeNode: (v: number) => void;
+	private readonly idle: (resting: boolean) => void;
 	private readonly cache = new PieceCache();
 	/** Highest index a piece can have. A track whose length is a whole number of pieces may have one more, tiny. */
 	private readonly lastIndex: number;
@@ -88,6 +91,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.context = args.context;
 		this.fetchPiece = args.fetchPiece;
 		this.setVolumeNode = args.setVolume;
+		this.idle = args.idle;
 		this.lastIndex = Math.max(0, Math.ceil(args.durationMs / PIECE_MS) - 1);
 		this.maxIndex = this.lastIndex + (args.durationMs % PIECE_MS === 0 ? 1 : 0);
 		this.handlers = {
@@ -101,11 +105,14 @@ export class Playback extends EventTarget implements EnginePlayback {
 		return this.current;
 	}
 
-	/** Fetch piece 0 and hand it over. The worklet only decodes while the context runs, so this does not wait for that. */
+	/**
+	 * Hand piece 0 over and wait until its stream info is read, so a stream the engine cannot play fails here.
+	 * A budget refusal on piece 0 does not hold this: the play stays in `buffering` and its fetch retries.
+	 */
 	async start(): Promise<void> {
 		this.send({ type: 'rate', rate: this.rate });
-		await this.feed(0);
-		this.guard();
+		void this.feed(0);
+		await this.until(() => this.status?.hasInfo === true || this.budgetWait);
 	}
 
 	positionMs(): number {
@@ -127,6 +134,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		this.guard();
 		if (this.current === 'ended') await this.seek(0);
 		this.wantsPlay = true;
+		this.settle();
 		this.send({ type: 'play', playing: true });
 		await Promise.race([
 			this.context.resume(),
@@ -135,6 +143,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.context.state !== 'running') {
 			this.wantsPlay = false;
 			this.send({ type: 'play', playing: false });
+			this.settle();
 			throw new DOMException('The audio context could not start', 'NotAllowedError');
 		}
 		this.refresh();
@@ -165,6 +174,8 @@ export class Playback extends EventTarget implements EnginePlayback {
 				}
 			};
 			this.seekJob = job;
+			this.settle();
+			if (this.context.state === 'suspended') void this.context.resume().catch(() => {});
 			void this.restartSeek(job).catch((error) => this.crashed(error));
 		});
 	}
@@ -187,6 +198,7 @@ export class Playback extends EventTarget implements EnginePlayback {
 		if (this.link.handlers === this.handlers) this.link.handlers = null;
 		this.send({ type: 'close' });
 		this.current = 'idle';
+		this.settle();
 		this.wake();
 	}
 
@@ -243,17 +255,25 @@ export class Playback extends EventTarget implements EnginePlayback {
 
 	private refresh(): void {
 		const next = this.derive();
-		if (next === this.current) return;
-		this.current = next;
-		this.dispatchEvent(new CustomEvent('state', { detail: next }));
+		if (next !== this.current) {
+			this.current = next;
+			this.dispatchEvent(new CustomEvent('state', { detail: next }));
+		}
+		this.settle();
+	}
+
+	/** A play that is paused, ended, failed or closed needs no audio thread; the context suspends once that lasts. */
+	private settle(): void {
+		const seeking = this.seekJob !== null;
+		this.idle(this.closed || this.current === 'error' || this.current === 'ended' || (this.current === 'paused' && !this.wantsPlay && !seeking));
 	}
 
 	private derive(): EngineState {
 		if (this.closed) return 'idle';
 		if (this.failure) return 'error';
 		const s = this.status;
-		if (!s?.hasInfo || s.decodedUntilMs <= 0) return 'loading';
 		if (this.budgetWait) return 'buffering';
+		if (!s?.hasInfo || s.decodedUntilMs <= 0) return 'loading';
 		if (this.seekJob) return this.wantsPlay ? 'buffering' : 'paused';
 		switch (s.state) {
 			case 'ended':
