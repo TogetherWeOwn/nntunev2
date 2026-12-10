@@ -694,7 +694,7 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
             "playId": lease.play_id,
             "durationMs": 60000,
             "serverPub": server,
-            "protocol": 1,
+            "protocol": 2,
         })
     );
     let opens = h.store.protected_opens.borrow();

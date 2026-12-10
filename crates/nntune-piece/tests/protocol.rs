@@ -419,7 +419,7 @@ fn hostile_input_is_an_error_not_a_panic() {
     }
     for _ in 0..200 {
         let junk: Vec<u8> = (0..rng.next() % 200).map(|_| rng.next() as u8).collect();
-        let mut with_version = vec![1];
+        let mut with_version = vec![nntune_piece::PROTOCOL_VERSION];
         with_version.extend(&junk);
         let _ = (open_piece(&junk, &key), open_piece(&with_version, &key));
     }
