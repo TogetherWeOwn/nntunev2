@@ -7,6 +7,7 @@ use super::{
 use super::{AsyncDns, Ctx, Dialer, Mailer, Request, Response, SingleUseStore, Store};
 use crate::play_grant::{self, IssuedGrant};
 use crate::playback::LeaseRow;
+use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::HashMap, num::NonZeroU64};
 
 pub(crate) struct BrowserGrant<'a> {
@@ -81,14 +82,18 @@ const MAX_PIECE_PASSES: usize = 512;
 const PIECE_PASS_SECS: u64 = 300;
 
 thread_local! {
-    /// By session cookie and `{track}/{tab}/{play}`: a cookie that was never
-    /// checked, or a path it was not checked for, finds nothing.
-    static PIECE_PASSES: RefCell<HashMap<(String, String), PiecePass>> = RefCell::default();
+    /// By the session cookie's digest and `{track}/{tab}/{play}`: a cookie that
+    /// was never checked, or a path it was not checked for, finds nothing.
+    static PIECE_PASSES: RefCell<HashMap<([u8; 32], String), PiecePass>> = RefCell::default();
+}
+
+fn pass_key(cookie: &str, trio: &str) -> ([u8; 32], String) {
+    (Sha256::digest(cookie.as_bytes()).into(), trio.to_owned())
 }
 
 fn piece_pass(cookie: &str, trio: &str, now: u64) -> Option<(String, String)> {
     PIECE_PASSES.with_borrow(|passes| {
-        let pass = passes.get(&(cookie.to_owned(), trio.to_owned()))?;
+        let pass = passes.get(&pass_key(cookie, trio))?;
         (pass.until > now).then(|| (pass.track_id.clone(), pass.authorization.clone()))
     })
 }
@@ -101,7 +106,7 @@ fn remember_piece_pass(cookie: &str, trio: &str, pass: PiecePass, now: u64) {
         if passes.len() >= MAX_PIECE_PASSES {
             passes.clear();
         }
-        passes.insert((cookie.to_owned(), trio.to_owned()), pass);
+        passes.insert(pass_key(cookie, trio), pass);
     });
 }
 

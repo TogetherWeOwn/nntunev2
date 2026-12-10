@@ -110,16 +110,17 @@ impl AtRest {
     fn open(&self, bound: &Bound<'_>, sealed: &str) -> Option<Zeroizing<[u8; 32]>> {
         let bytes = decode_hex_vec(sealed)?;
         let (salt, sealed) = bytes.split_at_checked(AT_REST_SALT_BYTES)?;
-        let key = self
-            .cipher(salt)?
-            .decrypt(
-                &Nonce::default(),
-                Payload {
-                    msg: sealed,
-                    aad: &bound.aad(),
-                },
-            )
-            .ok()?;
+        let key = Zeroizing::new(
+            self.cipher(salt)?
+                .decrypt(
+                    &Nonce::default(),
+                    Payload {
+                        msg: sealed,
+                        aad: &bound.aad(),
+                    },
+                )
+                .ok()?,
+        );
         <[u8; 32]>::try_from(key.as_slice())
             .ok()
             .map(Zeroizing::new)
@@ -165,7 +166,9 @@ pub struct OpenPlay {
     pub play_id: String,
     pub epoch: u64,
     pub track_id: String,
-    /// The transport key as [`AtRest`] sealed it, in hex.
+    /// The transport key as [`AtRest`] sealed it, in hex. A record from an
+    /// older version has none and is dropped by version, not by failing the load.
+    #[serde(default)]
     pub sealed_key: String,
     pub expires_at: u64,
 }
@@ -1253,6 +1256,14 @@ mod tests {
             .await,
             PieceOutcome::Granted(_)
         ));
+    }
+
+    #[test]
+    fn a_record_from_before_the_seal_loads_and_is_pruned_instead_of_wedging_the_account() {
+        let old = r#"[{"version":1,"play_id":"p","epoch":1,"track_id":"t","transport_key":[0,0],"expires_at":9999999999}]"#;
+        let mut plays: OpenPlays = serde_json::from_str(old).expect("loads");
+        assert!(plays.find("p", 1, 0).is_none());
+        assert!(plays.prune(0) && plays.is_empty());
     }
 
     #[test]
