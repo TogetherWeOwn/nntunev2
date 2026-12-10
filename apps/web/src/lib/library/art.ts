@@ -34,6 +34,17 @@ export function catalogueArt(kind: ArtKind, id: unknown, value: unknown): string
 	return trusted && !url.username && !url.password && !url.search && !url.hash && url.pathname === path ? path : null;
 }
 
+const RELEASE_ART = /^\/v1\/releases\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/art$/i;
+
+/**
+ * An album row's cover: its release group's, or the edition the API chose to show, which a list row names only in
+ * the art path itself because its `release_mbid` is some other release of the group.
+ */
+export function albumArt(group: unknown, release: unknown, value: unknown): string | null {
+	const shown = typeof value === 'string' ? RELEASE_ART.exec(value)?.[1] : undefined;
+	return catalogueArt('release-group', group, value) ?? catalogueArt('release', shown ?? release, value);
+}
+
 export function libraryArt(item: Record<string, unknown>, size: ArtSize): string | null {
 	return artAt(catalogueArt('release', item.release_mbid, item.art_url), size);
 }

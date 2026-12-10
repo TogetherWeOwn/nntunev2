@@ -1,5 +1,5 @@
 import { ApiError } from '../api/errors.js';
-import { artColor, artUrl, catalogueArt, type ArtSize } from '../library/art.js';
+import { albumArt, artColor, artUrl, catalogueArt, type ArtSize } from '../library/art.js';
 
 export type CatalogueArtist = {
 	mbid: string; name: string; type: string | null; country: string | null;
@@ -80,7 +80,7 @@ export function album(row: Json): CatalogueAlbum | null {
 	const track_count = count(row.track_count);
 	return {
 		mbid, title, type: text(row.type), year: count(row.year), artist_mbid: id(row.artist_mbid), artist: text(row.artist),
-		release_mbid, art_url: catalogueArt('release-group', mbid, row.art_url) ?? catalogueArt('release', release_mbid, row.art_url),
+		release_mbid, art_url: albumArt(mbid, release_mbid, row.art_url),
 		...(track_count !== null && { track_count }), ...(row.reissue === true && { reissue: true as const }), ...(row.original === true && { original: true as const })
 	};
 }

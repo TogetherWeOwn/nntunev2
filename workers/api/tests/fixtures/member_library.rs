@@ -69,3 +69,62 @@ fn member_library_is_a_session_only_account_list_with_a_cap() {
     assert_eq!(write("DELETE", &one, "").status, 200);
     assert_eq!(write("PUT", &at_cap(497), saved).status, 200);
 }
+
+#[test]
+fn saved_albums_read_back_with_the_cover_their_page_shows() {
+    use crate::catalogue_detail::{AlbumInfo, AlbumPage, Edition};
+    let id = |n: u32| format!("aaaaaaaa-0000-4000-8000-{n:012}");
+    let (h, cookie, _) = play_bearer_harness("library:read", false);
+    let (shown, shown_too, release, artist) = (id(10), id(11), id(20), id(30));
+    let group_page = |group: &str, edition: &str| AlbumPage {
+        album: AlbumInfo {
+            hit: crate::catalogue_search::AlbumHit {
+                mbid: group.into(),
+                title: "Album".into(),
+                r#type: None,
+                year: None,
+                artist_mbid: None,
+                artist: None,
+                art_url: format!("/v1/release-groups/{group}/art"),
+            },
+            release_mbid: None,
+        },
+        requested: None,
+        editions: vec![Edition {
+            releases: vec![edition.into()],
+            title: "Album".into(),
+            year: Some(1999),
+            countries: Vec::new(),
+            tracks: Vec::new(),
+        }],
+        group: Vec::new(),
+    };
+    h.store.group_pages.replace(vec![group_page(&shown, &id(101)), group_page(&shown_too, &id(102))]);
+    let save = |kind: &str, id: &str, art: &str| {
+        let body = format!(r#"{{"title":"T","subtitle":"","art_path":"{art}"}}"#);
+        let path = format!("/v1/me/library/{kind}/{id}");
+        assert_eq!(h.call_full("PUT", &path, Some(body), Some(cookie.clone()), Some(ORIGIN)).status, 200);
+    };
+    save("album", &shown, &format!("/v1/art/release-group/{shown}/500"));
+    save("album", &shown_too, "/v1/art/x");
+    save("album", &release, &format!("/v1/art/release/{release}/1200"));
+    save("artist", &artist, &format!("/v1/art/artist/{artist}/500"));
+    let stored = || {
+        let rows = h.store.member_library.borrow();
+        rows.iter().map(|(_, i)| (i.id.clone(), i.art_path.clone())).collect::<Vec<_>>()
+    };
+    let before = stored();
+    let response = h.call_full("GET", "/v1/me/library", None, Some(cookie.clone()), None);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let art = |id: &str| {
+        let items = body["items"].as_array().unwrap().iter();
+        items.filter(|i| i["id"] == id).map(|i| i["art_path"].clone()).next().unwrap()
+    };
+    // The size the client saved is kept, and a path with none gets 250.
+    assert_eq!(art(&shown), format!("/v1/art/release/{}/500", id(101)));
+    assert_eq!(art(&shown_too), format!("/v1/art/release/{}/250", id(102)));
+    assert_eq!(art(&release), format!("/v1/art/release/{release}/1200"));
+    assert_eq!(art(&artist), format!("/v1/art/artist/{artist}/500"));
+    assert_eq!(stored(), before);
+}

@@ -117,6 +117,37 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     parse_body(req)
 }
 
+/// The whole list, each saved album showing the cover its page shows today.
+/// The stored `art_path` is the one the client saved, which may be the group's
+/// front image or an edition the page has since moved off; the row is not changed.
+async fn current_covers<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    user_id: &str,
+    mut items: Vec<LibraryItem>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let groups: Vec<&str> = (items.iter())
+        .filter(|item| item.kind == LibraryKind::Album)
+        .map(|item| item.id.as_str())
+        .collect();
+    let covers = shown_covers(ctx.store, ctx.cfg, user_id, None, &groups).await;
+    for item in items.iter_mut().filter(|i| i.kind == LibraryKind::Album) {
+        if let Some(release) = covers.get(&item.id) {
+            let size = (item.art_path.as_deref())
+                .and_then(|path| path.rsplit('/').next())
+                .filter(|size| matches!(*size, "250" | "500" | "1200"))
+                .unwrap_or("250");
+            item.art_path = Some(format!("/v1/art/release/{release}/{size}"));
+        }
+    }
+    items_answer(&items)
+}
+
 pub(super) async fn list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -129,7 +160,7 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.library_list(&claims.user_id).await {
-        Ok(items) => items_answer(&items),
+        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
         Err(_) => unavailable(),
     }
 }
@@ -252,7 +283,7 @@ where
         }
     }
     match ctx.store.library_import(&claims.user_id, &drafts).await {
-        Ok(items) => items_answer(&items),
+        Ok(items) => current_covers(ctx, &claims.user_id, items).await,
         Err(_) => unavailable(),
     }
 }

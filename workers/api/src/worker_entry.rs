@@ -70,6 +70,8 @@ const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 /// of that wait is left.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
+/// A list waits this long for its cards' edition covers, then keeps the group's image.
+const COVER_READ_MS: u64 = 1_500;
 
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
@@ -8516,6 +8518,30 @@ impl Store for PgStore {
         )
         .await?;
         Ok(found.unwrap_or_default())
+    }
+
+    async fn group_editions(
+        &self,
+        groups: &[&str],
+    ) -> Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError> {
+        Self::bounded(
+            async {
+                self.require_mirror()?;
+                let mut mirror = self.connect_mirror().await?;
+                let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+                tx.set_local_statement_timeout(COVER_READ_MS)
+                    .await
+                    .map_err(|_| StoreError)?;
+                crate::catalogue_detail::group_editions(&tx, groups)
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.group_editions");
+                        StoreError
+                    })
+            },
+            COVER_READ_MS,
+        )
+        .await
     }
 
     async fn artist_extras(
