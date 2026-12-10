@@ -258,7 +258,10 @@ pub(crate) async fn art_releases(
 /// A published track of the one shared catalogue, by its track id or its recording MBID, as
 /// browser play opens it: whoever published it, with no per-member admission. The earliest
 /// publication wins, so a recording keeps one cache key. `None` when nothing matches.
-#[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
+#[cfg(any(
+    target_arch = "wasm32",
+    all(test, feature = "postgres-tests", feature = "encrypted-upload-caller")
+))]
 pub(crate) async fn shared_entry(
     db: &impl PgQuery,
     user: &str,
