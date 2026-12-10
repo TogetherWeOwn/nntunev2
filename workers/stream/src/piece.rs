@@ -276,10 +276,19 @@ pub fn parse_piece_request(body: &[u8], pool_user: &str) -> Result<PieceRequest,
 }
 
 /// The salt and key one piece is sealed under.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceReply {
     pub salt: String,
     pub piece_key: String,
+}
+
+impl std::fmt::Debug for PieceReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PieceReply")
+            .field("salt", &self.salt)
+            .field("piece_key", &"<redacted>")
+            .finish()
+    }
 }
 
 impl PieceReply {
