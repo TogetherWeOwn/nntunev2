@@ -800,3 +800,43 @@ fn protected_start_opens_the_key_agreement_only_for_allowed_accounts() {
     assert!(plain.get("serverPub").is_none() && plain.get("protocol").is_none());
     assert_eq!(h.store.protected_opens.borrow().len(), 2);
 }
+
+#[test]
+fn session_reply_names_the_protected_player_only_for_allowed_accounts() {
+    use crate::protected_player::ProtectedPlayer;
+    use serde_json::{json, Value};
+
+    let (mut h, media, _) = media_relay_fixture();
+    let session = Request {
+        path: "/v1/me/likes/session".into(),
+        ..media
+    };
+    let reply = |h: &Harness| {
+        let response = block_on(handle(&media_relay_context(h), &session));
+        assert_eq!(response.status, 200);
+        response.body
+    };
+    let bind = session_binding(&block_on(media_relay_context(&h).authenticate(&session, false)).unwrap().0);
+    let today = json!({"session_binding": bind}).to_string();
+
+    for gate in [
+        ProtectedPlayer::Off,
+        ProtectedPlayer::Admin(vec![]),
+        ProtectedPlayer::Admin(vec!["other".into()]),
+    ] {
+        h.config.protected_player = gate;
+        assert_eq!(reply(&h), today);
+    }
+    let on = json!({"session_binding": bind, "protected_player": true});
+    h.config.protected_player = ProtectedPlayer::Admin(vec!["member".into()]);
+    assert_eq!(serde_json::from_str::<Value>(&reply(&h)).unwrap(), on);
+    h.config.protected_player = ProtectedPlayer::Admin(vec![]);
+    h.store
+        .user_roles
+        .borrow_mut()
+        .insert("member".into(), crate::admin::ROLE_ADMIN.into());
+    assert_eq!(serde_json::from_str::<Value>(&reply(&h)).unwrap(), on);
+    h.store.user_roles.borrow_mut().clear();
+    h.config.protected_player = ProtectedPlayer::On;
+    assert_eq!(serde_json::from_str::<Value>(&reply(&h)).unwrap(), on);
+}

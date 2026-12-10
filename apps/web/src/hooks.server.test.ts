@@ -1,11 +1,17 @@
 import { text } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
+const bindings = vi.hoisted(() => ({
+	CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined,
+	PROTECTED_PLAYER: undefined as string | undefined
+}));
 vi.mock('$app/env/private', () => ({
 	SESSION_API: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
+	},
+	get PROTECTED_PLAYER() {
+		return bindings.PROTECTED_PLAYER;
 	}
 }));
 
@@ -127,6 +133,30 @@ describe('frame protection', () => {
 			const other = await renderRequest('https://nntune.com' + route, route, { response: page() });
 			expect(other.headers.get('x-frame-options'), route).toBe('DENY');
 			expect(other.headers.get('content-security-policy'), route).toBe(csp);
+		}
+	});
+});
+
+describe('protected player script policy', () => {
+	const csp = "default-src 'self'; script-src 'self' 'nonce-abc'; script-src-attr 'unsafe-hashes'; frame-ancestors 'none'";
+	const policy = async () => {
+		const page = new Response(PAGE, { headers: { 'content-type': 'text/html', 'content-security-policy': csp } });
+		return (await renderRequest('https://nntune.com/', '/', { response: page })).headers.get('content-security-policy');
+	};
+
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		bindings.PROTECTED_PLAYER = undefined;
+	});
+
+	it('adds only the WebAssembly token, and only when the switch is not off', async () => {
+		for (const mode of [undefined, 'off', 'true', 'ON', '']) {
+			bindings.PROTECTED_PLAYER = mode;
+			expect(await policy(), String(mode)).toBe(csp);
+		}
+		for (const mode of ['admin', 'on']) {
+			bindings.PROTECTED_PLAYER = mode;
+			expect(await policy(), mode).toBe(csp.replace("script-src 'self'", "script-src 'wasm-unsafe-eval' 'self'"));
 		}
 	});
 });

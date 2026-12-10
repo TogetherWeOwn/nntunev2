@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { validBinding, verifyLibrarySession } from './session-verification.js';
+import { readSession, validBinding, verifyLibrarySession } from './session-verification.js';
 
 vi.mock('$app/env/public', () => ({ PUBLIC_API_BASE_URL: 'https://api.example.test' }));
 
@@ -56,5 +56,15 @@ it.each([{}, { session_binding: `${binding.slice(1)}B` }])(
 	async (result) => {
 		reply(Response.json(result));
 		await expect(verify()).rejects.toThrow('Missing verified session binding');
+	}
+);
+
+it.each([[{}, false], [{ protected_player: true }, true], [{ protected_player: 'true' }, false], [{ protected_player: 1 }, false]])(
+	'reads the protected-player capability from %j as %s',
+	async (extra, protectedPlayer) => {
+		reply(Response.json({ session_binding: binding, ...extra }));
+		const { signal } = new AbortController();
+		const owner = { generation: 'test', signal, isCurrent: () => true, run: async (work: () => Promise<unknown>) => work() };
+		await expect(readSession(signal, owner as Parameters<typeof readSession>[1])).resolves.toEqual({ binding, protectedPlayer });
 	}
 );

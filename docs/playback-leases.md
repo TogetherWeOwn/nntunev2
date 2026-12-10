@@ -230,6 +230,9 @@ The protected player reads a track as 10 second sealed pieces instead of one
 file. It is off by default and sits beside `/v1/plays/media`, which does not
 change. `PROTECTED_PLAYER` is `off`, `admin` or `on` ([ops](ops.md#protected-player-on-production));
 off, the piece route and a `client_pub` start answer as unknown routes.
+`GET /v1/me/likes/session` adds `"protected_player": true` for an account the switch admits and
+nothing otherwise; the web Worker allows WebAssembly in its CSP only while its own
+`PROTECTED_PLAYER` is not `off`.
 
 - **Start.** The browser start (`POST /v1/plays` with `x-nntune-browser-playback`)
   may carry `client_pub`, the lowercase hex of a 65-byte uncompressed P-256

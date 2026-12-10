@@ -4,16 +4,23 @@ import { validSessionBinding as validBinding, type AccountSession } from '../aut
 
 export { validBinding };
 
-export async function readSessionBinding(signal: AbortSignal, owner: AccountSession): Promise<string | null> {
+/** `protectedPlayer` is true only when the API says this account may use the protected player. */
+export type VerifiedSession = { binding: string; protectedPlayer: boolean };
+
+export async function readSession(signal: AbortSignal, owner: AccountSession): Promise<VerifiedSession | null> {
 	try {
 		const result = await new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, signal, session: { owner } })
-			.get<{ session_binding?: unknown }>('/v1/me/likes/session');
+			.get<{ session_binding?: unknown; protected_player?: unknown }>('/v1/me/likes/session');
 		if (!validBinding(result?.session_binding)) throw new Error('Missing verified session binding');
-		return result.session_binding;
+		return { binding: result.session_binding, protectedPlayer: result.protected_player === true };
 	} catch (error) {
 		if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return null;
 		throw error;
 	}
+}
+
+export async function readSessionBinding(signal: AbortSignal, owner: AccountSession): Promise<string | null> {
+	return (await readSession(signal, owner))?.binding ?? null;
 }
 
 export async function verifyLibrarySession(binding: string, signal: AbortSignal, owner: AccountSession): Promise<boolean> {
