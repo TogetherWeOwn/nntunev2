@@ -787,9 +787,11 @@ version = "0.1.0"
 name = "nntune-stream"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "chrono",
  "futures-channel",
  "futures-util",
+ "hkdf",
  "nntune-core",
  "nntune-logging",
  "nntune-piece",
@@ -797,6 +799,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "sha2",
  "syn 3.0.10",
  "tokio",
  "url",

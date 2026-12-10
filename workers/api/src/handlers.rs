@@ -12947,6 +12947,8 @@ pub(crate) mod tests {
         browser_playback_armed: std::cell::Cell<bool>,
         browser_playable: RefCell<Vec<(String, crate::catalogue::Audio)>>,
         browser_playback_opens: std::cell::Cell<usize>,
+        /// Receipt-and-lease loads: one per full media check.
+        browser_receipt_loads: std::cell::Cell<usize>,
         /// Each protected open as Stream receives it, and the reply (none refuses).
         protected_opens: RefCell<Vec<String>>,
         protected_open_reply: RefCell<Option<String>>,
@@ -13643,6 +13645,8 @@ pub(crate) mod tests {
             )>,
             StoreError,
         > {
+            self.browser_receipt_loads
+                .set(self.browser_receipt_loads.get() + 1);
             let Some(receipt) = self.browser_receipt.borrow().clone() else {
                 return Ok(None);
             };

@@ -255,9 +255,13 @@ class ProductionLaunchConfig(unittest.TestCase):
         variables = gate({"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "member-1,u_2"})
         self.assertEqual((variables["PROTECTED_PLAYER"], variables["PROTECTED_PLAYER_ALLOW"]), ("admin", "member-1,u_2"))
         self.assertNotIn("PROTECTED_PLAYER_ALLOW", gate({"PROTECTED_PLAYER_PRODUCTION": "admin"}))
+        twenty = ",".join(f"{i:02d}" + "x" * 62 for i in range(20))
+        self.assertEqual(gate({"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": twenty})
+                         ["PROTECTED_PLAYER_ALLOW"], twenty)
         for invalid in ({"PROTECTED_PLAYER_PRODUCTION": "true"},
                         {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "a b"},
                         {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": "a,,b"},
+                        {"PROTECTED_PLAYER_PRODUCTION": "admin", "PROTECTED_PLAYER_PRODUCTION_ALLOW": twenty + ",21"},
                         {"PROTECTED_PLAYER_PRODUCTION": "on", "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "false"}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 gate(invalid)
