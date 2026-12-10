@@ -1242,7 +1242,7 @@ the playback arm. Each deploy then renders the API var `PROTECTED_PLAYER`:
 - `on` admits every account the private-listening cohort admits.
 
 The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`--var`, `off` when
-unset; `wrangler.toml` holds no production vars). Anything but `off` adds `'wasm-unsafe-eval'` to
+unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
 the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
 only to accounts the API admits.
 
