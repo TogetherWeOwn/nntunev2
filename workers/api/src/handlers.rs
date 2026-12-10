@@ -7654,8 +7654,8 @@ where
     if body.ttl_secs == 0 {
         return validation_failed("invalid ttl");
     }
-    // Exact scope strings only: unknown, case or whitespace variants reject — the allowlist never trims or
-    // folds.
+    // Exact scope strings only: unknown, case or whitespace variants reject; the allowlist
+    // never trims or folds.
     let mut scopes = Vec::with_capacity(body.scopes.len());
     for name in &body.scopes {
         match crate::native_rest::Scope::parse(name) {

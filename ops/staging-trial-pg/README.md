@@ -113,3 +113,5 @@ explicit origin port. The origin TLS documentation describes a custom CA
 and `verify-full` with a separate invocation. C0 must establish that the
 combined configuration works with both controls intact. Stage A does not
 establish that capability or admit a live target. [Tunnel/Access documentation](https://developers.cloudflare.com/hyperdrive/configuration/connect-to-private-database/) · [Origin TLS documentation](https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/)
+
+The trial role no longer needs any grant on `subsonic_credentials`. Revoke old ones if a trial role still holds them.
