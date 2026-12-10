@@ -34,10 +34,10 @@ vi.mock('../engine/index.js', () => ({
 	loadEngine: async () => {
 		engine.loads += 1;
 		if (engine.failLoad) throw engine.failLoad;
-		const crashed = engine.failBegin;
-		engine.failBegin = undefined;
 		return {
 			begin: async () => {
+				const crashed = engine.failBegin;
+				engine.failBegin = undefined;
 				if (crashed) throw crashed;
 				return { clientPub: `04${(++engine.begins).toString(16).padStart(128, '0')}` };
 			},
@@ -224,6 +224,58 @@ test('a crashed engine is dropped, the play goes to the old player, and the next
 
 	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
 	expect(engine.loads).toBe(2);
+	expect(bodies[1]).toHaveProperty('client_pub');
+	expect(player.selection.streamUrl).toBe('protected:play-2');
+	destroy();
+});
+
+test('a renewal after the engine crashed shows the error, and the next Retry builds a new engine and plays', async () => {
+	const { player, media, bodies, hosts, destroy } = await setup(true);
+	await media.playCurrent();
+	const [first] = playbacks();
+	engine.failBegin = Object.assign(new Error('worklet_failed'), { code: 'worklet_failed' });
+	first!.emit('error', 'worklet_failed');
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('error'));
+
+	await media.retryCurrent();
+	expect(get(media.playbackStatus)).toBe('error');
+	expect(bodies).toHaveLength(1);
+	expect(engine.disposed).toBe(1);
+
+	await media.retryCurrent();
+	expect(engine.loads).toBe(2);
+	expect(bodies[1]).toMatchObject({ play_id: 'play-1', client_pub: expect.any(String) });
+	expect(playbacks()).toHaveLength(2);
+	expect(player.selection.streamUrl).toBe('protected:play-1');
+	expect(hosts).toHaveLength(1);
+	await vi.waitFor(() => expect(get(media.playbackStatus)).toBe('playing'));
+	destroy();
+});
+
+test('a play still waiting on its first piece does not hold the next selection', async () => {
+	const { player, media, bodies, destroy } = await setup(true);
+	engine.make = (ms) => {
+		const playback = new FakePlayback(ms);
+		playback.state = 'buffering';
+		playback.play = vi.fn(() => new Promise<void>(() => {}));
+		return playback;
+	};
+	void media.playCurrent();
+	await vi.waitFor(() => expect(playbacks()).toHaveLength(1));
+	engine.make = (ms) => new FakePlayback(ms);
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
+	expect(bodies).toHaveLength(2);
+	expect(player.selection.streamUrl).toBe('protected:play-2');
+	destroy();
+});
+
+test('a stream the engine cannot play is answered on the old player, and the next track still tries the engine', async () => {
+	engine.make = () => { throw unsupported; };
+	const { player, media, bodies, destroy } = await setup(true);
+	await media.playCurrent();
+	expect(player.selection.streamUrl).toMatch(/^\/v1\/plays\/media\/first\//);
+	engine.make = (ms) => new FakePlayback(ms);
+	await media.playSelected(player.queue.snapshot, 1, player.queue.sourceForQueuedPlay('second')!);
 	expect(bodies[1]).toHaveProperty('client_pub');
 	expect(player.selection.streamUrl).toBe('protected:play-2');
 	destroy();

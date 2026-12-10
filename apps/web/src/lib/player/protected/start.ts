@@ -36,8 +36,8 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 	let view: Promise<ProtectedPlay['view']> | undefined;
 	let disposed = false;
 
-	function oldPlayer(reply: StartReply): ProtectedStart {
-		useOldPlayer = true;
+	function oldPlayer(reply: StartReply, remember = true): ProtectedStart {
+		if (remember) useOldPlayer = true;
 		return { reply: { ...reply, data: withoutProtectedFields(reply.data) } };
 	}
 
@@ -70,6 +70,7 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 					engine = undefined;
 					loaded.dispose();
 				}
+				if (renewing) throw error;
 				return;
 			}
 			let reply: StartReply;
@@ -94,7 +95,8 @@ export function createProtectedStarter(fetchPiece: FetchPiece) {
 					fetchPiece: (n, signal) => fetchPiece(trackId, playbackSessionId, answer.playId, n, signal) });
 			} catch (error) {
 				if (!cannotRun(error) || renewing) throw error;
-				return oldPlayer(reply);
+				// An unsupported stream is this track's format, not this browser: later tracks still try the engine.
+				return oldPlayer(reply, !(error instanceof Error && 'code' in error && error.code === 'unsupported'));
 			}
 			if (disposed) {
 				playback.close();
