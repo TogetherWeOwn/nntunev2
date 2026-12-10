@@ -3436,10 +3436,18 @@ where
     N: AsyncDns,
 {
     match preference_authenticate(ctx, req, false).await {
-        Ok((claims, _)) => json_response(
-            200,
-            serde_json::json!({"session_binding": session_binding(&claims)}),
-        ),
+        Ok((claims, _)) => {
+            let mut body = serde_json::json!({"session_binding": session_binding(&claims)});
+            if ctx
+                .cfg
+                .protected_player
+                .allows(ctx.store, &claims.user_id)
+                .await
+            {
+                body["protected_player"] = true.into();
+            }
+            json_response(200, body)
+        }
         Err(resp) => resp,
     }
 }

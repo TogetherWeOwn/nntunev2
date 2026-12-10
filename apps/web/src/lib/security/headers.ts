@@ -29,6 +29,17 @@ export function allowFraming(response: Response): Response {
 	return response;
 }
 
+/**
+ * The protected player decodes in WebAssembly, which `script-src` allows only with
+ * `'wasm-unsafe-eval'`. `mode` is the API's `PROTECTED_PLAYER` switch (`off`, `admin` or `on`);
+ * off, or unset, leaves the policy untouched.
+ */
+export function withProtectedPlayerCsp(csp: string, mode: string | undefined): string {
+	return mode === 'admin' || mode === 'on'
+		? csp.replace(/(^|;\s*)script-src(?=\s)/, "$& 'wasm-unsafe-eval'")
+		: csp;
+}
+
 /** Keep runtime fetch destinations and the build-time CSP on the same URL rules. */
 export function parseApiBaseUrl(value: string, allowHttpLoopback = false): URL | null {
 	const base = value.trim();

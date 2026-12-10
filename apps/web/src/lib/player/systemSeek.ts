@@ -1,3 +1,4 @@
+import type { PlaybackElement } from './playbackElement.js';
 import { derived, get, type Writable } from 'svelte/store';
 import { readAbsoluteSeek, type AbsoluteSeekState } from './absoluteSeek.js';
 import { setSeekHandlers, type MediaSessionHandlers, type MediaSessionLike, type MediaSessionSeekDetails } from './mediaSession.js';
@@ -5,7 +6,7 @@ import { RELATIVE_JUMP_SECONDS } from './relativeJump.js';
 
 export type SystemSeekGuard = { active: () => boolean; canReport: () => boolean; unavailable: () => void };
 export type SystemSeekOwner = {
-	audio: HTMLAudioElement; attachment: number; availability: Writable<AbsoluteSeekState>;
+	audio: PlaybackElement; attachment: number; availability: Writable<AbsoluteSeekState>;
 	matches: () => boolean; positionIntent: () => number;
 	dispatch: (action: MediaSessionSeekDetails['action'], seconds: number, guard: SystemSeekGuard) => void;
 };

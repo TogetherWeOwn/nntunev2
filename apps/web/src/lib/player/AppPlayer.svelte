@@ -50,7 +50,7 @@
 	const { speed, speed: { state: speedState }, repeat } = media;
 	const attachNativeAudio = media.attach;
 	const sound = media.sound.state;
-	const { track: currentTrack, streamUrl, canPlay } = $derived(player.selection);
+	const { track: currentTrack, streamUrl, canPlay, protectedPlay } = $derived(player.selection);
 	const sleepTimer = media.sleepTimer;
 	let controls = $state.raw<typeof import('./appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
@@ -171,7 +171,13 @@
 	<div class="nt-wrap">
 		<NativePlayer volumeControls={soundControls} {sticky} {expanded} {openNowPlaying} {favoriteAction} {playbackMenu} {connectAction}>
 			{#snippet decoder()}
-				{#if streamUrl}<NativeAudio mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} />{/if}
+				{#if streamUrl}
+					{#if protectedPlay}
+						<protectedPlay.view mediaRevision={player.mediaRevision} {streamUrl} play={protectedPlay} {attachNativeAudio} notice={(message) => player.announceQueue(message, true)} />
+					{:else}
+						<NativeAudio mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} />
+					{/if}
+				{/if}
 			{/snippet}
 		</NativePlayer>
 		{#if !controls && controlsUnavailable}

@@ -27,6 +27,17 @@ export type FetchFn = typeof fetch;
 /** Added to a browser play start that sent `client_pub`: the server's key and the piece protocol version. */
 export type ProtectedStartReply = { serverPub: string; protocol: number };
 
+/** The session reply's capability flag: true only when the account may use the protected player. */
+export const protectedPlayerFlag = (data: unknown): boolean =>
+	typeof data === 'object' && data !== null && 'protected_player' in data && data.protected_player === true;
+
+/** The key and protocol a protected start answers with. The engine refuses a protocol it does not speak when the play opens. */
+export function protectedStartReply(data: unknown): ProtectedStartReply | undefined {
+	if (typeof data !== 'object' || data === null || !('serverPub' in data) || !('protocol' in data)) return;
+	const { serverPub, protocol } = data;
+	return typeof protocol === 'number' && typeof serverPub === 'string' && /^04[0-9a-f]{128}$/.test(serverPub) ? { serverPub, protocol } : undefined;
+}
+
 export type PlayPiece =
 	| { kind: 'piece'; bytes: ArrayBuffer }
 	| { kind: 'budget'; retryAfterSeconds: number | null }

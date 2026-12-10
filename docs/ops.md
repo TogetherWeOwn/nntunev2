@@ -1241,10 +1241,15 @@ the playback arm. Each deploy then renders the API var `PROTECTED_PLAYER`:
   `PROTECTED_PLAYER_ALLOW` (test accounts);
 - `on` admits every account the private-listening cohort admits.
 
-To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the var is
-not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as
-unknown routes. Plays already started finish on their own grants; the `/v1/plays/media` player is
-never affected.
+The web upload passes the same value as the web Worker var `PROTECTED_PLAYER` (`--var`, `off` when
+unset; `wrangler.toml` holds no production vars). `admin` and `on` add `'wasm-unsafe-eval'` to
+the pages' `script-src` so the player can run WebAssembly; the session reply names the capability
+only to accounts the API admits.
+
+To turn it off at once, unset the variable or set it to `false` or `off` and redeploy: the API var
+is not rendered, the Worker defaults to off, and the piece route and `client_pub` starts answer as
+unknown routes, and the pages lose the WebAssembly token. Plays already started finish on their own
+grants; the `/v1/plays/media` player is never affected.
 
 ## Ripping detector (log-only)
 

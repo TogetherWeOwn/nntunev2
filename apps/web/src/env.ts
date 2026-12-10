@@ -36,6 +36,11 @@ export const variables = defineEnvVars({
 			'Cloudflare Web Analytics site token. Unset or empty serves no RUM beacon (src/lib/observability/web-analytics.ts).',
 		schema: (value) => value ?? ''
 	},
+	PROTECTED_PLAYER: {
+		description:
+			"The API's protected player switch: off, admin or on. Unset is off. Anything but off adds 'wasm-unsafe-eval' to script-src (src/lib/security/headers.ts).",
+		schema: (value) => (value === 'admin' || value === 'on' ? value : 'off')
+	},
 	SESSION_API: {
 		description:
 			'Cloudflare service binding for member session verification. Absent in local previews.',

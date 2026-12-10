@@ -262,9 +262,14 @@ jobs:
           secrets_file="$RUNNER_TEMP/web-secrets.json"
           trap 'rm -f -- "$secrets_file"' EXIT
           (umask 077; RUM_TOKEN="${RUM_TOKEN:-off}" jq -n '{CF_WEB_ANALYTICS_TOKEN: env.RUM_TOKEN}' > "$secrets_file")
+          # The API's switch, so the page CSP can allow WebAssembly. Always passed: unset is off.
+          protected="${PROTECTED_PLAYER_PRODUCTION:-off}"
+          [[ "$protected" != false ]] || protected=off
+          [[ "$protected" =~ ^(off|admin|on)$ ]] ||
+            { echo '::error::PROTECTED_PLAYER_PRODUCTION must be off, admin or on'; exit 1; }
           # Public runtime var (served in /_app/env.js); the API still enforces who may play.
           npx wrangler versions upload --env production --secrets-file "$secrets_file" \
-            --var PUBLIC_BROWSER_PLAYBACK:1 \
+            --var PUBLIC_BROWSER_PLAYBACK:1 --var "PROTECTED_PLAYER:$protected" \
             --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" | tee "$RUNNER_TEMP/web-upload.log"
           version="$(sed -n 's/^Worker Version ID: //p' "$RUNNER_TEMP/web-upload.log" | tail -n 1)"
           [[ "$version" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]

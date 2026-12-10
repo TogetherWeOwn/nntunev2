@@ -1,0 +1,22 @@
+[package]
+name = "nntune-player-engine"
+version = "0.1.0"
+edition = "2021"
+description = "NNTune v2 protected player engine: opens sealed pieces and decodes FLAC inside an AudioWorklet"
+license = "MIT"
+rust-version = "1.89"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+claxon = "0.4"
+nntune-piece = { version = "0.1.0", path = "../nntune-piece" }
+sha2 = "0.11"
+zeroize = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.129"
+
+[dev-dependencies]
+serde_json = "1"

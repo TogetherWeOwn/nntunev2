@@ -166,6 +166,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -758,6 +764,18 @@ dependencies = [
  "p256",
  "serde_json",
  "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "nntune-player-engine"
+version = "0.1.0"
+dependencies = [
+ "claxon",
+ "nntune-piece",
+ "serde_json",
+ "sha2",
+ "wasm-bindgen",
  "zeroize",
 ]
 

@@ -1,6 +1,7 @@
+import type { PlaybackElement } from './playbackElement.js';
 import { seekableIncludesStart } from './seekableIncludesStart.js';
 
-export function restartIsAvailable(element: HTMLAudioElement, matches = () => true): boolean {
+export function restartIsAvailable(element: PlaybackElement, matches = () => true): boolean {
 	try {
 		return (
 			Number.isFinite(element.duration) && matches() &&

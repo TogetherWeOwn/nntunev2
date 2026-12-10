@@ -30,12 +30,12 @@ export function withDocumentShells(cloudflare, buildSha) {
 		configurePreviewServer(server) {
 			const file = `${server.config.root}/.svelte-kit/${directory}/${shellManifest}`;
 			const { shells, sha } = JSON.parse(readFileSync(file, 'utf8'));
-			const { CF_WEB_ANALYTICS_TOKEN } = loadEnv(server.config.mode, server.config.envDir, '');
+			const { CF_WEB_ANALYTICS_TOKEN, PROTECTED_PLAYER } = loadEnv(server.config.mode, server.config.envDir, '');
 			server.middlewares.use((req, res, next) => {
 				const { method, headers } = /** @type {{method?: string, headers: {host?: string}}} */ (req);
 				if (method !== 'GET' && method !== 'HEAD') return next();
 				const request = getRequest({ base: `http://${headers.host}`, request: req, response: res });
-				const response = serveDocumentShell(request, shells, sha, CF_WEB_ANALYTICS_TOKEN);
+				const response = serveDocumentShell(request, shells, sha, CF_WEB_ANALYTICS_TOKEN, PROTECTED_PLAYER);
 				if (response) return setResponse(res, response);
 				next();
 			});
@@ -94,7 +94,7 @@ import { finishUnreferencedWebError } from '../../src/lib/observability/web-requ
 export default {
 	async fetch(request, env) {
 		const start = Date.now();
-		const shell = serveDocumentShell(request, manifest.shells, manifest.sha, env.CF_WEB_ANALYTICS_TOKEN);
+		const shell = serveDocumentShell(request, manifest.shells, manifest.sha, env.CF_WEB_ANALYTICS_TOKEN, env.PROTECTED_PLAYER);
 		if (shell) return shell;
 		const { default: kit } = await import('../${directory}/${fallbackWorker}');
 		const response = await kit.fetch(request, env);

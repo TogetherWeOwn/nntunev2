@@ -4,6 +4,7 @@ import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
+import type { PlaybackElement } from './playbackElement.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection, type PlaybackStatus } from './mediaController.js';
 import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type SkipTrack, type Track } from './queue.js';
@@ -25,7 +26,7 @@ type PlaybackBinding = {
 };
 
 export function createPlayerController(
-	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: HTMLAudioElement, source: string) => boolean,
+	initial: QueueState, effects: PlayerEffects, matchesNative?: (audio: PlaybackElement, source: string) => boolean,
 	browserPlayback?: { fetchFn?: typeof fetch }, skip?: SkipTrack
 ) {
 	const queue = createQueueController(initial);
@@ -148,7 +149,7 @@ export function createPlayerController(
 	const selection = $derived.by(() => {
 		const track = currentTrack(queueState.current);
 		const streamUrl = streamFor(track);
-		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening) };
+		return { track, streamUrl, canPlay: !!streamUrl || !!(track && privateListening), protectedPlay: streamUrl ? activeGrant?.protectedPlay : undefined };
 	});
 
 	function playQueued(id: string): void {
