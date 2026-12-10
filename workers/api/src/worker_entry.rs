@@ -8959,9 +8959,15 @@ impl Store for PgStore {
                 let mut db = self.connect().await?;
                 // Lyrics follow what browser play opens: any published track, not only the
                 // caller's own or admitted ones.
-                let private = match policy.filter(|p| p.library_scope.is_some()) {
-                    Some(policy) => {
-                        crate::private_library::shared_entry(&*db, user_id, policy, id).await?
+                let settings = self
+                    .env
+                    .as_ref()
+                    .and_then(private_browser_worker::Settings::load);
+                let private = match policy.zip(settings) {
+                    Some((policy, settings)) => {
+                        let scope = settings.scope().publication;
+                        crate::private_library::shared_entry(&*db, user_id, policy, scope, id)
+                            .await?
                     }
                     None => None,
                 };

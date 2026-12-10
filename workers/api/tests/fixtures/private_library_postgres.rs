@@ -325,7 +325,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     for member in [&request, &unrelated] {
         assert!(!ids(handle(&ctx, member).await).contains(&track));
     }
-    Box::pin(shared_lyrics_lookup(&writer, policy, &track)).await;
+    Box::pin(shared_lyrics_lookup(&writer, policy, scope.publication, &track)).await;
     let tx = writer.transaction().await.unwrap();
     assert!(stage_admission(&tx, Some(policy), admission).await.unwrap());
     tx.commit().await.unwrap();
@@ -544,16 +544,32 @@ async fn verify_replacement(
 
 // Lyrics follow what browser play opens, so a member with no admission to the track still
 // finds it, by its track id or its recording; a caller outside the cohort does not.
-async fn shared_lyrics_lookup(db: &Client, policy: &crate::private_listening::PrivateListening, track: &str) {
+// It reads the publication the server plays from, so a cohort with no library scope finds it too.
+async fn shared_lyrics_lookup(
+    db: &Client,
+    policy: &crate::private_listening::PrivateListening,
+    scope: crate::private_catalogue_read::PublicationScope<'_>,
+    track: &str,
+) {
+    let unscoped = crate::private_listening::PrivateListening {
+        owner_user_id: policy.owner_user_id.clone(),
+        invite_ids: policy.invite_ids.clone(),
+        expires_at: policy.expires_at,
+        library_scope: None,
+    };
     for id in [track, MBID] {
+        assert!(shared_entry(db, RECIPIENT, &unscoped, scope, id)
+            .await
+            .unwrap()
+            .is_some());
         assert!(page(db, RECIPIENT, policy, None, Some(id))
             .await
             .unwrap()
             .is_some_and(|entries| entries.is_empty()));
-        let found = shared_entry(db, RECIPIENT, policy, id).await.unwrap();
+        let found = shared_entry(db, RECIPIENT, policy, scope, id).await.unwrap();
         assert!(found.is_some_and(|entry| id != track || entry.id == track));
     }
-    assert!(shared_entry(db, "catalogue-other", policy, track)
+    assert!(shared_entry(db, "catalogue-other", policy, scope, track)
         .await
         .unwrap()
         .is_none());
