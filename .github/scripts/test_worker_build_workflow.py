@@ -604,13 +604,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         prepare = items["Prepare pinned Stream and Repair tools"]
         build = items["Build Stream or Repair through Wrangler dry-run"]
         smoke = items["Exercise concurrent Rust span identity in real workerd"]
-        relay = items["Exercise the Subsonic playback relay through the release Worker"]
-        self.assertEqual("matrix.leg == 's3'", relay["if"])
         self.assertEqual("matrix.leg == 'bundles' || matrix.leg == 's3'", prepare["if"])
         self.assertEqual(prepare["if"], build["if"])
         self.assertEqual("${{ matrix.leg == 's3' && 'repair' || 'stream' }}", build["env"]["WORKER"])
         self.assertIn("worker_tools.py install stream", prepare["run"])
-        for earlier, later in ((smoke, transcode), (relay, prepare), (prepare, build)):
+        for earlier, later in ((smoke, transcode), (prepare, build)):
             self.assertLess(workflow_steps.index(earlier), workflow_steps.index(later))
         for step in (transcode, build):
             self.assertIn("deploy --dry-run --containers-rollout=none", step["run"])

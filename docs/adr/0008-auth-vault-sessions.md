@@ -12,10 +12,9 @@
   AES-256-GCM with per-row DEKs, KEK rotation/re-wrap, booleans-only reads and
   the dial-time SSRF guard — now homing `pool_providers.secret_ref` rows
   (AAD owner binding is the pool account id, not a `user_id`; legacy
-  user-bound rows are destroyed, not re-bound) and the Subsonic token
-  envelopes of ADR 0006. Pool credentials are created and rotated only
+  user-bound rows are destroyed, not re-bound). Pool credentials are created and rotated only
   through an admin-only path, decrypted in memory at connection time, and
-  never exposed to users, clients or the Subsonic surface. Accounts,
+  never exposed to users or clients. Accounts,
   sessions, passkeys and magic links below are unaffected; the slice-1/2
   implementation statements are historical record of what shipped.
 

@@ -6,22 +6,18 @@ Runs the prebuilt bundle (workers/api/build/worker/shim.mjs) under the locked
 created in (and dropped from) the service, migrated from migrations/manifest.toml.
 Proves Worker -> PostgreSQL via POST /v1/auth/passkey/login/start (reads the
 inserted auth_challenges row back), marker-based magic admission and signup
-reaping, plus non-/rest and /rest routing controls.
-/rest is checked inert and armed with synthetic credentials. The separate
-measurement exercise runs the prebuilt --measurement-bundle entry point.
-By default a synthetic API-key Subsonic fixture (synthetic_subsonic_fixture.py) is seeded
-into the same disposable database and /rest must stay inert against it (--no-fixture skips;
---mirror-fixture also applies the mirror-target migrations and seeds mb_* rows).
+reaping, and that an unknown route answers the Worker's JSON 404.
+--mirror-fixture also applies the mirror-target migrations, seeds mb_* rows and
+runs the HEADLESS_PLAYBACK acceptance leg.
 
 Env: NNTUNE_SMOKE_PG_PASSWORD (required), _HOST (loopback, 127.0.0.1), _PORT (5432),
 _USER (postgres), _ADMIN_DB (nntune_ci). Needs node and a host psql client.
 
-    python3 -I workers/api/tests/worker_routing_postgres_smoke.py --measurement-bundle PATH
+    python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture
 """
-import argparse, base64, hashlib, hmac, importlib.util, json, os, re, runpy, secrets, shutil, socket, string, subprocess
+import argparse, base64, hashlib, hmac, importlib.util, json, os, re, secrets, shutil, socket, string, subprocess
 import sys, tempfile, time, tomllib, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-from threading import Event
 
 spec = importlib.util.spec_from_file_location("process_group", Path(__file__).resolve().with_name("process_group.py"))
 process_group = importlib.util.module_from_spec(spec)
@@ -31,9 +27,6 @@ spec = importlib.util.spec_from_file_location("acceptance", Path(__file__).resol
 acceptance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(acceptance)
 
-spec = importlib.util.spec_from_file_location("fixture", Path(__file__).resolve().with_name("synthetic_subsonic_fixture.py"))
-fixture = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fixture)
 
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = ROOT / "workers/api/build/worker/shim.mjs"
@@ -43,7 +36,9 @@ RP_ID = "example.test"
 ORIGIN = f"https://{RP_ID}"
 IDENT = re.compile(r"[A-Za-z0-9_]+")
 NOT_FOUND = "worker-json"
-# Extra member recordings on fixture.REL for the headless cursor sweep (tracks 2 and 3).
+# One synthetic release with one recording, seeded into the mirror tables.
+REL, REC, ART = ("00000000-0000-4000-8000-0000000000%02d" % n for n in (1, 2, 3))
+# Extra member recordings on REL for the headless cursor sweep (tracks 2 and 3).
 HEADLESS_RECORDINGS = ("c1000000-0000-4000-8000-000000000002", "c1000000-0000-4000-8000-000000000003")
 
 
@@ -106,10 +101,23 @@ localConnectionString = "{conn}"
 ''' if mirror else "")
 
 
-def dev_vars(fx=None):
-    extra = f"SUBSONIC_INDEX_PEPPER='{fixture.pepper_secret(fx)}'\n" if fx else ""
+def dev_vars():
     return (f"SESSION_SECRET_BASE64={b64(secrets.token_bytes(32))}\n"
-            f"VAULT_KEK_BASE64={b64(secrets.token_bytes(32))}\nVAULT_KEK_VERSION=1\n" + extra)
+            f"VAULT_KEK_BASE64={b64(secrets.token_bytes(32))}\nVAULT_KEK_VERSION=1\n")
+
+
+def mirror_files():
+    # Same ordered set CI's mirror job applies (manifest target = "mirror").
+    with open(MANIFEST, "rb") as fh:
+        return [m["file"] for m in tomllib.load(fh)["migration"] if m["target"] == "mirror"]
+
+
+def seed_mirror(s, db):
+    psql(s, db, stdin=(
+        f"INSERT INTO mb_artist (mbid, name, sort_name) VALUES ('{ART}', 'CI Synthetic Artist', 'Artist, CI');"
+        f"INSERT INTO mb_release (mbid, artist_mbid, title, year) VALUES ('{REL}', '{ART}', 'CI Synthetic Release', 2000);"
+        f"INSERT INTO mb_recording (mbid, release_mbid, title, track_no, duration_ms) VALUES ('{REC}', '{REL}', 'CI Synthetic Track', 1, 1000);"
+        f"INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES ('{REL}', '{REC}', 1, 1);"))
 
 
 def app_migrations():
@@ -122,25 +130,13 @@ def app_migrations():
 
 
 def classify(status, ctype, body):
-    if status == 404 and ctype.split(";")[0].strip().lower() == "text/plain" and body.strip() == "Not Found":
-        return "subsonic-text-404"
     try:
         doc = json.loads(body)
     except ValueError:
         return "other"
-    if isinstance(doc, dict):
-        if status == 200 and isinstance(doc.get("subsonic-response"), dict):
-            return "subsonic-envelope"
-        if status == 404 and doc.get("code") == "not_found":
-            return NOT_FOUND
+    if isinstance(doc, dict) and status == 404 and doc.get("code") == "not_found":
+        return NOT_FOUND
     return "other"
-
-
-def check_ping(status, ctype, body):
-    check(classify(status, ctype, body) == "subsonic-envelope",
-          f"/rest ping: expected HTTP 200 envelope: {status} {body[:100]!r}")
-    check(json.loads(body)["subsonic-response"].get("status") == "failed",
-          "unauthenticated /rest/ping must fail")
 
 
 def psql(s, db, sql=None, stdin=None, tuples=False, *, timeout=300, **variables):
@@ -201,30 +197,6 @@ def prerequisites(args):
     check_source_phase_bundle((BUNDLE.parent.parent / "index.js").read_text())
     sha = os.environ.get("GITHUB_SHA", "")
     return s, wrangler, sha if re.fullmatch(r"[0-9a-f]{40}", sha) else "0123456789abcdef0123456789abcdef01234567"
-
-
-def fixture_inert(base, q, fx, mirror):
-    """Seeded rows exist, and no fixture scenario reaches them while /rest is inert."""
-    want = {"users": 6, "subsonic_credentials": 6, "subscriptions": 5, "library": 3}
-    for table, n in {**want, **({"mb_track": 1} if mirror else {})}.items():
-        got = q(f"SELECT count(*) FROM {table}")
-        check(got.isdigit() and int(got) >= n, f"fixture seed: {table} has {got}, want >= {n}")
-    before = q(fixture.snapshot_sql())
-    for sc in fixture.SCENARIOS:
-        st, ct, b = http("POST" if sc.mutates else "GET", base + fixture.request_path(fx, sc),
-                         b"" if sc.mutates else None)
-        key = fx.keys[sc.who]
-        check(st < 500, f"fixture {sc.name} ({sc.kind}): server error {st}")
-        check(not ct.lower().startswith(("audio/", "application/octet-stream")), f"fixture {sc.name}: media served")
-        check(key not in b, f"fixture {sc.name}: credential echoed")
-        if sc.inert in ("no auth, failed", "failed"):
-            check_ping(st, ct, b)
-        elif sc.inert == "text 404":
-            check(classify(st, ct, b) == "subsonic-text-404", f"fixture {sc.name}: expected 404")
-        elif sc.inert == "gone":
-            check(st == 410 and b.strip() == "Gone", f"fixture {sc.name}: expected 410 Gone")
-    check(q(fixture.snapshot_sql()) == before, "inert /rest changed fixture-observed tables")
-    print(f"ok: {len(fixture.SCENARIOS)} synthetic fixture scenarios inert, no row changes", flush=True)
 
 
 def legacy_vault_cutover(base, q):
@@ -292,35 +264,13 @@ def legacy_vault_cutover(base, q):
     print("ok: PostgreSQL marker-only admission and reaping, stale cleanup after provider purge", flush=True)
 
 
-def default_off_probe(base):
-    """Run the real probe transport against the already-running, lease-free Worker."""
-    check(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base), "probe fixture must use loopback")
-    runner = runpy.run_path(str(ROOT / "scripts/subsonic-staging-runner.py"))
-
-    def disposable_curl(argv, **options):
-        path = "/rest/getArtists"
-        check(argv[-2:] == ("--url", "https://staging.nntune.com" + path),
-              "unexpected staging probe destination")
-        argv = list(argv)
-        argv[argv.index("=https")] = "=http"
-        argv[-1] = base + path
-        return subprocess.Popen(argv, **options)
-
-    runner["StagingPostTransport"](spawn=disposable_curl).probe_off(
-        deadline=time.monotonic() + 10, cancel=Event(),
-        access_client_id="fixture-edge-id", access_client_secret="fixture-edge-secret",
-    )
-    print("ok: default-off release Worker passed the bounded Subsonic probe oracle", flush=True)
-
-
-def smoke(base, s, db, fx=None, mirror=False):
+def smoke(base, s, db):
     q = lambda sql, **v: psql(s, db, stdin=sql, tuples=True, **v)
     status, _, body = http("GET", base + "/healthz")
     check(status == 200 and json.loads(body).get("ok") is True, f"healthz: {status} {body[:160]}")
-    for path in ("/api/no-such-route-canary", "/restx", "/restx/ping.view", "/rest-v2/ping.view",
-                 "/REST/ping.view", "/v1/rest/ping.view"):
+    for path in ("/api/no-such-route-canary", "/rest/ping.view", "/rest", "/rest/"):
         st, ct, b = http("GET", base + path)
-        check(classify(st, ct, b) == NOT_FOUND, f"non-rest control {path}: {st} {ct} {b[:100]!r}")
+        check(classify(st, ct, b) == NOT_FOUND, f"unknown route {path}: {st} {ct} {b[:100]!r}")
     check(q("SELECT count(*) FROM auth_challenges") == "0", "fresh database must have no challenges")
     st, _, b = http("POST", base + "/v1/auth/passkey/login/start",
                     json.dumps({"email": f"smoke-{secrets.token_hex(6)}@{RP_ID}"}).encode(),
@@ -333,60 +283,7 @@ def smoke(base, s, db, fx=None, mirror=False):
     check(row == f"login|{RP_ID}|null", f"challenge row not in PostgreSQL: {row!r}")
     check(int(q("SELECT count(*) FROM auth_rate_limit_slots")) >= 1, "no auth_rate_limit_slots row written")
     print("ok: Worker -> PostgreSQL via auth_challenges + auth_rate_limit_slots", flush=True)
-    snap = q("SELECT (SELECT count(*) FROM auth_challenges) || '/' || (SELECT count(*) FROM auth_rate_limit_slots)")
-    for path, want in (("/rest/bogus-operation", "subsonic-text-404"), ("/rest/", "subsonic-text-404"),
-                       ("/rest", "subsonic-text-404"),
-                       ("/rest/getOpenSubsonicExtensions?f=json", "subsonic-envelope"),
-                       ("/rest/ping.view?f=json&apiKey=synthetic-invalid", "subsonic-envelope")):
-        st, ct, b = http("GET", base + path)
-        check(classify(st, ct, b) == want, f"/rest control {path}: want {want}: {st} {ct} {b[:100]!r}")
-        if path.startswith("/rest/ping.view?"):
-            check_ping(st, ct, b)
-    default_off_probe(base)
-    after = q("SELECT (SELECT count(*) FROM auth_challenges) || '/' || (SELECT count(*) FROM auth_rate_limit_slots)")
-    check(after == snap, "current main /rest changed observed table counts")
-    print("ok: /rest claimed by the Subsonic adapter; observed table counts unchanged", flush=True)
     legacy_vault_cutover(base, q)
-    if fx:
-        # Seed after auth cleanup so unrelated historical fixture users cannot
-        # become reaper candidates.
-        q(fixture.seed_sql(fx, mirror))
-        print("seeded synthetic Subsonic fixture", flush=True)
-        fixture_inert(base, q, fx, mirror)
-
-
-def measurement_fetch(tmp, bundle, wrangler, env, s, db, sha, fx, redact, runner, shared):
-    now = int(time.time())
-    (tmp / ".dev.vars").write_text(dev_vars(fx) + f"QA_AUTH_TOKEN={shared}\n"
-                                   f"SUBSONIC_MEASUREMENT_RUNNER=v1:{now}:{now + 600}:{runner}\n")
-    for variant, enabled, entry in (("1", 1, bundle), ("0", 0, bundle), ("release", 1, BUNDLE)):
-        extra = f'''QA_CODE_SEAM = "1"
-SUBSONIC_MEASUREMENT_STAGE = "staging"
-SUBSONIC_MEASUREMENT_ENABLE = "{enabled}"
-SUBSONIC_MEASUREMENT_LEASE = "v1:{sha}:{now}:{now + 600}:ci-fixture-active;small,empty,charge-below,charge-exact,charge-over"
-'''
-        (tmp / f"measurement-{variant}.toml").write_text(wrangler_toml(
-            conn_string(s, db), sha, vars_block=extra, binding="SUBSONIC_MEASUREMENT_DB",
-            bundle=entry))
-    script = Path(__file__).with_name("subsonic_measurement_fetch.cjs")
-    proc = subprocess.Popen([shutil.which("node"), "--unhandled-rejections=strict", str(script), str(wrangler), ORIGIN],
-                            cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    try:
-        matching, other = (fx.keys[k] for k in ("active", "grace"))
-        output, _ = proc.communicate(json.dumps([matching, other, runner, shared]), timeout=150)
-        check(proc.returncode == 0, "measurement Fetch failed:\n" + redact(output)[-4000:])
-    except subprocess.TimeoutExpired as err:
-        partial = (err.output or b"").decode(errors="replace")
-        raise Failure("measurement Fetch timed out:\n" + redact(partial)[-4000:]) from None
-    finally:
-        process_group.shutdown_process_group(proc)
-    used = psql(s, db, "SELECT user_id FROM subsonic_credentials WHERE last_used_at IS NOT NULL ORDER BY user_id",
-                tuples=True)
-    check(used.splitlines() == ["ci-fixture-active", "ci-fixture-grace"],
-          "both armed requests must authenticate against the disposable app database")
-    print("ok: release Fetch verifies lease cases, auth, inert defaults, "
-          "the 4025/4024/4023 charge triplet and stalled startup", flush=True)
 
 
 def headless_secrets():
@@ -399,7 +296,7 @@ def headless_acceptance(base, s, db, headless):
     """HEADLESS_PLAYBACK on: drive api_acceptance.py's tracks and plays legs with a synthetic ntk_ key."""
     token, pepper, _ = headless
     digest = hmac.new(pepper, token.encode(), hashlib.sha256).hexdigest()
-    rel, rec, (rec_b, rec_c) = fixture.REL, fixture.REC, HEADLESS_RECORDINGS
+    rel, rec, (rec_b, rec_c) = REL, REC, HEADLESS_RECORDINGS
     psql(s, db, stdin=f"""BEGIN;
 INSERT INTO users (id, email, created_at) VALUES ('ci-headless', 'ci-headless@example.test', 1700000000);
 UPDATE plans SET max_concurrent_streams = 2 WHERE id = 'max';
@@ -429,32 +326,21 @@ COMMIT;
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--wrangler")
-    ap.add_argument("--no-fixture", action="store_true", help="skip the synthetic Subsonic fixture")
-    ap.add_argument("--measurement-bundle", type=Path, help="opt-in measurement Worker shim.mjs")
-    ap.add_argument("--mirror-fixture", action="store_true", help="also seed mirror-target tables")
+    ap.add_argument("--mirror-fixture", action="store_true", help="also seed mirror-target tables and run the headless leg")
     ap.add_argument("--postgres-service", action="store_true", help="accepted; service mode is the only mode")
     try:
         args = ap.parse_args(argv)
-        check(not (args.no_fixture and args.mirror_fixture), "--mirror-fixture needs the fixture")
-        if not args.no_fixture:
-            check(args.measurement_bundle is not None, "the fixture needs --measurement-bundle")
-            args.measurement_bundle = args.measurement_bundle.resolve()
-            check(args.measurement_bundle.is_file() and args.measurement_bundle != BUNDLE.resolve(),
-                  "the fixture needs a separate opt-in measurement Worker bundle")
         s, wrangler, sha = prerequisites(args)
     except Failure as err:
         print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    fx = None if args.no_fixture else fixture.build()
-    headless = headless_secrets() if fx and args.mirror_fixture else None
+    headless = headless_secrets() if args.mirror_fixture else None
     db = f"nntune_smoke_{secrets.token_hex(6)}"
     tmp = Path(tempfile.mkdtemp(prefix="nntune-routing-smoke-"))
     proc = None
     created = False
     failed = False
     secrets_out = [conn_string(s, db), s["password"]]
-    if fx:
-        secrets_out += [fixture.pepper_secret(fx), fixture.b64(fx.pepper)] + list(fx.keys.values())
     if headless:
         secrets_out += [headless[0], b64(headless[1]), headless[2]]
 
@@ -469,12 +355,13 @@ def main(argv=None):
         for name in app_migrations():
             print(f"migrate app: {name}", flush=True)
             psql(s, db, stdin=(ROOT / "migrations" / name).read_text())
-        if fx and args.mirror_fixture:
-            for name in fixture.mirror_files():
+        if args.mirror_fixture:
+            for name in mirror_files():
                 psql(s, db, stdin=(ROOT / "migrations" / name).read_text())
-        (tmp / "wrangler.toml").write_text(wrangler_toml(conn_string(s, db), sha, bool(fx and args.mirror_fixture),
+            seed_mirror(s, db)
+        (tmp / "wrangler.toml").write_text(wrangler_toml(conn_string(s, db), sha, args.mirror_fixture,
                                                          vars_block='HEADLESS_PLAYBACK = "1"\n' if headless else ""))
-        (tmp / ".dev.vars").write_text(dev_vars(fx) + (f"NATIVE_REST_PEPPER_BASE64={b64(headless[1])}\n"
+        (tmp / ".dev.vars").write_text(dev_vars() + (f"NATIVE_REST_PEPPER_BASE64={b64(headless[1])}\n"
                                        f"NATIVE_REST_PEPPER_VERSION=1\nPLAY_GRANT_SECRET={headless[2]}\n" if headless else ""))
         (tmp / "home").mkdir()
         with socket.socket() as sock:
@@ -501,19 +388,9 @@ def main(argv=None):
                 continue
             check(st == 200, f"/healthz answered {st} {b[:160]!r}\n" + tail())
             break
-        smoke(base, s, db, fx, args.mirror_fixture)
+        smoke(base, s, db)
         if headless:
             headless_acceptance(base, s, db, headless)
-        if fx:
-            # Stop ordinary routing before reusing the test Worker name.
-            process_group.shutdown_process_group(proc)
-            proc = None
-            runner, shared = (b64(secrets.token_bytes(32)) for _ in range(2))
-            secrets_out.extend((runner, shared))
-            measurement = tmp / "measurement"
-            measurement.mkdir()
-            measurement_fetch(measurement, args.measurement_bundle, wrangler, env, s, db,
-                              sha, fx, redact, runner, shared)
     except (Failure, subprocess.TimeoutExpired) as err:
         print(f"FAIL: {redact(str(err))}", file=sys.stderr)
         failed = True

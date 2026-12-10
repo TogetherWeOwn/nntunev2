@@ -24,7 +24,7 @@ Scope: `workers/repair` (crate `nntune-repair`, called by ingest) is out of scop
 3. Put the same ID in queued work messages and preserve it through each consumer and any subsequent worker call. A worker receiving a valid ID MUST NOT replace it.
 4. Do not use a trace ID as an authorization or user-identity value.
 
-Web, API, Stream, ingest and MusicBrainz return the first 16 hex characters of `trace_id` as `x-request-id` and as `request_id` in JSON error objects. Subsonic displays the same reference in its protocol error message. Look up the reference with an exact `fields.request_id` filter on the Worker’s `<worker>.request.served` record, then use that record's full `trace_id` as the exact filter for related application log lines. The completion record also carries `fields.route`, `fields.build_sha`, `fields.duration_ms`, `fields.status_code` and `fields.error_class`. The latter marks Subsonic protocol errors even when the HTTP status is 200.
+Web, API, Stream, ingest and MusicBrainz return the first 16 hex characters of `trace_id` as `x-request-id` and as `request_id` in JSON error objects. Look up the reference with an exact `fields.request_id` filter on the Worker’s `<worker>.request.served` record, then use that record's full `trace_id` as the exact filter for related application log lines. The completion record also carries `fields.route`, `fields.build_sha`, `fields.duration_ms`, `fields.status_code` and `fields.error_class`.
 
 ## Privacy and redaction
 

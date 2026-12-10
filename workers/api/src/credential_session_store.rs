@@ -121,8 +121,7 @@ pub async fn insert_service_credential(
     transaction.commit().await.map_err(|_| StoreError)
 }
 
-/// Revoke sessions before native and compatibility credentials in one
-/// transaction. Return only the newly revoked native count. The session UPDATE
+/// Revoke sessions before native credentials in one transaction. Return only the newly revoked native count. The session UPDATE
 /// conflicts with issuance's FOR SHARE lock. Under READ COMMITTED the following
 /// credential UPDATE sees any issuance that committed before that lock released.
 /// Revocation never acquires a user lock after the session lock, preserving the
@@ -137,21 +136,6 @@ pub async fn revoke_sessions_and_native_credentials(
     }
     let now = i64::try_from(now).map_err(|_| StoreError)?;
     let transaction = client.read_committed().await.map_err(|_| StoreError)?;
-    // Migration 0037 may still be pending in production. The compat table
-    // must not turn this existing native path into a 500 before it lands:
-    // probe first, and only touch the table when it exists. A probe failure
-    // stays loud so a real database error never skips revocation silently.
-    // Unqualified like the UPDATE below: the probe must resolve the same
-    // table the compat update reaches on the same transaction backend.
-    let compat_table: bool = transaction
-        .query_typed_one(
-            "SELECT to_regclass('subsonic_credentials') IS NOT NULL",
-            &[],
-        )
-        .await
-        .map_err(|_| StoreError)?
-        .try_get(0)
-        .map_err(|_| StoreError)?;
     transaction
         .query_typed(REVOKE_SESSIONS_SQL, &[(&user_id, Type::TEXT)])
         .await
@@ -163,16 +147,6 @@ pub async fn revoke_sessions_and_native_credentials(
         )
         .await
         .map_err(|_| StoreError)?;
-    if compat_table {
-        transaction
-            .query_typed(
-                "UPDATE subsonic_credentials SET revoked_at = to_timestamp($2::bigint::double precision) \
-                 WHERE user_id = $1 AND revoked_at IS NULL",
-                &[(&user_id, Type::TEXT), (&now, Type::INT8)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-    }
     transaction.commit().await.map_err(|_| StoreError)?;
     Ok(revoked.len() as u64)
 }

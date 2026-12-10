@@ -18,8 +18,7 @@ SHA = "b" * 40
 DEPLOYMENT = "11111111-1111-4111-8111-111111111111"
 VERSION = "22222222-2222-4222-8222-222222222222"
 OTHER = "33333333-3333-4333-8333-333333333333"
-MATCHED = {"identity": "matched", "deployment_id": DEPLOYMENT, "version_id": VERSION, "build_sha": SHA,
-           "enable_flag": "off", "lease": "absent", "measurement_db_binding": "absent"}
+MATCHED = {"identity": "matched", "deployment_id": DEPLOYMENT, "version_id": VERSION, "build_sha": SHA}
 
 
 def output(**changes):
@@ -123,7 +122,7 @@ class IdentityTests(unittest.TestCase):
             (version(sha="e" * 40), "version-build-mismatch"),
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(identity.Unavailable, reason):
-                identity.verify_version(observed, VERSION, SHA)
+                identity.verify_build(observed, VERSION, SHA)
 
     @patch.object(identity.http.client, "HTTPSConnection")
     def test_provider_bounds_and_no_redirect_or_raw_response(self, connect):

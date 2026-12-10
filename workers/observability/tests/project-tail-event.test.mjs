@@ -249,7 +249,7 @@ test('grouping uses validated allowlist entries only', () => {
   const routes = Object.assign(['GET /healthz'], { indexOf: () => 0 });
   assert.deepEqual(project(withMessages([served({ route: CANARIES[1] })]), policyFixture({ routes })),
     expected({ route: 'unknown' }));
-  for (const route of ['GET /rest/ping.view%3Ft%3Dsynthetic', `GET /users/${CANARIES[1]}`]) {
+  for (const route of ['GET /v1/ping%3Ft%3Dsynthetic', `GET /users/${CANARIES[1]}`]) {
     assert.equal(project(withMessages([served({ route })]), policyFixture({ routes: [route] })), null);
   }
 });

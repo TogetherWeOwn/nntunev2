@@ -3,7 +3,9 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
-import production_subsonic_route as route
+import production_api_route as route
+
+PATTERN = "stream.nntune.com/v1/art/*"
 
 
 def fake(rows):
@@ -16,23 +18,23 @@ def fake(rows):
     return send, calls
 
 
-class SubsonicRouteTests(unittest.TestCase):
+class ApiRouteTests(unittest.TestCase):
     def test_a_missing_route_is_added_alone(self):
         send, calls = fake([{"pattern": "nntune.com/v1/*", "script": "nntune-api"}])
-        self.assertEqual(route.ensure_route("zone", send), "created")
+        self.assertEqual(route.ensure_route("zone", PATTERN, send), "created")
         self.assertEqual(calls[-1], ("POST", "/zones/zone/workers/routes",
-                                     {"pattern": "nntune.com/rest/*", "script": "nntune-api"}))
+                                     {"pattern": PATTERN, "script": "nntune-api"}))
         self.assertEqual([call[0] for call in calls], ["GET", "POST"])
 
     def test_an_existing_route_is_left_alone(self):
-        send, calls = fake([{"pattern": "nntune.com/rest/*", "script": "nntune-api"}])
-        self.assertEqual(route.ensure_route("zone", send), "present")
+        send, calls = fake([{"pattern": PATTERN, "script": "nntune-api"}])
+        self.assertEqual(route.ensure_route("zone", PATTERN, send), "present")
         self.assertEqual([call[0] for call in calls], ["GET"])
 
     def test_a_route_owned_by_another_worker_is_refused(self):
-        send, calls = fake([{"pattern": "nntune.com/rest/*", "script": "nntune-web"}])
+        send, calls = fake([{"pattern": PATTERN, "script": "nntune-web"}])
         with self.assertRaises(SystemExit):
-            route.ensure_route("zone", send)
+            route.ensure_route("zone", PATTERN, send)
         self.assertEqual([call[0] for call in calls], ["GET"])
 
 

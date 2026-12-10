@@ -1,8 +1,8 @@
-"""Publish a route to the production API Worker: `nntune.com/rest/*` by default, or the pattern
-given as the one argument (the public artwork path on the Stream host).
+"""Publish the route given as the one argument to the production API Worker (the public artwork
+path on the Stream host).
 
 `wrangler deploy` of the API renders no routes and a `routes` key would replace every route the
-API holds (`/v1/*`, `/healthz`, the artwork patterns), so this adds the one Subsonic route alone.
+API holds (`/v1/*`, `/healthz`, the artwork patterns), so this adds the one route alone.
 Re-running it is a no-op. It never removes a route; withdraw one in the dashboard.
 """
 
@@ -13,7 +13,6 @@ import urllib.error
 import urllib.request
 
 API = "https://api.cloudflare.com/client/v4"
-PATTERN = "nntune.com/rest/*"
 SCRIPT = "nntune-api"
 
 
@@ -29,7 +28,7 @@ def call(method, path, body=None):
         sys.exit(f"Cloudflare refused {method} {path.rsplit('/', 1)[-1]}: HTTP {error.code}")
 
 
-def ensure_route(zone, send=call, pattern=PATTERN):
+def ensure_route(zone, pattern, send=call):
     path = f"/zones/{zone}/workers/routes"
     held = [row for row in send("GET", path) if row["pattern"] == pattern]
     if any(row["script"] != SCRIPT for row in held):
@@ -41,5 +40,5 @@ def ensure_route(zone, send=call, pattern=PATTERN):
 
 
 if __name__ == "__main__":
-    route = sys.argv[1] if len(sys.argv) > 1 else PATTERN
-    print(f"{route} -> {SCRIPT}: {ensure_route(os.environ['PRODUCTION_ZONE_ID'], pattern=route)}")
+    route = sys.argv[1]
+    print(f"{route} -> {SCRIPT}: {ensure_route(os.environ['PRODUCTION_ZONE_ID'], route)}")

@@ -1,10 +1,21 @@
-//! Expiring staging runner bearer shared by the measurement and identity probes.
+//! Expiring staging runner bearer shared by the staging identity probes.
 
 use subtle::ConstantTimeEq;
+use worker::js_sys::{Function, JsString, Reflect};
+use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{web_sys::Request, Env};
 use zeroize::Zeroizing;
 
-use crate::subsonic_staging::request_header;
+fn request_header(request: &Request, name: &str) -> Option<JsString> {
+    let headers = request.headers();
+    let get: Function = Reflect::get(headers.as_ref(), &JsValue::from_str("get"))
+        .and_then(JsCast::dyn_into)
+        .ok()?;
+    get.call1(headers.as_ref(), &JsValue::from_str(name))
+        .ok()?
+        .dyn_into()
+        .ok()
+}
 
 // Store the bearer and its UTC window atomically, independently of QA auth.
 const MAX_RUNNER_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;

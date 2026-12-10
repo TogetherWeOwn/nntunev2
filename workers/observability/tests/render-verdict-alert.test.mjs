@@ -707,7 +707,7 @@ test('free-form verdict labels and non-canonical log links fail closed', () => {
   });
   assert.equal(render(verdict, contextFixture()), null);
   assert.equal(render(breachVerdict(), contextArg), null);
-  for (const [dimension, key] of [['by_route', 'GET /rest/ping.view%3Ft%3Dsynthetic'],
+  for (const [dimension, key] of [['by_route', 'GET /v1/ping%3Ft%3Dsynthetic'],
     ['by_error_class', CANARIES[1]], ['by_release', CANARIES[0]]]) {
     const hostile = breachVerdict();
     hostile.breakdowns[dimension].buckets[0].key = key;

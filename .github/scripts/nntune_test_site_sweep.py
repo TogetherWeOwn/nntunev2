@@ -19,7 +19,6 @@ PROJECT = "nntunev2"
 DATABASE = re.compile(r"ts-nntunev2-[a-z0-9]{1,32}-db", re.ASCII)
 MARKER = "nntune-test-site:"
 FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
-SUBSONIC_FIXTURE_NAMES = ("subsonic-media", "subsonic-page", "subsonic-cover")
 
 
 class NNTuneCloudflare(sweep.Cloudflare):
@@ -29,7 +28,7 @@ class NNTuneCloudflare(sweep.Cloudflare):
 
     def delete(self, path):
         if re.fullmatch(r"r2/buckets/ts-nntunev2-[a-z0-9]{1,32}-audio", path):
-            for name in FIXTURE_NAMES + SUBSONIC_FIXTURE_NAMES:
+            for name in FIXTURE_NAMES:
                 result = super().delete(f"{path}/objects/{name}")
                 if not result[0]:
                     return result

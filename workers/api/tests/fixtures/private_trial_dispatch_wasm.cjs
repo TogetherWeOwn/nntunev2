@@ -196,7 +196,7 @@ test('production programmatic routes require the arm, production bucket and both
     [apex, { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'false' }],
     [apex, { PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-staging' }],
     [apex, { RP_ORIGIN: 'https://staging.nntune.com' }],
-    [apex, { SUBSONIC_MEASUREMENT_STAGE: 'staging' }],
+    [apex, { NNTUNE_STAGE: 'staging' }],
     ['https://staging.nntune.com', {}],
     ['https://nntune.com:8443', {}],
   ]) {
@@ -261,8 +261,8 @@ test('programmatic ingest routes are dormant until staging and the explicit flag
     ['POST', `${base}/${id}/abort`], ['POST', `${base}/${id}/parts/1`],
     ['POST', `${base}/${id}/complete`]];
   const call = (method, url, env) => dispatch(new Request(url, { method }), env);
-  for (const env of [{}, { SUBSONIC_MEASUREMENT_STAGE: 'staging' }, {
-    SUBSONIC_MEASUREMENT_STAGE: 'production', INGEST_STAGING_ENABLED: 'true',
+  for (const env of [{}, { NNTUNE_STAGE: 'staging' }, {
+    NNTUNE_STAGE: 'production', INGEST_STAGING_ENABLED: 'true',
   }]) {
     for (const [method, url] of paths) {
       const response = await call(method, url, env);
@@ -271,7 +271,7 @@ test('programmatic ingest routes are dormant until staging and the explicit flag
       assert.deepEqual(await errorPayload(response), { error: 'not_found' });
     }
   }
-  const armed = { SUBSONIC_MEASUREMENT_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true' };
+  const armed = { NNTUNE_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true' };
   for (const [method, url] of paths) {
     const response = await call(method, url, armed);
     assert.equal(response.status, 401);
@@ -292,19 +292,19 @@ test('private trial requires every staging arm before reading its bounded body',
   const env = {
     HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
     SESSION_SECRET_BASE64: key, VAULT_KEK_BASE64: key, VAULT_KEK_VERSION: '1',
-    SUBSONIC_MEASUREMENT_STAGE: 'staging', PRIVATE_TRIAL_UPLOAD_ENABLED: 'true',
+    NNTUNE_STAGE: 'staging', PRIVATE_TRIAL_UPLOAD_ENABLED: 'true',
     PRIVATE_PLAYBACK_ENABLED: 'true',
     PRIVATE_TRIAL_UPLOAD_TARGET: JSON.stringify({
       invite_id: 1, job_id: 'synthetic', session_id: '', object_id: '', generation_id: '',
       map_id: '', credential_id: 'fixture', title: 'Synthetic', release_mbid: '',
     }),
   };
-  for (const flag of ['SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED',
+  for (const flag of ['NNTUNE_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED',
     'PRIVATE_PLAYBACK_ENABLED', 'PRIVATE_TRIAL_UPLOAD_TARGET']) {
     const unarmed = request(byteLimit);
     const without = { ...env };
     delete without[flag];
-    const expected = flag === 'SUBSONIC_MEASUREMENT_STAGE' ? 500 : 404;
+    const expected = flag === 'NNTUNE_STAGE' ? 500 : 404;
     assert.equal((await dispatch(unarmed, without)).status, expected, flag);
     assert.equal(unarmed.bodyUsed, false, flag);
   }
@@ -586,7 +586,7 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     const app = new Hyperdrive(database, 'nntune_trial_app', subtest);
     const env = {
       RP_ORIGIN: origin,
-      SUBSONIC_MEASUREMENT_STAGE: 'staging', PRIVATE_TRIAL_UPLOAD_ENABLED: 'true', PRIVATE_PLAYBACK_ENABLED: 'true',
+      NNTUNE_STAGE: 'staging', PRIVATE_TRIAL_UPLOAD_ENABLED: 'true', PRIVATE_PLAYBACK_ENABLED: 'true',
       PRIVATE_TRIAL_APP_DB: app, PRIVATE_TRIAL_DATABASE_OID: String(databaseOid),
     };
     assert.equal(await storeConnected(env, false), true, 'pinned application connection');

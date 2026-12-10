@@ -162,7 +162,7 @@ state/deadline, both proofs, credential owner and target availability. Consume
 proofs and passkey counter conditionally; claim the new primary, hold the old
 address for reversion, advance identity version, mark verified, revoke ALL
 sessions/native credentials/outstanding magic links/auth challenges for this
-user, plus any Subsonic clients (see binding appendix), record audit facts
+user, record audit facts
 and enqueue BOTH old-address and new-address notices. Commit everything or none of it. Do not call the existing sequential
 HTTP revoke-all path as a substitute. Preserve other users' rows.
 
@@ -536,7 +536,6 @@ account recovery is performed or promised by completing this document.
 | Native REST | `migrations/0019_native_rest_credentials.sql:18-35` keys owner by user ID. `workers/api/src/native_rest.rs:376-396` is a pure in-memory helper, not an installed email-change database hook. Production sweeps use Store calls (`workers/api/src/worker_entry.rs:1397-1412,1554-1579`) from `session_revoke_all`. |
 | Challenge purposes | `migrations/0013_auth_challenge_reauth_purpose.sql:6-11` currently permits only existing purposes, not email-change purposes. Adding operation binding is a future reviewed schema change, not already-supported plumbing. |
 | Account deletion | `migrations/0006_account_deletion.sql:7-8` adds deleting_at; current vault writes fence concurrent deletion (`workers/api/src/worker_entry.rs:1639-1675`). Both forward and revert must serialize with deletion and reject pending deletion without consuming proof. |
-| Subsonic credential gap | `migrations/0023_subsonic_clients.sql:20-43` defines user-ID-owned per-client keys and revocation. [Subsonic port status](../adr/0001-subsonic-api-port.md#decision) says the current Worker shell has no accepted credentials until the persistent adapter lands. Do NOT infer that session/native sweeps cover these rows. Future email transition must revoke/fence every Subsonic client row too if present, including legacy-secret use, before activation. The host/security disposition must verify the then-current adapter rather than assuming today's inert shell. |
 
 All binding findings above are static source evidence, not runtime or database
 inspection. External billing/email-provider bindings, active deployment state

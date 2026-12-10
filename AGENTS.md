@@ -37,7 +37,7 @@ Say member for a signed-in listener with an account, owner for the admin owner, 
 
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling user-facing work done, walk this list and say which entries applied:
 
-- **API and clients.** A `workers/api` change lands in the typed web client (`apps/web/src/lib/api/client.ts`), the Subsonic surface when it applies, and `docs/api-errors.md` for new error codes.
+- **API and clients.** A `workers/api` change lands in the typed web client (`apps/web/src/lib/api/client.ts`) and `docs/api-errors.md` for new error codes.
 - **Migrations.** A schema change adds a migration listed in `migrations/manifest.toml`; a renamed migration keeps its bytes and its `renamed_from` history.
 - **Deploy lanes.** A new binding, secret or variable lands in the Worker's `wrangler.toml`, `deploy-production.yml`, and the [operations runbook](docs/ops.md).
 - **Preview journey.** A user-visible flow change updates the Playwright journey in `e2e/`.
@@ -88,7 +88,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 ## Where code lives
 
 - `workers/`: Rust `workers-rs` backends (`api`, `ingest`, `mb`, `repair`, `stream`, `transcode`, `youtube`) and the JavaScript staging Tail alert Worker (`observability`). `api`, `ingest`, `mb`, `repair` and `transcode` are standalone crates with their own lockfiles; read the Worker's README first.
-- `crates/`: shared Rust crates in the root workspace (`nntune-core`, `nntune-config`, `nntune-subsonic`, test fixtures and shims).
+- `crates/`: shared Rust crates in the root workspace (`nntune-core`, `nntune-config`, test fixtures and shims).
 - `apps/web/`: the SvelteKit frontend (`adapter-cloudflare`); it talks only to `workers/api` through `src/lib/api/client.ts`.
 - `e2e/`: the Playwright staging journey and its offline self-tests; read `e2e/README.md`.
 - `migrations/`: Postgres migrations, ordered by `migrations/manifest.toml`.

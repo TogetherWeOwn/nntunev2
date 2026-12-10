@@ -74,7 +74,7 @@ impl Context<'_> {
         Ok(out)
     }
 
-    #[cfg(any(test, all(target_arch = "wasm32", feature = "ledger-wasm-test")))]
+    #[cfg(test)]
     pub(crate) fn aad(&self, purpose: &str, kek_version: Option<u32>) -> Vec<u8> {
         self.checked_aad(purpose, kek_version).unwrap()
     }
@@ -120,21 +120,6 @@ pub(crate) fn seal(
         payload_nonce,
         ciphertext,
     })
-}
-
-/// Capacities of the two AAD buffers and two decrypt inputs. The locked
-/// `aead` 0.6.1 decrypt path copies each full ciphertext, including the tag,
-/// then truncates in place without allocating a separate plaintext buffer.
-pub(crate) fn open_capacities(
-    context: &Context<'_>,
-    envelope: &FieldEnvelope,
-) -> Option<[usize; 4]> {
-    Some([
-        context.aad_capacity("dek", true)?,
-        envelope.dek_wrapped.len(),
-        context.aad_capacity("payload", false)?,
-        envelope.ciphertext.len(),
-    ])
 }
 
 pub(crate) fn open(

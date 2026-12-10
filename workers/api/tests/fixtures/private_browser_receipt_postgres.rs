@@ -18,7 +18,7 @@ async fn stream_receipt(
     now: impl Fn() -> SystemTime + Copy,
 ) -> Option<PrivateReceipt> {
     service
-        .load_for_stream(reader, grant, scope, now, false, false)
+        .load_for_stream(reader, grant, scope, now, false)
         .await
         .unwrap()
 }

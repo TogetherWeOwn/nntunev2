@@ -69,12 +69,10 @@ The server binding and the Now Playing panel are exercised with invented
 text in separate unit tests. The panel accepts `{ trackId, result }` for the
 current queue entry. The Library may reuse the playback ID across occurrences,
 so that ID is only the presentation key. The existing system seek stays under
-the native player. The Subsonic compatibility methods use artist and title
-for their lyric lookup, and the mounted store supplies no text. See the
+the native player. See the
 [Library entry contract](../workers/api/src/catalogue.rs),
-[Now Playing panel](../apps/web/src/lib/player/LyricsPanel.svelte),
-[system seek change](https://github.com/TogetherWeOwn/nntunev2/pull/1605) and
-[Subsonic store](../workers/api/src/subsonic_dispatch.rs).
+[Now Playing panel](../apps/web/src/lib/player/LyricsPanel.svelte) and
+[system seek change](https://github.com/TogetherWeOwn/nntunev2/pull/1605).
 
 ### Verified tags and sidecars
 

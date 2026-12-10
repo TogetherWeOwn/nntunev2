@@ -16,7 +16,7 @@ from urllib import error, request
 
 from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
 from nntune_test_site_sweep import (
-    FIXTURE_NAMES, MARKER, SUBSONIC_FIXTURE_NAMES, NNTuneCloudflare, assert_absent, connect, sweep,
+    FIXTURE_NAMES, MARKER, NNTuneCloudflare, connect, sweep,
 )
 from staging_apply import load_entries
 
@@ -56,7 +56,7 @@ def fixture_objects():
         yield name, data
 
 
-def seed_database(site, password, seed=None):
+def seed_database(site, password):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
     marker = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
@@ -95,8 +95,6 @@ def seed_database(site, password, seed=None):
             raise ValueError('migration checksum mismatch')
         psql(application, transaction_body(data.decode()), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
-    if seed is not None:
-        seed(application, site)
     psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
             'scheme': 'postgres', 'user': username, 'password': password}
@@ -109,7 +107,7 @@ def api(cloud, method, path, body=None, content_type='application/json'):
     return payload.get('result')
 
 
-def deploy(key, sha, subdomain, artifact, mode='baseline'):
+def deploy(key, sha, subdomain, artifact):
     config = site_settings(key, sha, subdomain)
     site = config['name'].removesuffix('-app')
     work = Path(artifact).resolve()
@@ -124,21 +122,7 @@ def deploy(key, sha, subdomain, artifact, mode='baseline'):
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
     fixtures = list(fixture_objects())
-    if mode == 'subsonic':
-        from test_site_subsonic import Trial
-        if not (work / 'stream/worker/shim.mjs').is_file():
-            raise ValueError('Stream artifact is absent')
-        with tempfile.TemporaryDirectory(prefix='nntune-subsonic-') as scratch:
-            trial = Trial(work, Path(scratch), dict(fixtures)['tone-a.flac'])
-            trial.seal(FIXTURE / 'tone-a.flac')
-        fixtures.extend(zip(SUBSONIC_FIXTURE_NAMES, (trial.media, trial.page, trial.cover), strict=True))
-        assert_absent(site, cloud, connect())
-        (Path(os.environ['RUNNER_TEMP']) / 'subsonic-test-site-owned').touch(exist_ok=False)
-    elif mode == 'baseline':
-        trial = None
-    else:
-        raise ValueError('Unknown test-site mode')
-    origin = seed_database(site, secrets.token_urlsafe(32), trial.seed if trial else None)
+    origin = seed_database(site, secrets.token_urlsafe(32))
     id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
               'origin': origin, 'caching': {'disabled': True}, 'origin_connection_limit': 5})['id']
     if not re.fullmatch(r'[a-f0-9]{32}', id_):
@@ -157,18 +141,14 @@ def deploy(key, sha, subdomain, artifact, mode='baseline'):
     api_secrets = {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')}
     # Cloudflare's published always-pass Turnstile test secret: it checks nothing and protects nothing.
     api_secrets['TURNSTILE_SECRET_KEY'] = '1x0000000000000000000000000000000AA'
-    if trial:
-        trial.bind(site, config, api_secrets, publish)
     publish(config, api_secrets)
     publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
              'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
              'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
     smoke('https://' + config['vars']['RP_ID'], key, sha)
-    if trial:
-        trial.run(config['vars']['RP_ID'], key, sha)
 
 
-def publish(config, secrets_, *, bundle=False):
+def publish(config, secrets_):
     env = {name: os.environ[name] for name in ('PATH', 'GITHUB_WORKSPACE', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')}
     env['WRANGLER_SEND_METRICS'] = 'false'
     with tempfile.TemporaryDirectory(prefix='nntune-test-site-') as tmp:
@@ -177,9 +157,7 @@ def publish(config, secrets_, *, bundle=False):
         with os.fdopen(os.open(secrets_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
             json.dump(secrets_, stream)
         args = ['ci/locked-wrangler/npx', 'wrangler', 'deploy', '--config', str(config_path),
-                '--secrets-file', str(secrets_path)]
-        if not bundle:
-            args.append('--no-bundle')
+                '--secrets-file', str(secrets_path), '--no-bundle']
         subprocess.run(args, check=True, env=env,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

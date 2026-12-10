@@ -22,9 +22,7 @@ resolved dependency sources or build-script inputs. Host tools and dynamic loade
 inputs are not authenticated, and files may change between check and use. No
 artifact digest is bound through the Worker build and upload. Linker identity,
 options and the resulting heap-end alignment also remain unproved. The synthetic
-ledger build and its digest establish none of these facts for a candidate. See
-[subsonic snapshot construction](subsonic-snapshot-construction.md) for the
-remaining allocator argument and runtime refusal.
+ledger build and its digest establish none of these facts for a candidate.
 
 The pins identify the [Rust 1.98.1 channel manifest](https://static.rust-lang.org/dist/channel-rust-1.98.1.toml),
 [source revision](https://github.com/rust-lang/rust/tree/48a229ceaefd4985c50990b14116b6d856af0985),

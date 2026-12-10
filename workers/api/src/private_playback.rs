@@ -41,7 +41,6 @@ pub struct PrivateReceipt {
 #[derive(Clone)]
 enum PlaybackCaller {
     Browser(SessionClaims),
-    Subsonic(String),
     /// A service account's `stream:read` native credential id.
     ServiceKey(String),
 }
@@ -56,9 +55,6 @@ impl PlaybackCaller {
     ) -> Result<bool, StoreError> {
         match self {
             Self::Browser(claims) => authorized(db, policy, claims).await,
-            Self::Subsonic(credential) => {
-                crate::private_library::subsonic_access(db, user, credential, track, policy).await
-            }
             Self::ServiceKey(credential) => {
                 crate::private_library::service_key_access(db, user, credential, track, policy)
                     .await

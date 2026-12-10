@@ -174,8 +174,8 @@ forward-only (§4).
    until the per-database runner/record prerequisite (§2 step 3) lands.
 5. **Verify app envelopes before cutover.** Reconcile read-only counts on the isolated target to the expected forward-converged snapshot.
    Record matched zero; never infer zero from an empty export. Use approved verifiers to open each envelope at its stored KEK version and seal-time context:
-   `track_sources` ([offsite drill §4b, step 4](offsite-backup-runbook.md#4b-staging-leg--restore-into-an-isolated-environment)),
-   active Subsonic tokens (`subsonic_auth.rs`), and retained admin originals (`ingest_originals`, `admin_ingest.rs`).
+   `track_sources` ([offsite drill §4b, step 4](offsite-backup-runbook.md#4b-staging-leg--restore-into-an-isolated-environment))
+   and retained admin originals (`ingest_originals`, `admin_ingest.rs`).
    Record counts and outcomes only (§6); hold on query or export errors, mismatches, or missing or failed verification.
    **Separately verify serving-key readiness, before or after purge.** Before repointing, use an approved check on the intended Worker build, environment, and key bindings to prove its runtime selects the expected current write version and that the loaded key matches the approved recovery keyring for that version.
    To prove the match, use the runtime key lookup to open a retained envelope already verified with that recovery key, or, if none uses the current version, a disposable test envelope sealed with that recovery key in isolation. Do not write the test envelope to the restored data or expose key material.

@@ -239,7 +239,6 @@ SECTIONS = {
     "deletion_state": DeletionState,
     "security_activity": SecurityActivity,
     "legacy_provider_vault": LegacyProviderVault,
-    "subsonic_credentials": None,
     "listenbrainz_links": None,
     "follows": None,
 }

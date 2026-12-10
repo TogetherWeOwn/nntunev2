@@ -861,7 +861,6 @@ dependencies = [
  "nntune-music-source",
  "nntune-popular-feed",
  "nntune-ssrf-guard",
- "nntune-subsonic",
  "nntune-test-music-source",
  "p256",
  "rand",
@@ -948,10 +947,6 @@ dependencies = [
 
 [[package]]
 name = "nntune-ssrf-guard"
-version = "0.1.0"
-
-[[package]]
-name = "nntune-subsonic"
 version = "0.1.0"
 
 [[package]]

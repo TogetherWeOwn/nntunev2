@@ -26,7 +26,7 @@ secret rotation are in [docs/security](docs/security/).
 ## How to audit and triage
 
 - Name the precondition first: an anonymous visitor, someone holding an invite, a signed-in
-  member (web or Subsonic client), a holder of a signed stream grant, an admin, or the
+  member, a holder of a signed stream grant, an admin, or the
   operator (the Cloudflare account and GitHub environment secrets).
 - Read tests and comments beside the code before calling a behaviour a defect.
   They show author intent and are evidence, not a decision: a test can pin a

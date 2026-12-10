@@ -94,7 +94,6 @@ jobs:
       # TWO Music is the only service account and its live plays must never hit an allowance.
       SERVICE_ACCOUNT_MONTHLY_REQUESTS: ${{ vars.SERVICE_ACCOUNT_MONTHLY_REQUESTS || '-1' }}
       HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED }}
-      PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
       PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
       # Artwork is a repo setting: a reviewed PR flips it, not a variable edit.
       ART_PRODUCTION_ENABLED: "true"
@@ -181,28 +180,17 @@ jobs:
           python3 -I ci/production-launch-config.py mb --verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID" > "$mb"
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$mb"
 
-      # Only the Subsonic keyring is uploaded, and only while Subsonic is on; wrangler adds it to the
-      # secrets the API already holds.
       - name: Deploy Stream and the API without touching their secrets
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
-          SUBSONIC_INDEX_PEPPER: ${{ secrets.PRODUCTION_SUBSONIC_INDEX_PEPPER }}
         run: |
           set -euo pipefail
           umask 077
           state="$RUNNER_TEMP/worker-state.json"
           stream="$PWD/workers/stream/production.generated.json"
           api="$PWD/workers/api/production.generated.json"
-          subsonic="$RUNNER_TEMP/api-subsonic-secrets.json"
-          trap 'rm -f -- "$stream" "$api" "$subsonic"' EXIT
-          api_secrets=()
-          if [[ "$PRODUCTION_SUBSONIC_ENABLED" == true ]]; then
-            [[ -n "$SUBSONIC_INDEX_PEPPER" ]] ||
-              { echo '::error::PRODUCTION_SUBSONIC_ENABLED needs the PRODUCTION_SUBSONIC_INDEX_PEPPER secret'; exit 1; }
-            jq -n '{SUBSONIC_INDEX_PEPPER: env.SUBSONIC_INDEX_PEPPER}' > "$subsonic"
-            api_secrets=(--secrets-file "$subsonic")
-          fi
+          trap 'rm -f -- "$stream" "$api"' EXIT
           verified=(--verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID"
                     --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID"
                     --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID")
@@ -220,7 +208,7 @@ jobs:
           python3 -I ci/production_worker_state.py check "$state" nntune-api "$api"
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$stream"
-          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api" "${api_secrets[@]}"
+          timeout 300 ci/locked-wrangler/npx wrangler deploy --config "$api"
 
       - name: Verify the Workers kept their secrets and serve this commit
         env:
@@ -295,23 +283,6 @@ jobs:
 
       # Last, so an unreachable route never holds back the web release. wrangler deploy cannot add it:
       # its `routes` key replaces every route the API holds. Needs Workers Routes edit on the zone.
-      - name: Route /rest/* to the API and check the Subsonic mount answers
-        if: env.PRODUCTION_SUBSONIC_ENABLED == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          python3 -I ci/production_subsonic_route.py
-          for i in 1 2 3 4 5 6; do
-            if curl -sS --max-time 15 'https://nntune.com/rest/ping?v=1.16.1&c=deploy&f=json' | grep -q 'subsonic-response'; then
-              echo "Subsonic answers on https://nntune.com/rest (attempt $i)"
-              exit 0
-            fi
-            sleep 10
-          done
-          echo '::error::https://nntune.com/rest/ping does not return a Subsonic response'
-          exit 1
-
       # The public artwork path on the Stream host, so a browser or Discord can load an image without a
       # session. It needs ART_PRODUCTION_ENABLED and PRODUCTION_ART_PUBLIC_ORIGIN=https://stream.nntune.com.
       - name: Route /v1/art/* on the Stream host to the API and check it serves an image
@@ -320,7 +291,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          python3 -I ci/production_subsonic_route.py 'stream.nntune.com/v1/art/*'
+          python3 -I ci/production_api_route.py 'stream.nntune.com/v1/art/*'
           for i in 1 2 3 4 5 6; do
             if curl -fsSI --max-time 15 https://stream.nntune.com/v1/art/placeholder | grep -qi '^content-type: image/png'; then
               echo "Artwork is public on https://stream.nntune.com/v1/art (attempt $i)"

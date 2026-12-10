@@ -17,7 +17,6 @@ DOMAIN = "nntune.com"
 API = "nntune-api"
 WEB = "nntune-web"
 API_PATHS = ("/v1/*", "/healthz", "/api/library")
-SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
@@ -166,8 +165,6 @@ def api_config(env, *, verified_hyperdrive_ids):
             raise ValueError("Invalid production artwork origin")
         variables.update(ART_ENABLED="1", ART_PUBLIC_ORIGIN=art_origin)
         services.append({"binding": "ART_MB", "service": MB})
-    # Rendered both ways: a deploy drops live vars it omits, so "0" is how Subsonic is switched back off.
-    variables["SUBSONIC_REST_ENABLED"] = "1" if switch(env, "PRODUCTION_SUBSONIC_ENABLED") else "0"
     if fulfilment_arm or fixture_arm:
         variables["REQUEST_FULFILMENT_SOURCE_AUDIO"] = "1"
     if fulfilment_arm:
@@ -487,15 +484,11 @@ def music_source_secrets(env):
 
 def edge_plan(env):
     access = {"owner": {"domain": DOMAIN, "decision": "allow"}}
-    api_paths = API_PATHS
-    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
-        api_paths = (*api_paths, SUBSONIC_PATH)
-        access["subsonic"] = {"domain": f"{DOMAIN}{SUBSONIC_PATH}", "decision": "bypass"}
     return {
         "dns": {"name": DOMAIN, "type": "AAAA", "content": "100::", "ttl": 1, "proxied": True},
         "routes": [
             {"pattern": f"{DOMAIN}/*", "script": WEB},
-            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in api_paths),
+            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in API_PATHS),
         ],
         "access": access,
     }

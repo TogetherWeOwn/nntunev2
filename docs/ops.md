@@ -1028,14 +1028,13 @@ version goes live. A version rollback keeps it.
 
 [worker-settings]: https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/settings/methods/edit/
 
-Before any real Subsonic credentials are provisioned, the operator must
-read back query-string redaction in the deployed production API Worker's
-observability settings and verify it in that Worker's invocation log:
+The operator reads back query-string redaction in the deployed production API
+Worker's observability settings and verifies it in that Worker's invocation log:
 
 1. Send a read-only
    `GET /v1/plans?redaction_probe=synthetic-only` through the production
-   Access policy. Include no application session, authorization header or
-   Subsonic credentials. An application `401` is expected without a
+   Access policy. Include no application session or
+   authorization header. An application `401` is expected without a
    session; an Access denial is not a probe.
 2. Match the request by time, method and path in the **production API
    Worker** invocation logs. Do not use a web Worker event or treat a
@@ -1043,7 +1042,7 @@ observability settings and verify it in that Worker's invocation log:
    string. The API's `/v1/*` route still matches with a query; its exact
    `/healthz` route does not.
 
-Repeat both checks after relevant uploads or mount/configuration changes,
+Repeat both checks after relevant uploads or configuration changes,
 which can change the effective setting. Record the deployed SHA and outcome,
 not the raw URL or log event. Keep raw request URLs and query strings out
 of application log fields independently, per the
@@ -1118,7 +1117,7 @@ current `main`, for example after a variable change with no code change.
 There is no rollback automation: fix forward, or revert the offending commit
 on `main`, which deploys the previous code again through the same job.
 
-The deploy ships code only, with one exception ([Subsonic](#subsonic-on-production)).
+The deploy ships code only.
 Runtime secrets (playback keys, database and ingest
 logins, the native REST pepper, Sonari and Kofra keys) live on the deployed
 Workers and are never uploaded here, so `wrangler deploy` keeps them. Change one with
@@ -1152,7 +1151,7 @@ protection is a main-only branch policy. By purpose — read
 | App Postgres | secrets `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN`/`_PASSWORD`, `PRODUCTION_MIGRATOR_URL` (the `nntune_launch_migrator` login); vars `PRODUCTION_DATABASE_OID` and the Hyperdrive ids |
 | Playback and Kofra | vars `PRIVATE_PLAYBACK_PRODUCTION_*` (including `_CUSTODY_FINGERPRINT`, copied from the live Workers' plain vars) and `KOFRA_S3_*`; the Kofra key secrets stay in the Environment but the deploy no longer reads them. `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` defaults to `true` when unset; to roll back, set it to `false` and redeploy (the deploy then omits the Worker var, which the live-var guard allows). Reverting the default in code is equally safe |
 | Web | secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`; var `PRODUCTION_WORKER_ID` |
-| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, Subsonic, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one); secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` while Subsonic is on |
+| Feature switches | the `*_PRODUCTION_ENABLED` vars (request fulfilment, headless playback, the music-P1 fixture); the web upload always passes the runtime var `PUBLIC_BROWSER_PLAYBACK=1` (`--var` in the deploy job; `wrangler.toml` may hold no production vars); artwork is not a var, it is `ART_PRODUCTION_ENABLED` in the deploy job's `env` ([artwork](artwork.md)); var `PRODUCTION_ZONE_ID`; optional var `SERVICE_ACCOUNT_MONTHLY_REQUESTS` (service-account request allowance, rendered only with fulfilment armed; the deploy defaults it to `-1`, unlimited, because every live play spends one) |
 
 Changing a var is a reviewed PR to `deploy-production.yml` or a variable edit plus a
 `workflow_dispatch`; never the Cloudflare dashboard, which the next deploy overwrites.
@@ -1168,32 +1167,6 @@ phase, not by the production deploy itself. `workers/observability`'s Tail
 alert runtime is a separate, older mechanism whose only deploy lane and
 producer were both staging-only and are now retired; see
 `workers/observability/README.md` before relying on it.
-
-### Subsonic on production
-
-Only the owner's admin account is served: every other account gets error 50, "Not available.", on every
-`/rest` route, because the API hands any app the whole plain audio file.
-
-The Subsonic API is served at `https://nntune.com/rest` (clients take `https://nntune.com` as the
-server address). It is off until the `production` Environment variable
-`PRODUCTION_SUBSONIC_ENABLED` is `true` and the secret `PRODUCTION_SUBSONIC_INDEX_PEPPER` holds the
-keyring JSON described in `workers/api/src/subsonic_config.rs`. Then each deploy:
-
-- renders `SUBSONIC_REST_ENABLED=1` (it renders `0` when off, so the flag can be switched back);
-- uploads the keyring as the API's `SUBSONIC_INDEX_PEPPER` secret through `wrangler deploy
-  --secrets-file`, which adds to the secrets the API already holds;
-- adds the `nntune.com/rest/*` Workers route for `nntune-api` last, with
-  `ci/production_subsonic_route.py`, then requires `/rest/ping` to answer with a Subsonic envelope.
-
-The route is added by a separate call because a `routes` key in the API's Wrangler config would
-replace every route the API holds. The token `PRODUCTION_CLOUDFLARE_API_TOKEN` needs Workers Routes
-edit on the `nntune.com` zone for that step. The nntune.com apex has no Access policy, so no bypass
-is needed. The admin account also needs the private-listening cohort and an `apiKey` minted with
-`POST /v1/subsonic-credentials`: [Subsonic client smoke procedure](subsonic-client-smoke.md).
-
-To switch it off, set the variable to `false` and redeploy: the mount stops serving. Delete
-the `nntune.com/rest/*` route in the dashboard too if it should not reach the Worker at all.
-Rotating the keyring means a new secret value with `previous_version` kept until old keys retire.
 
 ## Turnstile
 
@@ -1232,7 +1205,7 @@ revoke every session that has a device key (`UPDATE sessions SET revoked = TRUE 
 through the normal operations lane): an older build does not know the rule and would accept a copied bound cookie
 until its session ends. Turning the setting off alone is safe. Separately, the 10-minute freshness window for
 credential minting runs from sign-in, so a cookie copied in the first 10 minutes after sign-in can still mint an
-API key or Subsonic credential; binding does not change that.
+API key; binding does not change that.
 
 Two limits of the first release. The registration challenge travels in a sign-in response header that page JavaScript can
 read, so script running on the site during sign-in could bind its own key (script on the site can already act as the member;

@@ -1,8 +1,7 @@
-# nntune-api: Subsonic, accounts, auth, sessions, library
+# nntune-api: accounts, auth, sessions, library
 
 Rust core + Worker HTTP entry for NNTune v2 accounts/auth (passkeys +
-email magic link), signed-cookie sessions, and the genre/playlist library, with a Subsonic-compatible
-Worker entry on `/rest/*`. Compiles to native (tests)
+email magic link), signed-cookie sessions, and the genre/playlist library. Compiles to native (tests)
 and `wasm32` (Cloudflare Worker).
 
 ## Layout
@@ -35,7 +34,7 @@ index, see `docs/security/kek-rotation.md` §2), `0018`
 (native REST credentials),
 `0020_stream_play_ledger.sql` (per-play stream ledger: validated row intents,
 monthly folds, replay-safe parameterized SQL; NOT the ADR daily `usage_ledger`),
-and `0021`–`0025` (billing, library artifacts, Subsonic clients, session
+and `0021`–`0025` (billing, library artifacts, session
 refresh retry and claim clock) define the app-target Postgres schema (PlanetScale via Hyperdrive;
 targets per `migrations/manifest.toml`). The mirror-target `0001`
 (MusicBrainz mirror base), `0014` (import resume cursors + dead-letter
@@ -398,14 +397,6 @@ behavior changes here.
   422 `validation_failed` (no route enforces plan caps yet, so a capped
   account is never faked). Every mint is audited as `qa.test_account_mint`.
 
-The Subsonic-compatible `/rest/*` surface (wasm32 only) is routed in
-`src/lib.rs` and delegates to `crates/nntune-subsonic`. Its
-`MemStore::empty()` contains no credentials and refuses all
-authentication; PlanetScale `Library` and stream Worker wiring are
-still pending. This is not a deployed, usable music API yet. See
-[`docs/subsonic-client-smoke.md`](../../docs/subsonic-client-smoke.md)
-for the client verification procedure.
-
 This crate remains standalone (excluded from the root workspace), so use
 `--manifest-path workers/api/Cargo.toml` for its checks.
 
@@ -667,13 +658,9 @@ cargo clippy --locked --manifest-path workers/api/Cargo.toml --all-targets -- -D
 cargo fmt --manifest-path workers/api/Cargo.toml -- --check
 cargo check --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown
 bash workers/api/check_hyperdrive_cache.sh --self-test
-cargo test -p nntune-subsonic --locked
-python3 scripts/check-subsonic-fixtures.py
 ```
 
-These commands mirror the `api` job and the “Validate golden fixtures and
-exercise synthetic DNS” step of `public-text`. `fmt` resolves no dependencies.
-`cargo test -p nntune-subsonic` also runs under `rust-test --workspace`.
+These commands mirror the `api` job. `fmt` resolves no dependencies.
 [CI workflow](../../.github/workflows/ci.yml)
 
 Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
