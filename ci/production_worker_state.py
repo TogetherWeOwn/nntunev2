@@ -37,8 +37,6 @@ def _fetch(worker):
 # Artwork and the Stream pipelined first byte are switched off by omitting these, so withdrawing them is not a dropped var.
 OMIT_TO_DISABLE_VARS = {
     "ART_ENABLED", "ART_PUBLIC_ORIGIN", "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE",
-    # Withdrawn var: delete this entry once a deploy has dropped it from the live Worker.
-    "SUBSONIC_REST_ENABLED",
 }
 
 

@@ -422,7 +422,8 @@ impl PrivatePlayback<'_> {
     }
 
     /// Recover the caller only from the committed receipt and bind it to the
-    /// exact reconstructed bearer. Service-key receipts and extra lease slots require headless playback.
+    /// exact reconstructed bearer. Service-key receipts and extra lease slots require
+    /// headless playback.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn load_for_stream(
         &self,
