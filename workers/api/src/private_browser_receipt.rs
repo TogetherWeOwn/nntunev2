@@ -148,7 +148,7 @@ async fn current_slot(
     db: &impl PgQuery,
     user: &str,
     play: &str,
-) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
+) -> Result<Option<(u32, LeaseRow, ReceiptPins)>, StoreError> {
     let held = crate::worker_entry::query_playback_lease_slots(db, user)
         .await?
         .into_iter()
@@ -172,7 +172,7 @@ async fn current_slot(
         Some(row) => row.try_get(0).map_err(|_| StoreError)?,
         None => return Ok(None),
     };
-    matching_pins(lease, raw.as_deref())
+    Ok(matching_pins(lease, raw.as_deref())?.map(|(lease, pins)| (slot, lease, pins)))
 }
 
 /// The outcome of a service-key private play start.
@@ -418,6 +418,7 @@ impl PrivatePlayback<'_> {
             caller: caller.clone(),
             accepted_seq: pins.accepted_seq,
             music,
+            slot: 0,
         }))
     }
 
@@ -445,10 +446,10 @@ impl PrivatePlayback<'_> {
         };
         let extra_slot = slot_zero.is_none();
         let found = match slot_zero {
-            Some(found) => Some(found),
+            Some((lease, pins)) => Some((0, lease, pins)),
             None => current_slot(db, &user, &play).await?,
         };
-        let Some((lease, pins)) = found else {
+        let Some((slot, lease, pins)) = found else {
             return Ok(None);
         };
         let caller = if let Some(id) = pins.service_credential.as_ref() {
@@ -466,7 +467,7 @@ impl PrivatePlayback<'_> {
         let receipt = self
             .receipt_for(db, &caller, &user, lease, &pins, scope, seconds(now())?)
             .await?;
-        let Some(receipt) = receipt.filter(|receipt| {
+        let Some(mut receipt) = receipt.filter(|receipt| {
             bool::from(
                 bearer
                     .as_bytes()
@@ -475,11 +476,12 @@ impl PrivatePlayback<'_> {
         }) else {
             return Ok(None);
         };
+        receipt.slot = slot;
         // Reread only after the publication and access checks.
         let lease = if extra_slot {
             current_slot(db, &user, &play)
                 .await?
-                .map(|(lease, _)| lease)
+                .map(|(_, lease, _)| lease)
         } else {
             query_playback_lease_row(db, &user).await?
         };

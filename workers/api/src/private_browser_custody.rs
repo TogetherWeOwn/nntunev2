@@ -1,7 +1,7 @@
 //! Internal Stream service projection of the exact committed browser receipt.
 use std::{num::NonZeroU64, time::UNIX_EPOCH};
 
-use nntune_core::playback_custody::{self, CustodySnapshot, LEASE_PATH, RESOLVE_PATH};
+use nntune_core::playback_custody::{self, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use worker::{
@@ -208,7 +208,11 @@ async fn serve(
             else {
                 return Ok(None);
             };
-            Ok(Some(Some(project(&receipt, resolved, bearer)?)))
+            let clock = PlayClock {
+                slot: receipt.slot,
+                duration_ms: receipt.relay().duration_ms,
+            };
+            Ok(Some(Some((project(&receipt, resolved, bearer)?, clock))))
         },
         4_500,
         StoreError,
@@ -217,11 +221,14 @@ async fn serve(
     match reply {
         Ok(None) => fixed_response(404),
         Ok(Some(None)) => fixed_response(204),
-        Ok(Some(Some(snapshot))) => {
+        Ok(Some(Some((snapshot, clock)))) => {
             let mut response = Response::from_json(&snapshot)?;
             response
                 .headers_mut()
                 .set("cache-control", "private, no-store")?;
+            for (name, value) in clock.headers() {
+                response.headers_mut().set(name, &value)?;
+            }
             Ok(response)
         }
         Err(_) => fixed_response(503),
