@@ -250,3 +250,9 @@ off, the piece route and a `client_pub` start answer as unknown routes.
   and answers `429` `piece_budget_exhausted` with `Retry-After` when there is
   no room; the API passes it through. In `admin` mode the role is read on every
   piece, so a demoted admin loses the route at once.
+- **Renewal.** Each renewal raises the lease epoch and the open play lasts only
+  as long as its grant, so a renewal must resend `client_pub` and takes a new
+  `serverPub`; without it, pieces answer `404`.
+- **Media route.** The receipt does not record that a play is protected, so the
+  same play can still be read whole through `/v1/plays/media`. The clock paces
+  nothing until that route is closed for the accounts that use pieces.

@@ -57,16 +57,17 @@ describe('ApiClient.fetchPlayPiece', () => {
 			urls.push(String(url));
 			return replies.shift() as Response;
 		}) as unknown as typeof fetch;
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
+		const client = new ApiClient({ baseUrl: '', fetchFn });
 		const signal = new AbortController().signal;
 		const piece = await client.fetchPlayPiece('track', 'tab', 'play', 0, signal);
 		expect(piece.kind === 'piece' && [...new Uint8Array(piece.bytes)]).toEqual([1, 2, 3]);
-		expect(urls).toEqual(['https://api.example.com/v1/plays/pieces/track/tab/play/0']);
+		expect(urls).toEqual(['/v1/plays/pieces/track/tab/play/0']);
 		expect(await client.fetchPlayPiece('track', 'tab', 'play', 1, signal)).toEqual({ kind: 'budget', retryAfterSeconds: 7 });
 		expect(await client.fetchPlayPiece('track', 'tab', 'play', 2, signal)).toEqual({ kind: 'superseded' });
 		expect(await client.fetchPlayPiece('track', 'tab', 'play', 3, signal)).toEqual({ kind: 'not_found' });
 		await expect(client.fetchPlayPiece('track', 'tab', 'play', 4, signal)).rejects.toBeInstanceOf(ApiError);
 		await expect(client.fetchPlayPiece('track', 'tab', 'play', -1, signal)).rejects.toBeInstanceOf(RangeError);
+		await expect(new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }).fetchPlayPiece('track', 'tab', 'play', 0, signal)).rejects.toThrow('same-origin');
 	});
 });
 
