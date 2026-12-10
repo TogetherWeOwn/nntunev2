@@ -70,6 +70,8 @@ const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 /// of that wait is left.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
+/// A list waits this long for its cards' edition covers, then keeps the group's image.
+const COVER_READ_MS: u64 = 1_500;
 
 /// Workers Cache API for the shared part of `GET /v1/search/suggest`. The
 /// cache is per colo and absent on `workers.dev`, where every call misses.
@@ -8527,7 +8529,7 @@ impl Store for PgStore {
                 self.require_mirror()?;
                 let mut mirror = self.connect_mirror().await?;
                 let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
-                tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS)
+                tx.set_local_statement_timeout(COVER_READ_MS)
                     .await
                     .map_err(|_| StoreError)?;
                 crate::catalogue_detail::group_editions(&tx, groups)
@@ -8537,7 +8539,7 @@ impl Store for PgStore {
                         StoreError
                     })
             },
-            TOTAL_TIMEOUT_MS,
+            COVER_READ_MS,
         )
         .await
     }
