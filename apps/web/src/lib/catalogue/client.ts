@@ -11,6 +11,8 @@ export type CatalogueAlbum = {
 	artist_mbid: string | null; artist: string | null; release_mbid: string | null;
 	/** Same-origin art path, or null when the server sent none or an untrusted one. */
 	art_url: string | null;
+	/** An artist's discography lists each edition of an album: its songs, and whether it is a later reissue. */
+	track_count?: number; reissue?: true;
 };
 /** One credited artist; `join_phrase` is what follows the name ("", " & ", " feat. ", ", "). */
 export type CatalogueCredit = { mbid: string; name: string; join_phrase: string };
@@ -75,9 +77,11 @@ function artist(row: Json): CatalogueArtist | null {
 export function album(row: Json): CatalogueAlbum | null {
 	const mbid = id(row.mbid), title = text(row.title), release_mbid = id(row.release_mbid);
 	if (!mbid || !title) return null;
+	const release_mbid = id(row.release_mbid), track_count = count(row.track_count);
 	return {
 		mbid, title, type: text(row.type), year: count(row.year), artist_mbid: id(row.artist_mbid), artist: text(row.artist),
-		release_mbid, art_url: catalogueArt('release-group', mbid, row.art_url) ?? catalogueArt('release', release_mbid, row.art_url)
+		release_mbid, art_url: catalogueArt('release-group', mbid, row.art_url) ?? catalogueArt('release', release_mbid, row.art_url),
+		...(track_count !== null && { track_count }), ...(row.reissue === true && { reissue: true as const })
 	};
 }
 

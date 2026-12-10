@@ -86,7 +86,7 @@
 			// The shelf is a bonus: a failed read just leaves it out.
 			if (album.artist_mbid) {
 				void readArtist(client, album.artist_mbid, signal, playableOnly).then(
-					(artist) => { if (!signal.aborted) more = artist.albums.filter((other) => other.mbid !== album.mbid).slice(0, 12); },
+					(artist) => { if (!signal.aborted) more = artist.albums.filter((other, i, all) => other.mbid !== album.mbid && all.findIndex((o) => o.mbid === other.mbid) === i).slice(0, 12); },
 					() => undefined
 				);
 			}
