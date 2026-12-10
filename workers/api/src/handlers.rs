@@ -13063,6 +13063,8 @@ pub(crate) mod tests {
         lyrics_hits: RefCell<Vec<crate::lyrics_search::LyricsHit>>,
         explicit: RefCell<HashMap<String, Option<bool>>>,
         detail_page: RefCell<Option<crate::catalogue_detail::Page>>,
+        /// The editions `group_editions` answers; empty is a group the mirror lacks.
+        group_pages: RefCell<Vec<crate::catalogue_detail::AlbumPage>>,
         artist_extras_page: RefCell<Option<crate::catalogue_artist_extras::About>>,
         artist_pick_page: RefCell<Option<crate::catalogue_artist_extras::PickCandidates>>,
         artist_pick_id: RefCell<Option<String>>,
@@ -15779,6 +15781,12 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push(only.map(<[String]>::to_vec));
             Ok(self.detail_page.borrow().clone())
+        }
+        async fn group_editions(
+            &self,
+            _: &[&str],
+        ) -> Result<Vec<crate::catalogue_detail::AlbumPage>, StoreError> {
+            Ok(self.group_pages.borrow().clone())
         }
         async fn artist_extras(
             &self,
