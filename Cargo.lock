@@ -773,7 +773,10 @@ version = "0.1.0"
 dependencies = [
  "claxon",
  "nntune-piece",
+ "serde_json",
+ "sha2",
  "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]
