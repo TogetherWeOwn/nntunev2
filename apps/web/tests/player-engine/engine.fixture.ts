@@ -1,0 +1,261 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// Real browsers, the committed artifact, pieces sealed by an independent WebCrypto
+// implementation of the protocol. Run: pnpm exec playwright test --config tests/player-engine.playwright.config.ts
+
+async function load(page: Page) {
+	page.on('pageerror', (error) => {
+		throw error;
+	});
+	await page.goto('/');
+	await page.waitForFunction(() => (window as unknown as { ready?: boolean }).ready === true);
+	await page.mouse.click(10, 10);
+}
+
+type Win = any;
+
+/** A browser with no sound output keeps its AudioContext suspended forever, so real-time playback cannot be tested there. */
+async function loadRealtime(page: Page) {
+	await load(page);
+	const running = await page.evaluate(async () => {
+		const context = new AudioContext();
+		await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 1500))]);
+		const state = context.state;
+		void context.close();
+		return state === 'running';
+	});
+	test.skip(!running, 'this browser has no audio output device here');
+}
+
+test('plays, pauses, resumes, seeks and crosses a piece boundary', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, longestSilence, wait, until } = support;
+		const h = await support.session(engine, { seconds: 25 });
+		const { playback, cap, source, events } = h;
+		const rate = h.sampleRate;
+		const out: Record<string, unknown> = { rate, openMs: h.openMs, stateAfterOpen: playback.state, duration: playback.durationMs };
+
+		const playStart = performance.now();
+		await playback.play();
+		out.playMs = performance.now() - playStart;
+		out.stateAfterPlay = playback.state;
+		const m0 = cap.mark();
+		await wait(2500);
+		const left = cap.left(m0);
+		const right = cap.right(m0);
+		out.firstSecond = { rms: rms(left), hzLeft: frequency(left.subarray(rate * 0.5), rate), hzRight: frequency(right.subarray(rate * 0.5), rate) };
+		out.pos1 = playback.positionMs();
+
+		playback.pause();
+		await wait(400);
+		const p0 = playback.positionMs();
+		const m1 = cap.mark();
+		await wait(600);
+		out.pause = { drift: playback.positionMs() - p0, rms: rms(cap.left(m1)), state: playback.state };
+
+		await playback.play();
+		await wait(1000);
+		out.resumeAdvance = playback.positionMs() - p0;
+
+		let before = source.log.length;
+		await playback.seek(20_000);
+		out.seekFar = { pos: playback.positionMs(), fetched: source.log.slice(before).map((l: any) => l.n) };
+		const m2 = cap.mark();
+		await wait(1200);
+		const far = cap.left(m2);
+		out.afterSeekFar = { rms: rms(far), hz: frequency(far.subarray(rate * 0.3), rate), pos: playback.positionMs() };
+
+		before = source.log.length;
+		await playback.seek(8_500);
+		out.seekBack = { pos: playback.positionMs(), fetched: source.log.slice(before).map((l: any) => l.n) };
+		const m3 = cap.mark();
+		const t3 = events.length;
+		await wait(3000);
+		const across = cap.left(m3);
+		out.acrossBoundary = {
+			pos: playback.positionMs(),
+			hz: frequency(across.subarray(rate * 0.3), rate),
+			silence: longestSilence(across.subarray(rate * 0.3)),
+			fetched: source.log.slice(before).map((l: any) => l.n),
+			times: events.slice(t3).filter((e: any) => e.type === 'time').length,
+			buffered: playback.bufferedUntilMs()
+		};
+
+		await playback.seek(24_000);
+		await until(() => events.some((e: any) => e.type === 'ended'), 6000);
+		out.end = { ended: events.some((e: any) => e.type === 'ended'), state: playback.state, pos: playback.positionMs() };
+		out.states = events.filter((e: any) => e.type === 'state').map((e: any) => e.detail);
+		playback.close();
+		out.afterClose = playback.state;
+		h.engine.dispose();
+		return out;
+	});
+	console.log(JSON.stringify(r));
+	const x = r as any;
+
+	expect(x.stateAfterOpen).toMatch(/loading|paused/);
+	expect(x.stateAfterPlay).toBe('playing');
+	expect(x.firstSecond.rms).toBeGreaterThan(0.1);
+	expect(x.firstSecond.hzLeft).toBeGreaterThan(435);
+	expect(x.firstSecond.hzLeft).toBeLessThan(445);
+	expect(x.firstSecond.hzRight).toBeGreaterThan(870);
+	expect(x.firstSecond.hzRight).toBeLessThan(890);
+	expect(x.pos1).toBeGreaterThan(1800);
+	expect(x.pos1).toBeLessThan(3500);
+
+	expect(x.pause.state).toBe('paused');
+	expect(Math.abs(x.pause.drift)).toBeLessThan(60);
+	expect(x.pause.rms).toBeLessThan(0.001);
+	expect(x.resumeAdvance).toBeGreaterThan(600);
+
+	expect(x.seekFar.fetched).toEqual([2]);
+	expect(x.seekFar.pos).toBeGreaterThan(19_900);
+	expect(x.seekFar.pos).toBeLessThan(20_500);
+	expect(x.afterSeekFar.rms).toBeGreaterThan(0.1);
+	expect(Math.abs(x.afterSeekFar.hz - 440)).toBeLessThan(6);
+	expect(x.afterSeekFar.pos).toBeGreaterThan(21_000);
+
+	expect(x.seekBack.fetched).toEqual([]);
+	expect(Math.abs(x.seekBack.pos - 8500)).toBeLessThan(500);
+	expect(x.acrossBoundary.pos).toBeGreaterThan(11_000);
+	expect(Math.abs(x.acrossBoundary.hz - 440)).toBeLessThan(6);
+	expect(x.acrossBoundary.silence).toBeLessThan(200);
+	expect(x.acrossBoundary.fetched).toEqual([1]);
+	expect(x.acrossBoundary.times).toBeGreaterThanOrEqual(8);
+	expect(x.acrossBoundary.times).toBeLessThanOrEqual(16);
+	expect(x.acrossBoundary.buffered).toBeGreaterThan(x.acrossBoundary.pos);
+
+	expect(x.end.ended).toBe(true);
+	expect(x.end.state).toBe('ended');
+	expect(x.afterClose).toBe('idle');
+});
+
+test('a budget refusal shows buffering and recovers at Retry-After', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, wait, until } = support;
+		const h = await support.session(engine, {
+			seconds: 25,
+			script: (n: number, attempt: number) => (n === 1 && attempt === 1 ? { kind: 'budget', retryAfterSeconds: 1 } : null)
+		});
+		const { playback, cap, source, events } = h;
+		await playback.play();
+		const asked = performance.now();
+		await playback.seek(12_000);
+		const waited = performance.now() - asked;
+		const seen = events.filter((e: any) => e.type === 'state').map((e: any) => e.detail);
+		const m = cap.mark();
+		await until(() => playback.state === 'playing', 4000);
+		await wait(800);
+		const out = {
+			waited,
+			seen,
+			attempts: source.log.filter((l: any) => l.n === 1).length,
+			gap: source.log.filter((l: any) => l.n === 1).map((l: any) => l.at).reduce((a: number, b: number) => b - a),
+			state: playback.state,
+			pos: playback.positionMs(),
+			rms: rms(cap.left(m))
+		};
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.seen).toContain('buffering');
+	expect(x.attempts).toBe(2);
+	expect(x.gap).toBeGreaterThan(900);
+	expect(x.waited).toBeGreaterThan(900);
+	expect(x.state).toBe('playing');
+	expect(x.pos).toBeGreaterThan(12_300);
+	expect(x.rms).toBeGreaterThan(0.1);
+});
+
+test('a superseded play stops with an error', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const h = await support.session(engine, { seconds: 25, script: (n: number) => (n === 1 ? { kind: 'superseded' } : null) });
+		await h.playback.play();
+		await h.playback.seek(12_000);
+		const playAgain = await h.playback.play().then(() => 'resolved', (e: any) => e.code);
+		const out = { state: h.playback.state, errors: h.events.filter((e: any) => e.type === 'error').map((e: any) => e.detail), playAgain };
+		h.engine.dispose();
+		return out;
+	});
+	expect((r as any).state).toBe('error');
+	expect((r as any).errors).toEqual(['superseded']);
+	expect((r as any).playAgain).toBe('superseded');
+});
+
+test('a missing first piece is unavailable and a foreign protocol is unsupported', async ({ page }) => {
+	await load(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const codes: Record<string, string> = {};
+		try {
+			await support.session(engine, { seconds: 5, script: () => ({ kind: 'not_found' }) });
+		} catch (e: any) {
+			codes.missing = e.code;
+		}
+		try {
+			await support.session(engine, { seconds: 5, protocol: 1 });
+		} catch (e: any) {
+			codes.protocol = e.code;
+		}
+		return codes;
+	});
+	expect(r).toEqual({ missing: 'unavailable', protocol: 'unsupported' });
+});
+
+test('plays 96 kHz 24-bit through the context rate', async ({ page }) => {
+	await loadRealtime(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, wait } = support;
+		const h = await support.session(engine, { seconds: 4, rate: 96_000, bits: 24 });
+		await h.playback.play();
+		const m = h.cap.mark();
+		await wait(1800);
+		const seg = h.cap.left(m);
+		const out = { rms: rms(seg), hz: frequency(seg.subarray(h.sampleRate * 0.4), h.sampleRate), pos: h.playback.positionMs(), rate: h.sampleRate };
+		h.engine.dispose();
+		return out;
+	});
+	const x = r as any;
+	expect(x.rms).toBeGreaterThan(0.1);
+	expect(Math.abs(x.hz - 440)).toBeLessThan(6);
+	expect(x.pos).toBeGreaterThan(1200);
+});
+
+test('decodes and renders a sealed piece offline, with no audio device', async ({ page }) => {
+	await load(page);
+	const r = await page.evaluate(async () => {
+		const { support, engine } = window as Win;
+		const { rms, frequency, longestSilence } = support;
+		const run = await support.offlineOnce(engine, { seconds: 8 });
+		const slice = (samples: Float32Array, from: number, to: number) => samples.subarray(Math.floor(from * run.rate), Math.floor(to * run.rate));
+		const left = slice(run.left, 0.5, 7.5);
+		return {
+			rms: rms(left),
+			hzLeft: frequency(left, run.rate),
+			hzRight: frequency(slice(run.right, 0.5, 7.5), run.rate),
+			silence: longestSilence(slice(run.left, 0.3, 7.5)),
+			after: rms(slice(run.left, 8.2, 8.9)),
+			ended: run.events.some((e: any) => e.type === 'ended'),
+			pos: run.playback.positionMs(),
+			fetched: run.source.log.map((l: any) => l.n),
+			transport: run.engine?.transport
+		};
+	});
+	const x = r as any;
+	expect(x.rms).toBeGreaterThan(0.3);
+	expect(Math.abs(x.hzLeft - 440)).toBeLessThan(2);
+	expect(Math.abs(x.hzRight - 880)).toBeLessThan(4);
+	expect(x.silence).toBeLessThan(10);
+	expect(x.after).toBe(0);
+	expect(x.ended).toBe(true);
+	expect(x.pos).toBe(8000);
+	expect(x.fetched).toEqual([0]);
+});
