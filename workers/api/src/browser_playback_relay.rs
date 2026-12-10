@@ -263,7 +263,8 @@ where
         range_start: crate::ripping::range_start(range),
         asn,
     };
-    let (_, response) = futures_util::future::join(ctx.store.record_play_signal(&signal), stream).await;
+    let (_, response) =
+        futures_util::future::join(ctx.store.record_play_signal(&signal), stream).await;
     Ok(response)
 }
 
