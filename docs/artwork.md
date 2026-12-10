@@ -18,6 +18,10 @@ A release whose own edition has no Cover Art Archive front image shows its relea
 group's front image instead, found through the mirror's release-to-group link; only a
 group without one shows the placeholder.
 
+An album page shows the cover of the edition it displays, which is the edition it
+plays. Cards that list albums have not chosen an edition yet, so they show the group's
+front image.
+
 ## Switch
 
 `ART_PRODUCTION_ENABLED` and `PRODUCTION_ART_PUBLIC_ORIGIN` are literals in the deploy

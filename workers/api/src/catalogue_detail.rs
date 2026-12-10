@@ -390,6 +390,11 @@ impl AlbumPage {
             .iter_mut()
             .for_each(|t| t.release_mbid.clone_from(&link));
         let mut info = self.album;
+        // The cover is the shown edition's, not the one Cover Art Archive
+        // picks for the whole album.
+        if let Some(path) = release_art_path(&link) {
+            info.hit.art_url = path;
+        }
         info.release_mbid = Some(link);
         (info.hit.title, info.hit.year) = (edition.title, edition.year.or(info.hit.year));
         (info, edition.tracks, versions)
@@ -860,5 +865,51 @@ mod tests {
         assert_eq!(page["tracks"][0]["artists"][1]["name"], "B");
         assert!(page["tracks"][1].get("artist_credit").is_none());
         assert_eq!(page["tracks"][1]["artist"], "Release Artist");
+    }
+
+    #[test]
+    fn the_album_cover_is_the_shown_editions_not_the_groups() {
+        const GROUP: &str = "088345b2-2604-344d-bf53-0fc1628629b8";
+        const OPENED: &str = "2db7d61a-b687-4956-b67c-105a56011bef";
+        const OTHER: &str = "1de625a1-55a5-4f8a-96f9-6d0a2a37ddcd";
+        let page = |requested: Option<&str>| {
+            Page::Album(AlbumPage {
+                album: AlbumInfo {
+                    hit: AlbumHit {
+                        mbid: GROUP.into(),
+                        title: "Album".into(),
+                        r#type: None,
+                        year: None,
+                        artist_mbid: None,
+                        artist: None,
+                        art_url: format!("/v1/release-groups/{GROUP}/art"),
+                    },
+                    release_mbid: None,
+                },
+                requested: requested.map(String::from),
+                editions: [OTHER, OPENED]
+                    .map(|release| Edition {
+                        releases: vec![release.into()],
+                        title: "Album".into(),
+                        year: None,
+                        countries: Vec::new(),
+                        tracks: Vec::new(),
+                    })
+                    .into(),
+                group: vec![OTHER.into(), OPENED.into()],
+            })
+        };
+        let cover = |requested| {
+            let rendered = page(requested).render(
+                &Default::default(),
+                &Default::default(),
+                false,
+                &Default::default(),
+                &Default::default(),
+            );
+            rendered["album"]["art_url"].clone()
+        };
+        assert_eq!(cover(Some(OPENED)), format!("/v1/releases/{OPENED}/art"));
+        assert_eq!(cover(None), format!("/v1/releases/{OTHER}/art"));
     }
 }

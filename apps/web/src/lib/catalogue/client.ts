@@ -73,11 +73,11 @@ function artist(row: Json): CatalogueArtist | null {
 }
 
 export function album(row: Json): CatalogueAlbum | null {
-	const mbid = id(row.mbid), title = text(row.title);
+	const mbid = id(row.mbid), title = text(row.title), release_mbid = id(row.release_mbid);
 	if (!mbid || !title) return null;
 	return {
 		mbid, title, type: text(row.type), year: count(row.year), artist_mbid: id(row.artist_mbid), artist: text(row.artist),
-		release_mbid: id(row.release_mbid), art_url: catalogueArt('release-group', mbid, row.art_url)
+		release_mbid, art_url: catalogueArt('release-group', mbid, row.art_url) ?? catalogueArt('release', release_mbid, row.art_url)
 	};
 }
 
