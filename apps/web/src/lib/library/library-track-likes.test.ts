@@ -89,6 +89,18 @@ it.each([A, B])('fences an earlier write when refreshing with binding %s', async
 	expect(fetcher).toHaveBeenCalledTimes(5);
 });
 
+it('reads Likes again for a different account instead of reusing the refresh read', async () => {
+	const { likes, fetcher } = setup();
+	fetcher.mockResolvedValueOnce(list(A)).mockResolvedValueOnce(session(A));
+	await likes.publish(listing(A), [{ id: track }]);
+	fetcher.mockResolvedValueOnce(list(A, [liked]));
+	likes.beginRefresh();
+	fetcher.mockResolvedValueOnce(list(B)).mockResolvedValueOnce(session(B));
+	await likes.publish(listing(B), [{ id: track }]);
+	expect(likes.controls(track)).toMatchObject({ liked: false, pending: false });
+	expect(fetcher).toHaveBeenCalledTimes(5);
+});
+
 it('rereads Likes when a refreshed listing arrives before write confirmation settles', async () => {
 	const { likes, fetcher } = setup();
 	const confirming = Promise.withResolvers<void>(), finishConfirmation = Promise.withResolvers<void>();
