@@ -196,11 +196,3 @@ type = "kv"
 [[worker.binding]]
 binding = "YT_PLAYER_CACHE"
 type = "kv"
-
-[[worker]]
-name = "observability"
-config = "workers/observability/wrangler.toml.example"
-
-[[worker.binding]]
-binding = "ALERT_WINDOWS"
-type = "durable_object"

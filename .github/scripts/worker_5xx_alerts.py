@@ -11,8 +11,6 @@ import time
 import urllib.error
 import urllib.request
 
-from alerts_staging import NoRedirect
-
 ROOT = Path(__file__).resolve().parents[2]
 PROOF = "ts-nntunev2-cx5xx"
 PRODUCTION_PROOF = "ts-nntunev2-cx5xxprod"
@@ -23,6 +21,13 @@ CRON = "*/5 * * * *"
 OWNER_VAR = "NNTUNE_5XX_ALERT_OWNER"
 REQUIRED = ("nntune-api", "nntune-web", "nntune-stream", "nntune-dropbox-production", "nntune-mail-relay")
 OPTIONAL = ("nntune-ingest", "nntune-mb-production")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open
 
 

@@ -1163,10 +1163,7 @@ and refuses to publish a release for a SHA that is not the live one.
 Production 5xx errors are watched through the manually dispatched
 [`production-worker-5xx-alert.yml`](../.github/workflows/production-worker-5xx-alert.yml)
 (`.github/scripts/worker_5xx_alerts.py`), armed and disarmed as its own
-phase, not by the production deploy itself. `workers/observability`'s Tail
-alert runtime is a separate, older mechanism whose only deploy lane and
-producer were both staging-only and are now retired; see
-`workers/observability/README.md` before relying on it.
+phase, not by the production deploy itself.
 
 ## Turnstile
 

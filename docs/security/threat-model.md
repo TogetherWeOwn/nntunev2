@@ -494,9 +494,7 @@ mb, Stream and the web Worker to production directly through
 `.github/workflows/deploy-production.yml`; there is no staging deploy and
 no rollback automation — a bad release is fixed forward or reverted on
 `main` ([Production deploys](../ops.md#production-deploys)).
-`workers/observability`'s alerts consumer has no deploy lane (its staging
-target and `deploy-alerts-staging.yml` were both removed) and is not
-covered by this note. This section records trust assumptions only. It grants
+This section records trust assumptions only. It grants
 no deployment authorization, creates no lane, and changes neither the
 decided stack (§1) nor the standing review gate (§8).
 
