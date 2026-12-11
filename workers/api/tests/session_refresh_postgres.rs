@@ -520,6 +520,64 @@ async fn production_lease_release_ends_only_the_exact_live_holder() {
 }
 
 #[tokio::test]
+async fn lease_acquisition_waits_for_an_in_flight_deletion_and_loses() {
+    use nntune_api::worker_entry::acquire_playback_lease_on;
+
+    let accounts = disposable_accounts::Accounts::new(1).await;
+    let user = accounts.id(0).to_owned();
+    let pid = async |db: &Client| -> i32 {
+        db.query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let holder = lease_connection().await;
+    holder.batch_execute("BEGIN").await.unwrap();
+    holder
+        .execute(
+            "UPDATE public.users SET deleting_at=now() WHERE id=$1",
+            &[&user],
+        )
+        .await
+        .unwrap();
+    let waiter = lease_connection().await;
+    let (holder_pid, waiter_pid) = (pid(&holder).await, pid(&waiter).await);
+    let pending = acquire_playback_lease_on(&waiter, &user, "s1", "t1", "p1", 10, 55, false);
+    tokio::pin!(pending);
+    let blocked = blocker_observer::observe_blocked(
+        &accounts.observer,
+        holder_pid,
+        waiter_pid,
+        pending.as_mut(),
+    )
+    .await;
+    holder.batch_execute("COMMIT").await.unwrap();
+    if let Err(error) = blocked {
+        accounts.cleanup().await;
+        panic!("the lease write must wait on the account row: {error}");
+    }
+    let acquired = pending.await.unwrap();
+    let leases: i64 = accounts
+        .observer
+        .query_one(
+            "SELECT count(*) FROM public.playback_leases WHERE user_id=$1",
+            &[&user],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    accounts.cleanup().await;
+    assert!(
+        !matches!(
+            acquired,
+            nntune_api::playback::LeaseAcquire::Acquired { .. }
+        ),
+        "an account deleted mid-acquisition must not hold a lease: {acquired:?}"
+    );
+    assert_eq!(leases, 0);
+}
+
+#[tokio::test]
 async fn private_aware_acquisition_commits_and_rolls_back() {
     use nntune_api::playback::LeaseAcquire::{Acquired, Held};
     use nntune_api::worker_entry::private_aware_lease_for_postgres_test as acquire;
@@ -843,6 +901,101 @@ async fn real_adapter_preserves_worker_issued_at_across_split_clocks() {
             "retry must not strand or advance the counter"
         );
     }
+}
+
+#[tokio::test]
+async fn real_adapter_refuses_to_commit_an_unusable_successor() {
+    let f = Fixture::new().await;
+    f.db.batch_execute(
+        "CREATE FUNCTION corrupt_successor() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN NEW.expires_at = NEW.created_at; RETURN NEW; END $$;
+         CREATE TRIGGER corrupt_successor BEFORE UPDATE ON sessions
+         FOR EACH ROW EXECUTE FUNCTION corrupt_successor()",
+    )
+    .await
+    .unwrap();
+    let before = row_state(&f.db).await;
+    let mut client = f.client().await;
+    assert!(
+        rotate_with_retry(&mut client, &f.old, &f.next, "bound-digest")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        row_state(&f.db).await,
+        before,
+        "an unusable successor must not strand the predecessor"
+    );
+    f.db.batch_execute("DROP TRIGGER corrupt_successor ON sessions")
+        .await
+        .unwrap();
+    let issued = rotate_with_retry(&mut client, &f.old, &f.next, "bound-digest")
+        .await
+        .unwrap()
+        .expect("the predecessor still rotates");
+    assert_eq!(issued.rotation_counter, f.next.rotation_counter);
+}
+
+#[tokio::test]
+async fn reauthentication_replaces_exactly_one_session_or_nothing() {
+    use nntune_api::handlers::Store;
+    use nntune_api::session::{ReauthenticatedSession, SessionRecord};
+    use nntune_api::worker_entry::session_retry_store_for_postgres_test;
+
+    let f = Fixture::new().await;
+    let replace = async |id: &str| {
+        let replacement = ReauthenticatedSession {
+            token: String::new(),
+            new_record: SessionRecord {
+                id: id.into(),
+                user_id: "u1".into(),
+                created_at: f.old.created_at,
+                expires_at: f.old.expires_at,
+                rotation_counter: 0,
+                revoked: false,
+            },
+            revoked_session_id: "s1".into(),
+            revoked_user_id: "u1".into(),
+            revoked_rotation_counter: 0,
+        };
+        session_retry_store_for_postgres_test(f.client().await)
+            .replace_session_after_reauthentication(&replacement)
+            .await
+    };
+    let sessions = async || {
+        f.db.query("SELECT id, revoked FROM sessions ORDER BY id", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1)))
+            .collect::<Vec<_>>()
+    };
+    f.db.batch_execute(
+        "CREATE FUNCTION refuse_session() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'synthetic insert failure'; END $$;
+         CREATE TRIGGER refuse_session BEFORE INSERT ON sessions
+         FOR EACH ROW EXECUTE FUNCTION refuse_session()",
+    )
+    .await
+    .unwrap();
+    assert!(replace("s2").await.is_err());
+    assert_eq!(
+        sessions().await,
+        [("s1".to_owned(), false)],
+        "a failed insert must keep the old session live"
+    );
+    f.db.batch_execute("DROP TRIGGER refuse_session ON sessions")
+        .await
+        .unwrap();
+    assert!(replace("s2").await.unwrap());
+    assert!(
+        !replace("s3").await.unwrap(),
+        "a spent revoke claim replaces nothing"
+    );
+    assert_eq!(
+        sessions().await,
+        [("s1".to_owned(), true), ("s2".to_owned(), false)]
+    );
 }
 
 #[tokio::test]
