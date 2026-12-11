@@ -33099,6 +33099,18 @@ pub(crate) mod tests {
         let outage = h.call_bearer("GET", "/api/library", Some(format!("Bearer {session}")));
         assert_eq!(outage.status, 500, "{}", outage.body);
         assert_eq!(outage.body, r#"{"error":"internal error"}"#);
+        let malformed = h.call_full(
+            "GET",
+            "/v1/releases/not-an-mbid",
+            None,
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(
+            malformed.status, 404,
+            "a malformed id never reaches the store: {}",
+            malformed.body
+        );
     }
 
     const RETIRED_VAULT_PATHS: [&str; 9] = [

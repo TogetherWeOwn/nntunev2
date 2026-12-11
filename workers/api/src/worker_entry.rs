@@ -12453,6 +12453,21 @@ mod tests {
     }
 
     #[test]
+    fn lyrics_search_is_never_cached() {
+        let body = include_str!("worker_entry.rs")
+            .split_once("async fn search_lyrics(")
+            .expect("search_lyrics must exist")
+            .1
+            .split_once("\n    async fn ")
+            .expect("a following method bounds it")
+            .0;
+        assert!(
+            !body.contains("catalogue_cache"),
+            "a lyrics hit must never outlive a takedown"
+        );
+    }
+
+    #[test]
     fn dispatch_wires_build_sha_into_every_emit_site() {
         let source = include_str!("worker_entry.rs");
         let production = source

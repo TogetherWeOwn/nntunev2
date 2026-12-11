@@ -62,6 +62,10 @@ impl<S: Stream> Stream for Guarded<S> {
     }
 }
 
+fn on_service_host(url: &url::Url) -> bool {
+    url.host_str() == Some(SERVICE_HOST)
+}
+
 fn status_only(status: u16) -> worker::Result<worker::Response> {
     Ok(worker::Response::empty()?.with_status(status))
 }
@@ -71,10 +75,7 @@ pub(crate) async fn relay(
     env: &worker::Env,
     lease_held: impl AsyncFnOnce(&LiveGrant) -> Option<bool>,
 ) -> worker::Result<worker::Response> {
-    let on_service_host = req
-        .url()
-        .is_ok_and(|url| url.host_str() == Some(SERVICE_HOST));
-    if !on_service_host || req.method() != worker::Method::Get {
+    if !req.url().is_ok_and(|url| on_service_host(&url)) || req.method() != worker::Method::Get {
         return status_only(404);
     }
     let header = |name| req.headers().get(name).ok().flatten();
@@ -214,5 +215,23 @@ mod tests {
         assert!(!PASSED_HEADERS
             .iter()
             .any(|h| h.contains("auth") || h.contains("cookie")));
+    }
+
+    #[test]
+    fn only_the_stream_service_host_is_served() {
+        for (url, served) in [
+            ("https://nntune-api/internal/v1/live-play", true),
+            ("https://nntune.com/internal/v1/live-play", false),
+            (
+                "https://nntune-api.example.com/internal/v1/live-play",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                on_service_host(&url::Url::parse(url).unwrap()),
+                served,
+                "{url}"
+            );
+        }
     }
 }

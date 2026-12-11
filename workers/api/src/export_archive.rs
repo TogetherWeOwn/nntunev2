@@ -500,6 +500,22 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_over_the_size_cap_fails_whole() {
+        let mut big = data();
+        big.saved = vec![ExportSaved {
+            kind: "playlist".into(),
+            item_id: "1".into(),
+            title: "t".repeat(MAX_ARCHIVE_BYTES),
+            subtitle: String::new(),
+            art_path: None,
+            track_ids: Vec::new(),
+            saved_at: 0,
+            pinned_at: None,
+        }];
+        assert_eq!(build(&big, 1), Err(TooLarge));
+    }
+
+    #[test]
     fn dates_are_utc_civil_dates() {
         assert_eq!(utc_date(0), "1970-01-01");
         assert_eq!(utc_date(951_782_400), "2000-02-29");

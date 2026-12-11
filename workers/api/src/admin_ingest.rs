@@ -491,6 +491,64 @@ mod tests {
         assert!(idempotency_key(&hex).starts_with("admin:"));
     }
 
+    const _: fn() = || {
+        trait AmbiguousIfDebug<A> {
+            fn marker() {}
+        }
+        impl<T: ?Sized> AmbiguousIfDebug<()> for T {}
+        struct DebugMarker;
+        impl<T: ?Sized + std::fmt::Debug> AmbiguousIfDebug<DebugMarker> for T {}
+        let _ = <IngestOriginalEnvelope as AmbiguousIfDebug<_>>::marker;
+        let _ = <Dek as AmbiguousIfDebug<_>>::marker;
+    };
+
+    #[test]
+    fn rewrapping_the_dek_leaves_the_payload_openable() {
+        let body = minimal_nzb();
+        let hex = content_sha256_hex(&body);
+        let job_id = derive_job_id(&body);
+        let (old_kek, new_kek) = ([7u8; 32], [9u8; 32]);
+        let envelope = encrypt_ingest_original(&old_kek, 1, &hex, &job_id, &body).unwrap();
+        let version = ENVELOPE_VERSION as u16;
+        let format = PAYLOAD_FORMAT_RAW_NZB_V1 as u16;
+        let dek_aad =
+            |kek_version| aad_v2("dek", &hex, &job_id, version, format, Some(kek_version));
+        let nonce = Nonce::from(envelope.dek_wrapped_nonce);
+        let dek = Aes256Gcm::new_from_slice(&old_kek)
+            .unwrap()
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &envelope.dek_wrapped,
+                    aad: &dek_aad(1),
+                },
+            )
+            .unwrap();
+        let rewrapped = IngestOriginalEnvelope {
+            dek_wrapped: Aes256Gcm::new_from_slice(&new_kek)
+                .unwrap()
+                .encrypt(
+                    &nonce,
+                    Payload {
+                        msg: &dek,
+                        aad: &dek_aad(2),
+                    },
+                )
+                .unwrap(),
+            ..envelope
+        };
+        let open = decrypt_ingest_original(
+            &new_kek,
+            &hex,
+            &job_id,
+            ENVELOPE_VERSION,
+            PAYLOAD_FORMAT_RAW_NZB_V1,
+            2,
+            &rewrapped,
+        );
+        assert_eq!(open, Ok(body));
+    }
+
     #[test]
     fn list_window_clamps_without_erroring() {
         assert_eq!(parse_list_window(None, None), (50, 0));

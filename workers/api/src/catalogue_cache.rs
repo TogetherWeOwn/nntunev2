@@ -12,8 +12,11 @@ pub(super) const SEARCH_TTL_SECS: u32 = 300;
 pub(super) const PAGE_TTL_SECS: u32 = 3_600;
 
 pub(super) fn key(env: Option<&Env>, path: &str) -> Option<String> {
-    let build = build_sha_from_env(env?);
-    Some(format!("https://mirror.cache.invalid/{build}/{path}"))
+    Some(key_at(&build_sha_from_env(env?), path))
+}
+
+fn key_at(build: &str, path: &str) -> String {
+    format!("https://mirror.cache.invalid/{build}/{path}")
 }
 
 pub(super) fn segment(raw: &str) -> String {
@@ -59,7 +62,7 @@ pub(super) async fn through<T: Serialize + DeserializeOwned, E>(
 
 #[cfg(test)]
 mod tests {
-    use super::segment;
+    use super::{key_at, segment};
 
     #[test]
     fn request_values_never_share_or_truncate_a_key() {
@@ -75,5 +78,10 @@ mod tests {
         let keys: std::collections::HashSet<_> = values.iter().map(|v| segment(v)).collect();
         assert_eq!(keys.len(), values.len());
         assert!(keys.iter().all(|k| !k.contains(['#', '?', '/', ' '])));
+    }
+
+    #[test]
+    fn a_release_never_reads_an_older_key() {
+        assert_ne!(key_at("build-a", "search/x"), key_at("build-b", "search/x"));
     }
 }

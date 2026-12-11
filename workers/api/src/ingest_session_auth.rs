@@ -191,6 +191,36 @@ mod tests {
     }
 
     #[test]
+    fn create_needs_the_grants_own_environment_and_library() {
+        let record = record();
+        let peppers = [Pepper {
+            version: 1,
+            bytes: PEPPER,
+        }];
+        let grant = Grant {
+            credential_id: "credential".into(),
+            environment: "test".into(),
+            library_id: "library".into(),
+            actions: vec![Action::Create],
+        };
+        let create = |scope| {
+            authorize(
+                (Some(&record), Some(SECRET)),
+                &peppers,
+                1,
+                Some(&grant),
+                scope,
+                Action::Create,
+                None,
+            )
+        };
+        assert_eq!(create(("test", "library")), Ok(()));
+        for scope in [("other", "library"), ("test", "other")] {
+            assert_eq!(create(scope), Err(CredentialError::Forbidden), "{scope:?}");
+        }
+    }
+
+    #[test]
     fn reuse_action_requires_explicit_grant_matching_owner_and_scope() {
         let mut record = record();
         let peppers = [Pepper {
