@@ -324,6 +324,8 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["hyperdrive"], [
             {"binding": "HYPERDRIVE", "id": APP_DB}, {"binding": "MB_DB", "id": MB_DB},
         ])
+        self.assertFalse({"hyperdrive", "d1_databases"} & launch.stream_config(BASE).keys(),
+                         "plan decisions stay at grant issuance in the api; stream gets no database")
 
     def test_mb_worker_uses_the_verified_production_mirror_and_private_cache(self):
         env = BASE | {"PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
