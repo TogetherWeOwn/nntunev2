@@ -80,6 +80,12 @@ class StagingApplyTests(unittest.TestCase):
             with self.assertRaisesRegex(staging_apply.StagingApplyError, "no approved"):
                 staging_apply.run_census(filename, sha, DB, env)
             query.assert_not_called()
+        migrator = (staging_apply.SECRET_ENV, "ep.example.com", 5432, "migrator")
+        with patch.object(staging_apply, "CENSUS_BINDING", migrator), \
+             patch.object(staging_apply.subprocess, "run") as query:
+            with self.assertRaisesRegex(staging_apply.StagingApplyError, "no approved"):
+                staging_apply.run_census(filename, sha, DB, env)
+            query.assert_not_called()
         url = URL_REQUIRE.replace("migrator", "fixture_observer")
         binding = ("FIXTURE_OBSERVER", "ep.example.com", 5432, "fixture_observer")
         with patch.object(staging_apply, "CENSUS_BINDING", binding), \

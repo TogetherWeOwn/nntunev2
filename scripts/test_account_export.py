@@ -721,6 +721,20 @@ class LimitTests(unittest.TestCase):
             ae._csv([["y" * 60]], budget)
         self.assertEqual(budget.remaining, 38)
 
+    def test_budget_charges_utf8_bytes_and_refuses_before_encoding(self):
+        budget = ae._OutputBudget(12)
+        self.assertEqual(ae._csv([["é" * 5]], budget), ("é" * 5 + "\r\n").encode())
+        self.assertEqual(budget.remaining, 0)
+        huge = "é" * 4_000_000
+        tracemalloc.start()
+        try:
+            with self.assertRaises(ExportError):
+                ae._Utf8Buffer(ae._OutputBudget(100)).write(huge)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, len(huge))
+
     def test_archive_size_limit_boundary(self):
         snap = full_snapshot()
         total = sum(len(v) for v in files_of(ae.export_archive(snap)).values())
