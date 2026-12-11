@@ -242,6 +242,25 @@ mod tests {
     }
 
     #[test]
+    fn the_key_and_keyed_requests_cannot_be_printed() {
+        // Ambiguous, so a compile error, once a type gains a second impl.
+        trait Printable<Via> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> Printable<()> for T {}
+        impl<T: ?Sized + std::fmt::Debug> Printable<u8> for T {}
+        trait Exported<Via> {
+            fn probe() {}
+        }
+        impl<T: ?Sized> Exported<()> for T {}
+        impl<T: ?Sized + std::fmt::Display> Exported<u8> for T {}
+        impl<T: ?Sized + serde::Serialize> Exported<u16> for T {}
+        let _ = <crate::transport::HttpRequest as Printable<_>>::probe;
+        let _ = <crate::transport::HttpRequest as Exported<_>>::probe;
+        let _ = <ApiKey as Exported<_>>::probe;
+    }
+
+    #[test]
     fn rejects_unsafe_base_urls() {
         for url in [
             "http://music.example.com",
