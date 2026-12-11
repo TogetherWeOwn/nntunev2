@@ -1,10 +1,3 @@
-"""Read-only catalog precondition for a future protected database bootstrap.
-
-The protected caller must authenticate and pin the branch and direct TLS
-connection before running this SQL. A passing probe observes the catalog at
-one point in time.
-"""
-
 import re
 
 from apply_migration import quote_literal
@@ -15,7 +8,6 @@ class BootstrapPreflightError(Exception):
 
 
 def catalog_probe_sql(maintenance_database, launch_database, creator_role):
-    """Build one bounded probe for the actual PostgreSQL session identity."""
     if not all(re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", name)
                for name in (maintenance_database, launch_database)):
         raise BootstrapPreflightError("expected plain lower-case database names")
@@ -52,7 +44,6 @@ COMMIT;
 
 
 def require_absent_catalog_result(returncode, stdout):
-    """Accept exactly one verdict from a successful quiet, unaligned psql run."""
     if returncode != 0:
         raise BootstrapPreflightError("catalog probe failed; database output redacted")
     if stdout == "name-absent\n":

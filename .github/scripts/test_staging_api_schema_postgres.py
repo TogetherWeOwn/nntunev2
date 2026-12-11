@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Execute the production schema gate on the disposable PostgreSQL CI service.
-
-No provider calls or deployed databases: require the workflow's exact throwaway
-endpoint, create a fresh fixture database, and refuse to reuse an existing one.
-The deployment SQL and its verdict parser run unchanged; only provider discovery
-and the connection environment are replaced with this isolated fixture.
-"""
 import json
 import os
 import subprocess
@@ -16,7 +9,7 @@ import staging_apply
 
 
 TEST_URL = "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci"
-A_SHA, B_SHA = "a" * 64, "b" * 64  # renames are byte-identical: alias sha == entry sha
+A_SHA, B_SHA = "a" * 64, "b" * 64
 EXPECTED = [
     ("0002_alpha.sql", A_SHA, ()),
     ("0003_beta.sql", B_SHA, (("0001_beta_old.sql", B_SHA),)),
@@ -43,8 +36,6 @@ def shadow(ddl):
     )
 
 
-# Cover both table-like objects and index/composite name-resolution shadows.
-# Temp/system exceptions are deliberate; system fixtures use CI's superuser.
 FIXTURES = {
     "public-only": ("", "", True),
     "other-name": (*shadow("CREATE TABLE schema_gate_fixture.other (id bigint);"), True),
@@ -98,19 +89,12 @@ FIXTURES = {
     "double-apply": (
         f"INSERT INTO public.schema_migrations (file, sha256, applied_by) "
         f"VALUES ('0001_beta_old.sql', '{B_SHA}', 'fixture');", "", False),
-    # Rows are deploy proof: a write grant to anyone but the owner must
-    # fail the guard even when the rows themselves match the manifest.
     "non-owner-write-grant": (
         "GRANT INSERT ON public.schema_migrations TO PUBLIC;",
         "REVOKE INSERT ON public.schema_migrations FROM PUBLIC;", False),
     "non-owner-read-grant": (
         "GRANT SELECT ON public.schema_migrations TO PUBLIC;",
         "REVOKE SELECT ON public.schema_migrations FROM PUBLIC;", True),
-    # Column-level write grants live in pg_attribute.attacl, not relacl:
-    # a named role holding ONLY column INSERT can still forge a row
-    # (applied_at defaults), so the guard must reject it too. Roles are
-    # cluster-global, so cleanup revokes and drops them before the
-    # table drop that follows.
     "non-owner-column-write-grant": (
         "CREATE ROLE column_gate_sneak;\n"
         "GRANT INSERT (file, sha256, applied_by) "
@@ -134,8 +118,6 @@ ARGS = ["psql", "--no-psqlrc", "--no-password", "--quiet", "--tuples-only",
 def psql(args, **kwargs):
     result = subprocess.run(args, **kwargs)
     if result.returncode != 0:
-        # A connection, setup or SQL error is never a successful negative test
-        # or mutant kill. Do not print connection details or database stderr.
         raise RuntimeError("schema fixture PostgreSQL execution failed")
     return result
 
@@ -161,13 +143,6 @@ def assert_verdict(env, name):
     def run(args, **options):
         options["env"] = env
         if name == "temp-exception" and "pg_class" in options.get("input", ""):
-            # A temp table exists only in its own session, so running the
-            # setup through a separate exec_sql session would make this
-            # fixture vacuous: the guard would never see the pg_temp
-            # relation whose exclusion it is meant to exercise. Prepend
-            # the CREATE TEMP TABLE to the guard's own psql script (the
-            # one carrying the pg_class guard query), so the temp shadow
-            # is live in the session that runs GUARD_SQL.
             options["input"] = setup + "\n" + options["input"]
         return psql(args, **options)
 
@@ -212,9 +187,6 @@ def assert_audit_snapshot(env):
 
 
 def assert_purge_census(env):
-    # Count young users 1–3 once each, even with duplicate providers or transient protections.
-    # Exclude marked owner 4, revoked session owner 6, passkey owner 7,
-    # non-owner 9, and active session owner 10.
     exec_sql(env, """
         CREATE TABLE public.users (id int, role text, deleting_at timestamptz,
             legacy_vault_established bool, created_at timestamptz);
@@ -231,7 +203,6 @@ def assert_purge_census(env):
     """)
     options = dict(input=staging_apply.CENSUS_SQL, text=True, capture_output=True, timeout=15)
     for added_owner, expected in ((None, 3), (8, 4), (5, 5)):
-        # The admin and deletion-fenced owner must each increase the count.
         if added_owner is not None:
             exec_sql(env, f"INSERT INTO public.providers VALUES ({added_owner});")
         output = psql(ARGS + ["-F", "\t"], env=env, **options).stdout
@@ -252,7 +223,6 @@ def main():
         "PGSSLMODE": "disable", "PGCONNECT_TIMEOUT": "5",
         "PGOPTIONS": "-c statement_timeout=5000 -c lock_timeout=1000",
     })
-    # No IF NOT EXISTS: an existing database must never become our test target.
     exec_sql(env, "CREATE DATABASE nntunev2_staging;")
     fixture_env = {**env, "PGDATABASE": "nntunev2_staging"}
     try:
@@ -265,23 +235,14 @@ def main():
         mutations = (
             ("inverted exclusion", "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN",
              "AND EXISTS (SELECT 1 FROM pg_class c JOIN", "public-only"),
-            # Dropping the pg_temp exclusion must turn the same-session
-            # temp shadow into a guard failure; if this mutant survives,
-            # the temp-exception fixture is not exercising the exclusion.
             ("dropped pg_temp exclusion",
              "AND n.nspname NOT LIKE 'pg\\_temp\\_%'", "AND true", "temp-exception"),
-            # Dropping the non-owner write-grant exclusion must let a
-            # PUBLIC write grant pass the guard. Anchors carry their
-            # privilege-type line so the table-level (relacl) and
-            # column-level (attacl) exclusions stay distinguishable.
             ("dropped write-grant exclusion",
              "AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')\n"
              "                 AND a.grantee <> c.relowner",
              "AND a.privilege_type IN ('INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')\n"
              "                 AND false",
              "non-owner-write-grant"),
-            # Same for the column-level exclusion: dropping it must let
-            # a role holding only column INSERT pass the guard.
             ("dropped column write-grant exclusion",
              "AND a.privilege_type IN ('INSERT','UPDATE','REFERENCES')\n"
              "                 AND a.grantee <> c.relowner",
@@ -301,7 +262,6 @@ def main():
                     assert str(error).startswith(f"{fixture}: expected verdict "), error
                 else:
                     raise AssertionError(f"{name}: mutant survived")
-            # Also recheck the baseline after restoration; no disk source changes.
             assert_verdict(fixture_env, fixture)
             print(f"staging-schema-postgres: killed {name} (verdict assertion; source restored)")
     finally:

@@ -1,5 +1,3 @@
-"""Produce a redacted, point-in-time receipt for the staging API Worker."""
-
 import http.client
 import json
 import os
@@ -18,7 +16,7 @@ UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 class Unavailable(Exception):
-    """Only raise with static reason codes, never provider data."""
+    pass
 
 
 def require(condition, reason):
@@ -54,7 +52,6 @@ def valid(pattern, value):
 
 
 def deployed_version(body, script=SCRIPT):
-    # The action has no version-ID output; use Wrangler 4.162.0's session and deploy v1 JSONL.
     reason = "deploy-output-unavailable"
     require(len(body) <= MAX_DEPLOY_OUTPUT and body.endswith(b"\n"), reason)
     records = [decode(line, reason) for line in body[:-1].split(b"\n")]
@@ -70,7 +67,6 @@ def deployed_version(body, script=SCRIPT):
 
 
 def read_chunked(stream):
-    # Require complete chunk framing; do not accept extensions or trailers.
     body = bytearray()
     while True:
         line = stream.readline(19)
@@ -86,7 +82,6 @@ def read_chunked(stream):
 
 
 def read_response(stream, endpoint):
-    # Validate raw HTTP syntax before any parser can normalize malformed lines.
     reason = "provider-transport"
     status = re.fullmatch(rb"HTTP/1\.([01]) ([0-9]{3}) [\t\x20-\x7e\x80-\xff]*\r\n", stream.readline(8192))
     require(status, reason)
@@ -121,7 +116,6 @@ def read_response(stream, endpoint):
 
 
 def provider_result(path, token):
-    # Fixed TLS origin, GET only, no redirects, proxy, retries or response logs.
     conn = http.client.HTTPSConnection(HOST, timeout=5)
     try:
         conn.request("GET", path, headers={"Authorization": f"Bearer {token}", "Cache-Control": "no-cache, no-store"})
@@ -139,7 +133,6 @@ def provider_result(path, token):
 
 
 def current_deployment(result, version_id):
-    # As in Wrangler, Cloudflare lists the latest serving deployment first, not the latest version upload.
     deployments = field(result, "deployments")
     require(isinstance(deployments, list) and deployments, "deployment-shape")
     ids = [field(deployment, "id") for deployment in deployments]
@@ -200,7 +193,6 @@ def matched_receipt(deployment_id, version_id, build_sha):
             "build_sha": build_sha}
 
 
-# Only static producer codes may cross the report boundary; new codes fail closed.
 REPORTABLE_REASONS = (
     "account-config", "credential-config", "deploy-output-unavailable",
     "deployed-version-mismatch", "deployment-changed-during-readback", "deployment-not-single-version",
@@ -212,8 +204,7 @@ REPORTABLE_REASONS = (
 
 
 def report_receipt(path, expected_sha):
-    """Validate and re-encode a saved receipt without consulting the provider."""
-    limit = 512  # Both fixed receipt shapes fit comfortably in this bound.
+    limit = 512
     try:
         with Path(path).open("rb") as source:
             body = source.read(limit + 1)

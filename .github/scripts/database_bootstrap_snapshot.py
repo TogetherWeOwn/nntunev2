@@ -1,11 +1,9 @@
-"""Check the consistency of a normalized native snapshot readback offline."""
-
 import json
 import re
 import sys
 
 MAX_RECORD_BYTES = 4096
-MAX_TIMESTAMP = 253402300799  # End of year 9999 in Unix seconds.
+MAX_TIMESTAMP = 253402300799
 BRANCH_ID = re.compile(r"(?:[a-z0-9]{10}|[a-z0-9]{12})")
 REVIEW_FIELDS = {"phase", "branch_id", "protected_write_at", "window_end_at"}
 SNAPSHOT_FIELDS = {

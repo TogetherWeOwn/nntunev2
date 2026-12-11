@@ -1,10 +1,3 @@
-"""Unit tests for check_fixture_licences.
-
-FIXTURE NOTE: this file holds manufactured violations (unlicensed
-manifests, unlisted R2 keys) to trial the check. It is excluded from
-the guard's key scan via KEY_SCAN_EXCLUSIONS — exact path only.
-"""
-
 import json
 import os
 import sys
@@ -34,7 +27,6 @@ def rules(violations):
 
 
 def scan(files):
-    """files: {path: text}. Returns violations from check_tracked_files."""
     return check_tracked_files(sorted(files), lambda p: files[p])
 
 
@@ -93,8 +85,6 @@ class TestTrackedFiles(unittest.TestCase):
         self.assertEqual(["tracked-audio-unlisted"], rules(scan(files)))
 
     def test_manifest_listed_nzb_still_fails(self):
-        # NZBs get no manifest exception (docs/fixture-audio-licences.md):
-        # listing one in a valid CC0 manifest must not cover it.
         files = {
             MANIFEST_PATH: manifest(
                 tracks=[{"file": "release.nzb", "bytes": 123, "sha256": SHA}]
@@ -104,7 +94,6 @@ class TestTrackedFiles(unittest.TestCase):
         self.assertEqual(["tracked-audio-unlisted"], rules(scan(files)))
 
     def test_listed_aiff_key_reference_passes(self):
-        # AUDIO_KEY_RE must not truncate .aiff to .aif.
         files = {
             MANIFEST_PATH: manifest(
                 tracks=[{"file": "flac/01.aiff", "bytes": 123, "sha256": SHA}]

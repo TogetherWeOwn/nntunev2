@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Generate the private staging MB deployment from the binding inventory."""
-
 import os
 import tomllib
 from pathlib import Path

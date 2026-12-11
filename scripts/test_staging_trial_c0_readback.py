@@ -1,5 +1,3 @@
-"""Exercise the operator command with synthetic summaries."""
-
 import json
 from pathlib import Path
 import subprocess
@@ -80,7 +78,6 @@ class ReadbackTest(unittest.TestCase):
             ("duplicate", [first_page, duplicate], "PENDING (count or limit unconfirmed)"),
             ("complete", [first_page, last_page], "CAPACITY (21 used of 25, 4 needed)"),
         ]
-        # The stale summary count differs from the verified replay count.
         summary = json.dumps({**json.loads(FIXTURE), "hyperdrive_used": 20}).encode()
         with tempfile.TemporaryDirectory() as scratch:
             replay = Path(scratch) / "synthetic-pages.json"

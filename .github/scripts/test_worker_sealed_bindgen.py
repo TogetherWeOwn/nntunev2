@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for the sealed ledger consumer compatibility probe."""
 import os
 import subprocess
 import sys

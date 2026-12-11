@@ -1,4 +1,3 @@
-# guards: release:staging promotion gitleaks
 name: gitleaks
 
 # Full-history secret scan; `gitleaks` is a required check on main. Uses the
@@ -8,8 +7,6 @@ name: gitleaks
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  # Merge queue validation: `gitleaks` is a required check, so it
-  # must report on merge_group using the checked-out policy.
   merge_group:
   push:
     branches: [main]
@@ -38,8 +35,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: a secret added then removed on the same branch is
-          # still a leak, and a shallow clone hides it.
           fetch-depth: 0
           persist-credentials: false
 

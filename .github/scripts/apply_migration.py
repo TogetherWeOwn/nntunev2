@@ -1,37 +1,5 @@
 #!/usr/bin/env python3
-"""Apply one migration and record it in ``public.schema_migrations``.
-
-This is the migrator path for production (docs/ops.md, "Migrations"). It refuses to apply a file whose bytes do not
-match ``migrations/manifest.toml`` (current name+sha, or a
-``renamed_from`` original when applying a pre-merge branch file), and
-runs the already-applied check, the migration and the tracking insert
-inside one advisory-locked transaction, so a database can never drift
-from its record and two concurrent applies cannot both execute. The
-row keeps the name the file was applied under; later renames are
-recognised through the manifest, never by rewriting history.
-
-Usage:
-    DATABASE_URL=postgresql://... \\
-    python3 .github/scripts/apply_migration.py \\
-        --file migrations/0032_example.sql --applied-by "operator" \\
-        --expect-database nntunev2_staging
-
-``--expect-database`` is mandatory: the connected database must match
-it both before connecting (against DATABASE_URL) and inside the apply
-transaction (``current_database()``), for the DDL step, normal applies
-and ``--record-only`` alike — a migrator URL pointed at the wrong
-database must never create the tracking table, run migration DDL, or
-record false history there.
-
-A single exact outer ``BEGIN; ... COMMIT;`` envelope is lexically
-validated and removed in memory, never executed. Effects and the
-original-file checksum receipt then join the runner's transaction.
-Other transaction control and psql meta-commands refuse, including in
-``--record-only`` mode; that flag is for independently verified historic
-backfill, not an unsupported-SQL workaround. Tracking bootstrap/ACL
-transaction A commits independently before effects/receipt transaction B.
-``--dry-run`` prints composition only, not successful apply evidence.
-"""
+"""Apply one migration and record it in ``public.schema_migrations``."""
 import argparse
 import hashlib
 import os
@@ -122,7 +90,6 @@ BEGIN
 END
 $privileges$;"""
 
-# Serializes every apply against this database (see the guard below).
 ADVISORY_LOCK_KEY = 7271901
 ALREADY_SAME = "schema-migrations: already recorded"
 ALREADY_DIFFERENT = "schema-migrations: recorded with a different sha256"
@@ -137,8 +104,6 @@ WORD_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9$]*")
 TRANSACTION_WORDS = {
     "BEGIN", "START", "COMMIT", "END", "ABORT", "ROLLBACK", "SAVEPOINT", "RELEASE",
 }
-# Replace, never append to, caller PGOPTIONS. psql() also pins these for
-# callers that supply a child environment directly (both transactions).
 SESSION_OPTIONS = (
     "-c search_path=public,pg_catalog -c standard_conforming_strings=on "
     "-c statement_timeout=90000 -c lock_timeout=10000 "
@@ -151,16 +116,6 @@ class ApplyError(Exception):
 
 
 def sql_statements(text):
-    """Lex a bounded SQL subset into statements of (token, start, end).
-
-    Literals/quoted identifiers are opaque tokens; comments are trivia.
-    Spans let us remove only validated boundary statements, not rewrite
-    the migration. Nested block comments, doubled quotes, E strings and
-    tagged dollar quotes follow PostgreSQL rules. Unicode escape forms,
-    unquoted non-ASCII SQL, implicit string continuation and SQL-standard
-    unquoted routine bodies are deliberately unsupported.
-    No tokenization error may turn the rest of a file into hidden text.
-    """
     if any(ord(ch) < 32 and ch not in "\t\n\r\f" for ch in text):
         raise ApplyError("unsupported control character in migration")
     statements, tokens, i, n = [], [], 0, len(text)
@@ -239,12 +194,6 @@ def sql_statements(text):
 
 
 def transaction_body(body):
-    """Accept plain SQL or one exact outer BEGIN; ... COMMIT; envelope.
-
-    This is a lexical boundary validator, not a general SQL parser. SQL
-    validity and transactional restrictions still belong to PostgreSQL.
-    Never execute a file-level COMMIT or use record-only to skip refusal.
-    """
     statements = sql_statements(body)
     if not statements:
         raise ApplyError("migration has no SQL statements")
@@ -254,8 +203,6 @@ def transaction_body(body):
     if not inner:
         raise ApplyError("transaction envelope must contain SQL")
     for statement in inner:
-        # Fail closed on all transaction variants, including END/ABORT,
-        # two-phase commit and SQL-standard BEGIN ATOMIC routine bodies.
         if (statement[0] in TRANSACTION_WORDS
                 or statement[:2] == ["PREPARE", "TRANSACTION"]
                 or "BEGIN" in statement
@@ -265,8 +212,6 @@ def transaction_body(body):
                 "SET", "SEARCH_PATH", "=", "PUBLIC", ",", "PG_CATALOG"]:
             raise ApplyError("only the pinned search_path SET is supported")
     if wrapped:
-        # Remove boundary tokens + their semicolons, preserving every
-        # effect statement and all surrounding comments/literal bytes.
         opening, closing = statements[0], statements[-1]
         return (body[:opening[0][0][1]] + body[opening[1]:closing[0][0][1]]
                 + body[closing[1]:])
@@ -295,15 +240,6 @@ def entry_identity(entry):
 
 
 def resolve_entry(entries, filename, sha256):
-    """Return (target, identity, priors) for an applied-under name, or raise.
-
-    Identity is every (file, sha256) pair the entry may be recorded
-    under: its current name plus each ``renamed_from`` original.
-    Priors are the identities of every earlier same-target manifest
-    entry; the guard requires each of them to be recorded already, so
-    an apply can never skip or reorder history (the mirror target has
-    no downstream gate that would catch a gap).
-    """
     validate_entries(entries)
     for index, entry in enumerate(entries):
         identity = entry_identity(entry)
@@ -334,9 +270,6 @@ def validate_expected_database(expected_database):
 
 
 def insert_sql(filename, sha256, applied_by, applied_at=None, on_conflict=True):
-    # One value per line, matching the historical backfill layout: a
-    # public checksum sharing a line with an auth-flavoured filename
-    # false-positives secret scanners as a credential pair.
     when = f"'{applied_at}'::pg_catalog.timestamptz" if applied_at else "pg_catalog.now()"
     conflict = "\nON CONFLICT (file) DO NOTHING" if on_conflict else ""
     return (
@@ -351,11 +284,6 @@ def insert_sql(filename, sha256, applied_by, applied_at=None, on_conflict=True):
 
 
 def database_guard_sql(expected_database):
-    """Abort if the connected database is not the expected one.
-
-    Runs inside whichever transaction follows it, so a mismatch leaves
-    nothing behind — not even the tracking table from the DDL step.
-    """
     return f"""DO $dbguard$
 BEGIN
     IF pg_catalog.current_database() OPERATOR(pg_catalog.<>) {quote_literal(expected_database, "expect-database")} THEN
@@ -375,15 +303,6 @@ def ddl_sql(expected_database):
 
 
 def history_names_for(entries, identity):
-    """Basenames of every source-history edge of the selected entry and
-    of each earlier same-target entry.
-
-    The selected entry is found by its identity in the full entry list.
-    Edges are taken exactly as attached to those entries (both paths),
-    with no inference from other names. Source history is a deny-list
-    input only: it never makes any name part of an identity and never
-    satisfies a prior.
-    """
     index = next(i for i, entry in enumerate(entries)
                  if entry_identity(entry) == identity)
     target = entries[index]["target"]
@@ -398,19 +317,6 @@ def history_names_for(entries, identity):
 
 
 def guard_sql(identity, expected_database, priors=(), history_names=()):
-    """Abort the transaction on a wrong DB or bad recording state.
-
-    The marker texts are ours, so the caller can tell "already applied
-    with these bytes" (a no-op) from a conflicting record (refuse)
-    without rendering database output. Priors are earlier same-target
-    identities; each must already be recorded, under any of its names,
-    before this migration may apply. ``history_names`` are the historical
-    source names attached to this entry and its earlier same-target
-    entries; the current and alias names of the priors are denied too. A row under one of them,
-    or under an identity name, is refused unless it is a permitted
-    (file, sha256) pair, whatever else is recorded. History never adds
-    a permitted pair and never satisfies a prior.
-    """
     def pairs_of(pairs):
         return " OR ".join(
             f"(file OPERATOR(pg_catalog.=) {quote_literal(name)} "
@@ -459,7 +365,6 @@ $guard$;"""
 
 def compose(file_path, manifest_path, applied_by, record_only=False,
             *, expect_database):
-    """Return (sql, filename, sha256, target) for one apply, or raise."""
     validate_expected_database(expect_database)
     path = pathlib.Path(file_path)
     filename = path.name
@@ -490,7 +395,6 @@ def compose(file_path, manifest_path, applied_by, record_only=False,
 
 
 def connection_env(database_url):
-    """libpq env from a URL; credentials never reach argv."""
     try:
         url = urllib.parse.urlsplit(database_url)
         port = url.port
@@ -503,9 +407,6 @@ def connection_env(database_url):
         raise ApplyError("DATABASE_URL is missing or malformed")
     if set(query) - {"sslmode", "sslrootcert"} or len(query.get("sslmode", [])) > 1:
         raise ApplyError("DATABASE_URL carries unsupported connection options")
-    # libpq's `sslrootcert=system` is honoured by pinning the system CA
-    # bundle, exactly as the schema gate does; any other root cert is
-    # an arbitrary trust anchor and refuses.
     if query.get("sslrootcert", ["system"]) != ["system"]:
         raise ApplyError("DATABASE_URL sslrootcert must be system when present")
     sslmode = query.get("sslmode", [None])[0]
@@ -602,8 +503,6 @@ def main(argv=None):
         if child["PGDATABASE"] != args.expect_database:
             raise ApplyError(
                 "DATABASE_URL database does not match --expect-database; refusing")
-        # Guarded + single-transaction: on the wrong database the
-        # tracking table itself must never appear.
         psql(child, ddl_sql(args.expect_database), single_transaction=True)
         try:
             psql(child, sql, single_transaction=True)

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Compare prepared invoice projections with the staging archive, read-only."""
-
 import json
 import os
 from pathlib import Path
@@ -19,7 +17,6 @@ BINDINGS = ("user_id", "stripe_invoice_id", "stripe_subscription_id", "plan_id",
 
 
 def comparison_sql():
-    """Reuse the owned transaction's exact replay, coverage and hydration rules."""
     fold = (API / "billing_reconcile.rs").read_text()
     guard = (API / "billing_transaction_sql.rs").read_text()
     coverage, = re.findall(

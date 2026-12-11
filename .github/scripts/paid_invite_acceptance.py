@@ -1,5 +1,3 @@
-"""Read-only admission and evidence checks for the protected staging journey."""
-
 import http.client
 import importlib.util
 import json
@@ -35,11 +33,11 @@ def load_seed():
 try:
     SEED = load_seed()
 except OSError:
-    SEED = None  # main() refuses with the JSON contract
+    SEED = None
 
 
 class Refused(Exception):
-    """Carries only a runner-defined result code."""
+    pass
 
 
 def matches(value, pattern):
@@ -64,7 +62,6 @@ def read_json(source):
 
 
 def get_json(host, path, headers):
-    # Direct TLS, without redirects, proxy settings or caller-supplied hosts.
     connection = http.client.HTTPSConnection(host, timeout=8)
     try:
         connection.request("GET", path, headers={"Accept": "application/json", **headers})
@@ -173,7 +170,6 @@ def verify_staging(evidence, sha, phase, env):
 
 
 def verify_subscription_price(subscription, plan_prices, amount):
-    # The paid subscription must carry exactly one mapped price, charged at that plan's amount.
     items = subscription.get("items")
     data = items.get("data") if isinstance(items, dict) else None
     require(isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)

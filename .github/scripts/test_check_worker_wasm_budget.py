@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for check_worker_wasm_budget.py. Run: python3 <this file>."""
-
 from __future__ import annotations
 
 import sys
@@ -204,8 +202,6 @@ class RenderTests(unittest.TestCase):
         self.assertIn("1 \\| foo", table)
         for line in table.splitlines():
             if line.startswith("| `api`"):
-                # Seven structural pipes delimit the six data columns; an
-                # unescaped diagnostic pipe would add an eighth.
                 self.assertEqual(line.replace("\\|", "").count("|"), 7)
 
 
@@ -231,7 +227,6 @@ class MainTests(unittest.TestCase):
             root = Path(tmp)
             target = root / "workers/api/target" / TARGET / "release"
             target.mkdir(parents=True)
-            # Incompressible payload: gzip output stays near input size.
             import random
 
             rng = random.Random(1234)
@@ -251,8 +246,6 @@ class MainTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # One passing Worker is enough to prove the zero path; the
-            # other four missing Workers must still fail the run.
             target = root / "workers/mb/target" / TARGET / "release"
             target.mkdir(parents=True)
             target.joinpath("nntune_mb.wasm").write_bytes(b"\x00asm" + b"\x00" * 64)
@@ -385,8 +378,6 @@ class PublishTests(unittest.TestCase):
         from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
-            # Pointing GITHUB_STEP_SUMMARY at a directory makes the
-            # append open() raise IsADirectoryError (an OSError).
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": tmp}):
                 out, err = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(err):
@@ -394,8 +385,6 @@ class PublishTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "TABLE\n")
                 self.assertIn("warning:", err.getvalue())
 
-                # The warning must not mask the budget verdict: an empty
-                # root still fails closed with exit 1.
                 out2, err2 = io.StringIO(), io.StringIO()
                 with redirect_stdout(out2), redirect_stderr(err2):
                     code = main(["--root", tmp, "--skip-build"])
@@ -427,11 +416,6 @@ class MeasureWorkerErrorTests(unittest.TestCase):
             path = wasm_path(root, api)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.mkdir()
-            # A directory is not a file, so is_file() would report
-            # "missing artifact" before the read is attempted. Force the
-            # read path to prove directory bytes surface as unreadable
-            # (read_bytes on a directory raises IsADirectoryError, an
-            # OSError) via the OSError arm.
             with patch.object(Path, "is_file", return_value=True):
                 raw, compressed, detail = measure_worker(root, api)
             self.assertIsNone(raw)

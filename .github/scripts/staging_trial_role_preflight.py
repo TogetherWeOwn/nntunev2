@@ -1,5 +1,3 @@
-"""Qualify staging trial logins and evaluate scoped serving identities."""
-
 import json
 import os
 from pathlib import Path
@@ -44,14 +42,6 @@ def _valid_binding_role_pins(role_pins):
 
 
 def binding_identity_verdicts(database_oid, role_pins, rows):
-    """Compare one read-only result per binding against independently reviewed pins.
-
-    The database OID comes from target admission. Each binding's pin is its
-    configured _ROLE name and reviewed OID. Supply the original list of
-    (binding, row) results. A binding can match only if it appears once and
-    returned exactly one row. All four bindings must match to satisfy the role
-    identity check. Origin, TLS, cache and serving version evidence are separate.
-    """
     verdicts = {binding: "pending" for binding in BINDINGS}
     if (not oid(database_oid) or not _valid_binding_role_pins(role_pins)
             or type(rows) is not list or len(rows) > len(BINDINGS)):
@@ -84,14 +74,6 @@ class BindingReadback(NamedTuple):
 
 
 def read_binding_identities(*, build_sha, version_id, database_oid, role_pins, query=None):
-    """Return per-binding SQL identity evidence for a pinned Worker candidate.
-
-    The optional query takes (build_sha, version_id, binding, sql). It must
-    execute the fixed SELECT on that candidate's named connection and return
-    a BindingReadback with independently observed build, version and binding.
-    The caller supplies the admitted candidate and role pins and separately
-    verifies config scope, origin TLS and caching.
-    """
     pins = role_pins.copy() if _valid_binding_role_pins(role_pins) else {}
     rows = []
     if (query is not None and pins and oid(database_oid)
@@ -100,7 +82,6 @@ def read_binding_identities(*, build_sha, version_id, database_oid, role_pins, q
             try:
                 result = query(build_sha, version_id, binding, BINDING_IDENTITY_SQL)
             except Exception:
-                # Query failures may contain connection details.
                 continue
             if type(result) is not BindingReadback:
                 continue
@@ -134,7 +115,6 @@ def parse_scope(raw):
 
 
 def observe(child, scope, digest):
-    # PlanetScale can append a provider routing suffix to the libpq login.
     login = child["PGUSER"]
     if not LOGIN_RE.fullmatch(login) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError
@@ -142,8 +122,6 @@ def observe(child, scope, digest):
     if observer in (scope["reader"][0], scope["writer"][0]):
         raise ValueError
     reader, writer = scope["reader"], scope["writer"]
-    # All interpolated values are validated identifiers, integers or digests.
-    # Check identity before accessing baseline or privilege catalogs.
     sql = rf"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path = pg_catalog;
 SELECT current_database() = '{DATABASE}'
@@ -208,12 +186,6 @@ COMMIT;
 
 
 def binding_connection_verdict(identity_verdicts, origin_tls_attestations):
-    """Evaluate the four-binding readback from independently verified verdicts.
-
-    A TLS verdict is True only after the existing origin TLS evidence has
-    been verified for that binding's connection. This check does not collect
-    evidence or determine whether the trial can be armed.
-    """
     bindings = {f"PRIVATE_TRIAL_{role}_DB" for role in TRIAL_DATABASES}
     if (type(identity_verdicts) is dict and identity_verdicts.keys() == bindings
             and type(origin_tls_attestations) is dict and origin_tls_attestations.keys() == bindings
@@ -224,7 +196,6 @@ def binding_connection_verdict(identity_verdicts, origin_tls_attestations):
 
 
 def main(*, query=None, build_sha=None, version_id=None, role_pins=None):
-    """Write the operator summary and return the two-login preflight status."""
     try:
         scope = parse_scope(os.environ.get(SCOPE_ENV, ""))
         child = evidence_child_env(os.environ[SECRET_ENV], DATABASE)

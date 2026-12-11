@@ -1,11 +1,3 @@
-"""Unit tests for clean_room_lint.
-
-FIXTURE NOTE: this file holds manufactured violations (brand words,
-extraction shapes, evidence paths) to trial the check. It is excluded
-from the lint itself via DEFINITIONAL_EXCLUSIONS in clean_room_lint —
-exact path only, no directory or extension exemptions.
-"""
-
 import contextlib
 import io
 import os
@@ -60,8 +52,6 @@ class TestBrand(unittest.TestCase):
         self.assertIn("competitor-brand", rules_for("SPOTIFY"))
 
     def test_underscore_separated_tokens_flag(self):
-        # Underscores separate tokens in asset names and identifiers;
-        # \b alone would treat these as one word and miss the brand.
         self.assertIn("competitor-brand", rules_for('SPOTIFY_CLIENT_ID = "x"'))
         self.assertIn("competitor-brand", rules_for("spotify_logo.svg"))
         self.assertIn("competitor-font", rules_for("CircularStd_Book.woff2"))
@@ -78,7 +68,6 @@ class TestBrand(unittest.TestCase):
         self.assertIn("competitor-colour", rules_for("0x1DB954"))
 
     def test_green_with_alpha_suffix_flags(self):
-        # #RRGGBBAA renders the banned green; opacity is not a defence.
         self.assertIn("competitor-colour", rules_for("--accent: #1DB954FF"))
         self.assertIn("competitor-colour", rules_for("--accent: #1ed76080"))
         self.assertIn("competitor-colour", rules_for("0xFF1DB954"))
@@ -90,9 +79,6 @@ class TestBrand(unittest.TestCase):
         self.assertIn("competitor-colour", rules_for("rgb(0x1e,0xd7,0x60)"))
 
     def test_split_byte_literals_flag_across_lines(self):
-        # A formatter that puts one tuple byte per line must not hide the
-        # colour: the split-byte scan is multiline-aware and reports the
-        # line of the first byte.
         hits = find_violations("Color(\n  0x1D,\n  0xB9,\n  0x54,\n)")
         self.assertEqual([(2, "competitor-colour")], hits)
         self.assertIn(
@@ -113,7 +99,6 @@ class TestSpikeAllowlist(unittest.TestCase):
         self.assertNotIn(
             "youtube-extraction", rules_for("yt-dlp style client", path)
         )
-        # Every other rule still applies under the allowlist.
         self.assertIn("competitor-brand", rules_for("Spotify", path))
         self.assertIn("host-evidence-path", rules_for("/home/u/research/x", path))
 
@@ -142,8 +127,6 @@ class TestPathScan(unittest.TestCase):
         )
 
     def test_definitional_files_skip_content_scan(self):
-        # docs/guardrails.md states the ban list and so necessarily names the
-        # banned things; its content must not fail the gate.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = main(["clean_room_lint.py", "docs/guardrails.md"])
@@ -170,17 +153,13 @@ class TestMain(unittest.TestCase):
         self.assertIn("read-error", buf.getvalue())
 
     def test_report_never_prints_matched_bytes(self):
-        # Matched bytes must not reach public CI logs: file:line + rule
-        # id only.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = main(["clean_room_lint.py", "docs/youtube-backend-spike.md"])
-        self.assertEqual(0, rc)  # spike doc is allowlisted for extraction
+        self.assertEqual(0, rc)
         self.assertNotIn("yt-dlp", buf.getvalue())
 
     def test_path_violation_report_is_redacted(self):
-        # A banned path must fail without re-publishing its own bytes:
-        # the annotation carries the redacted path, never the shape.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = main(["clean_room_lint.py", "research/nntune-spotify/notes.txt"])

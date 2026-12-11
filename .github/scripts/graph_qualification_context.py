@@ -1,5 +1,3 @@
-"""Validate the fixed source and trusted execution context."""
-
 import re
 
 

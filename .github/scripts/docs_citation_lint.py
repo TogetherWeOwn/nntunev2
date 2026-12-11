@@ -68,10 +68,6 @@ from docs_link_lint import (  # noqa: E402
     markdown_source,
 )
 
-# The cited start must land on the anchor symbol, tolerating a one-line
-# doc-comment lead (``vault.rs:51-52`` cites the ``///`` line above the
-# const). A two-line drift already flags: the const block it was tuned
-# against moved exactly two lines while three citations stayed behind.
 LANDING_TOLERANCE_LINES = 1
 
 _MANIFEST_NAMES = ("Cargo.toml", "wrangler.toml", "package.json")
@@ -104,7 +100,6 @@ _HISTORICAL = re.compile(r"examined.head", re.IGNORECASE)
 
 
 def parse_ranges(ranges_text):
-    """Split "N" / "N-M" / comma unions into [(start, end)] int pairs."""
     parts = []
     for chunk in ranges_text.split(","):
         match = _RANGES.match(chunk)
@@ -117,7 +112,6 @@ def parse_ranges(ranges_text):
 
 
 def is_citation_content(content):
-    """True when a backticked span is a path:N / path:N-M citation."""
     match = _CITATION.match(content)
     if not match:
         return False
@@ -130,18 +124,11 @@ def is_citation_content(content):
 
 
 def split_citation(content):
-    """Split citation content into (path, [(start, end)])."""
     path, ranges_text = content.split(":", 1)
     return path, parse_ranges(ranges_text)
 
 
 def extract_anchor(content):
-    """Return the anchor symbol for a backticked span, or None.
-
-    Paths, URLs, multi-word prose and bare punctuation are not anchors.
-    ``X = ...`` anchors X, ``a::b`` anchors b, item declarations anchor
-    the declared name, and a plain identifier anchors itself.
-    """
     if "/" in content or "#" in content or "\\" in content:
         return None
     match = _ANCHOR_ASSIGN.match(content)
@@ -161,7 +148,6 @@ def extract_anchor(content):
 
 
 def crate_root_for(doc_abs, root):
-    """Nearest manifest ancestor of the doc, or None at the repo root."""
     directory = doc_abs.parent
     while True:
         for name in _MANIFEST_NAMES:
@@ -175,12 +161,6 @@ def crate_root_for(doc_abs, root):
 
 
 def _candidate_targets(path_text, doc_rel, root):
-    """Yield candidate absolute paths in resolution order.
-
-    Most-local scope wins, so a crate README citing ``Cargo.toml`` gets
-    its own manifest rather than the workspace root's; unambiguous
-    root-relative citations fall through to the root unchanged.
-    """
     text = path_text.lstrip("/")
     doc_dir = (root / doc_rel).parent
     try:
@@ -210,7 +190,6 @@ def _candidate_targets(path_text, doc_rel, root):
 
 
 def resolve_physical(path_text, doc_rel, root):
-    """Resolve a citation path to an existing file, or None."""
     for candidate in _candidate_targets(path_text, doc_rel, root):
         try:
             if candidate.is_file():
@@ -225,12 +204,6 @@ def _is_table_row(line):
 
 
 def split_units(numbered_lines):
-    """Group fence-stripped lines into anchor-analysis units.
-
-    Each table row and each list item is its own unit so anchors never
-    cross rows or bullets; other lines group into blank-delimited
-    paragraphs (soft wraps join).
-    """
     units = []
     current = []
     for lineno, line in numbered_lines:
@@ -255,10 +228,6 @@ def split_units(numbered_lines):
 
 
 def unit_spans(unit):
-    """Join a unit's lines and locate its backticked spans.
-
-    Returns (text, [(start, end, content, lineno)]).
-    """
     text = ""
     linenos = []
     for pos, (lineno, line) in enumerate(unit):
@@ -277,11 +246,6 @@ def unit_spans(unit):
 
 
 def _enclosing_group(text, pos):
-    """Return (open_idx, close_idx) of the paren/bracket group at pos.
-
-    Scans backtick-aware: backticked spans never open, close, or bound
-    a group. Returns None when pos sits outside any group.
-    """
     depth = 0
     idx = pos - 1
     in_code = False
@@ -322,13 +286,6 @@ def _enclosing_group(text, pos):
 
 
 def _chain_idents(text, spans, idx, direction):
-    """Collect ``A``, ``B`` and ``C``-style identifiers in an enumeration.
-
-    Walks from spans[idx] while the gaps hold only commas, slashes, or
-    and/or glue: ``zero_ttl... and over_long... (range)`` anchors both
-    tests, and the range passes when either lands at its start. Citations
-    and non-identifier spans break the chain.
-    """
     symbols = []
     pos = idx
     while 0 <= pos + direction < len(spans):
@@ -351,13 +308,6 @@ def _chain_idents(text, spans, idx, direction):
 
 
 def local_anchors(text, spans, idx):
-    """Anchor symbols adjacent to the citation span at spans[idx].
-
-    Four tight couplings only: IDENT before ``(citation)``, a citation
-    before ``(IDENT)``, an ``(IDENT, citation)`` pair (exactly one span
-    precedes the citation in its group), and ``IDENT in/from/at/per/via
-    citation``. ``A``, ``B`` and ``C`` enumerations anchor every link.
-    """
     start, end, _, _ = spans[idx]
     anchors = set()
     if idx > 0:
@@ -388,8 +338,6 @@ def local_anchors(text, spans, idx):
                         and inner[0][0] == prev[0]
                         and _PAREN_IDENT_GAP.match(gap)
                     ):
-                        # No chaining here: the group holds exactly one
-                        # span, and reaching outside it would be wrong.
                         anchors.add(symbol)
     if idx + 1 < len(spans):
         nxt = spans[idx + 1]
@@ -405,7 +353,6 @@ def local_anchors(text, spans, idx):
 
 
 def citation_occurrences(source_rel, root):
-    """Yield occurrence dicts for every citation in one markdown file."""
     try:
         text = markdown_source(root, source_rel).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -432,7 +379,6 @@ def citation_occurrences(source_rel, root):
 
 
 def twin_path_targets(source_rel, root):
-    """Map bare basenames to resolved files cited in full in this doc."""
     try:
         text = markdown_source(root, source_rel).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -459,7 +405,6 @@ def twin_path_targets(source_rel, root):
 
 
 def check_source(source_rel, root, line_cache):
-    """Return [(lineno, citation, reason)] violations for one file."""
     occurrences = citation_occurrences(source_rel, root)
     if not occurrences:
         return []
@@ -472,8 +417,6 @@ def check_source(source_rel, root, line_cache):
             candidates = twins.get(Path(occurrence["path"]).name, set())
             if len(candidates) == 1:
                 target = next(iter(candidates))
-        # A hostname/port or numeric image tag is not a missing source
-        # file. Resolve first so real repository paths still get checked.
         if target is None and _HOSTLIKE_HEAD.fullmatch(
             occurrence["path"].split("/", 1)[0]
         ):
@@ -522,9 +465,6 @@ def check_source(source_rel, root, line_cache):
                 continue
             if not anchors:
                 continue
-            # A single-line citation tolerates the same doc-comment lead as
-            # a range start; a range additionally caps the window at its end
-            # so a symbol below the cited span still flags.
             window_end = end if end > start else start + LANDING_TOLERANCE_LINES
             window = lines[start - 1 : min(window_end, start + LANDING_TOLERANCE_LINES)]
             landed = [

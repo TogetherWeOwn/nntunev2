@@ -21,7 +21,6 @@ def render(access_id, keys, *, writer=None, reader=None):
         raise ValueError("provide one or two distinct fixture keys")
     if any(len(key) > 128 or not KEY.fullmatch(key) for key in keys):
         raise ValueError("invalid fixture key")
-    # These alphabets have no Caddyfile, CEL or regexp metacharacters.
     paths = "|".join(f"/{BUCKET}/{key}" for key in sorted(keys))
     serving = ""
     if writer is not None or reader is not None:

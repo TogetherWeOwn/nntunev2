@@ -1,5 +1,3 @@
-"""Exercise the startup gate as invoked by the staging deploy steps."""
-
 from pathlib import Path
 import subprocess
 import sys

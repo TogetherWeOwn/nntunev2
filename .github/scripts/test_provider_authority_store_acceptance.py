@@ -1,11 +1,3 @@
-"""NON-AUTHORITATIVE / NOT INSTALLED; hermetic static + synthetic Rust acceptance.
-
-Run: python3 -B .github/scripts/test_provider_authority_store_acceptance.py
-Builder supplies tests/support/provider_authority_store_adapter.rs; frozen files
-are never edited. Missing adapter uses a compile-valid DENY-ALL witness, not a
-fake passing implementation. Cargo goes ONLY through the bounded slot pool.
-Static SQL inspection never executes SQL, even in an in-memory database.
-"""
 import hashlib
 import os
 from pathlib import Path
@@ -22,16 +14,10 @@ MODEL = "crates/nntune-core/src/provider_authority_store.rs"
 DESIGN = "docs/design/provider-authority-store/"
 SQL = DESIGN + "schema.sql"
 CONTRACT = DESIGN + "transaction-contract.json"
-# Containment is semantic, not a hash pin: unrelated edits to CI, runners or
-# workers must not redden this suite. Inventory reviewed at freeze: SQL lives in
-# migrations/ (migrations_gate.py, run_migration_tests.sh, ci.yml importer
-# list), workers/api/tests/sql/ and workers/mb/seed/; API tests include_str!
-# named migrations. None is an unanchored glob that reaches docs/.
 PROVIDER_STUB = "workers/stream/src/runtime.rs"
 STUB = re.compile(r"async fn provider\(&self, _user_id: &str\) -> core::result::Result<PoolProvider, ProbeError> \{\s*"
                   r"Err\(ProbeError::ProviderUnavailable\)\s*\}")
 NAMED = re.compile(r"provider[_-]authority[_-]store|docs/design/provider-authority")
-# Discovery that could load the inert SQL without naming it.
 DISCOVERY = re.compile(
     r"\*\*/\*\.sql|rglob\(\s*[\"'][^\"']*\.sql|"
     r"\bfind\s+(?:\.|/|docs|\"?\$\{?(?:ROOT|REPO\w*|GITHUB_WORKSPACE)\}?\"?)(?:\s|/)[^\n]*\.sql|"
@@ -41,8 +27,6 @@ VAULT = re.compile(
     r"nntune_api\s*::\s*vault|hyperdrive\s*\(\s*\"(?:HYPERDRIVE|\w*VAULT\w*)\"|"
     r"binding\s*=\s*\"(?:HYPERDRIVE|\w*VAULT\w*)\"", re.I)
 TEXT = (".rs", ".py", ".sh", ".js", ".mjs", ".ts", ".yml", ".yaml", ".toml", ".json", ".sql", ".example")
-# Closed durable facts, not permission to install the tables. Names below are
-# local DDL fixture names, not accepted wire fields or API operations.
 COLUMNS = {
     "play_origin": "v kind env play_intent_id authorization_id playback_request_id owner pool_owner track_id session_id session_epoch user_epoch library_epoch track_epoch material_epoch grant_digest grant_expires_at metadata_contract admission_id publication_id manifest_id manifest_revision manifest_digest source material_ref selection issued_at hard_deadline plan_digest",
     "probe_origin": "v kind env job_id attempt_id delivery_id owner pool_owner permission_epoch user_epoch admission_id job_generation source_selection_id selection_version selection_plan_digest audio_ordinal track_id manifest_id manifest_revision input_object_id input_revision input_digest accepted_projection_id accepted_projection_digest consumer operation issued_at hard_deadline plan_digest",
@@ -90,7 +74,6 @@ def strip_comments(path, text):
 
 
 def containment_errors(root, overlay=None):
-    """Overlay maps a repo path to replacement text, for self-test mutants."""
     overlay = overlay or {}
     paths = sorted(set(files(root)) | set(overlay))
 
@@ -206,7 +189,6 @@ class StaticAcceptance(unittest.TestCase):
 
 
 def mutants(root):
-    """Non-executed text mutants; each must be rejected by containment."""
     def plus(p, extra):
         return {p: (root / p).read_text() + "\n" + extra + "\n"}
     stub = (root / PROVIDER_STUB).read_text()
@@ -239,7 +221,6 @@ class ContainmentMutants(unittest.TestCase):
 
 
 def rust_acceptance():
-    # Generate only the integration-driver glue; no source or SQL is generated.
     name = "provider_authority_store_acceptance_" + str(os.getpid())
     path = CORE / "tests" / (name + ".rs")
     contract = FIXTURE / "provider_authority_store_contract.rs"

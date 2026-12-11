@@ -23,7 +23,6 @@ FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
 
 class NNTuneCloudflare(sweep.Cloudflare):
     def get_all(self, path, key=None):
-        # NNTune has no D1 sites and its deployment token has no D1 permission.
         return [] if path == "d1/database" else super().get_all(path, key)
 
     def delete(self, path):
@@ -54,7 +53,6 @@ class Databases:
             if not DATABASE.fullmatch(name) or (oid is not None and (type(oid) is not int or oid <= 0)):
                 continue
             if comment is None:
-                # Recover databases created just before a deployment stopped.
                 comment = MARKER + now.isoformat()
                 ddl = self.database_ddl(oid, name, f"""COMMENT ON DATABASE "{name}" IS '{comment}'""",
                                         "AND shobj_description(oid, 'pg_database') IS NULL")
@@ -92,7 +90,6 @@ class Databases:
             database_drop = ""
             if oid is not None:
                 database_drop = self.database_ddl(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
-            # Keep both drops and the final readback in one locked psql session.
             absent = self.locked(name, f"""{database_drop}
                 SELECT 'DROP ROLE "{runtime}"' FROM pg_roles
                 WHERE rolname = '{runtime}' AND shobj_description(oid, 'pg_authid') LIKE '{MARKER}%'

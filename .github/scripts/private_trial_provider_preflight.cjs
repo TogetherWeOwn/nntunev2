@@ -51,8 +51,6 @@ async function sendBodylessRequest(request) {
   }
 }
 
-// Expose the verified header-only replies to the shared WASM sender. The
-// process runs a single probe and restores the original Fetch on completion.
 async function qualify(bundle, endpoint, region, scope, credential, send = sendBodylessRequest) {
   const fetch = globalThis.fetch;
   globalThis.fetch = async (request) => {
@@ -74,7 +72,6 @@ async function qualify(bundle, endpoint, region, scope, credential, send = sendB
     );
     if (verdict === 'qualified' || verdict === 'refused') return verdict;
   } catch {
-    // Do not print exceptions, headers, input or provider bodies.
   } finally {
     globalThis.fetch = fetch;
   }

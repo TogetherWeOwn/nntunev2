@@ -1,31 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise the migrator end-to-end on the disposable PostgreSQL CI service.
-
-The atomicity claim of ``apply_migration.py`` — advisory lock, database
-pin, prior-history guard, migration body and tracking insert committing
-or rolling back as one — rests on psql's non-interactive
-``--single-transaction`` behaviour, which the unit tests (``compose()``
-only) cannot prove and which floats with the distro psql client. This
-test drives the real ``main()`` / ``psql()`` path against a throwaway
-database and proves:
-
-- a wrong expected database creates nothing, not even the tracking
-  table (DDL step), and records nothing via ``--record-only`` either;
-- applying out of manifest order refuses until priors are recorded;
-- the advisory lock is held while the migration body runs;
-- a mid-migration failure leaves neither schema change nor tracking row;
-- recorded rows under an identity name or a source-rename-history name
-  that are not a permitted (file, sha256) pair, and duplicate accepted
-  rows (current name plus alias), refuse before "already recorded", for
-  normal and record-only applies, with migration effects and rows left
-  unchanged, and history never satisfies a prior;
-- re-running the DDL revokes a stray non-owner write grant, table-level
-  or column-level (``pg_attribute.attacl``).
-
-No provider calls or deployed databases: require the workflow's exact
-throwaway endpoint, create a fresh fixture database, and refuse to
-reuse an existing one.
-"""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
@@ -52,7 +25,6 @@ def run_psql(env, sql):
     result = subprocess.run(ARGS, input=sql, env=env, text=True,
                             capture_output=True, timeout=15)
     if result.returncode != 0:
-        # Never print connection details or database stderr.
         raise RuntimeError("apply fixture PostgreSQL execution failed")
     return result.stdout.strip()
 
@@ -64,15 +36,11 @@ def scalar(env, sql):
 def assert_psql_fails(env, sql):
     result = subprocess.run(ARGS, input=sql, env=env, text=True,
                             capture_output=True, timeout=15)
-    # Never print connection details or database stderr.
     assert result.returncode != 0, "expected psql to fail, but it succeeded"
 
 
 MIGRATIONS = {
     "0002_alpha.sql": "CREATE TABLE alpha (id int);\n",
-    # Records, from inside the migration body, whether this backend
-    # holds a granted advisory lock — true only if the guard's
-    # pg_advisory_xact_lock ran in the same transaction before the body.
     "0003_beta.sql": (
         "CREATE TABLE beta (id int);\n"
         "CREATE TABLE lock_probe (held boolean NOT NULL);\n"
@@ -130,8 +98,6 @@ BAD_SHA = "f" * 64
 
 
 def history_manifest(root):
-    """Separate manifest: 0010 has an alias and a multi-hop history
-    chain attached to it; 0011 (0012's prior) has an edge of its own."""
     edges = {
         "0010_hist.sql": [("0010_hist_hop.sql", "0010_hist_prior.sql"),
                           ("0010_hist_prior.sql", "0010_hist.sql")],
@@ -193,7 +159,6 @@ def run_history_cases(fixture, manifest, test_env):
         with contextlib.redirect_stderr(stderr):
             code = apply(name, record_only=record_only)
         assert code == 1, (name, rows)
-        # The refusal must come from the intended guard, not any failure.
         assert diagnostic in stderr.getvalue(), (name, rows, stderr.getvalue())
         assert all_rows(test_env) == before, "refusal changed recorded rows"
         assert scalar(test_env, f"SELECT to_regclass('public.{table}') IS NULL;") == "t"
@@ -202,17 +167,13 @@ def run_history_cases(fixture, manifest, test_env):
     base = all_rows(test_env)
     good = history_sha("0010_hist.sql")
 
-    # Different-byte historical row under a source-history name.
     refused("0010_hist.sql", "hist_current", [("0010_hist_prior.sql", BAD_SHA)])
     print("apply-migration-postgres: passed history-different-bytes-refused")
 
-    # A good current row must not hide a conflicting historical row:
-    # the deny check runs before "already recorded" (which is exit 0).
     refused("0010_hist.sql", "hist_current",
             [("0010_hist.sql", good), ("0010_hist_prior.sql", BAD_SHA)])
     print("apply-migration-postgres: passed good-current-bad-history-refused")
 
-    # record-only takes the same guard.
     refused("0010_hist.sql", "hist_current",
             [("0010_hist_prior.sql", BAD_SHA)], record_only=True)
     refused("0010_hist.sql", "hist_current",
@@ -220,22 +181,15 @@ def run_history_cases(fixture, manifest, test_env):
             record_only=True)
     print("apply-migration-postgres: passed history-record-only-refused")
 
-    # Current name plus alias both recorded: more than one accepted row.
     refused("0010_hist.sql", "hist_current",
             [("0010_hist.sql", good), ("0010_hist_old.sql", good)])
     print("apply-migration-postgres: passed current-and-alias-duplicate-refused")
 
-    # Multi-hop: an intermediate path that is no alias is still denied.
     refused("0010_hist.sql", "hist_current", [("0010_hist_hop.sql", BAD_SHA)])
 
-    # Right bytes under a history name are still not an identity.
     refused("0010_hist.sql", "hist_current", [("0010_hist_prior.sql", good)])
 
-    # A good prior cannot hide conflicting prior history, and history
-    # rows never satisfy the prior.
     first = history_sha("0011_first.sql")
-    # 0010 is seeded as a good unrelated prior in both negative cases so
-    # a missing prior cannot mask the history guard, which runs first.
     prior_0010 = ("0010_hist.sql", good)
     refused("0012_second.sql", "hist_second",
             [prior_0010, ("0011_first.sql", first),
@@ -249,8 +203,6 @@ def run_history_cases(fixture, manifest, test_env):
     print("apply-migration-postgres: passed duplicate-prior-refused")
 
     assert all_rows(test_env) == base
-    # Positive controls: with clean rows the same applies succeed, and
-    # an alias row alone is accepted.
     assert apply("0010_hist.sql") == 0
     assert apply("0011_first.sql") == 0
     assert apply("0012_second.sql") == 0
@@ -304,51 +256,37 @@ def main():
         "PGPASSWORD": "ci-throwaway", "PGDATABASE": "nntune_ci",
         "PGSSLMODE": "disable", "PGCONNECT_TIMEOUT": "5",
     })
-    # No IF NOT EXISTS: an existing database must never become our test target.
     run_psql(env, f"CREATE DATABASE {TEST_DB};")
     test_env = {**env, "PGDATABASE": TEST_DB}
     try:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Fixture(pathlib.Path(tmp))
 
-            # Wrong expected database: the guarded DDL step must leave
-            # no tracking table behind in the connected database.
             assert fixture.apply("0002_alpha.sql", expect_database=OTHER_DB) == 1
             assert scalar(test_env, "SELECT to_regclass('public.schema_migrations') IS NULL;") == "t"
             assert scalar(test_env, "SELECT to_regclass('public.alpha') IS NULL;") == "t"
             print("apply-migration-postgres: passed wrong-database-ddl")
 
-            # Out of order: 0003 refuses until 0002 is recorded.
             assert fixture.apply("0003_beta.sql") == 1
             assert scalar(test_env, "SELECT to_regclass('public.beta') IS NULL;") == "t"
             assert recorded_files(test_env) == ""
             print("apply-migration-postgres: passed out-of-order-refused")
 
-            # In order: both apply, and the lock probe recorded from
-            # inside 0003's body proves the advisory lock was held
-            # while the body ran, in the same transaction.
             assert fixture.apply("0002_alpha.sql") == 0
             assert fixture.apply("0003_beta.sql") == 0
             assert recorded_files(test_env) == "0002_alpha.sql,0003_beta.sql"
             assert scalar(test_env, "SELECT held FROM lock_probe;") == "t"
             print("apply-migration-postgres: passed in-order-and-lock-held")
 
-            # Already recorded is a no-op, not a failure.
             assert fixture.apply("0002_alpha.sql") == 0
             assert recorded_files(test_env) == "0002_alpha.sql,0003_beta.sql"
             print("apply-migration-postgres: passed already-recorded-noop")
 
-            # Mid-migration failure: neither the schema change nor the
-            # tracking row survives (the --single-transaction claim).
             assert fixture.apply("0004_broken.sql") == 1
             assert scalar(test_env, "SELECT to_regclass('public.should_not_exist') IS NULL;") == "t"
             assert recorded_files(test_env) == "0002_alpha.sql,0003_beta.sql"
             print("apply-migration-postgres: passed mid-migration-failure-atomic")
 
-            # --record-only against the wrong database records nothing:
-            # drive compose()+psql() directly so the in-transaction
-            # current_database() check (not main's URL precheck) is
-            # what refuses.
             sql, *_ = apply_migration.compose(
                 fixture.root / "0004_broken.sql", fixture.manifest, "apply-fixture",
                 record_only=True, expect_database=OTHER_DB)
@@ -361,7 +299,6 @@ def main():
             assert recorded_files(test_env) == "0002_alpha.sql,0003_beta.sql"
             print("apply-migration-postgres: passed record-only-wrong-database")
 
-            # Record-only happy path for a file applied by hand.
             run_psql(test_env, MIGRATIONS["0005_own_txn.sql"])
             assert fixture.apply("0005_own_txn.sql", record_only=True) == 1, \
                 "0005 must refuse while 0004 is unrecorded"
@@ -371,8 +308,6 @@ def main():
                 "0002_alpha.sql,0003_beta.sql,0004_broken.sql,0005_own_txn.sql")
             print("apply-migration-postgres: passed record-only-in-order")
 
-            # Privilege pinning: a stray non-owner write grant is
-            # revoked by the next DDL execution; read grants survive.
             run_psql(test_env, "GRANT INSERT, SELECT ON public.schema_migrations TO PUBLIC;")
             apply_migration.psql(
                 test_env, apply_migration.ddl_sql(TEST_DB), single_transaction=True)
@@ -384,12 +319,6 @@ def main():
             assert grants == "SELECT", f"expected only SELECT for PUBLIC, got {grants!r}"
             print("apply-migration-postgres: passed write-privileges-pinned")
 
-            # Column-level pinning: column privileges live in
-            # pg_attribute.attacl, invisible to the relacl pass. A role
-            # holding ONLY column INSERT can forge a tracking row
-            # (applied_at defaults) until the next DDL run revokes it;
-            # column SELECT must survive. Roles are cluster-global, so
-            # the scenario drops its role again in the finally.
             run_psql(test_env, "CREATE ROLE apply_column_sneak;")
             try:
                 run_psql(test_env, """
@@ -403,8 +332,6 @@ def main():
                           "INSERT INTO public.schema_migrations "
                           "(file, sha256, applied_by) VALUES "
                           f"('0006_forged.sql', '{'f' * 64}', 'sneak');")
-                # Pre-DDL the forged insert succeeds, so the post-DDL
-                # failure below cannot pass vacuously.
                 run_psql(test_env, forged)
                 run_psql(test_env, "DELETE FROM public.schema_migrations "
                                    "WHERE file = '0006_forged.sql';")

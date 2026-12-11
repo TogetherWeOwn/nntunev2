@@ -1,5 +1,3 @@
-"""Rehearse the registered upload migration on fresh and populated databases."""
-
 from contextlib import contextmanager
 import hashlib
 import os
@@ -59,7 +57,6 @@ STATEMENTS = (
 
 @contextmanager
 def scratch_database(env, name):
-    # Refuse if this database already exists. Only drop a database we created.
     run_psql(env, f"CREATE DATABASE {name} TEMPLATE template0;")
     try:
         yield {**env, "PGDATABASE": name}
@@ -78,7 +75,6 @@ class UploadMigrationTests(unittest.TestCase):
     def check_scoped_calls(self, env):
         for role in ROLES[:2]:
             self.assertTrue(run_psql(env, f"SET ROLE {role};\n" + OLD_ROWS))
-        # Create temporary invoker wrappers from the unchanged worker SQL.
         wrappers = []
         for name, args, result in STATEMENTS:
             query = (API_SQL / f"ingest_session_{name}.sql").read_text()
@@ -109,8 +105,6 @@ class UploadMigrationTests(unittest.TestCase):
         filename = "0062_ingest_sessions.sql"
         earlier = app_files[:app_files.index(filename)]
         contents = (manifest.parent / filename).read_bytes()
-        # This registration adds a new migration. Keep the former fixture
-        # source byte-identical until its removal can land separately.
         self.assertEqual(contents, (API_SQL / "ingest_session_schema.sql").read_bytes())
         checksum = hashlib.sha256(contents).hexdigest()
         self.assertEqual(migrations_gate.check_manifest(ROOT), 0)
@@ -130,7 +124,6 @@ class UploadMigrationTests(unittest.TestCase):
                     run_psql(db, SEED)
                     before = run_psql(db, OLD_ROWS)
                     self.assertTrue(before)
-                    # Fail the receipt INSERT after the candidate DDL ran.
                     run_psql(db, "ALTER TABLE public.schema_migrations ADD CONSTRAINT "
                              f"fixture_refuse_receipt CHECK (file <> '{filename}');")
                     with self.assertRaisesRegex(migrator.ApplyError, "psql failed"):
@@ -157,7 +150,6 @@ class UploadMigrationTests(unittest.TestCase):
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("requires the disposable GitHub-hosted PostgreSQL service")
-    # Fully replace libpq environment and pin the address before the first connection.
     ENV = {
         "PATH": os.environ["PATH"], "PGHOSTADDR": "127.0.0.1", "PGPORT": "5432",
         "PGDATABASE": "nntune_ci", "PGUSER": "postgres", "PGPASSWORD": "ci-throwaway",

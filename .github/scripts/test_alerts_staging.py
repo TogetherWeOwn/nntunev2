@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Builder-owned offline regression fixtures for the staging deployment lane."""
-
 import copy
 import hashlib
 import io
@@ -90,10 +88,6 @@ class VerificationTests(unittest.TestCase):
                 self.verify(data)
 
     def test_observability_key_omitted_by_live_settings_is_off(self):
-        # Live GET .../scripts/<worker>/settings for the deployed staging Worker
-        # (observability disabled) returned placement, compatibility_date,
-        # compatibility_flags, usage_model, tags, tail_consumers, logpush,
-        # annotations and bindings on 2026-10-31: no "observability" key at all.
         data = fixtures()
         del data[0]["observability"]
         self.assertEqual(self.verify(data)["version_id"], "version-id")
@@ -186,8 +180,6 @@ def unrelated(count, start=0):
 
 
 def page_info(page, count, total_count, **extra):
-    # Shape observed read-only from the live list endpoint on 2026-10-31:
-    # page/per_page/count/total_count, with the optional total_pages omitted.
     return {"page": page, "per_page": 1000, "count": count, "total_count": total_count, **extra}
 
 
@@ -259,17 +251,13 @@ class PaginationAndTransportTests(unittest.TestCase):
                 return pages[len(calls) - 1]
             return get
         cases = [
-            # Count claims more items than the single page delivers.
             ([{"result": fixtures()[1], "result_info": page_info(1, 1, 5)}],
              "NAMESPACE_COUNT_MISMATCH"),
-            # Short nonterminal page.
             ([{"result": unrelated(999), "result_info": page_info(1, 999, 1001)}],
              "NAMESPACE_COUNT_MISMATCH"),
-            # Total drifts between pages.
             ([{"result": unrelated(1000), "result_info": page_info(1, 1000, 1001)},
               {"result": fixtures()[1], "result_info": page_info(2, 1, 1002)}],
              "NAMESPACE_COUNT_MISMATCH"),
-            # Overlapping pages cannot fake completeness.
             ([{"result": unrelated(1000), "result_info": page_info(1, 1000, 1001)},
               {"result": unrelated(1), "result_info": page_info(2, 1, 1001)}],
              "NAMESPACE_DUPLICATE_ID"),

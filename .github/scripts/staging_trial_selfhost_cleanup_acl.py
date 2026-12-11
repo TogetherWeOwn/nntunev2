@@ -48,8 +48,6 @@ def cleanup_acl_sql(pins, cleanup_oid, *, install):
         "catalogue_s3_sources", "private_library_admissions", "storage_validated_digest_references",
     ))
     entries.extend([
-        # The source lookup locks the row. The statement trigger prevents
-        # using the required UPDATE privilege to change its publication.
         (*cleanup, "TABLE", "public.catalogue_s3_sources", "UPDATE", "accepted_seq"),
         (*cleanup, "TABLE", "public.storage_validated_digest_winners", "UPDATE", "deleting_at"),
         (*cleanup, "FUNCTION", LOCK_WINNER, "EXECUTE", ""),

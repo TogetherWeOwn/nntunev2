@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for check_traceability.
-
-All cases build throwaway matrix/list pairs in a temp directory, so the
-fail-then-pass behavior is pinned without touching the real matrix: a fully
-cited pair passes, while a missing spec, a stale path, a stale title, an
-unknown quote, and an unparseable list each fail with the drift named.
-"""
-
 import contextlib
 import io
 import os
@@ -84,15 +76,12 @@ class CheckTraceabilityTest(unittest.TestCase):
         self.assertIn("dummy probe title", drifts[0])
 
     def test_wrapped_stale_title_across_lines_fails(self):
-        # Matrix prose is hard-wrapped: a stale title split over two lines
-        # must still drift, not pass unchecked.
         matrix = MATRIX_COVERING_BOTH + '"renamed away\ntitle"\n'
         drifts = self.run_check(matrix, LIST_TWO_FILES)
         self.assertEqual(len(drifts), 1)
         self.assertIn("renamed away title", drifts[0])
 
     def test_main_drift_is_exit_1_with_one_error_per_drift(self):
-        # Drift path via main(): exit 1 with one ::error:: line per drift.
         matrix = (
             MATRIX_COVERING_BOTH
             + '"renamed away title"\n`e2e/tests/vanished.spec.ts`\n'

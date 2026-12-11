@@ -1,10 +1,3 @@
-"""Prove a code-only production deploy keeps what the live Workers already hold.
-
-The deploy never uploads runtime secrets, so it must not lose them. `snapshot` records the
-live secret names and plain vars, `check` refuses a rendered config that would drop a live
-var, and `verify` confirms the secrets survived and the new build is serving.
-"""
-
 import json
 import os
 import sys
@@ -38,7 +31,6 @@ def _fetch(worker):
         return json.load(response)
 
 
-# Artwork and the Stream pipelined first byte are switched off by omitting these, so withdrawing them is not a dropped var.
 OMIT_TO_DISABLE_VARS = {
     "ART_ENABLED", "ART_PUBLIC_ORIGIN", "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE",
 }

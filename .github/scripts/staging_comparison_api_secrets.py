@@ -1,5 +1,3 @@
-"""Add only the protected comparison's scoped bindings to a deploy input."""
-
 import json
 import os
 from pathlib import Path

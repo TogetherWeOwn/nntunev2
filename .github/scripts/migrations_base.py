@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 class BaseError(Exception):
-    """An event/checkout mismatch or unavailable comparison history."""
+    pass
 
 
 def git(root, *args):
@@ -94,8 +94,6 @@ def resolve(root, env):
         git(root, "merge-base", "--is-ancestor", base, tested)
     elif event == "push" and payload.get("before") != "0" * 40:
         base = require_commit(root, event_sha(payload.get("before"), "push before"))
-        # Shared main CI slot: compare against the last green-tested main
-        # commit, which must be `before` or one of its ancestors.
         if env.get("CI_MAIN_TESTED_BASE"):
             tested_base = require_commit(root, event_sha(env["CI_MAIN_TESTED_BASE"], "last tested main"))
             git(root, "merge-base", "--is-ancestor", tested_base, base)

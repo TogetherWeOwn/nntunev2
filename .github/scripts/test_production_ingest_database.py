@@ -1,5 +1,3 @@
-"""Offline tests for the production programmatic ingest database step."""
-
 import json
 from pathlib import Path
 import sys
@@ -85,7 +83,6 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
 
     def test_login_checks_cover_every_reviewed_grant(self):
         writer, auth = step.required_grants("writer"), step.required_grants("auth")
-        # The reviewer's example: status needs the writer's table-level SELECT on reservations.
         self.assertIn("has_table_privilege(current_user, 'public.ingest_session_reservations', 'SELECT')", writer)
         self.assertIn("has_column_privilege(current_user, 'public.ingest_session_reservations', "
                       "'multipart_upload_id', 'UPDATE')", writer)
@@ -107,7 +104,6 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         with patch.object(step, "psql", return_value="enrolled\n") as psql:
             step.verify_enrollment(env, SEED)
         auth, writer = (call.args[1] for call in psql.call_args_list)
-        # Exactly the row the Worker accepts: ingest-only, created in the past, within the native ceiling.
         self.assertIn("scopes = ARRAY['ingest:submit']::text[]", auth)
         self.assertIn("created_at <= extract(epoch FROM clock_timestamp())::bigint", auth)
         self.assertIn(f"expires_at <= created_at + {step.MAX_CREDENTIAL_TTL_SECS}", auth)
@@ -125,7 +121,6 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         self.assertIn("scopes = ARRAY['ingest:submit']::text[]", sql)
         env = {"PRODUCTION_DATABASE_OID": "24680", "PRODUCTION_DB_HOST": "nntune.postgres.psdb.cloud",
                "PRODUCTION_PROGRAMMATIC_INGEST_SEED": json.dumps(SEED)}
-        # With a seed, verify-logins refuses without the migrator, so the owner proof cannot be skipped.
         with patch.dict(step.os.environ, env, clear=True), patch.object(step, "verify_login"), \
                 patch.object(step, "verify_enrollment"), patch.object(step, "psql") as psql:
             self.assertEqual(step.main(["verify-logins"]), 1)
@@ -144,7 +139,7 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
                 step.database_oid({"PRODUCTION_DATABASE_OID": raw})
         with patch.dict(step.os.environ, {"PRODUCTION_DATABASE_OID": "24680"}, clear=True):
             self.assertEqual(step.main(["unknown"]), 1)
-            self.assertEqual(step.main(["apply"]), 1)  # missing migrator URL
+            self.assertEqual(step.main(["apply"]), 1)
 
     def test_login_identity_is_the_exact_production_role(self):
         env = {"PRODUCTION_DB_HOST": "nntune.postgres.psdb.cloud", "PRODUCTION_DATABASE_OID": "24680",
@@ -162,7 +157,6 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         self.assertIn("'DELETE', 'TRUNCATE'", query)
         self.assertIn("a.grantee = 0 AND a.privilege_type = 'CONNECT'", query)
         self.assertIn("'public.native_rest_credentials', 'last_used_at', 'SELECT'", query)
-        # The auth login's allow-list holds only its credential columns.
         self.assertNotIn("('public.ingest_session_reservations', 'SELECT')", step.no_other_grants("auth"))
         env.update(PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN="nntune_ingest_session_writer_production.aaaaaaaaaa",
                    PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD="synthetic")
@@ -174,13 +168,11 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         self.assertNotIn("public.native_rest_credentials", allowed)
         self.assertNotIn("public.users", allowed)
         self.assertNotIn("'DELETE')", allowed.split("NOT IN")[1])
-        # Columns are compared one by one: an UPDATE on one reservation column never covers principal_id.
         self.assertIn("('public.ingest_session_reservations', 'idle_deadline', 'UPDATE')", allowed)
         self.assertNotIn("'principal_id', 'UPDATE'", allowed)
         self.assertNotIn("('public.ingest_session_reservations', 'UPDATE')", allowed)
         self.assertIn("has_column_privilege(current_user, c.oid, a.attnum, p)", allowed)
         self.assertIn("'MAINTAIN'", allowed)
-        # Grants must sit on the reviewed overlay, proven by its receipt.
         _, digest = step.compose(step.ROOT, step.ROOT, database=step.PRODUCTION_DATABASE, production_oid=24680)
         self.assertIn(f"= 'programmatic-ingest {digest}'", query)
         with patch.object(step, "psql", return_value=""), self.assertRaises(ValueError):
@@ -188,7 +180,6 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         self.assertIn("AND r.rolconnlimit = 6", query)
 
     def test_role_limit_leaves_headroom_above_the_hyperdrive_pool(self):
-        # The reviewed plan: the Window 3 rehearsal values, auth and writer role limit 6 over a pool of 5.
         self.assertEqual(step.role_connection_limit("auth"), 6)
         self.assertEqual(step.role_connection_limit("writer"), 6)
         cases = {"rehearsal": (6, 5, 1, True), "default pool over a 4-limit login": (4, 60, 1, False),

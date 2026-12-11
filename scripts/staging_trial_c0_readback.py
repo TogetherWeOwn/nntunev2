@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Report C0 capacity and confirmations from a redacted JSON summary on stdin."""
-
 import json
 import re
 import sys

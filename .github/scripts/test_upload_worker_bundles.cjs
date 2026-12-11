@@ -49,7 +49,6 @@ for (const [worker, method, path, status, code] of [
 test('ordinary MB release refuses the retired snapshot backend', async (t) => {
   const runtime = releaseRuntime('mb', { MB_BACKEND: 'r2snapshot' });
   t.after(() => runtime.dispose());
-  // The retired backend serves health before checking its benchmark token.
   const response = await runtime.dispatchFetch(origin + '/healthz', {
     signal: AbortSignal.timeout(10_000),
   });

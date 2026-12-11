@@ -25,14 +25,9 @@ from pathlib import Path
 TARGET_ROUTE_RAW_BYTES = 150_000
 TARGET_ROUTE_GZIP_BYTES = 60_000
 TARGET_ROUTE_SPECIFIC_GZIP_BYTES = 40_000
-# Routes that meet the targets today and must keep meeting them. Add a route here
-# when its redesign lands under the targets; never remove one to turn a red build green.
 ENFORCED_ROUTES = ("/", "/login")
-# Mirrors apps/web/src/lib/shell/public-routes.ts (pinned by a self-test).
 PUBLIC_BASES = ("/login", "/signup", "/pricing", "/demo", "/auth", "/s")
-# Modules apps/web/src/routes/+layout.ts imports before hydration, per route kind.
 LOAD_TIME_IMPORTS = {"src/lib/player/AppPlayer.svelte": "app"}
-# Same-origin scripts apps/web/src/app.html loads before first paint (pinned).
 RENDER_BLOCKING = ("appearance-init.js",)
 WEB_DIR = Path(__file__).resolve().parents[2] / "apps" / "web"
 DEFAULT_OUTPUT_DIR = WEB_DIR / ".svelte-kit" / "output"
@@ -49,7 +44,7 @@ const graph = {}; const stack = JSON.parse(readFileSync(0, 'utf8')); while (stac
   stack.push(...graph[file].filter((to) => !to.startsWith('!'))); } console.log(JSON.stringify(graph));"""
 
 
-class InitialJsError(Exception):  # initial JS could not be measured safely
+class InitialJsError(Exception):
     pass
 
 
@@ -92,7 +87,7 @@ def parse_server_manifest(server_dir: Path) -> tuple[list[str], dict[str, list[i
             if not isinstance(route_id, str) or route_id in seen:
                 raise InitialJsError(f"invalid or duplicate route id {route_id!r} in {str(path)!r}")
             seen.add(route_id)
-            if page is not None:  # endpoint-only routes ship no client JS
+            if page is not None:
                 routes[route_id] = [*(n for n in page["layouts"] if n is not None), page["leaf"]]
                 errors.add(page["errors"][0])
     except (KeyError, TypeError, IndexError) as exc:
@@ -116,7 +111,6 @@ def node_imports(server_dir: Path, index: int) -> list[str]:
 
 
 def load_time_files(client_dir: Path, root_file: str, nodes: dict[int, list[str]]) -> dict[str, str]:
-    """Load-time chunk per route kind (one root-layout dynamic import by ``src`` or chunk name); checks node chunks."""
     path = client_dir / ".vite" / "manifest.json"
     try:
         manifest = json.loads(read_regular(path))
@@ -165,7 +159,7 @@ def measure_routes(output_dir: Path) -> list[dict]:
         return sum(sizes[n][0] for n in names), sum(sizes[n][1] for n in names)
 
     starts = {*entry, *(f for files in nodes.values() for f in files), *player.values()}
-    size(starts)  # validates every root before node reads it
+    size(starts)
     graph = run_node(READ_GRAPH, [str(client_dir.resolve())], json.dumps(sorted(starts)))
     if not isinstance(graph, dict) or not starts <= graph.keys():
         raise InitialJsError("node returned an incomplete import graph")
@@ -186,7 +180,7 @@ def measure_routes(output_dir: Path) -> list[dict]:
     rows = []
     for route_id, route_nodes in routes.items():
         kind = "public" if route_id == "/" or any(route_id == b or route_id.startswith(f"{b}/") for b in PUBLIC_BASES) else "app"
-        baseline = shared | extra.get(kind, set())  # app routes share the player
+        baseline = shared | extra.get(kind, set())
         files = baseline | closure({f for n in route_nodes for f in nodes[n]})
         raw, gz = size(files)
         rows.append(dict(route=route_id, kind=kind, files=len(files), raw=raw, gzip=gz, specific=size(files - baseline)[1]))
@@ -194,7 +188,6 @@ def measure_routes(output_dir: Path) -> list[dict]:
 
 
 def overages(rows: list[dict]) -> tuple[list[str], list[str]]:
-    """Return ``(failures, warnings)``: targets exceeded on enforced and on other routes."""
     limits = {"raw": TARGET_ROUTE_RAW_BYTES, "gzip": TARGET_ROUTE_GZIP_BYTES, "specific": TARGET_ROUTE_SPECIFIC_GZIP_BYTES}
     failures, warnings = [], []
     for r in rows:
@@ -206,7 +199,7 @@ def overages(rows: list[dict]) -> tuple[list[str], list[str]]:
 def publish(rows: list[dict], over: list[str], warned: list[str]) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
-    if over:  # one annotation; the full list is in the log
+    if over:
         print(f"::error::initial JS over budget {len(over)} time(s); first: {over[0]}", flush=True)
     if warned:
         print(f"::warning::initial JS over target on {len(warned)} route-limit(s) not yet enforced; first: {warned[0]}", flush=True)

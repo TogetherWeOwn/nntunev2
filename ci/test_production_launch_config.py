@@ -439,7 +439,6 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct libraries"):
             launch.kofra_secrets(same_library, "api", launch.api_config(
                 same_library, verified_hyperdrive_ids=(APP_DB, auth, writer)))
-        # A separate publication namespace still shares the provider and root.
         for change in ({"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "5d" * 32},
                        {"PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT": "00000000-0000-4000-8000-000000000009"},
                        {"PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION": "00000000-0000-4000-8000-000000000009"},
@@ -476,14 +475,12 @@ class ProductionLaunchConfig(unittest.TestCase):
                        {"pepper_version": "2"}):
             with self.subTest(seed=change), self.assertRaisesRegex(ValueError, "SEED"):
                 launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_SEED": launch.json.dumps(seed | change)})
-        # Padded, standard-alphabet, short and non-canonical peppers would break the live API.
         for pepper in ("W1tb" * 10 + "W1s=", "+" * 43, "W1tb" * 10 + "W1", "W1tb" * 10 + "W1t"):
             with self.subTest(pepper=pepper), self.assertRaisesRegex(ValueError, "PEPPER_BASE64"):
                 launch.ingest_secrets(INGEST | {"PRODUCTION_NATIVE_REST_PEPPER_BASE64": pepper})
         for bearer in ("", "ntk_" + "K" * 42 + "-", "ntk_" + "L" * 43):
             with self.subTest(bearer=bearer), self.assertRaisesRegex(ValueError, "SMOKE_BEARER"):
                 launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER": bearer})
-        # Both ends of the Worker's 32..256-byte pepper range are accepted.
         for size in (32, 256):
             pepper = _b64.urlsafe_b64encode(bytes(range(size % 256)) if size < 256 else bytes(range(256))).rstrip(b"=")
             pepper = pepper.decode()

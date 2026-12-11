@@ -39,15 +39,8 @@ from pathlib import Path
 
 TARGET = "wasm32-unknown-unknown"
 
-# Per-Worker cargo timeout, in seconds. Timeouts become ``error`` rows so
-# collect_rows() keeps measuring the remaining Workers.
 BUILD_TIMEOUT_SECONDS = 300
 
-# One entry per Worker. ``kind`` selects how the crate is addressed:
-# standalone crates (own Cargo.toml, own target dir) vs the stream/youtube
-# crates (workspace members, repo-root target dir). Only the api crate has a
-# committed, audited Cargo.lock, so only it builds with ``--locked`` --
-# matching the required CI lanes for each crate.
 WORKERS = (
     {
         "worker": "api",
@@ -101,7 +94,6 @@ WORKERS = (
 
 
 def cargo_args(spec: dict) -> list[str]:
-    """Build the ``cargo build`` argv for one worker spec."""
     args = ["cargo", "build", "--release", "--target", TARGET]
     if spec["kind"] == "manifest":
         args += ["--manifest-path", spec["manifest"]]
@@ -113,12 +105,10 @@ def cargo_args(spec: dict) -> list[str]:
 
 
 def wasm_path(root: Path, spec: dict) -> Path:
-    """Expected release ``.wasm`` artifact for one worker spec."""
     return root / spec["target_dir"] / TARGET / "release" / spec["wasm"]
 
 
 def format_bytes(n: int | None) -> str:
-    """Human-readable byte count for the size table (``n/a`` when unknown)."""
     if n is None:
         return "n/a"
     if n < 1024:
@@ -129,12 +119,10 @@ def format_bytes(n: int | None) -> str:
 
 
 def gzip_size(path: Path) -> int:
-    """gzip level-9 compressed size of a file (fixed mtime: deterministic)."""
     return len(gzip.compress(path.read_bytes(), compresslevel=9, mtime=0))
 
 
 def summarize_failure(output: str, returncode: int) -> str:
-    """One-line summary of a failed build for the table status cell."""
     tail = "; ".join(
         seg for seg in (line.strip() for line in output.splitlines()[-5:]) if seg
     )
@@ -144,7 +132,6 @@ def summarize_failure(output: str, returncode: int) -> str:
 
 
 def build_worker(root: Path, spec: dict) -> tuple[bool, str]:
-    """Run the release wasm build for one worker. Returns (ok, detail)."""
     try:
         proc = subprocess.run(
             cargo_args(spec),
@@ -164,7 +151,6 @@ def build_worker(root: Path, spec: dict) -> tuple[bool, str]:
 
 
 def measure_worker(root: Path, spec: dict) -> tuple[int | None, int | None, str]:
-    """Measure raw + gzip bytes for one worker's ``.wasm`` artifact."""
     path = wasm_path(root, spec)
     try:
         if not path.is_file():
@@ -177,7 +163,6 @@ def measure_worker(root: Path, spec: dict) -> tuple[int | None, int | None, str]
 
 
 def render_table(rows: list[dict]) -> str:
-    """Render the per-Worker size rows as a markdown table."""
     lines = [
         "## Worker Wasm sizes (report-only, gzip-9 proxy)",
         "",
@@ -188,11 +173,6 @@ def render_table(rows: list[dict]) -> str:
         "| --- | ---: | ---: | ---: | ---: | --- |",
     ]
     for row in rows:
-        # The status cell must stay on one line or the markdown table
-        # breaks; flatten any stray newlines defensively (build summaries
-        # already arrive single-line from summarize_failure). Escape pipes
-        # too: rustc diagnostics almost always contain `|` gutter lines, and
-        # an unescaped pipe splits the cell and drops the error detail.
         status = row["status"].replace("\n", " ").replace("|", "\\|")
         lines.append(
             "| `{worker}` | {raw_h} | {gz_h} | {raw} | {gz} | {status} |".format(
@@ -208,7 +188,6 @@ def render_table(rows: list[dict]) -> str:
 
 
 def collect_rows(root: Path, skip_build: bool) -> list[dict]:
-    """Build (unless skipped) and measure every Worker. Never raises."""
     rows = []
     for spec in WORKERS:
         status = "ok"
@@ -239,7 +218,6 @@ def collect_rows(root: Path, skip_build: bool) -> list[dict]:
 
 
 def publish(table: str) -> None:
-    """Print the table; also append it to the CI job summary when set."""
     print(table, end="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -247,7 +225,6 @@ def publish(table: str) -> None:
             with open(summary, "a", encoding="utf-8") as fh:
                 fh.write(table)
         except OSError as exc:
-            # The report itself must not fail: stdout already has the table.
             print(f"warning: could not append job summary: {exc}", file=sys.stderr)
 
 
@@ -263,7 +240,6 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     rows = collect_rows(root, skip_build=args.skip_build)
     publish(render_table(rows))
-    # Warning-only: per-Worker failures are rows, not an exit code.
     return 0
 
 

@@ -1,5 +1,3 @@
-"""Regression tests for canonical Worker build and upload sequencing."""
-
 import importlib.util
 import json
 from pathlib import Path
@@ -119,11 +117,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             read = Mock(side_effect=[identity, readback])
             self.assertIs(apply(env, read, lost), expected)
             self.assertEqual(read.call_args_list[-1].args[0], f"{prefix}/scripts/nntune-web/script-settings")
-        with self.assertRaises(unknown):  # Lost response and failed readback: unverified, never "not applied".
+        with self.assertRaises(unknown):
             apply(env, Mock(side_effect=[identity, unavailable("provider-transport")]), lost)
         for refused in (unavailable("settings-auth-denied"), unknown("settings-unverified")):
             read = Mock(side_effect=[identity, echoed])
-            with self.assertRaises(unavailable):  # Never reconciled, even when settings already match.
+            with self.assertRaises(unavailable):
                 apply(env, read, Mock(side_effect=refused))
             self.assertEqual(read.call_count, 1)
         for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
@@ -157,7 +155,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
 
                 def request(self, method, target, body=None, headers=None):
                     sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
-                    if reply is BrokenPipeError:  # The first write failed: possibly nothing was sent.
+                    if reply is BrokenPipeError:
                         raise BrokenPipeError
 
                 def close(self):
@@ -187,7 +185,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         for reply, expected in ((b"HTTP/1.1 200 X\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}", unverified),
                                 (b"HTTP/1.1 200 X\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n", unverified),
                                 (b"", unverified), (BrokenPipeError, unverified), (TimeoutError, lost),
-                                (None, ("Unavailable", "provider-transport"))):  # None: connection refused.
+                                (None, ("Unavailable", "provider-transport"))):
             with patch("http.client.HTTPSConnection", connection(reply)), self.assertRaises(unavailable) as raised:
                 module["provider_patch"]("/p", "synthetic", {})
             self.assertEqual((type(raised.exception).__name__, str(raised.exception)), expected)
@@ -355,8 +353,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assert_scoped_staging_s3_credentials(env)
 
     def test_lost_trial_connection_create_prepares_original_binding(self):
-        # Offline C1 runbook fixture. These are normalized, synthetic records
-        # from the attempt, provider lookup and protected SQL/transport pins.
         request_ref = "synthetic-enroll-request"
         requested = {
             "account": "synthetic-trial-account",
@@ -464,7 +460,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
 
         enabled = b'{"observability":{"redact_query_string":true}}'
         metadata = part(b"metadata", enabled)
-        # A matching string buried in the bundle is never metadata evidence.
         wasm = part(b"index.wasm", b"\x00asm\xff" + enabled)
         close = boundary + b"--\r\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -681,7 +676,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         [step] = [s for s in jobs["deploy"]["steps"]
                   if s.get("name") == "Upload the web version and send it live"]
         self.assertEqual(step["env"]["RUM_TOKEN"], "${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}")
-        self.assertNotIn("--arg", step["run"])  # The token reaches jq through its environment, never argv.
+        self.assertNotIn("--arg", step["run"])
         with tempfile.TemporaryDirectory() as temp:
             stub = Path(temp, "npx")
             stub.write_text(

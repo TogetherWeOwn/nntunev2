@@ -1,5 +1,3 @@
-"""Render the API-only Window 3 bindings. Default and disarm omit them."""
-
 import json
 import os
 import re

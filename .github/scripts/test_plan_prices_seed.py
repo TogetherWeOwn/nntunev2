@@ -1,5 +1,3 @@
-"""plan_prices_seed refusals; the SQL half needs NNTUNE_PLAN_PRICES_SEED_PG=1 (api-migrations)."""
-
 import copy
 import io
 import json
@@ -119,7 +117,6 @@ ADMIN = {
 }
 DATABASE = "nntunev2_staging"
 MIGRATIONS = ("0002_auth_vault.sql", "0021_billing_schema.sql", "0026_plan_reseed_no_trial.sql")
-# The runtime's own selectability read (billing_reconcile.rs).
 RUNTIME = (
     "SELECT pp.plan_id FROM plan_prices pp JOIN plans p ON p.id = pp.plan_id "
     "WHERE pp.selectable AND pp.currency = 'usd' AND pp.billing_interval = 'month' "

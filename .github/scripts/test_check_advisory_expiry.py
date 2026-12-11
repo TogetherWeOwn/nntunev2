@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Boundary and fail-closed coverage for the temporary Rust advisory exception."""
-
 import contextlib
 import datetime as dt
 import io
@@ -27,7 +25,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
     def test_before_boundary(self):
         policy = _policy_with_reason("owner exception 2026-11-17; review by 2027-02-17")
         check(policy, HARD_EXPIRY - dt.timedelta(microseconds=1))
-        # Equivalent non-UTC timezone instant just before the UTC boundary.
         plus_two = dt.timezone(dt.timedelta(hours=2))
         check(policy, (HARD_EXPIRY - dt.timedelta(seconds=1)).astimezone(plus_two))
 

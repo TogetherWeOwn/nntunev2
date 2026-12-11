@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""Archive reservation guard: no Worker may bind an archive R2 bucket.
-
-Parses Wrangler TOML manifests repo-wide and fails
-if any R2 binding (top-level or a per-environment override) points at an
-archive bucket. Wrangler manifests with unsupported formats are rejected
-until the guard can parse them. Archive buckets are reserved capacity with
-no Worker consumer (see docs/cache-policy.md).
-
-Name-based on purpose: the match is ``archive`` appearing anywhere in a
-``bucket_name`` (case-insensitive), so per-env renames of the reserved
-buckets are still caught. Commented-out example bindings are ignored
-because TOML parsing skips comments — only effective bindings fail.
-"""
-
 from __future__ import annotations
 
 import json
@@ -28,7 +14,7 @@ SCAN_ROOTS = ("workers", "apps")
 
 
 class ManifestError(Exception):
-    """The repository scan could not safely inspect its Wrangler manifests."""
+    pass
 
 
 def _is_manifest_candidate(path: Path) -> bool:
@@ -68,7 +54,6 @@ def _is_unsupported_json_candidate(path: Path) -> bool:
 
 
 def _has_toml_r2_marker(text: str) -> bool:
-    """Detect an R2 key/table in malformed TOML, excluding comments and values."""
     key = r'''(?:"r2_buckets"|'r2_buckets'|r2_buckets)'''
     header_key = re.compile(rf'''(?<![\w-]){key}(?![\w-])''')
     assignment = re.compile(rf'''(?:^|[.{{,\s]){key}\s*=''')
@@ -101,7 +86,6 @@ def _has_toml_r2_marker(text: str) -> bool:
 
 
 def _strip_jsonc_comments(text: str) -> str:
-    """Remove JSONC comments without altering comment-like string contents."""
     result: list[str] = []
     in_string = False
     escaped = False
@@ -137,14 +121,11 @@ def _strip_jsonc_comments(text: str) -> str:
 
 
 def archive_bindings(repo_root: Path) -> list[tuple[Path, str]]:
-    """Return ``(manifest, bucket_name)`` pairs targeting archive buckets."""
     hits: list[tuple[Path, str]] = []
     for root in SCAN_ROOTS:
         base = repo_root / root
         if not base.is_dir():
             raise ManifestError(f"required scan root is missing: {base}")
-    # Scan tracked files repo-wide so dependency and build trees in a working
-    # copy cannot introduce false positives or hide effective manifests.
     try:
         tracked = subprocess.run(
             ["git", "ls-files", "-z"],

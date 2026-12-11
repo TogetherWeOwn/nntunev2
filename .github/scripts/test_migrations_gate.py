@@ -1,5 +1,3 @@
-"""Acceptance tests for the migrations manifest gate CLI."""
-
 import hashlib
 import pathlib
 import subprocess

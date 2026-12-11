@@ -18,15 +18,12 @@ MIGRATIONS = Path("migrations")
 NUMBERED_SQL = re.compile(r"^(\d{4})_.+\.sql$")
 NUMBER_PREFIX = re.compile(r"^(\d{4})_")
 VALID_TARGETS = {"app", "mirror"}
-# Migrations numbered at or below this predate the search_path convention
-# (migrations/README.md) and are manifest-pinned without a header; every
-# new migration above it must open with SEARCH_PATH_HEADER.
 SEARCH_PATH_CUTOFF = 30
 SEARCH_PATH_HEADER = "SET search_path = public, pg_catalog;"
 
 
 class GateError(Exception):
-    """A usage, repository, or manifest parsing error."""
+    pass
 
 
 def git(root, *args, text=True):
@@ -84,12 +81,6 @@ def strip_leading_trivia(text):
 
 
 def has_search_path_header(data):
-    """Whether raw migration bytes open with the exact SET header statement.
-
-    Leading comments and blank lines may precede the header; nothing
-    executable may. The match is byte-exact by decision (TWO-1923): the
-    header is one canonical string, not a pattern.
-    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -118,10 +109,6 @@ def load_manifest(root):
         filename = entry["file"]
         if Path(filename).name != filename or filename in {".", ".."}:
             raise GateError(f"{MANIFEST} entry {index} file must be a migration filename")
-        # Optional rename history: the production ledger records a migration
-        # under the name it was applied with, so a file renumbered before
-        # merge keeps its original name+sha here for the schema gate to
-        # recognise (docs/ops.md, "Migrations").
         renamed_from = entry.get("renamed_from", [])
         if not isinstance(renamed_from, list) or any(
             not isinstance(item, dict) for item in renamed_from
@@ -213,8 +200,6 @@ def check_manifest(root):
             report("checksum", filename, "sha256 does not match the migration contents")
             violations += 1
 
-    # Rename aliases must be unambiguous: an old name can satisfy exactly
-    # one entry, and can never collide with a current migration name.
     alias_owners = {}
     for entry in entries:
         for alias in entry.get("renamed_from", []):
@@ -226,10 +211,6 @@ def check_manifest(root):
                 report("bad-rename", alias_file, "renamed_from sha256 must be lowercase hex")
                 violations += 1
             elif alias["sha256"] != entry["sha256"]:
-                # Renames must be byte-identical: a different sha would let
-                # the schema gate certify content that was never applied
-                # (the applied row carries the original bytes' sha). Edit
-                # nothing when renumbering — not even the header comment.
                 report("bad-rename", alias_file, "renamed_from sha256 must equal the entry sha256 (byte-identical renames only)")
                 violations += 1
             if alias_file in manifest_files:
@@ -357,9 +338,6 @@ def check_drift(root, base_ref):
             current_entry = current_entries.get(filename)
             manifest_changed = (previous is None) != (current_entry is None)
             if previous is not None and current_entry is not None:
-                # renamed_from is staging-apply history, not migration
-                # content: recording it never counts as editing an
-                # applied migration.
                 manifest_changed = manifest_changed or (
                     previous.get("target") != current_entry.get("target")
                     or (not contents_changed and previous.get("sha256") != current_entry.get("sha256"))
@@ -368,13 +346,6 @@ def check_drift(root, base_ref):
                 report("applied-edited", filename, f"manifest target or checksum differs from base {base_ref}")
                 violations += 1
             if previous is not None and current_entry is not None:
-                # renamed_from is append-only history: additions record
-                # a new pre-merge rename, but removing or altering an
-                # existing (file, sha256) pair would orphan the row a
-                # database already recorded under that original name,
-                # and the schema gate would then fail closed on a
-                # manifest-only edit. Compare as (file, sha256) pairs,
-                # so changing an alias's sha counts as removal too.
                 previous_aliases = {
                     (alias["file"], alias["sha256"])
                     for alias in previous.get("renamed_from", [])

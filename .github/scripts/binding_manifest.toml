@@ -1,35 +1,3 @@
-# Required wrangler bindings per worker, diffed by binding_parity.py
-# against the wrangler configs and the provisioned inventory in docs/ops.md
-# for staging AND prod.
-#
-# Per binding: `binding` + `type` are always checked for presence and
-# staging/prod parity. `staging` / `prod` name the expected ops-inventory
-# resource (a resource name, or the KV/Hyperdrive id for id-typed
-# bindings); omit them where the ops inventory has no provisioned
-# counterpart yet, and presence + parity are still enforced. A binding may
-# instead declare `absent_in = ["staging"]` (or `"prod"`) when the binding
-# must NOT exist in that environment — e.g. a service binding whose target
-# Worker is not deployed there, where Cloudflare would fail the deploy.
-# Absence is enforced strictly in both directions: the config must omit the
-# binding in the listed environments and must declare it in the others, and
-# the staging/prod skew check ignores exactly those declared absences. A
-# binding with an `absent_in` entry must not name an expected resource for
-# an environment it is absent in.
-#
-# Intentionally unmapped inventory: the reserved archive R2 buckets in
-# docs/ops.md have no worker consumer yet, so no binding below claims
-# them. The reserved config KV namespaces ARE claimed: INGEST_STATE,
-# INGEST_PAYLOADS (ingest) and MB_CACHE (mb) share the single reserved
-# namespace per env (staging 1d4f21508a214ebfa8ff7b594989d6f6, prod
-# 9664ceed71464521bb6baae2d9374006). Keys are disjoint by prefix
-# (ingest:checkpoint:/ingest:verify:, nzb:sha256:, mb:lookup:/
-# mb:release-recordings:); see docs/ops.md Worker bindings KV row.
-#
-# [[known_drift]] entries record pre-existing resource-name drift whose
-# value fix is owned by the reconciliation work in docs/ops.md. Each
-# entry suppresses exactly one mismatch and must be deleted once the
-# wrangler value is aligned; the check fails on a stale entry.
-
 [[worker]]
 name = "api"
 config = "workers/api/wrangler.toml.example"
@@ -40,8 +8,6 @@ type = "hyperdrive"
 staging = "61c87403f119430bbc3a7f571df47002"
 prod = "d38a229748f6452bb417c6d33d277a8d"
 
-# The catalogue slice-1 reads reach the MusicBrainz mirror through the
-# API Worker too. Its staging id must match the MB Worker's staging id.
 [[worker.binding]]
 binding = "MB_DB"
 type = "hyperdrive"
@@ -133,8 +99,6 @@ type = "service"
 name = "mb"
 config = "workers/mb/wrangler.toml"
 
-# The staging pin is the Phase A replacement. The production pin is
-# historical and can never be reused (docs/ops.md).
 [[worker.binding]]
 binding = "MB_DB"
 type = "hyperdrive"
@@ -221,9 +185,6 @@ prod = "nntune-api"
 name = "youtube"
 config = "workers/youtube/wrangler.toml.example"
 
-# Nothing provisioned yet (no staging/prod counterparts in docs/ops.md):
-# presence + staging/prod parity only, until the staging deploy slice lands
-# the KV namespaces and the ops inventory rows.
 [[worker.binding]]
 binding = "YT_EXTRACT"
 type = "durable_object"
@@ -240,8 +201,6 @@ type = "kv"
 name = "observability"
 config = "workers/observability/wrangler.toml.example"
 
-# Inactive source-only local example, not provisioned staging/prod resources.
-# Register its required shape without claiming any deployed inventory names.
 [[worker.binding]]
 binding = "ALERT_WINDOWS"
 type = "durable_object"

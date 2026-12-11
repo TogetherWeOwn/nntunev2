@@ -1,5 +1,3 @@
-"""Recheck the pinned disable deployment under the existing staging deploy lock."""
-
 import json
 import os
 import re

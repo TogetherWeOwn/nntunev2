@@ -1,10 +1,3 @@
-"""Unit tests for binding_parity.
-
-Fixture repos under fixtures/binding-parity/ are shared with the CI job:
-``match`` must pass, ``drift-missing`` and ``drift-skew`` must fail. The
-remaining cases build throwaway mini-repos in a temp directory.
-"""
-
 import contextlib
 import io
 import os
@@ -187,8 +180,6 @@ class TestOpsInventoryParsing(unittest.TestCase):
 
 class TestCommentedExamples(unittest.TestCase):
     def test_example_template_with_placeholders_passes(self):
-        # Bindings declared only as commented blocks with placeholders:
-        # presence counts, resource comparison is skipped in templates.
         wrangler = (
             'name = "demo"\nmain = "shim.mjs"\ncompatibility_date = "2026-10-01"\n\n'
             '# [[r2_buckets]]\n# binding = "AUDIO_CACHE"\n'
@@ -235,8 +226,6 @@ class TestDriftCases(unittest.TestCase):
             self.assertIn("not in the manifest", joined)
 
     def test_top_level_resource_is_checked_against_prod_manifest(self):
-        # Default wrangler deploy uses the root-level config, which is the
-        # production target even when [env.production] is also configured.
         wrangler = MATCHING_WRANGLER + (
             '\n[[r2_buckets]]\nbinding = "AUDIO_CACHE"\n'
             'bucket_name = "fx-audio-staging"\n'
@@ -330,8 +319,6 @@ reason = "fixture: value fix owned elsewhere"
             self.assertEqual([], drifts)
             self.assertEqual(2, len(warnings))
 
-        # A suppression is bound to the exact actual value as well as the
-        # worker, env, binding and expected value.
         different_actual = manifest.replace(
             'actual = "fx-old-bucket"', 'actual = "fx-another-bucket"', 1
         )
@@ -345,8 +332,6 @@ reason = "fixture: value fix owned elsewhere"
             self.assertEqual(1, len(warnings))
 
     def test_same_binding_name_across_types_passes(self):
-        # The duplicate key is (type, binding): same name across different
-        # types must not raise (no false positive).
         out = extract_bindings(
             {
                 "r2_buckets": [{"binding": "DATA", "bucket_name": "fx-a"}],
@@ -418,10 +403,6 @@ reason = "fixture: value fix owned elsewhere"
         self.assertEqual([], drifts)
 
     def assert_queues_shape_fails_closed(self, wrangler, pattern):
-        # Fail-closed pin for the queues not-a-table family
-        # (binding_parity.py:158-170): exit 2 with the exact diagnostic on
-        # the ::error::binding-parity: annotation, never exit 1 and never
-        # an uncaught traceback. Synthetic fixture ids must never leak.
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp, wrangler=wrangler)
             with self.assertRaisesRegex(ParityError, pattern):
@@ -441,12 +422,6 @@ reason = "fixture: value fix owned elsewhere"
             self.assertNotIn("fx-", combined)
 
     def assert_binding_table_fails_closed(self, wrangler, pattern, absent=()):
-        # Fail-closed pin for the binding-table not-a-table family
-        # (binding_parity.py:137,181,197,202): exit 2 with the exact diagnostic on
-        # the ::error::binding-parity: annotation, never exit 1 and never
-        # an uncaught traceback. Synthetic fixture ids must never leak.
-        # `absent` holds sibling-family patterns that must NOT match, proving
-        # each diagnostic is sensitive to its own arm only.
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp, wrangler=wrangler)
             with self.assertRaisesRegex(ParityError, pattern) as ctx:
@@ -470,14 +445,6 @@ reason = "fixture: value fix owned elsewhere"
             self.assertNotIn("fx-", combined)
 
     def assert_per_entry_not_a_table_fails_closed(self, table, type_name):
-        # Fail-closed pin for the per-entry not-a-table arm
-        # (binding_parity.py:98-100): a binding-list entry that is not a
-        # table is malformed, not absent: it must fail closed instead of
-        # being silently ignored. Exit 2 with the exact diagnostic on the
-        # ::error::binding-parity: annotation, never exit 1 and never an
-        # uncaught traceback. The exact-output assertion proves
-        # sensitivity: rewording the message flips the pin. Synthetic
-        # fixture ids must never leak.
         wrangler = (
             'name = "demo"\nmain = "shim.mjs"\n'
             'compatibility_date = "2026-10-01"\n\n'
@@ -529,14 +496,6 @@ reason = "fixture: value fix owned elsewhere"
             self.assertNotIn("Traceback", output.getvalue())
 
 class TestUnreadableInputs(unittest.TestCase):
-    """Pin fail-closed exits for unreadable/invalid-UTF8 inputs.
-
-    Covers binding_parity.py parse_config (config read), load_manifest
-    (manifest read) and check (ops inventory read): OSError (directory
-    stand-ins) and UnicodeDecodeError (invalid-UTF8 byte fixtures) must
-    raise ParityError naming the file and exit 2 via main, with no
-    traceback on stdout.
-    """
 
     def assert_check_fails_closed_with_exit_two(self, root, pattern):
         with self.assertRaisesRegex(ParityError, pattern):

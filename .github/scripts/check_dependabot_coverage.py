@@ -1,50 +1,4 @@
 #!/usr/bin/env python3
-"""Dependabot coverage check: every manifest directory must have an entry.
-
-Dependabot takes no globs and each ecosystem looks only in its configured
-directory, so a manifest without a matching entry silently gets no
-automated security updates (workers/repair shipped exactly this way).
-This script derives the expected (ecosystem, directory) set from the repo
-itself and fails when `.github/dependabot.yml` does not cover it:
-
-  cargo:  "/" plus every Cargo.toml directory that is neither the root
-          nor a root workspace member (covers both the root `exclude`
-          form and the own-`[workspace]` form: a crate with its own
-          `[workspace]` table builds fine via `cargo metadata` yet would
-          otherwise be invisible to the exclude list alone).
-          Workspace members resolve to the root lockfile and need no
-          entry of their own.
-  docker: every directory containing a `Dockerfile`.
-  npm:    every directory containing a `package.json`.
-  github-actions: "/" (`.github/workflows`).
-
-It also pins the lockfile header comment in `dependabot.yml`: every
-`Cargo.lock` on disk (outside build/output dirs) must be named in the
-header and negated back into tracking in the root `.gitignore`, so the
-header cannot go stale again the way it did when the worker lockfiles
-were committed.
-
-It also pins every external `FROM` in every `Dockerfile` (outside the
-same skip dirs) to a `tag@sha256:<64hex>` pin: a digest-less FROM keeps
-Dependabot from emitting digest-refresh PRs, and the header comment in
-`dependabot.yml` asserts the pins hold, so an unpinned FROM is drift.
-Stage refs (`FROM base`, where `base` was named by an earlier
-`FROM ... AS base`) are internal and exempt, as is `FROM scratch`
-(the empty base image takes no tag and cannot be pinned). The match
-is a regex, not literal digests, so Dependabot digest-refresh PRs
-stay green. The scan mirrors the production parser (moby/buildkit):
-one file-start BOM is stripped, physical lines split LF-only,
-backslash-continued lines join before parsing, and heredoc bodies on
-RUN/COPY/ADD -- attached (`<<EOF`) and spaced (`<< EOF`) openers alike
--- are content: a `FROM ... AS x` inside one registers no stage.
-
-Stdlib only (no PyYAML: the two fields are extracted with a line scan).
-Exit 0 = covered; 1 = drift found; 2 = unusable input.
-
-Usage:
-  python3 .github/scripts/check_dependabot_coverage.py [--root DIR]
-"""
-
 import argparse
 import json
 import re
@@ -52,9 +6,6 @@ import sys
 import tomllib
 from pathlib import Path
 
-# Directories never searched for manifests: VCS metadata, dependency
-# installs, build output, and local deploy state. A manifest under one of
-# these is never a Dependabot directory.
 SKIP_DIRS = frozenset({
     ".git", "node_modules", "target", ".wrangler", ".svelte-kit",
     "build", "dist", ".output", "test-results", "playwright-report",
@@ -67,73 +18,32 @@ ECOSYSTEM_RE = re.compile(
 DIRECTORY_RE = re.compile(
     r"""^[ \t]*directory:[ \t]*["']?([^"'#\s]+)"""
 )
-# Leading whitespace matches BuildKit's strings.TrimSpace (Unicode-wide: a
-# pasted NBSP before FROM is still an instruction), while the FROM-to-ref
-# separator is BuildKit's reWhitespace (space/tab/VT/FF/CR). NBSP and U+2028
-# are not separators, so `FROM\xa0debian` is one token, not an instruction.
-# Physical lines split LF-only (see _physical_lines), so \v \f and lone \r
-# can appear mid-line but never split one.
 FROM_RE = re.compile(r"^\s*FROM[\t\v\f\r ]+(.+)$", re.IGNORECASE)
-# Trailing `AS <stage>` on a FROM line (Docker keywords case-insensitive).
 FROM_STAGE_RE = re.compile(
     r"[ \t]+AS[ \t]+([A-Za-z][A-Za-z0-9_.-]*)[ \t]*(#.*)?$", re.IGNORECASE
 )
-# External image ref with a tag+digest pin: the tag before `@sha256` is
-# required, so digest-only refs (`img@sha256:...`) are drift, not pins.
-# (`#` cannot appear in a ref, so anything after it is a trailing comment
-# and stripped before matching).
 FROM_DIGEST_RE = re.compile(r"[^@\s]+:[^/:@\s]+@sha256:[0-9a-f]{64}")
-# Line continuation with the default `\` escape token (BuildKit's
-# lineContinuationRegex): a lone trailing backslash, trailing spaces/tabs
-# allowed, joins the next line directly; `\\` at end of line is literal.
 _CONT_RE = re.compile(r"(?:[^\\]\\|^\\\\)[ \t]*$")
-# Full-line comment (BuildKit isComment: first non-space char is `#`,
-# Unicode-wide). Inline `#` is literal and never stripped.
 _COMMENT_RE = re.compile(r"^\s*#")
-# Instructions whose args BuildKit scans for heredoc openers (its
-# heredocDirectives plus ONBUILD-wrapped ones). `<<` anywhere else --
-# another instruction, a comment, a JSON-form arg -- opens nothing.
 _HEREDOC_INSTR_RE = re.compile(
     r"^\s*(?:ONBUILD[\t\v\f\r ]+)?(?:RUN|COPY|ADD)[\t\v\f\r ]+(.*)$",
     re.IGNORECASE,
 )
-# Heredoc opener word (BuildKit reHeredoc, minus its vacuous `\s*`: within
-# one shell word the gap holds no unquoted whitespace -- spaced openers are
-# glued by the lexer and handled via _HEREDOC_LONE_RE plus the gap test).
-# Attached form only here: `<<<` never matches, `\d<<` is an fd redirect.
 _HEREDOC_WORD_RE = re.compile(r"^\d*<<(-?)([^<]+)$")
-# Lone `<<`/`N<<` word: opens with the NEXT word as delimiter when the gap is
-# tab/CR/space (BuildKit processPossibleHeredoc glue), so `<< EOF`, `<<\tEOF`
-# and `2<< EOF` open. NBSP/VT/FF/U+2028 gaps split the word instead
-# (`<<\xa0EOF` opens nothing), and `<<- EOF` opens nothing: the dash blocks
-# the glue, the space splits, and `<<-` alone has an empty rest, which
-# heredocFromMatch rejects.
 _HEREDOC_LONE_RE = re.compile(r"^\d*<<$")
 _HEREDOC_GAP_RE = re.compile(r"[ \t\r]+")
 
 
 def _strip_continuation(line):
-    """`(content, continues)`, mirroring trimContinuationCharacter."""
     match = _CONT_RE.search(line)
     if not match:
         return line, False
     if match.start() == 0 and line.startswith("\\"):
-        return "", True  # lone-backslash line contributes nothing
+        return "", True
     return line[:match.start()] + line[match.start()], True
 
 
 def _shell_words(text):
-    """Split on Unicode whitespace honoring quotes, preserving quote/escapes.
-
-    Mirrors BuildKit's heredoc word scan (shlex with RawQuotes+RawEscapes,
-    whose word splitter is unicode.IsSpace): quote characters stay in the
-    word, so a quoted `<<` never matches the opener pattern.
-
-    Returns `(word, start, end)` spans (`text[start:end]` holds the word) so
-    callers can inspect the gap between consecutive words: an attached
-    opener's delimiter never spans words, while a spaced opener's gap decides
-    whether the lexer glues the delimiter on (see _HEREDOC_GAP_RE).
-    """
     words = []
     current = []
     start = 0
@@ -178,12 +88,6 @@ def _shell_words(text):
 
 
 def _heredoc_delimiter(rest):
-    """Delimiter name for a heredoc opener tail, or None when it opens nothing.
-
-    Mirrors BuildKit's heredocFromMatch: quotes group and are removed,
-    backslash escapes collapse (literal inside single quotes); an unclosed
-    quote or an empty name opens nothing.
-    """
     out = []
     quote = None
     i = 0
@@ -213,15 +117,6 @@ def _heredoc_delimiter(rest):
 
 
 def _heredoc_openers(logical):
-    """`(delimiter, chomp_tabs)` pairs opened by a logical instruction line.
-
-    Only RUN/COPY/ADD (optionally ONBUILD-wrapped) qualify, after leading
-    `--...` builder flags; JSON-form args (`RUN [".."]`) carry no heredocs.
-    Attached openers (`<<EOF`, `<<-EOF`, `2<<EOF`) match per word; a lone
-    `<<`/`N<<` word opens with the next word as delimiter when the gap is
-    tab/CR/space like BuildKit's lexer glue (`<< EOF` opens; NBSP-gapped
-    and `<<- EOF` forms do not).
-    """
     match = _HEREDOC_INSTR_RE.match(logical)
     if not match:
         return []
@@ -242,11 +137,8 @@ def _heredoc_openers(logical):
         try:
             parsed = json.loads(remainder)
         except ValueError:
-            pass  # not JSON: shell form, heredocs apply
+            pass
         else:
-            # A JSON array is exec form (or a build error for non-strings):
-            # either way BuildKit scans no heredocs. Any other valid JSON
-            # is not exec form, so fall through to the word scan.
             if isinstance(parsed, list):
                 return []
     openers = []
@@ -265,9 +157,6 @@ def _heredoc_openers(logical):
             and k + 1 < len(spans)
             and _HEREDOC_GAP_RE.fullmatch(argline[end:spans[k + 1][1]])
         ):
-            # In BuildKit the gap glues both words into one, so the delimiter
-            # word is consumed even when it opens nothing: a `<` in it voids
-            # the whole word (reHeredoc's rest is `[^<]*`).
             delimiter = spans[k + 1][0]
             k += 2
             if "<" not in delimiter:
@@ -280,13 +169,11 @@ def _heredoc_openers(logical):
 
 
 def fail_input(message):
-    """Report an unusable input (exit 2): the check itself never ran."""
     print(f"dependabot-coverage: input error: {message}", file=sys.stderr)
     return 2
 
 
 def normalize_directory(directory):
-    """Canonical Dependabot directory form: leading slash, no trailing."""
     directory = directory.strip()
     if not directory.startswith("/"):
         directory = "/" + directory
@@ -297,19 +184,10 @@ def normalize_directory(directory):
 
 VERSION_RE = re.compile(r"""^[ \t]*version:[ \t]*["']?2["']?[ \t]*(#.*)?$""")
 UPDATES_RE = re.compile(r"""^[ \t]*updates:[ \t]*(#.*)?$""")
-# Root `Cargo.lock` must match as a word, not as a substring of a nested
-# lock path (every nested lock name contains `Cargo.lock`).
 ROOT_LOCK_RE = re.compile(r"(?<![/\w])Cargo\.lock")
 
 
 def validate_dependabot_structure(text):
-    """Require the `version: 2` + `updates:` skeleton (exit-2 otherwise).
-
-    The entry extractor is a line scan (no PyYAML), so a structurally
-    broken file must not report OK: GitHub's Dependabot app check also
-    validates this file, but the coverage gate stays fail-closed on its
-    own. Returns an error string, or None when the skeleton is present.
-    """
     has_version = any(VERSION_RE.match(line) for line in text.splitlines())
     has_updates = any(UPDATES_RE.match(line) for line in text.splitlines())
     if not has_version:
@@ -320,7 +198,6 @@ def validate_dependabot_structure(text):
 
 
 def parse_dependabot_entries(text):
-    """Extract the (ecosystem, directory) set from dependabot.yml text."""
     entries = set()
     ecosystem = None
     for line in text.splitlines():
@@ -336,7 +213,6 @@ def parse_dependabot_entries(text):
 
 
 def header_comment(text):
-    """Leading `#` comment block of dependabot.yml (the lockfile header)."""
     lines = []
     for line in text.splitlines():
         if line.startswith("#"):
@@ -353,7 +229,6 @@ def repo_relative(path, root):
 
 
 def walk_manifests(root, filename):
-    """Dirs (as `/`-prefixed Dependabot dirs) holding `filename`."""
     found = set()
     for candidate in root.rglob(filename):
         try:
@@ -374,7 +249,6 @@ GLOB_CHARS = frozenset("*?[]{}!")
 
 
 def read_root_workspace(root):
-    """Parse root `Cargo.toml` workspace members + exclude (input error else)."""
     try:
         data = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -406,13 +280,6 @@ def read_root_workspace(root):
 
 
 def standalone_crate_dirs(root):
-    """Standalone cargo dirs: exclude list plus non-member manifest dirs.
-
-    The exclude list alone misses the own-`[workspace]` form (a crate with
-    its own `[workspace]` table builds fine yet is not in `exclude`), so
-    every `Cargo.toml` directory that is neither the root nor a workspace
-    member is also expected to have its own cargo entry.
-    """
     workspace, err = read_root_workspace(root)
     if err is not None:
         return None, err
@@ -431,7 +298,6 @@ def standalone_crate_dirs(root):
 
 
 def expected_entries(root):
-    """Derive the expected (ecosystem, directory) set from the repo."""
     standalone, err = standalone_crate_dirs(root)
     if err is not None:
         return None, err
@@ -445,7 +311,6 @@ def expected_entries(root):
 
 
 def walk_dockerfiles(root):
-    """All `Dockerfile` paths, relative POSIX form, outside SKIP_DIRS."""
     found = []
     for candidate in root.rglob("Dockerfile"):
         try:
@@ -459,14 +324,6 @@ def walk_dockerfiles(root):
 
 
 def _physical_lines(text):
-    """Split Dockerfile text into physical lines exactly like BuildKit.
-
-    BuildKit's scanLines splits only on `\\n` and trimNewline strips trailing
-    `\\r`s; `str.splitlines()` also breaks on \\v \\f \\x1c-\\x1e \\x85
-    \\u2028 \\u2029, which would expose a fake `FROM ... AS x` hidden after
-    one of those inside a comment. A single trailing empty chunk (the file
-    ends with `\\n`) is dropped, matching splitlines.
-    """
     lines = [chunk.rstrip("\r") for chunk in text.split("\n")]
     if lines and lines[-1] == "":
         lines.pop()
@@ -474,29 +331,11 @@ def _physical_lines(text):
 
 
 def unpinned_from_refs(text):
-    """`(lineno, ref)` for each external FROM lacking a tag+digest pin.
-
-    Stage refs are exempt: a FROM whose ref was named by an earlier
-    `FROM ... AS <stage>` in the same file is internal (stage names match
-    case-insensitively, like Docker itself). `FROM scratch` is exempt: the
-    empty base image takes no tag and cannot be pinned. Leading
-    `--platform=...` flags are skipped to reach the ref. An empty or
-    unparseable ref is reported, not skipped: the gate stays fail-closed.
-
-    The scan mirrors the production parser (moby/buildkit): one file-start
-    BOM is stripped, physical lines split LF-only, leading whitespace is
-    Unicode-wide, separators are ASCII reWhitespace, `\\`-continued lines
-    join before parsing, and heredoc bodies on RUN/COPY/ADD are content --
-    neither stages nor pins are read inside them. Spaced `<< EOF` openers
-    glue like the shell lexer; NBSP-gapped and `<<- `-spaced forms open
-    nothing.
-    """
     if text.startswith("\ufeff"):
-        # BuildKit strips one file-start BOM before parsing (discardBOM).
         text = text[1:]
     problems = []
     stages = set()
-    pending = []  # (delimiter, chomp_tabs) heredocs awaiting terminators
+    pending = []
     physical = _physical_lines(text)
     i = 0
     while i < len(physical):
@@ -519,8 +358,6 @@ def unpinned_from_refs(text):
             if i >= len(physical):
                 break
             nxt = physical[i]
-            # Comments and blanks inside a continuation are skipped,
-            # never joined (BuildKit's inner scan loop).
             if _COMMENT_RE.match(nxt) or nxt.strip() == "":
                 continue
             content, continued = _strip_continuation(nxt)
@@ -544,9 +381,6 @@ def unpinned_from_refs(text):
                 if not FROM_DIGEST_RE.fullmatch(ref):
                     problems.append((lineno, ref))
             if stage_name is not None:
-                # Docker defines the name for later lines only: recording it
-                # before the check would let `FROM debian AS debian` exempt
-                # its own floating ref.
                 stages.add(stage_name)
         for name, chomp in _heredoc_openers(logical):
             pending.append((name, chomp))
@@ -554,7 +388,6 @@ def unpinned_from_refs(text):
 
 
 def tracked_lockfiles(root):
-    """All `Cargo.lock` paths, relative POSIX form, outside SKIP_DIRS."""
     locks = []
     for candidate in root.rglob("Cargo.lock"):
         try:
@@ -568,7 +401,6 @@ def tracked_lockfiles(root):
 
 
 def gitignore_negations(root):
-    """Set of `!`-negated paths from the root `.gitignore`."""
     try:
         text = (root / ".gitignore").read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -582,7 +414,6 @@ def gitignore_negations(root):
 
 
 def check_coverage(root):
-    """Full check; returns a list of drift strings (empty when covered)."""
     try:
         text = (root / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -603,7 +434,6 @@ def check_coverage(root):
                 f"missing {ecosystem} entry for directory {directory!r} "
                 f"(add it to .github/dependabot.yml)"
             )
-    # Every cargo entry must point at a real manifest directory.
     resolved_root = root.resolve()
     for ecosystem, directory in sorted(actual):
         if ecosystem != "cargo":
@@ -618,13 +448,8 @@ def check_coverage(root):
                 f"stale cargo entry for directory {directory!r} "
                 f"(no Cargo.toml there)"
             )
-    # Pin the FROM lines: every external FROM must carry a tag+digest pin
-    # so Dependabot emits digest-refresh PRs (see the dependabot.yml header).
     for dockerfile in walk_dockerfiles(root):
         try:
-            # Bytes, not read_text: universal-newline translation would turn
-            # a lone \r into \n before the LF-only split (BuildKit reads raw
-            # bytes; the BOM survives utf-8 decoding for the scan to strip).
             docker_text = (root / dockerfile).read_bytes().decode("utf-8")
         except OSError as exc:
             return None, f"{dockerfile} unreadable: {exc}"
@@ -633,15 +458,9 @@ def check_coverage(root):
                 f"{dockerfile}:{lineno}: external FROM {ref!r} lacks a "
                 f"tag@sha256 pin (Dependabot cannot track it)"
             )
-    # Pin the lockfile header: every Cargo.lock must be named in the
-    # header comment and negated back into tracking in .gitignore.
     header = header_comment(text)
     locks = tracked_lockfiles(root)
     for lock in locks:
-        # Nested lockfiles must be named by full relative path (a bare
-        # `Cargo.lock` mention would match every lock's basename and let
-        # the header go stale again); the root lock matches as a word so a
-        # header naming only `workers/api/Cargo.lock` does not satisfy it.
         if lock == "Cargo.lock":
             named = ROOT_LOCK_RE.search(header) is not None
         else:
@@ -660,8 +479,6 @@ def check_coverage(root):
                 f"lockfile {lock} not negated back into tracking in "
                 f".gitignore (add '!/{lock}')"
             )
-    # Every cargo-covered lockfile directory needs its own entry, except
-    # the root: workspace members resolve to the root lockfile.
     for lock in locks:
         if lock == "Cargo.lock":
             continue

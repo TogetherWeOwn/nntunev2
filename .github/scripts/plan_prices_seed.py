@@ -1,8 +1,3 @@
-"""Offline plan_prices seed (ADR 0005): Stripe evidence JSON on stdin -> one guarded SQL
-transaction. No network; off unless NNTUNE_PLAN_PRICES_SEED=1; staging test mode only.
-Evidence: environment, expected_account, account, plans {plan: price_id}, prices [Price].
-"""
-
 import json
 import os
 import re
@@ -18,7 +13,7 @@ AMOUNT_MODIFIERS = ("transform_quantity", "custom_unit_amount", "tiers")
 
 
 class Refused(Exception):
-    """Carries only a runner-defined result code."""
+    pass
 
 
 def require(condition, code):

@@ -1,5 +1,3 @@
-"""Apply pending app migrations to the production database on every deploy."""
-
 import os
 from pathlib import Path
 import re
@@ -38,7 +36,6 @@ def verify_runtime(env):
 
 
 def admitted_target(root, env, receipt, branch, query):
-    """Check the approved migrator URL and its live PostgreSQL identity; return (url, connection)."""
     url = normalize_url(env["PRODUCTION_MIGRATOR_URL"], DATABASE)
     origin = urlsplit(url)
     connection = connection_env(url)
@@ -52,7 +49,6 @@ def admitted_target(root, env, receipt, branch, query):
         or not re.fullmatch(r"[1-9][0-9]{0,9}", str(receipt["database_oid"]))
     ):
         raise ValueError("Migrator does not match the approved production database identity")
-    # Check the PostgreSQL identity again through the credential that will apply.
     observed = query(connection, """SELECT d.oid::text || ':' || current_database()
         FROM pg_catalog.pg_database d WHERE d.datname = current_database()
         AND pg_catalog.has_database_privilege(current_user, d.oid, 'CREATE')
@@ -72,9 +68,7 @@ def apply_app(root, env, url, apply):
                  DATABASE, {**env, SECRET_ENV: url})
 
 
-# The launch migration (run 47135569418 at 4cc2d300) recorded every app entry through this file.
 LAUNCH_HEAD = "0067_playback_lease_slots.sql"
-# The staging API gate's ledger guard: a public base table, (file, sha256) text, written only by its owner.
 LEDGER_GUARD = GUARD_SQL.replace("'nntunev2_staging'", f"'{DATABASE}'", 1)
 LEDGER_ROWS = "SET row_security = off;\n" + ROWS_SQL  # a policy-filtered read errors instead of hiding rows
 LAUNCH_ANCHORS = """SELECT count(*) = 2 AND bool_and(c.relkind = 'r' AND c.relowner = l.relowner)
@@ -84,7 +78,6 @@ LAUNCH_ANCHORS = """SELECT count(*) = 2 AND bool_and(c.relkind = 'r' AND c.relow
 
 
 def ledger_prefix(root, connection, query, *, complete):
-    """An owner-written ledger beside the launch tables, recording exactly the first k app entries."""
     if query(connection, LEDGER_GUARD).strip() != "t" or query(connection, LAUNCH_ANCHORS).strip() != "t":
         raise ValueError("Production ledger or launch schema is missing or writable by another role")
     expected = load_expected(root / "migrations/manifest.toml")
@@ -96,7 +89,6 @@ def ledger_prefix(root, connection, query, *, complete):
 
 
 def migrate_pending(env, *, query=psql, apply=apply_files):
-    """Apply every pending app migration to the production database, then check the ledger."""
     root = Path(__file__).resolve().parents[2]
     url = normalize_url(env["PRODUCTION_MIGRATOR_URL"], DATABASE)
     receipt = {
@@ -106,7 +98,6 @@ def migrate_pending(env, *, query=psql, apply=apply_files):
     }
     branch = env["PRODUCTION_DB_RUNTIME_LOGIN"].rpartition(".")[2]
     _, connection = admitted_target(root, env, receipt, branch, query)
-    # The shared runner writes the ledger as its owner, so a deploy with nothing pending must not call it.
     if ledger_prefix(root, connection, query, complete=False):
         print("No pending app migrations; the ledger already matches the manifest.")
         return
@@ -126,8 +117,6 @@ if __name__ == "__main__":
             sys.exit("usage: production_migrate.py verify-runtime|apply")
     except (ApplyError, StagingApplyError, GateError, CategorizedFailure, OSError, TypeError, ValueError, KeyError,
             IndexError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        # These messages are fixed text or already redacted (psql output never is);
-        # a wrapped cause shows only its class.
         cause = f" <- {type(error.__cause__).__name__}" if error.__cause__ else ""
         sys.exit(f"Production migration refused ({type(error).__name__}: {error}{cause}). "
                  "Reconcile target and migration ledger before retrying.")

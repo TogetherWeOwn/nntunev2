@@ -1,41 +1,4 @@
 #!/usr/bin/env python3
-"""Runtime cases for ``apply_migration.py`` on a disposable local PostgreSQL.
-
-``run(env, test_env)`` is called from ``test_apply_migration_postgres.py``
-with the admin libpq env (``env``) and the env of the suite's own fixture
-database (``test_env``). Nothing here reuses the suite's database: every
-scenario creates its own freshly named database from ``env``, refuses to
-reuse an existing one, and drops it again. No remote or deployed
-endpoint is contacted; credentials come from ``env`` only.
-
-Covered:
-
-- the pinned mirror migrations, applied in manifest order with the
-  repository manifest, match an independent raw ``psql`` apply of the
-  same files (catalog fingerprint) and re-running the migrations changes
-  nothing;
-- real concurrent CLI applies of one non-idempotent file produce one
-  effect and one receipt;
-- injected receipt-insert and SQL failures leave the independently
-  committed tracking DDL (transaction A) but no effect and no receipt;
-- both real psql invocations (A: DDL, B: guarded apply) run with the
-  controlled session settings even under hostile parent ``PGOPTIONS``,
-  observed from the backend, for apply, ``--record-only`` and
-  already-recorded runs;
-- application-schema objects with matching routine, catalog, type and
-  operator names leave actual normal, record-only and existing-receipt
-  paths using the runner-owned tracking table and catalog behavior;
-- a wrong ``--expect-database`` that bypasses the URL precheck is
-  refused inside the transaction on both A and B;
-- server-side statement timeout rollback, a committed apply whose
-  response is lost, checksum conflicts retained under a held lock, and
-  reconciliation by re-running;
-- safe and rejected outer-transaction wrappers through the real CLI
-  ``main``;
-- no-op re-runs keep read grants and remove non-owner write grants.
-
-All SQL here is benign fixture DDL/DML.
-"""
 import contextlib
 import hashlib
 import io
@@ -89,8 +52,6 @@ MIRROR_FILES = [
 
 ADVISORY_KEY = 7271901
 CONTROLLED_SEARCH_PATH = "public,pg_catalog"
-# pg_settings order by name: idle_in_transaction_session_timeout,
-# lock_timeout, statement_timeout (milliseconds).
 CONTROLLED_TIMEOUTS = "90000,10000,90000"
 
 HOSTILE_PGOPTIONS = ("-c search_path=pg_temp -c statement_timeout=1 "
@@ -155,11 +116,7 @@ def log(name):
     print(f"apply-migration-runtime: passed {name}")
 
 
-# ---------------------------------------------------------------- plumbing
-
 def _base():
-    # Imported lazily: the suite module imports this one, so a top-level
-    # import would be circular.
     import test_apply_migration_postgres as base
     return base
 
@@ -182,7 +139,6 @@ def db_url(env, database):
 
 @contextlib.contextmanager
 def fresh_database(env, name):
-    """Create ``name`` (never IF NOT EXISTS) and drop it afterwards."""
     base = _base()
     base.run_psql(env, f"CREATE DATABASE {name};")
     try:
@@ -192,8 +148,6 @@ def fresh_database(env, name):
 
 
 class Files:
-    """Throwaway files with independent, valid app manifests so the
-    prior-history guard never couples unrelated cases."""
 
     def __init__(self, root, files):
         self.root = pathlib.Path(root)
@@ -219,7 +173,6 @@ class Files:
 
 
 def inproc(url, argv, parent_env=None):
-    """Run the real ``main`` in-process; returns (rc, stdout, stderr)."""
     out, err = io.StringIO(), io.StringIO()
     with mock.patch.dict(os.environ, {"DATABASE_URL": url, **(parent_env or {})}):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -237,7 +190,6 @@ def cli(url, argv, timeout=150):
 
 
 def bootstrap(url, database):
-    """Run step A (tracking DDL) exactly as ``main`` does."""
     am = _am()
     am.psql(am.connection_env(url), am.ddl_sql(database), single_transaction=True)
 
@@ -265,9 +217,6 @@ def count(env, table):
 
 
 class PsqlSpy:
-    """Run the real ``subprocess.run``; for the two apply invocations
-    (``--single-transaction``) prepend a backend probe to the same input
-    and record what the live backend reports."""
 
     def __init__(self, real_run, lose_response_after=None):
         self.real_run = real_run
@@ -307,8 +256,6 @@ def assert_controlled(call, label):
         f"{label}: backend search_path {search_path!r}"
     assert timeouts == CONTROLLED_TIMEOUTS, f"{label}: backend timeouts {timeouts!r}"
     assert scs == "on", f"{label}: standard_conforming_strings {scs!r}"
-    # Audit the SQL sent to this observed child, not just composition or
-    # the parent environment. These fixtures have no migration routines.
     sql = call["input"]
     for name in ("current_database", "pg_advisory_xact_lock", "now"):
         assert f"pg_catalog.{name}(" in sql, f"{label}: unqualified {name}"
@@ -323,8 +270,6 @@ def catalog_fingerprint(env):
 
 
 def mirror_seed(env):
-    # updated_at is generated at apply time, not deterministic between
-    # independent databases. Compare every other seed column in ID order.
     return _base().scalar(env, """
         SELECT coalesce(jsonb_agg(jsonb_build_array(
             id, last_packet, last_applied_at, lag_seconds) ORDER BY id)::text, '[]')
@@ -339,15 +284,9 @@ def raw_apply(env, path):
     assert result.returncode == 0, f"raw reference apply of {path.name} failed"
 
 
-# --------------------------------------------------------------- scenarios
-
 def assert_frozen_mirror(manifest):
-    # Pin only the ordered mirror entries and their bytes; app migrations
-    # may evolve independently of this mirror-only runtime scenario.
     entries = _am().load_manifest(manifest)
     mirror = [e for e in entries if e["target"] == "mirror"]
-    # These frozen entries have no rename metadata; compare whole records so
-    # additions cannot change accepted aliases or source-history deny-lists.
     expected = [{"file": name, "sha256": sha, "target": "mirror"}
                 for name, sha in MIRROR_FILES]
     assert mirror == expected, "repository mirror manifest entries changed"
@@ -357,7 +296,6 @@ def assert_frozen_mirror(manifest):
 
 
 def mirror_schema_pins():
-    # The exact digest query and pins the protected mirror modes compare.
     import importlib.util
     path = REPO_ROOT / "containers" / "mb-import" / "staging_replay_deploy.py"
     spec = importlib.util.spec_from_file_location("staging_replay_deploy", path)
@@ -394,8 +332,6 @@ def case_mirror_manifest(env):
             assert receipts(menv) == expected, f"ledger prefix after {name}"
             assert count(menv, "public.schema_migrations") == str(index)
             assert mirror_seed(menv) == reference_seed, f"seed parity after {name}"
-            # Stop/fail at every successful prefix boundary. B's failure
-            # must not erase earlier files or leave the attempted effect.
             prefix_catalog = catalog_fingerprint(menv)
             prefix_rows = receipt_rows(menv)
             with tempfile.TemporaryDirectory() as tmp:
@@ -438,8 +374,6 @@ def case_concurrent(env):
     with fresh_database(env, "nntune_rt_race") as (renv, url), \
             tempfile.TemporaryDirectory() as tmp:
         files = Files(tmp, {"0002_race.sql": body})
-        # Start empty: A's bootstrap/ACL and B's effects/receipt must
-        # each serialize independently, without a whole-window lock.
         argv = files.argv("0002_race.sql", "nntune_rt_race")
         with ThreadPoolExecutor(max_workers=4) as pool:
             procs = list(pool.map(lambda _i: cli(url, argv), range(4)))
@@ -465,20 +399,14 @@ def case_injected_failures(env):
                             "0003_trig.sql": trig_body})
         assert not exists(ienv, "public.schema_migrations")
 
-        # Injected SQL failure inside a wrapped file. Transaction A
-        # (tracking DDL) committed independently; B left nothing.
         with spying() as spy:
             rc, _out, _err = inproc(url, files.argv("0002_sqlfail.sql", database))
         assert rc == 1
-        # The runner redacts SQL stderr: assert on the real psql result
-        # code of the B call (A succeeded, B failed), not on text.
         assert [c["rc"] != 0 for c in spy.calls] == [False, True], spy.calls
         assert exists(ienv, "public.schema_migrations"), "transaction A not committed"
         assert count(ienv, "public.schema_migrations") == "0"
         assert not exists(ienv, "public.sqlfail_effect")
 
-        # Injected receipt failure: the migration body ran, the receipt
-        # insert is refused by a trigger, the whole B transaction rolls back.
         _base().run_psql(ienv, """
             CREATE FUNCTION public.rt_block_receipt() RETURNS trigger
             LANGUAGE plpgsql AS $f$
@@ -493,7 +421,6 @@ def case_injected_failures(env):
         assert not exists(ienv, "public.trig_effect"), "effect survived receipt failure"
         assert count(ienv, "public.schema_migrations") == "0"
 
-        # Reconcile: remove the injection, re-run, effect and receipt land once.
         _base().run_psql(ienv, "DROP TRIGGER rt_block ON public.schema_migrations;")
         rc, _out, _err = inproc(url, files.argv("0003_trig.sql", database))
         assert rc == 0
@@ -511,7 +438,6 @@ def case_controlled_session(env):
         files = Files(tmp, {"0002_probe.sql": body, "0003_probe.sql": body + "-- b\n",
                             "0004_probe.sql": "CREATE TABLE session_probe_cli (id int);\n"})
 
-        # Normal apply (A then B), hostile parent PGOPTIONS.
         with spying() as spy:
             rc, _out, _err = inproc(url, files.argv("0002_probe.sql", database),
                                     parent_env=hostile)
@@ -521,7 +447,6 @@ def case_controlled_session(env):
             assert_controlled(call, label)
         assert exists(senv, "public.session_probe")
 
-        # Record-only (both paths again).
         with spying() as spy:
             rc, _out, _err = inproc(
                 url, files.argv("0003_probe.sql", database, record_only=True),
@@ -531,7 +456,6 @@ def case_controlled_session(env):
             assert_controlled(call, label)
         assert "0003_probe.sql" in receipts(senv)
 
-        # Already-receipt: B refuses under the lock, still controlled.
         with spying() as spy:
             rc, out, _err = inproc(url, files.argv("0002_probe.sql", database),
                                    parent_env=hostile)
@@ -540,8 +464,6 @@ def case_controlled_session(env):
         for label, call in zip(("noop-A", "noop-B"), spy.calls):
             assert_controlled(call, label)
 
-        # Direct psql callers must not bypass the pin with a hostile child
-        # env either. Observe both actual backend sessions again.
         am = _am()
         direct = {**am.connection_env(url), "PGOPTIONS": HOSTILE_PGOPTIONS}
         sql, *_ = am.compose(files.root / "0002_probe.sql", files.manifest,
@@ -558,7 +480,6 @@ def case_controlled_session(env):
         for label, call in zip(("direct-A", "direct-B"), spy.calls):
             assert_controlled(call, label)
 
-        # Same through the CLI process with a hostile parent environment.
         child = {k: v for k, v in os.environ.items()
                  if k in ("PATH", "HOME", "LANG", "LC_ALL")}
         child.update({"DATABASE_URL": url, **hostile})
@@ -571,7 +492,6 @@ def case_controlled_session(env):
 
 
 def case_application_namespace(env):
-    """Search-path pin isolates runner from application-schema objects."""
     base = _base()
     database, role = "nntune_rt_namespace", "apply_rt_namespace_reader"
     with fresh_database(env, database) as (nenv, url), \
@@ -604,8 +524,6 @@ def case_application_namespace(env):
                 LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text,
                 FUNCTION = public.namespace_equal);
         """)
-        # Positive fixture control: these objects really are selected by
-        # an unqualified application-schema session, not inert test data.
         assert base.scalar(nenv, """
             SET search_path = public,pg_catalog;
             SELECT current_database();""") == "application_fixture"
@@ -648,8 +566,6 @@ def case_application_namespace(env):
             SELECT pg_catalog.bool_and(applied_at > '2000-01-02Z'::pg_catalog.timestamptz)
             FROM public.schema_migrations;""") == "t"
 
-        # The record-only fixture was independently applied; B must leave
-        # its non-idempotent body alone while recording the original hash.
         raw_apply(nenv, files.root / "0003_namespace.sql")
         base.run_psql(env, f"CREATE ROLE {role};")
         try:
@@ -675,8 +591,6 @@ def case_application_namespace(env):
                 for label, call in zip(("namespace-record-A", "namespace-record-B"),
                                        spy.calls):
                     assert_controlled(call, label)
-                # A must find the actual catalogs and revoke both write
-                # grants, even when B takes the existing-receipt path.
                 assert base.scalar(nenv, f"""
                     SELECT pg_catalog.has_table_privilege('{role}',
                         'public.schema_migrations', 'SELECT')
@@ -712,7 +626,6 @@ def case_wrong_expected_database(env):
         files = Files(tmp, {"0002_wrongdb.sql": body})
         child = am.connection_env(url)
 
-        # A, bypassing main's URL precheck: nothing created.
         try:
             am.psql(child, am.ddl_sql(other), single_transaction=True)
         except am.ApplyError as exc:
@@ -721,8 +634,6 @@ def case_wrong_expected_database(env):
             raise AssertionError("wrong-database DDL step was accepted")
         assert not exists(wenv, "public.schema_migrations")
 
-        # B, with the tracking table present: apply and record-only both
-        # refuse inside the transaction; no effect, no receipt.
         bootstrap(url, "nntune_rt_wrongdb")
         for record_only in (False, True):
             sql, *_ = am.compose(
@@ -752,10 +663,6 @@ def case_timeout_and_unknown_commit(env):
                             "0003_lost.sql": lost_body,
                             "0004_conflict.sql": conflict_body})
 
-        # Server-side statement timeout in the migration body: the whole
-        # apply rolls back, tracking DDL (A) stays.
-        # The child timeout is shortened through the runner's own
-        # SESSION_OPTIONS, so the real psql child enforces it.
         am = _am()
         short = am.SESSION_OPTIONS.replace(
             "statement_timeout=90000", "statement_timeout=300")
@@ -769,7 +676,6 @@ def case_timeout_and_unknown_commit(env):
         assert not exists(renv, "public.timeout_effect")
         assert count(renv, "public.schema_migrations") == "0"
 
-        # Unknown commit: B really commits, then the response is lost.
         with spying(lose_response_after="CREATE TABLE lost_effect") as spy:
             rc, _out, err = inproc(url, files.argv("0003_lost.sql", database))
         assert rc == 1, rc
@@ -778,16 +684,11 @@ def case_timeout_and_unknown_commit(env):
         assert exists(renv, "public.lost_effect")
         assert count(renv, "public.schema_migrations") == "1"
         committed = receipt_rows(renv)
-        # Reconcile by re-running: non-idempotent CREATE TABLE must not
-        # run again, the receipt stays byte-identical.
         rc, out, _err = inproc(url, files.argv("0003_lost.sql", database))
         assert rc == 0 and "already recorded" in out
         assert receipt_rows(renv) == committed
         assert count(renv, "public.schema_migrations") == "1"
 
-        # Checksum conflict retained while another session holds the
-        # advisory lock: the apply waits, then refuses; the conflicting
-        # row survives untouched and no effect lands.
         base.run_psql(renv, "INSERT INTO public.schema_migrations "
                             "(file, sha256, applied_by) VALUES "
                             f"('0004_conflict.sql', '{'a' * 64}', 'pre-existing');")
@@ -862,7 +763,6 @@ def case_wrappers(env):
         database = "nntune_rt_wrap"
         files = Files(tmp, {**rejected, **safe})
 
-        # Rejected shapes refuse before any connection: nothing at all.
         for name in rejected:
             rc, _out, _err = inproc(url, files.argv(name, database))
             assert rc == 1, f"{name} was accepted"
@@ -873,7 +773,6 @@ def case_wrappers(env):
                   "ON n.oid = c.relnamespace WHERE n.nspname = 'public' "
                   "AND c.relname LIKE 'r\\_%';") == "0"
 
-        # Safe wrappers apply once, with the original bytes' checksum.
         for name, body in safe.items():
             rc, out, _err = inproc(url, files.argv(name, database))
             assert rc == 0 and "recorded for" in out, name
@@ -887,7 +786,6 @@ def case_wrappers(env):
             == "it's COMMIT; here"
         assert count(wenv, "public.schema_migrations") == str(len(safe))
 
-        # --record-only is not a workaround: rejected shapes refuse there too.
         for name in rejected:
             rc, _out, _err = inproc(
                 url, files.argv(name, database, record_only=True))
@@ -936,7 +834,6 @@ def case_noop_acl(env):
 
 
 def run(env, test_env):
-    """Entry point; ``test_env`` (the suite's database) is not reused."""
     assert test_env.get("PGDATABASE") != env.get("PGDATABASE")
     for case in (case_mirror_manifest, case_concurrent, case_injected_failures,
                  case_controlled_session, case_application_namespace,

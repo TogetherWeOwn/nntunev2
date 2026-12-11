@@ -1,5 +1,3 @@
-"""Offline tests; the provider boundary is always mocked."""
-
 import importlib.util
 import io
 import json

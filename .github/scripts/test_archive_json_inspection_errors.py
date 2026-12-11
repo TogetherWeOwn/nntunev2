@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Pin archive-guard JSON/JSONC inspection failures. Run: python3 -B <this file>.
-
-Pins ``check_archive_bindings.py`` JSON candidate inspection failing closed:
-``_is_unsupported_json_candidate`` wraps ``OSError``/``UnicodeError`` in
-``ManifestError`` naming the candidate (``cannot inspect JSON config``).
-Every fixture keeps an otherwise-clean tracked TOML manifest so an
-empty-scan failure can never satisfy these assertions.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -62,7 +53,6 @@ def _assert_inspection_failure(repo: Path, candidate: str) -> None:
 
 
 def _selective_oserror(repo: Path, candidate_rel: str):
-    """Fail read_text only for one tracked JSON candidate."""
     target = repo / candidate_rel
     original = Path.read_text
 
@@ -91,7 +81,6 @@ def test_main_reports_guard_failure_not_success():
     assert "no Worker R2 binding targets an archive bucket" not in text, (
         f"clean-success message must not appear, got {text!r}"
     )
-    # Control: the same clean TOML manifest without the bad JSON passes.
     control = _repo_with({"workers/stream/wrangler.toml": CLEAN_MANIFEST})
     control_output = io.StringIO()
     with contextlib.redirect_stdout(control_output):

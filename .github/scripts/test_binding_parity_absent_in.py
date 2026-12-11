@@ -1,13 +1,3 @@
-"""Unit tests for the manifest `absent_in` mechanism in binding_parity.
-
-A binding with `absent_in = ["staging"]` (or `"prod"`) must be missing in
-the listed environments and present in the others; the staging/prod skew
-check ignores exactly those declared absences. Every direction is pinned:
-declaring the binding where it must be absent is drift, omitting it where
-it must be present is drift, and undeclared skew still fails. Malformed
-`absent_in` values fail closed with ParityError (exit 2), never silently.
-"""
-
 import os
 import sys
 import tempfile
@@ -158,8 +148,6 @@ class TestAbsentIn(unittest.TestCase):
         self.assertIn("REMOTE", drifts[0])
 
     def test_undeclared_skew_still_fails(self):
-        # Drop the staging AUDIO_CACHE binding without declaring an absence:
-        # presence/parity must fail, not pass silently.
         wrangler = MATCHING_WRANGLER.replace(
             '[[env.staging.r2_buckets]]\nbinding = "AUDIO_CACHE"\nbucket_name = "fx-audio-staging"\n',
             "",

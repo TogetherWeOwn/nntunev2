@@ -1,12 +1,3 @@
-"""Add the staging music-source URL and key to the API Worker's secrets file.
-
-`wrangler deploy` takes one `--secrets-file`. The staging API deploy picks
-the staging S3 file first, then the trial identity file, then this step's
-own file, so both values join whichever file that deploy will upload. Both
-are Worker secrets, so neither the runner nor Wrangler prints them, and this
-script never does either.
-"""
-
 import json
 import os
 import re
@@ -36,9 +27,6 @@ LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
 def is_host_url(url):
-    """`https://<dns name>` that the Worker's config also accepts: at least
-    two lowercase LDH labels of 1..63 bytes, a letter-first final label, at
-    most 253 bytes, and no port, path, IP literal or trailing dot."""
     host = url.removeprefix("https://")
     labels = host.split(".")
     return (

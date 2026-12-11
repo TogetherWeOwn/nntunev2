@@ -287,7 +287,6 @@ test('API predeploy verification refuses an unapproved artwork Worker build', as
   } });
 });
 
-// `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.
 function provider(bindings, streamBindings = streamOff, pool = 5, existing = []) {
   const script = `/accounts/${account}/workers/scripts/nntune-api`;
   const streamScript = `/accounts/${account}/workers/scripts/nntune-stream`;
@@ -463,7 +462,6 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
 });
 
 test('each ingest Hyperdrive pool stays below its login connection limit with headroom', async () => {
-  // The reviewed plan is the Window 3 rehearsal: role limit 6 over a pool of 5 for both logins.
   assert.deepEqual(ingestConnectionPlan('AUTH'), { pool: 5, role: 6, headroom: 1 });
   assert.deepEqual(ingestConnectionPlan('WRITER'), { pool: 5, role: 6, headroom: 1 });
   assert.ok(poolFitsRole(5, 6, 1));
@@ -475,7 +473,6 @@ test('each ingest Hyperdrive pool stays below its login connection limit with he
     hyperdrive_origin_connection_limit: pool } } });
   assert.throws(() => ingestConnectionPlan('AUTH', plan(60, 4)), /lacks headroom/);
   assert.throws(() => ingestConnectionPlan('WRITER', plan(5, 6)), /lacks headroom/);
-  // Live readback: the default pool of 60, an absent cap, or a pool equal to the role limit is refused.
   for (const pool of [60, null, 6]) {
     await assert.rejects(checkFeatureApi(provider(armed, streamOff, pool), env, true), /pool exceeds/);
   }
@@ -490,19 +487,16 @@ test('ingest-hyperdrive creates both configs with the planned cap and refuses an
     { PROGRAMMATIC_INGEST_AUTH_DB: auth, PROGRAMMATIC_INGEST_WRITER_DB: writer });
   assert.deepEqual(fresh.writes.map(body => [body.name, body.origin_connection_limit, body.caching.disabled]),
     [['nntune-ingest-auth-production', 5, true], ['nntune-ingest-writer-production', 5, true]]);
-  // A config made earlier without a cap keeps Hyperdrive's default and is refused, not reused.
   for (const pool of [60, null]) {
     const stale = provider(base, streamOff, { [auth]: pool, [writer]: 5 },
       [{ id: auth, name: 'nntune-ingest-auth-production' }]);
     await assert.rejects(provisionIngestHyperdrives(stale, { account, host }, secrets), /pool exceeds/);
     assert.deepEqual(stale.writes, []);
   }
-  // A partial rollout: auth exists, the writer is created but reads back over its cap, and the run refuses.
   const authRow = { id: auth, name: 'nntune-ingest-auth-production' };
   const partial = provider(base, streamOff, { [auth]: 5, [writer]: 6 }, [authRow]);
   await assert.rejects(provisionIngestHyperdrives(partial, { account, host }, secrets), /pool exceeds/);
   assert.deepEqual(partial.writes.map(body => body.name), ['nntune-ingest-writer-production']);
-  // After the in-place cap repair, a fresh dispatch reuses both IDs and creates nothing.
   const repaired = provider(base, streamOff, 5, [authRow, { id: writer, name: 'nntune-ingest-writer-production' }]);
   assert.deepEqual(await provisionIngestHyperdrives(repaired, { account, host }, secrets),
     { PROGRAMMATIC_INGEST_AUTH_DB: auth, PROGRAMMATIC_INGEST_WRITER_DB: writer });
@@ -538,8 +532,6 @@ test('a malformed plan refuses ingest checks with fixed text and leaves disarm a
     assert.equal((await copy.featureArm('prior', phase('api-disarm'), { api })).version, version);
     assert.equal((await copy.featureArm('prior-stream', phase('stream-disarm'), { api })).version, streamVersion);
     await assert.rejects(copy.featureArm('verify:arm', phase('api-arm'), { api }), SyntaxError);
-    // At the CLI boundary, an admitted ingest-hyperdrive run reaches the plan through a stubbed Cloudflare. It
-    // fails with the fixed diagnostic alone, never the parser's text, and writes nothing.
     const stub = join(tmp, 'fetch-stub.mjs');
     writeFileSync(stub, `import { appendFileSync } from 'node:fs';
 const log = process.env.STUB_LOG;
@@ -634,7 +626,6 @@ test('armed apex smoke checks the public API build, 401 without a bearer and 403
     };
     await smokeApex(access, true, apex(json(403, { error: 'forbidden' })), now);
     for (const request of [apex(json(201, {})),
-      // An early scope denial answers 403 before the writer lookup and must fail the smoke.
       apex(json(403, { error: 'forbidden' }), json(403, { error: 'forbidden' })),
       apex(json(403, { error: 'forbidden' }), json(503, { error: 'unavailable' }))]) {
       await assert.rejects(smokeApex(access, true, request, now), /apex smoke failed/);
@@ -703,7 +694,6 @@ test('Stream readback requires the exact first-byte selector state', async () =>
 test('API playback readback follows the Environment arm and disarm turns it off', async () => {
   const armedEnv = { ...env, ...playbackEnv };
   await checkFeatureApi(provider(apiPlayback(armed), streamArmed), armedEnv, true);
-  // The serving Stream must still be armed with the same custody fingerprint.
   await assert.rejects(checkFeatureApi(provider(apiPlayback(armed)), armedEnv, true), /Stream playback arm differs/);
   const rotated = streamArmed.map(row => row.name === 'PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT'
     ? plain(row.name, 'a'.repeat(64)) : row);
@@ -712,7 +702,6 @@ test('API playback readback follows the Environment arm and disarm turns it off'
     { ...armedEnv, EXPECTED_CUSTODY_FINGERPRINT: 'a'.repeat(64) }, true), /arm differs/);
   await assert.rejects(checkFeatureApi(provider(apiPlayback(armed).filter(row => row.name !== 'PRIVATE_LISTENING_COHORT'),
     streamArmed), armedEnv, true), /API playback arm differs/);
-  // Wrangler inherits secrets, so the API refuses an inherited Stream read credential in either state.
   for (const [bindings, state] of [[apiPlayback(armed), true], [base, false]]) {
     await assert.rejects(checkFeatureApi(provider([...bindings, secret('PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID')],
       streamArmed), state ? armedEnv : env, state), /base bindings/);
@@ -729,21 +718,17 @@ test('headless playback reads back only on a playback arm with the production st
     PRODUCTION_ZONE_ID: streamZone };
   const flags = [plain('HEADLESS_PLAYBACK', '1'), plain('STREAM_PUBLIC_ORIGIN', 'https://stream.nntune.com')];
   await checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true);
-  // Requested but not deployed, a foreign origin, or headless without playback is refused.
   await assert.rejects(checkFeatureApi(provider(apiPlayback(armed), streamArmed), headlessEnv, true), /headless/);
   await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), flags[0],
     plain('STREAM_PUBLIC_ORIGIN', 'https://stream-staging.nntune.com')], streamArmed), headlessEnv, true), /headless/);
   await assert.rejects(checkFeatureApi(provider([...armed, ...flags]),
     { ...env, HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' }, true), /headless/);
-  // Left over after the flag is cleared, or after a disarm, it is refused too.
   await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed),
     { ...env, ...playbackEnv }, true), /headless/);
   await assert.rejects(checkFeatureApi(provider([...base, flags[0]]), headlessEnv, false), /headless/);
   await checkFeatureApi(provider(base), headlessEnv, false);
-  // The hostname must map to the production Stream alone, even if another Worker would also answer 401.
   for (const wrong of [[], [{ ...streamDomain, service: 'nntune-stream-staging' }],
     [{ ...streamDomain, environment: 'staging' }], [streamDomain, { ...streamDomain, service: 'nntune-web' }],
-    // A mapping in another (delegated) zone escapes this zone's route scan; a disabled one serves nothing.
     [{ ...streamDomain, zone_id: '8'.repeat(32) }], [{ ...streamDomain, zone_name: 'stream.nntune.com' }],
     [{ ...streamDomain, enabled: false }], [{ ...streamDomain, enabled: undefined }]]) {
     domains = wrong;
@@ -755,7 +740,6 @@ test('headless playback reads back only on a playback arm with the production st
       domains = [streamDomain];
     }
   }
-  // A Workers Route outranks the custom domain, so any route that could cover the host is refused.
   await checkStreamDomain(provider(base), account, streamZone);
   for (const pattern of ['stream.nntune.com/*', 'stream.nntune.com/play/*', 'https://stream.nntune.com/*',
     '*.nntune.com/*', '*nntune.com/*', 'STREAM.nntune.com/*', '*/*', 'st*am.nntune.com/*', '',
@@ -806,32 +790,26 @@ test('playback phases refuse the wrong order', async () => {
   const withZone = inner => async (path, ...rest) => (path === '/zones/' + zone
     ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path, ...rest));
   const phase = name => ({ ...accepted, ACCEPTED_MODE: name, PHASE: name });
-  // A Stream that first launch never seeded has no rollback target; a seeded one reports its version.
   const unseeded = async (path, method, body, allowAbsent) =>
     (path.endsWith('/nntune-stream/deployments') && allowAbsent ? null : provider(base)(path));
   assert.equal((await featureArm('prior-stream', phase('stream-arm'), { api: withZone(unseeded) })).version, 'absent');
   assert.equal((await featureArm('prior-stream', phase('stream-arm'), { api: withZone(provider(base)) })).version,
     streamVersion);
-  // API arm with playback needs the same-build armed Stream first.
   await assert.rejects(featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamOff)) }),
     /playback arm differs/);
-  // With the Stream gate met, verification proceeds through the CA and Hyperdrive checks.
   await featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamArmed)) });
   await assert.rejects(featureArm('verify:arm', phase('api-arm'),
     { api: withZone(provider(base, streamArmed, 60)) }), error => !/playback/.test(error.message) &&
     /Hyperdrive/.test(error.message));
-  // Stream disarm needs the API playback route already off.
   const off = { ...phase('stream-disarm'), PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'false' };
   await assert.rejects(featureArm('stream-verify:off', off, { api: withZone(provider(apiPlayback(armed), streamArmed)) }),
     /Disarm the API/);
   await featureArm('stream-verify:off', off, { api: withZone(provider(base, streamArmed)) });
   await assert.rejects(featureArm('stream-verify:arm', { ...phase('stream-arm'), PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'false' },
     { api: withZone(provider(base)) }), /not enabled/);
-  // A Stream rearm would replace shared custody under a live API playback route.
   await assert.rejects(featureArm('stream-verify:arm', phase('stream-arm'),
     { api: withZone(provider(apiPlayback(armed), streamArmed)) }), /Disarm the API/);
   await featureArm('stream-verify:arm', phase('stream-arm'), { api: withZone(provider(base, streamOff)) });
-  // The late pre-activation recheck refuses a covering route added after verify, and refuses without the flag.
   const headlessArm = { ...phase('api-arm'), HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' };
   assert.equal(await featureArm('stream-domain:arm', headlessArm, { api: withZone(provider(base)) }), undefined);
   routes = [...apexRoutes, { pattern: 'stream.nntune.com/*', script: 'nntune-web' }];
@@ -896,6 +874,5 @@ test('API playback custody is checked before deploy, and a deploy without playba
   assert.deepEqual(deletes[0].slice(1), ['DELETE', 'Bearer deploy-token']);
   await featureArm('drop-cohort:off', off, { api: withZone(provider(base)), request });
   assert.equal(deletes.length, 1);
-  // The off readback refuses a kept cohort.
   await assert.rejects(checkFeatureApi(provider(withCohort), env, false), /not disarmed/);
 });

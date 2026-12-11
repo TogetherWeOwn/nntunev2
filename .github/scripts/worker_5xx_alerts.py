@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Deploy the isolated 5xx consumer and change only its Tail attachments."""
-
 import json
 import os
 from pathlib import Path

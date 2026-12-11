@@ -1,4 +1,3 @@
-// Binding-free maintenance release served by the protected deployment workflow.
 const message = 'NNTune is temporarily unavailable.';
 const page = `<!doctype html>
 <html lang="en">

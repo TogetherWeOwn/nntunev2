@@ -1,5 +1,3 @@
-"""Tests for the fixed graph qualification context."""
-
 import unittest
 
 import graph_qualification_context as context

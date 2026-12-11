@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for report_worker_wasm_sizes.py. Run: python3 <this file>."""
-
 from __future__ import annotations
 
 import subprocess
@@ -47,8 +45,6 @@ class RenderTests(unittest.TestCase):
         worker_lines = [ln for ln in table.splitlines() if "`mb`" in ln]
         self.assertEqual(len(worker_lines), 1)
         self.assertIn("\\|", worker_lines[0])
-        # Escaped pipes are not cell separators: the row must carry the
-        # same number of real pipes as the header.
         self.assertEqual(
             worker_lines[0].replace("\\|", "").count("|"),
             header.count("|"),

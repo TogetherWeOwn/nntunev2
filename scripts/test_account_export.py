@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Offline adversarial regressions for scripts/account_export.py.
-
-Synthetic data only: no database, network, services, files or secrets.
-"""
-
 import csv
 import dataclasses
 import io
@@ -75,7 +70,6 @@ def keep(rows):
 
 
 def full_snapshot(order=keep):
-    """One-plus rows for every stored section, plus foreign and shared rows."""
     o = order
     lib_tracks = sec(
         own(LibraryTrack(T0, track(title="L1"))),
@@ -410,7 +404,6 @@ class M3u8Tests(unittest.TestCase):
                 self.assertFalse(ord(c) < 32 or 0x7F <= ord(c) < 0xA0, repr(c))
 
     def test_unicode_line_separators_do_not_break_comment_lines(self):
-        # Zl/Zp separators must not create non-comment lines for Unicode parsers.
         text = self.playlist_text([track(artist="a\u2028http://example.invalid/x.mp3", title="b\u2029c")])
         for line in text.splitlines():
             self.assertTrue(line == "" or line.startswith("#"), line)
@@ -604,7 +597,6 @@ class InvalidInputTests(unittest.TestCase):
         self.assertRejected(self.one("playlists", pl("1")))
         self.assertRejected(self.one("playlists", pl(None)))
         ae.export_archive(self.one("playlists", pl(0, 5, 100)))
-        # Identical positions in different playlists are fine.
         both = sec(own(dataclasses.replace(pl(1), public_id="a")), own(dataclasses.replace(pl(1), public_id="b")))
         ae.export_archive(with_section("playlists", both))
 
@@ -612,7 +604,6 @@ class InvalidInputTests(unittest.TestCase):
         def pl(items):
             return Playlist("p", "n", True, T0, sec(), items)
 
-        # Stored legacy library items are opaque strings; any text that is not a locator survives.
         good = ("pl_01", "a-b", "日本語", "A" * 256, "a b", "../x", "a/b", "a.mp3", "file:x", "12345", "x/y//z",
                 "mbid:0123abcd-0123-4abc-8def-0123456789ab", "Ünï ☃ 😀", "tab\there", "nl\nin", "nul\x00x", "\x1b[0m",
                 "a//b", "  lead", "javascript:alert(1)", "{\"id\":1}")
@@ -699,7 +690,6 @@ class LimitTests(unittest.TestCase):
 
     def test_aggregate_input_text_limit(self):
         plain = dict(recording_mbid=None, release_mbid=None, artist_mbids=())
-        # Per play: 50-byte title + "Artist" + "Release"; account id/email add 26 bytes.
         two = history_titles(["a" * 50, "b" * 50], **plain)
         three = history_titles(["a" * 50, "b" * 50, "c" * 50], **plain)
         with patch.object(ae, "MAX_INPUT_TEXT_BYTES", 200):
@@ -708,7 +698,6 @@ class LimitTests(unittest.TestCase):
                 ae.project(three)
             with self.assertRaises(ExportError):
                 ae.export_archive(three)
-        # Each string is under MAX_TEXT_BYTES, so only the aggregate cap can reject this.
         self.assertLess(50, ae.MAX_TEXT_BYTES)
         ae.export_archive(three)
 

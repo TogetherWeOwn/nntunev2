@@ -1,5 +1,3 @@
-"""Offline recovery decisions from redacted private-trial readbacks."""
-
 from dataclasses import dataclass, field
 import re
 from typing import Iterable
@@ -10,7 +8,7 @@ CONFIG_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 class RecoveryInputError(ValueError):
-    """The offline record is malformed or outside the reviewed scope."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -123,12 +121,6 @@ def _check_apply(intent: ApplyIntent, observation: ApplyObservation):
 
 def decide_apply_recovery(intent: ApplyIntent, observation: ApplyObservation,
                           status: str) -> ApplyDecision:
-    """Choose one safe next action after an interrupted catalog apply.
-
-    A sent operation may be retried only after a complete pre-apply readback.
-    A complete post-apply readback skips the write. Any mixed catalog and
-    ledger state remains pending for reviewed reconciliation.
-    """
     if status not in ("unsent", "sent_unknown"):
         raise RecoveryInputError("invalid apply status")
     _check_apply(intent, observation)
@@ -157,7 +149,6 @@ def _check_sql_identity(identity, field):
 
 def decide_lost_create(intent: ConnectionIntent,
                        readbacks: Iterable[ConnectionReadback]) -> CreateDecision:
-    """Resolve a lost connection-create acknowledgement from scoped evidence."""
     expected = _connection_fields(intent)
     for field, value in zip(
         ("account", "request reference", "binding", "origin", "access client", "origin CA"),
@@ -188,7 +179,6 @@ def decide_lost_create(intent: ConnectionIntent,
 
 def plan_cleanup(scope: CleanupScope,
                  readbacks: Iterable[ResourceReadback]) -> CleanupDecision:
-    """Return only exact, attempt-owned resources for a cleanup preview."""
     _text(scope.attempt_id, "attempt")
     _text(scope.account_id, "account")
     if not isinstance(scope.resource_ids, tuple) or not scope.resource_ids:

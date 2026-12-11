@@ -1,5 +1,3 @@
-"""Regression tests for the inert local integration identity primitive."""
-
 import os
 from pathlib import Path
 import subprocess
@@ -27,7 +25,6 @@ class IdentityTests(unittest.TestCase):
 
     def test_readback_rejects_tree_parent_and_checkout_mismatches(self):
         base, head, tree, merge = (c * 40 for c in "abcm")
-        # Use valid hexadecimal IDs for all fields.
         merge = "d" * 40
         good = f"tree {tree}\nparent {base}\nparent {head}\nauthor Test\n\nmessage"
         for headers in (f"tree {tree}\nparent {base}\n\nmessage",

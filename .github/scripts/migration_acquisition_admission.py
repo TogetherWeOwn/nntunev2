@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Inert identity comparison for synthetic acquisition qualification.
-
-This does not acquire or authorize a witness. A future caller must establish
-that the declaration comes from the trusted base and the observation from a
-validated event/API snapshot; matching caller-supplied values proves neither.
-Transport, resource and offline isolation remain separate, unqualified gates.
-"""
 from dataclasses import dataclass
 
 from migration_history import COMMIT_RE, HistoryError
@@ -49,7 +42,6 @@ def validate_declaration(declaration):
 
 
 def check_declaration(base_declaration, proposed_declaration):
-    """Compare declarations; the caller must authenticate the base separately."""
     validate_declaration(base_declaration)
     validate_declaration(proposed_declaration)
     if proposed_declaration != base_declaration:
@@ -57,11 +49,6 @@ def check_declaration(base_declaration, proposed_declaration):
 
 
 def check_synthetic_base_declaration(git, fixture_base, proposed_declaration):
-    """Compare against a fixed fixture path at a pinned commit, not a worktree.
-
-    The caller owns the Git runner and fixture base. This is not origin
-    authentication, confinement, or a production declaration interface.
-    """
     if not isinstance(fixture_base, str) or not COMMIT_RE.fullmatch(fixture_base):
         raise HistoryError("invalid synthetic fixture base")
     if git("cat-file", "-t", fixture_base, limit=128).strip() != b"commit":
@@ -85,7 +72,6 @@ def check_synthetic_base_declaration(git, fixture_base, proposed_declaration):
 
 
 def check_admission(declaration, observed_repository, observed_ref, observed_head):
-    """Compare a trusted declaration to an independently obtained observation."""
     validate_declaration(declaration)
     if (not isinstance(observed_repository, dict)
             or type(observed_repository.get("id")) is not int

@@ -1,5 +1,3 @@
-"""Offline tests for the Window 3 API configuration renderer."""
-
 import runpy
 import tomllib
 import unittest

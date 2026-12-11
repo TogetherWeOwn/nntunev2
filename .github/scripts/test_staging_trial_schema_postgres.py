@@ -1,5 +1,3 @@
-"""Run the protected overlay against the recorded app baseline in hosted CI."""
-
 import contextlib
 import io
 import os
@@ -32,8 +30,6 @@ class TrialSchemaTests(unittest.TestCase):
             "GITHUB_STEP_SUMMARY": str(summary),
         }
         errors = io.StringIO()
-        # Replace only the TLS transport for the isolated service. The
-        # protected entry point still selects and composes the real SQL.
         with patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(errors), \
                 patch.object(migrator, "connection_env", return_value=db) as connect:
             code = staging_apply.main([
@@ -148,8 +144,6 @@ class TrialSchemaTests(unittest.TestCase):
             self.assertEqual(self.dispatch(db, summary), (0, ""))
             self.assertIn("Private trial schema installed", summary.read_text())
             self.assert_access(db)
-            # Model the trigger's existing base-table read with a minimal
-            # fixture grant, then execute the actual locator write as caller.
             self.assertEqual(run_psql(db, SEED + f"""
                 INSERT INTO public.storage_object_envelope_intents
                 SELECT object_id, root_id, decode('4e4e544d454430310002', 'hex') || uuid_send(root_id)

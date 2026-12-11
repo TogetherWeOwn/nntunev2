@@ -17,7 +17,6 @@ import sys
 from pathlib import Path
 
 SQL = Path(__file__).resolve().parents[1] / "workers/api/src/catalogue_search"
-# (query, kind, expected title, expected artist or None[, worst rank allowed, default 1])
 CASES = [
     ("lover", "albums", "Lover", "Taylor Swift"),
     ("lover taylor swift", "albums", "Lover", "Taylor Swift"),
@@ -37,17 +36,13 @@ CASES = [
     ("graduation kanye", "albums", "Graduation", "Ye"),
     ("ctrl sza", "albums", "Ctrl", "SZA"),
     ("hit me hard and soft", "albums", "Hit Me Hard and Soft", "Billie Eilish"),
-    # The famous artist does not start with the query: only trigram, "The " or word-start matching finds it.
     ("killers", "artists", "The Killers", None, 3),
     ("mana", "artists", "Maná", None, 10),
     ("who", "artists", "The Who", None),
     ("xx", "artists", "Jamie xx", None, 4),
-    # Short words: the trigram search stays on while few names start with the query.
     ("u2 war", "albums", "War", "U2"),
     ("the w", "artists", "The Who", None),
 ]
-# Parameter types after $1 text, $2 limit and $3 pattern, and the values that leave the
-# `only`, tag and year filters off, as the API binds a query with no tags.
 TYPES = {
     "artists": "text[], text, text",
     "albums": "text[], text, text, int, int, bool, text",
@@ -58,7 +53,6 @@ FILTERS = {
     "albums": "NULL, NULL, NULL, NULL, NULL, false, NULL",
     "tracks": "NULL, NULL, NULL, NULL, NULL, NULL, false, NULL",
 }
-# Result columns holding (title, artist) per kind.
 COLUMNS = {"artists": (1, None), "albums": (1, 5), "tracks": (1, 3)}
 
 
@@ -68,7 +62,6 @@ def fold(text):
 
 
 def pattern(query):
-    """`like_pattern` in catalogue_search.rs."""
     query = query.lower()
     while query and not query[0].isalnum():
         query = query[1:]
@@ -98,7 +91,6 @@ def main():
     misses = 0
     print(f"{'query':<20} {'kind':<8} {'ms':>7}  {'rank':<5} position 1")
     for query, kind, title, artist, *worst in CASES:
-        # As search_mirror: several words try 0.8 first and retry a short page at 0.6.
         rows, ms = run(args.dsn, kind, query, 10, args.runs, "0.8" if " " in query else "0.6")
         if " " in query and kind != "artists" and len(rows) < 10:
             rows, retry = run(args.dsn, kind, query, 10, args.runs)

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pin `renamed_from` manifest-history handling in the migrations gate."""
 import contextlib
 import hashlib
 import io
@@ -44,8 +43,6 @@ class RenamedFromTests(unittest.TestCase):
         self.assertEqual(code, 0, output)
 
     def test_alias_sha_must_equal_entry_sha(self):
-        # A rename that also edits bytes would let the schema gate
-        # certify content that was never applied under either name.
         line = f'renamed_from = [{{ file = "0001_beta_old.sql", sha256 = "{"c" * 64}" }}]\n'
         code, output = self.run_gate(self.manifest(line))
         self.assertEqual(code, 1, output)
@@ -63,8 +60,6 @@ class RenamedFromTests(unittest.TestCase):
         code, output = self.run_gate(self.manifest(line))
         self.assertEqual(code, 1, output)
         self.assertIn("bad-rename", output)
-
-    # -- drift: renamed_from history is append-only against the base --
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True,
@@ -95,8 +90,6 @@ class RenamedFromTests(unittest.TestCase):
         return f"renamed_from = [{items}]\n"
 
     def test_removing_rename_history_fails_drift(self):
-        # A manifest-only deletion of rename history would orphan the
-        # row staging recorded under the original name.
         base = self.make_base(self.alias_line("0001_beta_old.sql"))
         code, output = self.run_drift(base, "")
         self.assertEqual(code, 1, output)

@@ -1,5 +1,3 @@
-"""Focused, offline tests for private-trial setup recovery decisions."""
-
 from dataclasses import replace
 from pathlib import Path
 import sys

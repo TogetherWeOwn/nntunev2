@@ -1,11 +1,5 @@
 name: deploy-production-mail
 
-# The mail relay sends the owner's sign-in link, so it ships on its own and only
-# when its code changes (or on a manual dispatch). The deploy never builds its
-# config from the repository: ci/production_mail_relay.py reads the serving Worker,
-# renders the config from it, and refuses any change except the build. It keeps the
-# Worker's secrets (none are uploaded), checks the live relay before and after, and
-# puts the previous version back if the new one does not prove itself.
 on:
   push:
     branches: [main]
@@ -23,7 +17,6 @@ on:
 permissions:
   contents: read
 
-# Its own group: sharing deploy-production's would let the next merge cancel a pending relay deploy.
 concurrency:
   group: nntune-production-mail
   cancel-in-progress: false
@@ -108,7 +101,6 @@ jobs:
           set -euo pipefail
           python3 -I ci/production_mail_relay.py verify "$RUNNER_TEMP/mail-relay-state.json" "$DEPLOY_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # A failed, timed-out or cancelled deploy may or may not have published a version, so restore unless verify passed.
       - name: Restore the previous relay version
         if: (failure() || cancelled()) && steps.deploy.outcome != 'skipped' && steps.verify.outcome != 'success'
         env:

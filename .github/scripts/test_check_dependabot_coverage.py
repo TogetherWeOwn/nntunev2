@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Self-tests for check_dependabot_coverage.py.
-
-The shipped repo must stay green; deleting any expected entry (repair
-cargo/docker, npm, github-actions) must turn the check red, as must an
-unlisted new standalone crate in either the `exclude` form or the
-own-`[workspace]` form. Structural breaks (`version`/`updates`), a missing
-`.gitignore`, stale cargo entries, uncovered tracked lockfiles, and
-digest-less external FROMs (stage refs exempt) are input errors or drift.
-Run from the repo root:
-
-  python3 .github/scripts/test_check_dependabot_coverage.py
-"""
-
 import os
 import shutil
 import subprocess
@@ -90,7 +77,6 @@ def run_check(root):
 
 class DependabotCoverageTests(unittest.TestCase):
     def test_missing_repair_cargo_entry_fails(self):
-        # The exact omission this card fixes: drop the repair cargo entry.
         tmp = make_fixture()
         try:
             text = (tmp / ".github" / "dependabot.yml").read_text(encoding="utf-8")
@@ -108,7 +94,6 @@ class DependabotCoverageTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_unpinned_from_fails(self):
-        # The revert mutant: strip the digest and the check must go red.
         tmp = make_fixture()
         try:
             dockerfile = tmp / "containers" / "repair" / "Dockerfile"
@@ -127,9 +112,6 @@ class DependabotCoverageTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_cr_hidden_fake_stage_fails(self):
-        # A lone CR inside a comment must not expose a fake stage end to
-        # end: the Dockerfile is read as bytes (no newline translation) and
-        # split LF-only, so the later floating FROM is still flagged.
         tmp = make_fixture()
         try:
             dockerfile = tmp / "containers" / "repair" / "Dockerfile"
@@ -180,8 +162,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [],
         )
-        # A self-named stage must not exempt its own floating ref: the
-        # name exists for later lines only, like Docker itself.
         self.assertEqual(
             unpinned_from_refs("FROM debian AS debian\n"), [(1, "debian")]
         )
@@ -189,7 +169,6 @@ class DependabotCoverageTests(unittest.TestCase):
             unpinned_from_refs("FROM postgres AS postgres\n"),
             [(1, "postgres")],
         )
-        # Registry ports are not tags: a port without a tag stays drift.
         self.assertEqual(
             unpinned_from_refs(
                 f"FROM registry:5000/org/img@sha256:{digest}\n"
@@ -202,26 +181,18 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [],
         )
-        # `scratch` takes no tag and cannot be pinned, so it is exempt.
         self.assertEqual(unpinned_from_refs("FROM scratch\n"), [])
         self.assertEqual(unpinned_from_refs("FROM SCRATCH\n"), [])
-        # A file-start BOM (editor artifact) must not hide an unpinned FROM:
-        # BuildKit strips it before parsing.
         self.assertEqual(
             unpinned_from_refs("\ufeffFROM debian\n"), [(1, "debian")]
         )
         self.assertEqual(
             unpinned_from_refs(f"\ufeffFROM img:tag@sha256:{digest}\n"), []
         )
-        # A pasted NBSP before FROM is still an instruction (BuildKit trims
-        # Unicode whitespace), but between FROM and the ref it is not a
-        # separator, so that line is not a FROM at all.
         self.assertEqual(
             unpinned_from_refs("\xa0FROM debian\n"), [(1, "debian")]
         )
         self.assertEqual(unpinned_from_refs("FROM\xa0debian\n"), [])
-        # Heredoc bodies are content: a FROM..AS inside one must not
-        # register a stage that exempts a later floating FROM.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN <<EOF\n"
@@ -249,8 +220,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [(4, "base")],
         )
-        # `<<-` strips leading tabs from the terminator; quoted delimiters
-        # unquote to the same terminator; `2<<` is an fd redirect opener.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN <<-EOF\n"
@@ -278,9 +247,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [(4, "base")],
         )
-        # Spaced openers glue like BuildKit's lexer (gap of space/tab/CR):
-        # `<< EOF`, tab, multi-space, quoted-delimiter and fd-prefixed forms
-        # all open, so the body FROM..AS must not exempt the later FROM.
         for opener in ["<< EOF", "<<\tEOF", "<<   EOF", '<< "EOF"',
                        "2<< EOF"]:
             with self.subTest(opener=opener):
@@ -293,10 +259,6 @@ class DependabotCoverageTests(unittest.TestCase):
                     ),
                     [(4, "base")],
                 )
-        # But an NBSP-gapped `<<` opens nothing (the lexer glue accepts
-        # tab/CR/space only), and `<<- EOF` opens nothing (the dash blocks
-        # the glue, the space splits, `<<-` alone has an empty rest): the
-        # body FROM..AS is then a real instruction registering a real stage.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN <<\xa0EOF\n"
@@ -315,9 +277,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [],
         )
-        # A `<` in the spaced delimiter word voids the whole glued word
-        # (reHeredoc's rest is `[^<]*`), and the word is consumed: neither a
-        # stage nor a second opener comes out of `<< <<EOF`.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN << <<EOF\n"
@@ -327,7 +286,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [],
         )
-        # Terminators match exactly: trailing content keeps the heredoc open.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN <<EOF\n"
@@ -338,7 +296,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [(5, "base")],
         )
-        # Multiple openers on one line consume sequential bodies.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN <<A echo hi <<B echo yo\n"
@@ -350,8 +307,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [(6, "base")],
         )
-        # ONBUILD-wrapped RUN/COPY/ADD open heredocs like BuildKit's
-        # compound directives; a real stage still exempts across one.
         self.assertEqual(
             unpinned_from_refs(
                 "ONBUILD RUN <<EOF\n"
@@ -371,8 +326,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [],
         )
-        # `<<` outside RUN/COPY/ADD (or quoted, or JSON-form) opens
-        # nothing: later FROMs are still scanned.
         self.assertEqual(
             unpinned_from_refs('RUN ["echo", "<<EOF"]\nFROM debian\n'),
             [(2, "debian")],
@@ -389,8 +342,6 @@ class DependabotCoverageTests(unittest.TestCase):
             unpinned_from_refs("# RUN <<EOF\nFROM debian\n"),
             [(2, "debian")],
         )
-        # Dockerfile word splitting is Unicode-wide like BuildKit's shell
-        # lexer: an NBSP separates an opener word too.
         self.assertEqual(
             unpinned_from_refs(
                 "RUN echo\xa0<<EOF\n"
@@ -400,10 +351,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [(4, "base")],
         )
-        # Continuations join before parsing (no space inserted): an opener
-        # glued to the previous word is not an opener, indented it is.
-        # (No space before the backslash: `foo \` would keep its space and
-        # still open, exactly like BuildKit's continuation replacement.)
         self.assertEqual(
             unpinned_from_refs(
                 "RUN echo foo\\\n"
@@ -424,10 +371,6 @@ class DependabotCoverageTests(unittest.TestCase):
             ),
             [(5, "base")],
         )
-        # Physical lines split LF-only like BuildKit's scanLines: \v \f \r
-        # U+001C U+0085 U+2028 U+2029 never split a line, so a fake FROM..AS
-        # after one of those inside a comment stays hidden in the comment and
-        # the later floating FROM is still flagged.
         for sep in ["\v", "\f", "\r", "\x1c", "\x85", "\u2028", "\u2029"]:
             with self.subTest(sep=repr(sep)):
                 self.assertEqual(
@@ -437,8 +380,6 @@ class DependabotCoverageTests(unittest.TestCase):
                     ),
                     [(2, "debian")],
                 )
-        # ...while a Unicode-space-split opener stays on its RUN line: the
-        # heredoc opens and the later floating FROM is flagged.
         for sep in ["\u2028", "\x85", "\v", "\f"]:
             with self.subTest(sep=repr(sep)):
                 self.assertEqual(
@@ -450,9 +391,6 @@ class DependabotCoverageTests(unittest.TestCase):
                     ),
                     [(4, "base")],
                 )
-        # Instruction separators are BuildKit reWhitespace (space/tab/VT/FF/
-        # CR): an unpinned FROM after any of those is still an instruction,
-        # and a RUN heredoc after one still opens.
         for sep in ["\v", "\f", "\r"]:
             with self.subTest(sep=repr(sep)):
                 self.assertEqual(
@@ -470,8 +408,6 @@ class DependabotCoverageTests(unittest.TestCase):
         )
 
     def test_own_workspace_crate_without_entry_fails(self):
-        # Own-[workspace] form: builds fine, not in exclude, no lockfile.
-        # The exclude list alone would miss it; the repo scan must catch it.
         tmp = make_fixture()
         try:
             write(

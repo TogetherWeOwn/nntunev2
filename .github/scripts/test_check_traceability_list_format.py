@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Pin traceability list-format vacuous-pass guards.
-
-``check_traceability.parse_list_output`` (check_traceability.py:115-129)
-fails closed with ``TraceabilityError`` (exit 2 via ``main``) when the
-captured ``e2e:list`` output parses to zero tests ("parsed zero tests;
-is this really `npm run e2e:list` output?") and when the ``Total: N
-tests in M files`` line disagrees with the parsed titles/files ("Total
-line says ...; the --list format may have changed"). Without these two
-guards an empty or format-drifted list yields zero drifts and false
-green. Temporary fixture list-output files only; checker and existing
-suites unchanged.
-"""
-
 import contextlib
 import io
 import os
@@ -73,8 +60,6 @@ class ListFormatGuardTest(unittest.TestCase):
         self.assertIn("--list format may have changed", str(ctx.exception))
 
     def test_main_zero_test_list_is_exit_2_not_zero(self):
-        # End to end: a zero-test list file fails closed via main(),
-        # never a vacuous exit 0 (or drift exit 1), with no traceback.
         with tempfile.TemporaryDirectory() as tmp:
             matrix_path = write_tree(tmp, MATRIX_COVERING_BOTH, EMPTY_LIST)
             list_path = os.path.join(tmp, "list.txt")

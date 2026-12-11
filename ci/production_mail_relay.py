@@ -1,14 +1,3 @@
-"""Release the production mail relay without changing anything but its code.
-
-The relay sends the owner's sign-in link, so a redeploy must keep the live Worker exactly
-as it is: the same bindings, the same secrets, the same telemetry and the same hostname.
-`snapshot` records what the live Worker holds, `render` builds the config from that record
-(not from the repository), `plan` prints the difference and refuses any change except the
-build, `probe` and `verify` prove the new build, and `rollback` puts the previous version back.
-
-The deploy never uploads a secret, so the bearer and the recipient stay what they are.
-"""
-
 import json
 import os
 import re
@@ -65,7 +54,6 @@ def cloudflare(path, method="GET", body=None):
 
 
 def read_live(fetch=cloudflare, account=None):
-    """The state a redeploy has to preserve, read from the serving Worker."""
     account = account or os.environ["CLOUDFLARE_ACCOUNT_ID"]
     script = f"/accounts/{account}/workers/scripts/{NAME}"
     settings = fetch(script + "/settings")["result"]
@@ -93,7 +81,6 @@ def read_live(fetch=cloudflare, account=None):
 
 
 def shape(bindings):
-    """Binding names and types, with the plain and mail values that must not move."""
     result = {}
     for binding in bindings:
         entry = {"type": binding["type"]}
@@ -121,7 +108,6 @@ def check_live(state):
 
 
 def render(state, sha, main):
-    """The wrangler config, built from the live Worker so only the build can differ."""
     require(SHA.fullmatch(sha), "The release SHA is not a full commit")
     check_live(state)
     names = shape(state["bindings"])
@@ -139,14 +125,12 @@ def render(state, sha, main):
 
 
 def expected_after(state, config):
-    """What the live bindings must be after the deploy: the live four with the build replaced."""
     names = shape(state["bindings"])
     names["BUILD_SHA"] = {"type": "plain_text", "text": config["vars"]["BUILD_SHA"]}
     return names
 
 
 def plan(state, config):
-    """Lines for the summary, and a refusal when the config would change more than the build."""
     check_live(state)
     live = shape(state["bindings"])
     after = expected_after(state, config)
@@ -169,7 +153,6 @@ def plan(state, config):
 
 
 def check_after(state, now, sha):
-    """The deployed Worker holds everything it held, serves the new build and is a new version."""
     check_live(now)
     require(shape(now["bindings"]) == expected_after(state, {"vars": {"BUILD_SHA": sha}}),
             "The deployed relay bindings differ from the plan")
@@ -190,7 +173,6 @@ def fetch_http(url, method="GET", headers=None, body=None):
 
 
 def check_responses(responses, sha, require_reference):
-    """The endpoint answers like the owner's relay: auth, build, mail binding, guarded send."""
     denied, healthy, refused = responses
     require(denied[0] == 401 and healthy[0] == 204 and refused[0] == 403,
             f"The relay answered {denied[0]}, {healthy[0]} and {refused[0]} instead of 401, 204 and 403")
@@ -205,7 +187,6 @@ def check_responses(responses, sha, require_reference):
 
 
 def probe(endpoint, bearer, sha, require_reference, fetch=fetch_http, sleep=time.sleep):
-    """Retry while the new version propagates. The send request names a stranger, so no mail leaves."""
     auth = {"Authorization": "Bearer " + bearer}
     last = None
     for attempt in range(8):
@@ -225,8 +206,6 @@ def probe(endpoint, bearer, sha, require_reference, fetch=fetch_http, sleep=time
 
 
 def bearer_works(endpoint, bearer, fetch=fetch_http):
-    """True when the relay accepts the bearer, False when it refuses a well-formed one. A bearer that is
-    empty or malformed, or a relay that is neither 204 nor 401, is a refusal of the whole lane."""
     require(BEARER.fullmatch(bearer or ""), "PRODUCTION_MAIL_RELAY_BEARER is empty or not 64 lowercase hex characters")
     status = fetch(endpoint + "/healthz", headers={"Authorization": "Bearer " + bearer})[0]
     require(status in (204, 401), f"The relay answered {status} to an authenticated health check")
@@ -234,8 +213,6 @@ def bearer_works(endpoint, bearer, fetch=fetch_http):
 
 
 def probe_open(endpoint, require_reference, fetch=fetch_http, sleep=time.sleep):
-    """The checks that need no bearer: a refused health check and a refused send each carry a reference
-    that their body repeats. The send is unauthenticated, so no mail leaves."""
     last = None
     for attempt in range(8):
         try:
@@ -259,7 +236,6 @@ def probe_open(endpoint, require_reference, fetch=fetch_http, sleep=time.sleep):
 
 
 def rollback(state, fetch=cloudflare, account=None, sleep=time.sleep):
-    """Put the version that was serving before the deploy back at 100%."""
     account = account or os.environ["CLOUDFLARE_ACCOUNT_ID"]
     require(VERSION.fullmatch(state["version_id"]), "The recorded relay version is invalid")
     for attempt in range(3):
@@ -326,8 +302,6 @@ def main(argv):
                 probe(state["endpoint"], os.environ["MAIL_RELAY_BEARER"], live_sha, False)
                 print("The live relay answers 401, 204 and 403 as before the deploy")
             else:
-                # Only a deliberate dispatch input gets here. The 204 and 403 checks are the lane's only automatic
-                # signal that sign-in delivery broke, so a push never runs without them.
                 require(bearerless, "The relay refuses the repository bearer; dispatch with bearerless=true to accept the weaker proof")
                 probe_open(state["endpoint"], False)
                 dump(argv[1], {**state, "bearer_ok": False})

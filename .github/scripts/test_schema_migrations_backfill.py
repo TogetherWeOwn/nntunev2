@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pin the committed backfill SQL to its frozen generator state."""
 import os
 import pathlib
 import re
@@ -33,9 +32,6 @@ class BackfillTests(unittest.TestCase):
             self.assertEqual(backfill.main(args), 1)
 
     def test_app_backfill_satisfies_the_gate_immediately(self):
-        # The app file records exactly the frozen (2026-11-03) merged
-        # manifest — no pre-merge extras — so the schema gate is green
-        # as soon as the operator applies it.
         expected = [(name, sha, ()) for name, sha in backfill.rows_for("app")]
         self.assertTrue(gate.compare(expected, rendered_rows("app")))
         self.assertEqual(len(rendered_rows("app")), 25)

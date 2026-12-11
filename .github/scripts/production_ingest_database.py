@@ -1,10 +1,3 @@
-"""Install and verify the production programmatic ingest overlay, logins and namespace.
-
-Runs only from the protected production feature-arm workflow. The migrator URL,
-login passwords and seed come from the protected `production` Environment.
-Output is fixed text; provider and database errors are never echoed.
-"""
-
 import json
 import os
 import time
@@ -34,7 +27,6 @@ def database_oid(env):
 
 
 def seed(env):
-    """One owner namespace and one ingest-only credential row, prepared in custody."""
     value = json.loads(env.get("PRODUCTION_PROGRAMMATIC_INGEST_SEED", ""))
     fields = {"environment": UUID_V4, "library": UUID_V4, "user_id": r"[A-Za-z0-9_-]{1,128}",
               "credential_id": r"[A-Za-z0-9_-]{1,64}", "key_prefix": r"[A-Za-z0-9_]{1,32}",
@@ -44,14 +36,12 @@ def seed(env):
             and all(isinstance(value[key], str) and re.fullmatch(pattern, value[key])
                     for key, pattern in fields.items())):
         raise ValueError("Invalid production ingest seed")
-    # The Worker refuses rows that outlive the native credential ceiling.
     if not time.time() + 3600 < int(value["expires_at"]) <= time.time() + MAX_CREDENTIAL_TTL_SECS - 3600:
         raise ValueError("Production ingest credential lifetime is outside the native ceiling")
     return value
 
 
 def checks_sql(q, oid, lock=True):
-    """Target, owner and isolation checks shared by the read-only preflight and the seed."""
     return f"""DO $checks$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_database
@@ -77,7 +67,6 @@ $checks$;"""
 
 
 def credential_sql(q, value):
-    """The exact row the Worker accepts: ingest-only, live, created in the past, within the native ceiling."""
     return f"""id = {q['credential_id']} AND user_id = {q['user_id']}
                         AND key_hmac = {q['key_hmac']} AND pepper_version = {int(value['pepper_version'])}
                         AND key_prefix = {q['key_prefix']} AND label = 'Programmatic ingest'
@@ -88,7 +77,6 @@ def credential_sql(q, value):
 
 
 def owner_sql(value, oid):
-    """Read-only migrator proof before arming: isolation, and one owner for the namespace and credential."""
     q = {key: quote_literal(text, key) for key, text in value.items()}
     return f"""BEGIN READ ONLY;
 {checks_sql(q, oid, lock=False)}
@@ -152,7 +140,6 @@ COMMIT;
 
 
 def split_top(text):
-    """Split on commas outside parentheses."""
     parts, depth, current = [], 0, ""
     for char in text:
         depth += (char == "(") - (char == ")")
@@ -165,7 +152,6 @@ def split_top(text):
 
 
 def grant_entries(kind):
-    """(kind, target, privilege, column) for every grant the reviewed file gives this login."""
     grantee = {"auth": "nntune_ingest_session_auth", "writer": "nntune_ingest_session_writer"}[kind]
     text = re.sub(r"--[^\n]*", "", (ROOT / "scripts/programmatic_ingest_grants.sql").read_text())
     entries = []
@@ -195,7 +181,6 @@ def grant_entries(kind):
 
 
 def required_grants(kind):
-    """Every reviewed privilege of this login holds, as effective-privilege predicates."""
     checks = []
     for form, target, privilege, column in grant_entries(kind):
         if form == "function":
@@ -212,11 +197,6 @@ COLUMN_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
 
 
 def no_other_grants(kind):
-    """No effective table or column privilege on any user relation beyond the reviewed grants.
-
-    Columns are compared one by one, so a reviewed grant on one column never exempts another.
-    MAINTAIN (PostgreSQL 17+) is checked whenever the server knows it.
-    """
     entries = grant_entries(kind)
     tables = sorted({f"('{t}', '{p}')" for form, t, p, _ in entries if form == "table"})
     columns = sorted({f"('{t}', '{c}', '{p}')" for form, t, p, c in entries if form == "column"})
@@ -251,7 +231,6 @@ def role_connection_limit(kind, plan_path=CONNECTION_PLAN):
     """
     plan = json.loads(plan_path.read_text())
     login = plan["logins"][kind]
-    # JSON numbers as the feature arm's JavaScript reads them: 5.0 is the integer 5, booleans are not numbers.
     role, pool, headroom = (int(value) if type(value) in (int, float) and float(value).is_integer() else None
                             for value in (login["role_connection_limit"], login["hyperdrive_origin_connection_limit"],
                                           plan["headroom"]))
@@ -272,13 +251,11 @@ def login_connection(env, kind):
 
 
 def overlay_receipt(oid):
-    """The reviewed overlay's table-comment receipt, readable by any login."""
     _, digest = compose(ROOT, ROOT, database=PRODUCTION_DATABASE, production_oid=oid)
     return f"pg_catalog.obj_description(pg_catalog.to_regclass('{TABLE}'), 'pg_class') = 'programmatic-ingest {digest}'"
 
 
 def verify_login(env, kind):
-    """Connect as the dedicated login and prove its database, identity, isolation and exact reach."""
     role = ROLES[kind]
     observed = psql(login_connection(env, kind), f"""
         SELECT 'login' FROM pg_catalog.pg_database d, pg_catalog.pg_roles r
@@ -310,7 +287,6 @@ def verify_login(env, kind):
 
 
 def verify_enrollment(env, value):
-    """The live credential row and namespace match the seed, read through the dedicated logins."""
     q = {key: quote_literal(text, key) for key, text in value.items()}
     checks = {
         "auth": f"""SELECT 'enrolled' FROM public.native_rest_credentials
@@ -339,7 +315,6 @@ def main(argv):
             value = seed(env)
             sql, digest = compose(ROOT, ROOT, database=PRODUCTION_DATABASE, production_oid=oid)
             child = migrator(env)
-            # Refuse before any DDL if the target, owner or isolation is wrong.
             psql(child, preflight_sql(value, oid))
             outcome = install(child, sql)
             psql(child, seed_sql(value, oid))
@@ -352,13 +327,11 @@ def main(argv):
             if env.get("PRODUCTION_PROGRAMMATIC_INGEST_SEED"):
                 value = seed(env)
                 verify_enrollment(env, value)
-                # The logins cannot read the namespace owner; the migrator proves it read-only.
                 psql(migrator(env), owner_sql(value, oid))
                 print("Live credential row and namespace match the seed and share one owner.")
         else:
             raise ValueError("Unknown mode")
     except Exception:
-        # Fixed text only: never print provider, database or secret-bearing detail.
         print("Production ingest database step refused. Reconcile before retrying.", file=sys.stderr)
         return 1
     return 0

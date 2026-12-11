@@ -32,7 +32,7 @@ WEBHOOK = "OPS_ALERT_WEBHOOK_URL"
 
 
 class GuardError(ValueError):
-    """A static diagnostic, never API payloads, binding values or credentials."""
+    pass
 
 
 def require(condition, code):

@@ -4,11 +4,8 @@ set -euo pipefail
 expected=${1:?expected staging commit is required}
 [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
 
-# Git ref advertisement keeps this live check off the GitHub REST quota.
-# Scope the Actions credential to GitHub and pass it outside the argument list.
 [[ "$GITHUB_REPOSITORY" == TogetherWeOwn/nntunev2 ]]
 auth=$(printf 'x-access-token:%s' "${GH_TOKEN:?GitHub token is required}" | base64 -w0)
-# Retry transport errors only. A successful response for another ref is final.
 for delay in 0 1 2; do
   if (( delay )); then sleep "$delay"; fi
   if observed=$(STAGING_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \

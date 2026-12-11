@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic admission comparisons and transport-policy controls, not qualification."""
 import http.server
 import json
 import os
@@ -78,7 +77,6 @@ class SyntheticAcquisitionAdmission(unittest.TestCase):
 
 class SyntheticBaseSelection(GitCase):
     def test_selected_declaration_with_loopback_git_observation(self):
-        # A local HTTP fixture only: no authenticated origin or HTTPS guarantee.
         ref = "refs/heads/fence"
         proposal = admission.Declaration(1, "o/r", self.base, self.head, ref)
         (self.root / "declaration.json").write_text(json.dumps(vars(proposal)))
@@ -126,7 +124,7 @@ class SyntheticBaseSelection(GitCase):
                     head, observed_ref = result.stdout.decode("ascii").strip().split("\t")
                     return observed_ref, head
 
-                repository = {"id": 1, "full_name": "o/r"}  # synthetic, not authenticated
+                repository = {"id": 1, "full_name": "o/r"}
                 admission.check_admission(selected, repository, *observe())
                 self.git("update-ref", ref, self.moved)
                 self.git("update-server-info")
@@ -163,7 +161,6 @@ class SyntheticBaseSelection(GitCase):
         with self.assertRaises(history.HistoryError):
             admission.check_synthetic_base_declaration(git, pinned_base,
                                                        admission.Declaration(**changed))
-        # Head contents and an untracked worktree file cannot provide a missing base declaration.
         with self.assertRaises(history.HistoryError):
             admission.check_synthetic_base_declaration(git, self.moved, proposal)
         with self.assertRaises(history.HistoryError):

@@ -1,31 +1,5 @@
 #!/usr/bin/env python3
-"""Credential-free dry-run of the staging Worker upload path.
-
-Run AFTER the real api/mb/ingest/stream release builds exist
-(workers/<name>/build). For each Worker it:
-
-1. extracts the exact "Generate staging wrangler.toml" run script and the
-   exact upload command from .github/workflows/deploy.yml,
-2. runs the generation script in a throwaway fixture tree with the real
-   prebuilt bundle copied in,
-3. asserts the generated config has no [build] command (root or env.staging),
-4. runs the pinned real Wrangler CLI with the workflow's upload argv plus
-   --dry-run --outdir, with poisoned cargo/worker-build on PATH, and asserts
-   nothing tried to rebuild,
-5. checks query-string redaction in the staging API's serialized upload
-   metadata in both mirror scenarios,
-6. runs a negative control: a config WITH the custom build command must
-   invoke the poisoned worker-build and be rejected.
-
-No secrets, no Cloudflare API calls. Usage:
-
-    GITHUB_SHA=<40 hex> python3 -I .github/scripts/check_worker_upload.py \
-        --wrangler path/to/node_modules/wrangler/bin/wrangler.js
-
-For the separate offline invocation check, pipe one normalized synthetic JSON
-record to --invocation-probe-id <32 lowercase hex digits>. This mode uses no
-builds or Wrangler.
-"""
+"""Credential-free dry-run of the staging Worker upload path."""
 
 import argparse
 import json
@@ -89,8 +63,6 @@ def check(cond, message):
         raise Failure(message)
 
 
-# --- workflow extraction -------------------------------------------------
-
 def job_text(text, name):
     m = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", text, re.M | re.S)
     check(m, f"missing job {name} in {WORKFLOW}")
@@ -105,7 +77,6 @@ def step_text(job, step_name):
 
 
 def run_script(step):
-    """Return the dedented `run: |` block of a step."""
     lines = step.split("\n")
     start = lines.index("        run: |") + 1
     body = []
@@ -122,11 +93,8 @@ def workflow_commands(text, worker, sha):
     deploy = step_text(job, f"Deploy {worker} to staging")
     m = re.search(r"^          command: (deploy .*)$", deploy, re.M)
     check(m, f"missing upload command for {worker}")
-    # The dry run checks staging's upload of the CI commit.
     sha_source = "${{ needs.gate.outputs.staging_sha }}" if worker == "api" else "${{ github.sha }}"
     command = m.group(1).replace(f"BUILD_SHA:{sha_source}", f"BUILD_SHA:{sha}")
-    # The credential-free fixtures omit both optional staging secret files.
-    # Do not evaluate any other expression.
     if suffix := {"api": API_SECRET_SUFFIX, "stream": STREAM_SECRET_SUFFIX}.get(worker):
         check(command.endswith(suffix), f"{worker}: unexpected staging secret upload expression")
         command = command.removesuffix(suffix)
@@ -148,10 +116,7 @@ def check_variable_mappings(step, keys, conditional_prefixes):
               f"missing, duplicate or unexpected staging variable mapping {key}")
 
 
-# --- process helpers -----------------------------------------------------
-
 def run(argv, *, cwd, env, label):
-    """Run, echo full stdout/stderr, return CompletedProcess (no raise)."""
     print(f"::group::{label}", flush=True)
     print("$ " + " ".join(shlex.quote(a) for a in argv), flush=True)
     proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=TIMEOUT)
@@ -162,7 +127,6 @@ def run(argv, *, cwd, env, label):
 
 
 def make_tools(base, node):
-    """poison/ (cargo, worker-build refuse and leave a marker) and tools/."""
     poison, tools = base / "poison", base / "tools"
     poison.mkdir()
     tools.mkdir()
@@ -192,8 +156,6 @@ def base_env(home, path, marker):
     }
 
 
-# --- wrangler pin --------------------------------------------------------
-
 def check_wrangler(wrangler, expected, env):
     check(wrangler.is_file() and wrangler.name == "wrangler.js" and wrangler.parent.name == "bin",
           f"--wrangler must be <pkg>/bin/wrangler.js, got {wrangler}")
@@ -207,16 +169,11 @@ def check_wrangler(wrangler, expected, env):
           f"wrangler --version does not report {expected}")
 
 
-# --- scenarios -----------------------------------------------------------
-
 def fixture(base, worker, label):
-    """Copy manifest and the real prebuilt bundle into a fresh tree."""
     tree = base / label
     wdir = tree / "workers" / worker
     src = ROOT / "workers" / worker / "build"
     check((src / "worker/shim.mjs").is_file(), f"{src}/worker/shim.mjs missing: run the real {worker} release build first")
-    # The entry shim imports ../index.js, whose JS/Wasm dependencies live
-    # beside worker/. Preserve the whole build output, not just the shim.
     shutil.copytree(src, wdir / "build")
     (tree / ".github/scripts").mkdir(parents=True)
     shutil.copy(ROOT / MANIFEST, tree / MANIFEST)
@@ -295,8 +252,6 @@ def assert_production_redaction(wrangler, base, path):
     fixture.mkdir(parents=True)
     home = fixture / "home"
     home.mkdir()
-    # Reuse the reviewed production settings with one trivial module so the
-    # hosted upload check needs no web build or environment credentials.
     config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
     settings = config["env"]["production"]["observability"]
     (fixture / "wrangler.json").write_text(json.dumps({
@@ -314,7 +269,6 @@ def assert_production_redaction(wrangler, base, path):
 
 
 def assert_invocation_redaction(source, probe_id):
-    """Validate one synthetic invocation correlated outside the request URL."""
     check(re.fullmatch(r"[0-9a-f]{32}", probe_id), "invalid synthetic invocation probe ID")
     raw = source.read(INVOCATION_RECORD_MAX_BYTES + 1)
     check(len(raw) <= INVOCATION_RECORD_MAX_BYTES, "synthetic invocation record exceeds size limit")
@@ -329,8 +283,6 @@ def assert_invocation_redaction(source, probe_id):
           "expected a synthetic GET invocation record")
     check(event["worker"] == STAGING_API_WORKER, "unexpected synthetic invocation Worker")
     check(event["probe_id"] == probe_id, "synthetic invocation does not match this probe")
-    # Exact comparison avoids normalizing away query delimiters or other
-    # unexpected text. The diagnostics never include any input field values.
     check(event["url"] == SYNTHETIC_INVOCATION_URL,
           "synthetic invocation URL is missing or differs from the redacted URL")
 
@@ -354,7 +306,6 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         if mirror:
             summary_env["HYPERDRIVE_ID_MB"] = workers["api"]["MB_DB"]["staging"]
         if not api_private:
-            # Armed art: routed with the mirror, inert without it.
             summary_env["ART_STAGING_ENABLED"] = "true"
     elif worker == "mb":
         summary_env["HYPERDRIVE_ID_MB"] = workers["mb"]["MB_DB"]["staging"]
@@ -378,7 +329,6 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                                         "needs.gate.outputs.private_trial_comparison != '' && 'false' || ",
                                 })
     if worker == "stream" and not mirror:
-        # Disarmed Stream ignores a valid selector and never emits the flag.
         summary_env["PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE"] = "true"
     if api_private:
         summary_env.update(
@@ -569,8 +519,6 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         mirror_verdict = "configured" if mirror else "absent"
         check(f"mirror: {mirror_verdict}" in summary, f"{label}: expected mirror summary to say {mirror_verdict}")
 
-    # Keep the serialized body separate from the bundle output, and only in
-    # the temporary credential-free API fixture.
     upload_body = tree / "upload.multipart" if worker == "api" else None
     out, proc = dry_run(wrangler, argv, wdir, env, label, upload_body=upload_body)
     check(proc.returncode == 0, f"{label}: wrangler dry-run failed (exit {proc.returncode})")
@@ -588,7 +536,6 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
 
 
 def negative_control(wrangler, argv, wdir, env, marker, label):
-    """Same upload with the custom build command restored must hit the poison."""
     label = f"{label} negative-control"
     with open(wdir / "wrangler.toml", "a") as f:
         f.write(f'\n[build]\ncommand = "{BUILD_CMD}"\n')

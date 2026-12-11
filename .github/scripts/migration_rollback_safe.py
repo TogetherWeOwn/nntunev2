@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Fail a PR whose new migration cannot be rolled back, because main deploys production on merge.
-
-The release before a migration is still serving while it runs, and a revert redeploys it afterwards,
-so a new migration may only add. Allowed: new tables and columns, nullable or defaulted. Refused:
-DROP or RENAME of a table or column, SET NOT NULL, and ADD COLUMN ... NOT NULL without DEFAULT.
-A DROP is allowed once the name is no longer used anywhere in the base revision's code: ship the
-code that stops using it first, then the migration that removes it (expand, then contract).
-"""
+"""Fail a PR whose new migration cannot be rolled back, because main deploys production on merge."""
 
 import argparse
 import re
@@ -30,7 +23,6 @@ def statements(sql):
 
 
 def alter_clauses(statement):
-    """Split an ALTER TABLE body on top-level commas."""
     depth, clauses, current = 0, [], ""
     for char in statement:
         depth += char == "("
@@ -45,7 +37,6 @@ def alter_clauses(statement):
 
 
 def violations(sql):
-    """Return (reason, dropped_name_or_None) for every refused statement in one migration."""
     found = []
     for statement in statements(sql):
         table = re.match(rf"alter table {NAME}\s+(.*)", statement)

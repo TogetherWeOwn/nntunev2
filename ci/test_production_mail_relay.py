@@ -33,7 +33,6 @@ def live(build=OLD, version=BEFORE, deployment="d1", **changes):
 
 
 def api(state):
-    """A Cloudflare double that answers the five reads from one state."""
     def fetch(path, method="GET", body=None):
         if method == "POST":
             state["version_id"] = body["versions"][0]["version_id"]

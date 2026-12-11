@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Issue, list and revoke a service account's API key through the API.
-
-Authenticates with the owner seed key (`REQUEST_SEED_KEY`), the same machine
-credential the seed feeder uses. A freshly issued secret is never printed. It
-is written to a 0600 file and, with --worker, piped to `wrangler secret put`
-on stdin.
-
-  service_key.py --seed-key-file F list
-  service_key.py --seed-key-file F issue --out KEY_FILE \
-      [--worker-config wrangler/music.wrangler.toml --worker-env production \
-       --worker-secret NNTUNE_API_KEY --cf-env-file CF.env]
-  service_key.py --seed-key-file F revoke --user-id U --id CREDENTIAL_ID
-"""
+"""Issue, list and revoke a service account's API key through the API."""
 import argparse
 import json
 import os

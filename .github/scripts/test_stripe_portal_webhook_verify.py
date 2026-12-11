@@ -1,5 +1,3 @@
-"""stripe_portal_webhook_verify refusals and drift guards against the Worker and docs."""
-
 import copy
 import io
 import json

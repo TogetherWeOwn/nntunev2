@@ -1,10 +1,3 @@
-"""Fail closed unless a checkout and the requested history are locally complete.
-
-This is an inert building block: callers must supply trusted object IDs and paths.
-Trusted inputs must be clean and committed. It does not fetch, construct a graph,
-or authorize qualification.
-"""
-
 import hashlib
 import os
 from pathlib import Path
@@ -72,7 +65,6 @@ def guard(root, commits, trusted_paths):
         raise ValueError("missing reachable object")
     git("fsck", "--connectivity-only", "--no-reflogs", *commits)
 
-    # Compare raw bytes and executable identity to the index without filters.
     for entry in git("ls-files", "--stage", "-z", "--", *trusted_paths).split(b"\0"):
         if not entry:
             continue

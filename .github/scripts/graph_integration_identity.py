@@ -1,9 +1,3 @@
-"""Inert local integration identity primitive; not a qualification or fetcher.
-
-The caller owns trusted inputs and must use a disposable checkout. This helper
-neither validates pull request metadata nor establishes control provenance.
-"""
-
 from pathlib import Path
 import subprocess
 
@@ -25,7 +19,6 @@ def _git(root, *args, input_data=None):
 
 
 def verify(root, base, head, tree, merge):
-    """Read back the exact graph and detached checkout; reject any mismatch."""
     for oid in (base, head, tree, merge):
         require_sha(oid)
     if _git(root, "cat-file", "-t", merge) != "commit":
@@ -43,14 +36,11 @@ def verify(root, base, head, tree, merge):
 
 
 def construct(root, base, head, trusted_paths):
-    """Build and check out a local-only commit in a disposable repository."""
     root = Path(root).resolve()
     require_sha(base)
     require_sha(head)
     if not trusted_paths:
         raise ValueError("expected trusted input paths")
-    # Attributes may select configured commands during merge or checkout. Reject
-    # the effective configuration before invoking either operation.
     keys = _git(root, "config", "--null", "--name-only", "--list").split("\0")
     if any(key.lower().startswith("filter.") or key.lower() == "merge.default"
            or (key.lower().startswith("merge.") and key.lower().endswith(".driver"))

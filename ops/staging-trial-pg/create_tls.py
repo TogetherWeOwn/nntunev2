@@ -12,8 +12,6 @@ from staging_trial_isolated import FIXTURE_HOSTS, HOSTS
 
 
 def create_tls(output, *, fixture=False):
-    # Refuse existing paths, including symlinks. OpenSSL writes only beneath
-    # the new directory. The CA private key is kept apart from the mounts.
     output.mkdir(mode=0o700)
     previous = os.umask(0o077)
     try:

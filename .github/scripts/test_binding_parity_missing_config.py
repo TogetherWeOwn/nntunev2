@@ -1,13 +1,3 @@
-"""Pin missing mapped Wrangler configs as drift (exit 1, not exit 2).
-
-A manifest-mapped config that is absent from an otherwise valid mini-repo
-is drift: check() names the worker and the exact mapped-config path, emits
-no warnings, keeps the expected worker count, and fabricates no per-binding
-cascade. The CLI exits 1 (drift), never 2 (input/parser error), with no
-traceback. A directory standing where the mapped config should be hits the
-same missing-config guard.
-"""
-
 import contextlib
 import io
 import os

@@ -1,5 +1,3 @@
-"""Regression tests for the inert checkout and history guard."""
-
 import json
 import os
 from pathlib import Path

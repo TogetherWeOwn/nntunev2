@@ -1,8 +1,3 @@
-"""Run the existing graph controls with strict unittest accounting.
-
-This accounts for execution only; it does not establish source provenance.
-"""
-
 import contextlib
 import io
 import json

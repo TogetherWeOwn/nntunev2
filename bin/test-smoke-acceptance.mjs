@@ -1,26 +1,3 @@
-// Acceptance tests for the production smoke checker (bin/smoke.mjs):
-// bounded response reads and secret-safe diagnostics.
-//
-// Run with `node --test bin/test-smoke-acceptance.mjs` (node builtins
-// only, no install, no network beyond a loopback fixture server).
-// Never point these tests at staging or production.
-//
-// Acceptance contract pinned here (the implementation must meet it):
-// - JSON probes accept at most 16 KiB of body bytes; HTML probes at
-//   most 1 MiB. The ceiling applies to streamed bytes actually read,
-//   including chunked replies with no Content-Length; a body of
-//   exactly the ceiling still passes, one byte over fails the route.
-// - On overflow the checker stops consuming and cancels/releases the
-//   response reader instead of reading the body to the end.
-// - One deadline (timeoutMs) covers headers plus body consumption;
-//   it is not refreshed per chunk.
-// - Diagnostics are fixed route/category/status text only. Arbitrary
-//   response keys, response values, exception messages and raw CLI
-//   arguments never reach the log sink, stdout or stderr.
-// - Existing behavior is retained: exact key shapes, ok/build-SHA
-//   checks, manual redirects (a redirect is a failure), single
-//   attempt per route, version-override header on every probe,
-//   expected-SHA equality, exit 0/1/2 (pass/probe-fail/usage).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -35,9 +12,6 @@ const JSON_CAP = 16 * 1024;
 const HTML_CAP = 1024 * 1024;
 const GOOD_SHA = "a".repeat(40);
 
-// Synthetic sentinels only. A single substring check for "SENTINEL"
-// catches every leak shape below (token, email, URL/query, embedded
-// newline/control characters, raw CLI arguments).
 const SENTINEL_TOKEN = "SENTINEL-TOKEN-7f3a";
 const SENTINEL_EMAIL = "SENTINEL-user@example.invalid";
 const SENTINEL_URL = "https://SENTINEL-host.example.invalid/x?key=SENTINEL-QUERY";
@@ -53,10 +27,6 @@ function happyBody(path) {
   return { type: "text", body: `<html><body>${HTML_MARKERS}</body></html>` };
 }
 
-// Start a loopback fixture server. `routes` maps a path to a handler
-// (req, res) => void overriding the happy default for that path.
-// Records every hit (path + headers) for single-attempt and
-// version-override assertions.
 async function withFixture(routes, fn) {
   const hits = [];
   const server = createServer((req, res) => {
@@ -98,8 +68,6 @@ function assertNoSentinel(text, label) {
 
 function assertNoSentinelInLines(lines, label) {
   for (const line of lines) assertNoSentinel(line, label);
-  // One log call must be one printable line: no embedded newline or
-  // control characters smuggled in from an untrusted value.
   for (const line of lines) {
     assert.ok(!/[\u0000-\u001f\u007f]/.test(line), `${label} log line carries control characters`);
   }
@@ -163,8 +131,6 @@ describe("bounded response reads", () => {
         "/api/ready": (req, res) => {
           res.writeHead(200, { "content-type": "application/json" });
           res.write(core);
-          // Trailing whitespace is valid JSON padding; only the byte
-          // ceiling can reject this body.
           for (let sent = core.length; sent < JSON_CAP + 4096; sent += 4096) res.write(" ".repeat(4096));
           res.end();
         },
@@ -234,7 +200,7 @@ describe("bounded response reads", () => {
 
   it("cancels the reader on overflow instead of consuming the whole stream", async () => {
     const CHUNK = 64 * 1024;
-    const MAX_PULLS = 512; // 32 MiB offered if fully consumed
+    const MAX_PULLS = 512;
     let pulls = 0;
     let cancelled = false;
     const stream = new ReadableStream({
@@ -515,8 +481,6 @@ describe("retained contract", () => {
 });
 
 describe("HTTP response guards", () => {
-  // Otherwise valid bodies isolate the status guard from parsing,
-  // exact-shape and HTML-marker checks. Every other route stays happy.
   for (const { kind, path, type, body } of [
     { kind: "JSON", path: "/api/health", type: "application/json", body: '{"ok":true,"version":"1"}' },
     { kind: "HTML", path: "/login", type: "text/html", body: "<html><body>Sign in</body></html>" },
@@ -541,9 +505,6 @@ describe("HTTP response guards", () => {
     });
   }
 
-  // These aliases would pass their original routes' content checks if
-  // followed. A redirect to another probe route can fail for the wrong
-  // shape even when manual redirect handling has regressed.
   for (const { kind, path, alias, type, body } of [
     {
       kind: "JSON",

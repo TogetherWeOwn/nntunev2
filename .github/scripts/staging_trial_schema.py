@@ -1,5 +1,3 @@
-"""Install the private trial overlay with the protected staging migrator."""
-
 import hashlib
 from pathlib import Path
 import re
@@ -31,7 +29,6 @@ def read_source(root, name):
 
 
 def compose(trusted_root, data_root, writer, reader, *, database):
-    """Use only fixed, reviewed sources. Return one transaction and its digest."""
     if writer == reader or any(not ROLE_RE.fullmatch(role) or role.lower() == "public"
                                for role in (writer, reader)):
         raise migrator.ApplyError("configure distinct private trial writer and reader roles")
@@ -45,8 +42,6 @@ def compose(trusted_root, data_root, writer, reader, *, database):
     baseline = next((entry for entry in entries if entry["file"] == BASELINE and entry["target"] == "app"), None)
     if baseline is None:
         raise migrator.ApplyError("private trial app baseline is missing")
-    # Include the chosen roles in the owner-written receipt so a retry with
-    # different roles cannot report success while keeping the old grants.
     receipt = f"private-trial {digest} {writer} {reader}"
     locator, source, admission = TABLES.split(", ")
     relations = ", ".join(f"pg_catalog.to_regclass('{table}')" for table in (locator, source, admission))

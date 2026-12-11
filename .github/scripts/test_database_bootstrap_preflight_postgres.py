@@ -1,5 +1,3 @@
-"""Exercise the dormant probe on the disposable api-migrations service."""
-
 import os
 import subprocess
 import unittest
@@ -12,8 +10,6 @@ from database_bootstrap_preflight import (
 
 
 def run_sql(sql):
-    # Supply the entire connection environment. This fixture uses the
-    # job's throwaway loopback service even if the caller exports a URL.
     result = subprocess.run(
         ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"],
         input=sql,
