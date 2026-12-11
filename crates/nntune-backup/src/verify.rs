@@ -231,6 +231,14 @@ mod tests {
     }
 
     #[test]
+    fn unknown_envelope_version_fails() {
+        let mut v: serde_json::Value = serde_json::from_str(&row_json(7)).unwrap();
+        v["envelope_version"] = serde_json::json!(ENVELOPE_VERSION_V2 + 1);
+        let rep = verify_rows(&v.to_string(), &keyring(&[7]), "test");
+        assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
+    }
+
+    #[test]
     fn tampered_row_fails() {
         let mut v: serde_json::Value = serde_json::from_str(&row_json(7)).unwrap();
         v["ciphertext_hex"] = serde_json::Value::String("00".repeat(64));
