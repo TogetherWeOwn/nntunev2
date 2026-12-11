@@ -38,6 +38,9 @@ pnpm-lock.yaml
 .wrangler/
 .dev.vars
 wrangler.toml.bak
+/workers/api/wrangler.toml
+/workers/observability/wrangler.toml
+/workers/youtube/wrangler.toml
 
 .env
 .env.*
