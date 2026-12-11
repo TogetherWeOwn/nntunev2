@@ -1,6 +1,6 @@
 use nntune_core::par2::scratch::object_key_for_file_name;
 use nntune_repair::contract::{
-    parse_manifest, parse_request, MAX_MANIFEST_BYTES, MAX_REQUEST_BYTES,
+    parse_manifest, parse_request, MAX_MANIFEST_BYTES, MAX_REPAIR_ROUNDS, MAX_REQUEST_BYTES,
 };
 
 const JOB: &str = "job_0123456789abcdef";
@@ -64,7 +64,7 @@ fn manifest_body_exactly_at_cap_parses() {
 }
 
 #[test]
-fn round_zero_is_rejected_while_one_through_three_pass() {
+fn only_rounds_one_through_three_pass() {
     let zero = serde_json::to_vec(&serde_json::json!({
         "job_id": JOB,
         "user_id": "user_01",
@@ -82,4 +82,6 @@ fn round_zero_is_rejected_while_one_through_three_pass() {
         let req = parse_request(&request_json_for_round(round)).unwrap();
         assert_eq!(req.round, round);
     }
+    let err = parse_request(&request_json_for_round(MAX_REPAIR_ROUNDS + 1)).unwrap_err();
+    assert_eq!((err.status, err.code), (400, "invalid_request"));
 }
