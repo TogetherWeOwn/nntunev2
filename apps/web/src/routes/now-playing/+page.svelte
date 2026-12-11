@@ -70,7 +70,9 @@
 			if (!ownsFullscreen()) return;
 			try {
 				await doc.exitFullscreen();
-			} catch {}
+			} catch {
+				// The browser may already be exiting as it removes the surface.
+			}
 		}
 
 		toggleFullscreen = async () => {
@@ -81,7 +83,9 @@
 			try {
 				if (exiting) await doc.exitFullscreen();
 				else if (!doc.fullscreenElement) await surface.requestFullscreen();
-			} catch {}
+			} catch {
+				// A browser-driven change (Esc, surface removal) may have won the race; read the owner below.
+			}
 			if (disposed) {
 				void releaseFullscreen();
 				return;

@@ -504,6 +504,8 @@ test('leaving with entry pending retires the fullscreen request without affectin
 
 test('Forward issued while Back is still in flight still focuses the heading', async ({ page }) => {
 	await openDesktopExpanded(page);
+	// Traverse forward from inside Back's own popstate. SvelteKit has not committed
+	// the library route yet, so the superseding navigation reports `from` as /now-playing.
 	await page.evaluate(() => addEventListener('popstate', () => history.forward(), { once: true }));
 	await back(page).click();
 	await expectExpanded(page);

@@ -20,6 +20,7 @@ export async function processTiming({ url, seconds, outRate }) {
 	const serverPub = Uint8Array.from(sealer.serverPubHex.match(/../g), (p) => parseInt(p, 16));
 	if (engine.open(enc.encode(play), enc.encode('track-1'), serverPub, durationMs) !== 0) throw new Error('open failed');
 
+	// The AudioWorklet calls process() once per 128-frame render quantum.
 	const left = new Float32Array(128);
 	const right = new Float32Array(128);
 	const times = [];

@@ -34,6 +34,7 @@ const defaultApi = ({ owner, binding }: NonNullable<Player['device']>): Api => {
 		get: client.get.bind(client),
 		syncDevices: async (body, signal) => (await load()).syncDevices(body, signal),
 		sendDeviceCommand: async (deviceId, command) => (await load()).sendDeviceCommand(deviceId, command),
+		// pagehide cannot wait for this chunk to download; with none loaded, nothing was ever reported.
 		forgetDevice: async (deviceId) => loaded?.forgetDevice(deviceId)
 	};
 };
@@ -210,6 +211,7 @@ export function createDeviceConnect(player: Player, makeApi: (device: NonNullabl
 		if (!current || !source) return;
 		media.captureShareSeek(media.beginShareInput(), { trackId: current.id, seconds: positionMs / 1000 }, here);
 		await media.playSelected(queue.snapshot, queue.snapshot.currentIndex, source);
+		// Autoplay policy: a browser can refuse play() that no tap started, so this player offers the tap.
 		waiting = here() && !!player.selection.streamUrl && (media.audio?.paused ?? true);
 		resumableId = undefined;
 	}

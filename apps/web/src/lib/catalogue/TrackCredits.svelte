@@ -80,6 +80,7 @@
 		const country = countryName(release?.country);
 		const labels = (release?.labels ?? []).map((label) => ({ name: label.name, catalogueNumber: label.catalogue_number }));
 		const year = (release?.date ?? info?.release_group.first_release_date)?.slice(0, 4);
+		// MusicBrainz holds no copyright text, so the ℗ line is made from the year and label.
 		const phonographic = year && labels[0] ? `℗ ${year} ${labels[0].name}` : null;
 		return date || country || labels.length ? { date, country, labels, phonographic } : null;
 	}

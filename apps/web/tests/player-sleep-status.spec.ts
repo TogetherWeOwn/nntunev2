@@ -247,6 +247,7 @@ for (const item of [
 		await page.clock.runFor(15_000);
 		const input = page.getByTestId(`sleep-timer-${item.kind}`);
 		// Real number inputs sanitize out-of-range floating-point entry to blank;
+		// type it through Chromium, rather than forge impossible `.value` state.
 		await input.fill('');
 		if (item.value === '1e309') await input.pressSequentially(item.value);
 		else await input.fill(item.value);

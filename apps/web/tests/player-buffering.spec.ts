@@ -81,6 +81,8 @@ async function event(page: Page, name: string, calibrating = false) {
 		if (type === 'play' || type === 'pause') {
 			Object.defineProperty(el, 'paused', { value: type === 'pause', configurable: true });
 		}
+		// Attribute scheduled work to this event/flush, not Playwright's own
+		// locator polling or unrelated already-running page maintenance.
 		control.recording = true;
 		el.dispatchEvent(new Event(type));
 		await Promise.resolve();

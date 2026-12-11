@@ -77,6 +77,7 @@ export function contextMenu(node: HTMLElement, open: ((invoker: HTMLElement, poi
 	}
 	function down(event: PointerEvent) {
 		cancel();
+		// A second touch must not release the guard against the compatibility click of a menu that already opened.
 		if (!event.isPrimary) return;
 		pressed = false;
 		if (!callback || event.pointerType === 'mouse' || event.button !== 0 ||

@@ -15,6 +15,7 @@ const KNOWN_LOCAL_KEYS = [
 const KNOWN_SESSION_KEYS = ['nntune:demo-queue:v1', 'nntune:demo-recently-played:v1'];
 
 async function openPlayer(page: Page, url = '/demo/player'): Promise<void> {
+	// Hold media pending: fulfilling garbage bytes would fire a native error event on the real element.
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
 		HTMLMediaElement.prototype.play = function () {

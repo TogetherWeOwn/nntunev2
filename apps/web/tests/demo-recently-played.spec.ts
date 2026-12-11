@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 const STORAGE_KEY = 'nntune:demo-recently-played:v1';
 
 async function openPlayer(page: Page, url = '/demo/player'): Promise<void> {
+	// Hold media pending: fulfilling garbage bytes would fire a native error event on the real element.
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
 		HTMLMediaElement.prototype.play = function () {

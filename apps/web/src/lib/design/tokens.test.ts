@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+// Vite resolves a `?raw` CSS import to an empty string here, so read the shipped file.
 const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
 
 type VarMap = Map<string, string>;

@@ -24,6 +24,8 @@ afterEach(async () => {
 	}
 	vi.restoreAllMocks();
 	vi.useRealTimers();
+	// Let Vitest observe any unhandled cleanup rejection, without installing
+	// a listener that could accidentally hide one from the runner.
 	await new Promise((resolve) => setTimeout(resolve, 0));
 });
 

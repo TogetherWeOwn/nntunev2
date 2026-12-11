@@ -188,6 +188,7 @@
 		const initial = request.initialIndex;
 		const firstEnabled = initial !== undefined && actions[initial] && !actions[initial].disabled
 			? initial : actions.findIndex((action) => !action.disabled);
+		// The popover shows on the next flush, and a hidden input cannot take focus.
 		if (request.search) void tick().then(() => search?.focus({ preventScroll: true }));
 		else void focus(Math.max(0, firstEnabled));
 		const outside = (event: MouseEvent) => {

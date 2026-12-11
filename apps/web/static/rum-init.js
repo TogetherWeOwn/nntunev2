@@ -1,4 +1,5 @@
-/* The Cloudflare beacon removes URL credentials, queries and fragments
+/* A same-origin file, because the strict CSP blocks an inline loader.
+   The Cloudflare beacon removes URL credentials, queries and fragments
    from the data it reports. */
 (function () {
 	try {

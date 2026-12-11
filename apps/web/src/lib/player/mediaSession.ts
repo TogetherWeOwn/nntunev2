@@ -136,6 +136,7 @@ export function setMediaSessionPosition(
 	} catch {}
 }
 
+/** Media Session handlers outlive the page component that set them, so clear them on player teardown. */
 export function clearMediaSession(options: ApplyMediaSessionOptions = {}): boolean {
 	return applyMediaSession(null, {}, options);
 }

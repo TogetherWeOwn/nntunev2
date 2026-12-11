@@ -39,6 +39,8 @@ async function loadOne<T>(read: () => Promise<T>): Promise<LoadOutcome<T>> {
 	}
 }
 
+// On the server SvelteKit's fetch answers relative /v1 reads from this app's own
+// routes (404) instead of the API Worker, so these reads run only in the browser.
 export const ssr = false;
 
 let loadSequence = 0;

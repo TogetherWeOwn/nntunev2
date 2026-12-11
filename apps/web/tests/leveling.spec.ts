@@ -24,6 +24,7 @@ async function levelingProbe(page: Page): Promise<LevelingProbe> {
 	});
 }
 
+/** The probe exists once Svelte hydrates; before that, SSR markup can satisfy assertions while clicks are lost. */
 async function waitForLevelingProbe(page: Page): Promise<void> {
 	await page.waitForFunction(
 		() =>

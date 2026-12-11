@@ -181,6 +181,8 @@
 		if (!queueExportAlive || queue.tracks.length === 0) return;
 		const link = document.createElement('a');
 		try {
+			// Revoking a Blob URL while the browser may still be saving it can cancel the
+			// download, so keep one until the next download or teardown.
 			releaseQueueDownload();
 			const blob = new Blob([formatQueueM3U(queue)], { type: 'audio/x-mpegurl;charset=utf-8' });
 			queueDownloadUrl = URL.createObjectURL(blob);
@@ -275,6 +277,8 @@
 		}
 	}
 
+	// Autoplay policy keeps an AudioContext suspended until a user gesture, and a suspended
+	// context silences routed playback, so every play path retries the resume.
 	function resumeLevelingContext(): void {
 		if (!levelingCtx || levelingCtx.state === 'running') return;
 		void levelingCtx.resume().catch(() => {});
@@ -582,6 +586,8 @@
 		selectAt(index);
 	}
 
+	// Each source gets its own element: a media event the browser queued before a src swap
+	// carries nothing that says which source it was for.
 	function releaseAudio(node: HTMLAudioElement, trackId: string | undefined) {
 		if (restored) updateSound(sound, node, false);
 		const stopObserving = playback.observe(node);
@@ -919,6 +925,8 @@
 		}
 		try {
 			el.currentTime = seconds;
+			// Seeking to the duration can fire a native `ended`; pausing first keeps handleEnded
+			// from treating it as a natural completion that advances the queue.
 			if (seconds >= duration && (status === 'playing' || status === 'loading')) pauseCurrent();
 		} catch {
 			gotoError = 'Could not seek this track. Try again once it is playing.';

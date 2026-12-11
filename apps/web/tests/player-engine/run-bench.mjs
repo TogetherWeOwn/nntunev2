@@ -9,6 +9,8 @@ const appRoot = fileURLToPath(new URL('../..', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'nntune-engine-bench-'));
 const port = 4184;
 
+// Pink noise over two tones: FLAC cannot squeeze it much, so the bitrate is closer to a busy
+// mix than to a pure sine.
 function track(name, rate, bits) {
 	const source = `anoisesrc=color=pink:amplitude=0.25:sample_rate=${rate}:duration=60[n];sine=frequency=440:sample_rate=${rate}:duration=60[a];sine=frequency=1320:sample_rate=${rate}:duration=60[b];[n][a][b]amix=inputs=3:normalize=0,aformat=channel_layouts=stereo`;
 	const format = bits === 24 ? ['-sample_fmt', 's32', '-bits_per_raw_sample', '24'] : ['-sample_fmt', 's16'];

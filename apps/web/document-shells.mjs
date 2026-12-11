@@ -66,6 +66,7 @@ export function withDocumentShells(cloudflare, buildSha) {
 				if (!match) throw new Error(`Missing prerendered CSP for ${path}`);
 				// SvelteKit omits frame-ancestors from its meta policy.
 				const csp = match[1].replaceAll('&amp;', '&') + "; frame-ancestors 'none'";
+				// Cloudflare serves a matching asset without running the Worker, which would drop the CSP header and beacon.
 				unlinkSync(file);
 				return [path, { html: html.replace(match[0], ''), csp }];
 			}));

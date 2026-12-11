@@ -11,6 +11,7 @@ async function load(page: Page) {
 
 type Win = any;
 
+/** A browser with no sound output keeps its AudioContext suspended forever, so real-time playback cannot be tested there. */
 async function loadRealtime(page: Page) {
 	await load(page);
 	const running = await page.evaluate(async () => {

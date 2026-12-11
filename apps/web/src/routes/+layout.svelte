@@ -102,6 +102,8 @@
 		canGoForward = forward;
 	}));
 
+	// $effect skips SSR and runs only after every handler attaches, so browser tests wait
+	// for this before clicking a server-rendered form, which would otherwise submit as a native GET.
 	$effect(() => {
 		document.documentElement.setAttribute('data-hydrated', '');
 	});

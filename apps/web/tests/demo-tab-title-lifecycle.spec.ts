@@ -60,6 +60,9 @@ test('each real page unmount restores once before the destination title, includi
 		await expect(page.getByRole('heading', { name: 'Plans and pricing', exact: true })).toBeVisible();
 		await expect(page).toHaveTitle(PRICING_TITLE);
 
+		// The probe survives only same-document navigation. Count the actual
+		// cleanup write, not the final title that the next page can overwrite.
+		// The current Svelte head runtime also writes through this native setter.
 		const writes = await page.evaluate(() => (window as TitleProbe).__tabTitleWrites);
 		expect(writes.filter((title) => title === STATIC_TITLE)).toEqual([STATIC_TITLE]);
 		expect(writes.indexOf(STATIC_TITLE)).toBeLessThan(writes.indexOf(PRICING_TITLE));

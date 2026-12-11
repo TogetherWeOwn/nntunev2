@@ -158,6 +158,7 @@
 		if (!heldFocus) return false;
 		const active = document.activeElement;
 		if (active === null || active === document.body) return true;
+		// A control its own action disabled keeps focus until the browser's next rendering step, then drops to body.
 		return (
 			button instanceof HTMLButtonElement && button.disabled && active === button
 		);

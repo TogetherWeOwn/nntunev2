@@ -203,6 +203,7 @@ async function begin(page: Page, journey: Journey, stage: Stage): Promise<void> 
 	await expect.poll(() => page.evaluate(() => window.__authJourney.pending())).toBe(true);
 }
 
+/** SvelteKit intercepts this same-origin anchor; a document reload would reset the marker. */
 async function clientNavigate(page: Page, href: string): Promise<void> {
 	const marker = await page.evaluate(() => window.__authJourney.marker);
 	await page.evaluate((target) => {

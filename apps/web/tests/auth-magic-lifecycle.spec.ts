@@ -131,6 +131,7 @@ async function storedAccount(page: Page): Promise<(string | null)[][]> {
 	);
 }
 
+/** Real SvelteKit link navigation, not page.goto, which destroys pending JS. */
 async function leaveMagic(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		window.__magicDocument = 'same-document-fixture';

@@ -10,6 +10,8 @@ export const ssr = false;
 
 export const load = (async ({ fetch }) => {
 	const owner = await captureAuthFence();
+	// Browsers without Web Locks never get a fence and keep the status-only probe;
+	// with Web Locks, a refused capture may mean an auth transition is in flight.
 	if (!owner && typeof window !== 'undefined' && globalThis.navigator?.locks) return { sessionCheckFailed: true };
 	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, fetchFn: fetch, session: owner && { owner } });
 	const probe = () => client.get<unknown>('/v1/me/subscription').then(() => true, (error: unknown) => error);

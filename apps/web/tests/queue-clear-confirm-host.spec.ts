@@ -18,6 +18,8 @@ const test = base.extend<{ hostPage: Page }, { hostOrigin: string }>({
 		});
 		try {
 			await server.listen();
+			// Transform the module graph before any test opens it; a cold on-demand compile in
+			// the first test's browser can outlast the readiness poll on a loaded host.
 			await server.environments.client.warmupRequest('/mount.ts');
 			await server.waitForRequestsIdle();
 			const address = server.httpServer?.address();

@@ -90,6 +90,7 @@ async function mediaTime(page: Page): Promise<number> {
 	return page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => el.currentTime);
 }
 
+/** Never click a disabled button: Playwright would time out waiting for it to enable instead of testing the no-op path. */
 async function hookState(page: Page): Promise<'missing' | 'disabled' | 'enabled'> {
 	const button = page.getByTestId('player-restart');
 	if ((await button.count()) === 0) return 'missing';

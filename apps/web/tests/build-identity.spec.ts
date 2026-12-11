@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const SHA40 = /^[0-9a-f]{40}$/;
 
+// Same env chain as vite.config.ts; this package has no node types.
 const testEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
 	.process?.env;
 const expectedSha = testEnv?.BUILD_SHA || testEnv?.GITHUB_SHA || undefined;

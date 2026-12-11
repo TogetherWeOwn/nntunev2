@@ -20,6 +20,7 @@
 	const ordinary = (event: MouseEvent) =>
 		event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 
+	// Only Chromium offers its own install dialog; other browsers follow the link to the manual steps.
 	function installClick(event: MouseEvent): void {
 		if (!install.ready || !ordinary(event)) return;
 		event.preventDefault();

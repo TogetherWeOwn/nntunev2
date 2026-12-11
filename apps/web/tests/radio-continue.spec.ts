@@ -4,6 +4,7 @@ const SEED = 7;
 const CATALOGUE_TITLES = ['Demo track', 'Second Signal', 'Third Light'];
 
 async function openPlayer(page: Page, seed: number = SEED): Promise<void> {
+	// Hold media pending: fulfilling garbage bytes would fire a native error event on the real element.
 	await page.route('**/api/demo/audio**', () => {});
 	await page.addInitScript(() => {
 		const control = { playCalls: 0 };

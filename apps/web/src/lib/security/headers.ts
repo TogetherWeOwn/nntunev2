@@ -15,6 +15,7 @@ export function allowFraming(response: Response): Response {
 	return response;
 }
 
+// The protected player decodes in WebAssembly, which script-src allows only with 'wasm-unsafe-eval'.
 export function withProtectedPlayerCsp(csp: string, mode: string | undefined): string {
 	return mode === 'admin' || mode === 'on'
 		? csp.replace(/(^|;\s*)script-src(?=\s)/, "$& 'wasm-unsafe-eval'")

@@ -19,9 +19,12 @@ const buildSha =
 
 export default defineConfig(({ command, mode, isPreview }) => {
 	const videoFixtures = mode === 'browser-fixtures';
+	// URL.pathname is percent-encoded and keeps a slash before a Windows drive letter, so loadEnv would miss `.env`.
 	const rawEnvDir = decodeURIComponent(new URL('.', import.meta.url).pathname);
 	const envDir = rawEnvDir.replace(/^\/([A-Za-z]:\/)/, '$1');
 	const isProductionBuild = command === 'build' || mode === 'production';
+	// SvelteKit compiles `csp` at build time, so PUBLIC_API_BASE_URL must be in the build env, not only a runtime var.
+	// The `csp` option quotes keywords itself, so strip the quotes `cspSources` adds.
 	const apiSources = cspSources(loadEnv(mode, envDir, '').PUBLIC_API_BASE_URL ?? '', {
 		allowHttpLoopback: !isProductionBuild
 	}).map(
@@ -63,6 +66,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
 						filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 				},
 
+				// Parallel browser-fixture previews would otherwise share Wrangler's local SQLite state.
 				adapter: withDocumentShells(adapter(isPreview && videoFixtures ? { platformProxy: { persist: false } } : undefined), buildSha),
 				prerender: { entries: documentPaths, crawl: false },
 

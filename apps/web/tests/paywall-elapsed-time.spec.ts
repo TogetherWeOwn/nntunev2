@@ -77,6 +77,7 @@ test('45s wait counts elapsed time: one callback after a 60s jump permits retry'
 	await page.clock.fastForward(10_000);
 	await expect(countdown).toHaveText('Try again in 35 seconds.');
 
+	// Like a tab waking from suspension, fastForward fires each due timer at most once after the clock jumps.
 	await page.clock.fastForward(50_000);
 	await expect(countdown).toHaveText('You can try again now.');
 

@@ -197,6 +197,7 @@ export async function readTracks(client: Reader, ids: readonly string[], signal:
 
 export type AreaRef = { mbid: string; name: string; iso_3166_1: string | null };
 export type GenreRef = { mbid: string; name: string };
+/** MusicBrainz date precision: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
 export type PartialDate = string;
 export type ArtistFacts = {
 	artist: CatalogueArtist; area: AreaRef | null; begin_area: AreaRef | null;

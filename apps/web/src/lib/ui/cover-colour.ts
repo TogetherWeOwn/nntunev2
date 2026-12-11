@@ -21,6 +21,7 @@ export function dominantColour(pixels: Uint8ClampedArray): string | null {
 export async function sampleCoverColour(src: string, signal?: AbortSignal): Promise<string | null> {
 	try {
 		const image = new Image();
+		// A cross-origin cover without CORS headers taints the canvas, and getImageData then throws.
 		if (new URL(src, window.location.href).origin !== window.location.origin) image.crossOrigin = 'anonymous';
 		image.src = src;
 		await image.decode();
