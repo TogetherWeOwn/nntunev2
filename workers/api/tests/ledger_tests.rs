@@ -296,6 +296,10 @@ fn statements_are_parameterized_replay_safe_and_month_scoped() {
         !upsert.contains("COALESCE"),
         "no per-column snapshot retention: {upsert}"
     );
+    assert!(
+        !upsert.contains("period_month = EXCLUDED") && !upsert.contains("recorded_at = EXCLUDED"),
+        "a play crossing a month boundary bills to its starting month: {upsert}"
+    );
     for sql in [insert, select, upsert, ledger_monthly_total_statement()] {
         assert!(!sql.contains('{'), "no interpolation: {sql}");
         assert!(!sql.contains("%s"), "no interpolation: {sql}");

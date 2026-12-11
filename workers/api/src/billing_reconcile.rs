@@ -1782,6 +1782,46 @@ mod tests {
     }
 
     #[test]
+    fn refused_evidence_never_becomes_a_writable_outcome() {
+        let mut partial = paid_invoice("in_partial", PRICE_PLUS, NOW - 10, NOW + 10, NOW);
+        partial.lines.as_mut().expect("lines").has_more = true;
+        let remote = RemoteSubscription {
+            subscription: subscription("active", PRICE_PLUS),
+            invoices: vec![partial],
+        };
+        assert_eq!(
+            reconcile_subscription(&fresh(), &remote, NOW).fail_closed,
+            Some(FailClosedReason::InvalidInvoiceEvidence)
+        );
+        assert!(reconcile_complete_snapshot(&fresh(), &remote, NOW).is_none());
+        assert!(reconcile_exact_target("sub_123", fresh(), &remote, NOW).is_none());
+    }
+
+    #[test]
+    fn single_row_statements_keep_their_guards() {
+        assert_eq!(
+            reconcile_lock_statement(),
+            "SELECT pg_advisory_xact_lock(hashtext($1))",
+            "per-user advisory lock"
+        );
+        assert!(
+            claim_webhook_event_statement().contains("ON CONFLICT DO NOTHING RETURNING"),
+            "claim insert tolerates redelivery"
+        );
+        assert!(
+            bind_account_customer_statement()
+                .ends_with("WHERE billing_accounts.stripe_customer_id IS NULL"),
+            "customer bind only when unbound"
+        );
+        assert!(
+            update_checkout_operation_statement().contains(
+                "WHERE id = $1::uuid AND state IN ('pending', 'submitted', 'needs_reconcile')"
+            ),
+            "mark only while holding the flight"
+        );
+    }
+
+    #[test]
     fn settlement_allowance_matches_the_read_path_constant() {
         assert_eq!(
             RENEWAL_SETTLEMENT_ALLOWANCE_SECS, 10_800,

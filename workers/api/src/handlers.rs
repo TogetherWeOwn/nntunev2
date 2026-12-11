@@ -10690,6 +10690,7 @@ pub(crate) mod tests {
         ever_subscribed: RefCell<HashSet<String>>,
         stream_seconds: RefCell<HashMap<(String, String), u64>>,
         fail_billing_reads: RefCell<bool>,
+        fail_meter_read: RefCell<bool>,
         ingest_jobs: RefCell<HashMap<String, StoredAdminIngestJob>>,
         ingest_originals:
             RefCell<HashMap<String, (crate::admin_ingest::IngestOriginalEnvelope, String, u32)>>,
@@ -11985,6 +11986,9 @@ pub(crate) mod tests {
             &self,
             user_id: &str,
         ) -> Result<Option<crate::playback::SubscriptionRow>, StoreError> {
+            if *self.fail_billing_reads.borrow() {
+                return Err(StoreError);
+            }
             let seeded = self.playback_subscriptions.borrow().get(user_id).cloned();
             Ok(seeded.or_else(|| {
                 self.billing_rows.borrow().get(user_id).map(|row| {
@@ -12018,6 +12022,9 @@ pub(crate) mod tests {
             user_id: &str,
             period_month: &str,
         ) -> Result<u64, StoreError> {
+            if *self.fail_meter_read.borrow() {
+                return Err(StoreError);
+            }
             Ok(self
                 .stream_seconds
                 .borrow()
@@ -18127,6 +18134,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn billing_subscribed_account_makes_no_stripe_call_for_a_second_checkout() {
+        let h = stripe_harness();
+        seed_billing_user(&h, "u1");
+        deliver_first_period(&h, "evt_test_1");
+        for method in [
+            "retrieve_subscription",
+            "cancel_subscription",
+            "create_customer",
+            "create_checkout_session",
+        ] {
+            h.stripe.fail.borrow_mut().insert(method.to_string());
+        }
+        assert_eq!(
+            block_on(ensure_checkout_session(
+                &h.ctx(),
+                "u1",
+                PRICE_PLUS,
+                "https://example.com/ok",
+                "https://example.com/cancel",
+                None,
+            )),
+            Err(EnsureCheckoutError::Unavailable)
+        );
+        assert_eq!(*h.stripe.sessions_created.borrow(), 0);
+        assert!(h.stripe.canceled.borrow().is_empty());
+    }
+
+    #[test]
     fn billing_held_slot_with_recovered_remote_reconciles_and_refuses() {
         let h = stripe_harness();
         seed_billing_user(&h, "u1");
@@ -22367,6 +22402,60 @@ pub(crate) mod tests {
     }
 
     include!("../tests/fixtures/private_media_relay.rs");
+
+    #[test]
+    fn play_issue_refuses_when_the_usage_meter_is_unreadable() {
+        let h = play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        *h.store.fail_meter_read.borrow_mut() = true;
+        let resp = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+        );
+        assert_eq!(resp.status, 500, "{}", resp.body);
+        assert!(!resp.body.contains("v2."), "no token on a refused mint");
+        assert!(
+            h.store.playback_leases.borrow().is_empty(),
+            "an unreadable meter must not read as zero usage and burn a lease"
+        );
+    }
+
+    #[test]
+    fn play_issue_with_no_plans_row_is_capped_at_free_zero_hours() {
+        let h = play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        h.store.plan_caps_rows.borrow_mut().clear();
+        let resp = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+        );
+        assert_eq!(resp.status, 402, "{}", resp.body);
+        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(body["code"], "plan_limit_exceeded");
+        assert!(
+            h.store.playback_leases.borrow().is_empty(),
+            "a missing plans row must not grant an uncapped play"
+        );
+    }
+
+    #[test]
+    fn meter_sink_path_is_not_a_preflight_served_route() {
+        let h = sink_harness();
+        let sink = h.call_full(
+            "OPTIONS",
+            crate::meter_sink::SINK_PATH,
+            None,
+            None,
+            Some(ORIGIN),
+        );
+        assert_eq!(sink.status, 404, "{}", sink.body);
+        let control = h.call_full("OPTIONS", "/v1/plays", None, None, Some(ORIGIN));
+        assert_eq!(control.status, 204, "served routes still preflight");
+    }
     include!("../tests/fixtures/service_key_playback.rs");
     include!("../tests/fixtures/live_play.rs");
     include!("../tests/fixtures/service_key_catalogue.rs");
@@ -25090,6 +25179,20 @@ pub(crate) mod tests {
             })
         );
         assert!(!resp.body.contains("stripe"));
+    }
+
+    #[test]
+    fn play_grant_refuses_when_the_subscription_read_fails() {
+        let h = play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        *h.store.fail_billing_reads.borrow_mut() = true;
+        let refused = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "native-tab"}),
+        );
+        assert_eq!(refused.status, 500, "{}", refused.body);
     }
 
     #[test]

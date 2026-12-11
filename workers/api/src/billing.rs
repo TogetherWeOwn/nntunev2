@@ -421,6 +421,23 @@ mod tests {
     }
 
     #[test]
+    fn invite_privilege_needs_active_paid_coverage() {
+        let paid = Some(NOW + DAY);
+        assert_eq!(
+            active_paid_invite_end(sub("plus", "active", false, paid, None)),
+            paid
+        );
+        for (plan, status) in [
+            ("plus", "past_due"),
+            ("free", "active"),
+            ("plus", "trialing"),
+        ] {
+            let view = sub(plan, status, false, paid, Some(NOW + 6 * DAY));
+            assert_eq!(active_paid_invite_end(view), None, "{plan} {status}");
+        }
+    }
+
+    #[test]
     fn unknown_plan_ids_fail_closed() {
         for unknown in ["", "FREE", "pro-5x", "pro-20x", "enterprise", "free "] {
             assert_eq!(
