@@ -59,6 +59,17 @@ test('a refused early grant changes nothing, and the ordinary end of track asks 
 	expect(requests().filter((body) => body.track_id === 'second')).toHaveLength(2);
 });
 
+test('an early grant still in flight never holds back a Next the member presses', async () => {
+	const { media, queue, fetchFn, first, early } = await playing();
+	let refuse!: (response: Response) => void;
+	fetchFn.mockImplementationOnce(() => new Promise((resolve) => { refuse = resolve; }));
+	advance(first, 116.8);
+	await vi.waitFor(() => expect(early()).toHaveLength(1));
+	media.nextFromQueue();
+	refuse(new Response(null, { status: 409 }));
+	await vi.waitFor(() => expect(queue.snapshot.currentIndex).toBe(1));
+});
+
 test('a grant already held when the track ends is used instead of asking again', async () => {
 	const { media, queue, requests, first, early } = await playing();
 	advance(first, 116.8);
