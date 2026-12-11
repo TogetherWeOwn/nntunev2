@@ -236,6 +236,11 @@ mod tests {
             *invoice.pointer_mut(path).unwrap() = replacement;
             assert!(confirm(&invoice).is_none(), "accepted {path}");
         }
+        let other_customer = paid_invoice("cus_Other", "in_Issuer", "SyntheticCardA", false);
+        assert!(
+            confirm(&other_customer).is_none(),
+            "accepted another customer's invoice"
+        );
         assert!(
             confirm_card_payment("other-version", false, "in_Issuer", "cus_Issuer", &fixture)
                 .is_none()

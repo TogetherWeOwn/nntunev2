@@ -17425,6 +17425,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn billing_webhook_rejections_share_one_sealed_body() {
+        let h = stripe_harness();
+        seed_billing_user(&h, "u1");
+        let body = checkout_completed_body("evt_test_1", "cs_test_1", false);
+        let good = sign(&body, BILLING_NOW);
+        let mut tampered = body.clone();
+        let last = tampered.len() - 1;
+        tampered[last] = if tampered[last] == b'}' { b']' } else { b'}' };
+        let bad = crate::stripe::test_signature_header(&body, BILLING_NOW, "whsec_wrong");
+        let rejections = [
+            h.call_webhook(&tampered, Some(good)),
+            h.call_webhook(&body, Some(bad)),
+            h.call_webhook(&body, None),
+            h.call_webhook(&body, Some(sign(&body, BILLING_NOW - 600))),
+            h.call_webhook(&body, Some("t=abc,v1=00".to_string())),
+        ];
+        for rejection in &rejections {
+            assert_eq!(rejection.status, 400);
+            assert_eq!(rejection.body, rejections[0].body, "no verification oracle");
+        }
+    }
+
+    #[test]
     fn billing_webhook_duplicate_checkout_reprocesses_idempotently() {
         let h = stripe_harness();
         seed_billing_user(&h, "u1");
@@ -19497,6 +19520,63 @@ pub(crate) mod tests {
         assert_eq!(
             h.store.billing_customers.borrow().get("u1"),
             Some(&"cus_test_1".to_string())
+        );
+    }
+
+    #[test]
+    fn billing_failed_expire_never_mints_a_replacement_session() {
+        let h = stripe_harness();
+        seed_billing_user(&h, "u1");
+        block_on(h.store.create_checkout_operation(
+            "op_test_1",
+            "u1",
+            PRICE_PLUS,
+            Some("cus_test_1"),
+        ))
+        .expect("op insert");
+        block_on(h.store.update_checkout_operation(
+            "op_test_1",
+            "submitted",
+            PRICE_PLUS,
+            Some("cs_old_1"),
+        ))
+        .expect("mark submitted");
+        h.stripe.sessions.borrow_mut().insert(
+            "cs_old_1".to_string(),
+            test_session(
+                "cs_old_1",
+                "open",
+                "unpaid",
+                Some("cus_test_1"),
+                None,
+                Some("op_test_1"),
+            ),
+        );
+        h.stripe
+            .fail
+            .borrow_mut()
+            .insert("expire_checkout_session".into());
+        let ctx = h.ctx();
+        let err = block_on(ensure_checkout_session(
+            &ctx,
+            "u1",
+            PRICE_PRO,
+            "https://example.com/ok",
+            "https://example.com/cancel",
+            None,
+        ));
+        assert_eq!(err, Err(EnsureCheckoutError::Failed));
+        assert_eq!(
+            *h.stripe.sessions_created.borrow(),
+            0,
+            "no session may mint beside one that could not be expired"
+        );
+        let old = block_on(h.store.checkout_operation_by_id("op_test_1"))
+            .expect("op lookup")
+            .expect("op stored");
+        assert_eq!(
+            old.state, "submitted",
+            "the held operation is not superseded"
         );
     }
 
@@ -24827,6 +24907,52 @@ pub(crate) mod tests {
             let resp = h.call_bearer("GET", path, Some(format!("Bearer ntk_{}", "0".repeat(43))));
             assert_eq!(resp.status, 401, "{path} bearer: {}", resp.body);
         }
+    }
+
+    #[test]
+    fn checkout_price_is_the_single_selectable_binding_of_the_worker_mode() {
+        use crate::billing_reconcile::PriceBinding;
+        let binding = |price: &str, selectable: bool, livemode: bool| PriceBinding {
+            price_id: price.to_string(),
+            plan_id: PLAN_PLUS.to_string(),
+            selectable,
+            livemode,
+        };
+        let pick = |bindings: &[PriceBinding], livemode: bool| {
+            super::paid_invite_billing::selectable_price(bindings, livemode, PLAN_PLUS)
+                .map(str::to_string)
+        };
+        assert_eq!(
+            pick(&[binding("price_a", true, false)], false),
+            Some("price_a".to_string())
+        );
+        assert_eq!(pick(&[], false), None);
+        assert_eq!(
+            pick(
+                &[
+                    binding("price_a", true, false),
+                    binding("price_b", true, false)
+                ],
+                false
+            ),
+            None,
+            "two selectable prices for one plan must fail closed"
+        );
+        assert_eq!(
+            pick(
+                &[
+                    binding("price_a", true, false),
+                    binding("price_b", false, false)
+                ],
+                false
+            ),
+            Some("price_a".to_string())
+        );
+        assert_eq!(
+            pick(&[binding("price_live", true, true)], false),
+            None,
+            "a binding of the other Stripe mode is never selectable"
+        );
     }
 
     #[test]
