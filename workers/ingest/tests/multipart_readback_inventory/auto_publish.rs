@@ -359,6 +359,31 @@ pub(super) async fn exercise(
     assert_eq!(replay, Ok(StageOutcome::Staged(ids.clone())));
     assert_counter(&replay, json!({"outcome": "staged"}));
     tx.commit().await.unwrap();
+    let mut tx = writer
+        .build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await
+        .unwrap();
+    assert_eq!(
+        apply(&mut tx, Scoped(&uploads), false, 2).await,
+        Err(PublicationError::Refused),
+        "staging runs only in READ COMMITTED"
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = writer.transaction().await.unwrap();
+    tx.execute(
+        "UPDATE public.tracks SET duration_ms = duration_ms + 1 WHERE id::text = ANY($1)",
+        &[&ids],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        apply(&mut tx, Scoped(&uploads), false, 2).await,
+        Err(PublicationError::Refused),
+        "a canonical row with another measured duration is not reused"
+    );
+    tx.rollback().await.unwrap();
 
     let replacement_release = "ab370000-0000-4000-8000-000000000000";
     let prior_job = "catalogue-replacement-prior";
