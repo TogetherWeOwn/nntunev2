@@ -154,6 +154,26 @@ pub(super) async fn receipt_retries(
             .await
             .is_none()
     );
+    // A validly signed grant for the same play is still not this receipt's bearer.
+    let payload =
+        String::from_utf8(crate::b64::decode(grant.split('.').nth(1).unwrap()).unwrap()).unwrap();
+    let [user, track, play, epoch, exp, digest]: [&str; 6] =
+        payload.split('|').collect::<Vec<_>>().try_into().unwrap();
+    let forged = crate::private_playback::mint_grant(
+        service.grant_secret,
+        user,
+        track,
+        play,
+        epoch.parse().unwrap(),
+        exp.parse::<u64>().unwrap() - 1,
+        digest,
+    )
+    .unwrap();
+    assert!(
+        stream_receipt(service, reader, &forged.token, scope, SystemTime::now)
+            .await
+            .is_none()
+    );
     let replay = open(reader, claims, &input, scope).await.unwrap();
     assert_eq!(replay.relay().lease, original.lease);
     assert!(replay.relay().grant.token == original.grant.token);
@@ -208,6 +228,12 @@ pub(super) async fn receipt_retries(
         .is_none());
     assert!(service
         .load_browser(reader, claims, "mismatched-path", scope, SystemTime::now)
+        .await
+        .unwrap()
+        .is_none());
+    let other_tab = format!("{}/other-tab/{}", input.track_id, original.lease.play_id);
+    assert!(service
+        .load_browser(reader, claims, &other_tab, scope, SystemTime::now)
         .await
         .unwrap()
         .is_none());
@@ -275,6 +301,34 @@ pub(super) async fn receipt_retries(
         );
     }
     set_state("valid").await;
+    // A receipt without a renewal limit is never renewed.
+    let saved: String = writer
+        .query_one(
+            "SELECT browser_receipt::text FROM public.playback_leases WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    writer
+        .execute(
+            "UPDATE public.playback_leases SET browser_receipt = browser_receipt - 'renew_until' WHERE user_id = $1",
+            &[&MEMBER],
+        )
+        .await
+        .unwrap();
+    assert!(service
+        .open_browser(reader, claims, &input, scope, || expiry, None)
+        .await
+        .unwrap()
+        .is_none());
+    writer
+        .execute(
+            "UPDATE public.playback_leases SET browser_receipt = $2::text::jsonb WHERE user_id = $1",
+            &[&MEMBER, &saved],
+        )
+        .await
+        .unwrap();
     let renewed = service
         .open_browser(reader, claims, &input, scope, || expiry, None)
         .await
