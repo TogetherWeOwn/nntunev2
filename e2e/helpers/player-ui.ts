@@ -21,11 +21,8 @@ interface Box {
   height: number;
 }
 
-/**
- * the native timeline does not span the full element width
- * (play button and time labels flank it), so an exact timestamp cannot be
- * assumed from the click fraction.
- */
+// The native timeline is flanked by the play button and time labels, so a click
+// fraction does not map to an exact timestamp.
 export function seekProofRegion(
   duration: number,
   fraction: number,

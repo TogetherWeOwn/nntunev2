@@ -861,11 +861,8 @@ async fn fetch_mb_body(
     max_bytes: usize,
     trace_id: &str,
 ) -> Result<(u16, String), ()> {
-    // `worker::Delay` only registers its `setTimeout` on the first `poll`,
-    // so merely constructing it before the service-binding fetch is issued
-    // would leave the headers wait unbounded; racing both futures here
-    // polls (arms) the deadline from the start and reuses the same deadline
-    // for the body drain below, so one 15 s budget spans headers plus body.
+    // `worker::Delay` arms its `setTimeout` on first `poll`, so it is raced from the
+    // start and reused for the body drain: one 15 s budget spans headers and body.
     let mut deadline = Box::pin(worker::Delay::from(std::time::Duration::from_millis(
         MB_FETCH_DEADLINE_MS,
     )));

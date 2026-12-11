@@ -594,14 +594,9 @@ fn admission_ensure_sql() -> &'static str {
      ON CONFLICT (job_id, stage) DO NOTHING"
 }
 
-// Postgres serializes concurrent UPDATEs on the same row (row lock +
-// predicate re-check), so exactly one claimant wins; every statement is
-// single-transaction autocommit with no session state held across awaits,
-// which is what makes it Hyperdrive-safe (transaction mode pools one origin
-// connection per transaction; session advisory locks cannot survive that).
-// After 15 days, queued rows can be claimed again: Cloudflare Queue retention
-// is at most 14 days, so any message from that admission has expired before
-// the replay window opens.
+// One autocommit UPDATE per claim: Postgres's row lock lets one claimant win, and
+// Hyperdrive's transaction pooling rules out session advisory locks.
+// Queued rows reopen after 15 days because Cloudflare Queues keep a message 14 at most.
 fn admission_claim_sql() -> &'static str {
     "UPDATE metered_admission SET state = 'claimed', claimed_at = now(), claim_epoch = claim_epoch + 1 \
      WHERE job_id = $1 AND stage = $2 \

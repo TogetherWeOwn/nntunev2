@@ -133,11 +133,9 @@ impl fmt::Debug for RawResponse {
     }
 }
 
-/// Applied to every non-literal host before any DNS lookup — including
-/// redirect `Location` hosts, which never pass through the vault — so bytes a
-/// WHATWG parser treats as delimiters (`\`, `%`, controls, other non-LDH)
-/// cannot smuggle a different host past the guard than the transport would
-/// dial.
+/// Runs on every non-literal host before DNS, redirect `Location` hosts included,
+/// so bytes a WHATWG parser treats as delimiters (`\`, `%`, controls, non-LDH)
+/// cannot get a different host past the guard than the transport would dial.
 pub(crate) fn host_shape_ok(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;

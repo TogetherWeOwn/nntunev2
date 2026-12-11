@@ -78,10 +78,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
 							...(videoFixtures ? [YOUTUBE_API_ORIGIN] as const : [])
 						],
 						'frame-src': ['self', TURNSTILE_ORIGIN, ...(videoFixtures ? [YOUTUBE_EMBED_ORIGIN] as const : [])],
-						// Svelte 5 SSR emits `onerror="this.__e=event"`
-						// capture attributes for non-delegatable events, and
-						// the browser blocks them without `unsafe-hashes` plus their
-						// hash. Recompute after a Svelte upgrade:
+						// Svelte 5 SSR emits `onerror="this.__e=event"`, which the browser
+						// blocks without `unsafe-hashes` plus its hash. Recompute after a Svelte upgrade:
 						// echo -n 'this.__e=event' | openssl dgst -sha256 -binary | openssl base64 -A
 						'script-src-attr': [
 							'unsafe-hashes',

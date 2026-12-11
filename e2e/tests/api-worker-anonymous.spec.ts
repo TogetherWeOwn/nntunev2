@@ -38,11 +38,8 @@ export interface DenialProbe {
  */
 const ACCESS_EDGE_COOKIE = 'CF_Authorization';
 
-/**
- * Only cookie NAMES are read (the
- * text before the first `=` of each Set-Cookie line Playwright joins with
- * newlines); values are never read or logged.
- */
+// Reads only cookie names (text before the first `=` of each Set-Cookie line
+// Playwright joins with newlines); values are never read or logged.
 function assertNoSetCookie(headers: Record<string, string>, context: string): void {
   const appCookies: string[] = [];
   for (const [name, value] of Object.entries(headers)) {

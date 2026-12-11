@@ -112,11 +112,8 @@ id = "1d4f21508a214ebfa8ff7b594989d6f6"
 binding = "INGEST_PAYLOADS"
 id = "1d4f21508a214ebfa8ff7b594989d6f6"
 
-# Staging omits NNTP_POOL (cross-script target `nntune-stream-staging`
-# does not exist), REPAIR_CONTAINER (`nntune-repair-staging` does not
-# exist) and TRANSCODE_CONTAINER (`nntune-transcode-staging` does not
-# exist): Cloudflare fails a deploy whose service-binding target is
-# missing, and there is no staging target to name.
+# Staging omits NNTP_POOL, REPAIR_CONTAINER and TRANSCODE_CONTAINER: their staging
+# targets do not exist and Cloudflare fails a deploy whose binding target is missing.
 
 [[env.staging.r2_buckets]]
 binding = "INGEST_SCRATCH"
