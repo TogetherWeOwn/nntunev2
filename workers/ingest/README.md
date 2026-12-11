@@ -262,13 +262,13 @@ The [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md) ap
 - Upload bodies are untrusted: capped, shape-checked, never logged.
 - Outbound indexer fetch: `src/indexer_fetch.rs` is a **policy/model
   library, not a live SSRF boundary** (see next section; module at
-  `src/indexer_fetch.rs:1-48`, exported as `pub mod indexer_fetch` in
-  `src/lib.rs:53`). No ingest route
+  `src/indexer_fetch.rs:1-10`, exported as `pub mod indexer_fetch` in
+  `src/lib.rs:25`). No ingest route
   or queue step calls it, no live resolver or HTTPS transport implements
   its traits in this tree, and no HTTP response or decision log emitted by
   a running Worker comes from it. Its fake-DNS/fake-transport tests prove
   model behavior only (`tests/indexer_fetch_ssrf_guard.rs`). The separate `workers/api` vault validator
-  (`IndexerConfig::validate` in `workers/api/src/vault.rs:372`) still checks the indexer URL at
+  (`IndexerConfig::validate` in `workers/api/src/vault.rs:228`) still checks the indexer URL at
   save/validate time; it is not an indexer fetch transport either.
 
 ## Indexer fetch policy library — no runtime indexer fetching
@@ -277,67 +277,67 @@ The [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md) ap
 model** for the admin-ingest path, not delivered outbound fetching: when
 a live transport lands, only the admin-gated ingest path may call it,
 with operator-configured URLs. It is exported as
-`pub mod indexer_fetch` (`src/lib.rs:53`), but nothing outside its unit tests
-(`src/indexer_fetch.rs:542-728`) and
+`pub mod indexer_fetch` (`src/lib.rs:25`), but nothing outside its unit tests
+(`src/indexer_fetch.rs:409-590`) and
 `tests/indexer_fetch_ssrf_guard.rs` calls `fetch_indexer`
-(`src/indexer_fetch.rs:431`) or
-`validate_indexer_url` (`src/indexer_fetch.rs:337`): there is no route, queue-consumer or search-step
-call site, no non-test `DnsResolver` (`src/indexer_fetch.rs:57-59`) or `IndexerTransport`
-(`src/indexer_fetch.rs:178-180`) implementation
+(`src/indexer_fetch.rs:307`) or
+`validate_indexer_url` (`src/indexer_fetch.rs:242`): there is no route, queue-consumer or search-step
+call site, no non-test `DnsResolver` (`src/indexer_fetch.rs:15-17`) or `IndexerTransport`
+(`src/indexer_fetch.rs:112-114`) implementation
 for this module, no live DNS/TCP/TLS dial, no cancellation, no emitted
 HTTP response and no emitted decision log. Existing search and NZB upload
 routes are unchanged.
 
 ### What the model checks
 
-- `validate_indexer_url` (`src/indexer_fetch.rs:337`) checks https only
-  (`split_authority`, `src/indexer_fetch.rs:252`), no embedded credentials,
+- `validate_indexer_url` (`src/indexer_fetch.rs:242`) checks https only
+  (`split_authority`, `src/indexer_fetch.rs:169`), no embedded credentials,
   and a 443-only port allowlist (`ALLOWED_INDEXER_PORT = 443`,
-  `src/indexer_fetch.rs:46`; `split_host_port`/`check_port`,
-  `src/indexer_fetch.rs:274-329` — any other explicit port is refused in the
+  `src/indexer_fetch.rs:9`; `split_host_port`/`check_port`,
+  `src/indexer_fetch.rs:187-240` — any other explicit port is refused in the
   model before the transport trait would be called, so the modeled fetch
   cannot be aimed at another port as a scan primitive). Address ranges
   come from the shared guard crate (`v4_is_forbidden`/`ip_is_forbidden`
-  single-owned in `crates/nntune-ssrf-guard/src/lib.rs:21-53`),
-  imported here (`src/indexer_fetch.rs:40`) and by the `workers/api`
-  vault guard (`workers/api/src/vault.rs:28`) — one list, no copies
+  single-owned in `crates/nntune-ssrf-guard/src/lib.rs:12-40`),
+  imported here (`src/indexer_fetch.rs:5`) and by the `workers/api`
+  vault guard (`workers/api/src/vault.rs:5`) — one list, no copies
   to keep in sync.
 - Every answer from the supplied `DnsResolver` is checked for forbidden
-  ranges (`ip_is_forbidden` from `crates/nntune-ssrf-guard/src/lib.rs:37`, imported at `src/indexer_fetch.rs:40`; one forbidden
-  record poisons the whole answer, `src/indexer_fetch.rs:367-370`):
+  ranges (`ip_is_forbidden` from `crates/nntune-ssrf-guard/src/lib.rs:28`, imported at `src/indexer_fetch.rs:5`; one forbidden
+  record poisons the whole answer, `src/indexer_fetch.rs:270-272`):
   loopback / link-local (incl. the cloud metadata endpoint) /
   private / unique-local / CGNAT / multicast / broadcast / documentation
   / reserved space (v4+v6, incl. IPv6 transition space with a
   public-looking payload); one forbidden record poisons the whole answer.
-  IP literals skip DNS, not policy (`src/indexer_fetch.rs:358-361`).
+  IP literals skip DNS, not policy (`src/indexer_fetch.rs:263-266`).
 - The intended DNS-pin contract shape: `fetch_indexer` validates each hop
   before calling the transport and hands it a `PinnedRequest`
-  (`src/indexer_fetch.rs:153-160`) carrying
+  (`src/indexer_fetch.rs:91-98`) carrying
   the vetted addresses, the original hostname as `sni_host` (for TLS
   SNI/certificate checks and the Host header), port 443 and
-  `dial_timeout_ms` in the per-hop `PinnedRequest` (`src/indexer_fetch.rs:443-450`).
+  `dial_timeout_ms` in the per-hop `PinnedRequest` (`src/indexer_fetch.rs:318-325`).
   In the model the host is resolved exactly once per hop, so a changed second
   DNS answer (rebinding) is never consulted by `fetch_indexer` itself.
 - Every redirect hop (301/302/303/307/308 per `is_redirect`,
-  `src/indexer_fetch.rs:411-413`; resolved per `resolve_location`,
-  `src/indexer_fetch.rs:386` — absolute / protocol-relative /
+  `src/indexer_fetch.rs:303-305`; resolved per `resolve_location`,
+  `src/indexer_fetch.rs:281` — absolute / protocol-relative /
   path-absolute) is re-validated from scratch and at most 3 hops are
-  followed (`MAX_REDIRECTS = 3`, `src/indexer_fetch.rs:52`; cap enforced at
-  `src/indexer_fetch.rs:480-485`); the original URL's `apikey=` value is not re-injected onto a
+  followed (`MAX_REDIRECTS = 3`, `src/indexer_fetch.rs:12`; cap enforced at
+  `src/indexer_fetch.rs:355-360`); the original URL's `apikey=` value is not re-injected onto a
   redirect target. See the unresolved redirect-policy discrepancy below.
 - Modeled deadlines: a supplied `connect_delay_ms` reaching the 5000 ms
-  dial timeout (`DIAL_TIMEOUT_MS`, `src/indexer_fetch.rs:48`; enforced with
-  `>=` at `src/indexer_fetch.rs:452-454`) returns the dial-timeout rejection, and supplied connect +
+  dial timeout (`DIAL_TIMEOUT_MS`, `src/indexer_fetch.rs:10`; enforced with
+  `>=` at `src/indexer_fetch.rs:327-329`) returns the dial-timeout rejection, and supplied connect +
   chunk delays accumulated across all hops reaching the 15000 ms total
-  timeout (`FETCH_TIMEOUT_MS`, `src/indexer_fetch.rs:50`; enforced with `>=`
-  at `src/indexer_fetch.rs:455-464`)
+  timeout (`FETCH_TIMEOUT_MS`, `src/indexer_fetch.rs:11`; enforced with `>=`
+  at `src/indexer_fetch.rs:330-339`)
   (the vault outbound numbers, reused) return the total-timeout
   rejection; at the deadline counts as expired, and partial bytes are not
   returned on a model rejection.
-- `url_host_for_log` (`src/indexer_fetch.rs:495`) extracts a sanitized host for a future host + code
+- `url_host_for_log` (`src/indexer_fetch.rs:366`) extracts a sanitized host for a future host + code
   decision log. Stable codes (`FetchRejection::code`,
-  `src/indexer_fetch.rs:98-112`) and their `http_status()` mappings
-  (`src/indexer_fetch.rs:115-126`: guard
+  `src/indexer_fetch.rs:52-66`) and their `http_status()` mappings
+  (`src/indexer_fetch.rs:68-79`: guard
   blocks 4xx, timeouts 504, upstream failures 502) are library values for
   the shared taxonomy envelope, not current HTTP responses:
   `indexer_fetch_bad_scheme`, `indexer_fetch_malformed_url`,
@@ -345,15 +345,15 @@ routes are unchanged.
   `indexer_fetch_forbidden_address`, `indexer_fetch_unresolvable_host`,
   `indexer_fetch_too_many_redirects`, `indexer_fetch_dial_timeout`,
   `indexer_fetch_timeout`, `indexer_fetch_too_large`, `indexer_fetch_upstream_status`. Full URLs
-  must go through `newznab::redact_api_key` (`src/newznab.rs:191`) before any future log line;
+  must go through `newznab::redact_api_key` (`src/newznab.rs:123`) before any future log line;
   no such log is emitted today.
 
 ### Limits of the model
 
-`IndexerTransport::get(&PinnedRequest)` (`src/indexer_fetch.rs:178-180`)
+`IndexerTransport::get(&PinnedRequest)` (`src/indexer_fetch.rs:112-114`)
 is synchronous and returns a
-fully buffered `RawResponse` (`src/indexer_fetch.rs:184-189`). Assembling a successful response has a 2 MiB cap.
-The delay checks run **after** that call returns (`src/indexer_fetch.rs:451-464`), on simulated/reported
+fully buffered `RawResponse` (`src/indexer_fetch.rs:117-122`). Assembling a successful response has a 2 MiB cap.
+The delay checks run **after** that call returns (`src/indexer_fetch.rs:326-339`), on simulated/reported
 `connect_delay_ms` and chunk `delay_ms` values — they are not wall-clock
 measurements. A hung transport cannot be cancelled, DNS/connect/TLS/header
 durations are not measured, and the body is assembled from the buffered
@@ -376,9 +376,9 @@ or deployment boundary.
 The required security policy still forbids redirects for indexer fetch:
 `docs/security/threat-model.md` (F-INGEST-01, `docs/security/threat-model.md:88`) requires forbidden
 redirects, and the vault side encodes `INDEXER_ALLOW_REDIRECTS = false`
-(`workers/api/src/vault.rs:52`).
+(`workers/api/src/vault.rs:18`).
 This model instead follows up to 3 re-validated redirects
-(`MAX_REDIRECTS = 3`, `src/indexer_fetch.rs:52`). That discrepancy is **unresolved**: this README
+(`MAX_REDIRECTS = 3`, `src/indexer_fetch.rs:12`). That discrepancy is **unresolved**: this README
 does not relax the required policy, does not approve live redirect
 following, and does not authorize deployment of an indexer fetch
 transport. Changing the required policy needs an independent CISO
@@ -389,67 +389,67 @@ be wired to a live transport as if it were approved policy.
 
 `src/nzb_fetch.rs` is a **library-only policy guard and buffered simulator**
 for the admin-ingest path, not a live SSRF boundary (module at
-`src/nzb_fetch.rs:1-73`, exported as `pub mod nzb_fetch` in
-`src/lib.rs:60`). No ingest route calls it (`fetch_nzb` at
-`src/nzb_fetch.rs:422` has no non-test call site; only
+`src/nzb_fetch.rs:1`, exported as `pub mod nzb_fetch` in
+`src/lib.rs:32`). No ingest route calls it (`fetch_nzb` at
+`src/nzb_fetch.rs:263` has no non-test call site; only
 `tests/nzb_fetch_ssrf_guard.rs` calls it); no runtime resolver or
 HTTPS transport is provided (no non-test `FetchTransport`
-`src/nzb_fetch.rs:207-209` implementation exists), `NZB_FETCH_ALLOWLIST` is not read from the
+`src/nzb_fetch.rs:104-106` implementation exists), `NZB_FETCH_ALLOWLIST` is not read from the
 Worker environment (`allowlist_from_env` takes an operator-supplied string,
-`src/nzb_fetch.rs:129-136`), and no block logs are emitted. Exporting `pub mod
+`src/nzb_fetch.rs:43-50`), and no block logs are emitted. Exporting `pub mod
 nzb_fetch` does not wire a fetch-from-URL feature. Existing search and NZB
 upload routes are unchanged.
 
 ### What the library checks
 
-- `validate_fetch_url` (`src/nzb_fetch.rs:323`) checks HTTPS
-  (`split_authority`, `src/nzb_fetch.rs:238`), no embedded credentials,
-  default/443 port (`ALLOWED_FETCH_PORT = 443`, `src/nzb_fetch.rs:90`;
-  `split_host`/`check_port`, `src/nzb_fetch.rs:261-306` — any other explicit
+- `validate_fetch_url` (`src/nzb_fetch.rs:191`) checks HTTPS
+  (`split_authority`, `src/nzb_fetch.rs:121`), no embedded credentials,
+  default/443 port (`ALLOWED_FETCH_PORT = 443`, `src/nzb_fetch.rs:11`;
+  `split_host`/`check_port`, `src/nzb_fetch.rs:139-182` — any other explicit
   port is `MalformedUrl`, never a fetch),
   and exact case-insensitive host allowlisting (`host_allowlisted`,
-  `src/nzb_fetch.rs:310-315`; subdomains are not
+  `src/nzb_fetch.rs:184-189`; subdomains are not
   implied). `FetchConfig::default()` denies every host
-  (`src/nzb_fetch.rs:114-123`). The parser accepts
+  (`src/nzb_fetch.rs:31-40`). The parser accepts
   a supplied comma-separated string such as `nzb.example,cdn.example`
-  (`allowlist_from_env`, `src/nzb_fetch.rs:129-136`); it
+  (`allowlist_from_env`, `src/nzb_fetch.rs:43-50`); it
   does not load environment configuration.
 - Every answer from the supplied resolver is checked for forbidden ranges
-  (`ip_is_forbidden` from `crates/nntune-ssrf-guard/src/lib.rs:37`,
-  imported at `src/nzb_fetch.rs:78`; one forbidden record poisons
-  the whole answer, `src/nzb_fetch.rs:353-357`;
+  (`ip_is_forbidden` from `crates/nntune-ssrf-guard/src/lib.rs:28`,
+  imported at `src/nzb_fetch.rs:4`; one forbidden record poisons
+  the whole answer, `src/nzb_fetch.rs:219-221`;
   the vault guard and both ingest fetchers share that one predicate —
   no per-module lists to keep in sync)
   (loopback, link-local/metadata, private, CGNAT, multicast, reserved and
   documentation, including IPv6 transition space). IP literals skip DNS,
-  not policy (`src/nzb_fetch.rs:344-347`). The result records vetted addresses
-  (`ValidatedUrl`, `src/nzb_fetch.rs:193-201`), not a network binding.
-- `fetch_nzb` (`src/nzb_fetch.rs:422`) models per-hop validation and at most
-  3 redirects (`MAX_REDIRECTS = 3`, `src/nzb_fetch.rs:86`; cap enforced at
-  `src/nzb_fetch.rs:457-462`; 301/302/303/307/308 per `is_redirect`,
-  `src/nzb_fetch.rs:401-403`). It checks
+  not policy (`src/nzb_fetch.rs:212-215`). The result records vetted addresses
+  (`ValidatedUrl`, `src/nzb_fetch.rs:98-102`), not a network binding.
+- `fetch_nzb` (`src/nzb_fetch.rs:263`) models per-hop validation and at most
+  3 redirects (`MAX_REDIRECTS = 3`, `src/nzb_fetch.rs:10`; cap enforced at
+  `src/nzb_fetch.rs:296-301`; 301/302/303/307/308 per `is_redirect`,
+  `src/nzb_fetch.rs:259-261`). It checks
   accumulated reported chunk delays across hops against 10000 ms
-  (`FETCH_TIMEOUT_MS`, `src/nzb_fetch.rs:84`; enforced with `>=` at
-  `src/nzb_fetch.rs:436-441`) and the
+  (`FETCH_TIMEOUT_MS`, `src/nzb_fetch.rs:9`; enforced with `>=` at
+  `src/nzb_fetch.rs:275-280`) and the
   final returned body against the 2 MiB intake cap (`MAX_NZB_BYTES`,
-  `src/nzb_intake.rs:44`, via `FetchConfig.max_bytes`,
-  `src/nzb_fetch.rs:111`; enforced at `src/nzb_fetch.rs:446-450`),
+  `src/nzb_intake.rs:5`, via `FetchConfig.max_bytes`,
+  `src/nzb_fetch.rs:28`; enforced at `src/nzb_fetch.rs:285-289`),
   returning stable
   rejection reasons without partial results.
-- `url_host_for_log` (`src/nzb_fetch.rs:476`) extracts a sanitized host. Stable codes/status mappings
-  (`FetchRejection::code`, `src/nzb_fetch.rs:156-169`;
-  `http_status`, `src/nzb_fetch.rs:172-185`)
+- `url_host_for_log` (`src/nzb_fetch.rs:307`) extracts a sanitized host. Stable codes/status mappings
+  (`FetchRejection::code`, `src/nzb_fetch.rs:67-80`;
+  `http_status`, `src/nzb_fetch.rs:82-95`)
   are library values for future route wiring, not current HTTP responses.
 
 ### Limits of the model
 
-`FetchTransport::get(&str)` (`src/nzb_fetch.rs:207-209`) receives only a URL, **not the validated
+`FetchTransport::get(&str)` (`src/nzb_fetch.rs:104-106`) receives only a URL, **not the validated
 addresses/hostname or a remaining deadline** (compare the call at
-`src/nzb_fetch.rs:435`, which passes only `&current`, never the
+`src/nzb_fetch.rs:274`, which passes only `&current`, never the
 `ValidatedUrl` addresses/host). It cannot enforce IP-pinned
 dialing, original-host TLS verification or DNS-rebinding resistance. A
-`RawResponse` (`src/nzb_fetch.rs:214-218`) already contains all body chunks: size and reported-delay
-checks happen **after buffering** (`src/nzb_fetch.rs:436-450`), not while streaming. DNS, connection,
+`RawResponse` (`src/nzb_fetch.rs:109-113`) already contains all body chunks: size and reported-delay
+checks happen **after buffering** (`src/nzb_fetch.rs:275-289`), not while streaming. DNS, connection,
 TLS and header durations are not measured; a hung transport cannot be
 cancelled. Do not attach a real HTTPS client to this simulator interface.
 
@@ -475,7 +475,7 @@ Stable codes: `nzb_fetch_bad_scheme`, `nzb_fetch_malformed_url`,
 `nzb_fetch_forbidden_address`, `nzb_fetch_unresolvable_host`,
 `nzb_fetch_too_many_redirects`, `nzb_fetch_timeout`, `nzb_fetch_too_large`,
 `nzb_fetch_upstream_status`. HTTP mappings are documented on the module's
-`FetchRejection` type (`http_status`, `src/nzb_fetch.rs:172-185`: 400
+`FetchRejection` type (`http_status`, `src/nzb_fetch.rs:82-95`: 400
 scheme/malformed/credentials/unresolvable/redirect-cap, 403
 not-allowlisted/forbidden-address, 504 timeout, 413 too-large, 502
 upstream-status); no route emits them in this slice.
@@ -536,16 +536,16 @@ stub whose NZB references fixture message-ids.
   `POST /repair`; missing blocks with no par2 set fails the job.
 - Repair re-verify guard (status only — no runtime change): the re-verify
   feedback loop is still open. After a repair round, `Verifying` re-runs
-  the verify driver over the pool body route (`src/queue_consumer.rs:701-704`,
+  the verify driver over the pool body route (`src/queue_consumer.rs:480-481`,
   `PoolBodySource::fetch_body` via `call_pool_body` at
-  `src/queue_consumer.rs:902`) and does not yet consume the repair
+  `src/queue_consumer.rs:641`) and does not yet consume the repair
   round's `out/` objects (the repair Worker streams outputs back to `out/`
   per `workers/repair/README.md:23-28`; key shapes in
-  `workers/repair/src/contract.rs:278-286`), so the `Repairing` step must
+  `workers/repair/src/contract.rs:233-241`), so the `Repairing` step must
   not be exercised live until that consumption lands
-  (`src/queue_consumer.rs:257-265`). The consumer stays gated meanwhile:
+  (`src/queue_consumer.rs:148-155`). The consumer stays gated meanwhile:
   `[[queues.consumers]]` is live in `workers/ingest/wrangler.toml`
-  (top-level `:76-82`, staging `:177-181`, production `:241-245`), and
+  (top-level `:26-30`, staging `:80-84`, production `:133-137`), and
   ingest stays unable to finish a `Repairing` job
   (`workers/repair/README.md:40-44`) — this is one gate alongside the
   search step, which is also not wired yet, so enabling the lane now would
@@ -553,11 +553,11 @@ stub whose NZB references fixture message-ids.
   stanza).
   A checkpoint reaching `Repairing` without a recorded `par2_set_id` is a
   permanent failure — there is nothing a redelivery could add
-  (`src/queue_consumer.rs:258-266`; the missing-inputs arm at
-  `src/queue_consumer.rs:270-275`); with `missing_blocks == 0` (the
-  `#[serde(default)]` zero at `src/jobs.rs:78-81`) the step takes the
-  `Ok(None)` arm (`src/repair.rs:43-45`,
-  `src/queue_consumer.rs:276-283`) and returns to `Verifying`. The ingest
+  (`src/queue_consumer.rs:149-155`; the missing-inputs arm at
+  `src/queue_consumer.rs:156-157`); with `missing_blocks == 0` (the
+  `#[serde(default)]` zero at `src/jobs.rs:45-46`) the step takes the
+  `Ok(None)` arm (`src/repair.rs:20`,
+  `src/queue_consumer.rs:158-165`) and returns to `Verifying`. The ingest
   Worker owns repair dispatch and queue behavior (`src/repair.rs`,
   `src/queue_consumer.rs`); the repair Worker owns the Container runtime,
   whose contract is `workers/repair/README.md`; this note only records

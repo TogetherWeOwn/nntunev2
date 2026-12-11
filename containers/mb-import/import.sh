@@ -11,9 +11,9 @@ track, url, artist_url, recording_url, recording_music_video,
 recording_isrc; MB_IMPORT_CREDITS=1 adds recording_artist,
 recording_redirect and artist_redirect) in kill-safe chunks: validate -> COPY -> typed upsert ->
 cursor advance, one transaction per chunk, poison rows to mb_import_dlq.
-A rerun resumes from mb_import_cursor and inserts zero dupes. See the
-header comment for the curated TSV contract and how to project it from
-official mbdump/ extracts.
+A rerun resumes from mb_import_cursor and inserts zero dupes. See
+containers/mb-import/README.md for the curated TSV contract and how to
+project it from official mbdump/ extracts.
 Requires: psql, python3, sha256sum and mb-validate on PATH
 (MB_VALIDATE_BIN overrides), DATABASE_URL in env (never as argv).
 USAGE

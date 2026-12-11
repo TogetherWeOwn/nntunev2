@@ -21,8 +21,8 @@ The [Live Data Feed job](#live-data-feed-replay) uses a separate entry point.
 
 | Job | Trigger | Script | SLO |
 |---|---|---|---|
-| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. (Sources: `import.sh:102` (`MB_IMPORT_CHUNK_LINES`, default 2000); `:121-151` (all-file and sequence admission); `:315-316` (SHA-256 `dump_id` + cursor insert); `:317-497` (alias-aware whole-file dupe refusal); `:498-511` (cursor read/ahead/complete); `:566-595` (per-chunk dupe check); `:692-734` (one-transaction chunk); `:741-762` (`DUMP_SEQ` forward-only seed); `Dockerfile:48-49` (scheduler overrides default CMD).) |
-| Replication | retired (no schedule) | `replicate.sh` refuses every invocation | Hourly Live Data Feed packets carry the NC licence variant and never enter the CC0-only mirror; product reads come from the twice-weekly CC0 core dumps via the initial-import job above. The retired script exits 2 **before** reading secrets, touching the network, or writing any state, preserving the old pending-apply refusal signal for callers that branch on it. The per-packet SLO contract in ADR 0007 (each applied packet within 2 h of publication, evidence in `mb_replication_packet.lag_secs`) stands for whenever packet application returns under a CC0-compatible feed. (Sources: `replicate.sh:1-11` (retirement, exit 2, no state); `docs/adr/0007-mb-mirror.md:24-26` (SLO); `migrations/0017_mb_replication_packet_ledger.sql`; `migrations/0001_mb_mirror.sql:57-65` (state columns).) |
+| Initial import | manual Container run | `import.sh <curated-dir>` (ten `mbdump-<table>.tsv` files — `artist`, `release_group`, `release`, `recording`, `track`, `url`, `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`; `MB_IMPORT_CREDITS=1` adds the three [0070](#recording-credits-and-redirects-0070) files; missing input is fatal; optional `DUMP_SEQ=<n>` seeds `mb_import_state.last_packet` forward-only; `MB_IMPORT_CHUNK_LINES=<n>` sizes chunks, default 2000) | kill-safe and idempotent: each file is keyed by its SHA-256 in `mb_import_cursor`, then applied in one-transaction chunks (validate via `mb-validate` -> `COPY` -> typed upsert -> cursor advance). The same dump resumes after its last committed chunk; a changed dump gets a fresh cursor even if it has the same or fewer lines. Poison rows land in `mb_import_dlq` per dump with reason + raw line instead of aborting the run. Duplicate valid keys within one dump — MBIDs on the entity and `url` tables, the `(artist, url, link)` / `(recording, url, link)` triples on the URL-relationship tables, the unordered recording pair on `recording_music_video`, the `(recording, isrc)` pair on `recording_isrc`, the `(release, medium, track)` position on `mbdump-track.tsv` — or a cursor ahead of that dump are fatal; the same key in a later dump is allowed and uses the forward-only upsert (`WHERE updated_at < EXCLUDED.updated_at`). Duplicate checks COPY-decode and canonicalize keys the way the validator normalizes them (lowercase UUIDs, plain integers, literal bools, uppercase ISRCs, the music-video pair sorted like the canonical ETL ordering), so an octal/hex-escaped alias for an already-listed key is refused, not loaded beside it. `DUMP_SEQ` seeds `last_packet` only when it advances the cursor, never touches `last_applied_at`/`lag_seconds`, so an older dump never rolls back newer rows or rewinds replication. Seed `last_packet` via `DUMP_SEQ` (or manually) so per-packet lag accounting has a baseline. (Sources: `import.sh:27` (`MB_IMPORT_CHUNK_LINES`, default 2000); `:46-74` (all-file and sequence admission); `:186-187` (SHA-256 `dump_id` + cursor insert); `:188-346` (alias-aware whole-file dupe refusal); `:347-360` (cursor read/ahead/complete); `:406-430` (per-chunk dupe check); `:507-536` (one-transaction chunk); `:543-557` (`DUMP_SEQ` forward-only seed); `Dockerfile:48-49` (scheduler overrides default CMD).) |
+| Replication | retired (no schedule) | `replicate.sh` refuses every invocation | Hourly Live Data Feed packets carry the NC licence variant and never enter the CC0-only mirror; product reads come from the twice-weekly CC0 core dumps via the initial-import job above. The retired script exits 2 **before** reading secrets, touching the network, or writing any state, preserving the old pending-apply refusal signal for callers that branch on it. The per-packet SLO contract in ADR 0007 (each applied packet within 2 h of publication, evidence in `mb_replication_packet.lag_secs`) stands for whenever packet application returns under a CC0-compatible feed. (Sources: `replicate.sh:1-7` (retirement, exit 2, no state); `docs/adr/0007-mb-mirror.md:24-26` (SLO); `migrations/0017_mb_replication_packet_ledger.sql`; `migrations/0001_mb_mirror.sql:57-65` (state columns).) |
 
 ## Initial dump ETL
 
@@ -223,30 +223,30 @@ shipping fixtures in the runtime image. (Sources: `etl.sh:1-14`;
 `etl.py` `validate_timestamp` (`DUMP_TS` validation), `main` (temp SQLite projection; immutable
 snapshot + atomic `curated` symlink swap, previous snapshots retained);
 `tests/test_etl.sh`; `Dockerfile:9-17,40-41`;
-`.github/workflows/ci.yml:629-640`.)
+`.github/workflows/ci.yml:502-513`.)
 
 ### Import admission
 
 The importer resolves the supplied directory to its physical published target
-once (`import.sh:95-98`). All required-file checks, counts, hashes and chunk
+once (`import.sh:23`). All required-file checks, counts, hashes and chunk
 reads use that target; an atomic replacement of `curated` affects only the
 next run. Ordinary directories (including paths with spaces) also work.
 Keep the selected directory and its files immutable and retained until the
 run finishes; this does not protect against in-place edits or deletion.
 
 Before any database mutation (including cursor creation), all ten TSVs must
-be regular, readable and nonempty (`import.sh:121-136`). A missing, unreadable
+be regular, readable and nonempty (`import.sh:46-59`). A missing, unreadable
 or empty later file therefore leaves entities, cursors, DLQ and replication
 state untouched. This is admission, **not whole-import atomicity**: subsequent
 row validation, duplicate detection or runtime failures can still leave earlier
 chunks committed, with existing resume/DLQ and final-track-prune semantics.
 
 Optional `DUMP_SEQ` must contain only ASCII decimal digits and fit PostgreSQL
-`INTEGER`, **0..2147483647** (`import.sh:138-151`). Leading zeros are normalized
+`INTEGER`, **0..2147483647** (`import.sh:61-74`). Leading zeros are normalized
 before a bounded range check, so arbitrarily long digit strings cannot wrap
 Bash arithmetic. Invalid input is refused before writes. Unset or empty leaves
 replication state alone; zero, equal and older sequences never seed backwards.
-A valid forward sequence seeds only after every table finishes (`import.sh:746-767`).
+A valid forward sequence seeds only after every table finishes (`import.sh:548-562`).
 
 The ETL's positional mapping follows the official
 [MusicBrainz `CreateTables.sql`](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateTables.sql)
@@ -283,7 +283,7 @@ field order; use an extract from the matching schema revision. Derivations:
   validator's normalized IDs while the DLQ keeps the exact original dump
   bytes. (Sources: `etl.py` `main`
   (canonical recording, membership rows); `migrations/0016_mb_track.sql`;
-  `import.sh:613-625` (FK specs);
+  `import.sh:436-448` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
   pinned GIDs (`ALLOWLISTED_LINKS` in `etl.py`: artist `youtube` / `youtube music` / `free streaming` /
@@ -316,7 +316,7 @@ field order; use an extract from the matching schema revision. Derivations:
   snapshots curated before the W6b slice lack the six newer files: re-run
   the ETL for such a dump instead of pointing the new `import.sh` at it
   (the import refuses the incomplete curated set before any database write).
-  (Sources: `import.sh:121-136` (all ten files preflighted).)
+  (Sources: `import.sh:46-59` (all ten files preflighted).)
 
 ## Operator queries
 
@@ -338,10 +338,10 @@ loader files FK orphans — a row whose parent was poisoned or never loaded
 (release checks artist and group, track and the relationship/ISRC tables
 check every parent) — as `fk_missing_artist` / `fk_missing_release_group` /
 `fk_missing_release` / `fk_missing_recording` / `fk_missing_url` instead of
-aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:98-114`
-(reason codes), `:283-293` (`bad_escape` rule);
-`crates/mb-import-validate/src/main.rs:136` (`invalid_encoding` on
-non-UTF-8 bytes); `import.sh:600-695`
+aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:60-76`
+(reason codes), `:229-239` (`bad_escape` rule);
+`crates/mb-import-validate/src/main.rs:115` (`invalid_encoding` on
+non-UTF-8 bytes); `import.sh:435-510`
 (FK orphan split); `migrations/0014_mb_import_resume_dlq.sql`;
 `migrations/0001_mb_mirror.sql:57-65`.)
 
@@ -405,7 +405,7 @@ image build locally, including under Boat or a fallback; if no compliant path
 is available, defer to Actions. See the
 [focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only).
 
-(Sources: `Dockerfile:19-25` (validator stage), `:29-49` (runtime stage);
+(Sources: `Dockerfile:19-25` (validator stage), `:21-38` (runtime stage);
 `.github/workflows/ci.yml` job `mb-import`.)
 
 The runtime stage runs the jobs as the non-root `postgres` user (`Dockerfile:43-46`).
@@ -426,9 +426,9 @@ same-dump rerun, newer-dump upsert, DLQ, FK orphans, all-poison and
 dupe/cursor-ahead refusals, track repoint/prune, interrupted multi-chunk
 resume — suites 1-12 cover all ten tables, including the relationship/ISRC
 generators and the newer/older-changed-dump and split-fixture suites) against
-a scratch database: (Sources: `test-import.sh:10-15` (contract/refusal
-guard), `:122-681` (suites 1-12);
-`.github/workflows/ci.yml:1157-1205`.)
+a scratch database: (Sources: `test-import.sh:2-6` (contract/refusal
+guard), `:106-609` (suites 1-12);
+`.github/workflows/ci.yml:966-1014`.)
 
 The shipped CI image carries `mb-validate`.
 The Docker build and import test suite run in the GitHub Actions
@@ -440,8 +440,8 @@ exact-head Actions run/job links as verification evidence.
 
 The suite truncates all ten mirror tables, so `ALLOW_TEST_TRUNCATE=1` is
 mandatory and the target must be the loopback `nntune_mb_import_scratch`
-database — never staging or production. (Sources: `test-import.sh:11-15`
-(refusal guard), `:31-39` (scratch target), `:54-58` (truncate + state reset).) Local work is limited to one failing test or crate under the
+database — never staging or production. (Sources: `test-import.sh:2-6`
+(refusal guard), `:22-28` (scratch target), `:43-47` (truncate + state reset).) Local work is limited to one failing test or crate under the
 [focused reproduction policy](../../CONTRIBUTING.md#focused-reproduction-only);
 heavy work uses guarded Boat, never a raw-host fallback. This does not
 authorize database access or bypass scratch-target guards.
@@ -456,8 +456,8 @@ its argv (argv hygiene is pinned by `tests/test_argv_hygiene.sh`, which
 also pins that the retired `replicate.sh` spawns no child at all). Do not
 run the scripts under `bash -x` / `SHELLOPTS=xtrace`: tracing expands the
 `: "${DATABASE_URL:?...}"` presence check and `pg-env.sh`'s `eval`,
-printing the secret to stderr. (Sources: `import.sh:4-6,98-99,155-157`;
-`replicate.sh:1-11` (retired, reads nothing); `pg-env.sh:1-12,287-297`;
+printing the secret to stderr. (Sources: `import.sh:2,23-24,77-79`;
+`replicate.sh:1-7` (retired, reads nothing); `pg-env.sh:1-6,258-266`;
 `tests/test_argv_hygiene.sh`.)
 
 ## Rollback
@@ -477,9 +477,9 @@ old row, leaving a visible gap rather than a stale recording. No
 data-destroying migrations in this path; 0014/0016 swap constraints in
 place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
 tables the same way (extending the cursor/DLQ `table_name` checks in
-place). (Sources: `import.sh:282-309`
-(prune, DLQ gap), `:696-739` (single transaction, forward-only
-guard, final-chunk prune); `test-import.sh:570-586` (older dump leaves rows alone);
+place). (Sources: `import.sh:178-182`
+(prune, DLQ gap), `:511-541` (single transaction, forward-only
+guard, final-chunk prune); `test-import.sh:511-523` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)

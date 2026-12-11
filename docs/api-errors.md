@@ -174,8 +174,8 @@ missing or unparseable code, or a status outside that list, becomes 502
 container-origin repair-only codes with no registry row (two of the
 six — `invalid_manifest` and `scratch_input_mismatch` — are also
 emitted directly by the repair worker itself:
-`workers/repair/src/contract.rs:123,129` and
-`workers/repair/src/runtime.rs:358,429`). The repair worker also emits
+`workers/repair/src/contract.rs:100,106` and
+`workers/repair/src/runtime.rs:289,357`). The repair worker also emits
 `container_unavailable` (502), `scratch_unavailable` (503),
 `repair_unavailable` (500/503), and `scratch_missing` (404) directly
 (not through `leak_code`); those have no registry row either.
@@ -305,12 +305,12 @@ code, status, or retryable drift):
   `workers/repair/src/runtime.rs`, and `classify_repair_reply` in
   `workers/ingest/src/repair.rs`.
 - Pool error-wire codes: `ProbeError::status`/`code` and `ProbeReply::from`
-  in `workers/stream/src/probe.rs:98-161`, `BodyReply::from` in
-  `workers/stream/src/body.rs:73-101`, route constants and decisions in
-  `workers/stream/src/routes.rs:29-107`, pool fetch in
-  `workers/stream/src/runtime.rs:79-206`, consumed by `classify_reply` in
-  `workers/ingest/src/pool_probe.rs:69-99` and `classify_body_reply` in
-  `workers/ingest/src/pool_body.rs:83-118`.
+  in `workers/stream/src/probe.rs:51-105`, `BodyReply::from` in
+  `workers/stream/src/body.rs:39-64`, route constants and decisions in
+  `workers/stream/src/routes.rs:12-55`, pool fetch in
+  `workers/stream/src/runtime.rs:37-145`, consumed by `classify_reply` in
+  `workers/ingest/src/pool_probe.rs:41-65` and `classify_body_reply` in
+  `workers/ingest/src/pool_body.rs:52-77`.
 
 ## Adding a code
 

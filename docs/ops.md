@@ -89,8 +89,8 @@ bucket:
 
 | Bucket | Reported R2 lifecycle rules |
 |---|---|
-| `nntunev2-audio-staging` | none reported — no object-expiry or multipart-abort rule recorded for this bucket in `docs/ops.md` or `docs/cache-policy.md`; `workers/stream/wrangler.toml:47-49` declares only the staging `AUDIO_CACHE` binding |
-| `nntunev2-audio-prod` | none reported — same evidence as staging; `workers/stream/wrangler.toml:34-36,59-61` declare only the prod `AUDIO_CACHE` bindings |
+| `nntunev2-audio-staging` | none reported — no object-expiry or multipart-abort rule recorded for this bucket in `docs/ops.md` or `docs/cache-policy.md`; `workers/stream/wrangler.toml:21-23` declares only the staging `AUDIO_CACHE` binding |
+| `nntunev2-audio-prod` | none reported — same evidence as staging; `workers/stream/wrangler.toml:9-11,33-35` declare only the prod `AUDIO_CACHE` bindings |
 
 No `lifecycle` field appears in the checked-in Worker/app Wrangler manifests
 (`workers/stream/wrangler.toml`, `workers/mb/wrangler.toml`,
@@ -100,9 +100,9 @@ No `lifecycle` field appears in the checked-in Worker/app Wrangler manifests
 Cloudflare-side, not a Wrangler field, per the audio bucket sources in
 `docs/cache-policy.md` — and the only `lifecycle` string in those manifests is
 the scratch-prefix cleanup comment at
-`workers/ingest/wrangler.toml:117-123`. "None reported" records the
+`workers/ingest/wrangler.toml:47-49`. "None reported" records the
 verified absence of any reported rule for these two audio buckets
-(`workers/stream/wrangler.toml:47-49,59-61`); it does not assert the live
+(`workers/stream/wrangler.toml:21-23,33-35`); it does not assert the live
 Cloudflare-side state, which remains unverified for the audio buckets.
 Physical-bucket and binding alignment stays with the owning lanes per the
 reconciliation table in `docs/ops.md` (R2 section above); this subsection
@@ -111,17 +111,17 @@ behavior.
 
 Timed `track/<id>` pointer freshness is application behavior, distinct from R2
 lifecycle per the TTL section of `docs/cache-policy.md`: entries serve fresh
-for `CACHE_FRESH_TTL_SECS = 300` (`workers/stream/src/cache.rs:33`), then
-stale for `CACHE_SWR_WINDOW_SECS = 3_600` (`workers/stream/src/cache.rs:38`)
+for `CACHE_FRESH_TTL_SECS = 300` (`workers/stream/src/cache.rs:6`), then
+stale for `CACHE_SWR_WINDOW_SECS = 3_600` (`workers/stream/src/cache.rs:8`)
 while owing background revalidation, then hard-miss past 3,900 s of age
 (`get_track_at` returns `None` past fresh + SWR at
-`workers/stream/src/cache.rs:312-316`, within
-`workers/stream/src/cache.rs:287-319`; `workers/stream/src/play.rs:528`
+`workers/stream/src/cache.rs:205-209`, within
+`workers/stream/src/cache.rs:186-212`; `workers/stream/src/play.rs:325`
 falls through to the miss path and re-fetches upstream;
 `workers/stream/README.md:157-168` documents HIT, STALE, and MISS). Untimed
-`put_track` entries never go stale (`workers/stream/src/cache.rs:175-199`
+`put_track` entries never go stale (`workers/stream/src/cache.rs:105-121`
 writes `stored_at_secs: None`, served fresh at
-`workers/stream/src/cache.rs:305`).
+`workers/stream/src/cache.rs:204`).
 
 ### Queues (metadata GET-verified 2026-10-17)
 
@@ -898,7 +898,7 @@ config sources in the Non-storage bindings inventory below.
 | `api` (`workers/api/wrangler.toml.example`) | `MB_DB` | Hyperdrive | Phase A mirror, off by default | retired | staging `f446a99b2ae147549049d6d02298eb48` / `HYPERDRIVE_ID_MB`; historical prod `1c6460d5112448888031973c87f671bc` **deleted, never reuse** |
 | `ingest` (`workers/ingest/wrangler.toml`) | `LIBRARY_DB` | Hyperdrive | intended app `nntunev2-staging` | reserved: do not enable; clean launch DB deferred | same IDs / variables as `api`; prod must remain disabled until the clean launch DB is ready |
 | `ingest` | `INGEST_QUEUE` (producer) | Queue | `nntunev2-ingest-staging` | `nntunev2-ingest-prod` | staging `c9e6afdea0ca487c8d20f799a052b045`; prod `2bf7e1a0edd347c9aada2afbc0c24ae5` |
-| `mb` / `ingest` (shared reserved namespace) | `MB_CACHE` / `INGEST_STATE` / `INGEST_PAYLOADS` | KV | reserved `nntunev2-config-staging` | reserved `nntunev2-config-prod` | staging `1d4f21508a214ebfa8ff7b594989d6f6`; prod `9664ceed71464521bb6baae2d9374006`; all three bindings share the single reserved namespace per env (dedicated namespaces not provisioned). Keys disjoint by prefix: `ingest:checkpoint:`/`ingest:verify:` (`workers/ingest/src/checkpoint.rs`), `nzb:sha256:` (`workers/ingest/src/dispatch.rs:31`), `mb:lookup:`/`mb:release-recordings:` (`workers/mb/src/lib.rs`). Sharing couples quota/blast radius; accepted for staging; split later without code change |
+| `mb` / `ingest` (shared reserved namespace) | `MB_CACHE` / `INGEST_STATE` / `INGEST_PAYLOADS` | KV | reserved `nntunev2-config-staging` | reserved `nntunev2-config-prod` | staging `1d4f21508a214ebfa8ff7b594989d6f6`; prod `9664ceed71464521bb6baae2d9374006`; all three bindings share the single reserved namespace per env (dedicated namespaces not provisioned). Keys disjoint by prefix: `ingest:checkpoint:`/`ingest:verify:` (`workers/ingest/src/checkpoint.rs`), `nzb:sha256:` (`workers/ingest/src/dispatch.rs:11`), `mb:lookup:`/`mb:release-recordings:` (`workers/mb/src/lib.rs`). Sharing couples quota/blast radius; accepted for staging; split later without code change |
 
 Known config drift (tracked in the R2 reconciliation table, fixed by the
 owning lanes, not here): the ingest queue names are aligned — the real
@@ -920,31 +920,31 @@ worker and the exact config source for each row.
 
 | Binding | Type | Owning worker | staging | prod | Committed config source |
 |---|---|---|---|---|---|
-| `NNTP_POOL` (class declaration) | Durable Object | `stream` | class `NntpPool` | class `NntpPool` | `workers/stream/wrangler.toml:22-24` (top-level), `:44-46` (staging), `:56-58` (production); migration tag `v1` `:26-28`; code `workers/stream/src/runtime.rs:44`, `workers/stream/src/routes.rs:14` |
-| `NNTP_POOL` (cross-script use) | Durable Object | `ingest` → `stream` | script `nntune-stream-staging` | script `nntune-stream` | staging omits it (`workers/ingest/wrangler.toml:195-202`: target `nntune-stream-staging` does not exist); prod `workers/ingest/wrangler.toml:259-262` (per-env resolution follows the stream worker names in `workers/stream/wrangler.toml:43,55`) |
-| `METER` | Analytics Engine | `stream` | dataset `nntune_meter` | dataset `nntune_meter` | `workers/stream/wrangler.toml:38-40` (top-level), `:50-52` (staging), `:62-64` (production); code `workers/stream/src/observability.rs:23` |
-| `INGEST_METER` | Analytics Engine | `ingest` | dataset `nntune_ingest_meter` | dataset `nntune_ingest_meter` | `workers/ingest/wrangler.toml:136-139` (top-level), `:212-214` (staging), `:272-274` (production); code `workers/ingest/src/metering.rs:16-18` |
-| `REPAIR_CONTAINER` | service | `ingest` → `repair` | service `nntune-repair-staging` | service `nntune-repair` | staging omits it (`workers/ingest/wrangler.toml:195-202`: target does not exist); top-level `:141-145`, production `:276-278`; target names `workers/repair/wrangler.toml:15` (prod default), `:50` (staging), `:69` (prod); contract note `:3-6`; code `workers/ingest/src/repair.rs:24` |
-| `TRANSCODE_CONTAINER` | service | `ingest` → `transcode` | service `nntune-transcode-staging` | service `nntune-transcode` | staging omits it (`workers/ingest/wrangler.toml:195-202`: target does not exist); top-level `:147-152`, production `:280-282`; target names `workers/transcode/wrangler.toml:15` (prod default), `:51` (staging), `:71` (prod); contract note `:3-9`; code `workers/ingest/src/transcode.rs:85` |
-| `MB_API` | service | `ingest` → `mb` | service `nntune-mb-staging` | service `nntune-mb-production` | `workers/ingest/wrangler.toml:154-158` (top-level), `:216-221` (staging), `:284-286` (production); per-env names committed in `workers/mb/wrangler.toml:24` (top-level), `:61` (staging), `:80` (production); code `workers/ingest/src/matching.rs:30` |
-| `REPAIR_JOBS` | Durable Object | `repair` | class `RepairContainer` | class `RepairContainer` | `workers/repair/wrangler.toml:33-35` (top-level), `:61-63` (staging), `:80-82` (production); migration tag `v1` `:37-39`; Container class/image/sizing `:23-31`, `:52-60`, `:71-79`; code `workers/repair/src/runtime.rs:33` |
-| `TRANSCODE_JOBS` | Durable Object | `transcode` | class `TranscodeContainer` | class `TranscodeContainer` | `workers/transcode/wrangler.toml:34-36` (top-level), `:63-65` (staging), `:83-85` (production); migration tag `v1` `:38-40`; Container class/image/sizing `:23-32`, `:53-62`, `:73-82`; code `workers/transcode/src/runtime.rs:34` |
+| `NNTP_POOL` (class declaration) | Durable Object | `stream` | class `NntpPool` | class `NntpPool` | `workers/stream/wrangler.toml:16-18` (top-level), `:18-20` (staging), `:30-32` (production); migration tag `v1` `:1-3`; code `workers/stream/src/runtime.rs:9`, `workers/stream/src/routes.rs:3` |
+| `NNTP_POOL` (cross-script use) | Durable Object | `ingest` → `stream` | script `nntune-stream-staging` | script `nntune-stream` | staging omits it (`workers/ingest/wrangler.toml:97-103`: target `nntune-stream-staging` does not exist); prod `workers/ingest/wrangler.toml:148-151` (per-env resolution follows the stream worker names in `workers/stream/wrangler.toml:17,29`) |
+| `METER` | Analytics Engine | `stream` | dataset `nntune_meter` | dataset `nntune_meter` | `workers/stream/wrangler.toml:13-14` (top-level), `:24-26` (staging), `:36-38` (production); code `workers/stream/src/meter.rs:5` |
+| `INGEST_METER` | Analytics Engine | `ingest` | dataset `nntune_ingest_meter` | dataset `nntune_ingest_meter` | `workers/ingest/wrangler.toml:66-68` (top-level), `:113-115` (staging), `:161-163` (production); code `workers/ingest/src/metering.rs:7` |
+| `REPAIR_CONTAINER` | service | `ingest` → `repair` | service `nntune-repair-staging` | service `nntune-repair` | staging omits it (`workers/ingest/wrangler.toml:97-103`: target does not exist); top-level `:70-72`, production `:165-167`; target names `workers/repair/wrangler.toml:1` (prod default), `:31` (staging), `:46` (prod); code `workers/ingest/src/repair.rs:13` |
+| `TRANSCODE_CONTAINER` | service | `ingest` → `transcode` | service `nntune-transcode-staging` | service `nntune-transcode` | staging omits it (`workers/ingest/wrangler.toml:97-103`: target does not exist); top-level `:58-63`, production `:169-171`; target names `workers/transcode/wrangler.toml:1` (prod default), `:31` (staging), `:46` (prod); code `workers/ingest/src/transcode.rs:17` |
+| `MB_API` | service | `ingest` → `mb` | service `nntune-mb-staging` | service `nntune-mb-production` | `workers/ingest/wrangler.toml:65-68` (top-level), `:130-132` (staging), `:173-175` (production); per-env names committed in `workers/mb/wrangler.toml:5` (top-level), `:25` (staging), `:41` (production); code `workers/ingest/src/matching.rs:7` |
+| `REPAIR_JOBS` | Durable Object | `repair` | class `RepairContainer` | class `RepairContainer` | `workers/repair/wrangler.toml:18` (top-level), `:42-44` (staging), `:57-59` (production); migration tag `v1` `:19-20`; Container class/image/sizing `:9-16`, `:33-41`, `:48-56`; code `workers/repair/src/runtime.rs:19` |
+| `TRANSCODE_JOBS` | Durable Object | `transcode` | class `TranscodeContainer` | class `TranscodeContainer` | `workers/transcode/wrangler.toml:23-25` (top-level), `:43-44` (staging), `:58-60` (production); migration tag `v1` `:19-20`; Container class/image/sizing `:9-17`, `:33-42`, `:48-57`; code `workers/transcode/src/runtime.rs:20` |
 
 Notes, all referencing (not changing) owning-lane state:
 
 - The real ingest config carries per-environment values for its
   cross-script and service targets: staging binds only `MB_API` to
-  `nntune-mb-staging` (`workers/ingest/wrangler.toml:216-221`) and omits
-  `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` (`:195-202`),
+  `nntune-mb-staging` (`workers/ingest/wrangler.toml:130-132`) and omits
+  `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` (`:97-103`),
   while the top-level and production sections restate the full prod shape
-  (`:108-115`, `:141-158`, `:259-286`). Stream, repair and transcode have
+  (`:40-45`, `:58-68`, `:148-175`). Stream, repair and transcode have
   explicit per-env `name` overrides committed in their configs, so their
   per-environment resolution follows the target workers' committed names
-  above; mb likewise commits per-env names (`workers/mb/wrangler.toml:24`,
-  `:61`, `:80`), which ingest's per-env `MB_API` targets name directly.
+  above; mb likewise commits per-env names (`workers/mb/wrangler.toml:5`,
+  `:25`, `:41`), which ingest's per-env `MB_API` targets name directly.
 - The repair and transcode Workers are not yet deployed: their config
-  headers (`workers/repair/wrangler.toml:11-13`,
-  `workers/transcode/wrangler.toml:11-13`) require Cloudflare Containers on
+  headers (`workers/repair/wrangler.toml:16`,
+  `workers/transcode/wrangler.toml:16`) require Cloudflare Containers on
   the existing plan (no new spend) with deploy as a later operator action.
   Until then the `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` target names
   are reserved, not live — which is why the ingest staging section omits
@@ -953,9 +953,9 @@ Notes, all referencing (not changing) owning-lane state:
 - Deploy order is stream, mb, repair and transcode (once Containers are
   enabled) before ingest. Ingest reaches the per-user `NntpPool` object
   through the cross-script `NNTP_POOL` binding
-  (`workers/stream/wrangler.toml:4-8`); its staging section declares only
+  (`workers/ingest/wrangler.toml:53-56`); its staging section declares only
   the `MB_API` service binding to `nntune-mb-staging`
-  (`workers/ingest/wrangler.toml:216-221`, mb-first), re-adding
+  (`workers/ingest/wrangler.toml:130-132`, mb-first), re-adding
   `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` per environment
   once each target Worker deploys (see the operator runbook below).
 
