@@ -132,6 +132,18 @@ fn requires_exact_ordered_part_prefix() {
 }
 
 #[test]
+fn observed_parts_must_equal_the_saved_sequence_not_a_prefix() {
+    let (binding, _, parts) = fixture();
+    let checkpoint = ResumeCheckpoint {
+        binding,
+        parts: &parts,
+    };
+    assert!(checkpoint.matches_parts(parts.iter().copied()));
+    assert!(!checkpoint.matches_parts(parts[..1].iter().copied()));
+    assert!(!checkpoint.matches_parts(parts.iter().copied().chain([parts[1]])));
+}
+
+#[test]
 fn late_confirmation_cannot_replace_the_current_part() {
     use super::super::session_completion::{PrepareError, SessionCompletion};
 

@@ -310,12 +310,13 @@ mod tests {
     #[test]
     fn perpetual_repair_need_terminates_in_failed() {
         let mut cp = checkpoint_at(JobState::Verifying);
+        cp.attempt = 3;
         for _ in 0..MAX_REPAIR_ROUNDS {
             assert_eq!(advance_checkpoint(&mut cp, true), JobState::Repairing);
             assert_eq!(advance_checkpoint(&mut cp, false), JobState::Verifying);
         }
         assert_eq!(advance_checkpoint(&mut cp, true), JobState::Failed);
-        assert_eq!(cp.attempt, 1);
+        assert_eq!(cp.attempt, 3);
         assert_eq!(cp.repair_rounds, MAX_REPAIR_ROUNDS);
         assert!(is_terminal(cp.state));
         assert_eq!(cp.failure_code.as_deref(), Some("repair_budget_exhausted"));

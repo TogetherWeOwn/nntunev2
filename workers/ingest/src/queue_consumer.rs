@@ -46,6 +46,8 @@ const _: () = assert!(
 );
 // A full consumer invocation stays inside the 15-minute invocation limit.
 const _: () = assert!(PROBE_DELIVERY_BUDGET_MS * 10 < 15 * 60 * 1_000);
+const _: () = assert!(crate::repair::REPAIR_CALL_DEADLINE_MS < 15 * 60 * 1_000);
+const _: () = assert!(crate::transcode::TRANSCODE_CALL_DEADLINE_MS < 15 * 60 * 1_000);
 
 const VERIFY_WALL_CLOCK_BUDGET_MS: u64 = 20_000;
 
@@ -1721,8 +1723,12 @@ mod tests {
         incomplete_search.indexer_ref = None;
         assert!(validate_queue_msg(&incomplete_search).is_err());
 
-        let mut incomplete_upload =
-            build_upload_dispatch("user_01", crate::fixtures::SMALL_NZB).unwrap();
+        let upload = build_upload_dispatch("user_01", crate::fixtures::SMALL_NZB).unwrap();
+        let mut malformed_attribution = upload.clone();
+        malformed_attribution.provider_id = Some("not-a-uuid".into());
+        assert!(validate_queue_msg(&malformed_attribution).is_err());
+
+        let mut incomplete_upload = upload;
         incomplete_upload.payload_ref = None;
         assert!(validate_queue_msg(&incomplete_upload).is_err());
     }
@@ -1855,6 +1861,24 @@ mod tests {
         .expect_err("unrecoverable");
         assert!(!err.transient);
         assert_eq!(err.code, ERR_VERIFY_FAILED);
+        assert_eq!(cp.state, JobState::Verifying);
+
+        let refused = apply_verify_outcome(
+            &msg,
+            &mut cp,
+            crate::verify::VerifyOutcome::Unrecoverable {
+                par2_set_id: None,
+                missing_blocks: 3,
+                size_refused_blocks: 2,
+            },
+            true,
+        )
+        .expect_err("size-refused");
+        assert!(!refused.transient);
+        assert_ne!(
+            refused.detail, err.detail,
+            "size refusals keep their own reason"
+        );
         assert_eq!(cp.state, JobState::Verifying);
 
         let err = apply_verify_outcome(
@@ -2599,6 +2623,47 @@ mod tests {
     }
 
     #[test]
+    fn edge_settlement_pins_hold() {
+        let source = include_str!("queue_consumer.rs");
+        let production = source
+            .split_once("#[cfg(test)]")
+            .expect("test module must exist")
+            .0;
+        let followed_by = |anchor: &str, next: &str| {
+            production
+                .split_once(anchor)
+                .is_some_and(|(_, rest)| rest.chars().take(200).collect::<String>().contains(next))
+        };
+        let pins = [
+            (
+                "if send_continuation(env, msg).await {",
+                "Settlement::Ack\n            } else {",
+            ),
+            (
+                "if send_to_dlq(env, &entry, &trace_id).await {",
+                "raw.ack()\n            } else {",
+            ),
+            (
+                "crate::transcode::record_transcode_inputs(",
+                "JobError::permanent(",
+            ),
+            (
+                "let Some(par2_set_id) = cp.par2_set_id.clone() else {",
+                "JobError::permanent(",
+            ),
+            (
+                "if validate_queue_msg(&msg).is_err() {",
+                "let trace_id = nntune_logging::resolve_trace_id(msg.trace_id.as_deref());",
+            ),
+        ];
+        let broken: Vec<_> = pins
+            .iter()
+            .filter(|(anchor, next)| !followed_by(anchor, next))
+            .collect();
+        assert!(broken.is_empty(), "edge settlement pins broken: {broken:?}");
+    }
+
+    #[test]
     fn edge_upsert_forwards_the_fenced_write_through_upsert_job_result() {
         let source = include_str!("queue_consumer.rs");
         let production = source
@@ -2624,16 +2689,19 @@ mod tests {
 
     #[test]
     fn probing_rejects_corrupt_tally_entries() {
-        let (msg, mut cp, batches) = probing_setup();
-        let mut tally = ProbeTally::new(2);
-        tally.missing_by_batch.insert(7, 1);
-        cp.probe_tally = Some(tally);
-        let err = drive_probing(&msg, &mut cp, &batches, |_| {
-            panic!("a corrupt tally must stop before any pool call")
-        })
-        .expect_err("out-of-range tally entries are corrupt checkpoint state");
-        assert!(!err.transient);
-        assert_eq!(err.code, ERR_PROBE_FAILED);
+        let mut out_of_range = ProbeTally::new(2);
+        out_of_range.missing_by_batch.insert(7, 1);
+        let other_parse = ProbeTally::new(3);
+        for tally in [out_of_range, other_parse] {
+            let (msg, mut cp, batches) = probing_setup();
+            cp.probe_tally = Some(tally);
+            let err = drive_probing(&msg, &mut cp, &batches, |_| {
+                panic!("a corrupt tally must stop before any pool call")
+            })
+            .expect_err("a tally that cannot belong to this parse is corrupt checkpoint state");
+            assert!(!err.transient);
+            assert_eq!(err.code, ERR_PROBE_FAILED);
+        }
     }
 
     fn refusal_test_meta() -> std::collections::HashMap<String, String> {

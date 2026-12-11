@@ -230,6 +230,16 @@ mod tests {
     }
 
     #[test]
+    fn outcomes_outside_probing_never_move_the_job_or_the_tally() {
+        let mut tally = ProbeTally::new(2);
+        let outcome = outcome_with_index(0, &["gap-missing@synthetic.invalid"]);
+        for state in [JobState::Verifying, JobState::Failed] {
+            assert_eq!(apply_probe_batch(state, &mut tally, &outcome), (state, 0));
+        }
+        assert_eq!(tally.missing_segments(), 0);
+    }
+
+    #[test]
     fn out_of_range_batch_index_is_rejected() {
         let mut tally = ProbeTally::new(2);
         assert!(!tally.record(&outcome_with_index(2, &[])));

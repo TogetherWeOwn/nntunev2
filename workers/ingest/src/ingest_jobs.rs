@@ -154,6 +154,8 @@ mod tests {
         let key = format!("ingest:user_01:{sha}:upload");
         let id = make_job_id("user_01", &sha, "upload");
         assert!(validate_admit_params(&id, "user_01", &key, 1700000000).is_ok());
+        let foreign_key = format!("ingest:user_02:{sha}:upload");
+        assert!(validate_admit_params(&id, "user_01", &foreign_key, 1700000000).is_err());
         assert!(validate_admit_params("", "user_01", &key, 1700000000).is_err());
         assert!(validate_admit_params("job_1", "", &key, 1700000000).is_err());
         assert!(validate_admit_params("job_1", &"u".repeat(129), &key, 1700000000).is_err());

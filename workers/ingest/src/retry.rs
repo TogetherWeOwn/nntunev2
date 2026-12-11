@@ -478,6 +478,22 @@ mod tests {
     }
 
     #[test]
+    fn every_wrangler_consumer_declares_the_native_retry_budget() {
+        let wrangler = include_str!("../wrangler.toml");
+        let declared: Vec<&str> = wrangler
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("max_retries = "))
+            .collect();
+        assert_eq!(
+            declared.len(),
+            wrangler.matches("queues.consumers]]").count()
+        );
+        for value in declared {
+            assert_eq!(value.parse::<u32>(), Ok(CONSUMER_MAX_RETRIES));
+        }
+    }
+
+    #[test]
     fn permanent_failure_skips_the_budget() {
         let msg = msg_at(1);
         let mut cp = checkpoint_for(&msg);
@@ -489,6 +505,16 @@ mod tests {
             }
             d => panic!("permanent failure must quarantine at once, got {d:?}"),
         }
+
+        let mut cp = checkpoint_for(&msg);
+        let smuggled = JobError {
+            made_progress: true,
+            ..JobError::permanent(ERR_PARSE_FAILED, "not an NZB document")
+        };
+        assert!(matches!(
+            decide_checkpoint(&msg, &mut cp, Err(smuggled)),
+            Ok(Disposition::Quarantine(_))
+        ));
     }
 
     #[test]
