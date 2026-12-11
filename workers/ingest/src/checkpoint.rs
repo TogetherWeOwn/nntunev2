@@ -9,6 +9,7 @@ use crate::verify::{VerifyProgress, MAX_VERIFY_FILES};
 
 pub const STATE_KV_BINDING: &str = "INGEST_STATE";
 pub const CHECKPOINT_TTL_SECS: u64 = 60 * 60 * 24 * 30;
+/// Workers KV allows one write per second to the same key.
 pub const KV_SAME_KEY_WRITE_WINDOW_MS: u64 = 1_000;
 
 fn checkpoint_key(job_id: &str) -> Option<String> {
@@ -29,6 +30,8 @@ pub fn initial(msg: &QueueMsg) -> JobCheckpoint {
         missing_blocks: 0,
         failure_code: None,
         failure_reason: None,
+        // Queues redeliver the original body unchanged, so attribution is read
+        // from the checkpoint after this, never from a redelivered message.
         provider_id: msg.provider_id.clone(),
         transcode_inputs: Vec::new(),
         transcode_next: 0,

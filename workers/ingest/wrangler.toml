@@ -4,7 +4,7 @@
 name = "nntune-ingest"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
-workers_dev = false
+workers_dev = false # wrangler serves *.workers.dev unless this is false
 
 [observability]
 enabled = true

@@ -1134,6 +1134,7 @@ impl BlockCounter<'_> {
     }
 
     fn finish(mut self) -> u32 {
+        // PAR2 checksums a short final block as if zero-padded to the block size.
         if self.index < self.block_crc32s.len() && self.in_block > 0 {
             let pad = self.block_size - self.in_block;
             crc32_zeros(&mut self.hasher, pad);
