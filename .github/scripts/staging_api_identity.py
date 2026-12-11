@@ -52,6 +52,7 @@ def valid(pattern, value):
 
 
 def deployed_version(body, script=SCRIPT):
+    # The deploy action has no version-ID output; read Wrangler's session and deploy JSONL records.
     reason = "deploy-output-unavailable"
     require(len(body) <= MAX_DEPLOY_OUTPUT and body.endswith(b"\n"), reason)
     records = [decode(line, reason) for line in body[:-1].split(b"\n")]
@@ -133,6 +134,7 @@ def provider_result(path, token):
 
 
 def current_deployment(result, version_id):
+    # As in Wrangler, Cloudflare lists the latest serving deployment first, not the latest version upload.
     deployments = field(result, "deployments")
     require(isinstance(deployments, list) and deployments, "deployment-shape")
     ids = [field(deployment, "id") for deployment in deployments]

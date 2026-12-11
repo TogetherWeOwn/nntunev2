@@ -70,7 +70,7 @@ on the decoded value (`src/lib.rs:167-251`).
   only after a time — `HH:MM` without seconds, a date-only value with a
   numeric offset, and >6 fractional digits are `bad_timestamp`. Impossible
   months/days and leap-day on non-leap years are also rejected
-  (`is_timestamp`, `src/lib.rs:432-451`; seconds required
+  (`is_timestamp`, `src/lib.rs:435-454`; seconds required
   `src/lib.rs:534-537`; numeric zone only after a time
   `src/lib.rs:463-466`). Country must decode to
   exactly 2 chars (`bad_country`, `src/lib.rs:287-290`): `\x55S` is `US`,
@@ -81,7 +81,7 @@ on the decoded value (`src/lib.rs:167-251`).
   digits); anything else — including `\q`, `\o`, `\u`, a bare `\x`,
   `\8`/`\9`, out-of-range `\400`, NUL-producing and non-UTF8-decoding
   sequences, or a raw CR or LF inside a field — is `bad_escape`
-  (`src/lib.rs:327-385`). Deliberately stricter than COPY, which would load
+  (`src/lib.rs:330-388`). Deliberately stricter than COPY, which would load
   unknown escapes mangled instead of refusing them.
 - **NULL discipline:** a literal `\N` in a NOT NULL column is
   `null_in_not_null` poison (it would load as NULL and violate the

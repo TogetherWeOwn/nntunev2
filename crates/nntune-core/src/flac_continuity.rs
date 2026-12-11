@@ -1,3 +1,5 @@
+//! Unmounted FLAC frame order and sample-count checks (RFC 9639 §§8.2, 9.1).
+
 use crate::flac_frame::FrameReader;
 use crate::flac_frame_header::{FrameHeader, Position};
 use crate::flac_preamble::StreamInfo;

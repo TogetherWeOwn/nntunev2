@@ -38,6 +38,8 @@ def cap(env, read=provider_result, patch=provider_patch):
                     raise
             live = field(read(path, token), "origin_connection_limit")
     except Unavailable as error:
+        # The production token has no Hyperdrive access; the cap persists in Cloudflare, so an
+        # unreadable cap is a warning, but a cap read above the login's limit still fails.
         if not str(error).endswith("-auth-denied") or not (live is None or fits(live)):
             raise
         return None

@@ -56,6 +56,7 @@ runs:
             else
               git tag -f "$TAG" ${COMMIT:+"$COMMIT"}
             fi
+            # An empty lease value means the tag must not exist yet.
             if git push --force-with-lease="refs/tags/$TAG:$old" "$remote" "refs/tags/$TAG"; then
               exit 0
             fi

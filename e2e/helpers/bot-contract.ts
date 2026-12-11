@@ -58,6 +58,7 @@ function isBase64UrlChar(code: number): boolean {
 }
 
 /** Node's own decoder is lenient, so this gate runs first and the decode after it. */
+/** Node's base64url decoder is lenient, so this strict gate runs before it. */
 export function strictBase64UrlDecode(s: string): Buffer | null {
   if (s.length === 0) return null;
   for (let i = 0; i < s.length; i += 1) {

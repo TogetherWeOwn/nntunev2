@@ -1,3 +1,5 @@
+//! Streaming FLAC predictor residuals (RFC 9639 §9.2.7).
+
 use crate::flac_subframe::BitInput;
 
 const MAX_FOLDED: u32 = u32::MAX - 1; // -2^31 is not a valid residual.

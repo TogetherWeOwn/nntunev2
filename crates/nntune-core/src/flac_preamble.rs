@@ -1,3 +1,6 @@
+//! Incremental native FLAC metadata framing (RFC 9639). Ancillary payloads
+//! are opaque here. Reaching audio is not proof of even one valid frame.
+
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy)]

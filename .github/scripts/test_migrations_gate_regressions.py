@@ -200,6 +200,8 @@ class TestSearchPathHeader(MigrationGateCase):
         self.assertEqual("", result.stdout)
 
     def test_header_inside_nested_block_comment_fails(self):
+        # PostgreSQL block comments nest, so the SET here is comment text
+        # and the first executable statement is CREATE TABLE.
         base_ref = self.add_numbered(
             ["0030_base.sql"],
             "0031_new.sql",

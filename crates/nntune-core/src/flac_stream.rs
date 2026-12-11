@@ -125,6 +125,7 @@ impl FlacStream {
 
 fn hash_pcm(md5: &mut md5::Context, depth: u8, pcm: &[i32]) {
     // Signed little-endian, interleaved by sample, sign-extended to a whole byte.
+    // MD5 is FLAC's format checksum only, not an authentication primitive.
     let width = usize::from(depth.div_ceil(8));
     let mut buf = [0; 1024];
     for chunk in pcm.chunks(256) {

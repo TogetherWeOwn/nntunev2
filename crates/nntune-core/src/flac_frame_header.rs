@@ -1,3 +1,5 @@
+//! Native FLAC frame header at an exact audio boundary (RFC 9639 §9.1).
+
 use crate::flac_preamble::StreamInfo;
 
 #[derive(Debug, PartialEq, Eq)]

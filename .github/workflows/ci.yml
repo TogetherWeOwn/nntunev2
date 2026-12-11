@@ -217,6 +217,8 @@ jobs:
       - name: Fail on any tracked NZB fixture
         run: |
           set -euo pipefail
+          # Case-insensitive: an uppercase `.NZB` spelling bypasses a lowercase-only
+          # pathspec, so list every tracked path and filter instead of matching `*.nzb`.
           tracked="$(git ls-files | grep -i '\.nzb$' || true)"
           if [ -n "$tracked" ]; then
             echo "::error::tracked *.nzb fixtures are forbidden (TWO-1169):"
@@ -1456,6 +1458,8 @@ jobs:
           cache: npm
           cache-dependency-path: e2e/package-lock.json
 
+      # The Node browser image does not promise Python; provision it for the
+      # existing traceability gate and the offline browser-image regression test.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'

@@ -7,6 +7,7 @@ name: gitleaks
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # `gitleaks` is a required check, so it must report on merge_group.
   merge_group:
   push:
     branches: [main]

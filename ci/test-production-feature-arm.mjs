@@ -700,6 +700,7 @@ test('API playback readback follows the Environment arm and disarm turns it off'
     { ...armedEnv, EXPECTED_CUSTODY_FINGERPRINT: 'a'.repeat(64) }, true), /arm differs/);
   await assert.rejects(checkFeatureApi(provider(apiPlayback(armed).filter(row => row.name !== 'PRIVATE_LISTENING_COHORT'),
     streamArmed), armedEnv, true), /API playback arm differs/);
+  // Wrangler inherits secrets, so the API refuses an inherited Stream read credential in either state.
   for (const [bindings, state] of [[apiPlayback(armed), true], [base, false]]) {
     await assert.rejects(checkFeatureApi(provider([...bindings, secret('PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID')],
       streamArmed), state ? armedEnv : env, state), /base bindings/);

@@ -23,6 +23,7 @@ FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
 
 class NNTuneCloudflare(sweep.Cloudflare):
     def get_all(self, path, key=None):
+        # NNTune has no D1 sites and its deployment token has no D1 permission.
         return [] if path == "d1/database" else super().get_all(path, key)
 
     def delete(self, path):

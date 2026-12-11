@@ -115,6 +115,7 @@ def parse_scope(raw):
 
 
 def observe(child, scope, digest):
+    # PlanetScale can append a provider routing suffix to the libpq login.
     login = child["PGUSER"]
     if not LOGIN_RE.fullmatch(login) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError

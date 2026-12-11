@@ -34,6 +34,7 @@ export interface BrowserSessionCookie {
   sameSite: 'Lax';
 }
 
+/** `__Host-` cookies are Secure-only, so a non-https origin gets no cookie plant. */
 export function browserSessionCookie(
   session: string | undefined,
   baseURL: string,
@@ -82,6 +83,10 @@ function accountSession(account: TestAccount | null): string | undefined {
   return account ? nonblankString(account.session) : undefined;
 }
 
+/**
+ * Playwright's APIRequestContext follows up to 20 redirects and forwards custom headers to the
+ * target, so credentialed calls go through apiGet/apiPost with maxRedirects: 0.
+ */
 export function accountHeaders(account: TestAccount | null): Record<string, string> {
   const session = accountSession(account);
   if (!session) {
@@ -378,6 +383,10 @@ export async function tryMintTestAccount(
   return { email, session, viaApi: true };
 }
 
+/**
+ * The SSR form is visible before SvelteKit hydrates it; clicking then submits a native GET
+ * (`?email=...`) instead of the API call. Call after each navigation, before the first interaction.
+ */
 export async function waitForHydration(page: Page, context: string): Promise<void> {
   await expect(
     page.locator('html[data-hydrated]'),

@@ -1,3 +1,5 @@
+//! Native FLAC frame padding and footer (RFC 9639 §9.3).
+
 use crate::flac_subframe::BitInput;
 
 #[derive(Default)]

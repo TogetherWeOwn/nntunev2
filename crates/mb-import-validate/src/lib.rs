@@ -319,6 +319,9 @@ impl FieldKind {
     }
 }
 
+/// Deliberately stricter than `COPY (FORMAT text)`, which loads any other backslashed
+/// character as itself (`\q` loads as `q`): only the documented control-character,
+/// octal and hex escapes pass; anything else is poison for the dead-letter table.
 fn decode_copy_field(value: &str) -> Result<String, &'static str> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());

@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+// A Playwright run that skips every journey still exits 0, so this gate fails
+// closed unless the junit evidence shows real journeys ran.
+
 import { appendFileSync, readFileSync } from 'node:fs';
 
 const JUNIT_PATH = process.env.JUNIT_PATH ?? 'test-results/junit.xml';

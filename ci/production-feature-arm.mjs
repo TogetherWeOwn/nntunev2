@@ -401,6 +401,7 @@ export async function checkFeatureApi(api, env, armed) {
     const stream = await checkFeatureStream(api, env, true);
     requireMatch(fingerprint(byName, env) === stream.fingerprint, 'Production API playback arm differs');
   } else {
+    // Wrangler keeps an earlier cohort, which would later lock the owner out of Library once it expires.
     requireMatch(text(byName, { PRIVATE_PLAYBACK_ENABLED: 'false' }) && !byName.has('STREAM') &&
       !byName.has('PRIVATE_LISTENING_COHORT'), 'Production API playback is not disarmed');
   }

@@ -92,6 +92,9 @@ FIELD_COUNTS = {
     "genre": 6,
     "release_group_secondary_type": 6,
     "release_group_secondary_type_join": 3,
+    # Upstream isrc has five columns (id, recording, isrc, edits_pending, created)
+    # since upstream dropped `source`; accept the full width or the first real ISRC
+    # row aborts the ETL.
     "isrc": 5,
     "work": 7,
     "work_alias": 16,

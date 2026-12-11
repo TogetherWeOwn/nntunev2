@@ -3,6 +3,8 @@ import { accessHeaders, stagingBaseUrl } from './helpers/access.js';
 
 const baseURL = stagingBaseUrl('skip', 'config') ?? undefined;
 
+// No context-level extraHTTPHeaders: Playwright attaches them to every origin, cross-origin
+// subresources included. Specs scope credentials to staging via applyAccountToPage.
 accessHeaders();
 
 export default defineConfig({

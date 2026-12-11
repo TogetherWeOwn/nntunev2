@@ -1,3 +1,5 @@
+//! Bounded reconstruction in the coded subframe domain (RFC 9639 §9.2).
+
 const MAX_ORDER: usize = 32;
 
 pub(crate) struct Predictor {

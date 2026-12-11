@@ -181,6 +181,8 @@ class TestDriftCases(unittest.TestCase):
             self.assertIn("not in the manifest", joined)
 
     def test_top_level_resource_is_checked_against_prod_manifest(self):
+        # Default wrangler deploy uses the root-level config, which is the
+        # production target even when [env.production] is also configured.
         wrangler = MATCHING_WRANGLER + (
             '\n[[r2_buckets]]\nbinding = "AUDIO_CACHE"\n'
             'bucket_name = "fx-audio-staging"\n'

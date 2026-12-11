@@ -12,6 +12,7 @@ from staging_trial_selfhost import CONTROL, VERSION
 
 BOOTSTRAP = "nntune_trial_bootstrap"
 
+# UPDATE on invite_windows.id admits the invite claim's row lock.
 AUTH = {
     "users": {
         "SELECT": "id email created_at deleting_at role invite_code_hash legacy_vault_established",

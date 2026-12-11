@@ -64,6 +64,8 @@ _KNOWN_TABLES = frozenset(
     }
 )
 
+# Wrangler binding tables whose binding name is spelled ``name`` rather than
+# ``binding``. Keep this list explicit: arbitrary config tables also use name.
 _NAME_KEYED_BINDING_TABLES = frozenset(
     {"send_email", "unsafe.bindings", "ratelimits", "logfwdr.bindings"}
 )
@@ -274,6 +276,8 @@ def parse_config(path):
     top_level_assets = {key: item for key, item in top.items() if item["type"] == "assets"}
     effective = {}
     for env in ENVS:
+        # Templates describe the deploy contract, so their top-level declarations
+        # remain representative. Real Worker environments do not inherit bindings.
         base = top if template else top_level_assets
         effective[env] = {**base, **per_env.get(env, {})}
     return effective, unknown, top

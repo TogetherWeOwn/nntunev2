@@ -1,3 +1,5 @@
+//! Native FLAC subframe header and MSB-first bit input (RFC 9639 §9.2).
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Fixed(u8),
