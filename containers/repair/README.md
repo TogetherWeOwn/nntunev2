@@ -45,8 +45,7 @@ The build context is the repo root. In GitHub Actions,
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) job
 `repair-container` pins `--locked`, runs the runtime-user pin tests, builds
 the image from a clean checkout and smoke-tests it. The native tests (fake
-`par2` fixtures, real `prlimit` wrapping) run in the workspace
-`rust test (native)` job.
+`par2` fixtures, real `prlimit` wrapping) run in the workspace `Test` job.
 
 Local runs are only for focused reproduction of one failing test or crate:
 small Rust work goes through the bounded pool

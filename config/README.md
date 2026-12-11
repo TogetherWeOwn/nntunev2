@@ -79,7 +79,7 @@ passes on identical fixtures or fixtures that differ in values only.
   and `:664-750`. `env_var`-exactly-when-overridable per
   `config_parity_check.py:144-148` and `lib.rs:43-44`.
 - CI: the config-parity steps of the `migrations-gate` job in
-  `.github/workflows/ci.yml`; `cargo test --workspace` in `rust-test` covers
+  `.github/workflows/ci.yml`; `cargo test` in the `test` job covers
   `crates/nntune-config` (workspace member per `Cargo.toml:2`).
 - Indexer redirect example: `workers/api/src/vault.rs:51-52`
   (`INDEXER_ALLOW_REDIRECTS = false`),

@@ -9,15 +9,13 @@ const INERT = [
 
 const RUNS_EVERYTHING = new Set(["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "build.rs", "Makefile", "justfile"]);
 
-const SOURCE_DIRS = ["crates", "workers", "containers"];
-const TEST_DIRS = ["fixtures"];
+const TEST_DIRS = ["crates", "workers", "containers", "fixtures"];
 const inDirs = (file, dirs) => dirs.some((dir) => file === dir || file.startsWith(`${dir}/`));
 
 function gatesOf(file) {
   if (INERT.some((pattern) => pattern.test(file))) return [];
   if (RUNS_EVERYTHING.has(file.split("/").pop())) return null;
-  if (inDirs(file, SOURCE_DIRS)) return ["typecheck", "build", "test"];
-  if (inDirs(file, TEST_DIRS)) return ["typecheck", "test"];
+  if (inDirs(file, TEST_DIRS)) return ["test"];
   return null;
 }
 
@@ -39,8 +37,6 @@ function decide(files, full) {
   return {
     affected: everything ? ["everything"] : [...gates].sort(),
     outputs: {
-      typecheck: has("typecheck"),
-      build: has("build"),
       test: has("test"),
       test_packages: "",
     },
