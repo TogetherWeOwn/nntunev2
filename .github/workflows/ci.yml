@@ -278,6 +278,8 @@ jobs:
         run: python3 -I .github/scripts/test_staging_api_identity.py
       - name: Test offline playable-artist root coverage (synthetic only)
         run: python3 scripts/test_genre_root_coverage.py
+      - name: Test the public edge TTFB probe offline
+        run: python3 scripts/test_public_edge_ttfb.py
       - name: Test bounded process-group cleanup
         run: python3 workers/api/tests/test_process_group.py
 
@@ -664,6 +666,8 @@ jobs:
         run: python3 -B containers/mb-import/tests/test_live_feed.py
       - name: Run offline CC0 genre-extract contract tests
         run: python3 -I containers/genre-extract/tests/test_extract.py
+      - name: Run offline CC0 genre-extract input boundary tests
+        run: python3 -I -B -m unittest discover -s containers/genre-extract/tests -p test_extract_boundaries.py
       - name: Run offline genre extract receipt tests
         run: python3 -I containers/genre-mirror/tests/test_extract_receipts.py
       - name: Run synthetic offline genre cohort admission tests
@@ -1237,6 +1241,8 @@ jobs:
         run: bash containers/transcode/tests/test_runtime_user.sh
       - name: Run transcode runtime-user pin self-test
         run: bash containers/transcode/tests/test_runtime_user.sh --self-test
+      - name: Run transcode determinism oracle tests
+        run: python3 -I containers/transcode/tests/test_determinism_oracle.py
       - name: Build transcode image from clean checkout
         run: docker build -f containers/transcode/Dockerfile -t nntune-transcode:ci .
       - name: Smoke the shipped server and pinned ffmpeg binary
