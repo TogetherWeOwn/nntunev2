@@ -168,6 +168,8 @@ async fn ingest_lane_never_takes_the_playback_slot() {
 
 #[tokio::test]
 async fn concurrent_probes_share_the_pool_without_holding_a_borrow() {
+    // A Durable Object runs other requests while one awaits network I/O, so
+    // a RefCell borrow held across that await would panic here.
     let server = TestNntpServer::spawn_for_test().await;
     let cfg = config(server.addr(), "testpass");
     let dials = Cell::new(0);
