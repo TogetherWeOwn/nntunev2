@@ -2478,4 +2478,192 @@ async fn member_devices_sync_command_cap_and_isolation() {
     result.unwrap();
 }
 
+#[tokio::test]
+async fn taste_exclusion_put_waits_for_the_account_fence_and_loses_to_deletion() {
+    use nntune_api::preference_rows::ExclusionKind;
+    let accounts = disposable_accounts::Accounts::new(1).await;
+    let owner = accounts.id(0).to_owned();
+    let observer = &accounts.observer;
+    let locker = client(false).await;
+    let result: Result<(), String> = async {
+        locker
+            .batch_execute("BEGIN")
+            .await
+            .map_err(|e| e.to_string())?;
+        locker
+            .execute(
+                "UPDATE public.users SET deleting_at=now() WHERE id=$1",
+                &[&owner],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let locker_pid: i32 = locker
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        let writer = private_client().await?;
+        let writer_pid: i32 = writer
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        let store = catalogue_store_for_postgres_test(
+            writer,
+            false,
+            Err(StoreError),
+            Rc::new(Cell::new(0)),
+        );
+        let put = store.taste_exclusion_put(&owner, ExclusionKind::Track, "excluded-track", 1);
+        tokio::pin!(put);
+        blocker_observer::observe_blocked(observer, locker_pid, writer_pid, put.as_mut()).await?;
+        locker
+            .batch_execute("COMMIT")
+            .await
+            .map_err(|e| e.to_string())?;
+        if put.await.is_ok() {
+            return Err("a deleting account wrote a taste exclusion".into());
+        }
+        let count: i64 = observer
+            .query_one(
+                "SELECT count(*) FROM public.taste_exclusions WHERE user_id=$1",
+                &[&owner],
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .get(0);
+        if count != 0 {
+            return Err("taste exclusion persisted for a deleting account".into());
+        }
+        Ok(())
+    }
+    .await;
+    let _ = locker.batch_execute("ROLLBACK").await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn account_export_reads_only_the_callers_hidden_items() {
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (owner, other) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let observer = &accounts.observer;
+    let result: Result<(), String> = async {
+        for (user, title) in [(&owner, "Mine"), (&other, "Theirs")] {
+            observer
+                .execute(
+                    "INSERT INTO public.member_hidden (user_id, kind, mbid, title, artist, created_at) \
+                     VALUES ($1, 'track', gen_random_uuid(), $2, 'Artist', 1)",
+                    &[user, &title],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let store = catalogue_store_for_postgres_test(private_client().await?, false, Err(StoreError), Rc::new(Cell::new(0)));
+        let export = store
+            .account_export_data(&owner)
+            .await
+            .map_err(|_| "export failed")?
+            .ok_or("export found no account")?;
+        let titles: Vec<&str> = export.hidden.iter().map(|item| item.title.as_str()).collect();
+        if titles != ["Mine"] {
+            return Err(format!("export carried another member's hidden items: {titles:?}"));
+        }
+        Ok(())
+    }
+    .await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn ripping_log_writes_only_while_on_and_never_for_a_service_account() {
+    use nntune_api::ripping::Signal;
+    let accounts = disposable_accounts::Accounts::new(2).await;
+    let (member, service) = (accounts.id(0).to_owned(), accounts.id(1).to_owned());
+    let observer = &accounts.observer;
+    let key = nntune_api::admin::SettingKey::RippingDetector.as_str();
+    let result: Result<(), String> = async {
+        observer
+            .execute(
+                "INSERT INTO public.service_accounts (user_id, created_at) VALUES ($1, 1)",
+                &[&service],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let set = async |on: bool| {
+            observer
+                .execute(
+                    "INSERT INTO public.app_settings (key, value, updated_at) VALUES ($1, $2, 1) \
+                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                    &[&key, &if on { "1" } else { "0" }],
+                )
+                .await
+                .map_err(|e| e.to_string())
+        };
+        // The switch is cached for a minute: the second signal rereads it and
+        // the last two run on the cached "on", so only the SQL can refuse them.
+        let record = async |user: &str, play: &str, seconds: u64| {
+            let store = catalogue_store_for_postgres_test(
+                private_client().await?,
+                false,
+                Err(StoreError),
+                Rc::new(Cell::new(0)),
+            );
+            let now_ms = 4_000_000_000_000 + seconds * 1000;
+            let signal = Signal {
+                user_id: user,
+                track_id: "track",
+                play_id: play,
+                now_ms,
+                range_start: 0,
+                asn: None,
+            };
+            store
+                .record_play_signal(&signal)
+                .await
+                .map_err(|_| "signal write failed".to_owned())
+        };
+        let logged = async |play: &str| -> Result<i64, String> {
+            Ok(observer
+                .query_one(
+                    "SELECT count(*) FROM public.play_signals WHERE play_id = $1",
+                    &[&play],
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .get(0))
+        };
+        let off = format!("rip-off-{member}");
+        let on = format!("rip-on-{member}");
+        let headless = format!("rip-service-{service}");
+        let stale = format!("rip-stale-{member}");
+        set(false).await?;
+        record(&member, &off, 0).await?;
+        set(true).await?;
+        record(&member, &on, 61).await?;
+        record(&service, &headless, 62).await?;
+        set(false).await?;
+        record(&member, &stale, 63).await?;
+        let counts = (
+            logged(&off).await?,
+            logged(&on).await?,
+            logged(&headless).await?,
+            logged(&stale).await?,
+        );
+        if counts != (0, 1, 0, 0) {
+            return Err(format!(
+                "wrong signal rows (off, on, service, switched off): {counts:?}"
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    let _ = observer
+        .execute("DELETE FROM public.app_settings WHERE key = $1", &[&key])
+        .await;
+    accounts.cleanup().await;
+    result.unwrap();
+}
+
 include!("fixtures/catalogue_extras_postgres.rs");
