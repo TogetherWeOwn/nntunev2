@@ -1308,4 +1308,27 @@ mod tests {
         writer.abort();
         assert!(out.borrow().is_empty());
     }
+
+    #[tokio::test]
+    async fn a_busy_record_spends_nothing_so_the_retry_pays_once() {
+        let (mut rig, client, track) = (Rig::new(), Client::new(16), Track::new());
+        client.open(&mut rig, "play-a", 1, 0);
+        let mut request = piece_zero(&track, "play-a", "track-1");
+        request.cost_ms = u64::from(BUCKET_CAP_MS);
+        let outcome = admit_piece(
+            &rig.plays,
+            &at_rest(),
+            &rig.clocks,
+            0,
+            &request,
+            &mut |b| rig.rng.fill(b),
+            async |_| Err(busy()),
+        )
+        .await;
+        assert_eq!(outcome, PieceOutcome::Failed(busy()));
+        assert!(matches!(
+            ask(&mut rig, &at_rest(), &request).await,
+            PieceOutcome::Granted(_)
+        ));
+    }
 }

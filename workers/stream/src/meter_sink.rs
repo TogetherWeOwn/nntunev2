@@ -398,4 +398,18 @@ mod tests {
         assert_eq!(pending[0].union_bytes, 200);
         assert_eq!(persisted.plays["play-1"].flushed_bytes, 100);
     }
+
+    #[test]
+    fn a_report_flood_is_bounded_in_plays_and_spans() {
+        let mut book = MeterBook::new("user-1");
+        for i in 0..MAX_TRACKED_PLAYS {
+            assert!(book.record(&interval(&format!("play-{i}"), "track-1", 0, 10), 100));
+        }
+        assert!(!book.record(&interval("play-new", "track-1", 0, 10), 100));
+        let mut union = IntervalUnion::default();
+        for i in 0..=MAX_UNION_SPANS as u64 {
+            union.add(i * 2, i * 2 + 1);
+        }
+        assert_eq!(union.span_count(), MAX_UNION_SPANS);
+    }
 }

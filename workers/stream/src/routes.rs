@@ -573,4 +573,65 @@ mod tests {
             "src/runtime.rs must define `pub struct NntpPool`"
         );
     }
+
+    #[test]
+    fn play_path_names_only_a_meterable_track() {
+        assert_eq!(parse_play_path("/play/track-9_A"), Some("track-9_A".into()));
+        let long = format!("/play/{}", "a".repeat(513));
+        for path in ["/play/", "/play/a/b", "/play/a%2Fb", "/play/a.flac", &long] {
+            assert_eq!(parse_play_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn meter_glue_records_before_debit_and_keeps_unacked_windows_scheduled() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let runtime = std::fs::read_to_string(dir.join("src/runtime.rs")).expect("read runtime.rs");
+        let parsed = syn::parse_file(&runtime).expect("parse runtime.rs");
+        let method = |name: &str| {
+            parsed
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    syn::Item::Impl(block) if tokens(&block.self_ty) == "NntpPool" => {
+                        block.items.iter().find_map(|item| match item {
+                            syn::ImplItem::Fn(function) if function.sig.ident == name => Some(
+                                tokens(&function.block)
+                                    .split_whitespace()
+                                    .collect::<String>(),
+                            ),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("NntpPool::{name}"))
+        };
+        let admit = method("admit");
+        let record = admit
+            .find("self.account_delivered(")
+            .expect("admit records");
+        let debit = admit.find(".borrow_mut().admit(").expect("admit debits");
+        assert!(
+            record < debit && admit.contains(".filter(|_|!refused)"),
+            "record before debiting, so a retry after busy never charges twice; a refused call records nothing"
+        );
+        let account = method("account_delivered");
+        assert!(
+            account.ends_with(".arm_meter_alarm(METER_FLUSH_DELAY_MS).await.map_err(|()|busy)}")
+                && method("arm_meter_alarm").contains("Err(_)=>Err(())"),
+            "a report is acknowledged only once its flush alarm is known to exist"
+        );
+        let flush = method("flush_meter");
+        assert_eq!(
+            flush.matches("return").count()
+                - flush.matches("returnself.reschedule_meter_alarm(").count(),
+            2,
+            "every flush failure keeps its windows pending and re-arms the alarm"
+        );
+        assert!(
+            flush.contains("book.mark_flushed(&sent,&ack.terminal_play_ids())"),
+            "only windows the api names terminal leave the book"
+        );
+    }
 }
