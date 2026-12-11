@@ -55,6 +55,14 @@ EXPECTED = {
         "postgres_admin_ingest_rejected_upload_stores_failed_without_original",
         "postgres_admin_ingest_delete_then_reupload_is_fresh",
         "postgres_admin_ingest_list_and_get_read_redacted_jobs",
+        "postgres_rate_limit_claim_refuses_when_every_slot_is_taken",
+        "postgres_native_credential_with_an_unknown_scope_is_refused",
+        "postgres_registration_with_an_unstamped_invite_is_refused_and_rolls_back",
+        "postgres_member_enrollment_waits_on_the_issuer_billing_row_and_loses_to_a_lapse",
+        "postgres_invite_revoke_waits_for_an_in_flight_redemption",
+        "postgres_admin_ingest_delete_leaves_a_pipeline_job_alone",
+        "postgres_admin_ingest_upload_by_a_deleting_actor_writes_nothing",
+        "postgres_account_admission_counts_a_revoked_session",
     )
 }
 EXPECTED_CONFIG = {

@@ -4221,3 +4221,246 @@ fn postgres_admin_ingest_list_and_get_read_redacted_jobs() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_rate_limit_claim_refuses_when_every_slot_is_taken() {
+    run_test(async {
+        let client = connect().await;
+        let scope = format!("rate-full-{:016x}", rand::random::<u64>());
+        let budget = crate::handlers::RateLimitBudget {
+            scope_key: &scope,
+            action: "fixture.full",
+            limit: 2,
+            window_secs: 60,
+        };
+        client
+            .execute(
+                "INSERT INTO auth_rate_limit_slots (scope_key, action, slot, expires_at) \
+                 VALUES ($1, 'fixture.full', 0, $2), ($1, 'fixture.full', 1, $2)",
+                &[&scope, &((NOW + 60) as i64)],
+            )
+            .await
+            .expect("fill the slot pool");
+        let claimed = super::claim_open_rate_limit_slot(&client, &budget, NOW, NOW as i64)
+            .await
+            .expect("a full pool is not a store error");
+        assert_eq!(claimed, None, "a full pool must refuse the claim");
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_native_credential_with_an_unknown_scope_is_refused() {
+    run_test(async {
+        let client = connect().await;
+        let row_with = async |scopes: &[&str]| {
+            client
+                .query_one(
+                    "SELECT 'cred-1'::text AS id, 'user-1'::text AS user_id, 'label'::text AS label, \
+                     'ntk_prefix'::text AS key_prefix, 'hmac'::text AS key_hmac, 1::int4 AS pepper_version, \
+                     $1::text[] AS scopes, 1::int8 AS created_at, 2::int8 AS expires_at, \
+                     NULL::int8 AS last_used_at, NULL::int8 AS revoked_at, '198.51.100.9'::text AS created_from_ip",
+                    &[&scopes],
+                )
+                .await
+                .expect("literal credential row")
+        };
+        let known = row_with(&["stream:read"]).await;
+        assert!(super::native_credential_from_row(&known).is_ok());
+        let unknown = row_with(&["stream:read", "not-a-scope"]).await;
+        assert!(
+            super::native_credential_from_row(&unknown).is_err(),
+            "an unknown scope must not be narrowed away"
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_registration_with_an_unstamped_invite_is_refused_and_rolls_back() {
+    run_test(async {
+        let mut client = connect().await;
+        let mut fixture = Fixture::seed(&client).await;
+        fixture.invite.redeemed_by = None;
+        fixture.invite.redeemed_at = None;
+        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+        fixture
+            .assert_state(&client, (false, false, false, 0))
+            .await;
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_member_enrollment_waits_on_the_issuer_billing_row_and_loses_to_a_lapse() {
+    run_test(async {
+        let mut client = connect().await;
+        let observer = connect().await;
+        let holder = connect().await;
+        let (window, end) = seed_member_window(&client, 600).await;
+        let fixture = seed_member_claim(&client, window, end + 600).await;
+        let issuer = fixture.invite.issued_by.clone().unwrap();
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .execute(
+                "UPDATE subscriptions SET status = 'canceled' WHERE user_id = $1",
+                &[&issuer],
+            )
+            .await
+            .unwrap();
+        let enroll_pid = backend_pid(&client).await;
+        let holder_pid = backend_pid(&holder).await;
+        let enroll = finish_with_invite(&mut client, &fixture);
+        let commit = async {
+            await_lock_wait(&observer, enroll_pid, holder_pid).await;
+            holder.batch_execute("COMMIT").await.unwrap();
+        };
+        let (result, ()) = tokio::join!(enroll, commit);
+        assert!(
+            result.is_err(),
+            "a lapse committed first must refuse the enrollment"
+        );
+        assert_member_enrollment(&client, &fixture, false).await;
+        remove_member_window_fixture(&client, window).await;
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_invite_revoke_waits_for_an_in_flight_redemption() {
+    run_test(async {
+        let mut client = connect().await;
+        let observer = connect().await;
+        let holder = connect().await;
+        let (admin, _) = seed_admin_test_users(&client).await;
+        let fixture = Fixture::seed(&client).await;
+        let invite_id: i64 = client
+            .query_one(
+                "SELECT id FROM invite_codes WHERE code_hash = $1",
+                &[&fixture.invite.code_hash],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .execute(
+                "UPDATE invite_codes SET used = TRUE, redeemed_by = $2, redeemed_at = $3 WHERE id = $1",
+                &[&invite_id, &fixture.credential.user_id, &(NOW as i64)],
+            )
+            .await
+            .unwrap();
+        let revoke_pid = backend_pid(&client).await;
+        let holder_pid = backend_pid(&holder).await;
+        let revoke = admin_revoke_invite_on(&mut client, &admin, invite_id, "198.51.100.9", NOW);
+        let commit = async {
+            await_lock_wait(&observer, revoke_pid, holder_pid).await;
+            holder.batch_execute("COMMIT").await.unwrap();
+        };
+        let (outcome, ()) = tokio::join!(revoke, commit);
+        assert_eq!(
+            outcome.expect("revoke executes"),
+            AdminInviteRevokeOutcome::AlreadyRedeemed
+        );
+        let revoked_at: Option<i64> = client
+            .query_one(
+                "SELECT revoked_at FROM invite_codes WHERE id = $1",
+                &[&invite_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(revoked_at, None);
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_admin_ingest_delete_leaves_a_pipeline_job_alone() {
+    run_test(async {
+        let mut client = connect().await;
+        let (admin, member) = seed_admin_test_users(&client).await;
+        let job_id = format!("pipe_job_{:016x}", rand::random::<u64>());
+        client
+            .execute(
+                "INSERT INTO ingest_jobs (id, user_id, idempotency_key, status) \
+                 VALUES ($1, $2, $1, 'queued')",
+                &[&job_id, &member],
+            )
+            .await
+            .expect("seed a pipeline job");
+        assert_eq!(
+            admin_ingest_delete_on(&mut client, &admin, &job_id)
+                .await
+                .expect("delete executes"),
+            AdminIngestDeleteOutcome::Missing
+        );
+        assert_eq!(ingest_row_counts(&client, &job_id).await, (1, 0));
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_admin_ingest_upload_by_a_deleting_actor_writes_nothing() {
+    run_test(async {
+        let mut client = connect().await;
+        let (admin, _) = seed_admin_test_users(&client).await;
+        client
+            .execute(
+                "UPDATE users SET deleting_at = now() WHERE id = $1",
+                &[&admin],
+            )
+            .await
+            .expect("schedule the actor for deletion");
+        let attempt = accepted_ingest_attempt(&admin, "deleting", NOW);
+        assert_eq!(
+            admin_ingest_upload_on(&mut client, &attempt)
+                .await
+                .expect("a deleting actor is a typed refusal, not an error"),
+            AdminIngestUploadOutcome::AccountDeleting
+        );
+        assert_eq!(ingest_row_counts(&client, &attempt.job_id).await, (0, 0));
+        assert!(ingest_audit_chain(&client, &attempt.job_id)
+            .await
+            .is_empty());
+    });
+}
+
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_account_admission_counts_a_revoked_session() {
+    run_test(async {
+        let client = connect().await;
+        let user = format!("admission-{:016x}", rand::random::<u64>());
+        client
+            .execute(
+                "INSERT INTO users (id, email, created_at) VALUES ($1, $1 || '@example.test', 1)",
+                &[&user],
+            )
+            .await
+            .expect("seed a bare member");
+        let admitted = async || {
+            crate::handlers::Store::account_admitted(
+                &super::session_retry_store_for_postgres_test(connect().await),
+                &user,
+            )
+            .await
+            .expect("admission executes")
+        };
+        assert!(!admitted().await, "a bare member row is not admitted");
+        client
+            .execute(
+                "INSERT INTO sessions (id, user_id, created_at, expires_at, revoked) \
+                 VALUES ($1, $1, 1, 2, TRUE)",
+                &[&user],
+            )
+            .await
+            .expect("seed a revoked session");
+        assert!(
+            admitted().await,
+            "a session, even revoked, admits the account"
+        );
+    });
+}
