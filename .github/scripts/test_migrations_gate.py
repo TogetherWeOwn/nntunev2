@@ -107,6 +107,28 @@ class TestMigrationViolations(MigrationsGateTestCase):
             result.stdout,
         )
 
+    def test_new_app_table_needs_a_runtime_grant(self):
+        self.write_migration("0084_settings.sql", "CREATE TABLE public.settings (id INT);\n")
+        self.write_migration("0085_mirror.sql", "CREATE TABLE public.mirror_only (id INT);\n")
+        self.write_manifest([
+            self.manifest_entry("0084_settings.sql"),
+            self.manifest_entry("0085_mirror.sql", target="mirror"),
+        ])
+
+        self.assert_violation(self.run_gate(), "runtime-grant", "0084_settings.sql")
+
+        self.write_migration(
+            "0086_settings_grant.sql",
+            "GRANT SELECT, INSERT ON public.settings TO nntune_launch_runtime;\n",
+        )
+        self.write_manifest([
+            self.manifest_entry("0084_settings.sql"),
+            self.manifest_entry("0085_mirror.sql", target="mirror"),
+            self.manifest_entry("0086_settings_grant.sql"),
+        ])
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def test_duplicate_number_is_reported(self):
         self.write_migration("0001_first.sql")
         self.write_migration("0001_second.sql")

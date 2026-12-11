@@ -20,6 +20,16 @@ NUMBER_PREFIX = re.compile(r"^(\d{4})_")
 VALID_TARGETS = {"app", "mirror"}
 SEARCH_PATH_CUTOFF = 30
 SEARCH_PATH_HEADER = "SET search_path = public, pg_catalog;"
+# Production's runtime login is granted table by table. Tables before 0084 were
+# granted at launch, outside the migrations.
+RUNTIME_GRANT_CUTOFF = 84
+RUNTIME_ROLE = "nntune_launch_runtime"
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+CREATE_TABLE = re.compile(
+    r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"]+)", re.I
+)
+DROP_TABLE = re.compile(r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([\w.\",\s]+?)\s*(?:CASCADE|RESTRICT)?\s*;", re.I)
+GRANT_ON = re.compile(r"\bGRANT\s[^;]*?\bON\s+(?:TABLE\s+)?([^;]*?)\s+TO\s+([^;]*);", re.I)
 
 
 class GateError(Exception):
@@ -372,6 +382,51 @@ def check_drift(root, base_ref):
     return violations
 
 
+def table_names(text):
+    names = set()
+    for name in text.split(","):
+        name = name.strip().replace('"', "")
+        names.add(name.removeprefix("public."))
+    return names
+
+
+def check_runtime_grants(root):
+    created = {}
+    granted = set()
+    dropped = set()
+    for entry in load_manifest(root):
+        path = root / MIGRATIONS / entry["file"]
+        if entry["target"] != "app" or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            sql = SQL_COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            raise GateError(f"cannot read {path}: {exc}") from exc
+        match = NUMBER_PREFIX.match(entry["file"])
+        if match and int(match.group(1)) >= RUNTIME_GRANT_CUTOFF:
+            for table in CREATE_TABLE.finditer(sql):
+                for name in table_names(table.group(1)):
+                    created.setdefault(name, entry["file"])
+        for grant in GRANT_ON.finditer(sql):
+            if RUNTIME_ROLE in grant.group(2):
+                granted |= table_names(grant.group(1))
+        for drop in DROP_TABLE.finditer(sql):
+            dropped |= table_names(drop.group(1))
+
+    violations = 0
+    for name, filename in sorted(created.items()):
+        if name in granted or name in dropped:
+            continue
+        report(
+            "runtime-grant",
+            filename,
+            f"public.{name} has no GRANT to {RUNTIME_ROLE}, so production answers 503; "
+            "copy the DO $grant$ block from 0092_member_hidden.sql",
+        )
+        violations += 1
+    return violations
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
@@ -387,6 +442,7 @@ def main(argv=None):
         if not root.is_dir():
             raise GateError(f"repository root is not a directory: {root}")
         violations = check_manifest(root)
+        violations += check_runtime_grants(root)
         if args.base_ref:
             violations += check_drift(root, args.base_ref)
         return 1 if violations else 0
