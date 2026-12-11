@@ -265,29 +265,33 @@ else
   fi
 fi
 
-echo "=== 5. duplicate MBID anywhere in one dump is refused ==="
-reset_db
+echo "=== 5. duplicate MBID anywhere in one dump is refused, an uppercase alias included ==="
 DUPE="$FIX-dupe"
-rm -rf "$DUPE"
-mkdir -p "$DUPE"
-cp "$FIX/mbdump-release_group.tsv" "$FIX/mbdump-release.tsv" "$FIX/mbdump-recording.tsv" "$FIX/mbdump-track.tsv" "$FIX/mbdump-url.tsv" "$FIX/mbdump-artist_url.tsv" "$FIX/mbdump-recording_url.tsv" "$FIX/mbdump-recording_music_video.tsv" "$FIX/mbdump-recording_isrc.tsv" "$DUPE/"
-python3 - "$DUPE" <<'EOF'
+for alias in exact upper; do
+  reset_db
+  rm -rf "$DUPE"
+  mkdir -p "$DUPE"
+  cp "$FIX/mbdump-release_group.tsv" "$FIX/mbdump-release.tsv" "$FIX/mbdump-recording.tsv" "$FIX/mbdump-track.tsv" "$FIX/mbdump-url.tsv" "$FIX/mbdump-artist_url.tsv" "$FIX/mbdump-recording_url.tsv" "$FIX/mbdump-recording_music_video.tsv" "$FIX/mbdump-recording_isrc.tsv" "$DUPE/"
+  python3 - "$DUPE" "$alias" <<'EOF'
 import sys, uuid
-d = sys.argv[1]
+d, alias = sys.argv[1], sys.argv[2]
 def eid(n): return str(uuid.UUID(int=n))
 with open(f'{d}/mbdump-artist.tsv', 'w') as f:
     for i in range(1, 31):
-        m = eid(1) if i == 30 else eid(i)
+        m = eid(i)
+        if i == 30:
+            m = eid(10).upper() if alias == 'upper' else eid(10)
         f.write(f'{m}\tBand {i}\t{i}, Band\tGroup\tUS\t2024-05-01T12:00:00Z\n')
 EOF
-if MB_IMPORT_CHUNK_LINES=10 bash "$SELF_DIR/import.sh" "$DUPE" >/dev/null 2>&1; then
-  echo "FAIL: dupe dump imported without error" >&2
-  fail=1
-else
-  echo "ok: dupe dump refused"
-fi
-check "dupe: cursor remains at zero" "0" "$(cursor artist "$DUPE/mbdump-artist.tsv")"
-check "dupe: no rows loaded" "0" "$(db -c 'SELECT count(*) FROM mb_artist;')"
+  if MB_IMPORT_CHUNK_LINES=10 bash "$SELF_DIR/import.sh" "$DUPE" >/dev/null 2>&1; then
+    echo "FAIL: $alias dupe dump imported without error" >&2
+    fail=1
+  else
+    echo "ok: $alias dupe dump refused"
+  fi
+  check "$alias dupe: cursor remains at zero" "0" "$(cursor artist "$DUPE/mbdump-artist.tsv")"
+  check "$alias dupe: no rows loaded" "0" "$(db -c 'SELECT count(*) FROM mb_artist;')"
+done
 
 echo "=== 6. cursor ahead of dump is refused ==="
 reset_db
