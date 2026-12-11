@@ -53,6 +53,20 @@ describe('createPlayback', () => {
 		expect(calls).toEqual(['pause']);
 	});
 
+	it('an end whose page handler already started the next play does not cancel it', async () => {
+		const { audio, calls } = fakeAudio();
+		const element = Object.assign(new EventTarget(), audio, { paused: false });
+		const playback = createPlayback({ audio: () => element, flush: () => Promise.resolve() });
+		let next: Promise<void> | undefined;
+		element.addEventListener('ended', () => { next = playback.play(); });
+
+		await playback.play();
+		element.dispatchEvent(new Event('ended'));
+		await next;
+
+		expect(calls).toEqual(['play', 'play']);
+	});
+
 	it('unload pauses at once, then load()s only after the flush', async () => {
 		const { audio, calls } = fakeAudio();
 		let release: () => void = () => {};
