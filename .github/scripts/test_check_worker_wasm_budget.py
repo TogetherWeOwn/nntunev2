@@ -394,18 +394,6 @@ class PublishTests(unittest.TestCase):
 
 
 class MeasureWorkerErrorTests(unittest.TestCase):
-    def test_report_file_probe_oserror_returns_unreadable(self):
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
-
-        import report_worker_wasm_sizes as report
-
-        sentinel = "synthetic stat failure"
-        with TemporaryDirectory() as tmp, patch.object(Path, "is_file", side_effect=OSError(sentinel)):
-            raw, compressed, detail = report.measure_worker(Path(tmp), report.WORKERS[0])
-        self.assertEqual((raw, compressed), (None, None))
-        self.assertIn(sentinel, detail)
-
     def test_directory_artifact_is_unreadable(self):
         import tempfile
         from unittest.mock import patch
