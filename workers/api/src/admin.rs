@@ -142,6 +142,15 @@ mod tests {
     }
 
     #[test]
+    fn role_parse_rejects_case_and_whitespace_variants() {
+        assert_eq!(parse_role("admin"), Some(ROLE_ADMIN));
+        assert_eq!(parse_role("member"), Some(ROLE_MEMBER));
+        for lookalike in ["Admin", "ADMIN", " admin", "admin ", "admin\n", ""] {
+            assert_eq!(parse_role(lookalike), None, "{lookalike:?}");
+        }
+    }
+
+    #[test]
     fn setting_keys_round_trip_and_reject_lookalikes() {
         for key in ALL_SETTING_KEYS {
             assert_eq!(SettingKey::parse(key.as_str()), Some(*key));

@@ -27,14 +27,21 @@ fn block_on<F: Future>(future: F) -> F::Output {
 }
 
 struct DenyingStore {
-    admission: PairAdmission,
+    admission: Option<PairAdmission>,
     pair_actions: RefCell<Vec<(String, String)>>,
 }
 
 impl DenyingStore {
     fn denying(admission: PairAdmission) -> Self {
         Self {
-            admission,
+            admission: Some(admission),
+            pair_actions: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn failing() -> Self {
+        Self {
+            admission: None,
             pair_actions: RefCell::new(Vec::new()),
         }
     }
@@ -83,7 +90,7 @@ impl handlers::Store for DenyingStore {
         self.pair_actions
             .borrow_mut()
             .push((first.action.to_string(), second.action.to_string()));
-        Ok(self.admission)
+        self.admission.ok_or(handlers::StoreError)
     }
 }
 
@@ -122,6 +129,10 @@ impl handlers::AsyncDns for UnreachableDns {
 }
 
 fn throttled_register_start(admission: PairAdmission, email: &str) -> handlers::Response {
+    throttled_register_start_on(DenyingStore::denying(admission), email)
+}
+
+fn throttled_register_start_on(store: DenyingStore, email: &str) -> handlers::Response {
     let rate_limits = RateLimitConfig {
         auth_window_secs: BURST_WINDOW_SECS,
         ..RateLimitConfig::default()
@@ -139,7 +150,6 @@ fn throttled_register_start(admission: PairAdmission, email: &str) -> handlers::
     )
     .expect("test config is valid")
     .with_rate_limits(rate_limits);
-    let store = DenyingStore::denying(admission);
     let mailer = UnreachableMailer;
     let dialer = UnreachableDialer;
     let dns = UnreachableDns;
@@ -218,6 +228,16 @@ fn retry_after_reports_the_denying_budgets_window() {
         burst.retry_after,
         Some(BURST_WINDOW_SECS),
         "second-budget denial must carry the configured burst window"
+    );
+}
+
+#[test]
+fn a_failing_budget_store_waits_the_longer_window() {
+    let response = throttled_register_start_on(DenyingStore::failing(), "denied@example.com");
+    assert_eq!(
+        response.retry_after,
+        Some(HOURLY_WINDOW_SECS),
+        "an unknown denying budget must report the longer window, not the burst window"
     );
 }
 

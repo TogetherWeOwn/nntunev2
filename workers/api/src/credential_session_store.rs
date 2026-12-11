@@ -148,6 +148,37 @@ mod tests {
     use rusqlite::{named_params, Connection};
 
     #[test]
+    fn service_credential_fence_needs_a_live_service_account() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, deleting_at INTEGER);
+             CREATE TABLE service_accounts (user_id TEXT PRIMARY KEY);
+             INSERT INTO users VALUES ('bot', NULL), ('deleting-bot', 5), ('member', NULL);
+             INSERT INTO service_accounts VALUES ('bot'), ('deleting-bot');",
+        )
+        .unwrap();
+        let mut lookup = db
+            .prepare(
+                SERVICE_ACCOUNT_FENCED_SQL
+                    .strip_suffix(" FOR SHARE OF u")
+                    .unwrap(),
+            )
+            .unwrap();
+        for (id, expected) in [
+            ("bot", true),
+            ("deleting-bot", false),
+            ("member", false),
+            ("missing", false),
+        ] {
+            assert_eq!(
+                lookup.exists(named_params! { "$1": id }).unwrap(),
+                expected,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn issuing_session_lookup_requires_owner_lifetime_and_no_revocation() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(

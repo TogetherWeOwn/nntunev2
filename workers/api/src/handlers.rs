@@ -28715,6 +28715,7 @@ pub(crate) mod tests {
     #[test]
     fn invite_per_email_budget_denies_sixth_attempt_generically() {
         let h = harness();
+        seed_admin_user(&h, "issuer-admin", "issuer@example.test");
         seed_user(&h, "u1", "a@example.com");
         let good_hash = auth::hash_invite_code("email-budget-code");
         h.store.invites.borrow_mut().insert(
@@ -29997,6 +29998,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn register_finish_refuses_another_accounts_emailed_token() {
+        let h = harness();
+        let start = |email: &str| {
+            let resp = h.call(
+                "POST",
+                "/v1/auth/passkey/register/start",
+                serde_json::json!({"email": email}),
+            );
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            let emailed = h.mailer.sent.borrow().last().unwrap().1.clone();
+            (body["challenge"].as_str().unwrap().to_string(), emailed)
+        };
+        let (victim_challenge, _victim_token) = start("victim@example.com");
+        let (_, attacker_token) = start("attacker@example.com");
+        let cred_id = b"victim-cred";
+        let att = fx_none_attestation(cred_id, &fx_es256_cose(46));
+        let resp = h.call(
+            "POST",
+            "/v1/auth/passkey/register/finish",
+            serde_json::json!({
+                "challenge": victim_challenge,
+                "credential_id": b64url_encode(cred_id),
+                "attestation_object": b64url_encode(&att),
+                "client_data_json": b64url_encode(
+                    fx_client_json("webauthn.create", &victim_challenge).as_bytes()
+                ),
+                "magic_token": attacker_token,
+                "invite_code": null,
+            }),
+        );
+        assert_eq!(resp.status, 401, "{}", resp.body);
+        assert!(resp.set_cookie.is_none());
+        let victim = block_on(h.store.user_by_email("victim@example.com"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            block_on(h.store.credentials_for_user(&victim.id))
+                .unwrap()
+                .is_empty(),
+            "no credential may be enrolled with another account's inbox proof"
+        );
+    }
+
+    #[test]
     fn register_finish_typoed_code_does_not_burn_the_challenge() {
         let h = harness();
         let resp = h.call(
@@ -30813,6 +30859,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rate_limit_claim_never_admits_past_the_cap_or_steals_live_slots() {
+        let entry = include_str!("worker_entry.rs");
+        let code = strip_line_comments(entry);
+        let claim_pos = code
+            .find("async fn claim_open_rate_limit_slot")
+            .expect("Pg claim fn exists");
+        let claim_end = code[claim_pos..]
+            .find("\n}\n")
+            .map(|i| claim_pos + i)
+            .expect("Pg claim fn end");
+        let body = &code[claim_pos..claim_end];
+        for pinned in [
+            "budget.limit.saturating_sub(1)",
+            "generate_series(0, $4)",
+            "t.expires_at > $5",
+            "WHERE auth_rate_limit_slots.expires_at <= $5",
+        ] {
+            assert!(
+                body.contains(pinned),
+                "Pg claim must keep `{pinned}`: slots stay within the cap and only expired slots are reused"
+            );
+        }
+    }
+
+    #[test]
     fn register_start_ipv6_slash64_shares_handler_budget() {
         let h = harness();
         let ip_a = "2001:db8:abcd:12::1";
@@ -31208,6 +31279,31 @@ pub(crate) mod tests {
         }
         assert!(!sql.contains("auth_challenges.expires_at <= $3"));
         assert!(!sql.contains("magic_link_tokens.expires_at <= $3"));
+    }
+
+    #[test]
+    fn pg_account_admitted_mirrors_the_states_the_reaper_protects() {
+        let entry = include_str!("worker_entry.rs");
+        let code = strip_line_comments(entry);
+        let start = code
+            .find("async fn account_admitted")
+            .expect("Pg account_admitted exists");
+        let end = code[start..]
+            .find("\n    }\n")
+            .map(|i| start + i)
+            .expect("Pg account_admitted end");
+        let body = &code[start..end];
+        for predicate in [
+            "EXISTS (SELECT 1 FROM webauthn_credentials WHERE user_id = $1)",
+            "EXISTS (SELECT 1 FROM sessions WHERE user_id = $1)",
+            "EXISTS (SELECT 1 FROM users WHERE id = $1 AND legacy_vault_established)",
+            "EXISTS (SELECT 1 FROM users WHERE id = $1 AND role <> '{member}')",
+        ] {
+            assert!(
+                body.contains(predicate),
+                "magic-finish invite gate must treat `{predicate}` as admitted"
+            );
+        }
     }
 
     #[test]
@@ -31745,7 +31841,7 @@ pub(crate) mod tests {
         }
         let mut auth_data = Vec::new();
         auth_data.extend_from_slice(&sha2::Sha256::digest(b"example.com"));
-        auth_data.push(0x01);
+        auth_data.push(0x05);
         auth_data.extend_from_slice(&2u32.to_be_bytes());
         let cd_get = format!(
             r#"{{"type":"webauthn.get","challenge":"{}","origin":"{}","crossOrigin":false}}"#,
@@ -31787,6 +31883,30 @@ pub(crate) mod tests {
         );
         assert_eq!(resp.status, 401);
         assert!(resp.set_cookie.is_none());
+    }
+
+    #[test]
+    fn magic_finish_cross_origin_rejects_never_spend_the_ip_budget() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let (token, record) = auth::issue_magic_link("u1", "a@example.com", NOW).expect("issue");
+        block_on(h.store.insert_magic(&record)).unwrap();
+        for i in 0..=MAGIC_FINISH_ATTEMPTS_PER_IP {
+            let resp = h.call_full(
+                "POST",
+                "/v1/auth/magic/finish",
+                Some(serde_json::json!({"token": format!("bogus-{i}")}).to_string()),
+                None,
+                Some("https://evil.test"),
+            );
+            assert_eq!(resp.status, 401, "{i}");
+        }
+        let resp = h.call(
+            "POST",
+            "/v1/auth/magic/finish",
+            serde_json::json!({"token": token}),
+        );
+        assert_eq!(resp.status, 200, "{}", resp.body);
     }
 
     #[test]

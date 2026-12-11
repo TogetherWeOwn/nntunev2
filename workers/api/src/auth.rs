@@ -575,6 +575,32 @@ mod tests {
     }
 
     #[test]
+    fn invite_spent_by_a_deleted_account_stays_redeemed() {
+        let now = 1_700_000_000;
+        let mut record = InviteRecord::new_issued(
+            hash_invite_code("INVITE-GONE"),
+            Some("issuer".to_string()),
+            INVITE_KIND_ADMIN,
+            None,
+            now - 60,
+            now + 3_600,
+        );
+        record.used = true;
+        record.redeemed_at = Some(now - 30);
+        assert_eq!(record.status(now), "redeemed");
+        let redemption = InviteRedemption {
+            user_id: "user-next",
+            email: "next@example.com",
+            issuer_email: None,
+            now,
+        };
+        assert_eq!(
+            prepare_invite_redemption(record, "INVITE-GONE", &redemption).unwrap_err(),
+            AuthError::Invalid
+        );
+    }
+
+    #[test]
     fn invite_single_use() {
         let redemption = InviteRedemption {
             user_id: "user-new",
