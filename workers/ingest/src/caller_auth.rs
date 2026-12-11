@@ -171,6 +171,11 @@ mod tests {
     }
 
     #[test]
+    fn caller_secret_is_never_a_plain_wrangler_var() {
+        assert!(!include_str!("../wrangler.toml").contains(CALLER_SECRET_VAR));
+    }
+
+    #[test]
     fn hmac_matches_rfc_4231_test_case_6_long_key() {
         assert_eq!(
             hex::encode(hmac_sha256(

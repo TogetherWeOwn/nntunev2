@@ -2304,7 +2304,10 @@ mod tests {
     fn size_refused_emission_calls_the_shared_formatter() {
         // Read the source rather than the log because `console_log!`
         // expands to a `web_sys` call that aborts host tests.
-        let src = include_str!("verify.rs");
+        let src = include_str!("verify.rs")
+            .split_once("#[cfg(test)]")
+            .expect("test module must exist")
+            .0;
         let marker = "fn format_size_refused_event(";
         let def = src.find(marker).expect("helper must exist");
         let call = "format_size_refused_event(job_id, round, file_index, segment, reason)";

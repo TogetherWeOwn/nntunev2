@@ -7,7 +7,7 @@ use nntune_ingest::indexer_fetch::{
     FetchRejection, IndexerTransport, PinnedRequest, RawResponse, ALLOWED_INDEXER_PORT,
 };
 use nntune_ingest::newznab::{build_search_url, inject_api_key, SearchParams};
-use nntune_ssrf_guard::PUBLIC_CONTROL_VECTORS;
+use nntune_ssrf_guard::{forbidden_addrs, PUBLIC_CONTROL_VECTORS};
 
 const HOST: &str = "indexer.example";
 const OTHER_HOST: &str = "api.other.example";
@@ -171,7 +171,10 @@ fn host_resolving_to_forbidden_or_mixed_answers_blocked_before_fetch() {
             IpAddr::V4(PUBLIC_V4),
             IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)),
         ],
-    ] {
+    ]
+    .into_iter()
+    .chain(forbidden_addrs().into_iter().map(|ip| vec![ip]))
+    {
         let dns = FakeDns::with(HOST, &addrs);
         let mut transport = FakeTransport::default();
         let err = fetch_indexer(SEARCH_URL, &FetchConfig::default(), &dns, &mut transport)

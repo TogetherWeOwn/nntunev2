@@ -272,6 +272,16 @@ mod tests {
     }
 
     #[test]
+    fn payload_keys_are_shared_and_never_deleted() {
+        for source in [include_str!("lib.rs"), include_str!("queue_consumer.rs")] {
+            assert!(
+                !source.contains(".delete("),
+                "payload keys are shared by every job with the same bytes; they expire, never get deleted"
+            );
+        }
+    }
+
+    #[test]
     fn binding_names_match_wrangler_example() {
         assert_eq!(INGEST_QUEUE_BINDING, "INGEST_QUEUE");
         assert_eq!(INGEST_QUEUE_NAME, "nntune-ingest-jobs");

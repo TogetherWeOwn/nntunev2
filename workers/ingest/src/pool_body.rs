@@ -225,6 +225,13 @@ mod reply_chunk_tests {
     use super::*;
 
     #[test]
+    fn request_cap_matches_the_stream_envelope_cap() {
+        let stream = include_str!("../../stream/src/body.rs");
+        assert!(stream.contains("pub const MAX_BODY_REQUEST_BYTES: usize = 64 * 1024;"));
+        assert_eq!(MAX_BODY_REQUEST_BYTES, 64 * 1024);
+    }
+
+    #[test]
     fn declared_length_is_optional_but_must_be_a_single_bounded_decimal() {
         assert_eq!(declared_reply_length(None, 16), Ok(None));
         assert_eq!(declared_reply_length(Some(" 16\t"), 16), Ok(Some(16)));

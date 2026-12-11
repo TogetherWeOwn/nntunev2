@@ -44,6 +44,14 @@ fn get_gate_is_strict_and_never_truncates_size() {
         !get.contains("as usize"),
         "object.size() (u64) must never be truncated through usize (32-bit on wasm32)"
     );
+    let gate = get
+        .find("if object.size() > MAX_SCRATCH_OBJECT_BYTES {")
+        .expect("get must gate on the R2 metadata size");
+    let body = get.find("object.body()").expect("get must read the body");
+    assert!(
+        gate < body,
+        "the size gate must run before the body is read"
+    );
 }
 
 #[test]

@@ -431,3 +431,13 @@ fn decision_log_host_never_leaks_url_secrets() {
         );
     }
 }
+
+#[test]
+fn simulator_is_never_wired_into_a_live_entry_point() {
+    for source in [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/queue_consumer.rs"),
+    ] {
+        assert!(!source.contains("nzb_fetch::"));
+    }
+}

@@ -1574,6 +1574,18 @@ mod tests {
     }
 
     #[test]
+    fn upload_stores_the_payload_before_admission() {
+        let route = production_route("async fn upload_nzb(req: &mut Request");
+        let store = route
+            .find("store_upload_payload(")
+            .expect("upload must store the bytes");
+        let admit = route
+            .find("admit_metered_job(")
+            .expect("upload must admit the job");
+        assert!(store < admit);
+    }
+
+    #[test]
     fn search_validation_bounds_query_handle_and_window() {
         let ok = search_body("dark side", "vault_idx_01-ab", &[3000], 25, 0);
         assert!(check_search(&parse_search(&ok).unwrap()).is_ok());
