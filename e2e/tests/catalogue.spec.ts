@@ -10,8 +10,6 @@ import {
   waitForHydration,
 } from '../helpers/accounts.js';
 
-// Enable only after the admin consumer has published a curated matched release
-// to staging. A named parked leg below keeps missing publication fail-closed.
 const sharedPublished = process.env.SHARED_CATALOGUE_PUBLISHED === 'true';
 const bindingHeader = 'x-nntune-session-binding';
 test.skip(
@@ -38,7 +36,6 @@ async function readCatalogueJson(response: APIResponse | Response): Promise<unkn
 }
 
 async function readCollection(page: Page, baseURL: string, path: string): Promise<unknown> {
-  // The context's session cookie authenticates these direct reads too.
   const response = await apiGet(page.request, `${baseURL}${path}`, accessHeaders(), 'catalogue');
   return readCatalogueJson(response);
 }
@@ -54,8 +51,6 @@ async function expectOwnBinding(page: Page, baseURL: string, response: APIRespon
 test('catalogue aliases return the same library for each fresh account', async ({ browser, request }) => {
   const baseURL = stagingBaseUrl('skip', 'catalogue');
   if (!baseURL) return;
-  // Separate contexts keep both cookie jars independent. The seam mints a
-  // different account on each call; no ambient QA identity is a library reader.
   const emails: string[] = [];
   const bindings: string[] = [];
   for (let user = 0; user < 2; user += 1) {
@@ -90,7 +85,6 @@ test('catalogue collections expose member-scoped array contracts for a fresh acc
     expect(Array.isArray(rows), 'catalogue collection must be an array').toBe(true);
     if (!sharedPublished) expect(Array.isArray(rows) && rows.length === 0, 'fresh catalogue must be empty').toBe(true);
   }
-  // A valid MBID the mirror lacks is not an empty successful release detail.
   const url = `${baseURL}/v1/releases/11111111-1111-4111-8111-111111111111`;
   const response = await apiGet(page.request, url, accessHeaders(), 'catalogue');
   await readApiBody(response, url, 'catalogue');

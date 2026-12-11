@@ -3,11 +3,6 @@ import { POLL_MS, type Probe, type ProbeEvent } from './audio-probe.js';
 
 const KEY = '__nntuneAudioProbe';
 
-/**
- * Taps whatever reaches an AudioContext destination and logs its level every few milliseconds, with
- * the playing, pause and ended events of every audio element. Elements the player keeps out of Web
- * Audio never reach a destination, so `probe.taps` is how a spec proves the graph carried the sound.
- */
 export async function installAudioProbe(page: Page) {
   await page.addInitScript(({ key, poll }) => {
     const probe: Probe = { taps: 0, windowMs: 0, samples: [], events: [] };
@@ -60,6 +55,5 @@ export async function audioEvent(page: Page, type: ProbeEvent['type'], src: stri
   return (await found.jsonValue()) as ProbeEvent;
 }
 
-/** `t` is on the page's own clock, the one every probe sample and event carries. */
 export const waitForPageTime = (page: Page, t: number, timeout = 60_000) =>
   page.waitForFunction((until) => performance.now() >= until, t, { timeout });

@@ -9,8 +9,6 @@ const controlTimeout = { timeout: 5_000 };
 
 const publicRoutes = [
   ['/', 'NNTune', async (page: Page) => {
-    // The landing page only has links. Exercise keyboard navigation in its
-    // account actions while keeping this document alive for Event Timing.
     await page.getByRole('link', { name: 'Register', exact: true }).press('Shift+Tab', controlTimeout);
     await expect(page.getByRole('link', { name: 'Log in', exact: true })).toBeFocused(controlTimeout);
   }],
@@ -94,7 +92,6 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
             }, () => interact(page), proxyResponses);
           });
         } catch {
-          // Account/browser errors can contain credential-bearing state.
           return unavailable;
         }
       });

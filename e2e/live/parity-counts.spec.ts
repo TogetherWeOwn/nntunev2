@@ -41,13 +41,11 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
 
   test('the Daylist is a stable, playable mix and saves as a playlist', async ({ page, journey }) => {
     await page.goto('/home');
-    // The page sends the browser's offset, so the API read must use it too; Node's zone can differ.
     const offset = await page.evaluate(() => -new Date().getTimezoneOffset());
     const url = `/v1/me/daylist?utc_offset=${offset}`;
     const first = await journey.step('first read', () => read<DaylistBody>(page, url));
     const second = await journey.step('second read', () => read<DaylistBody>(page, url));
     expect(first.status).toBe(200);
-    // A slot boundary between the two reads is a different list, not a flaky one.
     if (second.body?.slot === first.body?.slot) expect(second.body).toEqual(first.body);
     const body = first.body!;
     expect(body.slot).toMatch(/^\d{4}-\d{2}-\d{2}-(morning|afternoon|evening|night)$/);
@@ -63,7 +61,6 @@ liveSuite('live parity: play counts, monthly listeners and the Daylist', () => {
     await expect(page.getByRole('link', { name: 'View playlist' })).toBeVisible();
     await page.goto((await page.getByRole('link', { name: 'View playlist' }).getAttribute('href'))!);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(body.title);
-    // The owner's real library: leave no saved Daylist behind.
     await page.getByRole('button', { name: 'More options', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Delete' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();

@@ -2,14 +2,6 @@ import { test, expect } from '@playwright/test';
 import { assertNoAccessWall, stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage } from '../helpers/accounts.js';
 
-// Staging security-headers probe: the offline pin
-// (apps/web/tests/security-headers.spec.ts) proves the app emits the headers,
-// but staging (or Access) could strip/override them undetected. This spec
-// asserts the live app-shell document response still carries them.
-//
-// File-level skip: pre-deploy (no STAGING_BASE_URL) the whole file skips
-// without launching a browser, so `npm run e2e:staging` stays green and fast
-// until staging exists. In-test guards below remain as defense in depth.
 test.skip(
   !process.env.STAGING_BASE_URL,
   'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',
@@ -31,8 +23,6 @@ test.describe('staging security response headers', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Browser loads carry the Access pair via the staging-origin route
-    // (no context-level headers by design — see applyAccountToPage).
     await applyAccountToPage(page, null, baseURL);
     await page.addInitScript(() => {
       window.addEventListener('securitypolicyviolation', (event) => {

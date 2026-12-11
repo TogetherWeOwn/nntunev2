@@ -1,26 +1,3 @@
-/**
- * Queue-vs-library-selection order verdict for the staging E2E.
- *
- * The offline `apps/web/tests/player-queue.spec.ts` pins queue mechanics
- * with mocked audio; that says nothing about whether the staging player
- * queues a real ingested library in the order the library lists it. This
- * pure helper turns the library's rendered selection order (track ids top to
- * bottom) plus the player queue's observed order into either "matches"
- * (null) or a named failure. Keeping the verdict pure lets
- * e2e/tests/queue-order.spec.ts pin it offline: a missing queue, a short
- * library, or any divergence must never be reported as matching.
- *
- * Ids in messages are synthetic fixture ids (never credentials), so they may
- * be named — unlike URLs, tokens and passwords, which stay out of public CI
- * artifacts.
- */
-
-/**
- * Return null when `queueOrder` holds exactly the `libraryOrder` ids in the
- * same order, otherwise a human-readable failure naming the missing proof.
- * `queueOrder` is null when the page exposes no queue (the queue hooks are
- * absent), which is itself a failure naming the expected hooks.
- */
 export function queueOrderFailure(
   libraryOrder: string[],
   queueOrder: string[] | null,

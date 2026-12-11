@@ -9,16 +9,6 @@ import {
 } from '../helpers/access.js';
 import { apiGet, applyAccountToPage } from '../helpers/accounts.js';
 
-// Sessionless invariant: a signed-out visitor gets no demo media (401) and
-// the real Library redirects to sign-in or serves its signed-out gate. The API denial
-// is covered independently in api-worker-anonymous.spec.ts.
-//
-// Sessionless construction: API calls carry ONLY the Cloudflare Access pair
-// (no Authorization bearer, no cookies — the Playwright `request` fixture
-// starts cookieless per test); browser loads go through
-// applyAccountToPage(page, null, ...) (Access pair only) on a fresh context
-// with cookies explicitly cleared.
-//
 const SIGNED_OUT_LIBRARY = /^You are signed out or do not have access to this library\.$/;
 
 function anonymousLibraryPagePath(probe: WallProbe, baseURL: string): '/login' | '/library/tracks' {
@@ -57,7 +47,6 @@ test.describe('demo media and library are denied sessionless', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Sessionless by construction: Access pair only, no app session credential.
     const headers = accessHeaders();
     expect(headers['Authorization'], 'demo-audio probe must carry no app session').toBeUndefined();
 
@@ -78,7 +67,6 @@ test.describe('demo media and library are denied sessionless', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Sessionless browser: Access pair only, cookies cleared — no app session.
     await applyAccountToPage(page, null, baseURL);
     await page.context().clearCookies();
     const response = await page.goto(`${baseURL}/library/tracks`, {

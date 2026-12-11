@@ -19,38 +19,12 @@ import {
 
 export interface TestAccount {
   email: string;
-  /**
-   * Opaque session for the minted account, when the seam provisions one.
-   * Browser pages present it as the `__Host-` session cookie (planted by
-   * applyAccountToPage — the only credential session routes accept);
-   * account-specific API calls present it as `Authorization: Bearer`.
-   * QA_AUTH_TOKEN is seam-setup-only and never substitutes for it. Absent
-   * is a setup-only result.
-   * If the auth card changes the session presentation again, update
-   * browserSessionCookie/applyAccountToPage together with the specs.
-   */
   session?: string;
-  /** True when minted via the API seam (skip the UI signup form). */
   viaApi: boolean;
 }
 
-/**
- * Name of the web session cookie the staging API authenticates session
- * routes with. Mirrors `COOKIE_NAME` in `workers/api/src/session.rs`: the
- * `__Host-` prefix locks the cookie to `Path=/`, `Secure`, no `Domain`
- * (host-only) by construction — the browser rejects any plant that
- * deviates, so the plant below pins exactly those attributes. Cookie
- * sessions are the only credential session routes (`POST /v1/vault/*`,
- * `/v1/session/*`, …) accept; the `Authorization` bearer is ignored there
- * (see security-sign-out-everywhere.spec.ts). Names only — never a value.
- */
 export const SESSION_COOKIE_NAME = '__Host-nntune-session';
 
-/**
- * A session-cookie plant for `BrowserContext.addCookies`, scoped to the
- * staging origin. Pure (no browser needed) so offline self-tests pin the
- * scope without launching Chromium.
- */
 export interface BrowserSessionCookie {
   name: string;
   value: string;
@@ -60,16 +34,6 @@ export interface BrowserSessionCookie {
   sameSite: 'Lax';
 }
 
-/**
- * Build the session-cookie plant for a browser page identity, or null when
- * no plant applies. A plant needs a nonblank session on an https origin:
- * `__Host-` cookies are Secure-only, so planting on a non-https origin (the
- * offline http test doubles) would be rejected by the browser — those
- * origins keep the header-only identity and get no plant. Staging is always
- * https (see stagingBaseUrl), so live runs always plant. An unparseable
- * baseURL also yields null instead of throwing: the route setup below owns
- * URL validation for live callers.
- */
 export function browserSessionCookie(
   session: string | undefined,
   baseURL: string,
@@ -82,6 +46,8 @@ export function browserSessionCookie(
   } catch {
     return null;
   }
+  // `__Host-` cookies are Secure-only, so planting on a non-https origin (the
+  // offline http test doubles) would be rejected by the browser
   if (!origin.startsWith('https://')) return null;
   return {
     name: SESSION_COOKIE_NAME,
@@ -93,35 +59,12 @@ export function browserSessionCookie(
   };
 }
 
-/**
- * Bounded evidence label for which signup path a test's account came from.
- * M1 exit evidence must distinguish the real public UI signup from the
- * API test-account seam: a seam-backed run does not prove public signup.
- * The label is one of exactly these two fixed strings — never an email,
- * account id, session/token, provider setting or any other account data.
- */
 export type SignupPathLabel = 'public-ui-signup' | 'api-minted-account';
 
-/**
- * Label for the branch selected by a tryMintTestAccount result: a minted
- * (viaApi) account is the seam path; null (seam unconfigured) means the
- * caller proceeds to the public UI signup form. Call only at that branch
- * point — a null result elsewhere does not imply a UI signup happened.
- */
 export function signupPathLabel(minted: TestAccount | null): SignupPathLabel {
   return minted?.viaApi ? 'api-minted-account' : 'public-ui-signup';
 }
 
-/**
- * Record the signup-path label as a test annotation so it rides along in
- * reporter output (the sanitized junit CI artifact) next to the test
- * result. The list reporter does not print annotations, and green runs
- * upload no artifacts, so the staging workflow additionally publishes the
- * label to the run's step summary on every configured run. A passing
- * test's label is the path that produced its evidence; on failure it names
- * the path under exercise. The annotation carries only the bounded label
- * above (names only — no values logged).
- */
 export function annotateSignupPath(
   target: { annotations: Array<{ type: string; description?: string }> },
   minted: TestAccount | null,
@@ -131,28 +74,14 @@ export function annotateSignupPath(
   return label;
 }
 
-/** First value that is a nonblank string, else undefined (value kept as-is). */
 function nonblankString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
-/** The account's own usable session credential, if it has one. */
 function accountSession(account: TestAccount | null): string | undefined {
   return account ? nonblankString(account.session) : undefined;
 }
 
-/**
- * Headers for API calls as a specific test account: Access pair +
- * per-account session. Every caller is account-specific, so a missing or
- * blank minted session throws instead of falling back to the generic QA
- * seam token (setup-only; it proves nothing about this account).
- * Every credentialed API call MUST go through apiGet/apiPost below, which
- * fetch with maxRedirects: 0: Playwright's APIRequestContext follows
- * redirects by default (up to 20) and forwards custom headers — including
- * the Access pair and session bearer — to the redirect target. A 3xx on a
- * staging /api path (canonical-host/scheme redirect, object-store hand-off)
- * must fail by name, never follow with credentials.
- */
 export function accountHeaders(account: TestAccount | null): Record<string, string> {
   const session = accountSession(account);
   if (!session) {
@@ -165,19 +94,11 @@ export function accountHeaders(account: TestAccount | null): Record<string, stri
   return { ...accessHeaders(), Authorization: `Bearer ${session}` };
 }
 
-/**
- * Fixed, value-free description of a redirect Location header. The header
- * is untrusted input (userinfo/query/fragment can carry secrets), so only
- * its state — missing, malformed, present — is ever reported, never its
- * text. Whitespace/control characters are malformed per RFC 3986; anything
- * else must parse as an absolute URL or a relative reference.
- */
 function locationNote(location: string | undefined): string {
   if (location === undefined || location === '') return 'no location header';
   try {
+    // Whitespace/control characters are malformed per RFC 3986
     if (/[\s\u0000-\u001f\u007f]/.test(location)) throw new Error('malformed');
-    // The base is a throwaway placeholder so relative references parse; it
-    // is never emitted.
     new URL(location, 'https://placeholder.invalid/');
     return 'location present (redacted)';
   } catch {
@@ -185,14 +106,6 @@ function locationNote(location: string | undefined): string {
   }
 }
 
-/**
- * Throw on a 3xx before any caller can follow it with credentials.
- * Access-login redirects keep the wall remediation (not a generic redirect);
- * any other 3xx fails naming the status + location state. Neither the
- * request URL nor the Location value is ever interpolated: both are
- * untrusted and can carry userinfo/query/fragment secrets, so diagnostics
- * carry only the fixed context, category, status and variable names.
- */
 function throwOnRedirect(status: number, headers: Record<string, string>, context: string): void {
   if (status < 300 || status >= 400) return;
   const location = headers['location'] ?? headers['Location'];
@@ -211,14 +124,7 @@ function throwOnRedirect(status: number, headers: Record<string, string>, contex
   );
 }
 
-/**
- * Playwright transport/setup errors include request URLs and header values.
- * Replace the whole error, never its message/stack/cause, before it reaches
- * a textual failure reporter. Method is a fixed label; even caller context
- * is excluded here. Redirect errors are checked outside this boundary so
- * their existing value-free diagnostics stay intact. Traces remain off:
- * this only protects propagated errors, not Playwright's internal API steps.
- */
+/** Playwright transport/setup errors include request URLs and header values. */
 async function credentialedTransport(
   method: 'GET' | 'POST' | 'DELETE' | 'OPTIONS',
   send: () => Promise<APIResponse>,
@@ -232,12 +138,6 @@ async function credentialedTransport(
   }
 }
 
-/**
- * Credentialed GET that never follows redirects with headers.
- * Fetches with maxRedirects: 0 so a staging 302 to another origin is
- * returned as-is (foreign origin receives zero requests); a 3xx throws
- * via throwOnRedirect instead of surfacing as a bare status mismatch.
- */
 export async function apiGet(
   request: APIRequestContext,
   url: string,
@@ -256,10 +156,6 @@ export async function apiGet(
   return res;
 }
 
-/**
- * Credentialed POST that never follows redirects with headers.
- * Same no-follow contract as apiGet; used by the test-account seam.
- */
 export async function apiPost(
   request: APIRequestContext,
   url: string,
@@ -280,13 +176,6 @@ export async function apiPost(
   return res;
 }
 
-/**
- * No-follow OPTIONS for CORS preflight probes. Same contract as apiGet:
- * fetches with maxRedirects: 0 so a staging 3xx is returned as-is (never
- * followed with credentials); a 3xx throws via throwOnRedirect instead of
- * surfacing as a bare status mismatch. Live specs must use this instead of
- * a raw fetch with an OPTIONS method.
- */
 export async function apiOptions(
   request: APIRequestContext,
   url: string,
@@ -306,17 +195,6 @@ export async function apiOptions(
   return res;
 }
 
-/**
- * Anonymous GET in a fresh, isolated request context: no Access pair, no
- * bearer, no cookies or storage state — the context is created here, not
- * borrowed from a test fixture or browser context, and no headers are
- * attached regardless of what the environment holds. Fetches with
- * maxRedirects: 0 and returns the response as a WallProbe WITHOUT
- * throwOnRedirect: a 302 to the Access login is the expected denial
- * evidence here, and no-follow guarantees it is reported, not chased.
- * Pair with `assertAccessWall` (helpers/access.ts). Transport failures
- * throw names-only — neither the URL nor any credential value is logged.
- */
 export async function anonymousApiGet(
   url: string,
   context: string,
@@ -325,13 +203,6 @@ export async function anonymousApiGet(
   return anonymousApiFetch('GET', url, context, opts);
 }
 
-/**
- * Anonymous OPTIONS with the same isolation contract as anonymousApiGet
- * (fresh context, no Access pair, no bearer, no cookies, no follow). The
- * caller supplies only the CORS request headers (Origin and
- * Access-Control-Request-*), never credentials: a header named like an
- * Access or session credential is refused before any request is sent.
- */
 export async function anonymousApiOptions(
   url: string,
   corsHeaders: Record<string, string>,
@@ -377,20 +248,6 @@ async function anonymousApiFetch(
   }
 }
 
-/**
- * Anonymous GET: NO Access pair, NO Authorization, NO cookies — by
- * construction, not by passing empty credentials through a credentialed
- * wrapper. This helper never reads the environment and takes no headers
- * parameter, so no caller can accidentally credential it. The caller MUST
- * pass a fresh, isolated APIRequestContext (a new Playwright request
- * context with no storageState or context-level headers) so no ambient
- * session can ride along.
- *
- * Unlike apiGet it does NOT throw on 3xx: it fetches with maxRedirects: 0
- * and returns the response as-is so the caller can classify it with
- * assertAccessWall. Nothing is followed, so a redirect target (Access login
- * or otherwise) receives zero follow-up requests from this probe.
- */
 export async function anonymousGet(
   request: APIRequestContext,
   url: string,
@@ -403,38 +260,12 @@ export async function anonymousGet(
   });
 }
 
-/**
- * Authenticate a browser page as a minted account. Call BEFORE the first
- * navigation: the route applies to subsequent loads, never past ones, and
- * the session cookie must be planted before the first request carries it.
- *
- * The minted session is planted as the `__Host-` session cookie (see
- * browserSessionCookie). Use the same transport as the real app: the Library
- * alias emits its session binding only for cookie auth and the verifier
- * rejects presented bearers. A non-HTTPS offline double keeps the bearer
- * fallback because it cannot plant the cookie. A null account or an offline
- * double clears any previously planted cookie. Headers are attached ONLY to
- * the staging origin via a context route: `extraHTTPHeaders`/
- * `setExtraHTTPHeaders` would also send the Access service token and
- * session bearer to cross-origin subresources (fonts, analytics,
- * stream/store URLs, payment redirects). Anything off-origin continues
- * unmodified. Staging requests are fetched with maxRedirects: 0 and
- * fulfilled back to the browser, so a 302 to another origin is followed
- * WITHOUT the credential headers — the follow-up request is evaluated fresh
- * by this handler. The browser attaches the planted cookie to same-origin
- * navigations and fetches itself, and the route handler forwards it with
- * the merged request headers. This replaces any previous scope routing.
- */
 export async function applyAccountToPage(
   page: Page,
   account: TestAccount | null,
   baseURL: string,
   beforeFulfill?: (request: { url: string; method: string }, response: APIResponse, browserRequest: Request) => Promise<void>,
 ): Promise<void> {
-  // A non-null account is an account-specific identity: without its own
-  // nonblank session it must fail before any routing, never silently become
-  // an Access-only page. Null stays allowed for the UI-signup fallback and
-  // health checks (Access pair only; Authorization only on auth-start POSTs).
   const session = accountSession(account);
   if (account && !session) {
     throw new Error(
@@ -443,20 +274,11 @@ export async function applyAccountToPage(
         'QA seam token cannot stand in for an account identity (names only — no values logged).',
     );
   }
-  // Cookie-first: session routes ignore the bearer, so the minted session
-  // must ride as the `__Host-` cookie before any navigation or wizard fetch.
-  // Null accounts (and non-https offline doubles) get no plant — any cookie
-  // a previous apply planted is cleared instead, so the page stays
-  // anonymous and cookieless even when identities are re-applied.
   const cookie = browserSessionCookie(session, baseURL);
   if (cookie) await page.context().addCookies([cookie]);
   else await page.context().clearCookies();
   const stagingHeaders = accessHeaders();
   if (session && !cookie) stagingHeaders.Authorization = `Bearer ${session}`;
-  // Anonymous pages put the QA bearer on auth-start POSTs only, so the
-  // public forms are admitted past the per-IP start budget every journey
-  // spec shares from one runner IP (TWO-434). It grants no identity: the
-  // page stays anonymous and the form remains the only way in.
   const startHeaders: Record<string, string> = session ? {} : qaAuthHeader();
   const context = page.context();
   await context.unrouteAll({ behavior: 'wait' }).catch(() => {});
@@ -471,18 +293,14 @@ export async function applyAccountToPage(
         ? { ...stagingHeaders, ...startHeaders }
         : stagingHeaders;
       // No-redirect fetch: route.continue({ headers }) would keep the headers
-      // on the browser's automatic redirect follow to another origin. Fetching
-      // with maxRedirects: 0 and fulfilling hands the 3xx to the browser as-is
-      // so the next request re-enters this handler and goes out clean.
+      // on the browser's automatic redirect follow to another origin.
       // A fetch still in flight when the test ends rejects with "Test ended"
-      // and fails an otherwise green test. Abort instead: the page sees a
-      // failed request, so a mid-test transport failure still fails closed.
+      // and fails an otherwise green test.
       try {
         const response = await route.fetch({
           headers: { ...request.headers(), ...extra },
           maxRedirects: 0,
         });
-        // Inspect the network response while its body is independent of page navigation.
         if (beforeFulfill) await beforeFulfill({ url, method }, response, request);
         await route.fulfill({ response });
       } catch {
@@ -494,12 +312,6 @@ export async function applyAccountToPage(
   });
 }
 
-/**
- * Fail closed when an account-specific API step lacks the minted account's
- * own nonblank session. The generic QA seam token is setup-only and cannot
- * satisfy this guard: running Range/meter assertions as the seam identity
- * (or anonymously) would pass or fail for the wrong reasons while looking green.
- */
 export function requireApiAccount(account: TestAccount | null, context: string): void {
   if (accountSession(account)) return;
   throw new Error(
@@ -509,16 +321,6 @@ export function requireApiAccount(account: TestAccount | null, context: string):
   );
 }
 
-/**
- * Mint a throwaway staging account via POST /api/test-accounts.
- *
- * Returns null ONLY when the seam is unconfigured (no QA_AUTH_TOKEN) so
- * callers can fall back to UI signup. When the token IS configured the seam
- * is required infrastructure: transport errors, non-2xx (expired/rotated
- * token, 5xx, Access wall) and non-JSON bodies THROW with names-only detail
- * instead of collapsing into a silent skip. Staging-only: this endpoint must
- * never exist in production.
- */
 export async function tryMintTestAccount(
   request: APIRequestContext,
   baseURL: string,
@@ -541,8 +343,6 @@ export async function tryMintTestAccount(
     headers = response.headers();
     bodyText = await response.text().catch(() => '');
   } catch (error) {
-    // apiPost's no-follow throws (redirect/wall) already name the cause —
-    // preserve them instead of collapsing into a generic transport failure.
     if (error instanceof Error && /unexpected redirect|Access wall/.test(error.message)) throw error;
     throw new Error(
       '[seam] POST /api/test-accounts transport failed (names only — no values logged). ' +
@@ -562,9 +362,6 @@ export async function tryMintTestAccount(
   } catch {
     throw new Error('[seam] POST /api/test-accounts returned a non-JSON body (seam outage — not a skip).');
   }
-  // A 2xx alone does not prove an account was minted: require a plain
-  // object carrying a nonblank identity email. Never fabricate the email
-  // client-side — a malformed success body is a seam failure, not an account.
   const body: Record<string, unknown> =
     parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
@@ -577,22 +374,10 @@ export async function tryMintTestAccount(
         '(names only — no values logged; refusing to fabricate an account).',
     );
   }
-  // Documented variants: session preferred, token otherwise; the first
-  // nonblank string wins. No usable variant stays a setup-only result
-  // (session undefined) — never a blank-string session.
   const session = nonblankString(body.session) ?? nonblankString(body.token);
   return { email, session, viaApi: true };
 }
 
-/**
- * Wait until the SvelteKit client has hydrated the current page (the root
- * layout sets `data-hydrated` on <html> from an effect, which never runs
- * during SSR). The server-rendered form is visible before its client
- * handler is attached: clicking then triggers a native GET submit
- * (`?email=...`) instead of the API call. Staging assets also load through
- * the origin-scoped route proxy, so the gap is wide enough to hit every run.
- * Call after each navigation, before the first interaction.
- */
 export async function waitForHydration(page: Page, context: string): Promise<void> {
   await expect(
     page.locator('html[data-hydrated]'),
@@ -600,13 +385,8 @@ export async function waitForHydration(page: Page, context: string): Promise<voi
   ).toBeAttached({ timeout: 30_000 });
 }
 
-/** Path the signup form posts to first (`registerStart` in the web client). */
 const REGISTER_START_PATH = '/v1/auth/passkey/register/start';
 
-/**
- * Record the HTTP status of the page's next `registerStart` call (status
- * only — never the request or response body).
- */
 export function recordRegisterStartStatus(page: Page): { status: number | null } {
   const seen: { status: number | null } = { status: null };
   page.on('response', (response) => {
@@ -617,12 +397,6 @@ export function recordRegisterStartStatus(page: Page): { status: number | null }
   return seen;
 }
 
-/**
- * Inline-error assertion message naming the `registerStart` HTTP status
- * (a 5xx store failure, a 4xx refusal, or "not observed" when the request
- * never got a response, e.g. a transport abort), so a red signup leg
- * names the failing layer. Status only, never a value.
- */
 export function signupInlineErrorMessage(registerStatus: { status: number | null }): string {
   return (
     'public UI signup showed an inline error: ' +
@@ -630,14 +404,6 @@ export function signupInlineErrorMessage(registerStatus: { status: number | null
   );
 }
 
-/**
- * Wait for the signup submit to settle on the code step or the inline
- * error. On timeout, name the state the page is actually in (fixed labels
- * plus the `registerStart` HTTP status), so a rate limit or paywall (the
- * page returns to the email step and opens the plan-limit notice), a hung
- * request, or a browser without passkeys is distinguishable from a
- * missing form. Never logs field values or response bodies.
- */
 export async function awaitSignupOutcome(
   page: Page,
   codeField: Locator,
@@ -679,23 +445,6 @@ function stagedSignupFixture(index: number): { email: string; code: string } {
   return fixture;
 }
 
-/**
- * Submit the public /signup form as a fresh synthetic identity and require
- * the reachable first step of the real two-step flow: submit starts
- * registration (`registerStart`) and the page renders the emailed-code form
- * (`input[name="magic_code"]`, "Finish creating account"). Navigation to the
- * billing plan picker happens only after the emailed code plus a passkey finish
- * (`registerFinish`), which needs a staging-only code-retrieval seam and a
- * WebAuthn virtual authenticator (covered separately by
- * `submitPublicUiSignupToBilling`) — so this helper must NOT assert billing
- * arrival, or every configured run goes red. It never
- * touches the test-account seam, so it proves public UI form submission even
- * when the seam is configured. Callers authenticate the page first (a null
- * identity via applyAccountToPage gives the anonymous, Access-only starting
- * point). The generated mailbox is returned for callers that track the
- * identity; it is never interpolated into an assertion message or
- * diagnostic here.
- */
 export async function submitPublicUiSignup(page: Page, baseURL: string, retry = 0): Promise<TestAccount> {
   const { email, code: inviteCode } = stagedSignupFixture(retry);
   await page.goto(`${baseURL}/signup`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
@@ -717,19 +466,6 @@ export async function submitPublicUiSignup(page: Page, baseURL: string, retry = 
   return { email, viaApi: false };
 }
 
-/**
- * Retrieve the issued signup code for a synthetic mailbox via the
- * staging-only code seam (`POST /api/test-codes`, paired staging-seam
- * build slice). The seam returns the code without minting an account, only
- * for `example.test` mailboxes and only when the staging flag is set.
- *
- * Returns null ONLY when the seam is unconfigured (no QA_AUTH_TOKEN) so
- * callers can skip locally / fail closed on CI. When the token IS
- * configured the seam is required infrastructure: transport errors,
- * non-2xx (including 404 while the seam is absent) and malformed bodies
- * THROW with names-only detail instead of collapsing into a silent skip.
- * The mailbox and code values are never interpolated into an error.
- */
 export async function retrieveStagedSignupCode(
   request: APIRequestContext,
   baseURL: string,
@@ -752,8 +488,6 @@ export async function retrieveStagedSignupCode(
     headers = response.headers();
     bodyText = await response.text().catch(() => '');
   } catch (error) {
-    // apiPost's no-follow throws (redirect/wall) already name the cause —
-    // preserve them instead of collapsing into a generic transport failure.
     if (error instanceof Error && /unexpected redirect|Access wall/.test(error.message)) throw error;
     throw new Error(
       '[code-seam] POST /api/test-codes transport failed (names only — no values logged). ' +
@@ -790,15 +524,6 @@ export async function retrieveStagedSignupCode(
   return code;
 }
 
-/**
- * Attach a WebAuthn virtual authenticator to the page's browser context so
- * the real `/signup` passkey ceremony completes without hardware. Uses the
- * CDP WebAuthn domain: resident-key + user-verification capable, pre-verified
- * with presence simulation, matching the signup page's `required` ceremony
- * (`apps/web/src/routes/signup/+page.svelte`). Call before submitting the
- * emailed-code form. Failures throw names-only (no device or credential
- * values are ever logged).
- */
 export async function enableVirtualAuthenticator(page: Page): Promise<void> {
   try {
     const cdp = await page.context().newCDPSession(page);
@@ -822,25 +547,6 @@ export async function enableVirtualAuthenticator(page: Page): Promise<void> {
   }
 }
 
-/**
- * Submit the public `/signup` form as a fresh synthetic identity and carry
- * the real two-step flow all the way to the billing plan picker: submit starts
- * registration (`registerStart`), the emailed-code step is filled with the
- * code from the staging-only retrieval seam (`retrieveStagedSignupCode`),
- * and the passkey finish (`registerFinish`) runs against a WebAuthn virtual
- * authenticator (`enableVirtualAuthenticator`), after which the page
- * navigates to `/account/billing`.
- *
- * Unlike `submitPublicUiSignup` (which stops at the `magic_code` step so
- * every configured run stays green), this helper asserts billing arrival and
- * therefore requires the seam: without it the code-retrieval POST fails with
- * the documented `[code-seam]` signature. It never touches the test-account
- * mint seam, so the account it creates comes only from the public form. Call
- * only on configured staging with QA_AUTH_TOKEN set (the spec skips green
- * otherwise). The generated mailbox is returned for callers that track the
- * identity; it and the code value are never interpolated into an assertion
- * message or diagnostic here.
- */
 export async function submitPublicUiSignupToBilling(
   page: Page,
   request: APIRequestContext,
@@ -864,9 +570,6 @@ export async function submitPublicUiSignupToBilling(
   await expect(codeField, 'public UI signup did not reach the emailed-code step').toBeVisible({
     timeout: 15_000,
   });
-  // Staging-only seam: the issued code for this synthetic mailbox, without
-  // minting. Absent seam (or absent QA_AUTH_TOKEN) fails here by name —
-  // never by asserting the library on a code that was never issued.
   const code = await retrieveStagedSignupCode(request, baseURL, email);
   if (!code) {
     throw new Error(
@@ -875,15 +578,9 @@ export async function submitPublicUiSignupToBilling(
         '(names only — no values logged). See e2e/README.md.',
     );
   }
-  // Virtual passkey ceremony: the page's `registerFinish` requires a real
-  // attestation from `navigator.credentials.create`.
   await enableVirtualAuthenticator(page);
   await codeField.fill(code);
   await page.getByRole('button', { name: 'Finish creating account' }).click();
-  // The page navigates to billing only after the emailed code plus
-  // the passkey finish succeed server-side. The regex waits for the
-  // navigation; the plain-string read below names the arrival path verbatim
-  // (kept as a pinnable contract string, never a value).
   await expect(page, 'public UI signup did not reach billing').toHaveURL(/\/account\/billing/, {
     timeout: 30_000,
   });
@@ -901,7 +598,6 @@ export async function submitPublicUiSignupToBilling(
   return { email, viaApi: false };
 }
 
-/** Credentialed, bodyless DELETE with the same no-follow contract as apiGet. */
 export async function apiDelete(
   request: APIRequestContext,
   url: string,

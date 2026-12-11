@@ -142,7 +142,6 @@ liveSuite('live member', () => {
         await more();
         await expect(page.getByRole('menuitem', { name: /^Make private/ })).toBeVisible();
         await page.keyboard.press('Escape');
-        // Public means listed in search; private means gone from it.
         const found = `/search?${new URLSearchParams({ q: name, type: 'playlists' })}`;
         await page.goto(found);
         await expect(page.locator(`main a[href="/playlist/${ids[0]}"]`)).toBeVisible();
@@ -212,7 +211,6 @@ liveSuite('live member', () => {
   });
 
   test('request a song: a missing track lands on /requests', async ({ page, journey }) => {
-    // A request cannot be withdrawn and starts a real fetch, so it runs only when asked for.
     const query = process.env.NNTUNE_LIVE_REQUEST_QUERY;
     test.skip(!query, 'NNTUNE_LIVE_REQUEST_QUERY is not set');
     if (!query) return;

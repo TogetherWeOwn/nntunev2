@@ -8,11 +8,6 @@ import {
   readProviderBudget,
 } from '../helpers/provider-budget.js';
 
-// Offline pins for the staging provider connection budget (the 430 control
-// leg reads this; the control itself needs the live provider and is pinned
-// only structurally in tests/workflows.spec.ts). Pure and offline: no
-// network, no secrets, no NZB content anywhere here.
-
 test.describe('provider connection budget (offline pins)', () => {
   test('env name, default and hard max are the documented values', () => {
     expect(PROVIDER_BUDGET_ENV).toBe('E2E_NNTP_MAX_CONNECTIONS');

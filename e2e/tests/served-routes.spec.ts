@@ -4,23 +4,11 @@ import { API } from '../helpers/contract.js';
 import { accessHeaders, assertNoAccessWall, stagingBaseUrl } from '../helpers/access.js';
 import { apiGet, applyAccountToPage } from '../helpers/accounts.js';
 
-// Served web routes with no staging spec: the app serves these
-// routes on every deploy, but no staging assertion proved they survived
-// promotion — the manifest was pinned only by the `apps/web` unit spec
-// (`pwa-manifest.spec.ts`, not staging evidence), and `/pricing` appeared
-// only as a fixture string. All four probes are sessionless by design — Access
-// pair only, never an account session or bearer — so they are parallel-safe
-// and independent of the session-gating slice.
-//
-// File-level skip: pre-deploy (no STAGING_BASE_URL) the whole file skips
-// without launching a browser, so `npm run e2e:staging` stays green and fast
-// until staging exists. In-test guards below remain as defense in depth.
 test.skip(
   !process.env.STAGING_BASE_URL,
   'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',
 );
 
-/** Access-pair-only headers: these routes serve with no app session. */
 function sessionlessHeaders(context: string): Record<string, string> {
   const headers = accessHeaders();
   expect(headers['Authorization'], `[${context}] probe must carry no app session`).toBeUndefined();
@@ -90,8 +78,6 @@ test.describe('served web routes (no-auth, staging)', () => {
     }
     sessionlessHeaders('served-provider-retired');
     await applyAccountToPage(page, null, baseURL);
-    // User provider setup is retired: the legacy redirect entry point and
-    // the wizard both resolve to the app 404, never a credential form.
     for (const path of [API.onboardingProvider, '/onboarding/byop']) {
       const url = `${baseURL}${path}`;
       const response = await page.goto(url, {

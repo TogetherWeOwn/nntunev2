@@ -1,73 +1,23 @@
-/**
- * Bot-contract conformance checker (spec section 5): offline verdicts over
- * the JSON corpus in `e2e/fixtures/bot-contract/`.
- *
- * Three layers, each feeding the B8 staging harness:
- *
- * - grant envelope (`checkGrantVector`): vendored mirror of
- *   `workers/stream/src/grant.rs` (`verify` order, HMAC-SHA256 composition,
- *   TTL cap + skew). Proves byte-shape conformance of `v1` tokens.
- * - signed stream URL (`checkSignedUrlVector`): the banked
- *   `https://<host>/play/<track>?grant=<token>[&profile=opus-64]` shape
- *   (see the corpus README for the banked choices).
- * - verdict matrix (`checkMatrixRow`): one bot byte-fetch attempt maps to
- *   the wire verdict (status + typed code + retryable) under the banked
- *   precedence, mirroring `PlayError::api_error` in
- *   `workers/stream/src/play.rs` and the scope map in
- *   `workers/api/src/native_rest.rs`.
- *
- * Failure reasons are checker-internal snake-case tokens, never wire codes:
- * the corpus asserts them so a mutation fails by name. Every grant rejection
- * maps to the generic 401 `unauthorized` on the wire (the matrix layer pins
- * that); the reason here names which check fired for diagnostics only.
- *
- * Crypto runs on `node:crypto` (offline, no staging, no network). Fixture
- * secrets resolve by NAME (`CORPUS_SECRETS`); values never appear in
- * fixtures, diagnostics, or failure messages.
- */
-
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
-/** Stable contract IDs. Pinned against the Rust sources by `tests/bot-contract.spec.ts`. */
 export const BOT_CONTRACT = {
-  /** The one transcode profile (`PROFILE_NAME` in `crates/nntune-core/src/transcode.rs`). */
   profileName: 'opus-64',
-  /** Requested profile when `?profile=` is absent: the verified source bytes. */
   sourceProfile: 'source',
-  /** `track_media.format` for opus-64 artifacts. */
   artifactFormat: 'opus',
-  /** `track_media.bitrate` for opus-64 artifacts (kbps). */
   artifactBitrateKbps: 64,
-  /** Artifact sample rate (Hz). */
   artifactSampleRateHz: 48000,
-  /** Artifact channel count. */
   artifactChannels: 2,
-  /** Grant lifetime cap (`MAX_GRANT_TTL` in `workers/stream/src/grant.rs`). */
   maxGrantTtlSecs: 900,
-  /** Verifier skew (`CLOCK_SKEW_SECS` in `workers/stream/src/grant.rs`). */
   clockSkewSecs: 60,
-  /** Scope the stream route requires (`SCOPE_STREAM_READ`). */
   streamReadScope: 'stream:read',
-  /** Grant envelope version this checker verifies. */
   grantVersion: 'v1',
-  /** Corpus `version` this checker reads; anything else fails loud. */
   corpusVersion: 1,
 } as const;
 
-/**
- * Fixture secrets by name. Synthetic and offline-only: these mint and verify
- * corpus tokens in tests and must never authenticate a real environment.
- * Fixtures name a key; only the name travels in diagnostics.
- */
 const CORPUS_SECRETS: Record<string, string> = {
   corpus: 'bot-contract-corpus-secret-please-ignore',
 };
 
-/**
- * Typed-code registry mirror for the codes the matrix uses. Pinned against
- * `docs/api-errors.md` by `tests/bot-contract.spec.ts` (same mirror +
- * doc-lint shape as the per-worker `api_error` registries).
- */
 export const ERROR_REGISTRY: Record<string, { status: number; retryable: boolean }> = {
   unauthorized: { status: 401, retryable: false },
   provider_auth_expired: { status: 401, retryable: false },
@@ -89,35 +39,25 @@ function fail<T>(reason: string): Check<T> {
   return { ok: false, reason };
 }
 
-/** sha256 hex of `data` (the `sha256("abc")` vector pins the primitive). */
 export function sha256Hex(data: string): string {
   return createHash('sha256').update(data, 'utf8').digest('hex');
 }
 
-/** HMAC-SHA256 of `message` under `secret`, base64url without padding. */
 export function hmacSha256Base64Url(secret: string, message: string): string {
-  // `utf8`: `grant.rs` HMACs the raw segment bytes, so non-ASCII input
-  // must hash its UTF-8 bytes here too (`ascii` would mangle them and flip
-  // the reason from `malformed` to `bad-signature`).
   return createHmac('sha256', secret).update(message, 'utf8').digest('base64url');
 }
 
 function isBase64UrlChar(code: number): boolean {
   return (
-    (code >= 0x41 && code <= 0x5a) || // A-Z
-    (code >= 0x61 && code <= 0x7a) || // a-z
-    (code >= 0x30 && code <= 0x39) || // 0-9
-    code === 0x2d || // -
-    code === 0x5f // _
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2d ||
+    code === 0x5f
   );
 }
 
-/**
- * Strict unpadded-base64url gate mirroring `base64url_decode` in
- * `workers/stream/src/grant.rs`: nonempty ASCII, no length-1-mod-4 input,
- * alphabet only, zero padding bits on a short final quantum. Node's own
- * decoder is lenient, so this gate runs first and the decode after it.
- */
+/** Node's own decoder is lenient, so this gate runs first and the decode after it. */
 export function strictBase64UrlDecode(s: string): Buffer | null {
   if (s.length === 0) return null;
   for (let i = 0; i < s.length; i += 1) {
@@ -152,7 +92,6 @@ function constantTimeEqual(a: Buffer, b: Buffer): boolean {
   return timingSafeEqual(a, b);
 }
 
-/** A verified grant: the parsed `user_id|track_id|exp_unix` payload. */
 export interface ParsedGrant {
   userId: string;
   trackId: string;
@@ -161,12 +100,6 @@ export interface ParsedGrant {
 
 export type GrantRejectReason = 'malformed' | 'bad-signature' | 'expired' | 'ttl-too-long';
 
-/**
- * Verify one `v1` token, following `grant::verify` arm order exactly:
- * envelope shape -> signature bytes -> signature match -> payload bytes ->
- * payload shape -> expiry -> TTL cap. Returns the parsed grant or the
- * reason the token was rejected.
- */
 export function verifyGrant(
   token: string,
   secretName: string,
@@ -183,7 +116,6 @@ export function verifyGrant(
   const payloadB64 = rest.slice(0, dot);
   const sigB64 = rest.slice(dot + 1);
   if (payloadB64.length === 0 || sigB64.length === 0) return fail<ParsedGrant>('malformed');
-  // A second dot hides inside the signature segment: reject before decode.
   if (sigB64.includes('.')) return fail<ParsedGrant>('malformed');
   const sig = strictBase64UrlDecode(sigB64);
   if (sig === null) return fail<ParsedGrant>('malformed');
@@ -202,10 +134,7 @@ export function verifyGrant(
   if (parts.length !== 3) return fail<ParsedGrant>('malformed');
   const [userId, trackId, expRaw] = parts as [string, string, string];
   // Rust `str::parse::<u64>()` accepts one leading `+`: mirror it exactly
-  // (a `+exp` token verifies under `grant::verify`, so the checker must too).
   if (!/^\+?[0-9]+$/.test(expRaw)) return fail<ParsedGrant>('malformed');
-  // Parse the full Rust u64 domain before narrowing to the corpus's numeric
-  // output: a huge but valid expiry is over TTL, not malformed syntax.
   const expBig = BigInt(expRaw);
   if (expBig > 18446744073709551615n) return fail<ParsedGrant>('malformed');
   const nowBig = BigInt(nowUnix);
@@ -264,10 +193,6 @@ function decodeGrantVector(raw: unknown): Check<GrantVector> {
   return { ok: true, value: { id, token, secret, now_unix: nowUnix, expect: { ok: false, reason } } };
 }
 
-/**
- * Check one grant-envelope vector: the token must verify (or reject with
- * the named reason) under the named fixture secret at `now_unix`.
- */
 export function checkGrantVector(raw: unknown): Check<{ id: string }> {
   const decoded = decodeGrantVector(raw);
   if (!decoded.ok) return decoded;
@@ -288,7 +213,6 @@ export function checkGrantVector(raw: unknown): Check<{ id: string }> {
   return { ok: true, value: { id: vec.id } };
 }
 
-/** A verified play URL: the bound track, profile, and grant identity. */
 export interface ParsedPlayUrl {
   trackId: string;
   profile: string;
@@ -310,11 +234,6 @@ export type UrlRejectReason =
   | 'grant-ttl-too-long'
   | 'grant-wrong-track';
 
-/**
- * Verify one signed play URL: https shape, `/play/<track>` path, exactly
- * one grant, at most one profile, then grant verification and track
- * binding. Extra unknown query params are ignored (forward-compatible).
- */
 export function verifySignedUrl(
   url: string,
   secretName: string,
@@ -420,7 +339,6 @@ function decodeSignedUrlVector(raw: unknown): Check<SignedUrlVector> {
   return { ok: true, value: { id, url, secret, now_unix: nowUnix, expect: { ok: false, reason: reason as UrlRejectReason } } };
 }
 
-/** Check one signed-URL vector against its expectation. */
 export function checkSignedUrlVector(raw: unknown): Check<{ id: string }> {
   const decoded = decodeSignedUrlVector(raw);
   if (!decoded.ok) return decoded;
@@ -446,7 +364,6 @@ export function checkSignedUrlVector(raw: unknown): Check<{ id: string }> {
   return { ok: true, value: { id: vec.id } };
 }
 
-/** Range resolution mirroring `RangeOutcome` in `workers/stream/src/range.rs`. */
 export type RangeVerdict =
   | { kind: 'full' }
   | { kind: 'partial'; start: bigint; end: bigint }
@@ -456,8 +373,6 @@ function parseRangeDigits(s: string): bigint | null {
   if (s.length === 0 || !/^[0-9]+$/.test(s)) return null;
   try {
     const value = BigInt(s);
-    // Mirror u64: numerals past u64::MAX fail the parse, they are not
-    // clamped, so they fall back to a full body exactly like `range.rs`.
     if (value > 18446744073709551615n) return null;
     return value;
   } catch {
@@ -465,11 +380,6 @@ function parseRangeDigits(s: string): bigint | null {
   }
 }
 
-/**
- * Resolve a `Range` header value for a body of `len` bytes, mirroring
- * `range::parse` exactly (single `bytes=` ranges only; anything else is a
- * full body; unsatisfiable resolves to 416).
- */
 export function resolveRange(header: string | null, len: number): RangeVerdict {
   const body = BigInt(len);
   if (header === null) return { kind: 'full' };
@@ -501,12 +411,10 @@ export function resolveRange(header: string | null, len: number): RangeVerdict {
   return { kind: 'partial', start, end: end < body ? end : body - 1n };
 }
 
-/** `Content-Range` value for a 206, mirroring `content_range_value`. */
 export function contentRangeValue(start: bigint, end: bigint, len: number): string {
   return `bytes ${start.toString()}-${end.toString()}/${len}`;
 }
 
-/** Content-addressed artifact key, mirroring `artifact_r2_key` (lowercase hex, slash layout). */
 export function artifactR2Key(sha256hex: string): string | null {
   if (sha256hex.length !== 64 || !/^[0-9a-fA-F]{64}$/.test(sha256hex)) return null;
   const sha = sha256hex.toLowerCase();
@@ -652,14 +560,6 @@ function errorVerdict(code: string, step: string): WireVerdict {
   return { status: spec.status, code, retryable: spec.retryable, contentRange: null, step };
 }
 
-/**
- * Compute the wire verdict for one bot byte-fetch attempt under the banked
- * precedence (see the corpus README): bearer -> scope -> membership ->
- * grant -> track binding -> profile binding -> profile value -> artifact
- * presence -> range -> provider auth -> serve. Artifact descriptors are
- * server-side published rows, so a descriptor that contradicts the pinned
- * profile consts fails the row itself (`corpus-error`), whenever present.
- */
 export function computeMatrixVerdict(request: MatrixRequest): Check<WireVerdict> {
   if (request.artifact !== null) {
     const artifact = request.artifact;
@@ -715,7 +615,6 @@ export function computeMatrixVerdict(request: MatrixRequest): Check<WireVerdict>
   return { ok: true, value: { status: 200, code: null, retryable: null, contentRange: null, step: 'serve-full' } };
 }
 
-/** Check one verdict-matrix row: the computed verdict must equal `expect`. */
 export function checkMatrixRow(raw: unknown): Check<{ id: string }> {
   const decoded = decodeMatrixVector(raw);
   if (!decoded.ok) return decoded;
@@ -744,10 +643,6 @@ export interface CorpusFile {
   vectors: unknown[];
 }
 
-/**
- * Decode one corpus file: the `version` must match the checker, ids must be
- * unique non-empty strings. Returns the raw vectors for the typed checkers.
- */
 export function decodeCorpusFile(raw: unknown, name: string): Check<unknown[]> {
   if (!isRecord(raw)) return fail(`corpus-error: ${name} is not an object`);
   if (raw.version !== BOT_CONTRACT.corpusVersion) {

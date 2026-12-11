@@ -8,58 +8,15 @@ import {
 } from '../helpers/access.js';
 import { anonymousApiGet, anonymousApiOptions, apiGet, apiPost } from '../helpers/accounts.js';
 
-// Anonymous API Worker contract (no app session by construction): liveness
-// answers 200, plans, Library and session routes answer the generic 401, and
-// unknown paths answer the 404 envelope.
-//
-// Preflight is an edge concern on staging (TWO-411, option 2): Cloudflare
-// Access answers every OPTIONS itself with a bare 403 and never passes it
-// to the Worker ("Bypass OPTIONS preflight requests to origin" stays off so
-// no unauthenticated request reaches the origin). The live preflight test
-// asserts that edge answer instead of the Worker's. The Worker's own
-// preflight contract (empty 204 on known paths, 404 envelope otherwise, and
-// the exact-Origin CORS grants) is pinned by the Rust unit tests in
-// `workers/api/src/worker_entry.rs`: `render_preserves_empty_preflight_response`
-// and the `cors_headers_*` tests (`cors_headers_preflight_adds_method_and_header_grants`).
-//
-// Sessionless construction here means the Cloudflare Access pair ONLY (no
-// Authorization bearer, no cookies — the Playwright `request` fixture starts
-// cookieless per test). Access itself is the staging edge: every Worker probe below
-// first clears `assertNoAccessWall`, proving the response came from the
-// Worker rather than the edge wall. The same-origin base serves the Worker
-// paths (`/healthz`, `/v1/*`) exactly like the session specs do
-// (`security-sign-out-everywhere.spec.ts`, `scoped-credentials.spec.ts`).
-//
-// NO file-level skip here by design: the
-// offline describe pins the verdict contracts on every PR (via
-// `npm run test:unit`) with no staging, while each live test skips green
-// when STAGING_BASE_URL is unset and fails closed once it is configured:
-// the pair is required before any request (`accessHeaders` throws on a
-// half-set pair), every status is exact, and no probe has a fallback accept.
-// Diagnostics name only the gate (fixed context + status) and cookie names:
-// never a URL, header, or body value. Access admits the pair by issuing its
-// own `CF_Authorization` cookie on every response, so the no-cookie checks
-// exempt exactly that edge cookie (see ACCESS_EDGE_COOKIE).
-
-/** Liveness probe: unauthenticated at the Worker, Access pair only at the edge. */
 const HEALTHZ_PATH = '/healthz';
 
-/** Anonymous 401 probes: plans and Library reads plus session mutations. */
 const ANONYMOUS_401_GET_PATHS = ['/v1/plans', API.library] as const;
 const ANONYMOUS_401_POST_PATHS = ['/v1/session/refresh', '/v1/session/revoke-all'] as const;
 
-/** Unknown-path probe: served by no Worker route, so the catch-all 404 owns it. */
 const UNKNOWN_PATH = '/v1/e2e-probe-no-such-route';
 
-/** Known-path preflight probes (answered by Access): liveness plus the authed surface. */
 const PREFLIGHT_PATHS = ['/healthz', '/v1/plans'] as const;
 
-/**
- * The Worker's single generic anonymous-denial message, pinned in
- * `generic_auth` (`workers/api/src/handlers.rs`): every anonymous 401 body
- * carries this exact message and the Worker’s public request reference. A
- * different message or an additional field could expose account information.
- */
 const GENERIC_ANONYMOUS_401_MESSAGE = 'check your email and try again';
 
 function assertRequestReference(value: unknown, context: string): void {
@@ -78,25 +35,19 @@ export interface DenialProbe {
 /**
  * Cookie the Cloudflare Access edge issues on every response to a request
  * it admitted with the QA service-token pair (exact, case-sensitive name).
- * It is set by the edge in front of staging, not by the Worker, and carries
- * no app session, so it is the only cookie a denial may carry here.
  */
 const ACCESS_EDGE_COOKIE = 'CF_Authorization';
 
 /**
- * Absence check for app cookies on a denial. Only cookie NAMES are read (the
+ * Only cookie NAMES are read (the
  * text before the first `=` of each Set-Cookie line Playwright joins with
- * newlines); values are never read or logged. Any cookie other than the
- * Access edge cookie fails, named in the error.
+ * newlines); values are never read or logged.
  */
 function assertNoSetCookie(headers: Record<string, string>, context: string): void {
   const appCookies: string[] = [];
   for (const [name, value] of Object.entries(headers)) {
     if (name.toLowerCase() !== 'set-cookie') continue;
     for (const line of value.split('\n')) {
-      // The name is before the first `=` of the leading name=value pair
-      // (attributes follow the first `;`). No `=` there means no name:
-      // never echo the raw pair.
       const pair = line.split(';', 1)[0]!;
       const eq = pair.indexOf('=');
       const cookieName = eq === -1 ? '' : pair.slice(0, eq).trim();
@@ -112,12 +63,6 @@ function assertNoSetCookie(headers: Record<string, string>, context: string): vo
   }
 }
 
-/**
- * The generic anonymous 401 verdict: exactly 401, a JSON body that is
- * limited to the generic denial message and a public request reference,
- * with no app cookie. Every failure names the gate (fixed
- * context + status) and key names only, never a value.
- */
 export function assertGenericAnonymous401(probe: DenialProbe): void {
   const { status, headers, bodyText, context } = probe;
   if (status !== 401) {
@@ -182,15 +127,7 @@ async function assertAnonymousWorkerGet(
 
 /**
  * The staging edge preflight verdict: Cloudflare Access's bare 403 for an
- * anonymous OPTIONS, which never reaches the Worker. The Worker has no 403
- * path for OPTIONS and answers only an empty 204 or the JSON 404 envelope,
- * so any of these means the preflight reached it (or something else answered
- * it): a status other than 403, a non-HTML body, the absence of the bare
- * Cloudflare 403 page, a CORS grant (`access-control-allow-*`, set only by
- * the Worker's `cors_headers`), or a cookie. The page carries no Access
- * markers, so the live test pairs this with `assertAccessWall` on an
- * anonymous GET of the same path to prove Access is in front. Failures name
- * the gate and header names only, never a value.
+ * anonymous OPTIONS, which never reaches the Worker.
  */
 export function assertEdgePreflightDenial(probe: DenialProbe): void {
   const { status, headers, bodyText, context } = probe;
@@ -226,13 +163,6 @@ export function assertEdgePreflightDenial(probe: DenialProbe): void {
   }
 }
 
-/**
- * The unknown-path 404 verdict: exactly 404 with the canonical
- * `{code: not_found, message, retryable: false}` envelope (exactly those
- * three keys, mirroring the served `not_found()` pin in
- * `workers/api/src/handlers.rs`), and no cookie. Failures name the gate
- * only, never a value.
- */
 export function assertNotFoundEnvelope(probe: DenialProbe): void {
   const { status, headers, bodyText, context } = probe;
   if (status !== 404) {
@@ -376,9 +306,6 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
         `generic error mixed with typed-envelope key '${key}' must fail`,
       ).toThrow(/exactly the error and request_id keys/);
     }
-    // A distinguishing per-gate message is an existence oracle even with the
-    // right keys: only the exact generic denial passes, and the failure must
-    // not echo the distinguishing text.
     let distinguishing = '';
     try {
       assertGenericAnonymous401({ ...ok, bodyText: workerBody({ error: 'plans not found for this user' }) });
@@ -387,8 +314,6 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     }
     expect(distinguishing, 'distinguishing message must fail').toMatch(/non-generic error message/);
     expect(distinguishing).not.toContain('plans not found for this user');
-    // A superset carrying account fields is an account-data oracle even with
-    // the right message: only the documented keys pass.
     expect(
       () =>
         assertGenericAnonymous401({
@@ -407,7 +332,6 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
         }),
       'extra non-credential key must fail',
     ).toThrow(/exactly the error and request_id keys/);
-    // The failure names the offending key but never its value.
     let credentialed = '';
     try {
       assertGenericAnonymous401({
@@ -433,14 +357,10 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     }
     expect(cookie, 'denials must not set cookies').toMatch(/must not set a cookie/);
     expect(cookie).not.toContain('SENTINEL');
-    // The Access edge cookie alone passes (issued by Cloudflare Access for the
-    // service-token pair, never by the Worker) ...
     assertGenericAnonymous401({
       ...ok,
       headers: { 'set-cookie': 'CF_Authorization=SENTINEL; Path=/; Secure; HttpOnly' },
     });
-    // ... but never covers an app cookie on another Set-Cookie line, nor a
-    // look-alike name.
     for (const setCookie of [
       'CF_Authorization=SENTINEL; Path=/\n__Host-nntune-session=SENTINEL; Path=/',
       'cf_authorization=SENTINEL; Path=/',
@@ -525,8 +445,6 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     };
     assertEdgePreflightDenial(ok);
 
-    // The Worker's own answers (empty 204, JSON 404) mean the preflight
-    // reached the origin: exactly what Access must prevent.
     for (const status of [204, 200, 302, 401, 404]) {
       expect(
         () => assertEdgePreflightDenial({ ...ok, status }),
@@ -588,8 +506,6 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
   });
 
   test('probe paths stay pinned to the anonymous Worker contract', () => {
-    // These assertions pin the paths used by the live probes.
-    // Configured staging legs check them against the served Worker.
     expect(HEALTHZ_PATH).toBe('/healthz');
     expect([...ANONYMOUS_401_GET_PATHS]).toEqual(['/v1/plans', '/api/library']);
     expect([...ANONYMOUS_401_POST_PATHS]).toEqual([
@@ -611,8 +527,6 @@ test.describe('anonymous API Worker contract (staging)', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Sessionless by construction: Access pair only. A present Authorization
-    // header would mean an app session credential leaked into this probe.
     const headers = accessHeaders();
     expect(headers['Authorization'], 'worker probe must carry no app session').toBeUndefined();
 
@@ -659,9 +573,6 @@ test.describe('anonymous API Worker contract (staging)', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Session mutations read the session cookie plus the exact configured
-    // Origin: the Origin below exercises the session gate (no cookie), not
-    // the Origin gate — both collapse to the same generic 401.
     const headers: Record<string, string> = {
       ...accessHeaders(),
       Origin: new URL(baseURL).origin,
@@ -729,10 +640,6 @@ test.describe('anonymous API Worker contract (staging)', () => {
       test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
       return;
     }
-    // Same-origin browser-shaped preflight from a fresh anonymous context:
-    // no Access pair, no bearer, no cookies, no follow. Access answers it at
-    // the edge (TWO-411 option 2). The Worker's preflight contract is
-    // unit-tested in `workers/api/src/worker_entry.rs` (see file header).
     const corsHeaders: Record<string, string> = {
       Origin: new URL(baseURL).origin,
       'Access-Control-Request-Method': 'GET',

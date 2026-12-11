@@ -8,42 +8,15 @@ import {
   readProviderBudget,
 } from '../helpers/provider-budget.js';
 
-// Provider 430 control: one direct NNTP connection to the real staging
-// provider asserting a never-posted article answers 430 (no such article).
-// This is the journey's live provider proof that costs almost nothing: no
-// NZB is fetched, only a greeting + AUTHINFO + one STAT + QUIT cross the
-// wire (~1 connection, ~1 KB).
-//
-// Owner rules, enforced by construction:
-// - Budget: the run-wide cap comes from E2E_NNTP_MAX_CONNECTIONS (default 2,
-//   hard max 10 — see helpers/provider-budget.ts). This leg opens exactly one
-//   connection and never exceeds it.
-// - 502 fail-fast: a 502 (too many connections) at any point throws a clear
-//   error immediately. No retry loops that could hold connections — including
-//   Playwright's own CI retry, disabled for this file below. The socket is
-//   closed in a `finally` on every path.
-// - Minimal traffic: the probe message-ID is minted fresh per run under the
-//   reserved `.invalid` TLD (never a real posting, never NZB content) and the
-//   leg fetches only the STAT reply.
-// - Evidence: a counts-only JSON attachment (peak connections, bytes read,
-//   verdict) — no IDs, no subjects, no content. Peak + bytes are also reported
-//   in the PR evidence comment.
-//
-// File-level skip: pre-deploy (no STAGING_BASE_URL) the whole file skips
-// without touching the network. See health.spec.ts.
 test.skip(
   !process.env.STAGING_BASE_URL,
   'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.',
 );
 
-// No Playwright retries for this file: a retried control would open a second
-// provider connection after a failure, which is exactly the retry loop the
-// 502 fail-fast rule forbids. One attempt, then red.
 test.describe.configure({ retries: 0 });
 
 const STEP_TIMEOUT_MS = 20_000;
 
-/** Read one CRLF-terminated NNTP reply line, counting bytes, with a deadline. */
 function readReplyLine(
   socket: import('node:net').Socket,
   buffer: { text: string; bytes: number },
@@ -94,8 +67,6 @@ test('provider answers 430 for a never-posted article on one connection', async 
         'password from the environment (secret names only — never values).',
     );
   }
-  // The probe ID is minted, never posted, never NZB content: only counts
-  // (never its value) enter evidence.
   const probeId = mintProbeMessageId();
 
   let peakConnections = 0;
@@ -106,11 +77,6 @@ test('provider answers 430 for a never-posted article on one connection', async 
     servername: endpoint.host,
   });
   peakConnections = 1;
-  // Fail fast on connect: no retries, no reconnects — an unreachable provider
-  // is a red control, not a wait loop. The deadline timer is cleared on both
-  // outcomes (and listeners removed on timeout) so a fast success does not
-  // leave a 20 s timer holding the Playwright worker open after the socket
-  // is destroyed.
   const connected = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.off('secureConnect', onSecureConnect);
@@ -132,11 +98,6 @@ test('provider answers 430 for a never-posted article on one connection', async 
     socket.once('error', onSocketError);
   });
 
-  // Every exit path closes the one connection: success, 502 fail-fast,
-  // auth failure, timeout. No path holds the socket. Evidence attaches on
-  // failure too (verdict 'error', still counts-only) so a 502 or an auth
-  // rejection leaves peak-connection/byte evidence for the provider-budget
-  // investigation instead of an empty attachment list.
   let statVerdict = 'error';
   let failure: unknown = null;
   try {
@@ -191,8 +152,6 @@ test('provider answers 430 for a never-posted article on one connection', async 
     peakConnections = Math.max(peakConnections, 1);
   }
 
-  // Counts-only evidence: peak connections + bytes fetched. Never the probe
-  // ID, credentials, host, or any content.
   const evidence = {
     peakConnections,
     bytesFetched: buffer.bytes,
@@ -206,10 +165,6 @@ test('provider answers 430 for a never-posted article on one connection', async 
       contentType: 'application/json',
     });
   } catch (error) {
-    // Evidence must never mask the control outcome: the original protocol
-    // failure still propagates first below. But a green control with no
-    // counts evidence is a silent pass, so an attach failure with no
-    // protocol failure propagates as its own error.
     attachError = error;
   }
   if (failure) throw failure;

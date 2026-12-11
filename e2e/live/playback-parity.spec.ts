@@ -4,9 +4,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { analyseHandover } from '../helpers/audio-probe.js';
 import { audioEvent, installAudioProbe, readAudioProbe } from '../helpers/audio-probe-page.js';
 
-// Proof for the eight player features on the real stream. Each check records
-// pass/fail instead of throwing so one missing feature never hides the rest.
-// Screenshots (the signed-in owner's own account) go only to NNTUNE_LIVE_SHOTS.
 const shots = process.env.NNTUNE_LIVE_SHOTS;
 const viewports = {
   desktop: { width: 1440, height: 900 },
@@ -21,12 +18,6 @@ const attempt = async (name: string, run: () => Promise<string | void>) => {
 const shoot = async (page: Page, name: string) => { if (shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: `${shots}/${name}.png` }); } };
 const optionsButton = (page: Page) => page.getByRole('button', { name: 'Playback options' });
 
-/**
- * Plays track 1 of Lover through to its end and judges the change to the next track from the real output.
- * The first part runs at 8x so the whole track is buffered from its start (a seek would split the buffer, and
- * a split buffer rightly keeps the player on the ordinary end-of-track advance); the last 90 s play at speed 1, so the hand-over
- * (which starts up to about 65 media seconds early at 8x) happens at normal speed.
- */
 async function handover(page: Page) {
   await playLover(page);
   const outgoing = await audio(page).evaluate((a: HTMLAudioElement) => a.currentSrc);
@@ -41,8 +32,6 @@ async function handover(page: Page) {
   const early = (await transitionMarks(page)).filter((name) => name === 'committed').length - marksBefore.filter((name) => name === 'committed').length;
   const probe = await readAudioProbe(page);
   const at = (type: 'ended' | 'playing', src: string) => probe.events.find((event) => event.type === type && event.src === src)!.t;
-  // Real tracks carry their own fade-outs and silences, so the hand-over is timed from the media events: how long after
-  // the old track ended the new one started playing (0 when it was already playing).
   const lagMs = Math.max(0, at('playing', incoming) - at('ended', outgoing));
   return { ...analyseHandover(probe, outgoing, incoming), lagMs, early: early > 0 };
 }
@@ -116,7 +105,6 @@ liveSuite('playback parity', () => {
       await page.keyboard.press('Escape');
     });
 
-    // The change between two real tracks: gapless first, then a 6 s crossfade.
     await attempt('3 gapless: gap between tracks (ms)', async () => {
       const h = await handover(page);
       record('3 gap_ms', true, String(Math.round(h.lagMs)));
@@ -136,7 +124,6 @@ liveSuite('playback parity', () => {
       expect(h.early, JSON.stringify(h)).toBe(true);
       expect(h.overlapMs, JSON.stringify(h)).toBeGreaterThan(3000);
       expect(h.lagMs, JSON.stringify(h)).toBe(0);
-      // No dropout while blending; the exact dip and bump depend on how the real tracks end and begin.
       expect(h.steadyDb + h.minDb, JSON.stringify(h)).toBeGreaterThan(-40);
       expect(h.peak, JSON.stringify(h)).toBeLessThanOrEqual(1);
       return JSON.stringify(h);
