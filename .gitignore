@@ -48,6 +48,7 @@ wrangler.toml.bak
 
 *.sql.gz
 /dump/
+/.apply-progress
 
 .DS_Store
 Thumbs.db
