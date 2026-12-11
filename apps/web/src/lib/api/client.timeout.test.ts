@@ -136,6 +136,18 @@ describe('ApiClient request deadline', () => {
 		expect(fetchFn).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([401, 403, 404, 409])('settles an admin invite-tree %i at once, without its stalled body', async (status) => {
+		const stalled = new ReadableStream<Uint8Array>();
+		const fetchFn = vi.fn(async () => new Response(stalled, { status })) as unknown as typeof fetch;
+		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
+		const tracked = track(client.readAdminInviteTree('u1', null, new AbortController().signal));
+
+		await vi.advanceTimersByTimeAsync(0);
+		expect(tracked.settled).toBe(true);
+		expect(tracked.failure).toMatchObject({ status, retryable: false, paywall: null });
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
 	it('lets the next request on the same client succeed after a deadline abort', async () => {
 		const signals: (AbortSignal | undefined)[] = [];
 		let hang = true;
