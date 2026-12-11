@@ -81,6 +81,7 @@ impl Tags {
 
 const RETAIN_SECS: u64 = 86_400;
 const STAGING_TONE_BYTES: u64 = 177_175;
+// fixtures/synthetic-flac/private-staging/tone-a.flac (CC0).
 const STAGING_TONE_SHA256: &str =
     "c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259";
 const CLEANUP_SECS: u64 = 10;
@@ -482,6 +483,8 @@ impl<'a> ProgrammaticSink<'a> {
                     publication::digest_reserved(&tx, verified, scope.environment, scope.library)
                         .await
                         .map_err(upload_error)?;
+                // End it before the writer is freed: tokio-postgres sends a dropped transaction's
+                // ROLLBACK unawaited, and the other lane would queue behind it.
                 tx.rollback().await.map_err(|_| INGEST_UNAVAILABLE)?;
                 return if reserved {
                     Err(retry(DIGEST_RESERVED))

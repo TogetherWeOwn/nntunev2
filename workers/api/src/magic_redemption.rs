@@ -71,6 +71,8 @@ const INSERT_AUDIT: &str =
 const PG_DB_NOW: &str = "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT";
 const PG_USER_ROW_LOCK: &str = " FOR KEY SHARE";
 
+// Hyperdrive pools backends between round trips, so a named prepared statement
+// (`sN`) can collide or vanish; these binds feed unnamed `query_typed` calls.
 fn pg_params<'a>(
     params: &'a [Param<'a>],
 ) -> Vec<(&'a (dyn tokio_postgres::types::ToSql + Sync), Type)> {

@@ -47,6 +47,7 @@ use crate::vault::{
 const HYPERDRIVE_BINDING: &str = "HYPERDRIVE";
 const MIRROR_HYPERDRIVE_BINDING: &str = "MB_DB";
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
+// TWO Music abandons a live request after 15 s, and the match is its slowest step.
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 const LIVE_MATCH_TIMEOUT_MS: u64 = 10_000;
 const COVER_READ_MS: u64 = 4_000;
@@ -10042,6 +10043,8 @@ struct DohAnswer {
     data: String,
 }
 
+// Dropping a JsFuture does not cancel its fetch: keep the controller alive through
+// `response.json()` and abort on every exit.
 struct AbortDohOnDrop(Option<worker::AbortController>);
 
 impl Drop for AbortDohOnDrop {
@@ -11341,6 +11344,8 @@ pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
 mod catalogue_art;
 #[path = "catalogue_cache.rs"]
 mod catalogue_cache;
+// The browser playback Worker forwards this path to the general API to keep its Wasm
+// under the Workers size limit.
 #[cfg(not(feature = "browser-playback-worker"))]
 #[path = "catalogue_share_public.rs"]
 mod catalogue_share_public;
@@ -11405,6 +11410,8 @@ pub(crate) async fn forward_general_api(
     let result: WorkerResult<worker::web_sys::Response> = async {
         use worker::wasm_bindgen::JsCast;
 
+        // Send the original body stream: the SDK's HTTP adapter would rebuild the request
+        // from normalized headers.
         let api: worker::worker_sys::Fetcher =
             private_browser_custody::service_fetcher(env, "API_GENERAL")?.into_rpc();
         let response = wasm_bindgen_futures::JsFuture::from(api.fetch(req.inner())?).await?;

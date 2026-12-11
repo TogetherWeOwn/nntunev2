@@ -197,6 +197,7 @@ pub fn retrieve_invoice_request(invoice_id: &str) -> StripeRequest {
     }
 }
 
+// Stripe caps a list page at 100 lines; callers follow `has_more` to the end.
 pub fn list_invoice_lines_request(
     invoice_id: &str,
     starting_after: Option<&str>,

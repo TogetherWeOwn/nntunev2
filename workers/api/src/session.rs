@@ -8,6 +8,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub const CLOCK_SKEW_SECS: u64 = 60;
 pub const MAX_SESSION_SECS: u64 = 86_400;
 pub const DBSC_COOKIE_TTL_SECS: u64 = 600;
+// Browsers cap one cookie at 4096 bytes.
 const MAX_TOKEN_BYTES: usize = 4096;
 const MAC_B64_BYTES: usize = 43;
 pub const PRIVILEGE_REAUTH_WINDOW_SECS: u64 = 600;

@@ -45,6 +45,8 @@ RETURNING jsonb_build_object('id', public_id, 'name', name)::text";
 const RENAME: &str = "UPDATE playlists SET name = $2 WHERE id = $1
 RETURNING jsonb_build_object('id', public_id, 'name', name)::text";
 
+// Under READ COMMITTED, Postgres rechecks this predicate when a fence or removal
+// won the row lock first.
 const APPEND: &str = concat!(
     "
 WITH next AS (

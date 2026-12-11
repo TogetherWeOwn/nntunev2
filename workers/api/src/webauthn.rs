@@ -456,6 +456,7 @@ pub fn verify_assertion(
         &signed_message(authenticator_data, client_data_json),
         signature,
     )?;
+    // Authenticators without a counter always report 0 (WebAuthn §6.1.1).
     if (parsed.sign_count != 0 || stored_sign_count != 0) && parsed.sign_count <= stored_sign_count
     {
         return Err(WebAuthnError::Invalid);

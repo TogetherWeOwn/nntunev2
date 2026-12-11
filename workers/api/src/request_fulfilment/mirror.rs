@@ -62,6 +62,8 @@ pub(super) fn isrc_sql() -> String {
     )
 }
 
+// Rust and Postgres `lower` disagree on these characters (U+0130 lowers to `i` plus
+// U+0307), so they are translated before lowering.
 const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
      '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
 
@@ -152,6 +154,8 @@ fn album_at_sql() -> String {
     )
 }
 
+// MusicBrainz reuses recordings across a remaster, so a remaster's barcode never
+// confirms the original edition.
 const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \

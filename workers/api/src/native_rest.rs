@@ -290,6 +290,7 @@ pub fn revoke_all_for_user(records: &mut [NativeRestRecord], user_id: &str) -> u
     revoked
 }
 
+// The auth scheme is case-insensitive (RFC 7235 §2.1).
 pub fn extract_bearer_key(authorization: Option<&str>) -> Result<&str, CredentialError> {
     let header = authorization.ok_or(CredentialError::Unauthenticated)?;
     let (scheme, token) = header

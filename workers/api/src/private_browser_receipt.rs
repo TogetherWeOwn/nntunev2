@@ -215,6 +215,8 @@ pub(crate) async fn service_streams(
     Ok(Some(u32::try_from(streams).map_err(|_| StoreError)?))
 }
 
+// tokio-postgres sends a dropped transaction's ROLLBACK without waiting, and the next
+// transaction on this connection would queue behind the account fence it still holds.
 pub(crate) async fn refuse<R>(
     tx: PgTransaction<'_>,
     outcome: ServiceOpen<R>,
@@ -567,6 +569,7 @@ impl PrivatePlayback<'_> {
             let Some(requested) = requested else {
                 return Ok(ServiceOpen::Refused);
             };
+            // Each sequential statement costs a Hyperdrive round trip, so these go in one flight.
             let (timeout, service, locked, matching) = join4(
                 tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),
                 service_streams(&tx, user, false),

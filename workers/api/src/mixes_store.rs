@@ -33,6 +33,8 @@ LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
 ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
     r.mbid ASC, t.medium_no ASC, t.track_no ASC";
 
+// Probe each artist through the release table's artist index (the LATERAL join):
+// `artist_mbid = ANY(..)` over the whole table makes Postgres scan millions of rows.
 const MORE_SQL: &str = "\
 WITH w AS (SELECT u.a, u.ord FROM unnest($1::text[]::uuid[]) WITH ORDINALITY AS u(a, ord)), \
 ed AS (SELECT w.ord AS rank, x.* FROM w CROSS JOIN LATERAL ( \
