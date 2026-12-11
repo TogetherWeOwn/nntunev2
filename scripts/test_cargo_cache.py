@@ -830,6 +830,15 @@ class RetentionTests(unittest.TestCase):
         self.row['status'] = 'blocked'
         self.assertIn('nonterminal', self.reason())
 
+    def test_rows_sharing_one_target_refuse_the_whole_audit(self):
+        other = self.worktrees / 'live-card'
+        other.mkdir()
+        (other / 'target').symlink_to(self.target)
+        self.inventory['workspaces'].append(self.row | {
+            'path': str(other), 'issue_id': 'fixture-live', 'status': 'in_progress', 'live_run': True})
+        with self.assertRaisesRegex(cache.Refusal, 'ambiguous target attribution'):
+            self.audit()
+
     def test_missing_stale_ambiguous_and_incomplete_inventory_refused(self):
         for update in ({'complete': False}, {'process_scope': 'container'},
                        {'captured_at_unix': self.now - 61},
