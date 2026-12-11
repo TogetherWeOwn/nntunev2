@@ -1,3 +1,7 @@
+//! `opus-64`: ffmpeg (`libopus`) pins 48 kHz stereo but randomises the Ogg page serial even
+//! under `-fflags +bitexact`, so [`normalize_ogg_serial`] rewrites it for byte-identical output.
+//! `opusenc --serial` is deterministic but keeps the input rate and channel count.
+
 /// Profile name carried on grant bindings and API `?profile=` values.
 pub const PROFILE_NAME: &str = "opus-64";
 pub const FORMAT: &str = "opus";
@@ -47,6 +51,7 @@ pub fn ffmpeg_argv(input: &str, output: &str) -> Vec<String> {
     ]
 }
 
+// Ogg page framing offsets (RFC 3533 §6).
 const OGG_CAPTURE: &[u8; 4] = b"OggS";
 const OGG_MIN_HEADER: usize = 27;
 const OGG_SERIAL_OFFSET: usize = 14;
@@ -91,6 +96,7 @@ fn ogg_crc(data: &[u8]) -> u32 {
 pub enum OggNormalizeError {
     Empty,
     BadCapture { offset: usize },
+    /// Page version is not the RFC 3533 version 0 this parser reads.
     UnsupportedVersion { offset: usize, version: u8 },
     Truncated { offset: usize },
 }

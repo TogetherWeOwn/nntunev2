@@ -152,6 +152,7 @@ pub fn resolve_trace_id(header: Option<&str>) -> String {
     }
 }
 
+/// A process-local counter, not wall-clock time: `SystemTime::now` panics on wasm32.
 fn fallback_trace_id() -> String {
     static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
     let seq = FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);

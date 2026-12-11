@@ -202,6 +202,7 @@ pub fn run_repair(
                 }
                 fs::rename(&staged, work.join(&file.file_name))?;
             }
+            // Missing target: par2 recreates it from recovery blocks.
             Err(_) if file.role == FileRole::Data && file.size == 0 => {}
             Err(_) => return Err(ApiError::new(400, "scratch_input_mismatch")),
         }
