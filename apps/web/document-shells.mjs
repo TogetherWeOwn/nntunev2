@@ -56,6 +56,8 @@ export function withDocumentShells(cloudflare, buildSha) {
 				directives?.['report-uri'] || directives?.sandbox || Object.values(reportOnly ?? {}).some(Boolean)) {
 				throw new Error('The prerendered document adapter must preserve the configured HTTP-only CSP directives');
 			}
+			const members = [...builder.prerendered.pages.keys()].filter((path) => !documentPaths.some((known) => known === path));
+			if (members.length) throw new Error(`Cannot prerender a member document: ${members.join(', ')}`);
 			const pages = builder.getBuildDirectory('output/prerendered/pages');
 			const shells = Object.fromEntries(documentPaths.map((path) => {
 				const page = builder.prerendered.pages.get(path);
