@@ -111,6 +111,22 @@ describe('snapshot round-trip', () => {
 		expect(loadSnapshot(storage)?.items.map((i) => i.id)).toEqual(['account-b']);
 	});
 
+	it('never reads snapshot bytes left behind once their auth context is gone', () => {
+		const storage = memoryStorage({
+			[LIBRARY_SNAPSHOT_KEY]: JSON.stringify({ savedAt: '2026-10-15T12:00:00.000Z', items: [item('legacy')] })
+		});
+		const undeletable: SnapshotStorage = {
+			...storage,
+			removeItem: (key) => {
+				if (key.startsWith(LIBRARY_SNAPSHOT_KEY)) throw new Error('denied');
+				storage.removeItem(key);
+			}
+		};
+		saveSnapshot(undeletable, [item('account-a')], 1_000);
+		clearSnapshot(undeletable);
+		expect(loadSnapshot(undeletable)).toBeNull();
+	});
+
 	it('returns null for missing, corrupt, or foreign payloads', () => {
 		expect(loadSnapshot(memoryStorage())).toBeNull();
 		expect(
