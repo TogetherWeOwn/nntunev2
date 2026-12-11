@@ -13,9 +13,6 @@ a migration, an API, a writer integration or proof of readiness.
   accepted contracts, each marked `integrated: false`, with the shared lock/CAS
   key set, the snapshot, the linearization point and the post-unwrap and
   post-audit rereads. The outbox is not the synchronous fence.
-- `crates/nntune-core/src/provider_authority_store.rs`: a deterministic,
-  detached model (not declared in `lib.rs`, no caller). It is reachable only
-  from the acceptance adapter under `tests/support/`.
 
 ## Uniqueness and replay scopes (recorded, not guessed)
 
@@ -30,5 +27,4 @@ a migration, an API, a writer integration or proof of readiness.
 ## What is not proven
 
 Real PostgreSQL syntax, locking and races, installed privileges, any real writer
-participation, deployment and runtime readiness. The model only shows the
-intended ordering with a single in-memory record.
+participation, deployment and runtime readiness.
