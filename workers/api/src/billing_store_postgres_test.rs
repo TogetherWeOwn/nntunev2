@@ -110,6 +110,7 @@ async fn checkout_reservation_and_price_mapping(observer: &Client) {
     use crate::billing_reconcile::CreateOpOutcome;
     const OP: &str = "7f000000-0000-4000-8000-000000000001";
     const RACE: &str = "7f000000-0000-4000-8000-000000000002";
+    const REBIND: &str = "7f000000-0000-4000-8000-000000000003";
     const PRICE: &str = "price_checkout_fixture";
     let reserve = async |operation, user, customer| {
         with_fixture_store(async |store| {
@@ -214,6 +215,34 @@ async fn checkout_reservation_and_price_mapping(observer: &Client) {
         assert!(!marked);
     }
     sql("UPDATE public.users SET deleting_at = NULL WHERE id = 'native_billing_other';").await;
+    for settled in ["succeeded", crate::billing_reconcile::SUPERSEDED_OP_STATE] {
+        observer
+            .execute(
+                "UPDATE billing_operations SET state = $2 WHERE id = $1::text::uuid",
+                &[&aged.id, &settled],
+            )
+            .await
+            .unwrap();
+        let marked = with_fixture_store(async |store| {
+            store
+                .update_checkout_operation(&aged.id, "submitted", PRICE, Some("cs_fixture"))
+                .await
+        })
+        .await
+        .unwrap();
+        assert!(!marked, "a {settled} operation must never be marked again");
+    }
+    let rebind = reserve(REBIND, OTHER_USER, "cus_other").await.unwrap();
+    assert!(created(&rebind));
+    let rebound = with_fixture_store(async |store| {
+        store.load_reconcile_input(OTHER_USER, None).await.unwrap()
+    })
+    .await;
+    assert_eq!(
+        rebound.stripe_customer_id.as_deref(),
+        Some("cus_checkout"),
+        "a later checkout must never replace the bound customer"
+    );
     sql("DELETE FROM billing_operations; DELETE FROM billing_accounts; DELETE FROM plan_prices; DELETE FROM plans WHERE id = 'checkout-fixture';").await;
 }
 
