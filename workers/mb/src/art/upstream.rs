@@ -409,6 +409,18 @@ mod tests {
         assert!(!allowed(
             "https://coverartarchive.org@localhost/release/123"
         ));
+        let mb_api = Url::parse("https://musicbrainz.org/ws/2/release/123").unwrap();
+        for source in [
+            Source::Cover,
+            Source::Wikidata,
+            Source::Commons,
+            Source::CommonsImage,
+        ] {
+            assert!(
+                !trusted_url(source, &mb_api),
+                "reads never call musicbrainz.org"
+            );
+        }
     }
 
     #[test]

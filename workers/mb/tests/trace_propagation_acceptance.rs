@@ -61,3 +61,31 @@ fn trace_echo_rides_the_same_header_name() {
         "inbound_trace_id must resolve the inbound header value, not mint unconditionally"
     );
 }
+
+#[test]
+fn edge_copies_and_search_logs_carry_nothing_from_one_request() {
+    let source = include_str!("../src/lib.rs");
+    let serve = source
+        .split_once("async fn serve(")
+        .expect("serve must exist")
+        .1
+        .split_once("\n    }\n")
+        .expect("serve must close")
+        .0;
+    assert!(
+        serve.contains("let edge_copy = render(&api)?;")
+            && serve.matches("with_trace(").count() == 1,
+        "a cached trace would replay one request's ID to later clients"
+    );
+    let kind_label = source
+        .split_once("let kind_label =")
+        .expect("kind_label must exist")
+        .1
+        .split_once("};")
+        .expect("kind_label must close")
+        .0;
+    assert!(
+        kind_label.contains("Kind::parse("),
+        "the raw `type` query value never reaches a log line"
+    );
+}
