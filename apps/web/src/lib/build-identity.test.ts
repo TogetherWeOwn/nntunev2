@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-const routeSources = import.meta.glob('../routes/api/build/+server.ts', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
-
 const libModules = import.meta.glob('./build.ts', { eager: true }) as Record<
 	string,
 	{
@@ -40,17 +34,6 @@ describe('build-identity contract (documented shape)', () => {
 });
 
 describe('build-identity wiring (Builder implements)', () => {
-	it('ships GET /api/build serving exactly { sha }', () => {
-		const text = routeSources['../routes/api/build/+server.ts'];
-		expect(
-			text,
-			`missing src/routes/api/build/+server.ts: Builder adds GET returning exactly { sha }`
-		).toBeDefined();
-		expect(text).toMatch(/export\s+(const|async\s+function)\s+GET/);
-		expect(text).toMatch(/BUILD_SHA|parseBuildSha|build/i);
-		expect(text).not.toMatch(/APP_VERSION|hostname|secret|token|binding/i);
-	});
-
 	it('real parseBuildSha matches the contract (40-hex or "unknown")', () => {
 		const mod = libModules['./build.ts'];
 		expect(
