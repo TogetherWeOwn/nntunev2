@@ -1,6 +1,3 @@
-//! Unmounted session-only handlers for the normalized Library contract (ADR 0002).
-//! Register only as part of the Library and playlist cutovers.
-
 use super::*;
 use crate::library::{check_name, clamp_page_size, new_public_id, page_cursor, MAX_ITEMS};
 use crate::meter_sink::is_uuid_shaped;
@@ -14,8 +11,6 @@ WHERE u.id = $1 AND u.deleting_at IS NULL AND NOT p.is_public AND p.deleting_at 
   AND ($2::text IS NULL OR p.public_id COLLATE \"C\" < $2 COLLATE \"C\")
 ORDER BY p.public_id COLLATE \"C\" DESC LIMIT $3";
 
-// Keep the canonical track gate shared by the read projection and append.
-// Invite-scoped browser Library admissions have their own access contract.
 macro_rules! owned_membership {
     () => {
         "SELECT 1 FROM public.libraries l
@@ -50,8 +45,6 @@ RETURNING jsonb_build_object('id', public_id, 'name', name)::text";
 const RENAME: &str = "UPDATE playlists SET name = $2 WHERE id = $1
 RETURNING jsonb_build_object('id', public_id, 'name', name)::text";
 
-// Hold one qualifying Library and membership through commit. PostgreSQL
-// rechecks the predicate if an in-flight fence or removal won the row lock.
 const APPEND: &str = concat!(
     "
 WITH next AS (
@@ -68,9 +61,6 @@ SELECT $2, $3::text::uuid, next.position FROM next WHERE next.position < $4
 RETURNING jsonb_build_object('id', id, 'position', position)::text"
 );
 
-// The legacy array is read-only. New entries occupy the suffix after its
-// reserved slots. Reorder requires a complete permutation of that suffix and
-// reuses its occupied positions, including when there are gaps.
 const REORDER: &str = concat!(
     "
 WITH entries AS (
@@ -97,8 +87,6 @@ WITH entries AS (
 SELECT '{\"reordered\":true}' FROM valid"
 );
 
-// Leave the other positions stable, including dormant tombstones. Append
-// keeps using the next tail position, so deleting an interior row leaves a gap.
 const REMOVE: &str = concat!(
     "
 DELETE FROM playlist_tracks e USING playlists p
@@ -187,7 +175,6 @@ fn validate(cmd: Command<'_>) -> Result<(u16, Command<'_>), Response> {
     }
 }
 
-/// Accepts the operation selected by a future HTTP dispatcher.
 pub(super) async fn route(
     ctx: &Ctx<'_, impl Store + SingleUseStore, impl Mailer, impl Dialer, impl AsyncDns>,
     req: &Request,
@@ -259,7 +246,6 @@ pub(super) async fn execute(
         Command::Read(id) => return value(db, READ, &[owner(), (&id, Type::TEXT)]).await,
         _ => {}
     }
-    // Wait for both locks before taking a fresh snapshot for duplicate checks.
     let tx = db.read_committed().await.map_err(|_| StoreError)?;
     let account = tx.query_typed_opt(LOCK_ACCOUNT, &[owner()]).await;
     if account.map_err(|_| StoreError)?.is_none() {

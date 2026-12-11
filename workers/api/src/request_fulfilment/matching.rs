@@ -1,5 +1,3 @@
-//! Source search and MusicBrainz confirmation for one queued job.
-
 use futures_util::stream::{self, StreamExt};
 use nntune_music_source::{
     track_of_recording, tracklist_confirms, without_edition, Isrc, MatchOutcome, MbTracklist,
@@ -14,20 +12,15 @@ use super::{
 };
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
-/// Source albums read in full to compare with a release that has no ISRCs.
 const MAX_TRACKLIST_ALBUMS: usize = 6;
-/// What every candidate said when the source simply does not carry the target.
-/// Any other reason is a real doubt a reviewer could settle.
 const NOT_ON_SOURCE_REASONS: [&str; 4] = [
     "no_source_candidates",
     "matched_other_mbid",
     "no_source_album",
     "no_candidate",
 ];
-/// Mirror verdicts asked ahead of the walk over the one connection.
 const MIRROR_AHEAD: usize = 8;
 
-/// Barcodes first, as only a barcode hit can confirm a release.
 fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
     let upcs = hints.barcodes.iter().filter_map(|v| Upc::parse(v).ok());
     let isrcs = hints.isrcs.iter().filter_map(|v| Isrc::parse(v).ok());
@@ -38,16 +31,11 @@ fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
     out
 }
 
-/// Letters and digits only, lowercased.
 fn key(text: &str) -> String {
     let letters = text.chars().filter(|c| c.is_alphanumeric());
     letters.flat_map(char::to_lowercase).collect()
 }
 
-/// Hits by the target's artist come first, then (a release target) on an album
-/// of its title or (a recording target) of its title: copies on compilations,
-/// or the other tracks of an album found by barcode, must not use up the review
-/// cap before the right one is reached.
 fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, bool) {
     let same_artist = hints
         .artist
@@ -58,19 +46,12 @@ fn likeness(hints: &TargetHints, release: bool, track: &SourceTrack) -> (bool, b
         true => track.album.as_deref().map(bare) == Some(bare(&hints.title)),
         false => key(&track.title) == key(&hints.title),
     };
-    // An album target is told from its compilation copies by artist first; a recording
-    // by its title first, as the source may credit it to fewer artists than MusicBrainz.
     match release {
         true => (!same_artist, !same_title),
         false => (!same_title, !same_artist),
     }
 }
 
-/// A text-search hit that cannot be the target whatever the mirror says of it: another artist
-/// than the target's (a compilation credit never counts), or for a recording another title. Its
-/// review reasons are noise, so a request whose every hit is unrelated is simply not on the
-/// source. A hit by one of the target's own ISRCs or barcodes is never unrelated, however its
-/// names are spelled.
 fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
     let by_isrc = track.isrc.as_ref().is_some_and(|i| {
         hints
@@ -90,7 +71,6 @@ fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
     let other_artist = want
         .as_deref()
         .is_some_and(|w| !generic(w) && !got.is_empty() && !w.contains(&got) && !got.contains(w));
-    // What the hit is called: a recording's own title, or the album a release target is.
     let named = match release {
         true => track.album.as_deref(),
         false => Some(track.title.as_str()),
@@ -104,7 +84,6 @@ fn unrelated(hints: &TargetHints, release: bool, track: &SourceTrack) -> bool {
     other_artist || other_name
 }
 
-/// A failed read while confirming by tracklist: the source or the mirror.
 enum TracklistError {
     Source(MusicSourceError),
     Store(StoreError),
@@ -127,11 +106,6 @@ enum Tracklist {
     NoAlbum,
 }
 
-/// A release or recording whose release has no ISRC in the mirror is confirmed
-/// by a source album that is exactly the release's tracklist: the same artist,
-/// positions, titles and lengths (see [`tracklist_confirms`]). Each walked
-/// track's barcode names the album to read; any album that fits will do, as
-/// each fits only by being the release's own tracklist.
 async fn by_tracklist<D: MatchDeps>(
     d: &D,
     target: &Target,
@@ -150,8 +124,6 @@ async fn by_tracklist<D: MatchDeps>(
         let on_album =
             |t: &SourceTrack| t.upc.as_ref().is_some_and(|u| upc.same_product(u.as_str()));
         let mut album: Vec<_> = found.into_iter().filter(on_album).collect();
-        // A barcode search can miss an album the text search found under that barcode; it
-        // never stands in for a larger album the barcode search listed.
         if !tracklist_confirms(&album, release) {
             let walked_album: Vec<_> = walked.iter().filter(|t| on_album(t)).cloned().collect();
             if album
@@ -161,8 +133,6 @@ async fn by_tracklist<D: MatchDeps>(
                 album = walked_album;
             }
         }
-        // The source's other editions share the tracklist; one the mirror knows by its own
-        // barcode as another release of the group is not this release.
         let Some(first) = album.first() else {
             continue;
         };
@@ -184,9 +154,6 @@ async fn by_tracklist<D: MatchDeps>(
     Ok(Tracklist::NoAlbum)
 }
 
-/// Searches the source (barcode, ISRC, then text) and accepts a
-/// candidate only when the matcher confirms the requested MBID. Returns
-/// the job's next state without saving it; the caller saves by version.
 pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = d.settings();
     let Some(hints) = d.mirror().target_hints(&job.target).await? else {
@@ -207,7 +174,6 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
         };
         let album_requested = job.target.kind == TargetKind::Release
             || (settings.fetch_full_album && job.origin == Origin::Human);
-        // Only hits the walk can reach: candidates not seen yet, up to the review cap.
         let mut seen = candidates.clone();
         let mut found = found;
         found.sort_by_key(|track| likeness(&hints, release_target, track));
@@ -223,25 +189,16 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
             })
             .take(MAX_REVIEW_CANDIDATES - candidates.len())
             .collect();
-        // Verdicts stand alone, so a few are asked ahead; the walk still decides in search
-        // order, and a confirmed hit stops further asks. Every mirror query runs inside
-        // these asks: the connection stops reading while an unpolled ask's rows wait.
         let target = job.target.clone();
         let target = &target;
         let mut outcomes = stream::iter(&reachable)
             .map(|track| async move {
-                // A release without ISRCs is confirmed by its whole tracklist after the walk,
-                // not by one track's barcode: the fetched files carry no ISRC to check the rest.
                 let by_barcode = match track.upc.is_some() && !by_tracks {
                     true => d.mirror().barcode_at(target, track).await?,
                     false => None,
                 };
-                // A barcode of another edition of the group settles it: the title and ISRC
-                // the editions share must not make this album the requested one.
                 let album = match by_barcode {
                     Some(album) => Some(album),
-                    // A release without ISRCs is confirmed by its tracklist alone, never by one track's
-                    // title and ISRC: its fetched files would then be accepted by position only.
                     None if by_tracks || !album_requested || track.album_source_id.is_none() => {
                         None
                     }
@@ -323,12 +280,10 @@ pub async fn match_target<D: MatchDeps>(d: &D, job: Job, now: i64) -> Result<Job
     Ok(transition(job, review, now, now))
 }
 
-/// Several recordings share the track's ISRC and nothing else is wrong.
 fn shared_isrc(outcome: &MatchOutcome) -> bool {
     matches!(outcome, MatchOutcome::NeedsReview { reasons } if reasons.as_slice() == [ReviewReason::IsrcAmbiguous])
 }
 
-/// A recording target accepts either match kind; a release only a release.
 fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> Option<Chosen> {
     let is_target = |mbid: &str| mbid.eq_ignore_ascii_case(&target.mbid);
     let (release, recording) = match outcome {
@@ -352,10 +307,6 @@ fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> 
     })
 }
 
-/// A release target fetches its album, so a candidate without a source album
-/// cannot serve it (`None`). The full-album option widens only human
-/// recording requests whose barcode match confirmed the release; auto-popular
-/// scope follows the target kind.
 pub(super) fn fetch_state(s: &FulfilmentSettings, job: &Job, chosen: Chosen) -> Option<State> {
     let has_album = chosen.candidate.album_source_id.is_some();
     let release = job.target.kind == TargetKind::Release;

@@ -1,5 +1,3 @@
-//! PostgreSQL refresh receipt execution, shared by Hyperdrive and native tests.
-
 use tokio_postgres::types::Type;
 
 use crate::handlers::StoreError;
@@ -23,22 +21,17 @@ fn valid_retry_request(previous: &SessionClaims, next: &SessionClaims, retry_has
         && next.user_id == previous.user_id
         && next.created_at == previous.created_at
         && previous.rotation_counter.checked_add(1) == Some(next.rotation_counter)
-        // The production SHA-256 digest is at most 43 base64url characters.
         && crate::ledger::is_valid_key_field(retry_hash, 43)
 }
 
 /// Serialize before sampling time. Evaluating a volatile clock in an UPDATE's
 /// WHERE clause is not enough: PostgreSQL can evaluate it before a row-lock wait.
-/// The lock, clock, parameter binding, row decoding and commit live here so the
-/// native PostgreSQL contention tests execute the production adapter itself.
 pub async fn rotate_with_retry(
     client: &mut impl PgConnect,
     previous: &SessionClaims,
     next: &SessionClaims,
     retry_hash: &str,
 ) -> Result<Option<SessionClaims>, StoreError> {
-    // A receipt clock may differ from the Worker's clock. Persist the candidate's
-    // already-validated token issuance, never the database receipt timestamp.
     if !valid_retry_request(previous, next, retry_hash) {
         return Err(StoreError);
     }
@@ -62,8 +55,6 @@ pub async fn rotate_with_retry(
     // The clock is sampled ONCE, inside the claim statement AFTER the lock.
     // There is no asynchronous client-side gap between a clock query and the
     // UPDATE. now()/statement_timestamp() could retain an older snapshot.
-    // Keep the portable predicate used by the supplemental SQLite tests, but
-    // substitute its two time inputs with one materialized database clock.
     let claim_sql = format!(
         "WITH claim_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS at) {}",
         ROTATE_SESSION_WITH_RETRY_SQL
@@ -120,8 +111,6 @@ pub async fn rotate_with_retry(
         })
         .transpose()?;
     if let Some(ref issued) = claims {
-        // Decode and validate BEFORE commit: even a broken adapter must not
-        // strand the predecessor by committing an unusable successor token.
         if !valid_token_times(issued)
             || issued.session_id != previous.session_id
             || issued.user_id != previous.user_id

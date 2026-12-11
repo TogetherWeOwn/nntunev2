@@ -5,8 +5,6 @@ use crate::storage_digest_read::uuid_text;
 
 use super::TrialError::{self, Unconfirmed};
 
-/// Resolve only on the upload writer after live preflight. A registered
-/// incomplete attempt must be reconciled before any further provider writes.
 pub async fn registered_header(
     writer: &Client,
     scope: &CompletionScope<'_>,

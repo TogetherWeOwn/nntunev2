@@ -1,11 +1,3 @@
-//! The MusicBrainz lookup for fulfilment over the mirror cluster: what to
-//! ask the source for, and the evidence the pure matcher confirms a source
-//! track against. Album confirmation uses a release barcode, or the release
-//! title with the recording ISRC, and the position and length either way, or
-//! the complete tracklist.
-//! Evidence is never silently cut short: a lookup that hits a row bound
-//! sends the track to review instead of letting the matcher decide.
-
 use nntune_music_source::{
     match_track, without_edition, JobFile, MatchBasis, MatchOutcome, MbEvidence, MbListedTrack,
     MbRecording, MbTracklist, ReviewReason, SourceTrack,
@@ -17,13 +9,10 @@ use super::{AlbumMatch, Mirror, StoreError, Target, TargetHints, TargetKind};
 use crate::catalogue::is_catalogue_mbid;
 use crate::postgres::PgQuery;
 
-/// Rows per evidence list; one more row means the list was cut short.
 pub(super) const MAX_RECORDINGS: i64 = 50;
 
-/// MusicBrainz's special "Various Artists" credit: never text evidence.
 const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
-/// Up to 20 ISRCs of `rec`, the source's own (`src`, may be NULL) first.
 fn isrcs(rec: &str, src: &str) -> String {
     format!(
         "ARRAY(SELECT o.isrc FROM mb_recording_isrc o WHERE o.recording_mbid = {rec} \
@@ -58,12 +47,10 @@ pub(super) const RELEASE_HINTS_SQL: &str = "SELECT r.title, a.name AS artist_nam
      ) AS barcodes FROM mb_release r
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE r.mbid = $1::text::uuid";
 
-/// One row when recording `$1` carries ISRC `$2` and both lengths are within `$4` of each other.
 const TARGET_CARRIES_SQL: &str = "SELECT 1 FROM mb_recording_isrc i \
      JOIN mb_recording rec ON rec.mbid = i.recording_mbid \
      WHERE rec.mbid = $1::text::uuid AND i.isrc = $2 AND abs(rec.duration_ms - $3) <= $4";
 
-/// The recordings carrying ISRC `$1`, at most `$2 + 1`.
 pub(super) fn isrc_sql() -> String {
     let isrcs = isrcs("rec.mbid", "$1");
     format!(
@@ -75,25 +62,12 @@ pub(super) fn isrc_sql() -> String {
     )
 }
 
-/// Title key both sides share: lowercase alphanumerics only, so every pair
-/// the matcher's fold calls equal is kept (the matcher refilters exactly).
-/// The fold's letter-class apostrophe (U+02BC) and the case mappings Rust
-/// and Postgres may disagree on are removed or pinned first.
 const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
      '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
 
-/// Every character Rust's `char::is_whitespace` accepts, which the matcher's
-/// fold trims from a credit's edges.
 const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
      \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
 
-/// Artists whose edge-trimmed name matches escaped `ILIKE` pattern `$1`
-/// (trigram-indexed, never Various Artists), their releases, then recordings
-/// on them titled like `$2`, one row per (recording, release artist). `over`
-/// says a bound was hit, or that some hit's own release is missing or by
-/// another artist than the release it was found on, Various Artists
-/// included: a credit there is no proof of who performed it, so it can only
-/// add ambiguity. One row always comes back.
 pub(super) fn artist_title_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
     let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
@@ -118,13 +92,10 @@ pub(super) fn artist_title_sql() -> String {
     )
 }
 
-/// Characters whose Rust lowercase is not what Postgres's one-character
-/// `lower` gives (U+0130 lowers to `i` plus U+0307): any run there matches.
 fn case_unstable(c: char) -> bool {
     matches!(c, '\u{130}' | '\u{307}' | '\u{212a}')
 }
 
-/// The characters the matcher's fold maps to an ASCII quote or dash.
 fn folds_to_punctuation(c: char) -> bool {
     matches!(
         c,
@@ -132,10 +103,6 @@ fn folds_to_punctuation(c: char) -> bool {
     ) || ('\u{2010}'..='\u{2015}').contains(&c)
 }
 
-/// An `ILIKE` pattern for `artist`: wildcards escaped, anything the matcher
-/// folds to a quote or dash, or other non-ASCII punctuation, a one-character
-/// wildcard; whitespace runs `%`. `None` unless some run of three letters or
-/// ASCII digits keeps the trigram index selective.
 pub(super) fn artist_pattern(artist: &str) -> Option<String> {
     let (mut out, mut run, mut selective) = (String::new(), 0, false);
     for word in artist.split_whitespace() {
@@ -160,17 +127,11 @@ pub(super) fn artist_pattern(artist: &str) -> Option<String> {
     selective.then_some(out)
 }
 
-/// Releases sharing `$2`'s release group, itself first, at most 200.
 const GROUP_RELEASES: &str =
     "SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
      WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
        WHERE mbid = $2::text::uuid) ORDER BY s.mbid LIMIT 200)";
 
-/// The source's album at one position, confirmed by the ISRC on that
-/// position's recording. A release target accepts any release of its group
-/// whose title folds equal to the source's (`$6`) or to the source's without
-/// its edition labels (`$9`), and answers as the requested release; a
-/// recording target stays on its home release.
 fn album_at_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
     let (release_key, source_key, bare_key) = (key("r.title"), key("$6"), key("$9"));
@@ -191,17 +152,6 @@ fn album_at_sql() -> String {
     )
 }
 
-/// The source's album at one position, confirmed by its barcode: `$5` is the
-/// source barcode as a GTIN-14, `$6` its length and `$7` the tolerance, `$8` the
-/// source ISRC (may be NULL). A release target accepts the requested release, or
-/// a release of its group with that barcode, the same known year and the same
-/// recordings in the same order (its edition: MusicBrainz reuses recordings
-/// across a remaster, so a remaster's barcode never confirms the original), and
-/// answers as the requested release; a recording target needs that recording
-/// itself at the position. A recording whose ISRCs do not include the source's
-/// is another recording, whatever its position. The release must carry ISRCs
-/// somewhere: the fetched files are checked by them, and a release without any
-/// is confirmed by its whole tracklist instead.
 const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          SELECT $2::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
@@ -228,8 +178,6 @@ const BARCODE_AT_SQL: &str = "WITH group_releases AS (\
          OR EXISTS (SELECT FROM mb_recording_isrc i WHERE i.recording_mbid = rec.mbid AND i.isrc = $8)) \
      ORDER BY 1, rec.mbid LIMIT 2";
 
-/// `$1` the requested release, `$2` a barcode as 14 digits: whether another release
-/// of `$1`'s group carries it and the requested release itself does not.
 const GROUP_BARCODE_SQL: &str = "SELECT EXISTS (SELECT FROM mb_release_barcode b \
          JOIN mb_release r ON r.mbid = b.release_mbid \
          WHERE b.barcode = $2 AND r.mbid <> $1::text::uuid AND r.release_group_mbid = \
@@ -237,11 +185,6 @@ const GROUP_BARCODE_SQL: &str = "SELECT EXISTS (SELECT FROM mb_release_barcode b
          AND NOT EXISTS (SELECT FROM mb_release_barcode \
            WHERE release_mbid = $1::text::uuid AND barcode = $2) AS known";
 
-/// `$1` the requested release, `$2` the files as JSON, `$3` their count: the
-/// release of `$1`'s group whose whole tracklist the files carry, with the
-/// positions it covers. A release the files equal wins, the requested one
-/// first, so a remaster's files are never taken for the original. Failing that
-/// the requested release may be a subset of the files.
 const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
          SELECT $1::text::uuid AS mbid UNION (SELECT s.mbid FROM mb_release s \
            WHERE s.release_group_mbid = (SELECT release_group_mbid FROM mb_release \
@@ -270,9 +213,6 @@ const ALBUM_FILES_SQL: &str = "WITH group_releases AS (\
      HAVING count(*) = s.n AND (s.n = $3 OR h.release_mbid = $1::text::uuid) \
      ORDER BY s.n = $3 DESC, h.release_mbid = $1::text::uuid DESC, h.release_mbid LIMIT 1";
 
-/// `$1` says release `$2` is the target, else `$2` is a recording and its home
-/// release is used. The release's tracks in position order, only when no track
-/// of it carries an ISRC; one past 200 means the list is cut short.
 const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
        WHERE r.mbid = CASE WHEN $1 THEN $2::text::uuid \
          ELSE (SELECT release_mbid FROM mb_recording WHERE mbid = $2::text::uuid) END) \
@@ -286,8 +226,6 @@ const TRACKLIST_SQL: &str = "WITH rel AS (SELECT r.mbid, r.artist_mbid FROM mb_r
          WHERE x.release_mbid = rel.mbid) \
      ORDER BY t.medium_no, t.track_no, rec.mbid LIMIT 201";
 
-/// `$1` the requested release: the positions of its tracks, only when no
-/// track of it carries an ISRC (then the ISRC query above cannot confirm it).
 const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no::int8 AS track \
      FROM mb_track t WHERE t.release_mbid = $1::text::uuid \
        AND t.medium_no > 0 AND t.track_no > 0 \
@@ -295,7 +233,6 @@ const ALBUM_POSITIONS_SQL: &str = "SELECT t.medium_no::int8 AS disc, t.track_no:
          WHERE x.release_mbid = t.release_mbid) \
      ORDER BY 1, 2 LIMIT 201";
 
-/// A mirror lookup past this long logs its kind, even when a deadline drops it unfinished.
 const SLOW_QUERY_MS: u64 = 500;
 
 struct Timed<'a> {
@@ -338,11 +275,9 @@ pub struct PgMirror<C> {
 type Res<T> = Result<T, StoreError>;
 type Param<'a> = (&'a (dyn ToSql + Sync), Type);
 
-/// Evidence rows, and whether a bound cut them short.
 type Found = (Vec<MbRecording>, bool);
 
 impl<C: PgQuery> PgMirror<C> {
-    /// `client` is a connection to the mirror cluster (`MB_DB`).
     pub fn new(client: C) -> Self {
         Self {
             client,
@@ -350,7 +285,6 @@ impl<C: PgQuery> PgMirror<C> {
         }
     }
 
-    /// Slow-lookup records carry this request trace id.
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     pub(crate) fn traced(self, trace: &str) -> Self {
         let trace = Some(trace.to_owned());
@@ -372,9 +306,6 @@ impl<C: PgQuery> PgMirror<C> {
         Ok((rows.iter().map(recording).collect::<Res<_>>()?, over))
     }
 
-    /// The requested release has no ISRC to check a file by, and the fetched
-    /// album was already confirmed track by track (position, title, length)
-    /// before the fetch: the files must cover exactly its positions.
     async fn album_files_by_position(
         &self,
         release: &str,
@@ -440,8 +371,6 @@ fn get<'a, T: tokio_postgres::types::FromSql<'a>>(row: &'a Row, column: &str) ->
     row.try_get(column).map_err(|_| StoreError)
 }
 
-/// A recording row; a missing artist becomes empty text, which never folds
-/// equal to a source artist.
 fn recording(row: &Row) -> Res<MbRecording> {
     let length: Option<i32> = get(row, "duration_ms")?;
     let artist: Option<String> = get(row, "artist_name")?;
@@ -454,7 +383,6 @@ fn recording(row: &Row) -> Res<MbRecording> {
     })
 }
 
-/// The matcher's verdict, unless a cut-short list could have changed it.
 pub(super) fn judge(track: &SourceTrack, evidence: &MbEvidence, cut: [bool; 2]) -> MatchOutcome {
     let outcome = match_track(track, evidence);
     let reason = match (&outcome, cut) {
@@ -502,8 +430,6 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             recordings_for_isrc: by_isrc,
             ..MbEvidence::default()
         };
-        // An ISRC decision outranks text, and text rows only repeat the same
-        // recording lengths, so skip the slow artist lookup when ISRC decides.
         let early = judge(track, &evidence, [isrc_cut, false]);
         if matches!(early, MatchOutcome::RecordingMatch { basis, .. } if basis == MatchBasis::Isrc)
         {
@@ -713,11 +639,6 @@ impl<C: PgQuery> PgMirror<C> {
         let disc = file.file.disc_number.and_then(|n| i32::try_from(n).ok());
         let track = file.file.track_number.and_then(|n| i32::try_from(n).ok());
         let isrc = &file.file.isrc;
-        // A confirmed recording uses its home release when the match did not
-        // confirm one. An album sibling needs an exact position and its ISRC,
-        // or a recording the mirror has no ISRC for on a confirmed release
-        // (its album was confirmed by tracklist before the fetch) whose file's
-        // ISRC is no other recording's.
         let rows = self
             .client
             .query_typed(

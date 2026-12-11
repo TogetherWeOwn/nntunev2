@@ -1,14 +1,6 @@
-//! Acceptance tests for the accounts/auth/session/vault slice.
-//!
-//! Written first (TDD RED): these fail until `nntune_api` implements the
-//! modules. Every test asserts real behavior; fixtures use synthetic
-//! credentials only (public repo: never real secrets).
-
 use nntune_api::{auth, session, vault};
 use nntune_ssrf_guard::FORBIDDEN_VECTORS;
 use std::net::IpAddr;
-
-// --- Sessions: signed cookies, rotation ------------------------------------
 
 fn test_secret() -> Vec<u8> {
     b"test-session-secret-that-is-32-bytes!!".to_vec()
@@ -22,7 +14,6 @@ fn session_roundtrip_and_cookie_attributes() {
     let claims = session::verify_session(&secret, &token, now + 60).expect("valid token");
     assert_eq!(claims.user_id, "user-123");
     assert_eq!(claims.rotation_counter, 0);
-    // Revocation join key: every token carries a unique, non-empty session id.
     assert!(
         !claims.session_id.is_empty(),
         "jti present for row revocation"
@@ -35,8 +26,6 @@ fn session_roundtrip_and_cookie_attributes() {
     );
 
     let header = session::set_cookie_header(&token, 3600);
-    // F-HARD-01 item 2: `__Host-` prefix requirements — Path=/, Secure,
-    // no Domain — are enforced by construction, not convention.
     assert!(
         header.starts_with("__Host-nntune-session="),
         "cookie must carry the __Host- prefix: {header}"
@@ -100,14 +89,11 @@ fn session_rotation_bumps_counter_and_stays_valid() {
     assert_eq!(claims.session_id, old_id, "rotation keeps the row id");
 }
 
-// --- Auth: email magic link --------------------------------------------------
-
 #[test]
 fn magic_link_issue_consume_and_replay_rejected() {
     let now = 1_700_000_000u64;
     let (plaintext, record) =
         auth::issue_magic_link("user-1", "alice@example.com", now).expect("issue");
-    // Hash at rest: the stored record must not contain the plaintext token.
     assert!(!record.token_hash.contains(&plaintext));
     let consumed = auth::consume_magic_link(record, &plaintext, now + 60).expect("first use works");
     assert_eq!(consumed.user_id, "user-1");
@@ -129,7 +115,6 @@ fn magic_link_expired_and_wrong_token_rejected_with_generic_error() {
     let now = 1_700_000_000u64;
     let (plaintext, record) =
         auth::issue_magic_link("user-1", "alice@example.com", now).expect("issue");
-    // >15 min: expired.
     let err = auth::consume_magic_link(record, &plaintext, now + 901).unwrap_err();
     assert_eq!(err, auth::AuthError::Invalid, "login errors stay generic");
     let (_, record2) = auth::issue_magic_link("user-1", "alice@example.com", now).expect("issue");
@@ -137,15 +122,12 @@ fn magic_link_expired_and_wrong_token_rejected_with_generic_error() {
     assert_eq!(err2, auth::AuthError::Invalid, "no user-enumeration oracle");
 }
 
-// --- Auth: passkey challenge lifecycle ---------------------------------------
-
 #[test]
 fn passkey_challenge_origin_rp_expiry_single_use_enforced() {
     let now = 1_700_000_000u64;
     let c =
         auth::new_registration_challenge("nntune.example.com", "https://nntune.example.com", now)
             .expect("valid config");
-    // Happy path: exact origin + rp match, fresh, first use.
     let c2 = auth::verify_and_consume_challenge(
         c,
         "nntune.example.com",
@@ -154,7 +136,6 @@ fn passkey_challenge_origin_rp_expiry_single_use_enforced() {
     )
     .expect("valid challenge");
     assert!(c2.consumed);
-    // Replay: single-use.
     assert!(auth::verify_and_consume_challenge(
         c2,
         "nntune.example.com",
@@ -162,7 +143,6 @@ fn passkey_challenge_origin_rp_expiry_single_use_enforced() {
         now + 61
     )
     .is_err());
-    // Wrong origin / wrong rp rejected.
     let c3 =
         auth::new_registration_challenge("nntune.example.com", "https://nntune.example.com", now)
             .expect("valid config");
@@ -173,7 +153,6 @@ fn passkey_challenge_origin_rp_expiry_single_use_enforced() {
         now + 60
     )
     .is_err());
-    // Expired (5-min window).
     let c4 =
         auth::new_registration_challenge("nntune.example.com", "https://nntune.example.com", now)
             .expect("valid config");
@@ -202,18 +181,14 @@ fn passkey_challenge_rejects_wrong_rp_with_matching_origin() {
 #[test]
 fn passkey_challenge_misconfiguration_rejected_without_panic() {
     let now = 1_700_000_000u64;
-    // Empty RP id and non-https origins are generic rejections, never panics.
     assert!(auth::new_registration_challenge("", "https://nntune.example.com", now).is_err());
     assert!(
         auth::new_registration_challenge("nntune.example.com", "http://evil.example.com", now)
             .is_err()
     );
     assert!(auth::new_registration_challenge("nntune.example.com", "not-a-url", now).is_err());
-    // Localhost http stays allowed for dev.
     assert!(auth::new_registration_challenge("localhost", "http://localhost:8787", now).is_ok());
 }
-
-// --- Vault: envelope encryption ----------------------------------------------
 
 fn test_kek() -> [u8; 32] {
     [0x11u8; 32]
@@ -223,9 +198,7 @@ fn test_kek() -> [u8; 32] {
 fn vault_user_binding_rejects_swapped_rows() {
     let kek = test_kek();
     let blob = vault::encrypt_vault(&kek, 1, "user-1", b"secret").expect("encrypt");
-    // Ciphertext moved to another user's row must not decrypt (AAD binds user_id).
     assert!(vault::decrypt_vault(&kek, "user-2", &blob).is_err());
-    // Wrong KEK must not decrypt.
     assert!(vault::decrypt_vault(&[0x22u8; 32], "user-1", &blob).is_err());
 }
 
@@ -243,8 +216,6 @@ fn vault_kek_rotation_rewraps_without_plaintext() {
     assert!(vault::decrypt_vault(&old_kek, "user-1", &rotated).is_err());
 }
 
-// --- Vault: validation + SSRF guard ------------------------------------------
-
 struct FakeDns;
 impl vault::DnsResolver for FakeDns {
     fn resolve(&self, host: &str) -> Vec<IpAddr> {
@@ -253,11 +224,7 @@ impl vault::DnsResolver for FakeDns {
             "index.example.com" => vec!["93.184.216.34".parse().unwrap()],
             "internal.example.com" => vec!["10.0.0.5".parse().unwrap()],
             "loop.example.com" => vec!["127.0.0.1".parse().unwrap()],
-            // Attacker-controlled name resolving to an IPv4-mapped IPv6
-            // address hiding a private target: must still be rejected.
             "mapped.example.com" => vec!["::ffff:10.0.0.5".parse().unwrap()],
-            // Shared documentation vector (single owner:
-            // `nntune_ssrf_guard::FORBIDDEN_VECTORS`): no literal copy.
             "doc.example.com" => vec![FORBIDDEN_VECTORS[2].parse().unwrap()],
             _ => vec![],
         }
@@ -357,8 +324,6 @@ fn vault_indexer_url_has_ssrf_guard() {
 
 #[test]
 fn vault_indexer_requires_https_even_for_public_host() {
-    // F-TRANS-01 Gap 1 (RED): `http://` to a public host must be Invalid —
-    // the indexer API key would otherwise travel in cleartext.
     let plaintext = vault::IndexerConfig {
         url: "http://index.example.com/api".into(),
         api_key: "idx-key".into(),
@@ -376,9 +341,6 @@ fn vault_indexer_requires_https_even_for_public_host() {
 
 #[test]
 fn vault_provider_plaintext_password_requires_explicit_opt_in() {
-    // F-TRANS-01 Gap 2: password auth with `tls: false` sends the password
-    // in cleartext — rejected by default, accepted only with the explicit
-    // per-row opt-in (flagged for the UI warning + audit log).
     let denied = vault::ProviderConfig {
         host: "news.example.com".into(),
         port: 119,
@@ -405,7 +367,6 @@ fn vault_provider_plaintext_password_requires_explicit_opt_in() {
         acknowledged.audit_action(),
         vault::INSECURE_PLAINTEXT_AUDIT_ACTION
     );
-    // TLS default stays unflagged.
     let tls = vault::ProviderConfig {
         tls: true,
         allow_insecure_plaintext: false,
@@ -421,7 +382,6 @@ fn vault_responses_never_contain_secrets() {
     let json = serde_json::to_string(&summary).unwrap();
     assert!(json.contains("provider_configured"));
     assert!(!json.contains("s3cret"), "no secret material in responses");
-    // Audit events carry ids, results, and a real timestamp — never secrets.
     let now = 1_700_000_000u64;
     let ev = vault::audit_event("user-1", "vault.update", true, "203.0.113.7", now);
     assert_eq!(ev.at, now, "audit timestamp is the event time");

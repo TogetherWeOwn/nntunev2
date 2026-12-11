@@ -1,6 +1,3 @@
-//! The mirror lookup against real mirror tables, on the fulfilment CI
-//! step's template copy of the migrated `nntune_ci`.
-
 use nntune_music_source::{Isrc, JobFile, MatchBasis, MatchOutcome, ReviewReason};
 
 use super::fixtures::track;
@@ -131,9 +128,6 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     assert_eq!(matches(&[first, second]).await, None);
 }
 
-/// A request for one edition is met by a sibling edition of its release
-/// group that the source's album equals, and a title differing only in
-/// punctuation still names the album.
 #[tokio::test]
 async fn an_album_matches_a_sibling_edition_of_the_release_group() {
     const GROUP: &str = "f6f6f6f6-0000-4000-8000-000000000001";
@@ -197,8 +191,6 @@ const TWIN: [&str; 5] = [
 const VARIOUS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 const SHARED_ISRC: &str = "USBBB8700001";
 
-/// The shared Various Artists row, which tests running at once both need:
-/// a serializable conflict on it is retried.
 async fn various(client: &tokio_postgres::Client) {
     let sql = format!(
         "INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
@@ -215,9 +207,6 @@ async fn various(client: &tokio_postgres::Client) {
     panic!("the Various Artists row stayed contended");
 }
 
-/// Ambiguity the bounds and filters must not hide: a second recording whose
-/// title has a leading tab, an ISRC that sorts after 20 others on one of two
-/// recordings, and a Various Artists compilation that is never evidence.
 #[tokio::test]
 async fn mirror_evidence_keeps_ambiguity_visible() {
     let client = super::postgres_tests::connect().await;
@@ -276,12 +265,6 @@ async fn mirror_evidence_keeps_ambiguity_visible() {
 
 const C: &str = "c3c3c3c3-0000-4000-8000-0000000000";
 
-/// Text evidence never confirms past what it saw: an alternate take whose
-/// twin's home is a compilation, a title twin spelled with the letter-class
-/// apostrophe, a recording homed on another artist's release (also one only
-/// a wildcard matched), a no-break-space credit twin, and an artist
-/// whose releases overrun the bound. The source may spell a credit with the
-/// letter-class apostrophe and still match.
 #[tokio::test]
 async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
     let client = super::postgres_tests::connect().await;
@@ -384,9 +367,6 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
     );
 }
 
-/// The source calls an album an edition the mirror does not ("thank u, next
-/// (Edited)", "Eternal Atake (Deluxe) - LUV vs. The World 2"); ISRC, position
-/// and length still decide.
 #[tokio::test]
 async fn an_edition_label_in_the_source_album_title_does_not_block_the_match() {
     const ARTIST: &str = "e7e7e7e7-0000-4000-8000-000000000001";
@@ -421,14 +401,11 @@ async fn an_edition_label_in_the_source_album_title_does_not_block_the_match() {
     let edition = "Eternal Fixture (Deluxe) - LUV vs. The World 2";
     assert!(matches!(at(edition, 224_000).await,
         Some(MatchOutcome::Match { release_mbid, .. }) if release_mbid == RELEASE));
-    // Position and length still have to agree, and so does the name.
     assert!(at(edition, 240_000).await.is_none());
     assert!(at("Eternal Fixture (Deluxe)", 224_000).await.is_none());
     assert!(at("Another Album", 224_000).await.is_none());
 }
 
-/// A release with no ISRC at all: its tracklist is offered for confirmation,
-/// and a fetched album's files must cover exactly its positions.
 #[tokio::test]
 async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_position() {
     const ARTIST: &str = "d8d8d8d8-0000-4000-8000-000000000001";
@@ -475,9 +452,7 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
             (2, "UGLY BOY", Some(190_000))
         ]
     );
-    // A recording uses its home release.
     assert_eq!(list(TargetKind::Recording, SECOND).await, Some(by_release));
-    // One ISRC anywhere on the release, or no such release: no offer.
     assert_eq!(list(TargetKind::Release, MIXED).await, None);
     assert_eq!(list(TargetKind::Release, FIRST).await, None);
 
@@ -511,7 +486,6 @@ async fn a_release_without_isrcs_offers_its_tracklist_and_confirms_files_by_posi
         .await
         .unwrap()
         .is_none());
-    // A release that has ISRCs is only ever confirmed by them.
     assert!(mirror
         .album_files_match(MIXED, &[at(1), at(2)])
         .await
@@ -534,11 +508,6 @@ fn at_barcode(
     source
 }
 
-/// Real cases (12-09): the source carries each album under the barcode
-/// MusicBrainz holds for it, with no ISRC in the mirror (ZAMA ZAMA), a different
-/// album name (Eternal Atake) or three pressings of one edition and a remaster
-/// in one release group (thank u, next). The barcode, the position and the
-/// length decide.
 #[tokio::test]
 async fn a_barcode_confirms_the_album_the_source_carries() {
     const ARTIST: &str = "ba0b0b0b-0000-4000-8000-000000000001";
@@ -607,10 +576,7 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     };
     let (r, s) = (TargetKind::Release, TargetKind::Recording);
 
-    // ZAMA ZAMA (one ISRC here, so its files can be checked by it afterwards); the source UPC
-    // has a leading zero, MusicBrainz's does not.
     let zero = |isrc| at_barcode("0111111111118", 1, 1, 100_000, isrc);
-    // A release without any ISRC is confirmed by its whole tracklist, never by one track's barcode.
     assert_eq!(verdict(r, ZERO, zero(None)).await, None);
     assert_eq!(verdict(s, ZERO_REC, zero(None)).await, None);
     let zama = |disc, no, ms, isrc| at_barcode("0193436474290", disc, no, ms, isrc);
@@ -626,7 +592,6 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         verdict(s, UGLY, zama(1, 2, 190_900, None)).await,
         Some((ZAMA.into(), UGLY.into()))
     );
-    // Not the recording asked for, a length 3 s off, another position, another disc, another barcode.
     assert_eq!(verdict(s, STIEK, zama(1, 2, 190_000, None)).await, None);
     assert_eq!(verdict(r, ZAMA, zama(1, 1, 207_000, None)).await, None);
     assert_eq!(verdict(r, ZAMA, zama(1, 3, 204_000, None)).await, None);
@@ -642,7 +607,6 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         None
     );
 
-    // Eternal Atake: the source's album name differs; ISRC and length agree.
     let atake = |ms, isrc| at_barcode("0075679820310", 1, 1, ms, Some(isrc));
     assert_eq!(
         verdict(r, ATAKE, atake(224_000, "USAT22001372")).await,
@@ -652,14 +616,11 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         verdict(s, MYRON, atake(224_000, "USAT22001372")).await,
         Some((ATAKE.into(), MYRON.into()))
     );
-    // A different ISRC on a recording that has one is another recording.
     assert_eq!(
         verdict(r, ATAKE, atake(224_000, "USAT22009999")).await,
         None
     );
 
-    // thank u, next: the source's third pressing confirms the requested first one,
-    // but the remaster's barcode never confirms the original or the other way round.
     for upc in ["0602577497452", "0602577464997", "0602577497421"] {
         let got = verdict(
             r,
@@ -693,8 +654,6 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
         Some((REMASTER.into(), IMAGINE.into()))
     );
 
-    // A barcode of another release of the group marks the source album as another edition
-    // (Clayman: the 2000 original under the remaster's title and ISRCs). Nothing else does.
     let elsewhere = |kind, mbid: &'static str, upc| {
         let (mirror, target, source) = (&mirror, target(kind, mbid), imagine(upc));
         async move { mirror.other_edition(&target, &source).await.unwrap() }
@@ -706,7 +665,6 @@ async fn a_barcode_confirms_the_album_the_source_carries() {
     assert!(!elsewhere(r, ZAMA, "0602577497452").await);
     assert!(!elsewhere(s, IMAGINE, "0602577400000").await);
 
-    // The hints name the requested release's barcode first, then its group's, as the source writes them (13 digits).
     let hints = |kind, mbid: &'static str| {
         let (mirror, target) = (&mirror, target(kind, mbid));
         async move {

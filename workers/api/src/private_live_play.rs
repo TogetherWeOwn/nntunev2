@@ -1,6 +1,3 @@
-//! A service account's play of a track the music source is still
-//! downloading for it: no receipt and no private storage, only a lease slot
-//! and a live grant that the Stream relay turns into the source's bytes.
 use super::*;
 use crate::{
     ledger::is_valid_key_field,
@@ -13,9 +10,6 @@ use crate::{
     },
 };
 
-/// The request's job must be one this account supports, still open, and
-/// already started at the source. Only `fetching`, `pulling` and `ingesting`
-/// carry the source job id.
 const LIVE_JOB_SQL: &str = "SELECT j.source_job_id FROM public.track_request_supporters s \
      JOIN public.track_requests r ON r.id = s.request_id \
      JOIN public.fulfilment_job_requests m ON m.request_id = r.id \
@@ -32,9 +26,6 @@ pub struct LiveReceipt {
 }
 
 impl PrivatePlayback<'_> {
-    /// Start a live play in one of the service plan's lease slots. Like a
-    /// service key's private play, each start is a new play with one fixed
-    /// window and no heartbeat; the same `session` replaces its own slot.
     pub(crate) async fn open_live_key(
         &self,
         db: &mut impl PgConnect,
@@ -51,7 +42,6 @@ impl PrivatePlayback<'_> {
             };
             let tx = db.read_committed().await.map_err(|_| StoreError)?;
             let start = seconds(now())?;
-            // Account fence, then the plan row, as every other start orders them.
             let priority = LIVE_PRIORITY;
             let (timeout, streams, locked, job) = futures_util::future::join4(
                 tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS),

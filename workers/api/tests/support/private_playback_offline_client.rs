@@ -2,8 +2,6 @@ use super::PgClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_postgres::{Config, NoTls};
 
-// Complete only the driver's startup over an in-memory pipe. Every database
-// operation on the returned client fails because its driver is gone.
 pub(crate) async fn offline_client() -> PgClient {
     let (client, mut server) = tokio::io::duplex(256);
     let mut config = Config::new();

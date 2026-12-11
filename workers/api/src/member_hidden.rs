@@ -1,7 +1,3 @@
-//! `/v1/me/hidden`: songs and artists a member has hidden. Cookie session
-//! only, never an API key. The labels are what the member saw when they hid
-//! the item, so the manage list needs no catalogue lookup.
-
 use super::*;
 use crate::preference_rows::{HiddenKind, HiddenRow};
 
@@ -56,8 +52,6 @@ where
     }
 }
 
-/// `PUT` hides the item (a repeat refreshes its labels); `DELETE` unhides it.
-/// Both are idempotent.
 pub(super) async fn item<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,

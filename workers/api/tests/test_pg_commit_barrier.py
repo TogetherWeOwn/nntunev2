@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pure tests for the disposable PostgreSQL acknowledgement barrier."""
 import importlib.util
 import struct
 import unittest

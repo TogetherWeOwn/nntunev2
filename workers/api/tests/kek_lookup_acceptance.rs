@@ -1,6 +1,3 @@
-//! Version-pinned KEK selection survives retirement of the user credential API.
-//! No routes, database, network or credential payloads are involved.
-
 use nntune_api::{handlers::Config, vault};
 
 fn config(key: [u8; 32], version: u32) -> Config {
@@ -32,7 +29,6 @@ fn lookup_is_version_pinned_and_unknown_versions_never_fall_back() {
         assert!(vault::decrypt_vault(selected, "row-owner", &blob)
             .is_ok_and(|plain| plain == b"opaque payload"));
     }
-    // Even identical key bytes do not authorize an unprovisioned version.
     let unknown = vault::encrypt_vault(&current, 97, "row-owner", b"opaque payload").unwrap();
     assert!(vault::decrypt_vault(&current, "row-owner", &unknown).is_ok());
     assert!(config.kek_by_version(unknown.kek_version).is_none());

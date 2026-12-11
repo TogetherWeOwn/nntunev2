@@ -178,7 +178,6 @@ impl MatchDeps for LiveDeps {
     }
 }
 
-/// A live request's strict match. An unarmed or unconfigured source reads as down.
 pub(crate) async fn live_match(
     env: &Env,
     mirror: PgClient,
@@ -201,7 +200,6 @@ pub(crate) async fn live_match(
     super::match_live(&deps, mbid, now).await
 }
 
-/// Starts the live fetch for `(request id, recording mbid, confirmed candidate)`.
 pub(crate) async fn live_start(
     env: &Env,
     app: PgClient,
@@ -217,8 +215,6 @@ pub(crate) async fn live_start(
     start_live(&source, &store, callback, request_id, mbid, chosen, now).await
 }
 
-/// Puts a recording already published to the shared library into the service
-/// account's library, so a play of it never needs a second download.
 pub(crate) async fn admit_account(
     env: &Env,
     account: &str,
@@ -262,7 +258,6 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         false => Ok(Vec::new()),
     };
     let members = members.map_err(|_| "fulfilment_queue_unavailable")?;
-    // Member mode admits the owner's requests by demand too.
     let requests = app
         .query_typed(
             "SELECT r.id, r.target_kind, r.target_mbid FROM public.track_requests r
@@ -332,8 +327,6 @@ fn paid_members(env: &Env) -> bool {
     super::fair_share::paid_members(|name| env.var(name).ok().map(|v| v.to_string()))
 }
 
-/// Member mode serves every supporter's requests, the owner's too; the
-/// cron and the completion callback must agree on it.
 fn fulfilment_store(env: &Env, app: PgClient, owner: &str) -> PgFulfilmentStore<PgClient> {
     if paid_members(env) {
         PgFulfilmentStore::new(app)

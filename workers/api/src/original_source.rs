@@ -1,7 +1,3 @@
-//! Internal original-source service seam, not an HTTP handler. The selected
-//! shared track row supplies expected AAD; only this API/keyring authority
-//! seals/opens. No KEK or DEK crosses the ingest/stream seam.
-
 use nntune_core::original_source::{
     canonical_track_id, valid_source_job, OriginalSource, MAX_CIPHERTEXT_BYTES, PAYLOAD_FORMAT,
 };
@@ -36,8 +32,6 @@ fn context(track_id: &str) -> Context<'_> {
     }
 }
 
-/// Safe bounded projection, with no ciphertext. Store adapters must never
-/// fetch BYTEA (or base64/JSON encode it) until this shape passes validation.
 /// INTEGER and octet_length(BYTEA) are PostgreSQL int4 (Rust i32), including
 /// the selected KEK/length parameters bound by source_envelope_sql.
 #[derive(Clone)]
@@ -71,34 +65,23 @@ impl SourceMetadata {
     }
 }
 
-/// Production adapters use this shape before loading bytes. CASE bounds
-/// text too, so even a corrupt row cannot return an oversized identity.
 pub fn source_metadata_sql() -> &'static str {
     "SELECT track_id::text, CASE WHEN octet_length(source_job_id) <= 64 THEN source_job_id END AS source_job_id, nzb_ref_envelope_version, nzb_ref_payload_format, nzb_ref_kek_version, octet_length(nzb_ref_encrypted) AS ciphertext_len, octet_length(nzb_ref_dek_wrapped_nonce) AS wrap_nonce_len, octet_length(nzb_ref_dek_wrapped) AS wrapped_dek_len, octet_length(nzb_ref_payload_nonce) AS payload_nonce_len FROM track_sources WHERE track_id = $1::text::uuid LIMIT 2"
 }
 
-/// Parameters: track, selected job, exact KEK version, selected ciphertext
-/// length. Every byte-bearing field is bounded in SQL before materializing.
-/// Concurrent rotation/change loses this snapshot or fails authentication;
-/// it never falls back to a different key or an unbounded full-row SELECT.
 pub fn source_envelope_sql() -> &'static str {
     "SELECT nzb_ref_dek_wrapped_nonce, nzb_ref_dek_wrapped, nzb_ref_payload_nonce, nzb_ref_encrypted FROM track_sources WHERE track_id = $1::text::uuid AND source_job_id = $2 AND nzb_ref_kek_version = $3 AND nzb_ref_envelope_version = 2 AND nzb_ref_payload_format = 1 AND octet_length(nzb_ref_encrypted) = $4 AND octet_length(nzb_ref_encrypted) BETWEEN 17 AND 8388624 AND octet_length(nzb_ref_dek_wrapped_nonce) = 12 AND octet_length(nzb_ref_dek_wrapped) = 48 AND octet_length(nzb_ref_payload_nonce) = 12 LIMIT 1"
 }
 
-/// Implemented by the existing internal request/grant authority, never by
-/// parameters decoded from a public raw-source request (no such route exists).
 pub trait SourceReadAuthorization {
     fn authorize(&self, track_id: &str) -> Result<(), SourceServiceError>;
 }
 
 pub trait SourceRepository {
-    /// At most two metadata rows, to detect an invalid duplicate projection.
     fn metadata(
         &mut self,
         track_id: &str,
     ) -> Result<[Option<SourceMetadata>; 2], SourceServiceError>;
-    /// Only after metadata validation, using the SQL byte guards above.
-    /// Nonce conversion happens after the length-guarded row is fetched.
     fn envelope(
         &mut self,
         selected: &SourceMetadata,
@@ -143,9 +126,6 @@ pub fn read_original_source(
     .map_err(|_| SourceServiceError::Invalid)
 }
 
-/// One complete source value for the existing album publish transaction.
-/// A losing first-writer-wins insert must retain the previous entire value,
-/// including its authenticated file binding and range hint.
 pub struct SealedSource {
     pub metadata: SourceMetadata,
     pub envelope: FieldEnvelope,

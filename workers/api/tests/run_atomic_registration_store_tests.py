@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Require and execute the production-seam tests on disposable PostgreSQL.
-
-Ordinary native tests do not require a database. This runner opts in to the
-ignored PostgreSQL tests and fails if the private test module was not compiled,
-if a test disappeared, if the disposable URL is missing, or if a test fails.
-GitHub-hosted CI uses Cargo directly, like the other CI jobs; local invocations
-must use the repository's bounded Cargo pool.
-"""
 
 import os
 from pathlib import Path

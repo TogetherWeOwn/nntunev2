@@ -1,6 +1,3 @@
-//! The reads behind `GET /v1/me/mixes`. The app database holds the member's
-//! own plays and taste marks; the mirror holds what the recordings are.
-
 use std::collections::HashMap;
 
 use tokio_postgres::{types::Type, Error, Row};
@@ -10,10 +7,6 @@ use crate::{
     postgres::PgQuery,
 };
 
-/// The member's likes, then what they hid, banned, disliked or snoozed. A track
-/// target is a recording MBID or a published track id; a published track id
-/// is folded onto its recording here, because the playable set that used to
-/// resolve it is no longer read first.
 const MARKS_SQL: &str = "\
 WITH m AS (\
 (SELECT kind, target_id, TRUE AS love, 0 AS part, created_at AS at FROM public.account_taste \
@@ -27,8 +20,6 @@ FROM m LEFT JOIN public.tracks t ON t.id = CASE WHEN m.kind = 'track' AND m.targ
     '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN m.target_id::uuid END \
 ORDER BY m.part, m.at DESC, m.target_id";
 
-/// One release per recording, as the artist page picks it: an Album, then the
-/// earliest. The artist is the release's.
 const SONGS_SQL: &str = "\
 SELECT DISTINCT ON (rec.mbid) rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
     r.mbid::text AS release_mbid, r.title AS release, r.year, \
@@ -42,14 +33,6 @@ LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
 ORDER BY rec.mbid, (r.release_type = 'Album') DESC NULLS LAST, r.year ASC NULLS LAST, \
     r.mbid ASC, t.medium_no ASC, t.track_no ASC";
 
-/// For each artist, the songs of their three earliest albums (one edition per
-/// album) and of their three newest releases since `$2`, album by album, at
-/// most `$3` songs of the first kind and `$4` of the second, so a long back
-/// catalogue never crowds out what is new. Playable and heard songs are told apart later, once the
-/// playable lookup has answered for these candidates. Each artist is probed by
-/// the release table's artist index (the `LATERAL` join); filtering the whole
-/// table by `artist_mbid = ANY(..)` scans millions of rows. `rank` is the
-/// artist's 1-based place in `$1`.
 const MORE_SQL: &str = "\
 WITH w AS (SELECT u.a, u.ord FROM unnest($1::text[]::uuid[]) WITH ORDINALITY AS u(a, ord)), \
 ed AS (SELECT w.ord AS rank, x.* FROM w CROSS JOIN LATERAL ( \
@@ -76,16 +59,12 @@ SELECT * FROM (SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, \
   LEFT JOIN mb_artist a ON a.mbid = pick.artist_mbid) songs \
 WHERE k <= CASE pass WHEN 0 THEN $3 ELSE $4 END ORDER BY rank, pass, k";
 
-/// The member's finished listens, from the play ledger (a stream of 30 seconds
-/// or more that they did not mark private, minus what they keep out of their
-/// taste), folded onto the recording. The ledger holds no skips.
 pub async fn history(db: &impl PgQuery, user: &str, now: u64) -> Result<Vec<Listen>, Error> {
     let until = i64::try_from(now).unwrap_or(i64::MAX).saturating_add(1);
     let plays = crate::play_counts::history(db, user, 0, until).await?;
     Ok(fold(&plays, now.saturating_sub(30 * 86_400)))
 }
 
-/// Plays per recording, the newest, and how many fall at or after `since`.
 fn fold(plays: &[crate::daylist_plan::Play], since: u64) -> Vec<Listen> {
     let mut by: HashMap<&str, Listen> = HashMap::new();
     for play in plays {
@@ -142,7 +121,6 @@ fn song(row: &Row) -> Result<Song, Error> {
     })
 }
 
-/// Facts for the given recordings; one that has no mirror row is absent.
 pub async fn songs(
     db: &impl PgQuery,
     recordings: &[String],
@@ -155,8 +133,6 @@ pub async fn songs(
         .collect()
 }
 
-/// Up to [`EARLY_PER_ARTIST`] early and [`RECENT_PER_ARTIST`] recent songs of
-/// each artist, artists in the order given.
 pub async fn more_songs(
     db: &impl PgQuery,
     artists: &[String],

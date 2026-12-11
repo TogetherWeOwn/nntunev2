@@ -1,4 +1,3 @@
-//! Internal Stream service projection of the exact committed browser receipt.
 use std::{num::NonZeroU64, time::UNIX_EPOCH};
 
 use nntune_core::playback_custody::{self, CustodySnapshot, PlayClock, LEASE_PATH, RESOLVE_PATH};
@@ -55,7 +54,6 @@ pub(super) fn service_fetcher(env: &Env, name: &str) -> WorkerResult<Fetcher> {
     })
 }
 
-/// Ask Stream to open a protected play's key agreement; its public key.
 pub(super) async fn play_open(
     env: &Env,
     open: &crate::protected_player::PlayOpen<'_>,
@@ -133,7 +131,6 @@ pub(super) fn relay_response(mut upstream: Response) -> WorkerResult<Response> {
     }
     .map_err(worker::Error::from)?;
     // The SDK's HTTP body adapter discards the fixed-length stream size.
-    // The upstream request still carries the browser's abort signal.
     Ok(builder.stream(body.pipe_through(fixed.unchecked_ref())))
 }
 

@@ -19,7 +19,6 @@ use crate::{
     storage_digest_read::uuid_text,
 };
 
-/// A retained, unquarantined object published by the owner in the scope.
 const PUBLISHED: &str = "FROM public.ingest_jobs j
      JOIN public.catalogue_s3_sources s ON s.source_job_id = j.id
      JOIN public.tracks t ON t.id = s.track_id
@@ -55,7 +54,6 @@ pub(crate) async fn published(
         .map_err(|_| UploadError::Unconfirmed)
 }
 
-/// The ticket already serving `track`, when it plays.
 pub(crate) async fn serving(
     writer: &Client,
     track: TrackRow<'_>,
@@ -87,12 +85,6 @@ pub(crate) async fn serving(
         .map_err(|_| UploadError::Unconfirmed)
 }
 
-/// Publishes `track` under `ticket` against an object that already holds
-/// `verified`'s bytes, as [`publish`] would after an upload. The library
-/// keeps one object per digest, so a sibling edition's identical file can
-/// only be published this way. Returns the ticket now serving `track`:
-/// `ticket`, or the twin's own when it already serves this very track;
-/// `None` when no such object exists.
 pub(crate) async fn adopt_twin(
     tx: &mut Transaction<'_>,
     ticket: &str,
@@ -138,7 +130,6 @@ pub(crate) async fn adopt_twin(
         twin.try_get(0).map_err(|_| Unconfirmed)?,
         twin.try_get(1).map_err(|_| Unconfirmed)?,
     );
-    // Re-pointing the track's source would orphan the ticket that serves it.
     if twin.try_get(3).map_err(|_| Unconfirmed)? {
         return twin.try_get(2).map(Some).map_err(|_| Unconfirmed);
     }
@@ -220,7 +211,6 @@ pub(crate) async fn adopt_twin(
     Ok(Some(ticket.to_owned()))
 }
 
-/// Whether another upload holds a live digest lease on `verified`'s bytes.
 pub(crate) async fn digest_reserved(
     tx: &Transaction<'_>,
     verified: &VerifiedFile,
@@ -246,8 +236,6 @@ pub(crate) async fn digest_reserved(
     .map_err(|_| UploadError::Unconfirmed)
 }
 
-/// Ends the digest lease `object`'s upload took, and no other's: a later
-/// attempt's lease names its own object.
 pub(crate) async fn release_lease(
     writer: &Client,
     verified: &VerifiedFile,
@@ -342,8 +330,6 @@ pub(crate) async fn publish(
     fence_owner(tx, owner).await
 }
 
-/// The writer fence (ADR 0002), taken after the inserts: the cron runs far from
-/// the database, and this account's play starts wait while the lock is held.
 async fn fence_owner(tx: &Transaction<'_>, owner: &str) -> Result<(), UploadError> {
     tx.query_typed_opt(
         "SELECT id FROM public.users

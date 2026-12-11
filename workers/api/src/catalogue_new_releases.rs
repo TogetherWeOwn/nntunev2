@@ -1,13 +1,3 @@
-//! `GET /v1/new-releases`: release groups from the MusicBrainz mirror, newest
-//! first by `year` then MBID, until the mirror has full release dates
-//! (PARITY-MB-DATA).
-//!
-//! `mb_release` has no year index, so a global feed cannot sort six million
-//! releases. It reads the last few calendar years one year at a time, in
-//! release-group order, and keeps the groups whose earliest release is that
-//! year; a followed-artists feed uses `mb_release_artist_covering_idx`, sorts,
-//! and shows the same years. The handler adds `available`.
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -27,13 +17,7 @@ const RECORDINGS_SQL: &str = include_str!("catalogue_new_releases/recordings.sql
 pub const MAX_ARTISTS: usize = 50;
 const DEFAULT_LIMIT: usize = 30;
 const MAX_LIMIT: usize = 60;
-/// Both feeds cover this many calendar years, ending with the current one.
 const RECENT_YEARS: i16 = 3;
-/// Release groups read from one year per round, and rounds per request: a
-/// year holds about 200,000, and a cold read costs about 10 ms per group. A
-/// round reads twice what the page still lacks, between these bounds: nearly
-/// every group with a release in the year is new in it, so reading 200 for a
-/// page of 30 only made a cold request slower.
 const SCAN_MIN: usize = 40;
 const SCAN_GROUPS: usize = 200;
 const SCAN_ROUNDS: usize = 5;
@@ -59,8 +43,6 @@ impl Kind {
     }
 }
 
-/// Where a page resumes: after this release group among those first released
-/// in `year`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     pub year: i16,
@@ -72,7 +54,6 @@ impl Cursor {
         crate::b64::encode(format!("{CURSOR_VERSION}:{}:{}", self.year, self.mbid).as_bytes())
     }
 
-    /// Strict inverse of [`Self::encode`]: a cursor has exactly one spelling.
     pub fn decode(raw: &str) -> Option<Self> {
         if raw.is_empty() || raw.len() > 96 {
             return None;
@@ -95,11 +76,9 @@ impl Cursor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewReleasesQuery {
     pub kind: Kind,
-    /// Sorted and distinct; empty means every artist.
     pub artists: Vec<String>,
     pub limit: usize,
     pub cursor: Option<Cursor>,
-    /// The current calendar year (UTC): later releases are announcements.
     pub year_now: i16,
 }
 
@@ -108,14 +87,10 @@ fn is_lower_mbid(raw: &str) -> bool {
 }
 
 impl NewReleasesQuery {
-    /// The oldest year the feed shows.
     fn floor(&self) -> i16 {
         self.year_now - (RECENT_YEARS - 1)
     }
 
-    /// Everything [`read`] uses for the feed without `artists`, and nothing
-    /// about the caller. A followed-artists feed is never cached, so its
-    /// artists are not part of the key.
     pub(crate) fn cache_key(&self) -> String {
         let kind = self.kind.types().join(",");
         url::form_urlencoded::Serializer::new(String::new())
@@ -130,11 +105,6 @@ impl NewReleasesQuery {
     }
 }
 
-/// Parse the raw query string: `type` (`all`, `album`, `single`, `ep`;
-/// default `all`), `artists` (up to 50 lowercase MBIDs, comma separated),
-/// `limit` (1 to 60, default 30) and `cursor`, each at most once. `genre`
-/// waits for a licence-clean genre source. `now` is Unix seconds. The error is
-/// the message of the 422 answer.
 pub fn parse_new_releases_query(raw: &str, now: u64) -> Result<NewReleasesQuery, &'static str> {
     const INVALID: &str = "invalid new releases query";
     let year_now = crate::ledger::period_month_for_timestamp(now)
@@ -191,9 +161,7 @@ pub struct Release {
     #[serde(flatten)]
     pub hit: AlbumHit,
     pub release_mbid: Option<String>,
-    /// `YYYY[-MM[-DD]]`; the mirror has only the year until PARITY-MB-DATA.
     pub release_date: Option<String>,
-    /// What decides `available`; never sent.
     pub recordings: Vec<String>,
 }
 
@@ -213,7 +181,6 @@ struct Item<'a> {
 }
 
 impl Feed {
-    /// The distinct recordings whose playability the response needs.
     pub fn recordings(&self) -> Vec<&str> {
         let mut mbids: Vec<&str> = self
             .items
@@ -225,7 +192,6 @@ impl Feed {
         mbids
     }
 
-    /// A release is available when the caller can play any recording of it.
     pub fn render(&self, available: &Playable) -> serde_json::Value {
         let items = self
             .items
@@ -250,7 +216,6 @@ fn release(row: &tokio_postgres::Row) -> Result<Release, Error> {
     })
 }
 
-/// Read a page on one mirror transaction.
 pub(crate) async fn read(db: &impl PgQuery, query: &NewReleasesQuery) -> Result<Feed, Error> {
     let (mut items, mut next) = if query.artists.is_empty() {
         recent(db, query).await?
@@ -288,7 +253,6 @@ pub(crate) async fn read(db: &impl PgQuery, query: &NewReleasesQuery) -> Result<
     })
 }
 
-/// One more release than a page holds, so the caller knows whether another follows.
 async fn followed(
     db: &impl PgQuery,
     query: &NewReleasesQuery,
@@ -317,8 +281,6 @@ async fn followed(
     Ok((rows.iter().map(release).collect::<Result<_, _>>()?, None))
 }
 
-/// Scan the years from the cursor down to the floor. A short page can still
-/// have a next one: the cursor then marks how far the scan got.
 async fn recent(
     db: &impl PgQuery,
     query: &NewReleasesQuery,

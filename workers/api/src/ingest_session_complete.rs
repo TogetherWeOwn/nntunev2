@@ -1,5 +1,3 @@
-//! Durable, scoped admission for provider completion and media validation.
-
 use nntune_core::digest_geometry::{DigestGeometry, CIPHERTEXT_PART_BYTES};
 use nntune_ingest::multipart::session_upload::begin;
 use sha2::{Digest, Sha256};
@@ -19,8 +17,6 @@ use crate::{
 };
 use UploadError::{Refused, Unconfirmed};
 
-/// The request must reproduce the source and receipt order reserved by the
-/// session. The request hash also pins each opaque provider ETag.
 pub struct CompleteRequest<'a> {
     library: [u8; 16],
     fingerprint: [u8; 32],
@@ -66,8 +62,6 @@ impl<'a> CompleteRequest<'a> {
         scope.library == self.library && scope.fingerprint == &self.fingerprint
     }
 
-    /// A terminal replay checks the complete request identity without
-    /// recovering a provider lease or returning inventory pins.
     #[cfg(target_arch = "wasm32")]
     pub(crate) async fn verify_completed(
         &self,
@@ -135,12 +129,9 @@ impl<'a> CompleteRequest<'a> {
 
 pub struct CompletionClaim {
     pub map_id: [u8; 16],
-    /// A recovered claim permits read-only reconciliation of the provider
-    /// outcome. It never permits another CompleteMultipartUpload request.
     pub first: bool,
 }
 
-/// A matching prior claim skips ListParts and permits only reconciliation.
 pub async fn prior_claim(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -180,8 +171,6 @@ pub async fn prior_claim(
     Ok(prior)
 }
 
-/// Commit the first exact request before the one-time provider submission.
-/// A replay must continue by checking the object with the original marker.
 pub async fn claim(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -236,8 +225,6 @@ pub async fn claim(
     Ok(CompletionClaim { map_id, first })
 }
 
-/// A validated version can be enrolled once. If interrupted after this fence,
-/// the caller reconciles or aborts rather than rewriting unconfirmed sidecars.
 pub async fn start_validation(
     writer: &mut Client,
     auth: Authorization<'_>,
@@ -283,8 +270,6 @@ pub(crate) async fn reserve_verification(
     {
         return Err(Refused);
     }
-    // A lost acknowledgement leaves the reservation occupied. Only the
-    // request that confirmed this commit may open the envelope or media.
     commit(tx, &intent.session, expiry).await
 }
 
@@ -297,8 +282,6 @@ pub(crate) async fn settle_verification(
     invalid_media: bool,
     authentication_failed: bool,
 ) -> Result<(), UploadError> {
-    // Settle the already authorized claim, even when its credential was
-    // revoked during readback. This statement can only retire that session.
     let settled: bool = writer
         .query_typed_one(
             include_str!("ingest_session_verification_settle.sql"),
@@ -321,8 +304,6 @@ pub(crate) async fn settle_verification(
     }
 }
 
-/// Use the caller's locked transaction so digest contention leaves this
-/// sidecar-write fence available for a later, read-only recovery attempt.
 pub(crate) async fn mark_validation(
     tx: &Transaction<'_>,
     intent: &UploadIntent,

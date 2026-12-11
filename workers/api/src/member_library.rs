@@ -1,10 +1,6 @@
-//! `/v1/me/library`: the member's saved albums, followed artists and saved
-//! playlists, with pin to top. Cookie session only.
-
 use super::*;
 use crate::preference_rows::{LibraryDraft, LibraryItem, LibraryKind, LIBRARY_MAX_ITEMS};
 
-/// The newest `saved_at` the column accepts, in milliseconds.
 const MAX_MS: i64 = 253_402_300_799_000;
 const MAX_TRACKS: usize = 2000;
 
@@ -45,7 +41,6 @@ fn text_ok(text: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&text.chars().count()) && !text.contains('\0')
 }
 
-/// Playlists carry their track ids, even if none; the other kinds never do.
 fn draft(
     kind: LibraryKind,
     id: &str,
@@ -117,9 +112,6 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     parse_body(req)
 }
 
-/// The whole list, each saved album showing the cover its page shows today.
-/// The stored `art_path` is the one the client saved, which may be the group's
-/// front image or an edition the page has since moved off; the row is not changed.
 async fn current_covers<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
@@ -243,8 +235,6 @@ where
     }
 }
 
-/// Adds what the account lacks, keeping each item's device `saved_at`; what it
-/// already holds is never overwritten, and anything past the cap is left out.
 pub(super) async fn import<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,

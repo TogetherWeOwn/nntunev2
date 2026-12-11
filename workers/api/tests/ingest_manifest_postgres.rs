@@ -1,4 +1,3 @@
-//! Exact ingest freeze SQL against disposable PostgreSQL, including real locks.
 use nntune_ingest::audio_manifest::AcceptedAudioManifest;
 use nntune_ingest::audio_manifest_store::{FREEZE_SQL, LOAD_SQL};
 use serde_json::json;
@@ -157,7 +156,6 @@ async fn load_distinguishes_unfrozen_original_from_missing_or_fenced_and_returns
         .await
         .unwrap()
         .is_none());
-    // The read never changes the already accepted record, including on refusal.
     let retained: String = db
         .query_one(
             "SELECT accepted_audio_manifest_v1 FROM ingest_originals WHERE job_id=$1",

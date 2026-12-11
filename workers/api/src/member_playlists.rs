@@ -1,9 +1,3 @@
-//! Member playlists: the data layer behind `/v1/me/playlists`. Every write runs
-//! in one transaction that first locks the member's account row, so a member's
-//! writes are serialized and the counts below cannot be raced past, and a
-//! deleting account writes nothing. A playlist that is not the caller's is
-//! never told apart from one that does not exist.
-
 use serde_json::{json, Value};
 use tokio_postgres::types::{ToSql, Type};
 
@@ -15,7 +9,6 @@ use crate::{
 pub const MAX_PLAYLISTS: i64 = 500;
 pub const MAX_FOLDERS: i64 = 100;
 pub const MAX_TRACKS: usize = 5000;
-/// Tracks across all of one member's playlists.
 pub const MAX_MEMBER_TRACKS: i64 = 50_000;
 pub const MAX_COVER_BYTES: usize = 100 * 1024;
 
@@ -27,8 +20,6 @@ pub struct ImportRow {
     pub tracks: Vec<String>,
 }
 
-/// One operation, already validated by the HTTP layer: names are trimmed,
-/// track ids are lower-case MBIDs and list sizes are within the limits.
 pub enum Command<'a> {
     List,
     Create {
@@ -39,8 +30,6 @@ pub enum Command<'a> {
     },
     Read(&'a str),
     ReadPublic(&'a str),
-    /// Public playlists whose name holds every word, best first: `phrase` is
-    /// the whole query, lower-cased, for ranking names that start with it.
     SearchPublic {
         words: Vec<String>,
         phrase: String,
@@ -68,7 +57,6 @@ pub enum Command<'a> {
 }
 
 pub enum Outcome {
-    /// The response body; `null` for a command that answers 204.
     Done(Value),
     Cover(Vec<u8>),
     NotFound,
@@ -76,8 +64,6 @@ pub enum Outcome {
     Invalid(&'static str),
 }
 
-/// A JPEG of exactly 512x512 that is at most [`MAX_COVER_BYTES`], read from its
-/// first frame header.
 pub fn is_cover(bytes: &[u8]) -> bool {
     if bytes.len() > MAX_COVER_BYTES
         || !bytes.starts_with(&[0xff, 0xd8, 0xff])
@@ -144,7 +130,6 @@ const SUMMARY: &str = concat!(
     summary!(),
     "::text FROM public.member_playlists p WHERE p.user_id = $1 AND p.id = $2"
 );
-// The owner's folder is theirs alone, and a deleting owner's playlist is gone.
 const READ_PUBLIC: &str = concat!(
     "SELECT ((",
     summary!(),
@@ -153,8 +138,6 @@ const READ_PUBLIC: &str = concat!(
     ")::text FROM public.member_playlists p JOIN public.users u ON u.id = p.user_id \
      WHERE p.id = $1 AND p.is_public AND u.deleting_at IS NULL"
 );
-// No owner identity or folder, like READ_PUBLIC. A name matches when it holds
-// every word; the few playlists a small invite-only site has need no index.
 const SEARCH_PUBLIC: &str = concat!(
     "SELECT COALESCE(jsonb_agg(s.summary ORDER BY s.prefix DESC, s.updated_at DESC, s.id), '[]'::jsonb)::text \
      FROM (SELECT p.id, p.updated_at, starts_with(lower(p.name), $2) AS prefix, (",
@@ -195,7 +178,6 @@ const DUPLICATE: &str = "INSERT INTO public.member_playlists \
 const COPY_TRACKS: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $2, track_mbid, position, $3 FROM public.member_playlist_tracks WHERE playlist_id = $1";
-// New tracks follow the last one in request order; ones already in are skipped.
 const APPEND: &str =
     "INSERT INTO public.member_playlist_tracks (playlist_id, track_mbid, position, added_at) \
     SELECT $1, m.mbid, (SELECT COALESCE(max(position) + 1, 0) FROM public.member_playlist_tracks \
@@ -224,7 +206,6 @@ const RENAME_FOLDER: &str = "UPDATE public.member_playlist_folders SET name = $3
     WHERE user_id = $1 AND id = $2 RETURNING jsonb_build_object('id', id, 'name', name)::text";
 const DELETE_FOLDER: &str =
     "DELETE FROM public.member_playlist_folders WHERE user_id = $1 AND id = $2";
-// A retried import finds the playlist its first run made, so it adds nothing.
 const IMPORT_PLAYLIST: &str = "WITH made AS (INSERT INTO public.member_playlists \
       (id, user_id, name, import_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5) \
       ON CONFLICT (user_id, import_key) DO NOTHING RETURNING id) \
@@ -285,8 +266,6 @@ async fn folder_is_theirs(db: &impl PgQuery, user: &str, folder: &str) -> Result
     row.try_get(0).map_err(|_| StoreError)
 }
 
-/// Why the member's playlists no longer fit, once a write has landed in the
-/// open transaction; the caller drops the transaction to undo it.
 async fn over_track_limit(
     db: &impl PgQuery,
     user: &str,
@@ -389,7 +368,6 @@ pub async fn execute(
         return Ok(Outcome::NotFound);
     }
     let outcome = write(&tx, user, now, cmd).await?;
-    // Anything else leaves the transaction to roll back on drop.
     if matches!(outcome, Outcome::Done(_)) {
         tx.commit().await.map_err(|_| StoreError)?;
     }

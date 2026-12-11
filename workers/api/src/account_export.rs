@@ -1,7 +1,3 @@
-//! `POST /v1/me/export`: the member's data as a ZIP (format v1,
-//! `docs/account-export-format.md`). Cookie session only, exact Origin.
-//! The Worker entry turns the archive into the binary response.
-
 use super::*;
 
 pub(crate) const PATH: &str = crate::native_rest::MEMBER_EXPORT_PATH;

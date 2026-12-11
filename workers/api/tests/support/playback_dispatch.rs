@@ -1,8 +1,3 @@
-//! Guarded native dispatcher fixture. Use `with_playback_account` for a
-//! committed entitled account and an independent observer. Send real toggle,
-//! issuance, refusal and heartbeat requests via `dispatch` and `request`;
-//! for faults, supply a `playback_store_for_postgres_test` connector that
-//! returns the faulted client only at the intended checkout.
 use super::{clock, dispatch, dispatcher_config, disposable_accounts, token};
 use futures_util::FutureExt;
 use nntune_api::auth::SingleUseStore;
@@ -98,12 +93,7 @@ impl PlaybackAccount<'_> {
         }
     }
 
-    /// Feed the issued grant and its identity unchanged to the native stream
-    /// test; return the stream's exact signed body as the real sink request.
-    /// The nested build is only supported on GitHub-hosted Actions.
     pub fn delivered_batch(&self, issued: &Value) -> Request {
-        // The local Cargo pool assigns this scratch selector alongside its
-        // leased target, which the nested, scrubbed build would not inherit.
         assert!(
             allows_stream_build(
                 std::env::var("GITHUB_ACTIONS").ok().as_deref(),
@@ -113,10 +103,8 @@ impl PlaybackAccount<'_> {
             "the stream delivery fixture requires GitHub-hosted Actions (api-migrations); no nested Cargo build was started"
         );
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        // The stream and API have separate locked dependency graphs and target
-        // directories. Use the compiler beside the invoking Cargo so parallel
-        // rustc calls don't run through rustup after scrubbing the environment.
-        // Pass no DB URL, provider settings, or credentials.
+        // Use the compiler beside the invoking Cargo so parallel rustc calls
+        // don't run through rustup after scrubbing the environment.
         let rustc = Path::new(env!("CARGO")).with_file_name("rustc");
         let mut child = Command::new("timeout")
             .args([
@@ -221,8 +209,6 @@ async fn one_request_reuses_one_app_connection_across_store_calls() {
             counted.set(counted.get() + 1);
             playback_client()
         });
-        // Issuance reads the session, deletion, holder, subscription, caps
-        // and usage before acquisition: seven Store calls, one connection.
         let new_play = fx.request(
             "POST",
             "/v1/plays",
@@ -259,8 +245,6 @@ async fn issued_public_grant_bills_delivered_union_but_unused_grant_does_not() {
         assert!(unused["grant"].as_str().is_some_and(|token| !token.is_empty()));
         assert_ne!(unused["play_id"].as_str().unwrap(), play_id);
 
-        // Only the first grant passed through the stream worker. The second
-        // must add neither a per-play row nor an increment to the plan meter.
         let key = derive_play_idempotency_key(fx.user, TRACK, play_id).unwrap();
         let rows = fx.observer.query(
             "SELECT idempotency_key, track_id, period_month, bytes_served, stream_seconds FROM public.stream_play_ledger WHERE user_id = $1",

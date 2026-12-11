@@ -6,20 +6,12 @@ use serde_json::Value;
 
 const EVIDENCE_API_VERSION: &str = "2024-12-18.acacia";
 
-/// A confirmed observation, not an identity claim. Intentionally opaque:
-/// no Debug, serialization, raw-value accessors, or equality implementation.
 pub(crate) struct ConfirmedCardPayment<'a> {
     customer: &'a str,
     fingerprint: &'a str,
     livemode: bool,
 }
 
-/// Verify an authenticated Stripe Invoice response with `charge` expanded.
-/// The caller must supply the actual response version and configured mode,
-/// the already reconciled paid invoice ID, and the account's uniquely bound
-/// customer ID. Never pass client input or a mutable default payment method.
-/// Shapes and bindings are checked here; response provenance is the caller's
-/// responsibility. Any missing or unsupported evidence is `None`.
 pub(crate) fn confirm_card_payment<'a>(
     response_version: &str,
     livemode: bool,
@@ -94,12 +86,6 @@ pub(crate) enum PaymentSharing {
     Unknown,
 }
 
-/// Compare only observations from the same Stripe account. `SharedCustomer`
-/// describes equal verified customer IDs, not two users sharing a current
-/// billing binding: the unique binding rules that out. For distinct users
-/// with current bindings, only the card fingerprint can match.
-/// A match is a review hint, not grounds for enforcement; a non-match does
-/// not rule out a shared funding card (wallets can use different tokens).
 pub(crate) fn compare(
     issuer: Option<&ConfirmedCardPayment<'_>>,
     invitee: Option<&ConfirmedCardPayment<'_>>,

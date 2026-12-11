@@ -1,12 +1,7 @@
-//! Test-only native REST surface contract; fixtures and identifiers are synthetic.
-//! Builder must not edit this acceptance file. Expected failures are assertion-RED,
-//! not missing APIs: use the existing router and authorization entry points.
-
 use nntune_api::native_rest::{scope_for_operation, RouteDecision, Scope};
 
 #[test]
 fn playlist_item_writes_accept_exactly_one_nonempty_segment() {
-    // Catch prefix-based matching that admits descendants before auth/store spend.
     for method in ["PUT", "PATCH", "DELETE"] {
         assert_eq!(
             scope_for_operation(method, "/v1/playlists/playlist-synthetic"),

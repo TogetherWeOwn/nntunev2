@@ -8,7 +8,6 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 
-// This database is created from template0 by the exact-test Actions step.
 const CONNECTION: &str =
     "host=127.0.0.1 user=postgres password=ci-throwaway dbname=nntune_billing_native sslmode=disable";
 const CALLER_CONNECTION: &str =
@@ -93,12 +92,9 @@ async fn with_store<T>(
         test_mirror: None,
     };
     let result = run(&store).await;
-    // The request slot keeps the last idle connection for reuse; release it
-    // so every driver below can close.
     drop(store.app_client.take_open());
     let drivers = drivers.take();
     assert_eq!(drivers.len(), expected_connections);
-    // Join before discarding the Store to verify the caller released every client.
     for driver in drivers {
         tokio::time::timeout(Duration::from_secs(5), driver)
             .await
@@ -134,9 +130,7 @@ async fn checkout_reservation_and_price_mapping(observer: &Client) {
            ('price_amount', 'checkout-fixture', 'usd', 799, 'month', false, true);",
     )
     .await;
-    // The existing subscription owns USER's live slot.
     assert!(reserve(OP, USER, "cus_already_owned").await.is_err());
-    // The unique customer bind fails after reserving a flight. It must roll back.
     assert!(reserve(OP, OTHER_USER, "cus_already_owned").await.is_err());
     let count: i64 = observer
         .query_one("SELECT count(*) FROM billing_operations", &[])
@@ -673,8 +667,6 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
         .await
         .unwrap();
 
-    // An anchored terminal observation without its anchor is explicitly stale.
-    // The owned transaction checks the lock and target without writing either table.
     let mut stale = remote.clone();
     stale.subscription.status = "canceled".into();
     stale.invoices.clear();
@@ -706,8 +698,6 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
         .is_err());
     assert!(dispatch_caller(USER, TARGET, &remote).await.is_err());
     assert_eq!(snapshot(observer).await, before);
-    // #902 only counted the item plan. #926 lost the first Pro start
-    // when Plus temporarily held the latest end.
     for (plan, start, end) in [("plus", NOW, NOW + 15), ("pro", NOW + 10, NOW + 30)] {
         assert_eq!(
             observer
@@ -1018,8 +1008,6 @@ async fn scheduled_reconciliation_preserves_later_plan_update(observer: &Client)
                 &target,
                 subscription(PLUS, "active", OLD_END, false),
                 async |_| {
-                    // The hourly caller has read the target. These calls commit on
-                    // separate connections before its invoice load returns.
                     let updated = dispatch_caller_at(&user, &target, &update, NOW + 10)
                         .await
                         .expect("ordinary paid plan update commits");
@@ -1191,7 +1179,6 @@ async fn scheduled_reconciliation_preserves_later_plan_update(observer: &Client)
                     let row = subscription_row(&after_renewal.0);
                     assert_eq!(row["paid_invoice_id"], RENEWAL_ANCHOR);
                     assert_eq!(row["cancel_at_period_end"], false);
-                    // Matching proof and an unchanged flag is an exact replay.
                     dispatch(&user, &unmodified)
                         .await
                         .expect("renewal replay succeeds");
@@ -1480,7 +1467,6 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
     check_base().await;
     let before = snapshot(observer).await;
 
-    // 1. Conflicting target identities against existing entitled accounts.
     let end = NOW + 600;
     let mut bad_hist = mk(SUBSCRIPTION, true, "in_native_wrong_history", end);
     bad_hist.read_plan = Some("pro".into());
@@ -1500,7 +1486,6 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
         check_base().await;
     }
 
-    // 2. Concurrent cross-user global target-identity and same-user live-slot collisions.
     observer.execute(
         "INSERT INTO public.users (id, email, created_at) VALUES ($1, 'race-winner@example.test', $3), ($2, 'race-loser@example.test', $3)",
         &[&WINNER, &LOSER, &NOW],
@@ -1557,7 +1542,6 @@ async fn concurrent_collision_and_target_identity_preserve_entitlement_and_relea
         "DROP TRIGGER IF EXISTS native_billing_collision_gate ON public.paid_invoice_history; DROP FUNCTION IF EXISTS public.native_billing_collision_gate();",
     ).await.unwrap();
 
-    // 3. Follow-up fold advances coverage past the renewal settlement allowance cleanly.
     let probe = NOW + 500 + RENEWAL_SETTLEMENT_ALLOWANCE_SECS + 1;
     assert_eq!(entitlement_of(LOSER, probe).await, closed);
     let inv2 = "in_native_slot_race_a_2";

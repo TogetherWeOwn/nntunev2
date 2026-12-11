@@ -1,5 +1,3 @@
-//! Durable enrollment of the one preselected staging upload.
-
 use nntune_core::media::ciphertext_size;
 use tokio_postgres::{types::Type, Client};
 
@@ -24,8 +22,6 @@ pub struct Enrollment<'a> {
 }
 
 impl Enrollment<'_> {
-    /// Register the exact immutable candidate before claiming a provider upload.
-    /// A previous registration must be reconciled or replayed by the caller.
     pub async fn register(
         &self,
         registrar: &mut Client,
@@ -72,7 +68,6 @@ impl Enrollment<'_> {
             return Err(Refused);
         }
 
-        // Only the reservation insert winner creates key material for this attempt.
         let mut fixture = SealedFixture::new(
             self.fixture,
             plaintext,
@@ -169,8 +164,6 @@ impl Enrollment<'_> {
     }
 }
 
-/// Use only the separate read binding. Call again under the scoped outcome
-/// lock so a revoked credential or ended reservation cannot authorize replay.
 pub async fn load_authority(
     reader: &Client,
     credential: &str,
@@ -179,7 +172,6 @@ pub async fn load_authority(
     load(reader, credential, scope, true).await
 }
 
-/// Check the current credential before registering any fixture records.
 pub async fn authorize_enrollment(
     reader: &Client,
     credential: &str,
@@ -354,7 +346,6 @@ pub(crate) async fn connect_stage_role_with_phase(
     connect_role_in_database(env, binding, role, database_oid, expected_database, phase).await
 }
 
-/// Connects through `binding` and proves the exact login and logical database.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn connect_role_in_database(
     env: &worker::Env,

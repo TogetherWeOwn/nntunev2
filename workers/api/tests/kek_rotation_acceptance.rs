@@ -6,12 +6,6 @@ use std::path::PathBuf;
 
 const CURRENT_VERSION: u32 = 2;
 const PER_VERSION_PROGRESS_QUERY: &str = "SELECT kek_version, COUNT(*) AS row_count\n  FROM provider_vaults\n GROUP BY kek_version\n ORDER BY kek_version;";
-// The claim must be a compare-and-swap on the captured envelope identity
-// (the wrapped DEK and its nonce read at claim time), not on
-// user/version alone: a vault PUT replaces the whole envelope at the
-// same KEK version with a fresh DEK, so a version-only guard still
-// matches the replacement row and a rewrap computed from the captured
-// envelope would install the old DEK over the new payload.
 const CONDITIONAL_REWRAP_UPDATE: &str = "UPDATE provider_vaults\n      SET kek_version = $new, dek_wrapped = $w,\n          dek_wrapped_nonce = $n, updated_at = $now,\n          rewrapped_at = $now\n    WHERE user_id = $u AND kek_version = $old\n      AND dek_wrapped = $captured_wrapped\n      AND dek_wrapped_nonce = $captured_wrapped_nonce;";
 
 fn random_test_key() -> [u8; 32] {
@@ -40,9 +34,6 @@ fn migration_path(name: &str) -> PathBuf {
 }
 
 fn kek_rotation_migration_sql() -> String {
-    // Discover by suffix, not number, so a renumber (e.g. resolving a
-    // duplicate migration number) does not break this file; the migration
-    // order acceptance test pins numbering and manifest placement.
     let dir = migrations_dir();
     let mut matches = fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", dir.display()))
@@ -80,7 +71,7 @@ fn fixture_db() -> Connection {
          so Postgres replay of the migration is idempotent"
     );
     // SQLite rejects `ADD COLUMN IF NOT EXISTS`; strip it for this fixture
-    // only. The assertion above keeps the raw Postgres text pinned.
+    // only.
     let sqlite_follow_up = follow_up.replace("ADD COLUMN IF NOT EXISTS ", "ADD COLUMN ");
     db.execute_batch(&sqlite_follow_up)
         .expect("apply KEK rotation follow-up migration");
@@ -138,9 +129,6 @@ fn runbook_text() -> String {
     .expect("read KEK rotation runbook")
 }
 
-/// The normative §6 conditional UPDATE, extracted verbatim from the
-/// runbook so these tests exercise the documented SQL contract itself
-/// rather than a hand-written copy that could drift from it.
 fn documented_rewrap_update_sql() -> String {
     let runbook = runbook_text();
     let section_start = runbook
@@ -156,10 +144,6 @@ fn documented_rewrap_update_sql() -> String {
     section[start..start + end + 1].to_string()
 }
 
-/// Execute the documented §6 UPDATE against the SQLite fixture.
-/// `$name` placeholders are bound positionally in order of appearance;
-/// an unknown placeholder fails loudly so a renamed documented binding
-/// cannot silently change what this test exercises.
 fn execute_documented_rewrap(
     db: &Connection,
     user_id: &str,
@@ -219,8 +203,6 @@ fn insert_vault_row(db: &Connection, user_id: &str, blob: &VaultBlob, updated_at
     .expect("seed encrypted vault row");
 }
 
-/// A vault PUT replaces the whole envelope (fresh DEK, fresh payload)
-/// at whatever KEK version is current for writes at that moment.
 fn replace_vault_row_put(db: &Connection, user_id: &str, blob: &VaultBlob, updated_at: i64) {
     let changed = db
         .execute(
@@ -331,8 +313,6 @@ fn rewrap_records_timestamp_and_mixed_versions_test_only_kek_by_versions() {
     .expect("re-wrap legacy DEK");
     assert_eq!(rewrapped.payload_nonce_b64url, legacy.payload_nonce_b64url);
     assert_eq!(rewrapped.payload_b64url, legacy.payload_b64url);
-    // Persist through the documented §6 conditional UPDATE itself, with
-    // the still-current legacy envelope as the captured claim.
     let now = 1_800_000_000_i64;
     let changed = execute_documented_rewrap(&db, "legacy-user", &legacy, &rewrapped, now);
     assert_eq!(
@@ -384,8 +364,6 @@ fn rewrap_records_timestamp_and_mixed_versions_test_only_kek_by_versions() {
     assert_eq!(version_counts, vec![(1, 1), (CURRENT_VERSION as i64, 2)]);
 }
 
-/// §10 text only, whitespace-collapsed so the pin below keys on the
-/// stated guard, not on markdown line wrapping.
 fn section_10_normalized() -> String {
     let runbook = runbook_text();
     let section_start = runbook
@@ -424,11 +402,6 @@ fn rotation_runbook_documents_per_version_progress_counts() {
 fn compromise_rekey_uses_captured_envelope_cas_not_timestamp_guard() {
     let section_10 = section_10_normalized();
 
-    // Production change that must fail this test: §10 reverting to the
-    // old (`user_id`, `kek_version`, `updated_at`) guard. A same-version
-    // replacement can land in the same `updated_at` tick (see the §6
-    // race tests), so a timestamp-keyed guard would let a stale re-key
-    // overwrite a newer envelope.
     assert!(
         section_10.contains(
             "ONE conditional UPDATE guarded by the same captured-envelope \
@@ -473,9 +446,6 @@ struct SameVersionRace {
     payload_b: &'static [u8],
 }
 
-/// Capture envelope A at KEK version 1 (the rewrap claim read), then a
-/// PUT replaces the row with envelope B — a fresh DEK and payload, but
-/// still KEK version 1, because writes have not flipped yet.
 fn same_version_race_fixture() -> SameVersionRace {
     let db = fixture_db();
     let old_kek = random_test_key();
@@ -517,7 +487,6 @@ fn same_version_race_fixture() -> SameVersionRace {
 fn stale_same_version_rewrap_claim_updates_zero_rows_and_preserves_replacement() {
     let race = same_version_race_fixture();
 
-    // The rewrap is computed from captured envelope A after B replaced it.
     let stale_rewrap = rewrap_dek(
         &race.old_kek,
         &race.current_kek,
@@ -572,7 +541,6 @@ fn lost_claim_reload_and_retry_rewraps_current_envelope_without_losing_new_paylo
     );
     assert_eq!(stale_changed, 0, "premise: the stale claim loses");
 
-    // Reload the current envelope and retry the rewrap against it.
     let (current_row, _, _) = vault_row(&race.db, "race-user");
     assert_blob_eq(&current_row, &race.replacement_b);
     let retry_rewrap = rewrap_dek(

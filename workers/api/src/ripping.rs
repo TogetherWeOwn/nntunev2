@@ -1,15 +1,3 @@
-//! Log-only ripping detector (migration 0103).
-//!
-//! While the `ripping_detector` admin setting is on, the browser media relay
-//! writes one `play_signals` row per play: when it began, how many range
-//! requests it took, how many of them started past the start of the file, and
-//! the network number Cloudflare reports. Nothing here acts on an account. The
-//! admin suspects list reads the last seven days, adds the audio the ledger
-//! counted for each play, and names the patterns each member shows.
-//!
-//! Service accounts (TWO Music) never use the browser relay and are skipped
-//! by the write as well.
-
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,69 +8,35 @@ use crate::admin::SettingKey;
 use crate::handlers::StoreError;
 use crate::postgres::PgQuery;
 
-/// Days of listening the suspects list looks at.
 pub const WINDOW_DAYS: u64 = 7;
-/// A signal row is deleted this long after its play began.
 pub const RETENTION_DAYS: u64 = 30;
-/// The signal write gives up after this long. It runs beside the Stream fetch,
-/// so while the detector is on it can hold the first byte back by at most this.
 pub const SIGNAL_TIMEOUT_MS: u64 = 500;
-/// How long an isolate trusts the setting it last read.
 const SETTING_REFRESH_SECS: u64 = 60;
-/// Rows the suspects read loads at most; `truncated` says when it hit this.
 pub const MAX_ROWS: i64 = 50_000;
-/// Suspects one answer lists.
 pub const MAX_SUSPECTS: usize = 200;
 
 const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 24 * HOUR_MS;
-/// Audio-hours in a UTC day that count as "all day".
 const ALL_DAY_SECONDS: u64 = 20 * 3600;
-/// Distinct UTC hours with audio that count as round the clock.
 const ROUND_THE_CLOCK_HOURS: usize = 20;
-/// Consecutive days both day rules need.
 const RUN_DAYS: u64 = 3;
 const ALBUMS_PER_DAY: usize = 8;
-/// A track counts as played whole at this share of its length.
 const WHOLE_TRACK_PERCENT: u64 = 95;
 const NO_BREAK_SECONDS: u64 = 40 * 3600;
-/// A gap this long between two requests of one play counts as a pause.
 const PAUSE_MS: i64 = 40_000;
 const MIN_TRANSITIONS: usize = 100;
 const MAX_GAP_STD_MS: f64 = 50.0;
-/// A silence this long ends one run of back-to-back plays.
 const RUN_BREAK_MS: u64 = 30 * 60 * 1000;
 const MIN_ASN_PLAYS: usize = 10;
 const HOSTING_SHARE_PERCENT: usize = 50;
 
-/// Cloud and hosting networks. A member behind a VPN on one of these shows the
-/// network pattern alone, which the list marks as weak. Updated by PR.
 const HOSTING_ASNS: &[u32] = &[
-    8075,   // Microsoft
-    12876,  // Scaleway
-    14061,  // DigitalOcean
-    14618,  // Amazon
-    15169,  // Google
-    16276,  // OVH
-    16509,  // Amazon
-    20473,  // Vultr
-    24940,  // Hetzner
-    31898,  // Oracle Cloud
-    36351,  // IBM Cloud
-    45102,  // Alibaba Cloud
-    51167,  // Contabo
-    60781,  // Leaseweb
-    63949,  // Akamai Connected Cloud (Linode)
-    132203, // Tencent Cloud
-    396982, // Google Cloud
+    8075, 12876, 14061, 14618, 15169, 16276, 16509, 20473, 24940, 31898, 36351, 45102, 51167,
+    60781, 63949, 132203, 396982,
 ];
 
-/// Where the entry hands the runtime's network number to the relay. It is
-/// outside the request-header allow-list, so a client cannot supply it.
 pub const ASN_HEADER: &str = "x-nntune-client-asn";
 
-/// The first number of a `bytes=N-...` range, or 0 for no range, a suffix
-/// range or anything else. A range request that starts past 0 is a seek.
 pub fn range_start(range: Option<&str>) -> u64 {
     range
         .and_then(|value| value.strip_prefix("bytes="))
@@ -91,7 +45,6 @@ pub fn range_start(range: Option<&str>) -> u64 {
         .unwrap_or(0)
 }
 
-/// What the relay saw for one request of one play.
 pub struct Signal<'a> {
     pub user_id: &'a str,
     pub track_id: &'a str,
@@ -102,14 +55,9 @@ pub struct Signal<'a> {
 }
 
 thread_local! {
-    /// The setting as this isolate last read it, with the second it was read.
     static SWITCH: Cell<Option<(u64, bool)>> = const { Cell::new(None) };
 }
 
-/// Record one request's signal while the setting is on. While it is off the
-/// relay pays one query a minute per isolate, which also deletes expired rows,
-/// and nothing otherwise. Turning it on takes effect within a minute; turning
-/// it off stops writes at once because the write statement checks it too.
 pub(crate) async fn record_gated(
     client: &impl PgQuery,
     signal: &Signal<'_>,
@@ -118,8 +66,6 @@ pub(crate) async fn record_gated(
     let on = match SWITCH.get() {
         Some((read_at, on)) if now_secs.saturating_sub(read_at) < SETTING_REFRESH_SECS => on,
         _ => {
-            // A refresh that fails or times out leaves "off" for the minute
-            // instead of retrying on every request.
             SWITCH.set(Some((now_secs, false)));
             let on = refresh_on(client, signal.now_ms).await?;
             SWITCH.set(Some((now_secs, on)));
@@ -133,7 +79,6 @@ pub(crate) async fn record_gated(
     }
 }
 
-/// Read the setting and delete up to 100 rows past retention.
 async fn refresh_on(client: &impl PgQuery, now_ms: u64) -> Result<bool, StoreError> {
     let key = SettingKey::RippingDetector.as_str();
     let purge_before = purge_before(now_ms)?;
@@ -156,10 +101,6 @@ fn purge_before(now_ms: u64) -> Result<i64, StoreError> {
     Ok(now.saturating_sub(i64::try_from(RETENTION_DAYS * DAY_MS).unwrap_or(0)))
 }
 
-/// Write one request's signal and delete up to 100 rows past retention, in
-/// one statement. The write needs the setting on and a member who is not a
-/// service account; the clean-up runs either way so turning the setting off
-/// still lets old rows go. The clean-up never touches this play's own row.
 pub(crate) async fn record_on(
     client: &impl PgQuery,
     signal: &Signal<'_>,
@@ -204,7 +145,6 @@ pub(crate) async fn record_on(
     Ok(())
 }
 
-/// Where a track sits in its release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumPosition {
     pub release_id: String,
@@ -213,7 +153,6 @@ pub struct AlbumPosition {
     pub release_tracks: u32,
 }
 
-/// One play: the relay's signal row and the audio the ledger counted for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaySample {
     pub user_id: String,
@@ -222,7 +161,6 @@ pub struct PlaySample {
     pub seeks: u32,
     pub pauses: u32,
     pub asn: Option<u32>,
-    /// Audio delivered for this play, in seconds.
     pub seconds: u32,
     pub duration_ms: Option<u32>,
     pub album: Option<AlbumPosition>,
@@ -243,7 +181,6 @@ impl PlaySample {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
-    /// Stable name of the pattern.
     pub pattern: &'static str,
     pub detail: String,
 }
@@ -251,9 +188,6 @@ pub struct Finding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Suspect {
     pub user_id: String,
-    /// Round-the-clock or all-day listening, or two listening patterns at
-    /// once. The network pattern never adds strength: a member on a VPN in a
-    /// hosting network is weak unless their listening says otherwise.
     pub strong: bool,
     pub plays: usize,
     pub hours: u32,
@@ -268,8 +202,6 @@ pub struct Overview {
     pub suspects: Vec<Suspect>,
 }
 
-/// The patterns each member's plays show, strongest first. Pure: no clock, no
-/// store. `samples` are one window of plays in any order.
 pub fn evaluate(samples: &[PlaySample]) -> Vec<Suspect> {
     let mut by_user: BTreeMap<&str, Vec<&PlaySample>> = BTreeMap::new();
     for sample in samples {
@@ -322,7 +254,6 @@ fn total_seconds(plays: &[&PlaySample]) -> u64 {
     plays.iter().map(|play| u64::from(play.seconds)).sum()
 }
 
-/// First day that starts a run of `RUN_DAYS` consecutive days in `days`.
 fn run_start(days: &BTreeSet<u64>) -> Option<u64> {
     days.iter()
         .copied()
@@ -390,8 +321,6 @@ fn sequential_albums(plays: &[&PlaySample]) -> Option<Finding> {
     })
 }
 
-/// `plays` are one release's whole-played tracks in time order: they cover
-/// every track of the release once, in release order.
 fn whole_album_in_order(plays: &[&PlaySample]) -> bool {
     let positions: Vec<&AlbumPosition> = plays
         .iter()
@@ -469,8 +398,6 @@ fn hosting_network(plays: &[&PlaySample]) -> Option<Finding> {
     })
 }
 
-/// The last `WINDOW_DAYS` of plays before `now_ms`, newest first, with the
-/// audio the ledger counted and each track's place in its release.
 pub(crate) async fn overview_on(
     client: &impl PgQuery,
     now_ms: u64,

@@ -1,14 +1,10 @@
-//! [`Regrant`] over the v2 file listing, with fixed error codes.
-
 use nntune_music_source::{FileId, JobId, MusicSource, MusicSourceError as E, SignedLink};
 
 use super::pull::{refuse, retry};
 use super::{HandoffError, PulledFile, Regrant};
 
-/// Regrants through the same keyed source the tick polls.
 pub struct SourceRegrant<S>(pub S);
 
-/// Map source errors to fixed codes and retry decisions.
 pub fn regrant_error(error: &E) -> HandoffError {
     match error {
         E::Unauthorized => refuse("source_unauthorized"),

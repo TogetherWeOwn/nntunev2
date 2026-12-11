@@ -1,71 +1,15 @@
-# Copy to wrangler.toml and fill in IDs. Never commit the real file:
-# secrets live only in Cloudflare (Worker secrets / Hyperdrive) and CI secrets.
 name = "nntune-api"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
 
-# The production deployment workflow serves the web Worker today. A future
-# API deploy lane must also verify this effective Worker setting.
-# Keep traces off until the mail webhook path is verified credential-free.
-# [observability]
-# enabled = true
-# head_sampling_rate = 1.0
-# redact_query_string = true
-# logs = { enabled = true, invocation_logs = true }
-# traces = { enabled = false }
-
 [build]
-# `--locked` (after `--`, forwarded to `cargo build`) builds exactly the
-# committed, audited workers/api/Cargo.lock and fails if it is stale.
-# Prepare the canonical tools that match this lockfile. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"
 
 [vars]
-# Public, non-secret config only. RP_ORIGIN must be the canonical
-# serialized https origin whose host is exactly RP_ID (the Worker
-# refuses to start otherwise). http loopback needs ALLOW_LOOPBACK_DEV.
 RP_ID = "example.com"
 RP_ORIGIN = "https://example.com"
 SESSION_TTL_SECS = "86400"
-# Build identity for log lines (public, non-secret): the 40-char lowercase
-# hex commit SHA supplied at deploy time via
-# `wrangler deploy --env staging --var BUILD_SHA:<sha>`. Until a deploy
-# supplies it (staging variables wired, deploy succeeded), every
-# api line renders the explicit string "unknown".
-# Workers log it as the `build_sha` field on every record; an absent or
-# invalid value renders as "unknown" (never a missing key, never
-# fail-closed), which means the deploy did not supply it. Leave unset for
-# local dev.
-# BUILD_SHA = "unknown"
-# INVITES_REQUIRED = "true"
-# ALLOW_LOOPBACK_DEV = "true"          # local dev only, never staging/prod
-# Protected piece player (docs/playback-leases.md): unset or "off" keeps the
-# piece route and `client_pub` starts answering as unknown routes. "admin"
-# admits admin accounts and the user ids in PROTECTED_PLAYER_ALLOW (comma
-# list); "on" admits every account the private-listening cohort admits.
-# PROTECTED_PLAYER = "admin"
-# PROTECTED_PLAYER_ALLOW = "<user-id>,<user-id>"
-# EMAIL_WEBHOOK_URL = "https://<mail-provider-webhook>"  # magic-link delivery
-# Staging-only emailed-code retrieval seam (POST /api/test-codes, returns
-# the issued code for example.test mailboxes without minting; see
-# docs/security/threat-model.md). Staging env ONLY — never set on prod:
-# QA_CODE_SEAM = "1" arms capture + retrieval, and QA_AUTH_TOKEN (secret,
-# below) authenticates retrieval. Either missing answers the seam path
-# with the plain unknown-route 404.
-# QA_CODE_SEAM = "1"
-# Rate-limit defaults live in src/rate_limit.rs (documented there: auth
-# 10/60s, vault test-connection 5/60s per account and 25/60s per IP,
-# single-sourced with src/vault.rs). The Worker entry reads these
-# [vars] overrides at startup via RateLimitConfig::from_vars (invalid
-# values fall back to the defaults; a max over 3000 clamps to 3000, the
-# durable slot store's cap):
-# AUTH_RATE_LIMIT_MAX / AUTH_RATE_LIMIT_WINDOW_SECS /
-# VAULT_TEST_RATE_LIMIT_MAX / VAULT_TEST_RATE_LIMIT_WINDOW_SECS /
-# VAULT_TEST_IP_RATE_LIMIT_MAX. Unset, the IP cap defaults to 5x the
-# configured VAULT_TEST_RATE_LIMIT_MAX (clamped to 3000).
 
-# Hyperdrive binding for PlanetScale Postgres (ID filled per environment).
-# The binding name must stay HYPERDRIVE (see src/worker_entry.rs).
 # Auth reads (sessions, credentials, users, challenges, vaults) are plain
 # SELECTs: Hyperdrive caches non-mutating queries by default (~60s + 15s
 # stale-while-revalidate, never invalidated by writes), which would delay
@@ -73,181 +17,17 @@ SESSION_TTL_SECS = "86400"
 # The HYPERDRIVE config MUST be created/updated with query caching disabled:
 #   wrangler hyperdrive create <name> --connection-string "$DATABASE_URL" --caching-disabled
 #   wrangler hyperdrive update <id> --caching-disabled
-# Deploy gate: ./check_hyperdrive_cache.sh --config-id <id> (asserts
-# caching.disabled == true). The gate fails closed without Cloudflare
-# credentials (exit 3); --allow-skip is only for secret-less CI and MUST
-# NOT be used in real deploys. Runtime attestation: the Worker refuses to
-# serve traffic unless HYPERDRIVE_CACHING_DISABLED=1 is set for that env —
-# set it only after the gate passes for that Hyperdrive config id.
-# If cached reads are wanted elsewhere, bind a
-# second cache-disabled config for auth reads.
-# Runtime attestation (fail-closed): uncomment ONLY after
-# ./check_hyperdrive_cache.sh passes for that env's Hyperdrive config id.
-# Shipping it preset would attest a cache-disabled config without ever
-# running the gate, defeating the startup refusal in src/worker_entry.rs.
-# HYPERDRIVE_CACHING_DISABLED = "1"
 # [[hyperdrive]]
 # binding = "HYPERDRIVE"
 # id = "<fill in staging/prod id>"
 
-# Second Hyperdrive binding: the MusicBrainz read mirror (`MB_DB`,
-# see MIRROR_HYPERDRIVE_BINDING in src/worker_entry.rs). The catalogue reads
-# reach it with three bounded mirror probes (recordings, tracks, releases);
-# the app binding above stays the only writer. Use the verified inventory
-# id for the environment (docs/ops.md Worker bindings). The mirror config MUST
-# be cache-disabled too (same gate procedure as above); the Worker attests
-# both bindings at startup.
 # [[hyperdrive]]
 # binding = "MB_DB"
 # id = "<verified mirror id for this environment>"
 
-# Stream Worker service binding (`STREAM`): playback proxies the minted play
-# grant privately to `GET /play/{track_id}` on this Worker (see
-# src/private_browser_custody.rs). Deploy the stream Worker
-# FIRST (it must exist to bind); a missing binding answers source
-# unavailable rather than a grant-minted stream. Staging binds
-# `nntune-stream-staging`; production binds `nntune-stream`, never the
-# reverse. Include this block for a staging deploy only once the staging
-# stream Worker exists to bind; omit it otherwise so Wrangler never
-# rejects the API deploy for a missing target — stream then answers
-# source unavailable.
-# [[services]]
-# binding = "STREAM"
-# service = "nntune-stream"
-# [[env.staging.services]]
-# binding = "STREAM"
-# service = "nntune-stream-staging"
-
-# Workers Logs persistence for the structured api records (the build_sha
-# evidence is read there). Without this block the deployed Worker has
-# observability=null and persists nothing. This example is the
-# hand-deploy reference, so uncomment this block for a hand staging
-# deploy (`wrangler deploy --env staging`):
-# Keep traces off until the mail webhook path is verified credential-free.
 # [env.staging.observability]
 # enabled = true
 # head_sampling_rate = 1.0
 # redact_query_string = true
 # logs = { enabled = true, invocation_logs = true }
 # traces = { enabled = false }
-
-# Same-host staging routes. This example is the hand-deploy reference, so
-# uncomment this block for a hand staging deploy (`wrangler deploy --env
-# staging`), matching the staging host from API_RP_ID_STAGING. The api
-# Worker serves /v1/*, /healthz, plus the
-# staging-only /api/test-codes seam on the staging host; the web Worker
-# owns the catch-all (`staging.nntune.com/*` in apps/web/wrangler.toml),
-# and the most specific route wins. Same host by design: the session
-# cookie is SameSite=Lax, so the frontend and the API must be same-site
-# over HTTPS — a workers.dev API URL would break credentialed calls.
-# [[env.staging.routes]]
-# pattern = "staging.nntune.com/v1/*"
-# zone_name = "nntune.com"
-# [[env.staging.routes]]
-# pattern = "staging.nntune.com/api/test-codes"
-# zone_name = "nntune.com"
-# [[env.staging.routes]]
-# pattern = "staging.nntune.com/healthz"
-# zone_name = "nntune.com"
-
-# Secrets (set with `wrangler secret put`, never here). All *BASE64 values
-# are unpadded base64url (43 chars for 32 bytes; generate with
-# `openssl rand 32 | basenc --base64url | tr -d '='`, decode with
-# `nntune_api::b64::decode` — padded std base64 is rejected):
-#   VAULT_KEK_BASE64              32-byte KEK, unpadded base64url (legacy
-#                                 single-key mode; ignored once
-#                                 VAULT_KEK_CURRENT is set)
-#   VAULT_KEK_VERSION             integer version matching the KEK (legacy
-#                                 mode only)
-#   VAULT_KEK_V<N>                per-version KEK secrets (versioned mode):
-#                                 VAULT_KEK_V1, VAULT_KEK_V2, ... — each 32
-#                                 random bytes, unpadded base64url. The
-#                                 Worker reads versions CURRENT±8; anything
-#                                 outside stays unprovisioned. At initial
-#                                 cutover copy the legacy key bytes to
-#                                 VAULT_KEK_V<L> and set VAULT_KEK_CURRENT=<L>,
-#                                 where L is the live VAULT_KEK_VERSION.
-#                                 Keep the legacy pair until V<L> reads green;
-#                                 rotate to a new version separately. See
-#                                 docs/security/kek-rotation.md §3.
-#   VAULT_KEK_CURRENT             [vars, NOT a secret] integer write version
-#                                 selecting VAULT_KEK_V<CURRENT> for new
-#                                 rows; reads serve every provisioned
-#                                 version. Unset = legacy single-key mode.
-#                                 Routine rotation's rewrap job is NOT
-#                                 implemented (kek-rotation.md §7 banner).
-#   SESSION_SECRET_BASE64         HMAC secret for session cookies (256-bit, unpadded base64url)
-#   SESSION_SECRET_PREVIOUS_BASE64  verify-only previous HMAC secret: set ONLY
-#                                 during a rotation window, deleted at its end.
-#                                 Honored only when SESSION_SECRET_ROTATION=1
-#                                 is also set (the recorded rotation); a staged
-#                                 previous without it refuses to start (fail
-#                                 closed), while the flag alone is single-secret
-#                                 steady state (safe teardown order).
-#                                 See docs/security/session-secret-rotation.md —
-#                                 never two live minting secrets.
-#   SESSION_SECRET_ROTATION         "1" only for the deploy(s) covering a
-#                                 recorded rotation window; unset otherwise.
-#   NATIVE_REST_PEPPER_BASE64       HMAC pepper for scoped native REST bearer
-#                                 credentials (ADR 0010, migration 0019),
-#                                 32+ bytes unpadded base64url. BOTH pepper vars set, or
-#                                 neither: unset, issuance endpoints fail
-#                                 closed per-request and bearer routes 401
-#                                 while every other route keeps serving;
-#                                 half-set refuses to start (fail closed).
-#   NATIVE_REST_PEPPER_VERSION      integer version bound to the pepper above
-#                                 (stored per row; lookup is by the exact
-#                                 composite (pepper_version, key_hmac)).
-#                                 The Worker holds exactly one pair — no
-#                                 dual-pepper window — so pepper rotation
-#                                 currently means reissuing credentials (see
-#                                 ADR 0010 implementation status).
-#   PLAY_GRANT_SECRET             HMAC key for v2 play grants, shared with
-#                                 the stream Worker (same value on both).
-#                                 NOT base64 — unlike every secret above, the
-#                                 raw string bytes are the key on both sides,
-#                                 so stage a plain random string of at
-#                                 least 32 bytes (UTF-8; e.g.
-#                                 `openssl rand -hex 32`); base64-looking
-#                                 values are still used verbatim, which is
-#                                 consistent as long as both Workers hold the
-#                                 identical string. Unset or under 32 bytes:
-#                                 the play routes fail closed per-request,
-#                                 every other route keeps serving.
-#   METER_SINK_SECRET             HMAC key for the stream Worker's
-#                                 play-window flushes to
-#                                 POST /internal/v1/play-windows. Same
-#                                 raw-string rule as PLAY_GRANT_SECRET:
-#                                 plain random string of 32+ chars, same
-#                                 value on both Workers, never
-#                                 base64-decoded. Unset or under 32 chars:
-#                                 the endpoint fails closed and the stream
-#                                 side keeps windows pending (nothing
-#                                 meters, nothing is lost permanently).
-#   TURNSTILE_SECRET_KEY          Turnstile widget secret (secret) and
-#   TURNSTILE_SITE_KEY            its public site key (var): both or
-#                                 neither. Unset, the two Turnstile admin
-#                                 switches stay off and cannot be turned on.
-#   EMAIL_API_KEY                 transactional email provider key (magic-link delivery)
-#   OWNER_BOOTSTRAP_EMAIL          protected owner mailbox for first-admin enrollment
-#   QA_AUTH_TOKEN                 bearer for POST /api/test-codes (staging QA
-#                                 seam only). High-entropy; same value the
-#                                 QA journey uses to call that seam. Staged
-#                                 only together with QA_CODE_SEAM=1 (staging
-#                                 env); never on prod.
-#   STRIPE_SECRET_KEY             Stripe bearer secret (`sk_test_...`; with
-#                                 STRIPE_LIVEMODE=1 only `sk_live_...`).
-#                                 Operator-provisioned, never hardcoded. The
-#                                 other prefix or shape refuses startup.
-#                                 Unset, Stripe-touching paths fail closed
-#                                 per-request (the webhook 500s so Stripe
-#                                 retries it) while every other route keeps
-#                                 serving.
-#   STRIPE_LIVEMODE               Unset by default, set by no workflow: test
-#                                 mode only. Exactly "1" admits only live-mode
-#                                 objects and prices (T0 live-launch release).
-#   STRIPE_WEBHOOK_SECRET         Stripe webhook signing secret (`whsec_...`)
-#                                 for `POST /v1/billing/webhook`. Unset, the
-#                                 webhook fails closed per-request (500)
-#                                 before any signature verification — an
-#                                 unverifiable webhook is never acked.

@@ -1,23 +1,3 @@
-//! Missing-track requests (queue row 161, migration 0066).
-//!
-//! Members on an entitled paid plan whose `plan_features` row enables
-//! `track_requests`, and admins, ask for a MusicBrainz recording or release
-//! that has no audio yet. Requests are deduplicated per target (one `open`
-//! row per kind and MBID); a later asker becomes a supporter of the open
-//! row. Admins decline or fulfil requests, and an open request is
-//! fulfilled automatically once a shared library ledger row carries its
-//! target (a lazy sweep run on queue reads, so the ingest write path is
-//! never touched).
-//!
-//! The whole surface is dormant unless the Worker var
-//! `TRACK_REQUESTS_ENABLED` is `"1"` (`Config::track_requests`): with the
-//! flag off every route answers the plain unknown-path 404 before
-//! authentication or any store read.
-//!
-//! This module holds the pure decisions plus the parameterized statements
-//! and their transaction bodies. `PgStore` and the disposable-database
-//! tests run the same functions.
-
 use serde::Serialize;
 use tokio_postgres::{error::SqlState, types::Type, Row};
 
@@ -27,17 +7,11 @@ use crate::handlers::StoreError;
 use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
 
-/// The only feature `plan_features.feature` may hold today (CHECK in
-/// migration 0066).
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
-/// Upper bound for an admin-set monthly quota (CHECK in migration 0066).
 pub const MAX_MONTHLY_QUOTA: i32 = 10_000;
-/// Stored `monthly_quota` of an unlimited plan (0075); NULL reads as 0.
 pub const UNLIMITED_QUOTA: i32 = -1;
-/// The limit an unlimited plan resolves to: no count reaches it.
 pub const UNLIMITED: u32 = u32::MAX;
 
-/// -1 is [`UNLIMITED`]; NULL or any other negative value is 0 (fail closed).
 pub fn limit_of(quota: Option<i32>) -> u32 {
     match quota {
         Some(UNLIMITED_QUOTA) => UNLIMITED,
@@ -45,38 +19,25 @@ pub fn limit_of(quota: Option<i32>) -> u32 {
         None => 0,
     }
 }
-/// Monthly requests a service account may make when the Worker var is unset.
 pub const SERVICE_DEFAULT_REQUESTS: u32 = 5_000;
 
-/// `SERVICE_ACCOUNT_MONTHLY_REQUESTS`: -1 is unlimited; an unset, blank or
-/// unreadable value is the default, never unlimited.
 pub fn service_limit(raw: Option<&str>) -> u32 {
     match raw.map(str::trim).map(str::parse::<i32>) {
         Some(Ok(quota)) if (UNLIMITED_QUOTA..=1_000_000).contains(&quota) => limit_of(Some(quota)),
         _ => SERVICE_DEFAULT_REQUESTS,
     }
 }
-/// Rows the member list returns (most recent first).
 pub const MEMBER_LIST_MAX: i64 = 100;
-/// Rows the admin queue returns (open first, most supported first).
 pub const ADMIN_LIST_MAX: i64 = 200;
-/// Releases one mirror search returns.
 pub const SEARCH_MAX: i64 = 20;
-/// Candidate releases each search branch may contribute before ordering.
 const SEARCH_BRANCH_MAX: i64 = 200;
-/// Tracks one release view returns.
 pub const RELEASE_TRACKS_MAX: i64 = 500;
-/// Search text bounds, in characters after trimming.
 pub const QUERY_MIN_CHARS: usize = 3;
-/// Statement deadline for one mirror search.
 const SEARCH_TIMEOUT_MS: u64 = 2_000;
 pub const QUERY_MAX_CHARS: usize = 100;
-/// Copied mirror text is capped to the column CHECK.
 const TEXT_MAX_CHARS: usize = 1024;
 
-/// Audit action for an admin status change (old-to-new in `details`).
 pub const STATUS_CHANGED_AUDIT_ACTION: &str = "track_request.status_changed";
-/// Audit action for an admin plan-feature write (old-to-new in `details`).
 pub const PLAN_FEATURE_CHANGED_AUDIT_ACTION: &str = "plan_feature.changed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,42 +89,23 @@ impl RequestStatus {
     }
 }
 
-/// One `plan_features` row for the `track_requests` feature, joined onto
-/// every `plans` row: a plan with no row reads as disabled with no quota.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanFeatureRow {
     pub plan_id: String,
     pub enabled: bool,
-    /// -1 ([`UNLIMITED_QUOTA`]) is unlimited; NULL reads as 0.
     pub monthly_quota: Option<i32>,
-    /// 0 for a migration seed or a plan with no row.
     pub updated_at: u64,
-    /// Bumped by every admin write; an admin write names the revision it
-    /// last saw. 0 for a migration seed or a plan with no row.
     pub revision: u64,
 }
 
-/// How many requests the caller may make this quota window
-/// ([`QUOTA_WINDOW_SQL`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Allowance {
-    /// Admins: no quota.
     Unlimited,
-    /// Owner queue: unlimited, with no joins to earlier shared requests.
     OwnerOnly,
-    /// Paid tiers: the plan's quota ([`UNLIMITED`] for -1), for
-    /// display. The spend transaction re-resolves the live plan and
-    /// re-reads its feature row, so a downgrade, lapse or admin edit that
-    /// lands after this read still governs the spend.
     Monthly { plan_id: &'static str, limit: u32 },
-    /// A service account: the deploy-set monthly cap ([`service_limit`]),
-    /// counted in the same window as a member's.
     Service { limit: u32 },
 }
 
-/// Who may request, and how much. Admins always may. Members need an
-/// entitled paid plan (never the reserved `free` row) whose feature row is
-/// enabled; a missing quota reads as 0, only -1 is unlimited.
 pub fn allowance(
     is_admin: bool,
     effective: &EffectivePlan,
@@ -184,10 +126,6 @@ pub fn allowance(
     })
 }
 
-/// The member's paid billing period: of the paid invoices whose Stripe
-/// line period holds `now`, the earliest start (a mid-period proration never
-/// restarts the count); the latest paid end at or before `now`; and the
-/// latest subscription period end after `now`. [`quota_window`] combines them.
 pub const QUOTA_WINDOW_SQL: &str = "SELECT c.start_unix, c.end_unix, \
        (SELECT EXTRACT(EPOCH FROM MAX(period_end))::BIGINT FROM paid_invoice_history \
          WHERE user_id = $1 AND period_end <= to_timestamp($2::bigint) \
@@ -201,15 +139,8 @@ pub const QUOTA_WINDOW_SQL: &str = "SELECT c.start_unix, c.end_unix, \
          AND period_end > to_timestamp($2::bigint) \
        ORDER BY period_start ASC, period_end DESC LIMIT 1) AS c ON TRUE";
 
-/// Longest renewal gap still read as the next billing period: the renewal
-/// settlement allowance plus the seven-day past-due grace.
 pub const RENEWAL_GAP_SECS: u64 = 8 * 86_400;
 
-/// `[start, end)` of the quota window holding `now`: the paid period, not
-/// before its subscription's previous paid end (a proration billed on the
-/// renewal stays behind); in a renewal gap or grace under
-/// [`RENEWAL_GAP_SECS`], the last paid end to the subscription's next end
-/// (else to the gap's end); otherwise the UTC calendar month.
 pub fn quota_window(
     now: u64,
     current: Option<(u64, u64)>,
@@ -225,7 +156,6 @@ pub fn quota_window(
     }
 }
 
-/// [`quota_window`] for `user_id` from [`QUOTA_WINDOW_SQL`].
 pub async fn quota_window_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -245,7 +175,6 @@ pub async fn quota_window_on(
     Ok(quota_window(now, current, at("prev_end")?, at("next_end")?))
 }
 
-/// `[start, next)` Unix seconds of the UTC calendar month holding `now`.
 pub fn month_window(now: u64) -> (u64, u64) {
     let days = (now / 86_400) as i64;
     let (year, month) = year_month_of_days(days);
@@ -259,7 +188,6 @@ pub fn month_window(now: u64) -> (u64, u64) {
     (start, next)
 }
 
-// Howard Hinnant's civil-date algorithms, as in `ledger::civil_from_days`.
 fn year_month_of_days(days: i64) -> (i64, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -282,7 +210,6 @@ fn days_from_civil(year: i64, month: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Trim and bound member search text. `None` rejects.
 pub fn normalize_query(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let chars = trimmed.chars().count();
@@ -295,9 +222,6 @@ pub fn normalize_query(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// `pg_trgm` extracts trigrams only from alphanumeric words, so an
-/// `ILIKE` pattern without a 3-character alphanumeric run cannot use the
-/// trigram indexes and would scan the mirror.
 fn has_trigram_term(query: &str) -> bool {
     let mut run = 0;
     for ch in query.chars() {
@@ -309,8 +233,6 @@ fn has_trigram_term(query: &str) -> bool {
     false
 }
 
-/// `ILIKE` substring pattern with the LIKE metacharacters escaped (the
-/// statement keeps the default `\` escape).
 pub fn like_pattern(query: &str) -> String {
     let mut out = String::with_capacity(query.len() + 2);
     out.push('%');
@@ -328,8 +250,6 @@ fn bounded_text(raw: String) -> String {
     raw.chars().take(TEXT_MAX_CHARS).collect()
 }
 
-/// Server-resolved request target: the title and artist come from the
-/// mirror, never from the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestTarget {
     pub kind: TargetKind,
@@ -340,33 +260,17 @@ pub struct RequestTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CreateOutcome {
-    /// A new open request with the caller as its first supporter.
     Created(String),
-    /// The caller joined an existing open request (one quota unit).
     Joined(String),
-    /// The caller already supports the open request; nothing changed and
-    /// no quota was spent.
     AlreadySupporting(String),
-    /// The caller can already play the target (own or shared ledger row).
     AlreadyAvailable,
-    /// The monthly allowance is spent; carries the count used and the
-    /// cap that governed the refusal.
-    QuotaExhausted {
-        used: u32,
-        limit: u32,
-    },
+    QuotaExhausted { used: u32, limit: u32 },
     SharedRequest,
-    /// The open request's fetch failed or awaits review: joining would
-    /// charge for a song that is not coming. Nothing was spent.
     NotFindable,
-    /// The plan's feature row was switched off (or removed) before the
-    /// spend transaction read it.
     NotEligible,
-    /// The caller's account is scheduled for deletion.
     AccountDeleting,
 }
 
-/// One request as a member or an admin sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TrackRequestRow {
     pub id: String,
@@ -378,24 +282,15 @@ pub struct TrackRequestRow {
     pub created_at: u64,
     pub resolved_at: Option<u64>,
     pub supporters: u32,
-    /// Bumped by every status change; an admin status write names the
-    /// revision it last saw.
     pub revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusOutcome {
-    Applied {
-        previous: RequestStatus,
-    },
+    Applied { previous: RequestStatus },
     NotFound,
-    /// Reopening would create a second open request for the same target.
     OpenConflict,
-    /// The locked status or revision differs from the one the caller
-    /// last saw.
-    Stale {
-        current: RequestStatus,
-    },
+    Stale { current: RequestStatus },
     ActorNotAdmin,
 }
 
@@ -405,24 +300,18 @@ pub enum PlanFeatureOutcome {
         previous: Option<(bool, Option<i32>)>,
     },
     PlanMissing,
-    /// The row's revision differs from the one the caller last saw.
     Stale,
     ActorNotAdmin,
 }
 
-/// Availability and request state of one target for the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TargetState {
     pub mbid: String,
     pub kind: String,
     pub available: bool,
-    /// The newest request the caller supports (open first); other
-    /// members' request ids and closed history never surface.
     pub request_id: Option<String>,
     pub request_status: Option<String>,
     pub supporting: bool,
-    /// Some open request with at least one supporter exists, so asking
-    /// joins it.
     pub open_request: bool,
 }
 
@@ -458,8 +347,6 @@ fn get<'a, T: tokio_postgres::types::FromSql<'a>>(
     row.try_get(name).map_err(|_| StoreError)
 }
 
-// --- App database -----------------------------------------------------------------------
-
 const PLAN_FEATURES_SQL: &str = "SELECT p.id AS plan_id, COALESCE(f.enabled, FALSE) AS enabled, \
      f.monthly_quota, COALESCE(f.updated_at, 0) AS updated_at, \
      COALESCE(f.revision, 0) AS revision \
@@ -490,9 +377,6 @@ const USAGE_SQL: &str = "SELECT count(*) AS used FROM track_request_supporters s
      WHERE s.user_id = $1 AND s.requested_at >= $2 AND s.requested_at < $3 \
        AND r.status <> 'declined'";
 
-/// Spent units: supporter rows the user created inside `[start, end)`.
-/// A request whose status is `declined` refunds its unit to every
-/// supporter; reopening it charges them again.
 pub async fn usage_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -549,7 +433,6 @@ pub async fn member_requests_on(
     rows.iter().map(request_row).collect()
 }
 
-/// Whether the request's fulfilment job failed or awaits review.
 const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests m \
      JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review')) AS stuck";
@@ -559,7 +442,6 @@ const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, j.state \
      WHERE m.request_id IN (SELECT request_id FROM track_request_supporters \
        WHERE user_id = $1 ORDER BY requested_at DESC, request_id LIMIT $2)";
 
-/// The fulfilment job state of each of the member's listed requests.
 pub async fn member_job_states_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -582,12 +464,9 @@ pub async fn member_job_states_on(
         .collect()
 }
 
-/// What a member sees of a request's progress: `queued`, `fetching`,
-/// `ready` or `not_found`. It never names the music source or its errors.
 pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
     match (status, job_state) {
         ("fulfilled", _) | (_, Some("playable")) => "ready",
-        // A member's job waiting on review has no reviewer: it is not coming.
         ("declined", _) | (_, Some("failed" | "needs_review")) => "not_found",
         (_, Some("fetching" | "pulling" | "ingesting")) => "fetching",
         _ => "queued",
@@ -609,7 +488,6 @@ pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequest
     rows.iter().map(request_row).collect()
 }
 
-/// Fulfil every open request whose target now has a shared ledger row.
 const SWEEP_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
      resolved_by = NULL, revision = r.revision + 1 \
      WHERE r.status = 'open' AND EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND \
@@ -617,13 +495,6 @@ const SWEEP_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resol
         (r.target_kind = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
           WHERE lower(m) = r.target_mbid))))";
 
-/// The admin queue read sweeps every open request; a member read sweeps
-/// only the open requests that member supports, so no member can drive a
-/// queue-wide scan.
-/// A member read's sweep of that member's own requests, skipped (`false`)
-/// for a missing or deletion-fenced account (ADR 0002 rule 3: a fenced
-/// account triggers no writes). The share lock holds off a concurrent
-/// deletion marker until the sweep commits.
 pub async fn member_sweep_on(
     client: &mut impl PgConnect,
     user_id: &str,
@@ -669,28 +540,15 @@ pub async fn sweep_fulfilled_on(
     }
 }
 
-/// Own or shared ledger rows already carrying the target. Ledger MBIDs
-/// compare case-insensitively, as the catalogue membership reads do.
 const AVAILABLE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM library l \
      WHERE (l.user_id IS NULL OR l.user_id = $1) AND \
        (($3 = 'release' AND lower(l.release_mbid) = $2) OR ($3 = 'recording' AND \
          EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2)))) \
      AS available";
 
-/// Per-target serialization so concurrent first requests converge on one
-/// open row (the partial unique index is the backstop).
 const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('track_request:' || $1 || ':' || $2))";
 
-/// Create a request or join the open one, spending one quota unit, in one
-/// transaction. Lock order: (members) the billing reconcile's per-user
-/// advisory lock, shared, so the live plan read below cannot interleave
-/// with a reconcile write; the caller's `users` row (serializes the
-/// caller's quota); the per-target advisory lock; the open request row;
-/// (members) the plan's feature row. Availability is read after the
-/// target locks, so a sweep that fulfilled the open row concurrently is
-/// matched by the ledger row that caused it, and before any repeat
-/// answer, so playable audio always answers `AlreadyAvailable`.
 pub async fn create_on(
     client: &mut impl PgConnect,
     user_id: &str,
@@ -722,13 +580,9 @@ pub async fn create_on(
     if get::<bool>(&user, "deleting")? {
         return Ok(CreateOutcome::AccountDeleting);
     }
-    // Role writes lock this row FOR UPDATE: a demotion that committed
-    // after the handler's read revokes the unlimited allowance here.
     let role: String = get(&user, "role")?;
     if !matches!(allowance, Allowance::Monthly { .. }) && !crate::admin::is_admin_role(Some(&role))
     {
-        // A service account's key files as itself under its own cap. The
-        // runtime role may read only user_id on this table (migration 0073).
         let service = tx
             .query_typed_opt(
                 "SELECT user_id FROM service_accounts WHERE user_id = $1",
@@ -758,10 +612,6 @@ pub async fn create_on(
         None => None,
         Some(row) => {
             let id: String = get(&row, "id")?;
-            // Lock the surviving supporter rows: an account erasure that
-            // is deleting one either commits first (the row is skipped)
-            // or waits for this transaction, so reuse is decided on
-            // supporters that still exist.
             let supporters = tx
                 .query_typed(
                     "SELECT user_id FROM track_request_supporters WHERE request_id = $1 \
@@ -771,9 +621,6 @@ pub async fn create_on(
                 .await
                 .map_err(|_| StoreError)?;
             if supporters.is_empty() {
-                // Every supporter was erased: retire the row (it holds no
-                // member data) so the next asker starts a fresh request
-                // instead of inheriting its id and history.
                 tx.execute_typed(
                     "DELETE FROM track_requests WHERE id = $1",
                     &[(&id, Type::TEXT)],
@@ -824,8 +671,6 @@ pub async fn create_on(
         }
     }
     if let Allowance::Monthly { .. } = allowance {
-        // Resolve the live plan again under the billing lock: a downgrade
-        // or lapse that committed after the handler read governs here.
         let rows = tx
             .query_typed(
                 crate::billing::subscription_live_select_statement(),
@@ -857,8 +702,6 @@ pub async fn create_on(
             return Ok(CreateOutcome::NotEligible);
         }
         let plan_id = effective.plan.as_str();
-        // Admin plan edits take this row FOR UPDATE: the spend sees the
-        // committed switch and quota, never the handler's earlier read.
         let feature = tx
             .query_typed_opt(
                 "SELECT enabled, monthly_quota FROM plan_features \
@@ -871,8 +714,6 @@ pub async fn create_on(
             Some(row) if get::<bool>(&row, "enabled")? => limit_of(get(&row, "monthly_quota")?),
             _ => return Ok(CreateOutcome::NotEligible),
         };
-        // The billing window is read under the billing lock, so a reconcile
-        // cannot move it mid-spend; the caller's `_month` is not used.
         let window = quota_window_on(&tx, user_id, now).await?;
         let used = usage_on(&tx, user_id, window).await?;
         if used >= limit {
@@ -920,7 +761,6 @@ pub async fn create_on(
     Ok(outcome)
 }
 
-/// Whether the shared library already holds a published track for the recording.
 pub async fn published_recording_on(client: &impl PgQuery, mbid: &str) -> Result<bool, StoreError> {
     let row = client
         .query_typed_one(
@@ -934,8 +774,6 @@ pub async fn published_recording_on(client: &impl PgQuery, mbid: &str) -> Result
     get(&row, "published")
 }
 
-/// Declines `request_id` while it is open with exactly one supporter, which
-/// refunds that supporter's unit.
 pub async fn decline_sole_on(
     client: &impl PgQuery,
     request_id: &str,
@@ -976,8 +814,6 @@ const TARGET_STATES_SQL: &str = "WITH wanted AS (\
        ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id ASC \
        LIMIT 1) r ON TRUE";
 
-/// Availability, the caller's own newest request (open first) and
-/// whether a joinable open request exists, for each target.
 pub async fn target_states_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -1011,8 +847,6 @@ pub async fn target_states_on(
         .collect()
 }
 
-/// Admin gate shared by both admin writes: the `admin_writes`
-/// serialization lock, then the actor row, as `admin_set_app_setting_on`.
 async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, StoreError> {
     tx.query_typed(
         "SELECT pg_advisory_xact_lock(hashtext('admin_writes'))",
@@ -1030,7 +864,6 @@ async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, 
     let Some(actor) = actor else {
         return Ok(false);
     };
-    // ADR 0002 rule 3: a deletion-fenced admin writes nothing.
     let role: String = get(&actor, "role")?;
     Ok(crate::admin::is_admin_role(Some(&role)) && !get::<bool>(&actor, "deleting")?)
 }
@@ -1063,9 +896,6 @@ async fn audit(
     Ok(())
 }
 
-/// The admin queue read: its global fulfilment sweep and the queue itself
-/// in one transaction behind the same actor gate as the admin writes, so
-/// a demoted or deletion-fenced admin sweeps and reads nothing (`None`).
 pub async fn admin_queue_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -1081,8 +911,6 @@ pub async fn admin_queue_on(
     Ok(Some(queue))
 }
 
-/// Every plan's feature row for the admin page, read under the same actor
-/// gate as the admin writes (`None`: the actor no longer qualifies).
 pub async fn admin_plan_features_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
@@ -1096,9 +924,6 @@ pub async fn admin_plan_features_on(
     Ok(Some(rows))
 }
 
-/// Set one request's status with its audit row, only from the caller's
-/// `expected` prior status and revision. Reopening takes the per-target lock first so
-/// it cannot race a member's create into a second open row.
 #[allow(clippy::too_many_arguments)]
 pub async fn admin_set_status_on(
     client: &mut impl PgConnect,
@@ -1114,7 +939,6 @@ pub async fn admin_set_status_on(
     if !actor_is_admin(&tx, actor_user_id).await? {
         return Ok(StatusOutcome::ActorNotAdmin);
     }
-    // Target columns never change, so an unlocked read names the lock.
     let Some(target) = tx
         .query_typed_opt(
             "SELECT target_kind, target_mbid FROM track_requests WHERE id = $1",
@@ -1130,8 +954,6 @@ pub async fn admin_set_status_on(
     tx.query_typed(TARGET_LOCK_SQL, &[(&kind, Type::TEXT), (&mbid, Type::TEXT)])
         .await
         .map_err(|_| StoreError)?;
-    // A member's create may have retired this row (every supporter
-    // erased) while this transaction waited on the target lock.
     let Some(locked) = tx
         .query_typed_opt(
             "SELECT status, revision FROM track_requests WHERE id = $1 FOR UPDATE",
@@ -1204,8 +1026,6 @@ pub async fn admin_set_status_on(
     Ok(StatusOutcome::Applied { previous })
 }
 
-/// Upsert one plan's `track_requests` feature row with its audit row,
-/// only from the caller's `expected_revision` (0 for an absent row).
 #[allow(clippy::too_many_arguments)]
 pub async fn admin_set_plan_feature_on(
     client: &mut impl PgConnect,
@@ -1297,11 +1117,6 @@ pub async fn admin_set_plan_feature_on(
     Ok(PlanFeatureOutcome::Applied { previous })
 }
 
-// --- MusicBrainz mirror -----------------------------------------------------------------
-//
-// CC0 core tables only (`mb_release`, `mb_recording`, `mb_track`,
-// `mb_artist`). Inputs reach `uuid` casts only after `is_catalogue_mbid`.
-
 const SEARCH_SQL: &str = "WITH hits AS (\
        (SELECT r.mbid FROM mb_release r WHERE r.title ILIKE $1 LIMIT $3) \
        UNION \
@@ -1361,7 +1176,6 @@ const RELEASE_TRACKS_SQL: &str = concat!(
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2"
 );
 
-/// One release and its tracklist, or `None` when the mirror lacks it.
 pub async fn release_on(
     mirror: &impl PgQuery,
     mbid: &str,
@@ -1413,7 +1227,6 @@ fn recording_target_sql() -> &'static str {
     )
 }
 
-/// Resolve a target's display text from the mirror; `None` when unknown.
 pub async fn resolve_target_on(
     mirror: &impl PgQuery,
     kind: TargetKind,
@@ -1494,7 +1307,6 @@ mod tests {
     #[test]
     fn allowance_follows_role_entitlement_and_plan_features() {
         let rows = features();
-        // Admins are never capped, entitled or not.
         assert_eq!(
             allowance(true, &plan(PlanId::Free, false), &rows),
             Some(Allowance::Unlimited)
@@ -1506,12 +1318,9 @@ mod tests {
                 limit: 5
             })
         );
-        // Disabled feature, unentitled plan and the reserved free row
-        // (even with an enabled row) all refuse.
         assert_eq!(allowance(false, &plan(PlanId::Pro, true), &rows), None);
         assert_eq!(allowance(false, &plan(PlanId::Plus, false), &rows), None);
         assert_eq!(allowance(false, &plan(PlanId::Free, true), &rows), None);
-        // A missing quota is zero, never unlimited.
         assert_eq!(
             allowance(false, &plan(PlanId::Max, true), &rows),
             Some(Allowance::Monthly {
@@ -1519,9 +1328,7 @@ mod tests {
                 limit: 0
             })
         );
-        // A plan with no feature row is disabled.
         assert_eq!(allowance(false, &plan(PlanId::Plus, true), &[]), None);
-        // Only -1 is unlimited.
         let mut unlimited = rows;
         unlimited[0].monthly_quota = Some(UNLIMITED_QUOTA);
         assert_eq!(
@@ -1539,12 +1346,9 @@ mod tests {
 
     #[test]
     fn month_window_spans_the_utc_calendar_month() {
-        // 2026-12-02T12:00:00Z.
         let now = 1_796_212_800;
         assert_eq!(month_window(now), (1_796_083_200, 1_798_761_600));
-        // December rolls into January; the first second belongs to it.
         assert_eq!(month_window(1_798_761_600).0, 1_798_761_600);
-        // Leap February 2028: 29 days.
         let (start, next) = month_window(1_834_185_600);
         assert_eq!(next - start, 29 * 86_400);
         assert_eq!(month_window(0), (0, 31 * 86_400));
@@ -1556,17 +1360,14 @@ mod tests {
         let month = month_window(now);
         let paid = (now - 5 * day, now + 25 * day);
         assert_eq!(quota_window(now, Some(paid), None, None), paid);
-        // A proration billed on the renewal starts after the previous end.
         let merged = Some((now - 40 * day, now + 25 * day));
         let prev = Some(now - 5 * day);
         assert_eq!(quota_window(now, merged, prev, None), paid);
-        // Renewal gap or grace: the ended period's end to the next end.
         let next = Some(now + 26 * day);
         assert_eq!(
             quota_window(now, None, prev, next),
             (now - 5 * day, now + 26 * day)
         );
-        // No next period yet: the gap's end. A lapse or no paid period: the month.
         let gap_end = now - 5 * day + RENEWAL_GAP_SECS;
         assert_eq!(
             quota_window(now, None, prev, None),
@@ -1580,7 +1381,6 @@ mod tests {
     fn queries_are_bounded_and_like_escaped() {
         assert_eq!(normalize_query("  abc "), Some("abc".to_string()));
         assert_eq!(normalize_query("ab"), None);
-        // No 3-character alphanumeric run: not trigram-indexable.
         assert_eq!(normalize_query("a b c d"), None);
         assert_eq!(normalize_query("%%%_"), None);
         assert_eq!(normalize_query("Ölé x"), Some("Ölé x".to_string()));

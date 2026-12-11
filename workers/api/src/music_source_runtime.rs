@@ -1,8 +1,3 @@
-//! Worker runtime for the generic music source (161q). Dormant: the source
-//! exists only when `REQUEST_FULFILMENT_ENABLED` is exactly `"1"` and the
-//! Worker secrets `MUSIC_SOURCE_BASE_URL` and `MUSIC_SOURCE_API_KEY` are set
-//! and valid. Nothing here logs the key, a URL or a response body.
-
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
@@ -15,7 +10,6 @@ pub const FLAG_VAR: &str = "REQUEST_FULFILMENT_ENABLED";
 pub const BASE_URL_SECRET: &str = "MUSIC_SOURCE_BASE_URL";
 pub const API_KEY_SECRET: &str = "MUSIC_SOURCE_API_KEY";
 
-/// Why the source is unavailable. Fixed codes only, never a setting value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceUnavailable {
     Disabled,
@@ -33,7 +27,6 @@ impl SourceUnavailable {
     }
 }
 
-/// The pure gate over the three raw settings.
 pub fn source_config(
     flag: Option<&str>,
     base_url: Option<&str>,
@@ -51,9 +44,6 @@ pub fn source_config(
         .map_err(|_| SourceUnavailable::InvalidConfig)
 }
 
-/// Reads the gate from the Worker environment. The provider settings are
-/// read only once the flag is on, so a retained secret stays untouched while
-/// the feature is off.
 pub fn source_config_from_env(env: &worker::Env) -> Result<MusicSourceConfig, SourceUnavailable> {
     let flag = env.var(FLAG_VAR).ok().map(|v| v.to_string());
     if flag.as_deref() != Some("1") {
@@ -64,19 +54,14 @@ pub fn source_config_from_env(env: &worker::Env) -> Result<MusicSourceConfig, So
     source_config(flag.as_deref(), base_url.as_deref(), api_key.as_deref())
 }
 
-/// The music source over the Workers fetch API, when switched on.
 pub fn music_source(
     env: &worker::Env,
 ) -> Result<HttpMusicSource<WorkerTransport>, SourceUnavailable> {
     source_config_from_env(env).map(|config| HttpMusicSource::new(config, WorkerTransport))
 }
 
-/// `fetch` with a per-request deadline. Redirects are refused (manual mode
-/// surfaces a 3xx, which the client maps to an error), so a request carrying
-/// the bearer key never leaves the configured origin.
 pub struct WorkerTransport;
 
-/// A dropped fetch future does not cancel the request; abort on every exit.
 pub(crate) struct AbortOnDrop(pub(crate) Option<worker::AbortController>);
 
 impl Drop for AbortOnDrop {
@@ -120,7 +105,6 @@ async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
         Ok(stream) if !(300..400).contains(&response.status_code()) => {
             read_capped(stream, MAX_RESPONSE_BYTES).await?
         }
-        // No body stream (for example 204), or a redirect that is never followed.
         _ => Vec::new(),
     };
     Ok(HttpResponse {
@@ -130,10 +114,6 @@ async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
     })
 }
 
-/// Reads at most `cap + 1` bytes, so the client sees an oversized body as
-/// too large without the Worker buffering all of it. Status and headers are
-/// kept, so an oversized error body still carries its retry signal. The
-/// caller's abort-on-drop cancels the unread rest.
 async fn read_capped<S, E>(mut stream: S, cap: usize) -> Result<Vec<u8>, TransportError>
 where
     S: Stream<Item = Result<Vec<u8>, E>> + Unpin,
@@ -169,13 +149,11 @@ impl HttpTransport for WorkerTransport {
     }
 }
 
-/// Driven by `tests/music_source_transport_wasm.cjs` over a mocked `fetch`.
 #[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
 mod wasm_test {
     use super::*;
     use worker::wasm_bindgen::{self, prelude::*};
 
-    /// One keyed GET: `status:<code>:<body bytes>:<Retry-After>` or `error:<kind>`.
     #[wasm_bindgen]
     pub async fn music_source_transport_test(url: String, timeout_ms: u32) -> String {
         let request = HttpRequest {

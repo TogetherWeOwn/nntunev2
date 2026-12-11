@@ -1,6 +1,3 @@
-//! Real production transaction/bindings, on CI's disposable PostgreSQL service.
-//! Run with --features postgres-tests --test session_refresh_postgres. Missing
-//! test configuration fails; ordinary unit tests do not require a database.
 use hmac::{Hmac, KeyInit, Mac};
 use nntune_api::handlers::{self, AsyncDns, Dialer, Mailer, Request, Response, StoreError};
 use nntune_api::session::{verify_session, SessionClaims, COOKIE_NAME};
@@ -91,7 +88,6 @@ async fn joined<T>(mut task: JoinHandle<T>) -> T {
     }
 }
 
-// Counter, expiry and the complete receipt, including nullable columns.
 async fn row_state(db: &Client) -> (i32, i64, Option<String>, Option<i64>, Option<i64>) {
     let row = db.query_one(
         "SELECT rotation_counter, expires_at, refresh_retry_hash, refresh_issued_at, refresh_claimed_at FROM sessions WHERE id='s1'",
@@ -100,10 +96,8 @@ async fn row_state(db: &Client) -> (i32, i64, Option<String>, Option<i64>, Optio
     (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))
 }
 
-// No arbitrary database URLs: this regression is wired only to a local
-// throwaway service, never an application or production credential. Checks
-// the driver's effective settings, including `hostaddr`, which the driver
-// dials instead of `host` when set.
+// Checks the driver's effective settings, including `hostaddr`, which the
+// driver dials instead of `host` when set.
 fn disposable_config(url: &str) -> Result<Config, &'static str> {
     let config: Config = url.parse().map_err(|_| "invalid test database URL")?;
     if config.get_dbname() != Some("nntune_ci") {
@@ -431,7 +425,6 @@ async fn production_lease_touch_respects_fixed_deadline_and_legacy_expiry() {
         let row = store.playback_lease(user).await.unwrap().unwrap();
         assert_eq!((row.expires_at, row.continuation_deadline), (75, 75));
     }
-    // Previous Worker's acquisition leaves the deadline columns untouched.
     accounts.observer.query_one(
         "INSERT INTO public.playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at) SELECT $1, $2, $3, $4, 1, $5, $6 FROM (SELECT id FROM public.users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_leases.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at WHERE playback_leases.expires_at <= $6 OR playback_leases.session_id = EXCLUDED.session_id OR $7 RETURNING epoch",
         &[&user, &"session", &"track", &"legacy", &125_i64, &80_i64, &false],
@@ -482,7 +475,6 @@ async fn production_lease_release_ends_only_the_exact_live_holder() {
             .unwrap(),
         Acquired { epoch: 1 },
     );
-    // A wrong session, play or epoch never touches the live holder.
     for (session, play, epoch) in [
         ("other", "play", 1),
         ("session", "other", 1),
@@ -494,7 +486,6 @@ async fn production_lease_release_ends_only_the_exact_live_holder() {
         );
     }
     assert!(expiry().await > 30);
-    // The exact holder frees it now; the epoch is kept and expiry 0 is terminal.
     assert!(release("session", "play", 1, 30).await.unwrap());
     let row = store.playback_lease(user).await.unwrap().unwrap();
     assert_eq!((row.epoch, row.expires_at), (1, 0));
@@ -508,7 +499,6 @@ async fn production_lease_release_ends_only_the_exact_live_holder() {
         0,
         "a touch stamped before the release cannot revive it"
     );
-    // The freed lease goes to the next start at once.
     assert_eq!(
         store
             .acquire_playback_lease(user, "next", "track", "next", 31, 1_000, false, 1)
@@ -516,7 +506,6 @@ async fn production_lease_release_ends_only_the_exact_live_holder() {
             .unwrap(),
         Acquired { epoch: 2 },
     );
-    // The deletion fence refuses the write and leaves the holder live.
     accounts
         .observer
         .execute(
@@ -583,8 +572,6 @@ async fn private_aware_acquisition_errors_preserve_incumbent_and_marks() {
         db.execute("INSERT INTO public.private_plays(user_id,play_key,marked_at) VALUES ($1,$2,$3)", &[&other, &other_key, &now]).await.map_err(|e| e.to_string())?;
         db.batch_execute(&format!("CREATE FUNCTION public.{tag}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.user_id = '{user}' AND NEW.play_key LIKE '%:mark-error' THEN RAISE EXCEPTION 'synthetic mark failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER {tag} BEFORE INSERT ON public.private_plays FOR EACH ROW EXECUTE FUNCTION public.{tag}()"))
             .await.map_err(|e| e.to_string())?;
-        // This role can take the account fence but cannot read private_sessions.
-        // Probe both permissions so an earlier failure cannot masquerade as the query fault.
         db.batch_execute(&format!("CREATE ROLE {tag} NOLOGIN; GRANT USAGE ON SCHEMA public TO {tag}; GRANT SELECT, UPDATE ON public.users TO {tag}"))
             .await.map_err(|e| e.to_string())?;
         let restricted = disposable_accounts::connect_guarded().await.map_err(|e| e.to_string())?;
@@ -837,8 +824,6 @@ async fn real_adapter_preserves_worker_issued_at_across_split_clocks() {
             assert_ne!(claimed_at, next.issued_at as i64);
         }
         if skew == 30 {
-            // Retain an unambiguous split-clock oracle even if setup for the
-            // one-second case crossed a clock tick on a busy runner.
             assert!(claimed_at < next.created_at as i64);
         }
         let signed = token(&first);
@@ -900,7 +885,6 @@ async fn real_adapter_rejects_receipt_that_expires_during_unchanged_row_lock_wai
         let before = row_state(&f.db).await;
         let mut locker = f.client().await;
         let lock = locker.transaction().await.unwrap();
-        // The holder makes no change; clock sampling must happen after the lock.
         lock.query_one("SELECT id FROM sessions WHERE id='s1' FOR UPDATE", &[])
             .await
             .unwrap();
@@ -942,8 +926,6 @@ async fn real_adapter_rejects_receipt_that_expires_during_unchanged_row_lock_wai
 
 #[tokio::test]
 async fn real_adapter_rechecks_expiry_after_lock_wait() {
-    // Recovery of either expired predecessor or successor, plus a first
-    // rotation whose candidate expires while its predecessor remains live.
     for scenario in 0..3 {
         let mut completed = false;
         for _ in 0..ATTEMPTS {

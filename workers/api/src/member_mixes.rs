@@ -1,15 +1,8 @@
-//! `GET /v1/me/mixes`: the member's personalised mixes, computed on read from
-//! their own history. Cookie session only, answered `no-store`. Reads nothing
-//! while `tailored_recommendations` is off; plays of taste-excluded tracks and
-//! playlists never count.
-
 use super::*;
 
 pub(super) const PATH: &str = crate::native_rest::MEMBER_MIXES_PATH;
 const MAX_FOLLOW: usize = 50;
 
-/// `follow=<mbid>,<mbid>`: the saved artists the web app holds, lowercase
-/// MBIDs, at most 50. Any other key, a repeat or a bad MBID is refused.
 fn follow(query: &str) -> Option<Vec<String>> {
     let mut found: Option<Vec<String>> = None;
     for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -59,8 +52,6 @@ where
         off.reason = Some("tailored_off");
         return no_store(catalogue_response(&off));
     }
-    // Without browser playback nothing here can be played, so there is nothing
-    // to mix, and nothing to read.
     if browser_playback_policy(ctx.store, ctx.cfg).is_none() {
         return no_store(catalogue_response(&crate::mixes::Mixes::empty(ctx.now)));
     }
@@ -72,8 +63,6 @@ where
         Ok(candidates) => candidates,
         Err(_) => return unavailable(),
     };
-    // The lookup is limited to the candidates, never the whole catalogue (about
-    // 9 s on production).
     let recordings = candidates.recordings();
     let mixes = match browser_playable(ctx.store, ctx.cfg, &claims.user_id, Some(&recordings)).await
     {

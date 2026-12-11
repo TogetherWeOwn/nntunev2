@@ -1,45 +1,3 @@
-//! Acceptance tests: credential-mint validation (paired Test Author card).
-//!
-//! Contract under test (`POST /v1/credentials`, `credentials_mint` in
-//! `workers/api/src/handlers.rs`; scope vocabulary in
-//! `workers/api/src/native_rest.rs`, ADR 0010):
-//!
-//! - `ttl_secs: 0` is a validation error — 422 with
-//!   `"code":"validation_failed"` — not a credential that expires at
-//!   issuance. The rejection inserts zero credential rows, writes no
-//!   `native_credential_created` audit row, and carries no secret
-//!   (`secret` key or `ntk_` material) in the response body.
-//! - A raw scope list longer than the number of defined ADR scopes
-//!   (`native_rest::ALL_SCOPES.len()`) is the same 422
-//!   `validation_failed` with zero inserts and no mint audit row, even
-//!   when every name in the list is an otherwise-valid scope (the
-//!   over-long entries can only be duplicates, since only
-//!   `ALL_SCOPES.len()` distinct scopes exist — rejecting on raw length
-//!   keeps an arbitrarily long duplicate list from minting).
-//! - Duplicate scope names in an otherwise valid request (raw length
-//!   within the cap) are deduplicated, first-seen order preserved, in
-//!   both the 201 response `scopes` and the stored row.
-//! - The happy path is unchanged: valid scopes with a TTL inside the
-//!   365-day cap (including the boundaries `ttl_secs: 1` and
-//!   `ttl_secs: MAX_CREDENTIAL_TTL_SECS`) still mint a 201 with the
-//!   one-time `ntk_` secret, store exactly one row, and audit the id.
-//!
-//! RED on the base SHA by assertion (not compile error): zero-TTL and
-//! over-long requests currently mint 201s, and duplicates are stored
-//! verbatim. The paired Builder card implements the validation in
-//! production code and must NEVER edit this file. Intentionally RED:
-//! this file must not merge alone — it lands with the paired build.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --manifest-path workers/api/Cargo.toml \
-//!   --test credential_mint_validation_acceptance
-//! ```
-//!
-//! Fixtures are synthetic only (public repo: never real secrets,
-//! peppers, or credential material).
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
@@ -70,8 +28,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
     panic!("deterministic fake unexpectedly awaited external work");
 }
-
-// --- Fake store ----------------------------------------------------------------
 
 #[derive(Default)]
 struct FakeStore {
@@ -350,8 +306,6 @@ impl handlers::Store for FakeStore {
             return Err(handlers::StoreError);
         }
         let mut rows = self.native_credentials.borrow_mut();
-        // Mirror the migration 0019 composite UNIQUE: neither the id nor
-        // the (pepper_version, key_hmac) identity may repeat.
         if rows.contains_key(&row.record.id)
             || rows.values().any(|existing| {
                 existing.record.pepper_version == row.record.pepper_version
@@ -476,8 +430,6 @@ impl auth::SingleUseStore for FakeStore {
     }
 }
 
-// --- Fake mailer / dialer / DNS ------------------------------------------------
-
 #[derive(Default)]
 struct FakeMailer {
     sent: RefCell<Vec<(String, String)>>,
@@ -509,8 +461,6 @@ impl handlers::AsyncDns for FakeDns {
         Box::pin(async { Vec::new() })
     }
 }
-
-// --- Native REST surface acceptance ---------------------------------------------
 
 mod surface_acceptance {
     use super::*;
@@ -560,22 +510,10 @@ mod surface_acceptance {
 
     #[test]
     fn invalid_and_absent_bearers_have_the_same_plain_not_found_surface() {
-        // Catch mapped-path disclosure by malformed, unknown, revoked or expired keys,
-        // including an attempted rescue by an otherwise valid session cookie.
-        // The catalogue slice-1 data routes are carved out below:
-        // they serve session callers, so their absent-bearer posture is 200/401,
-        // pinned by `landed_catalogue_routes_keep_gate_posture_with_session_dispatch`.
         let paths = [
             ("GET", "/v1/playlists"),
             ("POST", "/v1/playlists"),
             ("PATCH", "/v1/playlists/synthetic"),
-            // `POST /v1/plays` left this list when the session-served
-            // grant-issuance route landed: header-absent callers now
-            // reach the cookie handler (401/402/200), so the absent
-            // posture is no longer the plain 404. The surviving gate
-            // invariant — a PRESENTED invalid bearer still plain-404s
-            // with no cookie rescue — is pinned by the handlers suite
-            // (`play_issue_presented_invalid_bearer_still_plain_404`).
             ("GET", "/v1/stream"),
             ("POST", "/v1/ingest"),
             ("GET", "/v1/not-a-route"),
@@ -635,17 +573,6 @@ mod surface_acceptance {
 
     #[test]
     fn landed_catalogue_routes_keep_gate_posture_with_session_dispatch() {
-        // Catalogue slice 1 serves session-or-bearer callers, so
-        // the uniform-404 pin above no longer covers its routes. The gate
-        // posture is unchanged: malformed, unknown, revoked, or expired keys
-        // 404 with no session rescue and no successful-use accounting, on
-        // every landed `/v1` route. (`/api/library` is outside the bearer
-        // scope map — its handler answers presented bearers with the
-        // generic 401, pinned by
-        // `legacy_library_alias_keeps_handler_auth_posture` below.)
-        // Absent bearers dispatch instead: a session cookie serves (empty
-        // pages on this fixture store), anonymous callers take the generic
-        // 401.
         let detail = "/v1/releases/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let paths = [
             "/v1/library",
@@ -704,7 +631,6 @@ mod surface_acceptance {
                 }
             }
         }
-        // Absent-bearer dispatch: session serves, anonymous 401s.
         let (h, cookie, _bearer, _id) = bearer_harness();
         for path in ["/v1/library", "/v1/artists", "/v1/releases", "/v1/tracks"] {
             let served = request(&h, "GET", path, None, Some(&cookie));
@@ -714,9 +640,6 @@ mod surface_acceptance {
             assert_eq!(anon.status, 401, "GET {path}: anonymous 401s");
         }
         assert_eq!(request(&h, "GET", "/v1/search", None, None).status, 401);
-        // The detail read 404s for a session caller too when the release is
-        // unknown — the same plain body the gate answers, so unknown
-        // releases and invalid bearers stay indistinguishable.
         let unknown = request(&h, "GET", detail, None, Some(&cookie));
         assert_eq!(unknown.status, 404);
         assert_eq!(
@@ -729,14 +652,6 @@ mod surface_acceptance {
 
     #[test]
     fn legacy_library_alias_keeps_handler_auth_posture() {
-        // `/api/library` serves the same entries as `/v1/library` but sits
-        // outside the bearer scope map (the `/api/ingest` precedent): its
-        // handler owns auth, so a presented native-REST bearer — even a
-        // valid, unexpired, unrevoked one — is not a session and fails
-        // closed with the generic 401, never the gate's 404, with no
-        // cookie rescue and no successful-use accounting. The two session
-        // transports (cookie, session-as-Bearer) both serve; anonymous
-        // callers 401.
         const ALIAS: &str = "/api/library";
         for state in ["malformed", "unknown", "valid", "revoked", "expired"] {
             let (h, cookie, bearer, id) = bearer_harness();
@@ -784,8 +699,6 @@ mod surface_acceptance {
                 );
             }
         }
-        // Session transports serve the same empty page on this fixture
-        // store; anonymous 401s.
         let (h, cookie, _bearer, _id) = bearer_harness();
         let session = cookie
             .split_once('=')
@@ -822,7 +735,6 @@ mod surface_acceptance {
             h.store.native_credentials.borrow()[&id].last_used_at,
             Some(NOW)
         );
-        // A valid credential without the required scope stays forbidden, not hidden.
         h.store
             .native_credentials
             .borrow_mut()
@@ -892,14 +804,8 @@ mod surface_acceptance {
 
     #[test]
     fn options_preflight_answers_exactly_the_served_paths() {
-        // Catch preflight-blocked lawful bearer calls (served native
-        // paths 404 on OPTIONS, so HEAD revalidation and PATCH edits can
-        // never clear a browser preflight) as well as a preflight that
-        // maps unserved, nested or unknown shapes. A presented junk
-        // bearer must not change the preflight posture either.
         let (h, _cookie) = logged_in_harness();
         for path in [
-            // Dispatch-known controls: preflight already answers here.
             "/healthz",
             "/v1/auth/passkey/register/start",
             "/v1/auth/passkey/register/finish",
@@ -914,7 +820,6 @@ mod surface_acceptance {
             "/v1/session/revoke-all",
             "/v1/credentials",
             "/v1/credentials/synthetic-id",
-            // Scope-map-served native paths.
             "/v1/library",
             "/api/library",
             "/v1/artists",
@@ -944,7 +849,6 @@ mod surface_acceptance {
         for path in [
             "/v1/not-a-route",
             "/nope",
-            // Retired user-credential routes stay unserved.
             "/v1/vault",
             "/v1/vault/test",
             "/v1/vault/test-connection",
@@ -954,8 +858,6 @@ mod surface_acceptance {
             "/v1/playlists//",
             "/v1/credentials/synthetic-id/extra",
             "/v1/credentials/",
-            // Release subpaths preflight only as single items:
-            // nested shapes 404 in dispatch, including the reserved art path.
             "/v1/releases/",
             "/v1/releases/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/art",
             "/v1/releases/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/tracks/extra",
@@ -970,8 +872,6 @@ mod surface_acceptance {
 
     #[test]
     fn credentials_golden_fixture_covers_served_routes_in_both_directions() {
-        // Catch a served credentials operation missing from the fixture, as well
-        // as a fixture row that names an unserved operation or invalid mint body.
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("fixtures/api-web-contract.json")).unwrap();
         let routes = fixture["routes"].as_array().unwrap();
@@ -1070,8 +970,6 @@ mod surface_acceptance {
         }
     }
 }
-
-// --- Harness -------------------------------------------------------------------
 
 struct Harness {
     config: handlers::Config,
@@ -1209,8 +1107,6 @@ fn logged_in_harness() -> (Harness, String) {
     let harness = harness();
     seed_user(&harness);
     let cookie = magic_login(&harness);
-    // Control: login itself mints no credential and writes no mint audit,
-    // so the counts below measure only the mint under test.
     assert!(harness.rows().is_empty(), "login must store no credential");
     assert_eq!(harness.mint_audits(), 0, "login must write no mint audit");
     (harness, cookie)
@@ -1254,8 +1150,6 @@ fn assert_validation_rejection(harness: &Harness, resp: &handlers::Response, cas
     );
 }
 
-// --- Acceptance ----------------------------------------------------------------
-
 #[test]
 fn zero_ttl_mint_is_validation_failed_and_mints_nothing() {
     let (harness, cookie) = logged_in_harness();
@@ -1265,9 +1159,6 @@ fn zero_ttl_mint_is_validation_failed_and_mints_nothing() {
         serde_json::json!({"label": "cli", "scopes": ["library:read"], "ttl_secs": 0}),
     );
 
-    // A zero TTL would otherwise mint a credential already expired at
-    // issuance (expires_at == created_at): a dead key the client only
-    // discovers on first use. It must reject as a validation error.
     assert_validation_rejection(&harness, &resp, "ttl_secs: 0");
 }
 
@@ -1275,8 +1166,6 @@ fn zero_ttl_mint_is_validation_failed_and_mints_nothing() {
 fn over_long_scope_list_is_validation_failed_and_mints_nothing() {
     let (harness, cookie) = logged_in_harness();
 
-    // One entry past the defined vocabulary: every name is a valid ADR
-    // scope, so only the raw-length rule can reject this list.
     let mut scopes: Vec<&str> = ALL_SCOPES.to_vec();
     scopes.push(ALL_SCOPES[0]);
     assert_eq!(
@@ -1291,8 +1180,6 @@ fn over_long_scope_list_is_validation_failed_and_mints_nothing() {
     );
     assert_validation_rejection(&harness, &resp, "scope list longer than ALL_SCOPES");
 
-    // A far-over list of valid names rejects the same way (the cap is a
-    // length rule, not a one-past special case) and still mints nothing.
     let repeated = vec![ALL_SCOPES[0]; ALL_SCOPES.len() * 4];
     let resp = harness.mint(
         &cookie,
@@ -1305,11 +1192,6 @@ fn over_long_scope_list_is_validation_failed_and_mints_nothing() {
 fn duplicate_scopes_are_deduplicated_in_response_and_stored_row() {
     let (harness, cookie) = logged_in_harness();
 
-    // Raw length stays within the cap (6 == ALL_SCOPES.len()), so the
-    // request is otherwise valid; only its duplicates are in question.
-    // First-seen order here is stream:read before library:read, which
-    // differs from both canonical ALL_SCOPES order and alphabetical
-    // order, so a canonical- or alphabetical-order dedupe fails this.
     let scopes = [
         "stream:read",
         "library:read",
@@ -1376,8 +1258,6 @@ fn happy_path_mint_is_unchanged_within_the_365_day_cap() {
     assert_eq!(harness.rows().len(), 1);
     assert_eq!(harness.mint_audits(), 1);
 
-    // Boundaries adjacent to the new rejections stay valid: the smallest
-    // positive TTL and a TTL exactly at the 365-day cap both mint.
     for (ttl, expires_at) in [
         (1, NOW + 1),
         (MAX_CREDENTIAL_TTL_SECS, NOW + MAX_CREDENTIAL_TTL_SECS),

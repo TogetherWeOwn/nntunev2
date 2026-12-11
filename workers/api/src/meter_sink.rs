@@ -1,37 +1,3 @@
-//! Meter sink: the api side of the stream→api play-window flush
-//! (replan spec §3.1).
-//!
-//! The stream Worker's per-user Durable Object merges delivered-byte
-//! intervals into a cumulative union per play and flushes windows to
-//! `POST /internal/v1/play-windows` over its `API` service binding.
-//! The request is authenticated by a dedicated HMAC
-//! (`METER_SINK_SECRET`, raw string bytes on both Workers):
-//! `Authorization: MeterSink <unix-secs>.<hex hmac-sha256("<secs>.<body>")>`,
-//! verified here with a ±300 s freshness window. This endpoint is
-//! internal-only: no session or bearer authenticates it, and it is
-//! deliberately absent from the browser-visible route set
-//! (no preflight, no known-path entry).
-//!
-//! Each window's seconds are derived server-side from its delivered
-//! union ([`crate::ledger::prepare_play_window`]) — client-reported
-//! play time is never an input — and written through the monotonic
-//! play-window upsert, so duplicate or stale flushes add zero.
-//! Track metadata for the derivation resolves via
-//! [`track_meter_meta_app_statement`] and [`track_meter_meta_mirror_statement`]:
-//! the confirming file size prefers
-//! the stream-reported blob length, then the cached object's
-//! `byte_size`; duration walks track → MusicBrainz recording →
-//! bitrate ([`crate::ledger::resolve_duration_ms`]).
-//!
-//! The ack names each window's play id under its disposition:
-//! `accepted` (written or already covered), `fenced` (the writer
-//! fence refused it — the account is deleting or gone; terminal, the
-//! DO must never retry behind a deletion), or `rejected` (the window
-//! can never prepare: bad identity, empty or over-cap union).
-//! Anything else — an unreadable batch, a store failure — fails the
-//! whole request so the DO keeps the windows pending and retries on
-//! its alarm.
-
 use std::collections::HashSet;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -41,44 +7,21 @@ use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Env var/secret name holding the shared sink HMAC key, raw string
-/// bytes (never base64-decoded), provisioned on both Workers.
 pub const METER_SINK_SECRET_VAR: &str = "METER_SINK_SECRET";
-/// Minimum accepted secret length; unprovisioned or shorter fails
-/// the sink closed without verifying anything.
 pub const MIN_SECRET_BYTES: usize = 32;
-/// The internal route's path (also the stream side's `SINK_PATH`).
 pub const SINK_PATH: &str = "/internal/v1/play-windows";
-/// Authorization scheme carrying `<unix-secs>.<hex-signature>`.
 pub const SINK_AUTH_SCHEME: &str = "MeterSink";
-/// Freshness tolerance for the signed timestamp, in seconds, either
-/// way: generous next to the two Workers' shared edge clock, far too
-/// small to replay old batches into a new month.
 pub const MAX_TIMESTAMP_SKEW_SECS: u64 = 300;
-/// Windows per batch. The stream DO caps its batches identically; a
-/// larger batch is a broken caller, not a retry candidate.
 pub const MAX_BATCH_WINDOWS: usize = 64;
-/// Serialized body cap used by the stream Worker's batch packer.
 pub const MAX_BATCH_BODY_BYTES: usize = 16 * 1024;
 
-/// Why a sink request failed authentication or parsing. Every variant
-/// renders the same generic wire answer (401, or 422 for a signed but
-/// malformed batch); the split exists for tests and logs that stay
-/// server-side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkError {
-    /// No usable secret provisioned: fail closed, verify nothing.
     NotConfigured,
-    /// Header absent/malformed, signature mismatch, or stale.
     Unauthorized,
-    /// Signature valid but the batch is unreadable or oversized.
     Malformed,
 }
 
-/// One play's cumulative window on the wire. Field-for-field the
-/// stream side's `WindowReport` (`workers/stream/src/meter_sink.rs`);
-/// the crates share no code, so the shape is pinned by tests on both
-/// ends and by the signing vector.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowReport {
@@ -96,9 +39,6 @@ struct FlushBatch {
     windows: Vec<WindowReport>,
 }
 
-/// Metadata the derivation needs beyond the window itself, resolved
-/// per (user, track): media rows are per-user, so the play's user
-/// scopes the bitrate/file-size rungs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TrackMeterMeta {
     pub track_duration_ms: Option<u64>,
@@ -107,21 +47,13 @@ pub struct TrackMeterMeta {
     pub file_bytes: Option<u64>,
 }
 
-/// What one window write did, for the ack dispositions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayWindowOutcome {
-    /// The upsert inserted or advanced the row.
     Written,
-    /// A stored row already covers this union (duplicate/older flush).
     Covered,
-    /// The writer fence refused it (deleting or nonexistent user).
     Fenced,
 }
 
-/// App-side metadata for a local track id or recording MBID ($1) and user ($2).
-/// Exact local ids take precedence. A recording-only match with multiple
-/// occurrences is ambiguous, so callers must suppress its artifact rungs.
-/// `track_mbid` is the nullable key for the separate mirror lookup.
 pub fn track_meter_meta_app_statement() -> &'static str {
     "SELECT t.duration_ms AS track_duration_ms, t.mbid::text AS track_mbid, \
      (SELECT m.bitrate FROM track_media m WHERE m.track_id = t.id AND m.user_id = $2 \
@@ -135,14 +67,10 @@ pub fn track_meter_meta_app_statement() -> &'static str {
      ORDER BY (t.id = $1::uuid) DESC, t.id LIMIT 1"
 }
 
-/// Mirror-side recording duration for the recording MBID ($1).
 pub fn track_meter_meta_mirror_statement() -> &'static str {
     "SELECT duration_ms AS mb_duration_ms FROM mb_recording WHERE mbid = $1::uuid"
 }
 
-/// True when `track_id` is shaped like the UUID `tracks.id` carries
-/// (8-4-4-4-12 hex). Non-UUID track ids skip the metadata read and
-/// meter on the fallback rung instead of failing a cast.
 pub fn is_uuid_shaped(track_id: &str) -> bool {
     let bytes = track_id.as_bytes();
     if bytes.len() != 36 {
@@ -171,10 +99,6 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Build the `Authorization` header value for a flush body — the
-/// stream signer mirrored here so the wire scheme is pinned on both
-/// ends (and handler tests can mint real requests). `None` when the
-/// secret is unusable, exactly like the stream side.
 pub fn authorization_header(secret: Option<&[u8]>, timestamp: u64, body: &[u8]) -> Option<String> {
     let secret = secret.filter(|s| s.len() >= MIN_SECRET_BYTES)?;
     Some(format!(
@@ -183,9 +107,6 @@ pub fn authorization_header(secret: Option<&[u8]>, timestamp: u64, body: &[u8]) 
     ))
 }
 
-/// Verify one sink request: provisioned secret, well-formed header,
-/// fresh timestamp, constant-time MAC comparison over
-/// `"<timestamp>.<body>"`.
 pub fn verify(
     secret: Option<&[u8]>,
     authorization: Option<&str>,
@@ -223,10 +144,6 @@ pub fn verify(
     }
 }
 
-/// Parse a verified flush body into its windows. Signed-but-malformed
-/// batches (bad JSON, unknown fields, over the window cap) refuse
-/// whole: partially applying a broken batch would make the ack lie
-/// about which windows landed.
 pub fn parse_batch(body: &[u8]) -> Result<Vec<WindowReport>, SinkError> {
     if body.len() > MAX_BATCH_BODY_BYTES {
         return Err(SinkError::Malformed);
@@ -235,8 +152,6 @@ pub fn parse_batch(body: &[u8]) -> Result<Vec<WindowReport>, SinkError> {
     if batch.windows.len() > MAX_BATCH_WINDOWS {
         return Err(SinkError::Malformed);
     }
-    // The ack identifies windows only by play ID. A repeated ID would
-    // make the dispositions ambiguous, even across different users.
     let mut play_ids = HashSet::with_capacity(batch.windows.len());
     for window in &batch.windows {
         if !play_ids.insert(window.play_id.as_str()) {
@@ -255,9 +170,6 @@ mod tests {
 
     #[test]
     fn signing_matches_the_shared_vector() {
-        // Python hmac oracle (independent of both crates), mirrored
-        // in the stream crate's meter_sink tests:
-        // hmac-sha256(SECRET, "1893456000." + '{"windows":[]}').
         let header = authorization_header(Some(SECRET), NOW, br#"{"windows":[]}"#).expect("signs");
         assert_eq!(
             header,
@@ -271,7 +183,6 @@ mod tests {
         let body = br#"{"windows":[]}"#;
         let header = authorization_header(Some(SECRET), NOW, body).expect("signs");
         assert_eq!(verify(Some(SECRET), Some(&header), body, NOW), Ok(()));
-        // Boundary freshness both ways.
         assert_eq!(
             verify(
                 Some(SECRET),
@@ -299,7 +210,6 @@ mod tests {
             ),
             Err(SinkError::Unauthorized)
         );
-        // Tampered body and wrong secret.
         assert_eq!(
             verify(Some(SECRET), Some(&header), br#"{"windows":[1]}"#, NOW),
             Err(SinkError::Unauthorized)
@@ -313,7 +223,6 @@ mod tests {
             ),
             Err(SinkError::Unauthorized)
         );
-        // Absent/malformed headers.
         for bad in [
             None,
             Some(""),
@@ -354,7 +263,6 @@ mod tests {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].union_bytes, 42);
         assert_eq!(windows[0].file_bytes, Some(1000));
-        // file_bytes may be absent (null) but unknown fields refuse.
         let null_file = br#"{"windows":[{"user_id":"u1","track_id":"t1","play_id":"p1",
             "union_bytes":42,"file_bytes":null,"started_at":7}]}"#;
         assert_eq!(parse_batch(null_file).expect("parses")[0].file_bytes, None);

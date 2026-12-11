@@ -1,8 +1,3 @@
-//! HTTP surface for per-member API-key playback approval
-//! (`crate::api_playback`). The gate runs on `POST /v1/plays` with a member
-//! API key; the admin routes reuse `authenticate_admin`, so the admin
-//! namespace stays non-enumerable.
-
 use super::*;
 
 pub(super) const ADMIN_PATH: &str = "/v1/admin/api-playback";
@@ -14,11 +9,6 @@ struct ApprovalBody {
     approved: bool,
 }
 
-/// The refusal for an API-key play start the switch does not allow, or
-/// `None` to go on. Heartbeat and end never come here. A renewal naming a
-/// play (`play_id`) goes on too: it can only extend that live play, and a
-/// long track needs one to finish. A store error fails closed, whatever the
-/// switch says, because the switch is read in the same query.
 pub(super) async fn refusal<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -45,8 +35,6 @@ where
     }
 }
 
-/// `GET /v1/admin/api-playback` — the switch, the members it would gate and
-/// the approved members.
 pub(super) async fn overview<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -67,9 +55,6 @@ where
     }
 }
 
-/// `PUT /v1/admin/api-playback/{user_id}` `{"approved": bool}` — approve or
-/// revoke one member. Idempotent. An unknown member is 422, not 404, because
-/// the admin pages read 404 as a lost session.
 pub(super) async fn approve<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,

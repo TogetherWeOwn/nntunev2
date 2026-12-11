@@ -1,9 +1,3 @@
-//! `GET`, `PUT` and `DELETE /v1/me/taste-exclusions`: tracks and playlists a
-//! member keeps out of their taste profile. Cookie session only. An exclusion
-//! never deletes history. Anything that builds a taste profile must skip these
-//! rows and honour `tailored_recommendations`; today that is the Daylist
-//! (`play_counts::history` skips the rows, `daylist::get` the flag).
-
 use super::*;
 use crate::preference_rows::{ExclusionKind, ExclusionRow};
 

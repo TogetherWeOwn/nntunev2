@@ -1,4 +1,3 @@
-//! Disposable Worker-only controls for the dormant owned reconciliation store.
 use super::{billing_budget, MirrorBinding, PgStore, Store, StoreError};
 use crate::billing_reconcile::{PaidInvoiceRow, ReconcileOutcome, ReconciledRow};
 use crate::billing_transaction_sql::ReconcileProbe;
@@ -10,8 +9,6 @@ async fn fixture(setup: bool) -> Result<(), StoreError> {
         |_| Box::pin(async { Ok(()) }),
         move |client| Box::pin(async move {
             if setup {
-                // Serialize our own fixture setups and refuse every existing public
-                // relation: the migrations also alter or drop other billing tables.
                 client.batch_execute("BEGIN").await.map_err(|_| StoreError)?;
                 let safe: bool = client.query_one(
                     "SELECT pg_try_advisory_xact_lock(781349051) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public')", &[]
@@ -29,7 +26,6 @@ async fn fixture(setup: bool) -> Result<(), StoreError> {
                 }
                 client.batch_execute("CREATE FUNCTION public.worker_billing_cancel_barrier() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.stripe_invoice_id = 'in_worker_cancel' THEN PERFORM pg_advisory_xact_lock(781349052); END IF; RETURN NEW; END $$; CREATE TRIGGER worker_billing_cancel_barrier BEFORE INSERT ON public.paid_invoice_history FOR EACH ROW EXECUTE FUNCTION public.worker_billing_cancel_barrier()").await.map_err(|_| StoreError)?;
                 // A sequence advance survives rollback, unlike a witness row.
-                // Observe the preceding writes inside the failing transaction.
                 client.batch_execute(r#"
                     CREATE SEQUENCE public.worker_billing_late_insert;
                     CREATE FUNCTION public.worker_billing_note_late_insert() RETURNS trigger
@@ -115,16 +111,12 @@ async fn expire_after_writes(
         Either::Right((result, _)) => result?,
     };
     if server_watchdog {
-        // Keep the socket owner alive but stop polling its driver and timers.
-        // No client close, COMMIT or CancelRequest can explain this cleanup.
         wait_for_transaction_cleanup(pid, 140).await?;
         drop(operation);
         if expired.get() {
             return Err(StoreError);
         }
     } else {
-        // Require the operation to remain pending beyond PostgreSQL's normal
-        // five-second statement limit; then the Worker's bounded work must end it.
         if let Either::Left(_) = select(
             operation.as_mut(),
             Box::pin(worker::Delay::from(Duration::from_secs(5))),
@@ -256,7 +248,6 @@ pub(crate) async fn test_reconcile_raw_update() -> Result<(), &'static str> {
             ).await.map_err(|_| StoreError)?.get(0);
 
             let mut reconcile = Box::pin(store.store_reconcile_owned(user.into(), outcome, ReconcileProbe::None));
-            // Do not release the writer until the exact table lock is observed waiting on it.
             phase.set("raw update: Worker table lock did not wait on the writer");
             match select(reconcile.as_mut(), Box::pin(wait_for_raw_writer(writer))).await {
                 Either::Left(_) => return Err(StoreError),
@@ -310,7 +301,6 @@ async fn wait_for_raw_writer(writer: &tokio_postgres::Client) -> Result<(), Stor
     Err(StoreError)
 }
 
-// Exercise a genuinely absent key, not a DELETE/reinsert of an existing target.
 pub(crate) async fn test_reconcile_after_raw_insert(commit: bool) -> Result<(), &'static str> {
     use futures_util::future::{select, Either};
     use std::{cell::Cell, rc::Rc};
@@ -641,8 +631,6 @@ pub(crate) async fn test_reconcile_raw_replace(commit: bool) -> Result<(), &'sta
     ).await.map_err(|_| diagnostic.get())
 }
 
-// An empty stale outcome takes exclusion without acquiring a history FK lock.
-// This isolates the cascade's child-table wait from the separate parent cycle.
 pub(crate) async fn test_reconcile_before_parent_delete(commit: bool) -> Result<(), &'static str> {
     use crate::billing_transaction_sql::PRECOMMIT_GATE;
     use futures_util::future::{join, select, Either};
@@ -776,8 +764,6 @@ async fn parent_delete_snapshot(
     snapshot().map_err(|_: tokio_postgres::Error| StoreError)
 }
 
-// A preceding parent DELETE already holds the subscription table via its FK cascade.
-// The same nonempty stale outcome must classify differently once that writer finishes.
 pub(crate) async fn test_reconcile_after_parent_delete(commit: bool) -> Result<(), &'static str> {
     use futures_util::future::{select, Either};
     use std::{cell::Cell, rc::Rc};
@@ -891,8 +877,6 @@ pub(crate) async fn test_reconcile_after_parent_delete(commit: bool) -> Result<(
     ).await.map_err(|_| diagnostic.get())
 }
 
-// The raw transaction first holds a row lock that is compatible with table
-// exclusion. Its later write must wait for the Worker, which waits on that row.
 pub(crate) async fn test_reconcile_lock_cycle(row_update: bool) -> Result<(), &'static str> {
     use futures_util::future::{join, select, Either};
     use std::{cell::Cell, rc::Rc};
@@ -938,7 +922,6 @@ pub(crate) async fn test_reconcile_lock_cycle(row_update: bool) -> Result<(), &'
         "in_worker_parent_cycle"
     }
     .into();
-    // Distinct values catch a period start / payment timestamp swap.
     outcome.history[0].paid_at_unix += 10;
     let expected_history = outcome.history[0].clone();
 
@@ -1027,7 +1010,6 @@ pub(crate) async fn test_reconcile_lock_cycle(row_update: bool) -> Result<(), &'
                 phase.set("lock cycle: expected exactly one writer to abort");
                 let raw_attempt = async {
                     let written = raw.execute(raw_write, &[]).await;
-                    // Never persist the raw write, even when the Worker is the victim.
                     raw.batch_execute("ROLLBACK")
                         .await
                         .map_err(|_| StoreError)?;
@@ -1042,9 +1024,6 @@ pub(crate) async fn test_reconcile_lock_cycle(row_update: bool) -> Result<(), &'
                 if written? == committed {
                     return Err(StoreError);
                 }
-                // The hosted smoke gives this pair a fresh database. With both
-                // waits observed, a successful raw write and one server-counted
-                // deadlock identify the Worker as the victim, not a lock timeout.
                 phase.set("lock cycle: PostgreSQL did not report exactly one deadlock");
                 let deadlocks_after = wait_lock_cycle(|| async {
                     let count = lock_cycle_deadlocks(raw).await?;
@@ -1138,7 +1117,6 @@ async fn lock_cycle_snapshot(
     .map_err(|_: tokio_postgres::Error| StoreError)
 }
 
-// Exercise history refusal, late rollback and replay through the shared store.
 async fn late_fault_and_retry() -> Result<(), &'static str> {
     let store = PgStore {
         app_client: Default::default(),
@@ -1239,7 +1217,6 @@ async fn late_fault_and_retry() -> Result<(), &'static str> {
             return Err("transaction attribution refusal changed committed state");
         }
     }
-    // The exact failed outcome can append history once the target is owned.
     store
         .store_reconcile_outcome("worker_fault_user", &absent)
         .await
@@ -1279,8 +1256,6 @@ async fn transaction_refuses_misattributed_history(
         |client| Box::pin(billing_budget::bootstrap_transaction(client)),
         move |client| {
             Box::pin(async move {
-                // Assign an XID so we can distinguish explicit rollback from
-                // cleanup on disconnect. Do not route through the store guard.
                 client
                     .batch_execute("SELECT pg_current_xact_id()")
                     .await
@@ -1545,8 +1520,6 @@ pub(crate) async fn setup_ack_fixture() -> Result<(), &'static str> {
         .map_err(|_| "billing fixture setup failed")
 }
 
-// The relay withholds a successful COMMIT response from the dormant store.
-// Retry the same invoice delivery using an exact read of the committed row.
 pub(crate) async fn test_reconcile_ack_retry() -> Result<(), &'static str> {
     let expired = std::rc::Rc::new(std::cell::Cell::new(false));
     let store = PgStore {

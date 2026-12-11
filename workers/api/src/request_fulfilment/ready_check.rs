@@ -1,10 +1,3 @@
-//! Whether every ready request plays in full, checked each hour. A release
-//! request is complete when each of its tracks has a playable match on the page
-//! of the edition it names: the same recording, or the same title. Tracks that
-//! are not in the library are fetched as follow-ups and every shortfall is
-//! logged; one that plays only on another edition is a shortfall no follow-up
-//! fixes.
-
 use serde_json::{json, Value};
 
 use crate::logging::{fields_from_json, Level, REDACTED};
@@ -12,7 +5,6 @@ use crate::logging::{fields_from_json, Level, REDACTED};
 const MAX_LISTED: usize = 24;
 const MAX_VALUE_BYTES: usize = 256;
 
-/// One track a request promises, at its place on the requested release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Track {
     pub disc: i16,
@@ -21,13 +13,10 @@ pub(super) struct Track {
     pub title: String,
 }
 
-/// Why a promised track is missing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Gap {
     Unexplained,
-    /// The recording is playable, but the album page leaves it out.
     InLibrary,
-    /// What a fulfilment job on the recording recorded.
     Reason(String),
 }
 
@@ -49,7 +38,6 @@ fn title_key(title: &str) -> String {
     title.trim().to_lowercase()
 }
 
-/// The tracks with no playable match in `page`, the album page's response.
 pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track> {
     let shown = page["tracks"].as_array().into_iter().flatten();
     let shown: Vec<(&str, String)> = shown
@@ -65,8 +53,6 @@ pub(super) fn off_page<'a>(expected: &'a [Track], page: &Value) -> Vec<&'a Track
         .collect()
 }
 
-/// A value the log validator would refuse drops the whole record, and a
-/// catalogue title can look like a credential or an address.
 fn loggable(value: &str) -> bool {
     fields_from_json(json!({ "value": value })).is_ok()
 }
@@ -84,7 +70,6 @@ fn text(head: &str, title: &str) -> String {
     }
 }
 
-/// A ready request that is short, as logged. It names no member.
 pub(super) struct Short<'a> {
     pub request: &'a str,
     pub kind: &'a str,
@@ -95,8 +80,6 @@ pub(super) struct Short<'a> {
 }
 
 impl Short<'_> {
-    /// An error when any gap has no recorded reason (or the release has no
-    /// tracks at all), otherwise a warning.
     pub(super) fn event(&self) -> (Level, &'static str, Value) {
         let unexplained = self.missing.iter().filter(|(_, g)| !g.explained()).count();
         let mut fields = json!({
@@ -109,7 +92,6 @@ impl Short<'_> {
             "missing": self.missing.len(),
             "unexplained": unexplained,
         });
-        // Unexplained gaps first, so a long list never cuts them.
         let mut listed: Vec<_> = self.missing.iter().collect();
         listed.sort_by_key(|(_, gap)| gap.explained());
         for (i, (t, gap)) in listed.into_iter().take(MAX_LISTED).enumerate() {
@@ -147,10 +129,8 @@ mod run {
     use crate::worker_entry::{connect_fulfilment, owner_playable};
 
     const TIMEOUT_SECS: u64 = 120;
-    /// Mirror reads in flight on the one connection.
     const AHEAD: usize = 8;
 
-    /// `ready` as `track_requests::member_stage` shows it, most wanted first.
     const READY_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title \
          FROM track_requests r WHERE r.status = 'fulfilled' OR EXISTS (\
            SELECT FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
@@ -158,7 +138,6 @@ mod run {
          ORDER BY (SELECT count(*) FROM track_request_supporters s WHERE s.request_id = r.id) DESC, \
            r.created_at, r.id";
 
-    /// One row per recording with a job; `reason` is NULL when its jobs finished playable.
     const REASONS_SQL: &str = "SELECT lower(target_mbid), \
            CASE WHEN bool_or(state NOT IN ('needs_review', 'playable', 'failed')) THEN 'fetch_pending' \
            ELSE (array_agg(COALESCE(job->'state'->>'reason', array_to_string(ARRAY(\
@@ -169,7 +148,6 @@ mod run {
 
     const RECENT_JOBS_SQL: &str = "SELECT count(*) FROM fulfilment_jobs WHERE created_at > $1";
 
-    /// The `*/5` cron's first run of each hour.
     pub(crate) fn on_the_hour(scheduled_millis: f64) -> bool {
         (scheduled_millis / 60_000.0).floor() % 60.0 == 0.0
     }
@@ -190,7 +168,6 @@ mod run {
         }
     }
 
-    /// Every record of one run shares a trace id, and `done` comes last.
     pub(crate) async fn run(env: &Env) {
         let trace = crate::logging::resolve_trace_id(None);
         let limit = worker::Delay::from(Duration::from_secs(TIMEOUT_SECS));
@@ -261,7 +238,6 @@ mod run {
             .buffered(AHEAD)
             .try_collect()
             .await?;
-        // A recording request promises just itself.
         let singles: HashMap<&str, Track> = requests
             .iter()
             .filter(|r| r.kind == "recording")
@@ -336,8 +312,6 @@ mod run {
         let mut jobs: HashMap<String, Option<String>> =
             rows.iter().map(|row| (row.get(0), row.get(1))).collect();
 
-        // Follow-ups share the source's hourly budget with member jobs, which
-        // are admitted first. No request is mapped to one, so none is charged.
         let now = i64::try_from(worker::Date::now().as_millis() / 1000).map_err(|_| "clock")?;
         let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
         let hour = now - 3600;
@@ -358,7 +332,6 @@ mod run {
                 if room == 0 || playable.contains(&track.mbid) || jobs.contains_key(&track.mbid) {
                     continue;
                 }
-                // A failed insert leaves the gap unexplained, so it is logged as an error.
                 if let Ok(true) = store.insert(&follow_up(&track.mbid, now)).await {
                     jobs.insert(track.mbid.clone(), Some("fetch_pending".to_owned()));
                     (room, queued) = (room - 1, queued + 1);

@@ -2,7 +2,5 @@
 export function observeSocketClose(socket) {
   try {
     Promise.resolve(socket.close()).catch(() => {});
-  } catch (_) {
-    // Closing is best effort, including synchronous runtime failures.
-  }
+  } catch (_) {}
 }

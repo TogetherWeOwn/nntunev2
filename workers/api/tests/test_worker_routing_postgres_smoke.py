@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pure-helper tests: python3 -I workers/api/tests/test_worker_routing_postgres_smoke.py"""
 import importlib.util, sys, tomllib, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +8,6 @@ spec = importlib.util.spec_from_file_location(
 smoke = importlib.util.module_from_spec(spec)
 sys.modules["smoke"] = smoke
 spec.loader.exec_module(smoke)
-# The acceptance client tests run here too (CI's bundles leg runs this file).
 spec = importlib.util.spec_from_file_location(
     "test_api_acceptance", Path(__file__).resolve().parent / "test_api_acceptance.py")
 api_acceptance_tests = importlib.util.module_from_spec(spec)

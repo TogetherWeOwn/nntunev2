@@ -1,8 +1,3 @@
-//! `/v1/me/playlists`, `/v1/me/playlist-folders` and `/v1/public-playlists`:
-//! member playlists. Cookie session only; the data layer is
-//! [`crate::member_playlists`]. The cover image itself is served by the Worker
-//! entry, because a [`Response`] body is text.
-
 use super::*;
 use crate::{
     catalogue_detail::{Kind, Page},
@@ -17,7 +12,6 @@ const MAX_IMPORT: usize = 500;
 const RECOMMEND_ARTISTS: usize = 3;
 const RECOMMEND_POOL: usize = 400;
 
-// An absent key stays `None`; an explicit null becomes `Some(None)`.
 fn double_option<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<Option<Option<String>>, D::Error> {
@@ -102,8 +96,6 @@ fn invalid<T>(what: &str) -> Result<T, Response> {
     Err(validation_failed(what))
 }
 
-/// A device-local playlist is imported as it is found: unusable parts are
-/// dropped rather than failing the whole move to the account.
 fn import_item(item: ImportItem) -> Option<ImportRow> {
     let local_id = item.local_id.trim().to_owned();
     if local_id.is_empty() || local_id.chars().count() > 128 {
@@ -147,7 +139,6 @@ fn track_list(req: &Request) -> Result<Vec<String>, Response> {
     lower_mbids(body.track_mbids).ok_or_else(|| validation_failed("invalid track_mbids"))
 }
 
-/// The status a command answers with, and the command.
 fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Command<'a>), Response> {
     use PlaylistRoute::*;
     Ok(match (req.method.as_str(), route) {
@@ -219,8 +210,6 @@ fn command<'a>(req: &'a Request, route: PlaylistRoute<'a>) -> Result<(u16, Comma
     })
 }
 
-/// `q` once (2 to 100 characters, no control characters) and
-/// `limit` once (1 to 25, default 10); anything else is refused.
 fn search_command(raw: &str) -> Option<Command<'static>> {
     let (mut q, mut limit) = (None, None);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -266,7 +255,6 @@ where
     };
     if matches!(route, PlaylistRoute::Search) {
         return match (req.method.as_str(), search_command(query)) {
-            // Nothing but punctuation holds no word to match, so it finds nothing.
             ("GET", Some(Command::SearchPublic { words, .. })) if words.is_empty() => {
                 json_response(200, serde_json::json!({"items": []}))
             }
@@ -310,8 +298,6 @@ where
     }
 }
 
-/// Other tracks by the artists the playlist already has, from the mirror: the
-/// playable ones first, in the row shape an artist page's `top_tracks` has.
 async fn recommendations<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user: &str,
@@ -387,7 +373,6 @@ where
             );
         }
     }
-    // One from each artist in turn, so the first rows are not all one artist's.
     let mut mixed: Vec<TrackHit> = Vec::new();
     let mut seen = HashSet::new();
     loop {
@@ -429,7 +414,6 @@ where
     Ok(shown)
 }
 
-/// The cover bytes a member may see: their own, or a public playlist's.
 pub(crate) async fn cover_image<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,

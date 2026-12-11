@@ -1,5 +1,3 @@
-//! PostgreSQL credential/session writes, shared by Hyperdrive and native tests.
-
 use crate::account_deletion::WRITER_FENCE_USER_SQL;
 use crate::handlers::{NativeCredentialRow, StoreError};
 use crate::postgres::{PgConnect, PgQuery, PgTransaction};
@@ -15,10 +13,6 @@ const REVOKE_SESSIONS_SQL: &str = "UPDATE sessions SET revoked = TRUE WHERE user
 const REVOKE_NATIVE_CREDENTIALS_SQL: &str = "UPDATE native_rest_credentials SET revoked_at = $2 \
      WHERE user_id = $1 AND revoked_at IS NULL RETURNING id";
 
-/// Retain the account-deletion fence before locking the issuing session. Both
-/// locks live through commit. A session check without a conflicting row lock
-/// would only validate a snapshot, not serialize the write with revocation.
-/// The locked session must be live at the server's credential issuance time.
 pub async fn insert_native_credential(
     client: &mut impl PgConnect,
     row: &NativeCredentialRow,
@@ -97,10 +91,6 @@ async fn insert_credential_row(
     Ok(())
 }
 
-/// Insert a credential for a service account with no browser session to
-/// lock. The caller is the seed-key route, which has already named the
-/// account. The account must still exist, not be deleting, and hold a
-/// `service_accounts` row, all checked under the same fence as issuance.
 pub async fn insert_service_credential(
     client: &mut impl PgConnect,
     row: &NativeCredentialRow,

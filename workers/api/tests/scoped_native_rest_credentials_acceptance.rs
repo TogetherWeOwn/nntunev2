@@ -1,133 +1,3 @@
-//! Acceptance tests: scoped native REST credentials (paired acceptance card).
-//!
-//! TDD RED: these tests FAIL (compile error, E0432) until the paired build
-//! card implements the contract below in
-//! `workers/api/src/native_rest.rs` and exports it from `lib.rs`
-//! (`pub mod native_rest;`). The builder must NEVER edit this file.
-//!
-//! Failing command (this card):
-//!   `cargo test --manifest-path workers/api/Cargo.toml --test scoped_native_rest_credentials_acceptance`
-//!
-//! Scheme source: ADR 0010 (`docs/adr/0010-native-rest-credentials.md`,
-//! merged via PR #114), which resolves the ADR 0006 deferral. Scope names,
-//! the route map, the `ntk_` display form, HMAC-SHA256 storage, the 365-day
-//! cap, and the session-only action set all come from that ADR — this file
-//! pins them, it does not redefine them.
-//!
-//! Contract under test (implement exactly these items in `native_rest.rs`;
-//! pure Rust, native + wasm32, NO Worker runtime imports — same constraint
-//! as `auth`/`session`/`vault`/`rate_limit`):
-//!
-//! - Scope vocabulary: `pub const SCOPE_LIBRARY_READ: &str = "library:read";`
-//!   `SCOPE_PLAYLISTS_WRITE = "playlists:write"`, `SCOPE_PLAYS_WRITE =
-//!   "plays:write"`, `SCOPE_STREAM_READ = "stream:read"`, `SCOPE_INGEST_SUBMIT
-//!   = "ingest:submit"`, plus `pub const ALL_SCOPES: [&str; 6]` in that
-//!   order. `pub enum Scope { LibraryRead, PlaylistsWrite, PlaysWrite,
-//!   StreamRead, IngestSubmit }` (`Debug + Clone + Copy + PartialEq + Eq +
-//!   Hash`) with `as_str() -> &'static str` and `parse(&str) ->
-//!   Option<Scope>`: exact, case-sensitive, no trimming — `""`,
-//!   `"Library:Read"` and `"library:read "` are all `None`.
-//! - Credential shape: `pub const CREDENTIAL_PREFIX: &str = "ntk_";`
-//!   `pub const KEY_PREFIX_LEN: usize = 8;` `pub const
-//!   MAX_CREDENTIAL_TTL_SECS: u64 = 31_536_000;` (365 days).
-//!   `pub struct NativeRestRecord { pub id: String, pub user_id: String,
-//!   pub key_prefix: String, pub key_hmac: String, pub pepper_version: u32,
-//!   pub scopes: Vec<Scope>, pub created_at: u64, pub expires_at: u64,
-//!   pub revoked_at: Option<u64> }` (`Clone`; MANUAL `Debug` that prints
-//!   id, user, prefix, scopes and expiry/revocation state but NEVER the
-//!   display secret or `key_hmac`). `pub struct IssuedCredential {
-//!   pub display_once: String, pub record: NativeRestRecord }` (manual
-//!   redacted `Debug` likewise — the plaintext lives here until the HTTP
-//!   layer shows it once and drops it).
-//! - `pub struct Pepper<'a> { pub version: u32, pub bytes: &'a [u8] }`
-//!   (manual redacted `Debug`: version only, never the bytes) and
-//!   `pub fn issue_credential(user_id: &str, scopes: &[Scope],
-//!   ttl_secs: u64, now: u64, pepper: &Pepper<'_>)
-//!   -> Result<IssuedCredential, CredentialError>` (randomness failure
-//!   yields `RandomnessUnavailable`, HTTP 503):
-//!   server-generated 256-bit CSPRNG display secret (`ntk_` + base62,
-//!   unique per issue), `record.key_hmac ==
-//!   credential_hmac(&display_once, pepper.bytes)`, `record.key_prefix ==
-//!   display_once[..CREDENTIAL_PREFIX.len() + KEY_PREFIX_LEN]`,
-//!   `record.created_at == now`, `record.expires_at ==
-//!   now.saturating_add(ttl_secs.min(MAX_CREDENTIAL_TTL_SECS))` (fail-safe
-//!   clamp, mirroring the session-cookie Max-Age precedent —
-//!   `u64::MAX` TTLs can never mint a forever key), requested scopes
-//!   preserved exactly (including the empty set, which authorizes
-//!   nothing), ids unique per issue, `revoked_at == None`.
-//! - `pub fn credential_hmac(secret: &str, pepper: &[u8]) -> String`:
-//!   lowercase-hex HMAC-SHA256 over the display secret, deterministic per
-//!   (secret, pepper), pepper-bound (wrong pepper mismatches).
-//! - Errors reuse the repo taxonomy (`docs/api-errors.md`), no new codes:
-//!   `pub enum CredentialError { Unauthenticated, Forbidden,
-//!   RandomnessUnavailable }` (`Debug + Clone + Copy + PartialEq + Eq`)
-//!   with `code()` returning `"unauthorized"` / `"forbidden"` /
-//!   `"service_unavailable"`, `http_status()` returning 401 / 403 / 503,
-//!   and generic `Display` (`"invalid credential"` / `"insufficient
-//!   scope"` / `"service unavailable"` — never which check failed, never
-//!   any secret material).
-//! - `pub fn authorize(record: &NativeRestRecord, presented_secret: &str,
-//!   required: Scope, now: u64, caller_user_id: &str, peppers:
-//!   &[Pepper<'_>]) -> Result<(), CredentialError>`: every credential-
-//!   validity failure maps to `Unauthenticated` (unknown/tampered secret,
-//!   unknown pepper version, owner mismatch, revoked, expired — no
-//!   oracle distinguishes them); a valid credential lacking `required`
-//!   maps to `Forbidden`. Expiry boundary mirrors the magic-link
-//!   precedent: `now > expires_at` is expired, `now == expires_at` still
-//!   passes. Owner mismatch is `Unauthenticated`, never `Forbidden` (a
-//!   non-owner probe must not learn the key was otherwise valid).
-//!   Dual-pepper transition: a record whose version matches ANY entry in
-//!   `peppers` authorizes; an empty slice or an unlisted version fails
-//!   closed. NOTE: this signature takes no cookie/session input by
-//!   design — cookies never rescue an invalid presented bearer at the
-//!   HTTP scope gate. Admission is not handler authentication: current
-//!   play-grant issuance still requires its own cookie session + Origin.
-//! - `pub fn revoke_credential(record: &mut NativeRestRecord, now: u64)`
-//!   (sets `revoked_at = Some(now)`; idempotent — never un-revokes) and
-//!   `pub fn revoke_all_for_user(records: &mut [NativeRestRecord],
-//!   user_id: &str) -> usize` (the recovery/revoke-all path: revokes
-//!   every unrevoked row for the user, returns how many transitioned;
-//!   empty user id revokes nothing — fail closed, mirroring the
-//!   logout-everywhere precedent).
-//! - `pub fn extract_bearer_key(authorization: Option<&str>) ->
-//!   Result<&str, CredentialError>`: header-only transport. Accepts
-//!   `Bearer <opaque-token>` (scheme case-insensitive per RFC 7235,
-//!   exactly one space, non-empty token with no whitespace inside) and
-//!   returns the token slice; everything else (`None`, `""`, `"Bearer"`,
-//!   `"Bearer "`, `"Basic ..."`, multi-space, inner whitespace) is
-//!   `Unauthenticated`. There is intentionally NO query-string parser:
-//!   the HTTP layer must never read credentials from the query (threat
-//!   model: query strings land in logs), pinned live by the e2e leg.
-//! - `pub enum RouteDecision { Bearer(Scope), SessionOnly, Deny }`
-//!   (`Debug + Clone + Copy + PartialEq + Eq`) and
-//!   `pub fn scope_for_operation(method: &str, path: &str) ->
-//!   RouteDecision`: the exhaustive default-deny map. Methods match exact
-//!   uppercase (`"get"` is `Deny` — fail closed); paths match the listed
-//!   collection roots plus subpaths (the HTTP layer passes the path
-//!   without the query string). Reads on the six catalog roots need
-//!   `library:read`; playlist writes need `playlists:write`; `/v1/plays`
-//!   writes need `plays:write` at the scope gate (play events and grants
-//!   are distinct; this map is not native feature acceptance);
-//!   `/v1/stream` reads need `stream:read`;
-//!   `/v1/ingest` submission needs `ingest:submit`. Session-only (never
-//!   reachable by bearer, enforced by the auth layer): `/v1/me`,
-//!   `/v1/indexers`, `/v1/operations` reads, library membership writes
-//!   and deletes, credential issuance/revocation (`/v1/credentials*`), auth/session/
-//!   account/billing/step-up paths. Everything else — unlisted methods on
-//!   listed routes, unknown paths — is
-//!   `Deny`. An endpoint added after ADR 0010 stays `Deny` until the map
-//!   is explicitly updated.
-//!
-//! Issuance HTTP surface the e2e leg pins (builder implements; session-
-//! authenticated, never bearer): `POST /v1/credentials`
-//! `{label, scopes, ttl_secs}` → `201 {id, secret, key_prefix, scopes,
-//! expires_at}` (`secret` shown once, never stored or returned again);
-//! `GET /v1/credentials` → `200 {credentials: [...]}` with no `secret`
-//! key anywhere; `DELETE /v1/credentials/{id}` → `200 {ok: true}`.
-//!
-//! Fixtures are synthetic only (public repo: never real secrets, peppers,
-//! or credential material). Diagnostics name names, never values.
-
 use nntune_api::native_rest::{
     authorize, credential_hmac, extract_bearer_key, issue_credential, revoke_all_for_user,
     revoke_credential, scope_for_operation, CredentialError, IssuedCredential, Pepper,
@@ -140,8 +10,6 @@ use nntune_api::session;
 const NOW: u64 = 1_700_000_000;
 const USER: &str = "user-acceptance";
 const OTHER_USER: &str = "user-other";
-// Synthetic peppers only. Production peppers live in the Worker-secret
-// keyring and never appear in code, tests, or logs.
 const PEPPER_V1: &[u8] = b"synthetic-pepper-v1-32-bytes!!!!!!";
 const PEPPER_V2: &[u8] = b"synthetic-pepper-v2-32-bytes!!!!!!";
 
@@ -164,8 +32,6 @@ fn ok_authorize(record: &nntune_api::native_rest::NativeRestRecord, secret: &str
     authorize(record, secret, scope, NOW, USER, &peppers_current_v1())
         .expect("fresh in-scope credential must authorize");
 }
-
-// --- 1. Scope vocabulary -----------------------------------------------------
 
 #[test]
 fn scope_vocabulary_parses_and_round_trips() {
@@ -199,9 +65,6 @@ fn scope_vocabulary_parses_and_round_trips() {
         assert_eq!(scope.as_str(), text, "must render back to {text}");
     }
 
-    // Exact match only: empty, case and whitespace variants
-    // are not scopes (a scope allowlist that trims or folds admits forged
-    // scope strings past the check).
     for bad in [
         "",
         "Library:Read",
@@ -239,16 +102,12 @@ fn credential_hmac_is_deterministic_and_pepper_bound() {
     );
 }
 
-// --- 3. TTL cap ---------------------------------------------------------------
-
 #[test]
 fn ttl_never_exceeds_365_day_cap() {
     assert_eq!(
         MAX_CREDENTIAL_TTL_SECS, 31_536_000,
         "ADR 0010: 365-day maximum, no never-expiring keys"
     );
-    // Over-max requests clamp fail-safe (session-cookie Max-Age precedent),
-    // so even `u64::MAX` can never mint a forever key.
     for ttl in [MAX_CREDENTIAL_TTL_SECS + 1, u64::MAX] {
         let cred = issued(&[Scope::LibraryRead], ttl, NOW);
         assert_eq!(
@@ -257,18 +116,14 @@ fn ttl_never_exceeds_365_day_cap() {
             "ttl={ttl} must clamp to the 365-day cap"
         );
     }
-    // In-cap TTLs pass through exactly; zero TTL expires at issuance.
     let cred = issued(&[Scope::LibraryRead], 60, NOW);
     assert_eq!(cred.record.expires_at, NOW + 60);
     let zero = issued(&[Scope::LibraryRead], 0, NOW);
     assert_eq!(zero.record.expires_at, NOW);
 }
 
-// --- 4. Header-only transport --------------------------------------------------
-
 #[test]
 fn bearer_header_extraction() {
-    // Canonical form returns the opaque token slice.
     assert_eq!(
         extract_bearer_key(Some("Bearer abc123")),
         Ok("abc123"),
@@ -281,8 +136,6 @@ fn bearer_header_extraction() {
         "lowercase scheme must be accepted"
     );
 
-    // Everything else fails closed with the generic code — a malformed
-    // header never becomes an authenticated caller.
     for bad in [
         None,
         Some(""),
@@ -303,16 +156,12 @@ fn bearer_header_extraction() {
     }
 }
 
-// --- 5. Lifecycle: mint → 200-path → revoke → 401 ------------------------------
-
 #[test]
 fn lifecycle_mint_use_revoke_deny() {
     let cred = issued(&[Scope::LibraryRead], 3600, NOW);
 
-    // Minted credential authorizes its scoped route (the "200" leg).
     ok_authorize(&cred.record, &cred.display_once, Scope::LibraryRead);
 
-    // Revocation is immediate and recorded.
     let mut record = cred.record.clone();
     revoke_credential(&mut record, NOW + 10);
     assert_eq!(record.revoked_at, Some(NOW + 10));
@@ -329,7 +178,6 @@ fn lifecycle_mint_use_revoke_deny() {
         "revoked credential must fail closed"
     );
 
-    // Idempotent: a second revoke never un-revokes.
     revoke_credential(&mut record, NOW + 20);
     assert_eq!(record.revoked_at, Some(NOW + 10), "revoke is sticky");
     assert_eq!(
@@ -350,7 +198,6 @@ fn lifecycle_mint_use_revoke_deny() {
 fn unknown_expired_and_foreign_credentials_fail_closed() {
     let cred = issued(&[Scope::LibraryRead], 3600, NOW);
 
-    // Unknown secret: no existence oracle, just the generic 401.
     assert_eq!(
         authorize(
             &cred.record,
@@ -364,7 +211,6 @@ fn unknown_expired_and_foreign_credentials_fail_closed() {
         "unknown secret must fail closed"
     );
 
-    // Tampered row (e.g. swapped HMAC) does not authenticate either.
     let mut tampered = cred.record.clone();
     tampered.key_hmac = "0".repeat(64);
     assert_eq!(
@@ -380,8 +226,6 @@ fn unknown_expired_and_foreign_credentials_fail_closed() {
         "tampered HMAC must fail closed"
     );
 
-    // Expiry boundary mirrors the magic-link precedent: `now > expires_at`
-    // is expired, `now == expires_at` still passes.
     assert!(
         authorize(
             &cred.record,
@@ -407,8 +251,6 @@ fn unknown_expired_and_foreign_credentials_fail_closed() {
         "expired credential must fail closed"
     );
 
-    // Owner mismatch is Unauthenticated, never Forbidden: a non-owner probe
-    // must not learn the key was otherwise valid (no oracle).
     assert_eq!(
         authorize(
             &cred.record,
@@ -422,7 +264,6 @@ fn unknown_expired_and_foreign_credentials_fail_closed() {
         "foreign owner must fail closed without revealing validity"
     );
 
-    // Unknown pepper version fails closed (retired without migration).
     assert_eq!(
         authorize(
             &cred.record,
@@ -451,8 +292,6 @@ fn unknown_expired_and_foreign_credentials_fail_closed() {
         "empty pepper set must fail closed"
     );
 
-    // Dual-pepper transition: a record on the previous version still
-    // authorizes while both versions are listed (ADR 0010 § storage).
     let old_pepper = Pepper {
         version: 1,
         bytes: PEPPER_V1,
@@ -480,7 +319,6 @@ fn unknown_expired_and_foreign_credentials_fail_closed() {
 
 #[test]
 fn recovery_revoke_all() {
-    // Two rows for USER (one pre-revoked), one for another user.
     let mut mine_a = issued(&[Scope::LibraryRead], 3600, NOW).record;
     let mut mine_b = issued(&[Scope::StreamRead], 3600, NOW).record;
     let mut theirs = issued(&[Scope::LibraryRead], 3600, NOW).record;
@@ -490,8 +328,6 @@ fn recovery_revoke_all() {
     revoke_credential(&mut mine_b, NOW + 5);
     let mut rows = vec![mine_a, mine_b, theirs];
 
-    // The recovery/revoke-all event (email change, passkey add/remove,
-    // session-compromise response) revokes exactly this user's live rows.
     let revoked = revoke_all_for_user(&mut rows, USER);
     assert_eq!(revoked, 1, "only the unrevoked user row transitions");
     assert!(rows[0].revoked_at.is_some(), "user row revoked");
@@ -502,18 +338,12 @@ fn recovery_revoke_all() {
     );
     assert_eq!(rows[2].revoked_at, None, "another user's row untouched");
 
-    // A second sweep revokes nothing new (idempotent bulk path).
     assert_eq!(revoke_all_for_user(&mut rows, USER), 0);
 
-    // Fail closed: an empty user id (upstream bug) must never become a
-    // mass revocation.
     assert_eq!(revoke_all_for_user(&mut rows, ""), 0);
     assert_eq!(rows[2].revoked_at, None);
 }
 
-// --- 6. Scope matrix: scope A cannot reach scope B ------------------------------
-
-/// Canonical (method, path) per scope, all `Bearer` per the route map.
 fn canonical_route(scope: Scope) -> (&'static str, &'static str) {
     match scope {
         Scope::LibraryRead => ("GET", "/v1/search"),
@@ -539,7 +369,6 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
         let cred = issued(&[held], 3600, NOW);
         for target in scopes {
             let (method, path) = canonical_route(target);
-            // The map itself must agree the canonical route needs `target`.
             assert_eq!(
                 scope_for_operation(method, path),
                 RouteDecision::Bearer(target),
@@ -557,9 +386,6 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
             if held == target {
                 assert_eq!(got, Ok(()), "own scope {held:?} must authorize");
             } else {
-                // Fails BY NAME: authenticated but the wrong scope — 403
-                // `forbidden`, never the 401 `unauthorized` (which would
-                // claim the credential itself was bad).
                 assert_eq!(
                     got,
                     Err(CredentialError::Forbidden),
@@ -573,7 +399,6 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
         }
     }
 
-    // Multi-scope credentials authorize each held scope and nothing else.
     let multi = issued(&[Scope::LibraryRead, Scope::StreamRead], 3600, NOW);
     for scope in [Scope::LibraryRead, Scope::StreamRead] {
         ok_authorize(&multi.record, &multi.display_once, scope);
@@ -591,7 +416,6 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
         "unheld scope on a multi-scope credential is forbidden"
     );
 
-    // The empty set authorizes nothing (least privilege floor).
     let bare = issued(&[], 3600, NOW);
     for scope in scopes {
         assert_eq!(
@@ -609,13 +433,10 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
     }
 }
 
-// --- 7. Route map: exhaustive default-deny -------------------------------------
-
 #[test]
 fn route_map_is_exhaustive_and_default_deny() {
     use RouteDecision::{Bearer, Deny, SessionOnly};
     let cases: &[(&str, &str, RouteDecision)] = &[
-        // Catalog reads → library:read (roots and subpaths, GET and HEAD).
         ("GET", "/v1/library", Bearer(Scope::LibraryRead)),
         ("GET", "/v1/artists", Bearer(Scope::LibraryRead)),
         ("GET", "/v1/releases", Bearer(Scope::LibraryRead)),
@@ -626,7 +447,6 @@ fn route_map_is_exhaustive_and_default_deny() {
         ("GET", "/v1/playlists", Bearer(Scope::LibraryRead)),
         ("GET", "/v1/playlists/pl_1", Bearer(Scope::LibraryRead)),
         ("GET", "/v1/library", Bearer(Scope::LibraryRead)),
-        // Playlist writes → playlists:write.
         ("POST", "/v1/playlists", Bearer(Scope::PlaylistsWrite)),
         ("PUT", "/v1/playlists/pl_1", Bearer(Scope::PlaylistsWrite)),
         ("PATCH", "/v1/playlists/pl_1", Bearer(Scope::PlaylistsWrite)),
@@ -635,13 +455,11 @@ fn route_map_is_exhaustive_and_default_deny() {
             "/v1/playlists/pl_1",
             Bearer(Scope::PlaylistsWrite),
         ),
-        // Play events → plays:write; playback → stream:read; ingest → submit.
         ("POST", "/v1/plays", Bearer(Scope::PlaysWrite)),
         ("GET", "/v1/stream", Bearer(Scope::StreamRead)),
         ("GET", "/v1/stream/tr_1", Bearer(Scope::StreamRead)),
         ("POST", "/v1/ingest", Bearer(Scope::IngestSubmit)),
         ("POST", "/v1/ingest/jobs", Bearer(Scope::IngestSubmit)),
-        // Session-only: never reachable by bearer (auth layer, not scopes).
         ("GET", "/v1/me", SessionOnly),
         ("PUT", "/v1/me", SessionOnly),
         ("GET", "/v1/indexers", SessionOnly),
@@ -657,7 +475,6 @@ fn route_map_is_exhaustive_and_default_deny() {
         ("POST", "/v1/session/revoke-all", SessionOnly),
         ("DELETE", "/v1/account", SessionOnly),
         ("POST", "/v1/billing/checkout", SessionOnly),
-        // Admin surface (migration 0028): session + fresh DB role only.
         ("GET", "/v1/admin/settings", SessionOnly),
         (
             "PUT",
@@ -665,8 +482,6 @@ fn route_map_is_exhaustive_and_default_deny() {
             SessionOnly,
         ),
         ("PUT", "/v1/admin/users/u_1/role", SessionOnly),
-        // Default-deny: unlisted methods, unknown paths.
-        // Retired user-credential routes are no longer classified.
         ("GET", "/v1/vault", Deny),
         ("PUT", "/v1/vault", Deny),
         ("DELETE", "/v1/vault", Deny),
@@ -680,8 +495,6 @@ fn route_map_is_exhaustive_and_default_deny() {
         ("DELETE", "/v1/plays", Deny),
         ("GET", "/v1/ingest", Deny),
         ("DELETE", "/v1/playlists", Deny),
-        // Admin lookalikes stay default-deny: wrong methods, deeper or
-        // empty segments, and sibling tails never classify.
         ("POST", "/v1/admin/settings", Deny),
         ("GET", "/v1/admin/settings/invite_default_expiry_days", Deny),
         ("PUT", "/v1/admin/settings/", Deny),
@@ -693,7 +506,6 @@ fn route_map_is_exhaustive_and_default_deny() {
         ("GET", "/v1/nope", Deny),
         ("GET", "/", Deny),
         ("", "", Deny),
-        // Methods match exact uppercase: lowercase fails closed.
         ("get", "/v1/search", Deny),
         ("post", "/v1/plays", Deny),
     ];
@@ -706,16 +518,10 @@ fn route_map_is_exhaustive_and_default_deny() {
     }
 }
 
-// --- 8. No session-cookie fallback -----------------------------------------------
-
 #[test]
 fn session_material_never_authenticates_as_bearer() {
     let cred = issued(&[Scope::LibraryRead], 3600, NOW);
 
-    // A REAL session token for the same user, minted by the session module,
-    // is an unknown bearer key — the two credential spaces never intersect.
-    // (And `authorize` takes no cookie/session input at all, so the HTTP
-    // layer cannot fall back to one on credential routes even by accident.)
     let secret = b"synthetic-session-secret-at-least-32!".to_vec();
     let session_token = session::issue_session(&secret, USER, NOW, 3600).expect("session issues");
     assert_eq!(
@@ -731,7 +537,6 @@ fn session_material_never_authenticates_as_bearer() {
         "a valid session token must not authenticate as a bearer credential"
     );
 
-    // A raw Cookie header value presented as a bearer key likewise fails.
     assert_eq!(
         extract_bearer_key(Some("__Host-nntune-session=abc123")),
         Err(CredentialError::Unauthenticated),
@@ -739,15 +544,10 @@ fn session_material_never_authenticates_as_bearer() {
     );
 }
 
-// --- 9. Names-only diagnostics ----------------------------------------------------
-
 #[test]
 fn diagnostics_name_names_never_secrets() {
     let cred = issued(&[Scope::LibraryRead], 3600, NOW);
     let secret = cred.display_once.clone();
-    // The suffix without the prefix is the sensitive part (the prefix alone
-    // is the public class marker); the HMAC is lookup material. None of
-    // them may appear in any diagnostic surface.
     let sensitive = [
         secret.as_str(),
         secret.trim_start_matches(CREDENTIAL_PREFIX),
@@ -778,7 +578,6 @@ fn diagnostics_name_names_never_secrets() {
         }
     }
 
-    // The redacted Debugs still name the useful routing facts.
     let debug = format!("{:?}", cred.record);
     assert!(
         debug.contains(&cred.record.id),
@@ -789,8 +588,6 @@ fn diagnostics_name_names_never_secrets() {
         "Debug names the non-secret listing prefix"
     );
 
-    // Exact generic wording: clients can match on it, attackers learn
-    // nothing beyond the outcome class.
     assert_eq!(CredentialError::Unauthenticated.code(), "unauthorized");
     assert_eq!(CredentialError::Unauthenticated.http_status(), 401);
     assert_eq!(CredentialError::Forbidden.code(), "forbidden");

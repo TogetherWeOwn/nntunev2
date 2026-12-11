@@ -1,5 +1,3 @@
-//! One node and one keyset page of the recorded invite tree.
-
 use serde::Serialize;
 use tokio_postgres::types::Type;
 
@@ -31,9 +29,6 @@ pub(crate) async fn read_on(
     user_id: &str,
     cursor: Option<&str>,
 ) -> Result<InviteTreeRead, StoreError> {
-    // Recheck the actor in the same snapshot as the graph projection. The
-    // cursor is an existing direct-child ID, not a free-floating sort key.
-    // A NULL child from the lateral join preserves empty nodes and pages.
     let rows = client
         .query_typed(
             r#"SELECT actor.deleting_at IS NOT NULL OR subject.deleting_at IS NOT NULL AS deleting,

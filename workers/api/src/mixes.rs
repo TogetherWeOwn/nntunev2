@@ -1,19 +1,3 @@
-//! `GET /v1/me/mixes`: Daily Mix 1-6, Discover, Release Radar, On Repeat,
-//! Repeat Rewind and Time Capsule, computed on read from one member's own
-//! history, likes and taste marks and the MusicBrainz mirror.
-//!
-//! The whole catalogue is never read. The store gathers at most
-//! [`MAX_CANDIDATES`] [`Candidates`] (what the member played or liked, and
-//! songs of the artists they favour, so "new" songs are deep cuts and unheard
-//! songs by artists they know), the handler asks which of those are playable,
-//! and [`build`] splits them into `tracks` and `missing`.
-//!
-//! The ranking is pure: [`build`] takes [`Candidates`], the playable subset
-//! and a clock value and returns the same answer for the same member, UTC day and history, with no
-//! randomness and no I/O. The member id only seeds a hash and never reaches
-//! the output. Every iteration that feeds a float sum or a tie-break walks a
-//! sorted list, because `HashMap` order differs between runs.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
@@ -21,35 +5,24 @@ use serde::Serialize;
 pub const MIN_TRACKS: usize = 8;
 pub const MAX_TRACKS: usize = 50;
 pub const MAX_MISSING: usize = 10;
-/// Fewer completed plays than this, and no likes, is "no history".
 const MIN_PLAYS: u32 = 10;
 const DAILY_MIXES: usize = 6;
 const DAY: u64 = 86_400;
 const REWIND_GAP: u64 = 60 * DAY;
 const REWIND_MIN_PLAYS: u32 = 2;
-/// Artists whose songs the store adds as candidates for `missing` and the radar.
 const WANTED_ARTISTS: usize = 30;
-/// "Various Artists" and "[unknown]": credits, not artists. Compilations make
-/// them a member's top "artist", and their hundreds of thousands of releases
-/// would crowd out real ones.
 const PLACEHOLDER_ARTISTS: [&str; 2] = [
     crate::catalogue::VARIOUS_ARTISTS_MBID,
     "125ec42a-7229-4250-afc5-e057484327fe",
 ];
-/// Candidate recordings of each wanted artist from their earliest albums, and
-/// from their releases since last year.
 pub const EARLY_PER_ARTIST: usize = 20;
 pub const RECENT_PER_ARTIST: usize = 20;
 const PER_ARTIST: usize = EARLY_PER_ARTIST + RECENT_PER_ARTIST;
-/// Most played recordings kept as candidates, by play weight.
 const MAX_PLAYED: usize = 1_500;
-/// Liked recordings kept as candidates, newest like first.
 const MAX_LOVED: usize = 300;
-/// The most recordings one request asks the playable lookup about.
 pub const MAX_CANDIDATES: usize = 3_000;
 const _: () = assert!(MAX_PLAYED + MAX_LOVED + WANTED_ARTISTS * PER_ARTIST <= MAX_CANDIDATES);
 
-/// One recording with the mirror facts a mix needs. `country` is its artist's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Song {
     pub mbid: String,
@@ -65,44 +38,31 @@ pub struct Song {
     pub track_no: Option<i16>,
 }
 
-/// What the member's finished plays say about one recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listen {
     pub mbid: String,
     pub plays: u32,
     pub skips: u32,
-    /// Unix seconds of the newest play.
     pub last: u64,
-    /// Completed plays in the last 30 days.
     pub recent: u32,
 }
 
-/// A like or a taste mark. Track targets are a recording MBID or a published
-/// track id; release targets are a release MBID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mark {
     LoveTrack(String),
     LoveRelease(String),
     BlockTrack(String),
     BlockRelease(String),
-    /// An artist the member asked not to hear (`/v1/me/hidden`).
     BlockArtist(String),
 }
 
-/// Recording MBID to the track id browser play opens, for the playable candidates.
 pub type Playable = HashMap<String, String>;
 
-/// Everything a request reads before it knows what is playable.
 #[derive(Debug, Clone, Default)]
 pub struct Candidates {
-    /// The member's plays; all of them, not only the candidates'.
     pub history: Vec<Listen>,
-    /// Likes and blocks, tracks already resolved to recording MBIDs.
     pub marks: Vec<Mark>,
-    /// Artist MBIDs the web app holds as saved artists; never stored.
     pub follow: Vec<String>,
-    /// Mirror facts for the candidate recordings, best first, no repeats, at
-    /// most [`MAX_CANDIDATES`].
     songs: Vec<Song>,
 }
 
@@ -116,7 +76,6 @@ impl Candidates {
         }
     }
 
-    /// Appends songs not already held, until [`MAX_CANDIDATES`].
     pub fn add_songs(&mut self, songs: impl IntoIterator<Item = Song>) {
         let mut held: HashSet<String> = self.songs.iter().map(|s| s.mbid.clone()).collect();
         for song in songs {
@@ -129,14 +88,11 @@ impl Candidates {
         }
     }
 
-    /// The recordings to ask the playable lookup about.
     pub fn recordings(&self) -> Vec<&str> {
         self.songs.iter().map(|s| s.mbid.as_str()).collect()
     }
 }
 
-/// The recordings whose mirror facts the first read fetches: the most played
-/// (by weight), then the liked, without repeats.
 pub fn known_recordings(history: &[Listen], marks: &[Mark]) -> Vec<String> {
     let mut played: Vec<&Listen> = history.iter().collect();
     let weight = |l: &Listen| f64::from(l.plays) - 0.5 * f64::from(l.skips);
@@ -219,7 +175,6 @@ pub struct Mixes {
 }
 
 impl Mixes {
-    /// Nothing to show: signed-in but no playable catalogue to draw from.
     pub fn empty(now: u64) -> Self {
         let (generated_for, week, _) = calendar(now);
         Self {
@@ -231,13 +186,10 @@ impl Mixes {
     }
 }
 
-/// The first year `build` counts as a recent release at this time.
 pub fn recent_year(now: u64) -> i16 {
     i16::try_from(calendar(now).2 - 1).unwrap_or(0)
 }
 
-/// The artists whose other songs join the candidates, best first. Reads only
-/// the history, marks, follows and the facts of the known recordings.
 pub fn wanted_artists(candidates: &Candidates) -> Vec<String> {
     let nothing_playable = Playable::new();
     let view = View::new(candidates, &nothing_playable, 0);
@@ -282,27 +234,20 @@ pub fn build(user_id: &str, now: u64, candidates: &Candidates, playable: &Playab
     }
 }
 
-/// The member's taste, summarised once per request.
 struct View<'a> {
     candidates: &'a Candidates,
     playable: &'a Playable,
     now: u64,
-    /// Every candidate recording, sorted by MBID.
     songs: Vec<&'a Song>,
-    /// Playable and not blocked, sorted by MBID.
     catalog: Vec<&'a Song>,
     listens: HashMap<&'a str, &'a Listen>,
     loved: HashSet<&'a str>,
     blocked: HashSet<&'a str>,
     blocked_releases: HashSet<&'a str>,
     blocked_artists: HashSet<&'a str>,
-    /// Play weight per recording: completions minus half the skips, plus a like.
     weight: HashMap<&'a str, f64>,
-    /// Artist MBID to affinity: weight of their songs, plus likes and follows.
     affinity: HashMap<&'a str, f64>,
-    /// Taste keys (see [`taste_keys`]) to their share of the member's listening.
     profile: HashMap<String, f64>,
-    /// Artists the member loves: followed, or with a liked song or release.
     loved_artists: HashSet<&'a str>,
 }
 
@@ -423,8 +368,6 @@ impl<'a> View<'a> {
             .unwrap_or(0.0)
     }
 
-    /// Candidates that cannot be played yet, never blocked, never heard, best
-    /// first (the store's order, not the MBID order of `songs`).
     fn unavailable(&self) -> impl Iterator<Item = &Song> {
         self.candidates
             .songs
@@ -432,7 +375,6 @@ impl<'a> View<'a> {
             .filter(|s| !self.hides(s) && !self.heard(s) && !self.playable.contains_key(&s.mbid))
     }
 
-    /// The member blocked this song, its release or its artist.
     fn hides(&self, song: &Song) -> bool {
         is_blocked(
             &self.blocked,
@@ -479,8 +421,6 @@ impl<'a> View<'a> {
         })
     }
 
-    /// Playable songs the member played in the last 30 days, the most and
-    /// freshest first.
     fn on_repeat(&self) -> Option<Mix> {
         let mut found: Vec<(f64, &Song)> = self
             .catalog
@@ -502,7 +442,6 @@ impl<'a> View<'a> {
         )
     }
 
-    /// Songs played at least twice, none for 60 days, the most played first.
     fn repeat_rewind(&self) -> Option<Mix> {
         let mut found: Vec<(u32, &Song)> = self
             .catalog
@@ -524,8 +463,6 @@ impl<'a> View<'a> {
         )
     }
 
-    /// The decade of the member's most played songs, before this one: liked
-    /// and played songs first, then the rest of what we can play from it.
     fn time_capsule(&self, seed: u64, year: i32) -> Option<Mix> {
         let this_decade = year / 10 * 10;
         let mut played: Vec<(f64, &Song)> = self
@@ -579,9 +516,6 @@ impl<'a> View<'a> {
         )
     }
 
-    /// Playable songs the member never played, ranked by how well their
-    /// country and decade fit the member's listening and how much their artist
-    /// is loved.
     fn discover<'s>(&'s self, seed: u64) -> Option<Mix> {
         let top = self.affinity.values().copied().fold(0.0, f64::max).max(1.0);
         let score = |s: &Song| {
@@ -627,9 +561,6 @@ impl<'a> View<'a> {
         )
     }
 
-    /// Recent releases (this year or last) by artists the member follows, likes
-    /// or plays most, newest first. Dates carry only a year until the mirror
-    /// has full release dates.
     fn release_radar<'s>(&'s self, seed: u64, year: i32) -> Option<Mix> {
         let mut closest: Vec<_> = self.affinity.iter().filter(|(_, a)| **a >= 2.0).collect();
         closest.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
@@ -671,10 +602,6 @@ impl<'a> View<'a> {
         )
     }
 
-    /// Up to six mixes, one per group of the member's top artists. A group is
-    /// the decade their songs come from and their country; a lone big group is
-    /// split by rank. Each mix alternates songs the member knows with new ones
-    /// by the same or a neighbouring artist, reshuffled each day.
     fn daily(&self, seed: u64) -> Vec<Mix> {
         let mut ranked: Vec<(&str, f64)> = self
             .affinity
@@ -833,7 +760,6 @@ fn is_blocked(
             .is_some_and(|r| releases.contains(r))
 }
 
-/// A song's decade by its own year, `0` when unknown.
 fn decade(song: &Song) -> i32 {
     song.year.map_or(0, |y| i32::from(y) / 10 * 10)
 }
@@ -842,8 +768,6 @@ fn key_of_song(song: &Song) -> (i32, &str) {
     (decade(song), song.country.as_deref().unwrap_or(""))
 }
 
-/// What a song says about taste. Add `genre:<name>` here when the mirror
-/// carries genres; the profile and Discover pick it up unchanged.
 fn taste_keys(song: &Song) -> Vec<String> {
     let mut keys = Vec::new();
     if let Some(country) = &song.country {
@@ -855,7 +779,6 @@ fn taste_keys(song: &Song) -> Vec<String> {
     keys
 }
 
-/// The same song on another release is the same pick.
 fn song_key(song: &Song) -> (String, String) {
     (
         song.artist_mbid.clone().unwrap_or_default(),
@@ -863,7 +786,6 @@ fn song_key(song: &Song) -> (String, String) {
     )
 }
 
-/// At most `per_artist` songs from each artist, in order, up to `n`.
 fn diverse<'s>(
     songs: impl IntoIterator<Item = &'s Song>,
     per_artist: usize,
@@ -895,7 +817,6 @@ fn per_release(songs: Vec<&Song>, per_release: usize) -> Vec<&Song> {
         .collect()
 }
 
-/// One from each list in turn; the longer list carries on alone.
 fn interleave<'s>(a: &[&'s Song], b: &[&'s Song]) -> Vec<&'s Song> {
     let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut a, mut b) = (a.iter(), b.iter());
@@ -907,7 +828,6 @@ fn interleave<'s>(a: &[&'s Song], b: &[&'s Song]) -> Vec<&'s Song> {
     }
 }
 
-/// FNV-1a over the parts, so the seed is the same on every machine and run.
 fn hash64(parts: &[&str]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in parts.iter().flat_map(|p| p.bytes().chain([0])) {
@@ -916,17 +836,14 @@ fn hash64(parts: &[&str]) -> u64 {
     hash
 }
 
-/// A stable pseudo-random number in `[0, 1)` for one key under one seed.
 fn jitter(seed: u64, key: &str) -> f64 {
     let mixed = hash64(&[&seed.to_string(), key]);
     (mixed >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// `(UTC date, ISO week, UTC year)` of a Unix time.
 fn calendar(now: u64) -> (String, String, i32) {
     let days = i64::try_from(now / DAY).unwrap_or(0);
     let (year, month, day) = civil(days);
-    // The week belongs to the year of its Thursday.
     let monday = days - (days + 3).rem_euclid(7);
     let thursday = monday + 3;
     let (iso_year, ..) = civil(thursday);
@@ -938,7 +855,6 @@ fn calendar(now: u64) -> (String, String, i32) {
     )
 }
 
-/// Days since 1970-01-01 to a proleptic Gregorian date.
 fn civil(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -966,7 +882,7 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
 mod tests {
     use super::*;
 
-    const NOW: u64 = 1_796_774_400 + 12 * 3600; // 2026-12-09 12:00 UTC
+    const NOW: u64 = 1_796_774_400 + 12 * 3600;
     const DAYS: u64 = DAY;
 
     fn song(n: usize, artist: usize, country: &str, year: i16) -> Song {
@@ -993,7 +909,6 @@ mod tests {
         }
     }
 
-    /// One request's candidates and the playable subset of them.
     #[derive(Default)]
     struct Case {
         candidates: Candidates,
@@ -1016,8 +931,6 @@ mod tests {
         }
     }
 
-    /// Songs 0..60 by artists 0..10, all playable, 1990s GB. The member
-    /// plays songs 0..30 heavily; songs 100.. are 2026 releases by artist 0.
     fn member() -> Case {
         let mut case = Case::default();
         for n in 0..60 {
@@ -1051,7 +964,6 @@ mod tests {
             calendar(NOW),
             ("2026-12-09".into(), "2026-W50".into(), 2026)
         );
-        // 2021-01-03 is a Sunday that still belongs to ISO 2020-W53.
         assert_eq!(calendar(1_609_632_000).1, "2020-W53");
         assert_eq!(calendar(0).0, "1970-01-01");
     }
@@ -1071,7 +983,6 @@ mod tests {
             find(&tomorrow, "daily-1").unwrap(),
         );
         assert_ne!(ids(d_today), ids(d_next));
-        // On Repeat does not rotate by day.
         assert_eq!(
             ids(find(&today, "on-repeat").unwrap()),
             ids(find(&tomorrow, "on-repeat").unwrap())
@@ -1163,14 +1074,12 @@ mod tests {
     #[test]
     fn release_radar_keeps_new_releases_by_followed_and_loved_artists_newest_first() {
         let mut case = member();
-        // Artist 9 is followed and has a fresh album; artist 0 is played a lot.
         for n in 200..210 {
             case.add(song(n, 9, "US", 2025));
         }
         case.candidates
             .follow
             .push(song(200, 9, "US", 2025).artist_mbid.unwrap());
-        // A song the follow cannot play yet.
         case.add_unplayable(song(300, 9, "US", 2026));
         let out = case.build("m", NOW);
         let radar = find(&out, "release-radar").unwrap();
@@ -1199,7 +1108,6 @@ mod tests {
             .tracks
             .iter()
             .all(|t| t.year.is_some_and(|y| (1990..2000).contains(&y))));
-        // A member who only plays this decade has no capsule.
         let mut now_only = member();
         for s in &mut now_only.candidates.songs {
             s.year = Some(2025);
@@ -1227,7 +1135,6 @@ mod tests {
                 mix.id
             );
         }
-        // The same artist is never in two groups' known songs.
         let mut seen = HashSet::new();
         for mix in &daily {
             for t in mix
@@ -1271,7 +1178,6 @@ mod tests {
         let wanted = wanted_artists(&case.candidates);
         assert!(wanted.len() <= 30);
         assert!(wanted.contains(&unplayed.artist_mbid.unwrap()));
-        // Compilation credits are played a lot but are never an artist to expand.
         for (n, placeholder) in PLACEHOLDER_ARTISTS.iter().enumerate() {
             let mut song = song(950 + n, 0, "GB", 1994);
             song.artist_mbid = Some((*placeholder).into());

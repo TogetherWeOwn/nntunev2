@@ -1,30 +1,3 @@
-//! Fixture-schema validation for the synthetic legacy-playlist corpus
-//! (`tests/fixtures/legacy-playlists-v1.json`, contract in the sibling
-//! `legacy-playlists-v1.contract.md`).
-//!
-//! This is test support only: it validates inert fixture data for a later
-//! playlist cutover. It is not wired into any handler, read path, SQL, or
-//! schema, and loading a corpus here never touches a database. Validation
-//! is strict — unknown keys are rejected at every level so a stray field
-//! can never smuggle data past a reader — and each rejection is classified
-//! into exactly one [`FixtureErrorKind`] per the contract.
-//!
-//! Run it with:
-//!
-//! ```text
-//! cargo test --locked --manifest-path workers/api/Cargo.toml \
-//!     --test legacy_playlist_fixtures_acceptance
-//! ```
-//!
-//! Provenance and expected shape: every identifier, name, and legacy ref
-//! in the corpus is synthetic and invented for tests — nothing comes from
-//! staging or production data. Each case pins the reads a future cutover
-//! must produce (owner reads: resolved entries in original order/positions
-//! plus the owner-only unresolved remainder; non-owner reads: metadata and
-//! the resolved-only count for public playlists, `not_found` for private
-//! ones). Those are future cutover inputs, not delivered reads: no current
-//! endpoint returns them, and this validator changes no runtime behavior.
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -34,24 +7,15 @@ const SCHEMA_NAME: &str = "legacy-playlist-fixtures/v1";
 const PUBLIC_HANDLE_LEN: usize = 22;
 const TRACK_SHAPED_KEYS: [&str; 4] = ["track_public_id", "track_id", "locality", "title"];
 
-/// Why a fixture corpus or case was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixtureErrorKind {
-    /// Structure, types, or schema constants do not match the contract.
     MalformedSchema,
-    /// Internal BIGSERIAL ids and 22-character public handles are confused,
-    /// malformed, colliding, or resolved inconsistently.
     IdentityConfusion,
-    /// Positions, stored order, or expected-entry membership/order differ.
     BadOrdering,
-    /// The non-owner read leaks more than metadata, hides a public
-    /// playlist, exposes a private one, or counts unresolved refs.
     BadVisibility,
-    /// An unresolved legacy ref was invented into a track.
     GuessedResolution,
 }
 
-/// A single fixture validation failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixtureValidationError {
     pub kind: FixtureErrorKind,
@@ -85,7 +49,6 @@ fn as_object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>>
         .ok_or_else(|| malformed(format!("{what} must be an object")))
 }
 
-/// Reject unknown keys and require every allowed key, as `MalformedSchema`.
 fn require_exact_keys(obj: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<()> {
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -107,16 +70,12 @@ fn is_public_handle(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// One validated source entry, projected for the expected-read checks.
 struct SourceEntry {
     position: u64,
     legacy_ref: String,
-    /// `Some((track_public_id, locality))` when resolved.
     resolved: Option<(String, String)>,
 }
 
-/// Parse and validate a whole corpus document, including the corpus-wide
-/// uniqueness and identity-space rules.
 pub fn validate_corpus(json: &str) -> Result<()> {
     let root: Value =
         serde_json::from_str(json).map_err(|e| malformed(format!("unparsable JSON: {e}")))?;
@@ -162,9 +121,6 @@ pub fn validate_corpus(json: &str) -> Result<()> {
         validate_case(case)?;
     }
 
-    // Corpus-wide identity rules: internal ids and public handles are
-    // unique, disjoint identity spaces across every case, and no track
-    // handle collides with any of them.
     let mut internal_ids: Vec<i64> = Vec::new();
     let mut public_ids: Vec<&str> = Vec::new();
     for case in cases {
@@ -210,7 +166,6 @@ pub fn validate_corpus(json: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate one case object (an element of the corpus `cases` array).
 pub fn validate_case(case: &Value) -> Result<()> {
     let case_id = case
         .get("id")
@@ -239,7 +194,6 @@ fn validate_case_inner(case: &Value) -> Result<()> {
         _ => return Err(malformed("case `description` must be a non-empty string")),
     }
 
-    // --- playlist ---------------------------------------------------------
     let playlist = as_object(&obj["playlist"], "playlist")?;
     require_exact_keys(
         playlist,
@@ -306,7 +260,6 @@ fn validate_case_inner(case: &Value) -> Result<()> {
         }
     }
 
-    // --- entries ----------------------------------------------------------
     let entries_value = obj["entries"]
         .as_array()
         .ok_or_else(|| malformed("case `entries` must be an array"))?;
@@ -317,7 +270,6 @@ fn validate_case_inner(case: &Value) -> Result<()> {
         ));
     }
     let mut source: Vec<SourceEntry> = Vec::with_capacity(entries_value.len());
-    // Determinism: one resolution per legacy ref; one ref per track.
     let mut by_ref: BTreeMap<&str, Option<(&str, &str)>> = BTreeMap::new();
     let mut by_track: BTreeMap<&str, &str> = BTreeMap::new();
     for (index, entry) in entries_value.iter().enumerate() {
@@ -437,7 +389,6 @@ fn validate_case_inner(case: &Value) -> Result<()> {
     let unresolved_entries: Vec<&SourceEntry> =
         source.iter().filter(|e| e.resolved.is_none()).collect();
 
-    // --- expected ---------------------------------------------------------
     let expected = as_object(&obj["expected"], "expected")?;
     require_exact_keys(expected, &["owner_read", "non_owner_read"], "expected")?;
 
@@ -591,9 +542,6 @@ mod tests {
             .clone()
     }
 
-    /// A private case whose non-owner read has exactly one key, but the
-    /// wrong one, must be `BadVisibility` — never a panic from indexing a
-    /// missing `visibility` key on the map.
     #[test]
     fn private_non_owner_single_wrong_key_is_bad_visibility() {
         let mut case = case_by_id("fully-resolved");
@@ -602,9 +550,6 @@ mod tests {
         assert_eq!(error.kind, FixtureErrorKind::BadVisibility);
     }
 
-    /// A non-track-shaped extra key on an unresolved entry is a schema
-    /// error, matching the unresolved-remainder classification; only
-    /// track-shaped keys mean a guessed resolution.
     #[test]
     fn unresolved_entry_unknown_key_is_malformed_not_guessed() {
         let mut case = case_by_id("mixed-resolved-unresolved");

@@ -1,7 +1,3 @@
-//! Every credited artist of a recording, from the mirror's
-//! `mb_recording_credit` table (migration 0086). Only the recordings in
-//! `mb_search_track` have rows, so a hit without any keeps its release artist.
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -18,11 +14,9 @@ const CREDITS_SQL: &str = "SELECT recording_mbid::text AS recording, artist_mbid
 pub struct CreditedArtist {
     pub mbid: String,
     pub name: String,
-    /// What MusicBrainz puts after the name, spaces included: " feat. ", " & ", ", ".
     pub join_phrase: String,
 }
 
-/// What a track shows for its artists: the list and the string to display.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credit {
     pub artists: Vec<CreditedArtist>,
@@ -40,7 +34,6 @@ impl Credit {
         }
     }
 
-    /// The release artist alone, for a recording with no credit rows.
     pub fn single(artist_mbid: Option<&str>, artist: Option<&str>) -> Self {
         let artist = artist.filter(|name| !name.is_empty());
         Self {
@@ -58,19 +51,15 @@ impl Credit {
     }
 }
 
-/// A response row that shows a recording's artists.
 pub trait Credited {
-    /// The recording to look up; `None` for a row that is not a track.
     fn recording(&self) -> Option<&str>;
     fn set_credit(&mut self, credit: Credit);
 }
 
-/// The credits of some recordings, by lowercase recording MBID.
 #[derive(Debug, Default)]
 pub struct Credits(HashMap<String, Credit>);
 
 impl FromIterator<(String, CreditedArtist)> for Credits {
-    /// Rows must arrive in position order within each recording.
     fn from_iter<I: IntoIterator<Item = (String, CreditedArtist)>>(rows: I) -> Self {
         let mut grouped: HashMap<String, Vec<CreditedArtist>> = HashMap::new();
         for (recording, artist) in rows {
@@ -86,7 +75,6 @@ impl FromIterator<(String, CreditedArtist)> for Credits {
 }
 
 impl Credits {
-    /// One batched primary-key read for all of `recordings`.
     pub async fn read(db: &impl PgQuery, recordings: &[&str]) -> Result<Self, StoreError> {
         if recordings.is_empty() {
             return Ok(Self::default());
@@ -114,7 +102,6 @@ impl Credits {
         self.0.get(recording)
     }
 
-    /// Replace the credit of each hit that has one.
     pub fn apply<T: Credited>(&self, hits: &mut [T]) {
         for hit in hits {
             if let Some(credit) = hit.recording().and_then(|r| self.0.get(r)) {
@@ -187,7 +174,6 @@ mod tests {
         );
         assert_eq!(Credit::single(None, None), Credit::default());
         assert_eq!(Credit::single(Some(mbid), Some("")), Credit::default());
-        // A name with no id still displays, but is not a linkable artist.
         let named = Credit::single(None, Some("Nameless"));
         assert_eq!(named.artist_credit.as_deref(), Some("Nameless"));
         assert!(named.artists.is_empty());
@@ -224,8 +210,6 @@ mod postgres_tests {
     const THREE: &str = "c0c0c0c0-0000-4000-8000-000000000003";
     const UNLOADED: &str = "c0c0c0c0-0000-4000-8000-000000000004";
 
-    /// Against migration 0086's table, on rows rolled back at the end. Positions are
-    /// inserted out of order: `position` decides the order.
     #[tokio::test]
     async fn reads_every_position_in_order_and_skips_unloaded_recordings() {
         let mut client = crate::listen_history::postgres_tests::connect().await;

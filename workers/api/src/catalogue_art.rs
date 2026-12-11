@@ -117,7 +117,6 @@ pub(super) fn image_response(
 
 const FILL_RETRIES: usize = 2;
 
-/// Neither an image nor a confirmed "no cover": throttled, timed out or failed.
 fn retryable(upstream: &WorkerResult<Response>) -> bool {
     match upstream {
         Ok(reply) => image_type(reply).is_none() && reply.status_code() != 404,
@@ -133,15 +132,8 @@ fn placeholder(cache: &str) -> WorkerResult<Response> {
     )
 }
 
-/// Browsers keep an image a day. The edge keeps it a month: a cover changes
-/// rarely, and a new key cannot be forced on a URL that names only the
-/// entity and size.
 const EDGE_IMAGE: &str = "public, max-age=86400, s-maxage=2592000";
 
-/// Public artwork never opens a database connection. An edge hit costs
-/// nothing downstream, and a miss reads (or fills) the R2 cache through the
-/// MusicBrainz Worker. Only a real image or a confirmed "no cover" is kept at
-/// the edge; a throttled or failed lookup must be asked again.
 pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResult<Response> {
     let Some(origin) = origin(env).filter(|_| matches!(method, Method::Get | Method::Head)) else {
         return Response::empty().map(|response| response.with_status(404));
@@ -175,8 +167,6 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
     Ok(response)
 }
 
-/// The image (or placeholder) for one public key, and whether the edge may
-/// keep it.
 async fn fill(
     env: &Env,
     target: Target<'_>,
@@ -184,9 +174,6 @@ async fn fill(
     origin: &str,
 ) -> WorkerResult<(Response, bool)> {
     let mut upstream = fetch(env, target, size, "").await;
-    // A burst of cold covers queues at the Cover Art Archive pacing, and the
-    // MusicBrainz Worker answers 429 after its wait. Ask again rather than
-    // leave a placeholder that the page keeps for a cover that exists.
     for _ in 0..FILL_RETRIES {
         if !retryable(&upstream) {
             break;
@@ -252,9 +239,6 @@ where
     if let Err(error) = handlers::catalogue_art_caller(ctx, req).await {
         return refuse(error);
     }
-    // Members browse the whole catalogue, so every artwork route serves any
-    // valid MBID. Images are public CAA and Commons files, and the caller is
-    // already authenticated.
     let mode = if credit { "&credit=1" } else { "" };
     let upstream = fetch(env, target, size, mode).await;
     let mut response = if credit {
@@ -264,8 +248,6 @@ where
             _ => return refuse(handlers::unavailable()),
         }
     } else {
-        // Only a clean "no image" is worth a minute of cache. A throttled or
-        // failed lookup must not leave a placeholder behind for the browser.
         let missing = matches!(&upstream, Ok(reply) if reply.status_code() == 404);
         let (mut image, location) = match upstream.ok().filter(|image| image_type(image).is_some())
         {
@@ -292,7 +274,6 @@ where
 }
 
 fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    // A detail read is one segment: `/v1/tracks/{id}/lyrics` and the like carry no cover.
     let detail = |prefix: &str| path.strip_prefix(prefix).filter(|id| !id.contains('/'));
     match path {
         "/v1/artists" => Some(("artist", "mbid", "image_url")),
@@ -334,8 +315,6 @@ const COLOR_FIELD: &str = "cover_dominant_color";
 const COLOR_BATCH: usize = 100;
 const COLOR_DEADLINE_MS: u64 = 1_500;
 
-/// Visits each catalogue row that carries a release cover colour, with the
-/// key naming its release MBID.
 fn color_rows(
     path: &str,
     body: &mut serde_json::Value,
@@ -383,7 +362,6 @@ fn valid_color(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Release MBIDs in a catalogue body, unique and lowercase.
 fn color_releases(path: &str, body: &mut serde_json::Value) -> Vec<String> {
     let mut releases = Vec::new();
     color_rows(path, body, |row, key| {
@@ -398,7 +376,6 @@ fn color_releases(path: &str, body: &mut serde_json::Value) -> Vec<String> {
     releases
 }
 
-/// Sets every row's colour from the stored values; anything else is null.
 fn apply_colors(path: &str, body: &mut serde_json::Value, colors: &HashMap<String, String>) {
     color_rows(path, body, |row, key| {
         let color = row
@@ -412,8 +389,6 @@ fn apply_colors(path: &str, body: &mut serde_json::Value, colors: &HashMap<Strin
     });
 }
 
-/// Reads stored colours from the artwork cache. It never decodes images;
-/// any failure or timeout leaves those colours null.
 async fn stored_colors(env: &Env, releases: &[String]) -> HashMap<String, String> {
     let Ok(service) = env.service("ART_MB") else {
         return HashMap::new();
@@ -441,13 +416,11 @@ async fn stored_colors(env: &Env, releases: &[String]) -> HashMap<String, String
     found.into_iter().flatten().flatten().flatten().collect()
 }
 
-/// Checks the route before reading artwork configuration from the Worker.
 pub(super) fn response_origin(env: &Env, path: &str) -> Option<String> {
     artwork_fields(path)?;
     origin(env)
 }
 
-/// Advertises art URLs and cached cover colours using a single JSON pass.
 pub(super) async fn decorate(
     env: &Env,
     origin: &str,
@@ -466,7 +439,6 @@ pub(super) async fn decorate(
     response.body = body.to_string();
 }
 
-/// The mirror's names for `ids`; empty when the mirror cannot answer.
 async fn mirror_releases(
     store: &PgStore,
     ids: &[String],
@@ -501,7 +473,6 @@ pub(super) async fn enrich_private_entries(
         .collect();
     ids.sort();
     ids.dedup();
-    // One entry per release: a cached set would describe a member's library.
     let env = store.env.as_ref();
     let key = |id: &str| catalogue_cache::key(env, &format!("release/{id}"));
     let cached = futures_util::future::join_all(ids.iter().map(|id| async move {

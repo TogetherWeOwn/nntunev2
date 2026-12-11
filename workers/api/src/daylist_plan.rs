@@ -1,6 +1,3 @@
-//! The Daylist's time slots and scoring: pure, so a slot's answer depends only
-//! on the member's history before the slot began.
-
 use std::collections::HashMap;
 
 use crate::ledger::civil_from_days;
@@ -10,7 +7,6 @@ pub const HISTORY_CAP: usize = 5000;
 pub const MIN_TRACKS: usize = 8;
 pub const MAX_TRACKS: usize = 30;
 pub const CANDIDATES: usize = 60;
-/// Ranked tracks checked for playability before the best `CANDIDATES` stay.
 pub const LOOKUP: usize = 200;
 pub const PER_ARTIST: usize = 2;
 pub const MAX_OFFSET_MINUTES: i32 = 840;
@@ -57,17 +53,13 @@ impl Part {
     }
 }
 
-/// One part of one local day. Night belongs to the day it began on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slot {
     pub part: Part,
-    /// Days since the Unix epoch of the local date the slot began on.
     pub day: i64,
-    /// When the slot began, in Unix seconds.
     pub start: i64,
 }
 
-/// A play of `track_id`, which is the recording `mbid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Play {
     pub track_id: String,
@@ -75,7 +67,6 @@ pub struct Play {
     pub recorded_at: i64,
 }
 
-/// A track that earned a place, best first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ranked {
     pub track_id: String,
@@ -103,8 +94,6 @@ fn weekend(day: i64) -> bool {
 }
 
 impl Slot {
-    /// The slot holding `now` (Unix seconds) for a member `offset_minutes`
-    /// east of UTC.
     pub fn at(now: i64, offset_minutes: i32) -> Self {
         let shift = i64::from(offset_minutes) * 60;
         let (day, part) = place(now + shift);
@@ -115,7 +104,6 @@ impl Slot {
         }
     }
 
-    /// `YYYY-MM-DD-part`, the slot's name and the seed of its variety.
     pub fn key(&self) -> String {
         let (year, month, date) = civil_from_days(self.day);
         format!("{year:04}-{month:02}-{date:02}-{}", self.part.as_str())
@@ -126,7 +114,6 @@ impl Slot {
     }
 }
 
-/// FNV-1a over `text`, as a fraction in `[0, 1)`.
 fn jitter(text: &str) -> f64 {
     let hash = text.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
@@ -134,11 +121,6 @@ fn jitter(text: &str) -> f64 {
     f64::from(hash) / 4_294_967_296.0
 }
 
-/// Every track the member played before `slot` began, best first: recent
-/// plays weigh more, plays in the same part of a same-kind day weigh three
-/// times, and each slot shuffles the order a little. A recording with several
-/// track ids keeps its best one. Plays at or after the slot's start are
-/// ignored, so listening inside a slot never reshuffles it.
 pub fn rank(slot: &Slot, offset_minutes: i32, plays: &[Play]) -> Vec<Ranked> {
     let shift = i64::from(offset_minutes) * 60;
     let mut sums: HashMap<(&str, &str), f64> = HashMap::new();
@@ -169,8 +151,6 @@ pub fn rank(slot: &Slot, offset_minutes: i32, plays: &[Play]) -> Vec<Ranked> {
     ranked
 }
 
-/// Which of `artists` (one per candidate, best first) stay: at most
-/// [`PER_ARTIST`] each and [`MAX_TRACKS`] in all, in the order given.
 pub fn keep(artists: &[String]) -> Vec<usize> {
     let mut taken: HashMap<&str, usize> = HashMap::new();
     let mut kept = Vec::new();
@@ -184,7 +164,6 @@ pub fn keep(artists: &[String]) -> Vec<usize> {
     kept
 }
 
-/// "A", "A and B", or "A, B and more".
 pub fn subtitle(names: &[&str]) -> String {
     let mut distinct: Vec<&str> = Vec::new();
     for name in names {
@@ -204,7 +183,6 @@ pub fn subtitle(names: &[&str]) -> String {
 mod tests {
     use super::*;
 
-    // 2026-12-09 is a Wednesday.
     const WED: i64 = 1_796_774_400;
 
     fn at(day_offset: i64, hour: i64, minute: i64) -> i64 {
@@ -240,7 +218,6 @@ mod tests {
 
     #[test]
     fn the_offset_moves_the_local_clock_and_the_slot_start() {
-        // 23:00 UTC is 13:00 the next day at +840, and 09:00 the same day at -840.
         let now = at(0, 23, 0);
         let east = Slot::at(now, 840);
         assert_eq!(east.key(), "2026-12-10-afternoon");
@@ -248,7 +225,6 @@ mod tests {
         let west = Slot::at(now, -840);
         assert_eq!(west.key(), "2026-12-09-morning");
         assert_eq!(west.start, at(0, 5, 0) + 840 * 60);
-        // Every instant lies inside its own slot.
         for offset in [-840, -330, 0, 345, 840] {
             for minute in (0..3 * 24 * 60).step_by(17) {
                 let now = at(0, 0, 0) + minute * 60;
@@ -275,7 +251,6 @@ mod tests {
         with_new.push(play("t0", slot.start));
         with_new.push(play("fresh", slot.start + 600));
         assert_eq!(first, rank(&slot, 0, &with_new));
-        // The next slot reshuffles a little but is still stable on its own.
         let next = Slot::at(at(0, 12, 0), 0);
         assert_eq!(rank(&next, 0, &before), rank(&next, 0, &before));
         assert_ne!(
@@ -291,11 +266,8 @@ mod tests {
     fn recent_and_same_slot_plays_weigh_more() {
         let slot = Slot::at(at(0, 8, 0), 0);
         let plays = [
-            // Same part, same day kind, 7 days ago (a Wednesday).
             play("habit", at(-7, 8, 30)),
-            // A recent evening play.
             play("recent", at(-1, 19, 0)),
-            // A weekend morning, same part but the other day kind.
             play("weekend", at(-4, 8, 30)),
             play("old", at(-80, 19, 0)),
         ];

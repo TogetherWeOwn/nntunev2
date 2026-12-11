@@ -1,8 +1,3 @@
-//! The per-recording `explicit` flag. Reads serve what `public.recording_explicit`
-//! holds; recordings without a fresh answer are queued and, after the response,
-//! read from their titles, otherwise looked up at Deezer by ISRC
-//! (docs/guardrails.md, "Deezer").
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -13,10 +8,7 @@ use tokio_postgres::types::Type;
 use crate::handlers::StoreError;
 use crate::postgres::PgQuery;
 
-/// How long a lookup with no answer stands before it is asked again. An answer
-/// (true or false) is kept until something needs it re-checked.
 pub const NO_ANSWER_TTL_SECS: i64 = 7 * 86_400;
-/// Recordings one request may send to Deezer.
 pub const FILL_CAP: usize = 6;
 const REQUEST_TIMEOUT_MS: u32 = 2_000;
 const PACE_MS: u32 = 150;
@@ -25,24 +17,18 @@ pub const READ_SQL: &str =
     "SELECT recording_mbid::text, explicit, checked_at FROM public.recording_explicit \
      WHERE recording_mbid = ANY($1::text[]::uuid[])";
 
-/// Takes the recordings whose row is absent or stale, so a concurrent request
-/// skips them. An existing `explicit` stays until an answer replaces it.
 const CLAIM_SQL: &str = "INSERT INTO public.recording_explicit AS r (recording_mbid, checked_at) \
      SELECT m::uuid, $2 FROM unnest($1::text[]) AS m \
      ON CONFLICT (recording_mbid) DO UPDATE SET checked_at = $2 \
      WHERE r.explicit IS NULL AND r.checked_at < $2 - $3 \
      RETURNING recording_mbid::text";
 
-/// The recording's and its release's titles, which are all the free text the
-/// mirror holds (no disambiguation, annotation or explicit column), and its ISRCs.
 const MIRROR_SQL: &str = "SELECT r.mbid::text, r.title, rel.title, \
      (SELECT (array_agg(i.isrc ORDER BY i.isrc))[1:5] FROM public.mb_recording_isrc i \
       WHERE i.recording_mbid = r.mbid) \
      FROM public.mb_recording r LEFT JOIN public.mb_release rel ON rel.mbid = r.release_mbid \
      WHERE r.mbid = ANY($1::text[]::uuid[])";
 
-/// Puts a claim back so the recordings it covers are asked again in
-/// [`RETRY_AFTER_SECS`], not after the full TTL, when Deezer stopped the batch.
 const RELEASE_SQL: &str = "UPDATE public.recording_explicit \
      SET checked_at = $2 - $3 + $4 \
      WHERE recording_mbid = ANY($1::text[]::uuid[]) AND checked_at = $2";
@@ -54,9 +40,7 @@ const WRITE_SQL: &str = "UPDATE public.recording_explicit r SET explicit = a.exp
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer {
     Explicit(bool),
-    /// Deezer does not know the ISRC.
     NoData,
-    /// Quota, rate limit or anything unreadable: stop asking for now.
     Refused,
 }
 
@@ -79,15 +63,10 @@ pub fn parse_answer(status: u16, body: &[u8]) -> Answer {
     }
 }
 
-/// Only a lookup with no answer goes stale; an answer stays. Every row is
-/// served; staleness only queues another lookup.
 pub fn is_stale(explicit: Option<bool>, checked_at: i64, now: i64) -> bool {
     explicit.is_none() && checked_at < now - NO_ANSWER_TTL_SECS
 }
 
-/// MusicBrainz says so in the title: a bracketed group that is only "explicit"
-/// or "clean" (optionally "version"), as in "Song (Explicit)". A bare word or
-/// longer note ("clean intro") says nothing about the lyrics.
 pub fn from_title(title: &str) -> Option<bool> {
     let lower = title.to_lowercase();
     [('(', ')'), ('[', ']')]
@@ -124,7 +103,6 @@ pub fn take_misses() -> Vec<String> {
     MISSES.take()
 }
 
-/// What the read statement returned, and which recordings need a lookup.
 pub fn split_rows(
     rows: &[tokio_postgres::Row],
     wanted: &[&str],
@@ -150,7 +128,6 @@ pub fn split_rows(
     Ok(flags)
 }
 
-/// First `true`/`false` among the ISRCs; `Err` when Deezer says stop.
 async fn lookup(transport: &impl HttpTransport, isrcs: &[String]) -> Result<Option<bool>, ()> {
     for isrc in isrcs {
         if isrc.len() != 12 || !isrc.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -186,8 +163,6 @@ async fn save(app: &impl PgQuery, mbids: &[String], values: &[bool]) -> Result<(
     .map_err(|_| StoreError)
 }
 
-/// Claims the queued recordings, asks Deezer for each one's ISRCs in turn and
-/// stores the answers. Returns how many recordings it claimed and answered.
 pub async fn fill(
     app: &impl PgQuery,
     mirror: &impl PgQuery,
@@ -233,7 +208,6 @@ pub async fn fill(
             (None, None) => {}
         }
     }
-    // Each answer is saved before the next lookup, so a deadline loses none.
     save(app, &titled, &values).await?;
     let mut answered = titled.len();
     for (at, (mbid, isrcs)) in ask.iter().enumerate() {
@@ -357,7 +331,6 @@ mod tests {
         };
         assert_eq!(run(vec![no_data, yes, quota]).await, (Ok(Some(true)), 2));
         assert_eq!(run(vec![no_data, no_data, no_data]).await, (Ok(None), 3));
-        // The malformed code never leaves the Worker.
         assert_eq!(run(vec![no_data, quota, yes]).await, (Err(()), 2));
     }
 }

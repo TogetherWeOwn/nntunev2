@@ -1,5 +1,3 @@
-"""Controls for the disposable client-EOF observer."""
-
 import importlib.util
 import socket
 import unittest

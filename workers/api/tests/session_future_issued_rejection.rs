@@ -1,23 +1,3 @@
-//! Tests-only pin: session future-issued-at skew rejection.
-//!
-//! Implementation stays untouched. These tests pin the current behavior of
-//! `session::verify_session` against the `CLOCK_SKEW_SECS` (60s) future
-//! `issued_at` tolerance:
-//!
-//! 1. `issued_at = NOW + 61` is rejected with `Err(SessionError::Invalid)`.
-//! 2. A far-future `issued_at` is rejected with `Err(Invalid)` and no panic:
-//!    the skew-isolating case satisfies every earlier bound so only the skew
-//!    check can reject it, while the extreme `u64::MAX` case fails closed via
-//!    the independent `expires_at` bound.
-//! 3. Boundary control: `issued_at = NOW + 60` verifies.
-//! 4. Near-`u64::MAX` verification succeeds, proving clock arithmetic is
-//!    saturating (a plain `+` would panic on overflow).
-//!
-//! Fixtures are signed by an independent HMAC-SHA256 signer defined here —
-//! never by `issue_session`, which cannot mint future-issued tokens — so the
-//! suite does not tautologically re-exercise the issuer. Fixtures use
-//! synthetic credentials only (public repo: never real secrets).
-
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use nntune_api::session;
@@ -30,8 +10,6 @@ fn base64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Independently signed session token. Intentionally bypasses `issue_session`
-/// so the fixture can carry a future `issued_at` the issuer never mints.
 fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
     let payload = serde_json::json!({
         "session_id": "future-skew-fixture",
@@ -49,8 +27,6 @@ fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
 
 #[test]
 fn future_issued_beyond_skew_is_rejected() {
-    // One second past the 60s tolerance: every other bound is satisfied, so
-    // only the future-issued-at skew check can reject this token.
     let token = signed_session(NOW, NOW + 61, NOW + 3600);
     assert_eq!(
         session::verify_session(SECRET, &token, NOW),
@@ -61,9 +37,6 @@ fn future_issued_beyond_skew_is_rejected() {
 
 #[test]
 fn near_max_clock_arithmetic_does_not_panic() {
-    // With `now` near u64::MAX, `now + CLOCK_SKEW_SECS` would overflow a plain
-    // `+` (panic in debug). The implementation uses saturating_add, so this
-    // in-window token verifies instead of panicking.
     let now = u64::MAX - 10;
     let token = signed_session(u64::MAX - 100, now, u64::MAX - 5);
     let claims = session::verify_session(SECRET, &token, now)
@@ -73,8 +46,6 @@ fn near_max_clock_arithmetic_does_not_panic() {
 
 #[test]
 fn skew_boundary_control_verifies() {
-    // Exactly at the tolerance edge: still accepted, proving the rejection
-    // above is the 60s boundary and not a blanket future-issued rejection.
     let token = signed_session(NOW, NOW + 60, NOW + 3600);
     let claims = session::verify_session(SECRET, &token, NOW)
         .expect("issued_at NOW+60 is within the skew window");

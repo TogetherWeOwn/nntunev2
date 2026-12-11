@@ -63,7 +63,6 @@ fn a_callback_only_makes_its_job_due_now() {
     };
     job.due_at = 99;
     assert!(block_on(d.store.save(&job, 0)).unwrap());
-    // While disabled, a late hint leaves the stored fetch untouched.
     d.settings.enabled = false;
     assert_eq!(hint(&d, "sj-r1"), Ok(false));
     assert_eq!(d.store.job("r1").unwrap().version, 1);
@@ -76,7 +75,6 @@ fn a_callback_only_makes_its_job_due_now() {
         (20, 2, &job.state)
     );
 
-    // A backed-off fetch or a pull keeps its schedule, however often it repeats.
     let backoff = FulfilmentJob {
         due_at: 99,
         last_error: Some("x".into()),

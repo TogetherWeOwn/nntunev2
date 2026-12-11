@@ -1,5 +1,3 @@
-//! Client-reported listening history, separate from billing and playback leases.
-
 use crate::postgres::{PgConnect, PgQuery, PgTransaction};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Type;
@@ -65,7 +63,6 @@ pub struct ListenRow {
     pub playback_id: String,
     pub track_id: String,
     pub event: ListenEvent,
-    /// Server acceptance time, not a claim about elapsed streaming seconds.
     pub recorded_at: i64,
 }
 

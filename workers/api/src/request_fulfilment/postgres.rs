@@ -1,5 +1,3 @@
-//! The durable [`FulfilmentStore`] on the app database (migration 0068).
-
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
@@ -62,7 +60,6 @@ async fn jobs(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<Vec<Fulfilme
     rows.iter().map(job).collect()
 }
 
-/// `$1` is the target as JSON.
 const TARGET: &str =
     "target_kind = $1::jsonb->>'kind' AND lower(target_mbid) = lower($1::jsonb->>'mbid')";
 
@@ -76,8 +73,6 @@ const OWNER_REQUEST: &str = "fulfilment_jobs.origin = 'human' AND EXISTS ( \
       AND NOT EXISTS (SELECT FROM track_request_supporters other \
                      WHERE other.request_id = r.id AND other.user_id <> $2))";
 
-/// What a store scoped to owner `$2` runs. Live jobs and ready-request
-/// follow-ups run for anyone.
 fn in_scope() -> String {
     format!(
         "($2::text IS NULL OR priority >= {LIVE_PRIORITY} OR request_id LIKE '{FOLLOW_UP}%' \
@@ -141,10 +136,6 @@ pub(crate) async fn retry_owner_request(
     Ok(db(pg.execute_typed(&sql, &params).await)? == 1)
 }
 
-/// Open member requests to enqueue now, within the source budget: most
-/// requesters first, then oldest. A requester is a supporter not scheduled
-/// for deletion; a request left with none is skipped. The pool has one row
-/// per target (partial unique index), so the count is that row's demand.
 #[cfg(any(
     all(test, feature = "postgres-tests"),
     all(target_arch = "wasm32", feature = "encrypted-upload-caller")
@@ -190,7 +181,6 @@ pub(crate) async fn member_admissions(
     Ok(admitted)
 }
 
-/// Inserts `job`, or (on `update`) replaces it on the same target.
 async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {
     let sql = if update {
         "UPDATE fulfilment_jobs SET job = $2::jsonb, holds_slot = $3 \
@@ -209,7 +199,6 @@ async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u
     db(pg.execute_typed(sql, &params).await)
 }
 
-/// Maps a human request id to the job serving it.
 async fn map_request(pg: &impl PgQuery, request_id: &str, job: &str) -> Result<bool, StoreError> {
     let sql = "INSERT INTO fulfilment_job_requests (request_id, job_id) VALUES ($1, $2) \
                ON CONFLICT (request_id) DO NOTHING";
@@ -217,21 +206,16 @@ async fn map_request(pg: &impl PgQuery, request_id: &str, job: &str) -> Result<b
     Ok(db(pg.execute_typed(sql, &params).await)? == 1)
 }
 
-/// Admission serializes per target even before any job row exists.
 const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:' || ($1::jsonb->>'kind') || ':' \
        || lower($1::jsonb->>'mbid')))";
 
-/// A join raises the job to human origin and priority, keeps its version,
-/// and returns a fetch not yet holding a slot to `Matching`.
 const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
      || jsonb_build_object('origin', 'human', 'priority', GREATEST(priority, $2)) \
      || CASE WHEN state = 'fetching' AND NOT holds_slot \
         THEN '{\"state\": {\"state\": \"matching\"}}'::jsonb ELSE '{}'::jsonb END \
      WHERE request_id = $1";
 
-/// Fulfils the job's still-open joined requests on its own target; its own
-/// statement, so the notices below see supporters committed meanwhile.
 const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
        resolved_by = NULL, revision = r.revision + 1 \
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
@@ -242,8 +226,6 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
            FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
      RETURNING r.id";
 
-/// One notice per supporter of each request just marked, skipping members
-/// scheduled for deletion (ADR 0002) and any a concurrent erasure deletes.
 const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
      SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
      JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL WHERE s.request_id = ANY($1) \
@@ -257,7 +239,6 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         let (id, doc) = (&job.request_id, db(serde_json::to_string(&job.target))?);
         let target: [Param<'_>; 1] = [(&doc, Type::TEXT)];
         db(tx.execute_typed(TARGET_LOCK_SQL, &target).await)?;
-        // A known id, or a request row of that id on another target.
         let known = "SELECT EXISTS (SELECT 1 FROM fulfilment_jobs WHERE request_id = $1) \
              OR EXISTS (SELECT 1 FROM fulfilment_job_requests WHERE request_id = $1) \
              OR EXISTS (SELECT 1 FROM track_requests WHERE id = $1 AND (target_kind <> \
@@ -265,7 +246,6 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         if one::<bool>(&tx, known, &[(id, Type::TEXT), (&doc, Type::TEXT)]).await? {
             return Ok(false);
         }
-        // Re-read under the row lock, so a job a save just finished reads done.
         let newest = format!(
             "SELECT request_id, state IN ('playable', 'failed'), \
                     ($2::text IS NULL OR ({OWNER_REQUEST})) \
@@ -403,7 +383,6 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         if current.version != expected_version || replan {
             return Ok(false);
         }
-        // A join changes no version, so a save never lowers what it raised.
         let human = current.origin == Origin::Human;
         let saved = FulfilmentJob {
             origin: if human { Origin::Human } else { job.origin },
@@ -438,7 +417,6 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     }
 }
 
-/// The popular feed's run lease; a lapsed lease is free to take.
 impl<C: PgConnect> RunLock for PgFulfilmentStore<C> {
     async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError> {
         let sql = "INSERT INTO fulfilment_run_locks (name, holder, expires_at) \

@@ -1,7 +1,3 @@
-//! TWO-331: api-minted ingest caller grants match the shared vectors that
-//! ingest's verifier pins (`workers/ingest/src/caller_auth.rs`), so a drift
-//! on either side fails that side's test.
-
 use nntune_api::ingest_grant::{issue_at, MAX_GRANT_TTL};
 
 #[test]

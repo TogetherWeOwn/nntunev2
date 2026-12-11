@@ -1,65 +1,3 @@
-//! Auth-throttle 429 as the standard error envelope (tests-only).
-//!
-//! Contract under test: `POST /v1/auth/passkey/register/start` denied by
-//! the per-IP auth-start budgets answers `throttled()`
-//! (`workers/api/src/handlers.rs`, the `admit_auth_start` denial in
-//! `register_start`) with the worker's standard error envelope
-//! (`docs/api-errors.md`, rendered by `workers/api/src/api_error.rs`):
-//!
-//! ```json
-//! {"code": "rate_limited", "message": "<non-empty>", "retryable": true}
-//! ```
-//!
-//! at status 429, plus the denying budget's `Retry-After` (the
-//! `Response.retry_after` field `worker_entry` renders as the header),
-//! identical for every email, with zero identity material (no email, IP,
-//! or account data) anywhere in the body.
-//!
-//! Defect pinned here: `throttled()` still renders the legacy shape
-//! `{"error":"rate_limited"}`, which carries neither `code` nor
-//! `retryable` (and no `message` for clients to show). The paired fix is
-//! to render the canonical envelope there — e.g.
-//! `ApiError::rate_limited(...).body_json()` — while keeping the status,
-//! the `Retry-After` value, and the email-independent fixed body
-//! unchanged. The `message` wording is the Builder's choice: this suite
-//! pins `code`, `retryable`, the exact 3-key shape, and a non-empty
-//! message, never the wording.
-//!
-//! Out of scope (deliberate): `rate_limited_body()` in
-//! `workers/api/src/rate_limit.rs` is pinned but unserved reserve — this
-//! suite drives the served `throttled()` path through the public
-//! `handlers::handle` route with a denying fake store, never that
-//! helper. Throttle thresholds are untouched.
-//!
-//! Builder notes (pre-existing pins, not this file):
-//! - the in-module pins in `handlers.rs` asserting
-//!   `r#"{"error":"rate_limited"}"#` (four, in the register-start
-//!   throttle tests) and the one in `tests/auth_mail_deadline.rs`
-//!   asserting `json!({"error": "rate_limited"})` predate this card and
-//!   contradict the envelope contract; the paired build must update
-//!   those assertions to the envelope shape while keeping their
-//!   status / Retry-After / email-independence legs.
-//! - `workers/api/README.md` describes the legacy 429 body; update it
-//!   with the fix.
-//! - This file is acceptance-owned: do not edit it to make the build
-//!   pass. Rebase onto this branch instead.
-//!
-//! RED/GREEN expectation: on the pre-fix tree the three envelope tests
-//! fail by assertion (missing `code`/`retryable`/`message`, legacy
-//! `error` key); the Retry-After and email-independence/no-leak
-//! controls already pass and must keep passing after the fix.
-//! Everything uses public API, so RED is an assertion failure, never a
-//! compile error.
-//!
-//! Run only this file:
-//!
-//! ```sh
-//! cargo test --locked --manifest-path workers/api/Cargo.toml --test auth_throttle_envelope
-//! ```
-//!
-//! Canaries are synthetic (`198.51.100.9` TEST-NET-2, example.com
-//! emails): no real IPs or credential material anywhere in this file.
-
 use std::cell::RefCell;
 use std::future::Future;
 use std::net::IpAddr;
@@ -73,12 +11,7 @@ use nntune_api::{auth, handlers, session, vault};
 
 const NOW: u64 = 1_700_000_000;
 const SOURCE_IP: &str = "198.51.100.9";
-/// Pinned literal for the private hourly window (`AUTH_START_WINDOW_SECS`
-/// in `handlers.rs`): a first-budget (hourly) denial reports this window.
 const HOURLY_WINDOW_SECS: u64 = 3600;
-/// Distinctive burst window configured on the test `Config`, so a
-/// second-budget denial proving `Retry-After == 42` cannot pass via a
-/// hard-coded 3600/60.
 const BURST_WINDOW_SECS: u64 = 42;
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -92,13 +25,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
     panic!("deterministic fake unexpectedly awaited external work");
 }
-
-// --- Denying fake store ---------------------------------------------------------
-// `register_start` reaches `throttled()` on an `admit_auth_start` denial,
-// which is exactly one `reserve_rate_limit_pair` call. The fake records
-// the budget actions (proving the served admission path ran) and answers
-// with the configured denial; every other store method panics, because a
-// denied start must not touch users, challenges, mail, or sessions.
 
 struct DenyingStore {
     admission: PairAdmission,
@@ -195,11 +121,6 @@ impl handlers::AsyncDns for UnreachableDns {
     }
 }
 
-// --- Route driver ---------------------------------------------------------------
-
-/// One denied `register/start` for `email`, driven through the public
-/// router. Also proves the denial came from the auth-start budget pair
-/// (the only route into `throttled()`), not some earlier rejection.
 fn throttled_register_start(admission: PairAdmission, email: &str) -> handlers::Response {
     let rate_limits = RateLimitConfig {
         auth_window_secs: BURST_WINDOW_SECS,
@@ -266,13 +187,9 @@ fn parsed_body(response: &handlers::Response) -> serde_json::Value {
 
 #[test]
 fn throttled_body_matches_the_canonical_api_error_envelope() {
-    // Registry agreement: the served 429 is the `rate_limited` row.
     let registry = spec("rate_limited");
     assert_eq!((registry.status, registry.retryable), (429, true));
 
-    // The served body must be the same envelope `ApiError` renders for
-    // whatever message the fix chose — not a second hand-rolled shape
-    // that can drift from the registry.
     let response = throttled_register_start(PairAdmission::DeniedFirst, "denied@example.com");
     let parsed = parsed_body(&response);
     let message = parsed["message"].as_str().unwrap_or_else(|| {
@@ -288,19 +205,14 @@ fn throttled_body_matches_the_canonical_api_error_envelope() {
     );
 }
 
-// --- Retry-After preserved (controls: pass before and after the fix) ------------
-
 #[test]
 fn retry_after_reports_the_denying_budgets_window() {
-    // Hourly (first) budget denies: Retry-After is its 3600s window.
     let hourly = throttled_register_start(PairAdmission::DeniedFirst, "denied@example.com");
     assert_eq!(
         hourly.retry_after,
         Some(HOURLY_WINDOW_SECS),
         "first-budget denial must carry the hourly window"
     );
-    // Burst (second) budget denies: Retry-After is the configured burst
-    // window, not the hourly one.
     let burst = throttled_register_start(PairAdmission::DeniedSecond, "denied@example.com");
     assert_eq!(
         burst.retry_after,
@@ -309,13 +221,8 @@ fn retry_after_reports_the_denying_budgets_window() {
     );
 }
 
-// --- Oracle / leak controls (pass before and after the fix) ---------------------
-
 #[test]
 fn throttled_body_is_email_independent_and_leaks_nothing() {
-    // The budget is keyed only on the client prefix, so taken vs fresh
-    // emails must get byte-identical 429s (no account-existence oracle),
-    // and neither the email nor the source IP may appear in the body.
     let taken = throttled_register_start(PairAdmission::DeniedFirst, "taken-canary@example.com");
     let fresh = throttled_register_start(PairAdmission::DeniedFirst, "fresh-canary@example.com");
     assert_eq!(

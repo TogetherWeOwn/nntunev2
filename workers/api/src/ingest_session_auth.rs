@@ -1,6 +1,3 @@
-//! Inert, scoped authorization for a future programmatic ingest session API.
-//! Grants and job ownership must come from trusted server-side state.
-
 use crate::native_rest::{self, CredentialError, NativeRestRecord, Pepper, Scope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,8 +9,6 @@ pub enum Action {
     Reuse,
 }
 
-/// A server-side grant bound to one credential and one library in one environment.
-/// It does not replace bearer validation and must never be populated from the request.
 #[derive(Clone)]
 pub struct Grant {
     pub credential_id: String,
@@ -22,7 +17,6 @@ pub struct Grant {
     pub actions: Vec<Action>,
 }
 
-/// Ownership loaded from trusted job state, not from caller-supplied fields.
 pub struct Job<'a> {
     pub id: &'a str,
     pub owner_id: &'a str,
@@ -30,7 +24,6 @@ pub struct Job<'a> {
     pub library_id: &'a str,
 }
 
-/// Authenticate, then enforce the trusted grant and job using generic errors.
 pub fn authorize(
     bearer: (Option<&NativeRestRecord>, Option<&str>),
     peppers: &[Pepper<'_>],
@@ -44,7 +37,6 @@ pub fn authorize(
     let (credential, secret) = bearer;
     let record = credential.ok_or(CredentialError::Unauthenticated)?;
     let secret = secret.ok_or(CredentialError::Unauthenticated)?;
-    // Legacy bearer auth checks only the upper bound and includes the deadline.
     if secret.is_empty() || !(record.created_at..record.expires_at).contains(&now) {
         return Err(CredentialError::Unauthenticated);
     }
@@ -247,7 +239,6 @@ mod tests {
             check(&record, Some(SECRET), 1, &grant, scope, target),
             Ok(())
         );
-        // Upload permission alone never authorizes reuse.
         for g in [&upload_only, &wrong_cred] {
             assert_eq!(check(&record, Some(SECRET), 1, g, scope, target), forbidden);
         }

@@ -1,7 +1,3 @@
-//! The mirror reads behind `GET /v1/radio`: the seeds' profiles and one row
-//! per asked-for recording (its earliest album release, as the artist page
-//! picks it), each with what [`crate::radio`] ranks on.
-
 use std::{collections::HashMap, sync::OnceLock};
 
 use futures_util::future::try_join3;
@@ -103,8 +99,6 @@ fn ids(seeds: &[Seed], kind: Kind) -> Vec<String> {
         .collect()
 }
 
-/// Read the seeds and the songs of `recordings` (plus the track seeds) on one
-/// mirror transaction; `None` when a seed is not in the mirror.
 pub(crate) async fn read(
     db: &impl PgQuery,
     seeds: &[Seed],

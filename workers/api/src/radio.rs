@@ -1,14 +1,3 @@
-//! `GET /v1/radio`: songs the caller can play that sound like a few seeds.
-//!
-//! The whole playable set is too slow to build, so songs are ranked first
-//! ([`shortlist`]) and only the best few are checked for playability
-//! ([`items`]). The mirror is too slow to read for every song on every
-//! request, so each song's [`Features`] are cached in the app database and
-//! the mirror is asked only for [`FILL_MAX`] songs not cached yet ([`plan`],
-//! [`merge`]). Nothing here reads a database. The mirror has no genres or related artists
-//! yet, so similarity is artist, album, country, artist type and era; a genre
-//! term is one more line in [`score`] once [`Features`] carries genres.
-
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
@@ -19,10 +8,8 @@ use crate::catalogue::{is_catalogue_mbid, track_response, Playable, TrackDbRow, 
 pub const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
 pub const MAX_SEEDS: usize = 10;
-/// The most songs one radio checks for playability.
 const SHORTLIST_MIN: usize = 30;
 const SHORTLIST_MAX: usize = 300;
-/// The most songs one radio reads from the mirror to fill the cache.
 pub const FILL_MAX: usize = 60;
 
 const SAME_ARTIST: i32 = 100;
@@ -61,9 +48,6 @@ pub struct RadioQuery {
     pub limit: usize,
 }
 
-/// Parse the raw query string: `seed` once, 1 to 10 distinct `kind:mbid`
-/// entries (`track`, `artist` or `album`) joined by commas, and `limit` once
-/// (1 to 100, default 50); anything else is refused.
 pub fn parse_radio_query(raw: &str) -> Option<RadioQuery> {
     let (mut seeds, mut seen, mut limit) = (Vec::new(), false, None);
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -99,7 +83,6 @@ pub fn parse_radio_query(raw: &str) -> Option<RadioQuery> {
         .then_some(RadioQuery { seeds, limit })
 }
 
-/// What the ranking compares: one song's, or what a seed stands for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Features {
     pub artist_mbid: Option<String>,
@@ -134,16 +117,12 @@ pub struct Candidate {
     pub features: Features,
 }
 
-/// What a radio ranks: every seed, and the songs (the shared library's, and
-/// the track seeds).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pool {
     pub seeds: Vec<ResolvedSeed>,
     pub candidates: Vec<Candidate>,
 }
 
-/// Split the ingested recordings into the songs already cached and the first
-/// [`FILL_MAX`] ids that are not, in the order given.
 pub fn plan(ingested: Vec<(String, Option<Candidate>)>) -> (Vec<Candidate>, Vec<String>) {
     let mut missing = Vec::new();
     let mut cached = Vec::new();
@@ -157,8 +136,6 @@ pub fn plan(ingested: Vec<(String, Option<Candidate>)>) -> (Vec<Candidate>, Vec<
     (cached, missing)
 }
 
-/// The pool a radio ranks: the mirror's answer plus the cached songs it did
-/// not repeat, and the mirror's songs that were asked for to fill the cache.
 pub fn merge(cached: Vec<Candidate>, mut pool: Pool, missing: &[String]) -> (Pool, Vec<Candidate>) {
     let filled: Vec<Candidate> = pool
         .candidates
@@ -209,10 +186,6 @@ fn tiebreak(key: &str, mbid: &str) -> u64 {
         })
 }
 
-/// Indices of up to `limit` songs, best first. A song scores against every
-/// profile, summed; each pick lowers the score of the same artist's other
-/// songs, so a radio is not one artist end to end. `key` and the song's MBID
-/// settle ties, so the same input always gives the same order.
 pub fn rank(
     key: &str,
     profiles: &[&Features],
@@ -231,8 +204,6 @@ pub fn rank(
             Reverse(songs[i].0),
         )
     };
-    // A pick only changes its own artist's scores, so each artist keeps its
-    // songs best first and only its next song can be the next pick overall.
     let mut by_artist: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
     for (i, (_, song)) in songs.iter().enumerate() {
         by_artist
@@ -267,10 +238,6 @@ pub fn rank(
     order
 }
 
-/// The songs worth a playability check, best first: a track seed's own
-/// recording leads, then the ranked rest, up to three times `limit` and never
-/// more than [`SHORTLIST_MAX`]. No other seed recording comes back, and each
-/// song once.
 pub fn shortlist<'a>(query: &RadioQuery, pool: &'a Pool) -> Vec<&'a Candidate> {
     let seeded: HashSet<&str> = query
         .seeds
@@ -310,10 +277,6 @@ pub fn shortlist<'a>(query: &RadioQuery, pool: &'a Pool) -> Vec<&'a Candidate> {
     lead.into_iter().chain(ranked).collect()
 }
 
-/// The radio itself: the first `limit` of the shortlist that is playable, in
-/// rank order, each with the track id browser play opens. A song with the
-/// same title and artist as one already picked is skipped: the library holds
-/// such songs as separate recordings.
 pub fn items(shortlist: &[&Candidate], playable: &Playable, limit: usize) -> Vec<TrackResponse> {
     let mut picked: HashSet<(String, &str)> = HashSet::new();
     shortlist
@@ -666,7 +629,6 @@ mod tests {
         let mut candidates: Vec<Candidate> = (1..=6)
             .map(|n| candidate(n, song(ARTIST_A, 1990, "GB")))
             .collect();
-        // 1 leads; 2 is its twin; 3 and 4 are twins, as are 5 and 6 but by two artists.
         candidates[1].track.title = "KARMA police".into();
         candidates[0].track.title = "Karma Police".into();
         candidates[2].track.title = "Lucky".into();
@@ -753,7 +715,6 @@ mod tests {
         };
         let (pool, filled) = merge(cached.clone(), pool, &[mbid(1)]);
         assert_eq!(filled.as_slice(), std::slice::from_ref(&fresh));
-        // The mirror's copy of a song both have wins; nothing is listed twice.
         assert_eq!(pool.candidates, [fresh, seeded, cached[1].clone()]);
     }
 }

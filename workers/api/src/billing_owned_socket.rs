@@ -1,5 +1,3 @@
-//! Request-owned Worker socket preparation. This is not connected to routing.
-
 use std::{
     cell::RefCell,
     future::{poll_fn, Future},
@@ -25,7 +23,6 @@ struct Registry {
     closed: bool,
 }
 
-/// Owns the raw socket handle until the request ends.
 #[derive(Default)]
 pub(crate) struct SocketGuard(Rc<RefCell<Registry>>);
 
@@ -40,7 +37,6 @@ impl SocketGuard {
         Ok(Socket::from(socket))
     }
 
-    /// Open the same host and STARTTLS transport selected by Hyperdrive.
     pub(crate) fn open(&self, host: &str, port: u16) -> Result<TrackedSocket, io::Error> {
         {
             let registry = self.0.borrow();
@@ -111,7 +107,6 @@ impl SocketGuard {
     }
 }
 
-/// The raw handle and its I/O wrapper are created together and cannot be mixed.
 pub(crate) struct TrackedSocket {
     socket: Socket,
     raw: worker_sys::Socket,
@@ -192,7 +187,6 @@ extern "C" {
     pub(crate) fn stalled_startup_fixture(stall_open: bool) -> js_sys::Array;
 }
 
-// Synthetic JS handles verify registry ownership, not Worker network or TLS behavior.
 #[cfg(feature = "billing-owned-wasm-test")]
 pub(crate) async fn test_tracked_socket() -> Result<(), &'static str> {
     fn property(value: &JsValue, name: &str) -> JsValue {
@@ -265,8 +259,6 @@ pub(crate) async fn test_tracked_socket() -> Result<(), &'static str> {
         return Err("dropped future did not close its tracked socket");
     }
 
-    // Exercise a real Worker timer cancelling an owned future. The handle is
-    // still synthetic; this does not establish network teardown or TLS trust.
     let fixture = socket_fixture(false);
     let owner = SocketGuard::default();
     let socket = tracked(&owner, &fixture);
@@ -335,7 +327,6 @@ pub(crate) async fn test_tracked_socket() -> Result<(), &'static str> {
     Ok(())
 }
 
-// Observes only an empty registry; no socket is opened or closed here.
 #[cfg(feature = "billing-owned-wasm-test")]
 pub(crate) fn test_empty_guard_drop() -> bool {
     let guard = SocketGuard::default();
@@ -359,9 +350,6 @@ impl Drop for SocketGuard {
     }
 }
 
-/// Poll deadlines before the driver and operation without spawning either.
-/// The caller must arm both timers before their work and keep client handles
-/// inside `operation`. Dropping this future also drops the socket guard.
 pub(crate) async fn drive_owned<T, E>(
     guard: SocketGuard,
     deadline: impl Future<Output = ()>,
@@ -402,7 +390,6 @@ pub(crate) enum DriveError<E> {
     Operation(E),
 }
 
-// These observe an empty registry, not actual socket shutdown.
 #[cfg(feature = "billing-owned-wasm-test")]
 pub(crate) fn test_drive_owned() -> Result<(), &'static str> {
     use std::{cell::Cell, future, task::Context};

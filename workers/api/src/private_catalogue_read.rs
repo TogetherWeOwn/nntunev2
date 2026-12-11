@@ -1,5 +1,3 @@
-//! Unmounted PostgreSQL lookup for private music playback.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nntune_core::s3_locator::{S3Binding, S3Locator};
@@ -14,9 +12,6 @@ use crate::{
     worker_entry::query_play_lease_row,
 };
 
-/// Independent pins for this exact committed receipt, supplied by the
-/// trusted receipt store and provider configuration. The publication's
-/// scoped storage reference uses the canonical track UUID as its ID.
 pub struct PublicationPins<'a> {
     pub environment: [u8; 16],
     pub library: [u8; 16],
@@ -33,10 +28,6 @@ pub struct ResolvedMusic {
     pub grant_deadline: SystemTime,
 }
 
-/// Call with a receipt and its pins from the authenticated private listening
-/// flow and a bounded database connection. The lookup reads one committed
-/// snapshot. Before any provider access, the caller still needs the committed
-/// protected digest read for this target, matching custody and a live lease.
 pub async fn resolve(
     client: &mut impl PgConnect,
     receipt: &BrowserReceipt,
@@ -70,8 +61,6 @@ fn now_secs(now: &impl Fn() -> SystemTime) -> Option<u64> {
         .map(|time| time.as_secs())
 }
 
-/// The receipt's publication with the lease row read beside it. Recheck
-/// [`Current::authorizes`] after the snapshot commits.
 pub struct Current {
     pub music: ResolvedMusic,
     lease: LeaseRow,
@@ -103,9 +92,6 @@ fn lease_authorizes(
         })
 }
 
-/// The current-authority reads inside a caller's read-only snapshot. Both
-/// reads are sent before either reply is awaited, so the driver pipelines
-/// them behind any request the caller already queued in this snapshot.
 pub(crate) async fn resolve_in(
     tx: &impl PgQuery,
     receipt: &BrowserReceipt,

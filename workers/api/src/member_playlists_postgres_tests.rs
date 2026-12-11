@@ -87,7 +87,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     seed_owner(&db, &bob).await;
     let [a, b, c, d] = [mbid(1), mbid(2), mbid(3), mbid(4)];
 
-    // Create skips repeats; a folder is the member's own.
     let folder = done(&mut db, &alice, Command::CreateFolder("Road".into())).await;
     let folder_id = folder["id"].as_str().unwrap().to_owned();
     let create = Command::Create {
@@ -110,7 +109,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     };
     assert!(is(run(&mut db, &bob, create).await, "invalid"));
 
-    // Edit, append, remove and reorder.
     let patch = Command::Patch {
         id: &id,
         name: Some("Mix 2".into()),
@@ -151,7 +149,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
     let read = done(&mut db, &alice, Command::Read(&id)).await;
     assert_eq!(tracks(&read), [d.clone(), a.clone(), c.clone()]);
 
-    // A copy is private and independent.
     let copy = done(&mut db, &alice, Command::Duplicate(&id)).await;
     let copy_id = copy["id"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -164,7 +161,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         3
     );
 
-    // Covers follow the playlist's visibility.
     let image = jpeg(2);
     done(&mut db, &alice, Command::SetCover(&id, image.clone())).await;
     done(&mut db, &alice, Command::SetCover(&copy_id, image.clone())).await;
@@ -183,7 +179,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         "not_found"
     ));
 
-    // Bob sees nothing of Alice's, and a public playlist names no owner or folder.
     let list = done(&mut db, &bob, Command::List).await;
     assert_eq!(
         (list["playlists"].clone(), list["folders"].clone()),
@@ -219,7 +214,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         "not_found"
     ));
 
-    // Import is idempotent per local id.
     let import = || {
         Command::Import(vec![ImportRow {
             local_id: "local-1".into(),
@@ -236,7 +230,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         [a.clone(), b.clone()]
     );
 
-    // A full playlist refuses more, and a deleted folder keeps its playlists.
     let full = new_playlist("Full", mbids(10..10 + MAX_TRACKS));
     let full = done(&mut db, &alice, full).await;
     let full_id = full["id"].as_str().unwrap().to_owned();
@@ -253,8 +246,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         .await,
         "invalid"
     ));
-    // All of a member's playlists together are capped too: duplicates stop
-    // short of it and leave no half-made copy, and an import adds nothing.
     let mut refused = false;
     for _ in 0..11 {
         if is(
@@ -310,7 +301,6 @@ async fn playlists_keep_their_order_and_stay_with_their_owner() {
         .get(0);
     assert_eq!(left, 0);
 
-    // Deleting the account takes every row with it.
     db.execute(
         "DELETE FROM public.users WHERE id = ANY($1)",
         &[&vec![alice.clone(), bob.clone()]],
@@ -338,8 +328,6 @@ async fn recommendation_artists_come_from_the_mirror_by_how_often_they_appear() 
         .collect();
     let [x, y, rx, ry, rv, one, two, three] = <[String; 8]>::try_from(ids).unwrap();
     let various = "89ad4ac3-39f7-470e-963a-56509c546377";
-    // Two of the playlist's songs are on X's release, one on Y's, and all
-    // three are also on a Various Artists compilation.
     db.batch_execute(&format!(
         "INSERT INTO mb_artist (mbid, name) VALUES ('{x}', 'X'), ('{y}', 'Y'), ('{various}', 'Various Artists') ON CONFLICT DO NOTHING;
          INSERT INTO mb_release (mbid, title, artist_mbid) VALUES ('{rx}', 'RX', '{x}'), ('{ry}', 'RY', '{y}'), ('{rv}', 'RV', '{various}');
@@ -397,7 +385,6 @@ async fn search_lists_only_public_playlists_without_their_owner() {
     }
     let found = done(&mut db, &bob, find(&[&token], 10)).await;
     let rows = found.as_array().unwrap();
-    // A name that starts with the query comes first; the private one never shows.
     let listed: Vec<_> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
     assert_eq!(listed, [ids[1].as_str(), ids[0].as_str()]);
     assert_eq!(rows[0]["track_count"], 2);

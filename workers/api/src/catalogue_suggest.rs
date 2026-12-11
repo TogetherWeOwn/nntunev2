@@ -1,9 +1,3 @@
-//! `GET /v1/search/suggest`: typeahead over the popularity-ordered mirror
-//! search views (`mb_search_artist`, `mb_search_album`, `mb_search_track`).
-//!
-//! The catalogue part is cached by the normalised query; only the track
-//! `available` flag is per caller, applied after the cache.
-
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Type, Error, Row};
 
@@ -16,14 +10,6 @@ use crate::{
 
 pub const SUGGEST_LIMIT: usize = 8;
 
-/// One statement and one round trip: names that start with the query, ranked
-/// as `/v1/search` ranks them (similarity plus `0.3 * ln(1 + releases)`); a symbol-only title
-/// is shown, and also matched, as its alias.
-/// `$1` is the lowered query, `$2` its LIKE pattern, `$3` the length of the
-/// pattern's literal prefix (the part the index narrows on). A short prefix matches
-/// tens of thousands of rows ("the": 880 ms of tracks), so albums start at 4
-/// characters and tracks at 5; artists are cheap at any length. Tracks come in
-/// eights, more than the slots, so the caller's playable ones can move up.
 const PREFIX_SQL: &str = "\
 (SELECT 0 AS k, mbid::text AS mbid, name AS title, NULL::text AS artist, NULL::text AS note, \
    NULL::text AS release_mbid, NULL::text AS group_mbid, NULL::text AS artist_mbid \
@@ -47,9 +33,6 @@ UNION ALL (SELECT 2, mbid::text, title, artist_name, NULL, release_mbid::text, r
   ORDER BY score DESC, d.title, s.mbid LIMIT 8)) t \
  ORDER BY score DESC, title, mbid LIMIT 8)";
 
-/// Several words that no title starts with ("lover taylor swift"): `<%` finds
-/// the query inside "title artist", scored as in `catalogue_search/albums.sql`.
-/// Albums only: the track equivalent reads ~1,700 rows and takes ~70 ms.
 const FILL_SQL: &str = "\
 SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS note \
  FROM mb_search_album WHERE $1 <% search_text \
@@ -59,7 +42,6 @@ SELECT 1 AS k, mbid::text AS mbid, name AS title, artist_name AS artist, type AS
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestQuery {
     pub q: String,
-    /// `playable=1`: only what the caller can play now.
     pub playable: bool,
 }
 
@@ -73,7 +55,6 @@ pub fn parse_suggest_query(raw: &str) -> Option<SuggestQuery> {
         }
     }
     let q = q.filter(|q| (2..=50).contains(&q.chars().count()) && !q.contains(char::is_control))?;
-    // Leading symbols match nothing, so they must not count toward the length gates.
     let q = q
         .trim_start_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase();
@@ -85,8 +66,6 @@ impl SuggestQuery {
         format!("{}%", crate::catalogue_search::like_pattern(&self.q))
     }
 
-    /// Characters before the pattern's first `_` wildcard: punctuation
-    /// after them narrows nothing, so it must not pass the length gates.
     fn literal_prefix_len(&self) -> i32 {
         let literal = self
             .q
@@ -112,14 +91,12 @@ pub struct Suggestion {
     pub subtitle: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub art_url: Option<String>,
-    /// A track's album, where selecting it goes.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub album_mbid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub available: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub explicit: Option<bool>,
-    /// A track's credited artists; `subtitle` shows them as `artist_credit`.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub artists: Vec<CreditedArtist>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -201,13 +178,11 @@ fn count(items: &[Suggestion], kind: Kind) -> usize {
     items.iter().filter(|s| s.kind == kind).count()
 }
 
-/// The catalogue part for `query`: up to 3 artists, 3 albums and 8 tracks.
 pub(crate) async fn suggest_mirror(
     db: &impl PgQuery,
     query: &SuggestQuery,
 ) -> Result<Vec<Suggestion>, StoreError> {
     let (q, literal) = (&query.q, query.literal_prefix_len());
-    // One literal character (or none, a bare `%`) would read most of every view.
     if literal < 2 {
         return Ok(Vec::new());
     }
@@ -243,8 +218,6 @@ pub(crate) async fn suggest_mirror(
     Ok(found)
 }
 
-/// Mark each track playable or not and list artists, albums, then tracks
-/// (the caller's playable ones first), at most [`SUGGEST_LIMIT`].
 pub fn compose(found: Vec<Suggestion>, available: &crate::catalogue::Playable) -> Vec<Suggestion> {
     let part = |kind| found.iter().filter(move |s| s.kind == kind).cloned();
     let (playable, rest): (Vec<_>, Vec<_>) = part(Kind::Track)

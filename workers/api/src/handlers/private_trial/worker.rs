@@ -1,5 +1,3 @@
-//! Worker-only adapter for the synthetic trial target.
-
 use nntune_core::media_envelope::EnvelopeContext;
 use nntune_ingest::{
     digest_candidate_store::CandidateIntent,

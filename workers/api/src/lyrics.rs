@@ -1,5 +1,3 @@
-//! LRCLIB track matching and the native lyrics response.
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -27,7 +25,6 @@ pub enum Lookup {
     Found(Lyrics),
     Missing,
     Removed,
-    /// An admin switched lyrics off, so no lookup ran.
     Disabled,
 }
 
@@ -61,8 +58,6 @@ impl Takedown {
 }
 
 impl Lyrics {
-    /// The text `GET /v1/search/lyrics` matches: the plain lyrics, else the synced
-    /// lines one per row. Instrumental and empty lyrics are not indexed.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn index_body(&self) -> Option<String> {
         if self.instrumental {
@@ -194,13 +189,10 @@ mod provider {
             .then_some(signature)
         }
 
-        /// A compilation's own album says nothing about the song, so its row
-        /// carries the recording's credited artist and no album.
         pub(crate) fn for_recording_credit(
             mut row: TrackDbRow,
             credited: Option<String>,
         ) -> TrackDbRow {
-            // The credit query falls back to the compilation's own artist when it finds no one else.
             let own = row.artist_name.clone();
             if let Some(artist) = credited
                 .filter(|name| !name.trim().is_empty() && own.as_deref() != Some(name.as_str()))
@@ -211,9 +203,6 @@ mod provider {
             row
         }
 
-        /// LRCLIB's get filters by album, so a track whose album has no copy there (a
-        /// compilation's, under its performer) asks once more without it. A row still
-        /// credited to Various Artists does not: that name alone matches unrelated songs.
         pub(crate) fn without_album(&self) -> Option<Self> {
             (!self.album.is_empty() && !self.compilation).then_some(Self { album: "", ..*self })
         }
@@ -247,8 +236,6 @@ mod provider {
             }
         }
 
-        // The album only steers LRCLIB's lookup: a copy on a compilation files under another
-        // album there, and title, artist and length already pin the recording.
         fn matches(&self, record: &Record) -> bool {
             let names = [
                 (self.title, &record.track_name),
@@ -275,8 +262,6 @@ mod provider {
         }
     }
 
-    // MusicBrainz writes `’` and keeps a trailing `?` where LRCLIB often has `'` or nothing,
-    // so names compare by their letters and digits when they have any.
     fn same_name(expected: &str, actual: &str) -> bool {
         let fold = |name: &str| -> String {
             name.chars()

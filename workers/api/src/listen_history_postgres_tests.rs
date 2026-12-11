@@ -283,7 +283,6 @@ async fn public_clear_commits_for_other_connections_and_keeps_other_owner() {
     assert_eq!(kept.len(), 1);
 
     clear(&mut clearer, &owner).await.unwrap();
-    // A separate connection can only see the delete if clear committed it.
     assert!(export(&reader, &owner, None).await.unwrap().is_empty());
     assert_eq!(export(&reader, &other, None).await.unwrap(), kept);
     let cleanup = "DELETE FROM public.users WHERE id IN ($1, $2)";
@@ -301,21 +300,17 @@ async fn first_admission_requires_each_lease_predicate() {
     seed_owner(&client, &other).await;
     let other = other.as_str();
 
-    // Owner: only another account holds the lease.
     seed_lease(&client, other, 1).await;
     assert_eq!(write(&mut client, &owner, event(1, Start)).await, Conflict);
     assert_eq!(write(&mut client, other, event(1, Start)).await, Written);
-    // Track: same lease and play id, different catalogue track.
     seed_lease(&client, other, 2).await;
     let mut wrong_track = event(2, Start);
     wrong_track.track_id = "catalogue-43".into();
     assert_eq!(write(&mut client, other, wrong_track).await, Conflict);
     assert_eq!(write(&mut client, other, event(2, Start)).await, Written);
-    // Play id: lease still names playback 2.
     assert_eq!(write(&mut client, other, event(3, Start)).await, Conflict);
     seed_lease(&client, other, 3).await;
     assert_eq!(write(&mut client, other, event(3, Start)).await, Written);
-    // Expiry: the lease expires at 1045 and must be strictly in the future.
     seed_lease(&client, other, 4).await;
     let expired = record(&mut client, other, &event(4, Start), 1045).await;
     assert_eq!(expired.unwrap(), Conflict);
@@ -328,8 +323,6 @@ async fn first_admission_requires_each_lease_predicate() {
     client.execute(cleanup, &[&owner, &other]).await.unwrap();
 }
 
-/// A play held only in an extra lease slot (`playback_lease_slots`) admits
-/// its first event while live, and nothing once that slot was released.
 async fn extra_slot_lease_admits_only_its_own_live_play() {
     use ListenEvent::Start;
     use WriteOutcome::{Conflict, Written};
@@ -345,7 +338,6 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
             expires_at,
         )
     };
-    // Slot 0 holds a different play; only slot 1 names playback 7.
     seed_lease(&client, &owner, 6).await;
     let (sql, play, expires) = slot(7, 1045);
     client
@@ -353,7 +345,6 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .await
         .unwrap();
     assert_eq!(write(&mut client, &owner, event(7, Start)).await, Written);
-    // Another account's live extra-slot play is never admitted for it.
     let stranger = format!("{owner}-other");
     seed_owner(&client, &stranger).await;
     let (sql, play, expires) = slot(9, 1045);
@@ -370,7 +361,6 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .execute("DELETE FROM public.users WHERE id = $1", &[&stranger])
         .await
         .unwrap();
-    // Released (expiry 0): no first event is admitted for playback 8.
     let (sql, play, expires) = slot(8, 0);
     client
         .execute(sql, &[&owner, &play, &expires])
@@ -395,7 +385,6 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
         format!("counts-{suffix:x}-a"),
         format!("counts-{suffix:x}-b"),
     );
-    // One ledger row is one play: `seconds` of audio served, at `at`. Returns its key.
     let play = |member: usize, track: &str, seconds: i32, at: i64| {
         let (user, track) = (members[member].clone(), track.to_owned());
         let client = &client;
@@ -414,7 +403,6 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
             key
         }
     };
-    // `a`: three members, one of them twice in a day. `b`: two members play it and a third stops after 10 seconds.
     for (member, at) in [(0, 1000), (0, 1000), (1, 1000), (2, 100)] {
         play(member, &a, 60, at).await;
     }
@@ -426,20 +414,16 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
     let read = |since: i64| crate::play_counts::read(&client, &ids, &ids, since);
 
     let counts = read(50).await.unwrap();
-    // Three member-days (a member's repeats in one day count once), shown to the nearest 5.
     assert_eq!(counts.tracks.get(&a), Some(&5));
     assert_eq!(counts.tracks.get(&b), None);
     assert_eq!(counts.monthly_listeners, Some(5));
-    // Only plays since the cutoff make monthly listeners; two members are below the floor.
     assert_eq!(read(500).await.unwrap().monthly_listeners, None);
-    // Today is left out, so a play that just landed cannot be told apart from the count before it.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
     play(3, &b, 60, now).await;
     assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
-    // A third member playing `b` on an earlier day lifts it over the floor; a private-session play never counts.
     let key = play(3, &b, 60, 1000).await;
     assert_eq!(read(500).await.unwrap().tracks.get(&b), Some(&5));
     client
@@ -451,8 +435,6 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
         .unwrap();
     assert_eq!(read(500).await.unwrap().tracks.get(&b), None);
 
-    // The Daylist history: only UUID-shaped ids that join a track, inside [from, until),
-    // of 30 seconds or more and outside private sessions.
     let row = client
         .query_one(
             "INSERT INTO public.tracks (mbid, release_id, title, medium_no, track_no) \
@@ -481,7 +463,6 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
         (found[0].track_id.as_str(), found[0].mbid.as_str()),
         (track.as_str(), recording.as_str())
     );
-    // Taste exclusions: a listed track, and a track held by an excluded playlist of the member's.
     let held = client
         .query_one(
             "INSERT INTO public.tracks (mbid, release_id, title, medium_no, track_no) \
@@ -530,7 +511,6 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
             .unwrap();
         assert_eq!(left.len(), if kind == "track" { 1 } else { 0 });
     }
-    // The account export lists the member's own playlists with the saved items.
     let saved = client
         .query(
             crate::preference_rows::export_saved_statement(),

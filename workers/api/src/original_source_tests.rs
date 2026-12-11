@@ -1,5 +1,3 @@
-//! File-backed synthetic persistence, real pure producer + API envelope +
-//! bounded reader. SQLite dialect translation is not Hyperdrive runtime proof.
 use super::*;
 use nntune_core::{
     nzb::{File, Segment},
@@ -279,7 +277,6 @@ fn seal_rejects_kek_versions_outside_the_persisted_integer_domain() {
 #[test]
 fn persisted_winner_producer_seal_reopen_reader_is_per_backed_file() {
     let (temp, mut store) = persisted();
-    // Resolve the actual persisted winner, never mint a pre-insert UUID.
     let (id, release, medium_no, track_no, recording_id) = store.winner(2);
     let selected = SourceTrack {
         id: &id,
@@ -309,7 +306,6 @@ fn persisted_winner_producer_seal_reopen_reader_is_per_backed_file() {
     assert!(a.file_ordinal() == 1 && b.file_ordinal() == 3);
     assert!(a.article(0).unwrap().reference() == "generated-file-1@fixture.invalid");
     assert!(b.article(0).unwrap().reference() == "generated-file-3@fixture.invalid");
-    // Read the persisted source through the actual bounded media seam.
     struct Body {
         opened: Vec<String>,
     }
@@ -378,7 +374,6 @@ fn first_writer_wins_keeps_the_complete_original_binding_and_hint() {
     );
     let replay = seal_original_source(&Keys, 7, &prepare(A, 1, JOB)).unwrap();
     assert_eq!(store.publish(&replay), 0);
-    // A non-persisted job fences even a validly sealed source to zero rows.
     let unpersisted = seal_original_source(&Keys, 7, &prepare(B, 2, "job_absent")).unwrap();
     assert_eq!(store.publish(&unpersisted), 0);
     assert!(read_original_source(&Allow, &mut store, &Keys, B).is_err());

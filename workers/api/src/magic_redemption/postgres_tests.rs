@@ -1,7 +1,3 @@
-//! Native-only tests of the production Transaction implementation. CI runs
-//! these explicitly against its disposable PostgreSQL service; ordinary unit
-//! tests do not require a database or silently substitute SQLite.
-
 use super::*;
 use crate::postgres::PgConnect;
 use futures_util::future::{select, Either};
@@ -23,8 +19,6 @@ fn disposable_config(database_url: &str) -> Result<Config, &'static str> {
     let config: Config = database_url
         .parse()
         .map_err(|_| "invalid test database URL")?;
-    // Validate the driver's effective settings, including URL query overrides,
-    // and connect with this same configuration before issuing any fixture DDL.
     if !matches!(config.get_dbname(), Some("nntune_ci" | "agent-testdb")) {
         return Err("test database must be disposable");
     }
@@ -64,8 +58,6 @@ async fn open_postgres(config: Config) -> Result<(Client, JoinHandle<()>), &'sta
     let driver = tokio::spawn(async move {
         connection.await.expect("PostgreSQL connection driver");
     });
-    // Ensure the transaction implementation, not a connection default,
-    // supplies the bound tested below.
     client
         .batch_execute("SET statement_timeout = 0")
         .await
@@ -98,7 +90,6 @@ fn fixture_connection_rejects_unsafe_config_before_connector_or_ddl() {
             .await;
             assert_eq!(result.err(), Some(expected), "require the guard's failure");
             assert_eq!(connector_calls.get(), 0);
-            // No connection or Client exists: Fixture::new cannot issue DDL.
         }
 
         let connector_calls = std::cell::Cell::new(0);
@@ -246,8 +237,6 @@ fn postgres_claim_rejects_link_expiring_after_transaction_start() {
             .unwrap()
             .get(0);
         fixture.magic.expires_at = u64::try_from(expires_at).unwrap();
-        // Cross the expiry using database time while keeping this transaction
-        // open. A frozen transaction_timestamp() claim would now accept it.
         tokio::time::timeout(
             Duration::from_secs(5),
             transaction.query_typed_one("SELECT pg_sleep(2)", &[]),
@@ -333,8 +322,6 @@ fn postgres_claim_locks_user_before_token() {
                     claim
                 }
             };
-            // The claim is waiting on the user. It must NOT already own the
-            // token: the reaper needs precisely this user-then-token order.
             blocker
                 .query_one(
                     "SELECT token_hash FROM magic_link_tokens WHERE token_hash = 'hash' FOR UPDATE NOWAIT",
@@ -437,8 +424,6 @@ fn postgres_release_frees_only_the_slots_of_redeemed_links() {
     runtime().block_on(async {
         let fixture = Fixture::new().await;
         let now = 500_i64;
-        // Expiry 1000: slots 0-2, two redeemed links and one open. Expiry 2000:
-        // one open link. Another address holds a slot with the same expiry.
         fixture
             .client
             .batch_execute(

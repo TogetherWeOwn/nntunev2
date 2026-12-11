@@ -76,8 +76,6 @@ async fn postgres_store_rehearsal() {
     let dormant_id = "00000000-0000-0000-0000-000000000001";
     assert_eq!(entries[1], json!({"id": dormant_id, "position": 1, "dormant": true}));
 
-    // The fully resolved fixture has three distinct tracks. Only the first
-    // and last are in the owner's Library.
     let snapshot_sql = "SELECT jsonb_agg(to_jsonb(e) ORDER BY e.position)::text
         FROM playlist_tracks e JOIN playlists p ON p.id = e.playlist_id WHERE p.public_id = $1";
     let before: String = db

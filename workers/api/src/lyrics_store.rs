@@ -1,5 +1,3 @@
-//! Shared PostgreSQL cache and outbound admission for the API Worker.
-
 use tokio_postgres::types::Type;
 
 #[cfg(target_arch = "wasm32")]
@@ -41,8 +39,6 @@ pub(crate) async fn read(
     }
 }
 
-// A lookup never holds this lock while calling LRCLIB. The short cache write
-// and removal transactions share it so a late fill cannot restore purged text.
 async fn lock_writes(tx: &PgTransaction<'_>) -> Result<(), StoreError> {
     tx.query_typed_one(
         "SELECT singleton FROM public.lrclib_pacing WHERE singleton FOR UPDATE",
@@ -89,17 +85,12 @@ async fn save(
     )
     .await
     .map_err(|_| StoreError)?;
-    // Search keeps the words past the cache's hour, keyed by the recording (the mirror knows
-    // it) and carrying the cache id, which can be a library entry that a takedown names. The
-    // old words go first: a lookup that finds nothing (withdrawn, instrumental) or only a
-    // taken-down record leaves none.
     tx.execute_typed(
         "DELETE FROM public.track_lyrics_index WHERE track_id = $1::text::uuid OR entry_id = $2::text::uuid",
         &[(&recording, Type::TEXT), (&id, Type::TEXT)],
     )
     .await
     .map_err(|_| StoreError)?;
-    // The takedown check repeats the `CASE` above: a record taken down by id is never indexed.
     if let Some((record, body)) = lyrics.and_then(|l| Some((l.lrclib_id, l.index_body()?))) {
         tx.execute_typed(
             "INSERT INTO public.track_lyrics_index (track_id, entry_id, lrclib_id, body)
@@ -168,7 +159,6 @@ pub(crate) async fn remove(
     Ok(true)
 }
 
-// The lease expires after six seconds if its owner cannot publish a completion.
 async fn reserve(db: &impl PgQuery) -> Result<Option<String>, StoreError> {
     let row = db.query_typed_opt(
         "UPDATE public.lrclib_pacing SET available_at = clock_timestamp() + interval '6 seconds'
@@ -213,7 +203,6 @@ pub(crate) async fn fill(
             return Err(StoreError);
         }
     };
-    // Release upstream admission after the cache is visible to other callers.
     let saved = async {
         let tx = db.read_committed().await.map_err(|_| StoreError)?;
         save(&tx, id, recording, key, lyrics.as_ref()).await?;
@@ -321,7 +310,6 @@ mod tests {
                 Lookup::Found(record.clone())
             );
         }
-        // The index holds each cached hit's words, and search finds both tracks.
         let query = crate::lyrics_search::LyricsQuery {
             words: vec!["synthetic".into(), "lyric".into()],
             limit: 5,
@@ -367,7 +355,6 @@ mod tests {
             lrclib_id: Some(43),
         };
         assert!(!remove(&tx, id, "unknown", &request).await.unwrap());
-        // Model text retained by an older purge under another track's provider tombstone.
         let prior = include_str!("../tests/fixtures/lyrics_prior_takedown.sql");
         let seeded = tx.execute_typed(prior, &[]).await.unwrap();
         assert_eq!(seeded, 1, "unauthorized removal changed lyrics state");
@@ -376,7 +363,6 @@ mod tests {
             assert_eq!(read(&tx, track, "a").await.unwrap(), Some(Lookup::Removed));
         }
 
-        // The takedown purged the index rows of the track and of the alias sharing its record.
         let indexed: i64 = tx
             .query_typed_one(
                 "SELECT count(*) FROM public.track_lyrics_index WHERE track_id IN ($1::text::uuid, $2::text::uuid)",

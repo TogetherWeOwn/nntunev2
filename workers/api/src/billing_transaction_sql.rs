@@ -1,19 +1,8 @@
-//! SQL and execution for the owned billing transaction.
-//!
-//! These statements alone do not implement a transaction or protect history.
-//! The lock and lookup must run on the same explicitly READ COMMITTED backend,
-//! and the lookup must be a separate statement after the lock is acquired.
-//! Production writes must resolve to this same trusted relation. Disposable
-//! fixtures need their own trusted relation-specific SQL; no schema name is an
-//! input to these production primitives.
-
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::billing_reconcile::PaidInvoiceRow;
 
 fn valid_history_coverage(history: &PaidInvoiceRow) -> bool {
-    // The history table's CHECK rejects negative amounts. Reject zero here
-    // because it may be recorded, but cannot establish exact paid coverage.
     history.covered_periods.is_empty()
         || (history.amount_cents != 0
             && !history.stripe_invoice_id.trim().is_empty()
@@ -25,15 +14,8 @@ fn valid_history_coverage(history: &PaidInvoiceRow) -> bool {
                 .all(|(start, end)| start < end))
 }
 
-/// Excludes subscription DML until the enclosing transaction ends.
 pub const LOCK_SUBSCRIPTIONS: &str = "LOCK TABLE public.subscriptions IN SHARE ROW EXCLUSIVE MODE";
 
-/// Global key lookup for staleness, live-slot ownership, and conflicts that
-/// require a fresh fold.
-/// `IS TRUE` makes SQL NULL semantics yield an unambiguous stale predicate.
-/// The owner is deliberately not part of the lookup predicate.
-/// Keep the stale predicate in sync with the upsert's UPDATE guards. Both
-/// run under the same lock, so this lookup can explain an empty RETURNING result.
 pub const LOOKUP_TARGET: &str = "SELECT user_id, stripe_subscription_id, \
     (to_timestamp($2::bigint) IS NOT NULL AND paid_through_at IS NOT NULL AND \
     (to_timestamp($2::bigint) < paid_through_at OR \
@@ -50,15 +32,8 @@ pub const LOOKUP_TARGET: &str = "SELECT user_id, stripe_subscription_id, \
     IS TRUE AS matching_proof_cancel_conflict \
     FROM public.subscriptions WHERE stripe_subscription_id = $1";
 
-/// The production subscription write has the same 15
-/// parameters as `store_reconciled_subscription_statement`, and returns the
-/// written owner and subscription key for caller-side identity checking. A
-/// missing row is not itself a classification of the reason for suppression.
-/// This statement alone does not couple the write to the lock, lookup or history.
 pub const WRITE_SUBSCRIPTION: &str = include_str!("billing_transaction_write.sql");
 
-// A conflict may hydrate legacy coverage only after proving all immutable
-// fields match. Exact replays don't update the row.
 const WRITE_HISTORY: &str = crate::billing_reconcile::insert_paid_invoice_history!(
     "public.paid_invoice_history",
     "ON CONFLICT (stripe_invoice_id) DO UPDATE SET covered_periods = EXCLUDED.covered_periods
@@ -84,8 +59,6 @@ const MATCH_HISTORY_REPLAY: &str = concat!(
     crate::billing_reconcile::paid_invoice_coverage!()
 );
 
-/// Ordered parameters for the global lookup: key, incoming paid-through epoch,
-/// incoming paid invoice ID, read anchor, read plan, incoming plan and cancel flag.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LookupBinds<'a> {
     pub subscription_id: &'a str,
@@ -145,8 +118,6 @@ pub(crate) async fn apply_reconcile_transaction(
     .map(|_| ())
 }
 
-/// Load and fold the observation after acquiring the per-user lock. Take the
-/// table-wide write lock only after the observation is complete.
 pub(crate) async fn reconcile_transaction<B: crate::postgres::PgBilling>(
     transaction: &mut B,
     user_id: &str,
@@ -169,8 +140,6 @@ pub(crate) async fn reconcile_transaction<B: crate::postgres::PgBilling>(
             .query_typed(reconcile_lock_statement(), &[(&user_id, Type::TEXT)])
             .await
             .map_err(|_| StoreError)?;
-        // Hold the owner row until commit, before taking the subscriptions
-        // table lock. Erasure scheduling either wins first or waits for us.
         if require_open_owner
             && transaction
                 .query_typed_opt(
@@ -329,15 +298,12 @@ pub(crate) async fn reconcile_transaction<B: crate::postgres::PgBilling>(
                 return Err(StoreError);
             }
         }
-        // The blocking probes run only after all billing writes and before COMMIT.
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         if matches!(
             probe,
             ReconcileProbe::BeforeCommit | ReconcileProbe::BeforeInsertCommit(_)
         ) {
             if matches!(probe, ReconcileProbe::BeforeInsertCommit(_)) {
-                // The observer still sees empty tables even if the gate is too early.
-                // Require the writes on this backend before either INSERT case can wait.
                 let written: bool = transaction
                     .query_typed_one(
                         "SELECT EXISTS (SELECT 1 FROM public.subscriptions
@@ -386,7 +352,6 @@ pub(crate) async fn reconcile_transaction<B: crate::postgres::PgBilling>(
                     .await
                     .map_err(|_| StoreError)?;
             }
-            // Readiness follows acknowledgement of the timeout settings.
             transaction
                 .query_typed(
                     "SELECT pg_advisory_xact_lock($1)",
@@ -398,7 +363,6 @@ pub(crate) async fn reconcile_transaction<B: crate::postgres::PgBilling>(
         }
         Ok::<_, StoreError>(outcome)
     };
-    // A failed COMMIT acknowledgement remains an unknown outcome.
     let outcome = match work.await {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -456,7 +420,6 @@ mod tests {
         ) + " AND (EXCLUDED.paid_through_at = subscriptions.paid_through_at AND (subscriptions.paid_invoice_id IS DISTINCT FROM $13 OR subscriptions.plan_id IS DISTINCT FROM $14)) IS NOT TRUE AND subscriptions.user_id = EXCLUDED.user_id AND (EXCLUDED.status NOT IN ('incomplete', 'active', 'past_due', 'unpaid', 'paused') OR NOT EXISTS (SELECT 1 FROM public.subscriptions AS live WHERE live.user_id = EXCLUDED.user_id AND live.stripe_subscription_id <> EXCLUDED.stripe_subscription_id AND live.status IN ('incomplete', 'active', 'past_due', 'unpaid', 'paused'))) RETURNING user_id, stripe_subscription_id";
         assert_eq!(WRITE_SUBSCRIPTION.trim(), expected);
 
-        // Pin the insert bind order and the three additional fold inputs.
         assert!(WRITE_SUBSCRIPTION.contains("SELECT $1, $2, $3, $4, $5, $6, $7, to_timestamp($8::bigint), $9, to_timestamp($10::bigint), $11, to_timestamp($12::bigint) WHERE NOT $15::boolean"));
         assert!(WRITE_SUBSCRIPTION.contains("subscriptions.plan_id = $14 AND subscriptions.paid_invoice_id IS NOT DISTINCT FROM $13"));
         let mut parameters: Vec<usize> = WRITE_SUBSCRIPTION

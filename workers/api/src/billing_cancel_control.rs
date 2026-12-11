@@ -1,5 +1,3 @@
-//! Disposable-route cancellation probe; not used by the release Worker.
-
 #[cfg(target_arch = "wasm32")]
 use crate::billing_owned_socket::SocketGuard;
 #[cfg(target_arch = "wasm32")]
@@ -9,9 +7,6 @@ use std::{future::Future, time::Duration};
 #[cfg(target_arch = "wasm32")]
 use tokio_postgres::{CancelToken, NoTls};
 
-/// Enclose operation startup, barrier observation, cancellation and independent
-/// verification in one window shorter than the server's four-second lock limit.
-/// Construct the operation inside `probe`, not before this timer starts.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn within_blocked_window<T, E>(
     probe: impl FnOnce() -> T,
@@ -27,9 +22,6 @@ where
     }
 }
 
-/// Negative control: with no cancel request, independently verify that the
-/// same backend is still blocked by this observer on both sides of a delay.
-/// The caller holds the advisory lock and keeps the target operation polled.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn observe_no_cancel(
     observer: &tokio_postgres::Client,

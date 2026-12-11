@@ -1,14 +1,3 @@
-//! `GET /v1/charts/{tracks,albums}/{day,week}` and `GET /v1/charts/trending`:
-//! what members play, as counts only.
-//!
-//! Plays come from `stream_play_ledger` (server-written, one row per play),
-//! minus private-session plays. A track or album shows in a day or week chart
-//! only when at least [`MIN_MEMBERS`] distinct members played it; the cut is a
-//! SQL `HAVING`, so smaller crowds never leave the database. The app database
-//! ranks, then the mirror (a separate cluster) names the rows in the same
-//! shapes `/v1/search` returns. The ranked rows are shared and cached; what
-//! the caller can play is applied per request by the handler.
-
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -23,13 +12,10 @@ use crate::{
     postgres::PgQuery,
 };
 
-/// Distinct members a track or album needs before a chart shows it.
 pub(crate) const MIN_MEMBERS: i64 = 3;
 pub(crate) const MAX_ITEMS: usize = 50;
 pub(crate) const CACHE_TTL_SECS: u32 = 900;
-/// Ranked past [`MAX_ITEMS`], so rows a caller cannot play can drop out.
 const CANDIDATES: i64 = 100;
-/// A ledger play shorter than this is a skip or a probe, not a listen.
 const MIN_PLAY_SECONDS: i32 = 30;
 const DAY_SECS: u64 = 86_400;
 const WEEK_SECS: u64 = 7 * DAY_SECS;
@@ -83,16 +69,12 @@ impl Chart {
         }
     }
 
-    /// The shared cache key: the same for every caller.
     pub(crate) fn cache_path(self) -> String {
         let kind = if self.albums() { "albums" } else { "tracks" };
         format!("charts/{kind}/{}", self.period())
     }
 }
 
-/// One ranked row: its plays, its search row and the recordings behind it (the
-/// track itself, or an album's played tracks), which the caller's playable
-/// check reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry<T> {
     pub plays: u64,
@@ -100,7 +82,6 @@ pub struct Entry<T> {
     pub recordings: Vec<String>,
 }
 
-/// What the cache holds: no caller, no member.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidates<T> {
     pub generated_at: u64,
@@ -117,7 +98,6 @@ impl<T> Default for Candidates<T> {
 }
 
 impl<T> Candidates<T> {
-    /// Every recording a caller's playable check should read, once each.
     pub(crate) fn recordings(&self) -> Vec<&str> {
         let mut all: Vec<&str> = self
             .entries
@@ -143,7 +123,6 @@ fn response(chart: Chart, generated_at: u64, items: Vec<Value>) -> Value {
     json!({"period": chart.period(), "generated_at": generated_at, "items": items})
 }
 
-/// The caller's chart: only rows they can play, at most [`MAX_ITEMS`].
 pub(crate) fn tracks_response(
     chart: Chart,
     found: Candidates<TrackHit>,
@@ -177,8 +156,6 @@ pub(crate) fn albums_response(
     response(chart, generated_at, items)
 }
 
-/// Rank recordings in the app database, then name them from the mirror. A
-/// recording the mirror lacks has no row to show and is dropped.
 pub(crate) async fn read_tracks(
     app: &impl PgQuery,
     mirror: &impl PgQuery,
@@ -203,7 +180,6 @@ pub(crate) async fn read_tracks(
         .map(track)
         .collect::<Result<_, _>>()
         .map_err(|_| StoreError)?;
-    // Credits only add to a row, so a failed read leaves the release artist.
     let recordings: Vec<&str> = hits.iter().filter_map(|hit| hit.recording()).collect();
     if let Ok(credits) = Credits::read(mirror, &recordings).await {
         credits.apply(&mut hits);
@@ -228,8 +204,6 @@ pub(crate) async fn read_tracks(
     })
 }
 
-/// As [`read_tracks`] for albums: releases rank in the app database; the mirror
-/// maps each to its release group, and releases of one group add up.
 pub(crate) async fn read_albums(
     app: &impl PgQuery,
     mirror: &impl PgQuery,
@@ -386,7 +360,6 @@ mod tests {
         assert_eq!(shown, [(1, 9, "a"), (2, 3, "c")]);
         assert_eq!(items[1]["track"]["available"], true);
         assert_eq!(items[1]["track"]["track_id"], "t-c");
-        // Nothing the caller can play: an empty chart, not an error.
         let none = tracks_response(Chart::TracksDay, found, &Playable::default());
         assert_eq!(none["items"], json!([]));
     }

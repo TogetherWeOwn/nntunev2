@@ -1,10 +1,3 @@
-//! Acceptance tests: per-worker structured logging standard with trace IDs.
-//!
-//! Slice contract for the `api` worker. The fixture is illustrative; this test
-//! validates only the documented logging envelope and obvious privacy hazards.
-//!
-//! Static fixtures only: no live Cloudflare tail, no network, and no new deps.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -390,8 +383,6 @@ fn logging_standard_doc_pins_schema() {
     );
 }
 
-/// The local matcher must agree with the shared emitter (`nntune-logging`)
-/// on every prohibited and acceptable key, so the two cannot drift apart.
 #[test]
 fn banned_key_lists_agree_with_shared_validator() {
     for key in [

@@ -14,7 +14,6 @@ use crate::{
     worker_entry::with_deadline,
 };
 
-/// The active playback root, supplied by independently configured custody.
 pub struct PlaybackRoot<'a> {
     pub version: [u8; 16],
     pub secret: &'a [u8; 32],
@@ -31,8 +30,6 @@ pub struct ResolvedPlayback {
 
 pub(crate) const CUSTODY_TIMEOUT_MS: u64 = 4_000;
 
-/// The caller must obtain the locator from the same committed publication
-/// and recheck its current authority before passing this bundle to Stream.
 pub async fn resolve_custody(
     db: &mut impl PgConnect,
     read: CommittedDigestRead,
@@ -72,8 +69,6 @@ pub(crate) fn custody_admits(
         && locator.binding().storage_pin() == Some(pins.media_version))
 }
 
-/// The custody read inside a caller's read-only snapshot. The caller sets
-/// the statement timeout, commits and rechecks `usable_until` afterwards.
 pub(crate) async fn custody_in(
     tx: &PgTransaction<'_>,
     read: CommittedDigestRead,

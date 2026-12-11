@@ -1,15 +1,9 @@
-//! The signed-out edge of `GET /v1/share/{kind}/{mbid}`. No session, cookie or
-//! `Authorization` is read. Facts are kept per colo, so a crawler repeating
-//! an id costs one mirror read per hour, not one per request.
-
 use super::*;
 use crate::catalogue_share::{read, Share, Target};
 
 const TTL_SECS: u32 = 3_600;
 const CACHE_CONTROL: &str = "public, max-age=300, s-maxage=3600";
 
-/// A malformed id, an unknown kind or id, and any query string are all the
-/// plain 404. A query is refused so one id never fans out into many keys.
 pub(super) async fn serve(store: &PgStore, path: &str, has_query: bool) -> handlers::Response {
     let Some(target) = Target::parse(path).filter(|_| !has_query) else {
         return handlers::not_found();
@@ -23,7 +17,6 @@ pub(super) async fn serve(store: &PgStore, path: &str, has_query: bool) -> handl
                 catalogue_cache::put(key.as_deref(), TTL_SECS, &found).await;
                 found
             }
-            // An unknown id is not kept.
             Ok(None) => return handlers::not_found(),
             Err(_) => return handlers::unavailable(),
         },
