@@ -3,7 +3,7 @@
 
 Only the CC0 core archive (`mbdump.tar.bz2`) is ever fed here: the
 NC-licensed archives (`mbdump-derived`, `mbdump-edit`, ...) and
-replication packets are never downloaded by the spike workflow, and no
+replication packets are never fed here, and no
 table outside the curated allowlist is written even if one appeared.
 """
 

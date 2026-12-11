@@ -45,13 +45,3 @@ for (const [worker, method, path, status, code] of [
     assert.equal((await refused.json()).code, code);
   });
 }
-
-test('ordinary MB release refuses the retired snapshot backend', async (t) => {
-  const runtime = releaseRuntime('mb', { MB_BACKEND: 'r2snapshot' });
-  t.after(() => runtime.dispose());
-  const response = await runtime.dispatchFetch(origin + '/healthz', {
-    signal: AbortSignal.timeout(10_000),
-  });
-  assert.equal(response.status, 404);
-  assert.equal((await response.json()).code, 'not_found');
-});

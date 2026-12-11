@@ -525,7 +525,6 @@ test.describe('locked-dependency ci builds (static pin)', () => {
         ...(crate === 'api' ? [typedDoctests] : []),
         `cargo clippy --locked ${manifest} --all-targets -- -D warnings`,
         wasmCheck,
-        ...(crate === 'mb' ? [`${wasmCheck} --features snapshot-spike`] : []),
         ...(crate === 'repair'
           ? [`cargo clippy --locked ${manifest} --target wasm32-unknown-unknown -- -D warnings`]
           : []),

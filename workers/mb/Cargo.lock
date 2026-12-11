@@ -600,7 +600,6 @@ dependencies = [
  "futures-util",
  "http",
  "image",
- "miniz_oxide 0.9.1",
  "nntune-logging",
  "percent-encoding",
  "serde",

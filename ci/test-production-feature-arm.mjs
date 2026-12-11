@@ -368,13 +368,11 @@ test('MusicBrainz readback and recoverable prior require a private worker', asyn
     const worker = [...baseMb, { ...armedMb[3], id }];
     await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ worker })), /unapproved Hyperdrive/);
   }
-  const snapshot = secret('MB_BACKEND');
-  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ worker: [...armedMb, snapshot] })), /snapshot selector/);
   assert.equal((await featureArm('mb-readback:off', mbEnv, fixture({ worker: offMb }))).version, version);
   await assert.rejects(featureArm('mb-readback:off', mbEnv, fixture()), /bindings differ/);
   const deployEnv = { ...mbEnv, ACCEPTED_MODE: 'mb-deploy', PHASE: 'mb-deploy' };
   assert.equal((await featureArm('mb-readback:arm', deployEnv, fixture())).version, version);
-  for (const binding of [plain('BUILD_SHA', '0'.repeat(40)), plain('MB_STAGING_DISABLED', '1'), snapshot,
+  for (const binding of [plain('BUILD_SHA', '0'.repeat(40)), plain('MB_STAGING_DISABLED', '1'),
     { ...armedMb[4], namespace_id: 'wrong' }, { ...armedMb[5], bucket_name: 'wrong' }]) {
     const worker = [...armedMb.filter(value => value.name !== binding.name), binding];
     await assert.rejects(featureArm('mb-readback:arm', deployEnv, fixture({ worker })), /bindings differ/);

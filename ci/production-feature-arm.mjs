@@ -142,7 +142,7 @@ async function checkMusicBrainzWorker(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_ZONE_ID: zone } = env;
   await checkMusicBrainzBoundary(api, account, zone);
   const { live, byName } = await versionBindings(api, account, MB);
-  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && !byName.has('MB_BACKEND') && (armed
+  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && (armed
     ? text(byName, { ART_ENABLED: '1' }) && !byName.has('MB_STAGING_DISABLED') &&
       byName.get('MB_DB')?.type === 'hyperdrive' && byName.get('MB_DB').id === env.PRODUCTION_MB_HYPERDRIVE_ID &&
       byName.get('MB_CACHE')?.type === 'kv_namespace' &&
@@ -538,7 +538,6 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
       const db = byName.get('MB_DB');
       requireMatch(live.version === prior.version && (!db || db.type === 'hyperdrive' && approvedMirrorId(db.id, env)),
         'Prior MusicBrainz version changed or binds an unapproved Hyperdrive');
-      requireMatch(!byName.has('MB_BACKEND'), 'Prior MusicBrainz version binds a snapshot selector');
     }
     return prior;
   }
