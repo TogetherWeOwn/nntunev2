@@ -406,6 +406,10 @@ async fn play_counts_are_read_only_from_three_distinct_members() {
     for (member, at) in [(0, 1000), (0, 1000), (1, 1000), (2, 100)] {
         play(member, &a, 60, at).await;
     }
+    // Repeats on one UTC day count once; counted each, these would round up to 10.
+    for _ in 0..4 {
+        play(0, &a, 60, 1000).await;
+    }
     for member in 0..2 {
         play(member, &b, 60, 1000).await;
     }
