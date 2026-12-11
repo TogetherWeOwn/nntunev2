@@ -624,6 +624,16 @@ test('every ci.yml job is a need of Check', () => {
   expect(needs.sort()).toEqual(ids.sort());
 });
 
+test('batch Containers start with internet off and no injected env', () => {
+  for (const worker of ['repair', 'transcode']) {
+    const runtime = readFileSync(new URL(`../../workers/${worker}/src/runtime.rs`, import.meta.url), 'utf8');
+    expect(runtime.match(/\.start\(/g), worker).toEqual(['.start(']);
+    expect(runtime, worker).toContain('options.enable_internet(false);');
+    expect(runtime, worker).toContain('.start(Some(options))');
+    expect(runtime, worker).not.toMatch(/\badd_env\(|\bset_entrypoint\(|enable_internet\(true\)/);
+  }
+});
+
 test.describe('deployed-build identity wiring (static pin)', () => {
   test('contract carries the build identity path', () => {
     const contract = readFileSync(new URL('../helpers/contract.ts', import.meta.url), 'utf8');

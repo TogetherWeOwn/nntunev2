@@ -90,6 +90,16 @@ class StagingTest(unittest.TestCase):
                     self.assertEqual(stop.called, stopped)
                     command.assert_not_called()
 
+    def test_applier_lock_is_handed_to_the_state_directory_owner(self):
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work)
+        owner = work.stat()
+        with (patch.object(deploy, "APPLIER_LOCKS", (work / "replay.lock", work / "absent" / "refresh.lock")),
+              patch.object(deploy, "command", return_value=b"LoadState=not-found\n"),
+              patch.object(deploy.os, "fchown") as chown, deploy.applier_locks()):
+            pass
+        self.assertEqual([call.args[1:] for call in chown.call_args_list], [(owner.st_uid, owner.st_gid)])
+
     def test_unit_off_needs_inactive_disabled_and_no_queued_job(self):
         cases = (("ActiveState=failed\nUnitFileState=static\nJob=\n", True),
                  ("ActiveState=inactive\nUnitFileState=disabled\nJob=\n", True),
