@@ -121,6 +121,31 @@ fn conflicting_duplicate_recording_refuses() {
 }
 
 #[test]
+fn one_release_resolves_from_one_snapshot_per_derivation() {
+    let second = "bbbbbbbb-2222-4222-8222-222222222222";
+    let manifest = manifest_with(vec![
+        json!({"title": "a", "release_mbid": RELEASE, "recording_mbid": RECORDING}),
+        json!({"title": "b", "release_mbid": RELEASE, "recording_mbid": second}),
+    ]);
+    let moved = vec![recording(RECORDING, 1, 4), recording(second, 1, 5)];
+    let later = MirrorSnapshot {
+        snapshot_sha256: mirror_snapshot_digest(RELEASE, &moved),
+        release_mbid: RELEASE.into(),
+        recordings: moved,
+    };
+    let lookups = std::cell::Cell::new(0);
+    let got = derive_evidence(&manifest, |_| {
+        lookups.set(lookups.get() + 1);
+        Some(if lookups.get() == 1 {
+            snapshot()
+        } else {
+            later.clone()
+        })
+    });
+    assert_eq!(got, Err(EvidenceError::Snapshot));
+}
+
+#[test]
 fn release_mismatch_refuses() {
     let other_release = "eeeeeeee-5555-4555-8555-555555555555";
     let recordings = vec![recording(RECORDING, 1, 3)];

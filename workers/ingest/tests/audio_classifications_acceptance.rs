@@ -219,6 +219,22 @@ async fn producer_failure_does_not_freeze() {
 }
 
 #[tokio::test]
+async fn foreign_manifests_and_stored_winners_are_refused() {
+    let calls = RefCell::new(Vec::new());
+    let store = FakeStore::new(&calls, Ok(None), Ok(checkpoint(&manifest(&["A"]), &[None])));
+    let foreign = manifest_for(JOB, "owner-2", &hash(), &["A"], true);
+    let got = run(&store, &foreign, &calls, Ok(vec![None])).await;
+    assert_eq!(got, Err(ClassificationAcceptanceError::Identity));
+    assert!(calls.borrow().is_empty());
+
+    let stray = checkpoint(&foreign, &[None]);
+    let calls = RefCell::new(Vec::new());
+    let store = FakeStore::new(&calls, Ok(Some(stray)), Ok(checkpoint(&foreign, &[None])));
+    let got = run(&store, &manifest(&["A"]), &calls, Ok(vec![None])).await;
+    assert_eq!(got, Err(ClassificationAcceptanceError::InvalidWinner));
+}
+
+#[tokio::test]
 async fn classification_refusal_does_not_freeze() {
     let cases = [
         (vec!["A"], vec![]),

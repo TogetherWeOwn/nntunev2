@@ -12,6 +12,21 @@ use nntune_ingest::{
     verify::{StagedFile, VerifyProgress},
 };
 
+macro_rules! assert_not_debug {
+    ($ty:ty) => {
+        const _: fn() = || {
+            trait AmbiguousIfDebug<A> {
+                fn marker() {}
+            }
+            impl<T: ?Sized> AmbiguousIfDebug<()> for T {}
+            struct DebugMarker;
+            impl<T: ?Sized + std::fmt::Debug> AmbiguousIfDebug<DebugMarker> for T {}
+            let _ = <$ty as AmbiguousIfDebug<_>>::marker;
+        };
+    };
+}
+assert_not_debug!(VerifiedCandidateInput<'static>);
+
 const JOB: &str = "job_0123456789abcdef";
 const OWNER: &str = "owner-1";
 const ROUND: u32 = 1;

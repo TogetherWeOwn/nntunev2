@@ -203,6 +203,16 @@ fn verified_and_unverified_entries_in_one_release_group_are_refused() {
 }
 
 #[test]
+fn one_release_group_resolves_from_one_mirror_snapshot() {
+    let mut other = evidence(REC_B, 1, 2).unwrap();
+    other.snapshot_sha256 = "f".repeat(64);
+    assert_eq!(
+        classify_entries(&two_entries(), &[evidence(REC_A, 1, 1), Some(other)]).unwrap_err(),
+        ClassError::Evidence
+    );
+}
+
+#[test]
 fn evidence_release_contradicting_the_entry_hint_is_refused() {
     let mut hints = vec![hint(Some(1), "A", None), hint(Some(2), "B", None)];
     for h in &mut hints {

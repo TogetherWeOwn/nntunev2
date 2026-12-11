@@ -224,5 +224,8 @@ mod tests {
         assert!(FREEZE_SQL.contains("job.content_sha256 = original.content_sha256"));
         assert!(FREEZE_SQL.contains("RETURNING original.accepted_audio_manifest_v1"));
         assert!(!FREEZE_SQL.contains("DO NOTHING"));
+        assert!(LOAD_SQL.contains("owner.deleting_at IS NULL"));
+        assert!(LOAD_SQL.contains("job.user_id = $2"));
+        assert!(LOAD_SQL.contains("original.content_sha256 = $3"));
     }
 }

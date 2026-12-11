@@ -188,6 +188,16 @@ async fn producer_failure_does_not_freeze() {
 }
 
 #[tokio::test]
+async fn unfrozen_candidate_is_refused_before_freeze() {
+    let calls = RefCell::new(Vec::new());
+    let store = FakeStore::new(&calls, Ok(None), Ok(manifest("Never")));
+    let unfrozen = manifest_for(JOB, OWNER, &hash(), "Unfrozen", false);
+    let got = run(&store, &calls, Ok(unfrozen)).await;
+    assert_eq!(got, Err(AcceptanceError::UnfrozenCandidate));
+    assert_eq!(*calls.borrow(), ["load", "produce"]);
+}
+
+#[tokio::test]
 async fn candidate_identity_mismatch_is_refused_before_freeze() {
     let wrong = [
         manifest_for("other_job", OWNER, &hash(), "x", true),
